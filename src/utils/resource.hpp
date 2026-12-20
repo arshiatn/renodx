@@ -531,9 +531,18 @@ inline std::string_view EraseOffReason() {
   return block->off_reason.data();
 }
 
+// Whether a module asked for erase, so that entries may have left the maps: WANTED stays set after OFF, and a second
+// destroy event of an entry erased before OFF stays quiet. The block keeps no order of the two: with OFF first
+// (RENODX_RESOURCE_ERASE=0, a full table, an older add-on) nothing was ever erased, and the destroy event of a handle
+// never seen is quiet there as well.
+inline bool EraseWanted() {
+  const auto* block = erase_block.data;
+  return block != nullptr && (block->control.load() & RESOURCE_ERASE_WANTED) != 0u;
+}
+
 // Sticky for the process; a no-op before this module's Use. Logged once, by the caller that set OFF, and only once a
-// module asked for erase (other mods stay quiet; a module asking later logs the reason at its attach). An info line:
-// check_logs.py fails runs on warnings.
+// module asked for erase (other mods stay quiet; a module asking later logs the reason at its attach). A warning, like
+// the view filter's and the bind cache's: tools/tw/check_logs.py fails a run on it.
 inline void TurnOffErase(std::string_view reason) {
   auto* block = erase_block.data;
   if (block == nullptr || (block->control.load() & RESOURCE_ERASE_OFF) != 0u) return;
@@ -542,7 +551,7 @@ inline void TurnOffErase(std::string_view reason) {
   std::copy_n(reason.data(), std::min(reason.size(), block->off_reason.size() - 1u), block->off_reason.data());
   block->off_reason_set.store(true);
   if ((control & RESOURCE_ERASE_WANTED) == 0u) return;
-  log::i("utils::resource erase off: ", reason, " (destroyed entries stay in the maps).");
+  log::w("utils::resource erase off: ", reason, " (destroyed entries stay in the maps).");
 }
 
 // D3D12 views get no destroy event (their resources' view sets go stale); Vulkan and OpenGL are untested.
@@ -1082,11 +1091,11 @@ static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
 static void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
   RegisterSwapchainDestroyed(swapchain, resize);
   // Wherever a module asked for erase (this handler may be another module's): a process where none asked walks nothing.
-  const auto* block = erase_block.data;
-  if (block == nullptr || (block->control.load() & RESOURCE_ERASE_WANTED) == 0u) return;
+  if (!EraseWanted()) return;
 
-  // One line a swap-chain change (resizes, alt-tabs, exit), not a counter: the walk costs ~1 ms at 50,000 entries, at a
-  // point that stalls the game anyway. The bytes are a lower bound: the nodes alone, without the view sets they own.
+  // One line a swap-chain change (resizes, alt-tabs, exit), not a counter: the walk is estimated (never measured) at
+  // ~1 ms for 50,000 entries, at a point that stalls the game anyway. The bytes are a lower bound: the nodes alone,
+  // without the view sets they own.
   size_t resources = 0u;
   size_t destroyed_resources = 0u;
   ForEachResourceInfo([&](const ResourceInfo& info) {
@@ -1372,7 +1381,7 @@ inline void OnDestroyResource(reshade::api::device* device, reshade::api::resour
   });
   if (!found) {
     // A second destroy event of an erased entry looks like a handle never seen (no record of erased handles is kept).
-    if (EraseOn() && IsEraseApi(device)) {
+    if (EraseWanted() && IsEraseApi(device)) {
 #ifdef DEBUG_LEVEL_1
       log::d("utils::resource::OnDestroyResource(Resource not found, erased or never seen: ",
              log::AsPtr(resource.handle), ")");
@@ -1616,7 +1625,7 @@ inline void OnDestroyResourceView(reshade::api::device* device, reshade::api::re
   });
   if (!found) {
     // A second destroy event of an erased view looks like a handle never seen (no record of erased handles is kept).
-    if (EraseOn() && IsEraseApi(device)) {
+    if (EraseWanted() && IsEraseApi(device)) {
 #ifdef DEBUG_LEVEL_1
       log::d("utils::resource::OnDestroyResourceView(Resource view not found, erased or never seen: ",
              log::AsPtr(view.handle), ")");
@@ -2066,7 +2075,7 @@ static void Use(DWORD fdw_reason) {
         if (erase_switched_off) {
           log::i("utils::resource erase not used (RENODX_RESOURCE_ERASE=0).");
         } else if ((control & RESOURCE_ERASE_OFF) != 0u) {
-          log::i("utils::resource erase off at attach: ", EraseOffReason(), " (destroyed entries stay in the maps).");
+          log::w("utils::resource erase off at attach: ", EraseOffReason(), " (destroyed entries stay in the maps).");
         }
       }
 

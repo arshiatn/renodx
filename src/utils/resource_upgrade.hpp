@@ -72,11 +72,9 @@ struct __declspec(uuid("72c2182f-dbf5-42b6-a4d5-ee8de408402d")) DeviceData {
       texture_transfer_bridges;
 };
 
-// The D3D11 objects of DrawToEightBit. The textures stay while every frame draws one and go at the first present without.
-struct __declspec(uuid("d72d6f4c-b1c1-462b-8fde-95adb3c8ce0c")) EightBitCopyData {
-  std::shared_mutex mutex;
-  Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex_shader;
-  Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel_shader;
+// One direction of the converted copies (D3D11). The textures stay while every frame draws one and go at the first
+// present without.
+struct ConvertedCopyState {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> readable;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> readable_view;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> target;
@@ -86,6 +84,15 @@ struct __declspec(uuid("d72d6f4c-b1c1-462b-8fde-95adb3c8ce0c")) EightBitCopyData
   // The application's textures of the last copy drawn since the last present.
   reshade::api::resource drawn_source = {0u};
   reshade::api::resource drawn_dest = {0u};
+};
+
+// The D3D11 objects of DrawToEightBit and DrawFromEightBit.
+struct __declspec(uuid("ddc00d56-9421-448e-b703-826a08058e75")) EightBitCopyData {
+  std::shared_mutex mutex;
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex_shader;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel_shader;
+  ConvertedCopyState to_eight_bit;
+  ConvertedCopyState from_eight_bit;
 };
 
 struct __declspec(uuid("0a2b51ad-ef13-4010-81a4-37a4a0f857a6")) CommandListData {
@@ -322,6 +329,65 @@ inline uint32_t BufferBitDepthUpsizeRatio(const utils::resource::ResourceUpgrade
   return bit_depth_ratio;
 }
 
+// A texture the CPU reads (a staging or read-back one: a screenshot, a thumbnail, a cursor pick). The application copies
+// into it and maps it, so the copy has to land in the texture itself: it never gets a clone. DrawToEightBit and
+// DrawFromEightBit convert its copies with an upgraded texture: on D3D11, for the 8- and 10-bit formats and
+// R11G11B10_FLOAT. On D3D9, D3D10 and D3D12 and for other formats they stay without a conversion (LogUnconvertedCopy).
+// Not told: Vulkan's host-visible images. ReShade names no heap for an image there (its memory is bound later), nor its
+// tiling, so one that matches a rule still gets a clone.
+inline bool IsCpuReadableTexture(
+    reshade::api::device* device,
+    const reshade::api::resource& resource,
+    const reshade::api::resource_desc& desc) {
+  if (desc.type == reshade::api::resource_type::buffer) return false;
+  switch (desc.heap) {
+    case reshade::api::memory_heap::gpu_to_cpu:
+    case reshade::api::memory_heap::cpu_only:  // D3D10 / D3D11: staging the CPU writes, or both; D3D9: D3DPOOL_SCRATCH
+      return true;
+    case reshade::api::memory_heap::cpu_to_gpu:
+      // D3D9: D3DPOOL_SYSTEMMEM, where GetRenderTargetData writes, and a one-level D3DUSAGE_DYNAMIC texture.
+      return device->get_api() == reshade::api::device_api::d3d9;
+    case reshade::api::memory_heap::gpu_only:
+      // D3D9's default pool: a lockable render target and a dynamic texture (ReShade's flag for both), and an off-screen
+      // plain surface, which is always lockable. ReShade never calls a back buffer lockable: it stays cloneable.
+      return device->get_api() == reshade::api::device_api::d3d9
+             && (renodx::utils::bitwise::HasFlag(desc.flags, reshade::api::resource_flags::dynamic)
+                 || (desc.type == reshade::api::resource_type::surface
+                     && !renodx::utils::bitwise::HasAnyFlag(
+                         desc.usage,
+                         reshade::api::resource_usage::render_target | reshade::api::resource_usage::depth_stencil)));
+    case reshade::api::memory_heap::custom:
+      break;
+    default:
+      return false;
+  }
+  // Custom: default memory with a CPU access flag (D3D11) or a custom heap (D3D12), where only the object says who reads
+  // it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes.
+  switch (device->get_api()) {
+    case reshade::api::device_api::d3d11: {
+      auto* texture = reinterpret_cast<ID3D11Resource*>(resource.handle);
+      if (desc.type == reshade::api::resource_type::texture_3d) {
+        D3D11_TEXTURE3D_DESC texture_desc = {};
+        static_cast<ID3D11Texture3D*>(texture)->GetDesc(&texture_desc);
+        return (texture_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) != 0u;
+      }
+      if (desc.type != reshade::api::resource_type::texture_2d) return false;
+      D3D11_TEXTURE2D_DESC texture_desc = {};
+      static_cast<ID3D11Texture2D*>(texture)->GetDesc(&texture_desc);
+      return (texture_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) != 0u;
+    }
+    case reshade::api::device_api::d3d12: {
+      // [OFFICIAL: ID3D12Resource::GetHeapProperties, D3D12_CPU_PAGE_PROPERTY] [OURS: write-combined pages count as well
+      // as write-back ones: the CPU maps and reads both, and what it wrote would miss a clone too]
+      D3D12_HEAP_PROPERTIES properties = {};
+      return SUCCEEDED(reinterpret_cast<ID3D12Resource*>(resource.handle)->GetHeapProperties(&properties, nullptr))
+             && properties.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    }
+    default:
+      return false;
+  }
+}
+
 inline reshade::api::resource CloneResource(
     const reshade::api::resource& resource,
     std::optional<utils::resource::ResourceInfo> resource_info = std::nullopt) {
@@ -353,6 +419,7 @@ inline reshade::api::resource CloneResource(
   }
   const bool is_vulkan = resource_info->device->get_api() == reshade::api::device_api::vulkan;
   if (is_buffer && !is_vulkan) return {0u};
+  if (IsCpuReadableTexture(resource_info->device, resource, resource_info->desc)) return {0u};
 
   auto new_desc = resource_info->desc;
   if (is_buffer) {
@@ -1054,15 +1121,17 @@ static void OnPresent(
   auto* data = renodx::utils::data::Get<EightBitCopyData>(swapchain->get_device());
   if (data == nullptr) return;
   const std::unique_lock lock(data->mutex);
-  if (data->drawn_source.handle != 0u) {
-    data->drawn_source = {0u};
-    data->drawn_dest = {0u};
-    return;
+  for (auto* state : {&data->to_eight_bit, &data->from_eight_bit}) {
+    if (state->drawn_source.handle != 0u) {
+      state->drawn_source = {0u};
+      state->drawn_dest = {0u};
+      continue;
+    }
+    state->readable_view.Reset();
+    state->readable.Reset();
+    state->target_view.Reset();
+    state->target.Reset();
   }
-  data->readable_view.Reset();
-  data->readable.Reset();
-  data->target_view.Reset();
-  data->target.Reset();
 }
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
@@ -1492,14 +1561,17 @@ inline void OnInitResourceInfo(renodx::utils::resource::ResourceInfo* resource_i
         private_data->resource_upgrade_finished.store(true, std::memory_order_release);
       }
 
-      // On the fly generation
-      resource_info->clone_target = found_target;
+      const bool is_cpu_readable = IsCpuReadableTexture(device, resource, desc);
+      if (!is_cpu_readable) {
+        // On the fly generation
+        resource_info->clone_target = found_target;
+      }
       // resource_info.initial_state = initial_state;
       resource_info->resource_tag = found_target->resource_tag;
       if (found_target->resource_tag != -1) {
         resource_info->resource_tag = found_target->resource_tag;
       }
-      if (!found_target->use_resource_view_hot_swap) {
+      if (!found_target->use_resource_view_hot_swap && !is_cpu_readable) {
         resource_info->clone_enabled = true;
         resource_info->clone_can_deactivate = false;
 #ifdef DEBUG_LEVEL_1
@@ -2692,89 +2764,112 @@ inline void OnAfterDestroy() {
   }
 }
 
-// D3D11 only copies within a format family, so an RGBA16F upgrade cannot be copied into an 8-bit (or 10-bit) texture of
-// the application (a screenshot or thumbnail read on the CPU). This draws it into a texture of the original format
-// instead, the same conversion the application's render target applied (D3D11.3 functional spec 3.2.3.6, FLOAT to
-// UNORM, and 3.2.3.8, FLOAT to SRGB), and returns that texture as the source of the copy. Null when the copy is of
-// another kind or the draw failed. reads_first_subresource: the copy reads subresource 0 alone, so the others need no draw.
-static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
-    reshade::api::command_list* cmd_list,
-    reshade::api::resource source,
-    reshade::api::resource upgraded_source,
-    const reshade::api::resource_desc& upgraded_desc,
-    reshade::api::resource dest,
-    const reshade::api::resource_desc& dest_desc,
-    bool reads_first_subresource) {
-  using Microsoft::WRL::ComPtr;
-
-  if (upgraded_desc.texture.format != reshade::api::format::r16g16b16a16_float
-      && upgraded_desc.texture.format != reshade::api::format::r16g16b16a16_typeless) {
-    return nullptr;
+// Whether the draws below convert a copy between an upgraded texture and one of the application's format.
+static bool HasConvertedCopy(
+    reshade::api::device* device,
+    reshade::api::format upgraded_format,
+    reshade::api::format format) {
+  if (upgraded_format != reshade::api::format::r16g16b16a16_float
+      && upgraded_format != reshade::api::format::r16g16b16a16_typeless) {
+    return false;
   }
-  const auto dest_family = utils::resource::FormatToTypeless(dest_desc.texture.format);
-  if (dest_family != reshade::api::format::r8g8b8a8_typeless
-      && dest_family != reshade::api::format::b8g8r8a8_typeless
-      && dest_family != reshade::api::format::b8g8r8x8_typeless
-      && dest_family != reshade::api::format::r10g10b10a2_typeless) {
-    return nullptr;
+  switch (utils::resource::FormatToTypeless(format)) {
+    case reshade::api::format::r8g8b8a8_typeless:
+    case reshade::api::format::b8g8r8a8_typeless:
+    case reshade::api::format::b8g8r8x8_typeless:
+    case reshade::api::format::r10g10b10a2_typeless:
+    case reshade::api::format::r11g11b10_float:
+      return device->get_api() == reshade::api::device_api::d3d11;
+    default:
+      return false;
   }
-  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
+}
 
-  reshade::api::device* device = nullptr;
+// The format an upgraded texture had, typed; other_format: that of the texture on the other side of its copy. Unknown when
+// the two are of different families: not upgraded, the application's own copy was invalid.
+static reshade::api::format FindOriginalFormat(reshade::api::resource upgraded, reshade::api::format other_format) {
+  const auto family = utils::resource::FormatToTypeless(other_format);
   auto original_format = reshade::api::format::unknown;
   std::vector<uint64_t> view_handles;
-  utils::resource::GetResourceInfo(source, [&](const utils::resource::ResourceInfo& info) {
-    device = info.device;
+  utils::resource::GetResourceInfo(upgraded, [&](const utils::resource::ResourceInfo& info) {
     if (info.is_swap_chain) {
       // [OURS: the back buffer's description holds the upgraded format and its original is not tracked here] The family
-      // of the copy's destination: a valid copy has the same one.
-      original_format = dest_family;
+      // of the copy's other side: a valid copy has the same one.
+      original_format = family;
     } else if (info.upgraded) {
       original_format = info.fallback_desc.texture.format;
     } else {
       original_format = info.desc.texture.format;
     }
-    if (original_format == dest_family) {
+    if (original_format == family) {
       view_handles.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
     }
   });
-  if (device == nullptr) return nullptr;
-  // Not upgraded: the application's own copy was invalid.
-  if (utils::resource::FormatToTypeless(original_format) != dest_family) return nullptr;
+  if (utils::resource::FormatToTypeless(original_format) != family) return reshade::api::format::unknown;
 
   // [OURS: no API names it] A typeless texture and a back buffer do not say how their texels are encoded, the
   // application's render target views do (their upgrades are float): as sRGB when every one of them is, else as UNORM
-  // (an application with both reads its own copy as UNORM). Not covered: a view made without a description on a swap
-  // chain of an _SRGB format, whose recorded format is the upgraded one; it is drawn as UNORM.
-  std::optional<bool> encodes_srgb;
+  // (an application with both reads its own copy as UNORM). A texture without one (filled by copies) is encoded as its
+  // shader views read it, by the same rule. Not covered: a view made without a description on a swap chain of an _SRGB
+  // format, whose recorded format is the upgraded one; it counts as UNORM.
+  std::optional<bool> target_is_srgb;
+  std::optional<bool> shader_is_srgb;
   for (const auto view_handle : view_handles) {
-    utils::resource::GetResourceViewInfo({view_handle}, [&encodes_srgb](const utils::resource::ResourceViewInfo& info) {
-      if (info.destroyed || info.usage != reshade::api::resource_usage::render_target) return;
+    utils::resource::GetResourceViewInfo({view_handle}, [&](const utils::resource::ResourceViewInfo& info) {
+      const bool is_target = info.usage == reshade::api::resource_usage::render_target;
+      if (info.destroyed || (!is_target && info.usage != reshade::api::resource_usage::shader_resource)) return;
       const bool is_upgraded = info.fallback_desc.format != reshade::api::format::unknown;
       const auto view_format = (is_upgraded ? info.fallback_desc.format : info.desc.format);
-      const bool is_srgb = reshade::api::format_to_default_typed(view_format, 0) != view_format;
-      encodes_srgb = is_srgb && encodes_srgb.value_or(true);
+      auto* is_srgb = (is_target ? &target_is_srgb : &shader_is_srgb);
+      *is_srgb = reshade::api::format_to_default_typed(view_format, 0) != view_format && is_srgb->value_or(true);
     });
   }
+  const bool is_srgb = target_is_srgb.value_or(shader_is_srgb.value_or(false));
+  return reshade::api::format_to_default_typed(original_format, (is_srgb ? 1 : -1));
+}
 
-  auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
-  if (data == nullptr) return nullptr;
+struct ConvertedCopy {
+  // The converting function, for the log.
+  const char* name;
+  // The application's textures of the copy.
+  reshade::api::resource source;
+  reshade::api::resource dest;
+  // Where the source's picture is: the source or its clone.
+  reshade::api::resource read_source;
+  reshade::api::resource_desc read_desc;
+  reshade::api::format dest_format;
+  // Typed: as what the source is read and the target drawn.
+  reshade::api::format read_format;
+  reshade::api::format target_format;
+  // The copy reads subresource 0 alone, so the others need no draw.
+  bool reads_first_subresource;
+};
 
-  auto* native_device = reinterpret_cast<ID3D11Device*>(device->get_native());
+// Draws the source of an application's copy into a texture of the target format, which is then the source of the copy.
+// Null when that failed.
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
+    reshade::api::command_list* cmd_list,
+    EightBitCopyData* data,
+    ConvertedCopyState* state,
+    const ConvertedCopy& copy) {
+  using Microsoft::WRL::ComPtr;
+
+  const auto& read_desc = copy.read_desc;
+  auto* native_device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   const std::unique_lock lock(data->mutex);
 
   const auto log_once = [&](bool* logged, reshade::log::level level, const std::string& prefix) {
     if (std::exchange(*logged, true)) return;
     std::stringstream s;
-    s << "utils::resource::upgrade::DrawToEightBit(" << prefix;
-    s << upgraded_desc.texture.format << " => " << dest_desc.texture.format;
+    s << "utils::resource::upgrade::" << copy.name << "(" << prefix;
+    s << read_desc.texture.format << " => " << copy.dest_format;
     s << ")";
     reshade::log::message(level, s.str().c_str());
   };
   const auto refuse = [&](const std::string& reason) -> ComPtr<ID3D11Texture2D> {
-    if (data->logged_failure) return nullptr;
-    log_once(&data->logged_failure, reshade::log::level::warning, "failed: " + reason + ", ");
+    if (state->logged_failure) return nullptr;
+    log_once(&state->logged_failure, reshade::log::level::warning, "failed: " + reason + ", ");
     return nullptr;
   };
   const auto fail = [&](const char* step, HRESULT result) {
@@ -2787,11 +2882,11 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
     return std::memcmp(&texture_desc, &desc, sizeof(desc)) == 0;
   };
 
-  if (upgraded_desc.type != reshade::api::resource_type::texture_2d || upgraded_desc.texture.depth_or_layers != 1u) {
+  if (read_desc.type != reshade::api::resource_type::texture_2d || read_desc.texture.depth_or_layers != 1u) {
     return refuse("a texture array or volume");
   }
-  if (upgraded_desc.texture.samples != 1u) return refuse("a multisampled texture");
-  if (upgraded_desc.texture.levels != 1u && !reads_first_subresource) return refuse("mips past the first");
+  if (read_desc.texture.samples != 1u) return refuse("a multisampled texture");
+  if (read_desc.texture.levels != 1u && !copy.reads_first_subresource) return refuse("mips past the first");
 
   if (data->vertex_shader == nullptr) {
     const auto result = native_device->CreateVertexShader(
@@ -2811,36 +2906,35 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
   }
 
   const D3D11_TEXTURE2D_DESC readable_desc = {
-      .Width = upgraded_desc.texture.width,
-      .Height = upgraded_desc.texture.height,
+      .Width = read_desc.texture.width,
+      .Height = read_desc.texture.height,
       .MipLevels = 1u,
       .ArraySize = 1u,
-      .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+      .Format = static_cast<DXGI_FORMAT>(copy.read_format),
       .SampleDesc = {.Count = 1u},
       .Usage = D3D11_USAGE_DEFAULT,
       .BindFlags = D3D11_BIND_SHADER_RESOURCE,
   };
-  if (!has_desc(data->readable.Get(), readable_desc)) {
-    data->readable_view.Reset();
-    auto result = native_device->CreateTexture2D(&readable_desc, nullptr, data->readable.ReleaseAndGetAddressOf());
+  if (!has_desc(state->readable.Get(), readable_desc)) {
+    state->readable_view.Reset();
+    auto result = native_device->CreateTexture2D(&readable_desc, nullptr, state->readable.ReleaseAndGetAddressOf());
     if (FAILED(result)) return fail("CreateTexture2D", result);
-    result = native_device->CreateShaderResourceView(data->readable.Get(), nullptr, data->readable_view.GetAddressOf());
+    result = native_device->CreateShaderResourceView(state->readable.Get(), nullptr, state->readable_view.GetAddressOf());
     if (FAILED(result)) {
-      data->readable.Reset();
+      state->readable.Reset();
       return fail("CreateShaderResourceView", result);
     }
   }
   auto target_desc = readable_desc;
-  target_desc.Format = static_cast<DXGI_FORMAT>(
-      reshade::api::format_to_default_typed(original_format, (encodes_srgb.value_or(false) ? 1 : -1)));
+  target_desc.Format = static_cast<DXGI_FORMAT>(copy.target_format);
   target_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-  if (!has_desc(data->target.Get(), target_desc)) {
-    data->target_view.Reset();
-    auto result = native_device->CreateTexture2D(&target_desc, nullptr, data->target.ReleaseAndGetAddressOf());
+  if (!has_desc(state->target.Get(), target_desc)) {
+    state->target_view.Reset();
+    auto result = native_device->CreateTexture2D(&target_desc, nullptr, state->target.ReleaseAndGetAddressOf());
     if (FAILED(result)) return fail("CreateTexture2D", result);
-    result = native_device->CreateRenderTargetView(data->target.Get(), nullptr, data->target_view.GetAddressOf());
+    result = native_device->CreateRenderTargetView(state->target.Get(), nullptr, state->target_view.GetAddressOf());
     if (FAILED(result)) {
-      data->target.Reset();
+      state->target.Reset();
       return fail("CreateRenderTargetView", result);
     }
   }
@@ -2888,10 +2982,10 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
       static_cast<UINT>(previous_targets.size()), previous_targets.data(), previous_depth_stencil_view.GetAddressOf(),
       0u, unordered_access_view_slots, previous_unordered_access_views.data());
 
-  // Drawn from a copy: a source that is still bound for output cannot be a shader resource.
+  // Drawn from a copy: a source that is still bound for output, or a staging one, cannot be a shader resource.
   context->CopySubresourceRegion(
-      data->readable.Get(), 0u, 0u, 0u, 0u, reinterpret_cast<ID3D11Resource*>(upgraded_source.handle), 0u, nullptr);
-  context->OMSetRenderTargets(1u, data->target_view.GetAddressOf(), nullptr);
+      state->readable.Get(), 0u, 0u, 0u, 0u, reinterpret_cast<ID3D11Resource*>(copy.read_source.handle), 0u, nullptr);
+  context->OMSetRenderTargets(1u, state->target_view.GetAddressOf(), nullptr);
   context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
   context->OMSetDepthStencilState(nullptr, 0u);
   context->RSSetState(nullptr);
@@ -2908,7 +3002,7 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
   context->DSSetShader(nullptr, nullptr, 0u);
   context->GSSetShader(nullptr, nullptr, 0u);
   context->PSSetShader(data->pixel_shader.Get(), nullptr, 0u);
-  context->PSSetShaderResources(0u, 1u, data->readable_view.GetAddressOf());
+  context->PSSetShaderResources(0u, 1u, state->readable_view.GetAddressOf());
   context->Draw(3u, 0u);
 
   // The unordered access views start after the last bound render target.
@@ -2945,14 +3039,115 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
   context->PSSetShader(previous_pixel_shader.Get(), nullptr, 0u);
   context->PSSetShaderResources(0u, 1u, previous_view.GetAddressOf());
 
-  data->drawn_source = source;
-  data->drawn_dest = dest;
-  log_once(&data->logged_copy, reshade::log::level::info, "");
-  return data->target;
+  state->drawn_source = copy.source;
+  state->drawn_dest = copy.dest;
+  log_once(&state->logged_copy, reshade::log::level::info, "");
+  return state->target;
 }
 
-// Whether the frame's last copy drawn by DrawToEightBit was this one: the mark of a one-frame trace, whose own callback
-// runs after OnCopyResource / OnCopyTextureRegion.
+// D3D11 only copies within a format family, so an RGBA16F upgrade cannot be copied into an 8-bit (10-bit, R11G11B10)
+// texture of the application (a screenshot or thumbnail read on the CPU). This draws it into a texture of the original
+// format instead, the same conversion the application's render target applied (D3D11.3 functional spec 3.2.3.6, FLOAT to
+// UNORM, 3.2.3.8, FLOAT to SRGB, and 3.2.2, FLOAT to a smaller one), and returns that texture as the source of the copy.
+// Null when the copy is of another kind or the draw failed.
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
+    reshade::api::command_list* cmd_list,
+    reshade::api::resource source,
+    reshade::api::resource upgraded_source,
+    const reshade::api::resource_desc& upgraded_desc,
+    reshade::api::resource dest,
+    const reshade::api::resource_desc& dest_desc,
+    bool reads_first_subresource) {
+  auto* device = cmd_list->get_device();
+  if (!HasConvertedCopy(device, upgraded_desc.texture.format, dest_desc.texture.format)) return nullptr;
+  const auto original_format = FindOriginalFormat(source, dest_desc.texture.format);
+  if (original_format == reshade::api::format::unknown) return nullptr;
+  auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
+  if (data == nullptr) return nullptr;
+  return DrawConvertedCopy(
+      cmd_list,
+      data,
+      &data->to_eight_bit,
+      {
+          .name = "DrawToEightBit",
+          .source = source,
+          .dest = dest,
+          .read_source = upgraded_source,
+          .read_desc = upgraded_desc,
+          .dest_format = dest_desc.texture.format,
+          .read_format = reshade::api::format::r16g16b16a16_float,
+          .target_format = original_format,
+          .reads_first_subresource = reads_first_subresource,
+      });
+}
+
+// The mirror of DrawToEightBit: the application's copy out of a CPU-readable texture, which never gets a clone, into an
+// upgraded one (a picture that went through it or that the CPU wrote). The texels are read in the upgraded texture's
+// original format, the same conversion the application's views applied (D3D11.3 functional spec 3.2.3.5, UNORM to FLOAT,
+// and 3.2.3.7, SRGB to FLOAT).
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawFromEightBit(
+    reshade::api::command_list* cmd_list,
+    reshade::api::resource source,
+    const reshade::api::resource_desc& source_desc,
+    reshade::api::resource dest,
+    const reshade::api::resource_desc& upgraded_desc,
+    bool reads_first_subresource) {
+  auto* device = cmd_list->get_device();
+  if (!HasConvertedCopy(device, upgraded_desc.texture.format, source_desc.texture.format)) return nullptr;
+  if (!IsCpuReadableTexture(device, source, source_desc)) return nullptr;
+  const auto original_format = FindOriginalFormat(dest, source_desc.texture.format);
+  if (original_format == reshade::api::format::unknown) return nullptr;
+  auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
+  if (data == nullptr) return nullptr;
+  return DrawConvertedCopy(
+      cmd_list,
+      data,
+      &data->from_eight_bit,
+      {
+          .name = "DrawFromEightBit",
+          .source = source,
+          .dest = dest,
+          .read_source = source,
+          .read_desc = source_desc,
+          .dest_format = upgraded_desc.texture.format,
+          .read_format = original_format,
+          .target_format = reshade::api::format::r16g16b16a16_float,
+          .reads_first_subresource = reads_first_subresource,
+      });
+}
+
+// Names a copy between a CPU-readable texture and an upgraded one that neither draw above converts, with the formats it
+// would need: one warning a reason (a draw that failed has its own).
+static void LogUnconvertedCopy(
+    reshade::api::device* device,
+    reshade::api::resource source,
+    const reshade::api::resource_desc& source_desc,
+    reshade::api::format source_format,
+    reshade::api::resource dest,
+    const reshade::api::resource_desc& dest_desc,
+    reshade::api::format dest_format) {
+  static std::atomic<bool> logged_api = false;
+  static std::atomic<bool> logged_format = false;
+  const bool is_d3d11 = device->get_api() == reshade::api::device_api::d3d11;
+  auto* logged = (is_d3d11 ? &logged_format : &logged_api);
+  if (logged->load(std::memory_order_relaxed)) return;
+  const bool is_read_back = IsCpuReadableTexture(device, dest, dest_desc);
+  if (!is_read_back && !IsCpuReadableTexture(device, source, source_desc)) return;
+  const auto format = (is_read_back ? dest_desc : source_desc).texture.format;
+  if (HasConvertedCopy(device, (is_read_back ? source_format : dest_format), format)) return;
+  if (FindOriginalFormat((is_read_back ? source : dest), format) == reshade::api::format::unknown) return;
+  if (logged->exchange(true)) return;
+  std::stringstream s;
+  s << "utils::resource::upgrade::LogUnconvertedCopy(";
+  s << "CPU-readable " << (is_read_back ? "destination" : "source") << ", ";
+  s << source_format << " => " << dest_format;
+  s << (is_d3d11 ? ", no conversion for these formats" : ", converted on Direct3D 11 alone");
+  s << ")";
+  reshade::log::message(reshade::log::level::warning, s.str().c_str());
+}
+
+// Whether the frame's last copy drawn by DrawToEightBit or by DrawFromEightBit was this one: the mark of a one-frame
+// trace, whose own callback runs after OnCopyResource / OnCopyTextureRegion.
 inline bool IsDrawnToEightBit(
     reshade::api::device* device,
     reshade::api::resource source,
@@ -2960,7 +3155,9 @@ inline bool IsDrawnToEightBit(
   auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
   if (data == nullptr) return false;
   const std::shared_lock lock(data->mutex);
-  return data->drawn_source == source && data->drawn_dest == dest;
+  return std::ranges::any_of(std::array{&data->to_eight_bit, &data->from_eight_bit}, [&](const auto* state) {
+    return state->drawn_source == source && state->drawn_dest == dest;
+  });
 }
 
 inline bool OnCopyResource(
@@ -3015,7 +3212,8 @@ inline bool OnCopyResource(
 
   auto* shared_data = shared.data;
   if (!can_be_copied && shared_data->use_auto_cloning) {
-    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), source, source_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyResource(";
@@ -3052,7 +3250,8 @@ inline bool OnCopyResource(
         });
       }
     }
-    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), dest, dest_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyResource(";
@@ -3150,11 +3349,16 @@ inline bool OnCopyResource(
     cmd_list->copy_resource(source_new, dest_new);
     return true;
   }
-  if (const auto eight_bit = DrawToEightBit(cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, false);
-      eight_bit != nullptr) {
-    cmd_list->copy_resource({reinterpret_cast<uintptr_t>(eight_bit.Get())}, dest_new);
+  auto converted = DrawToEightBit(cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, false);
+  if (converted == nullptr) {
+    converted = DrawFromEightBit(cmd_list, source, source_desc_new, dest, dest_desc_new, false);
+  }
+  if (converted != nullptr) {
+    cmd_list->copy_resource({reinterpret_cast<uintptr_t>(converted.Get())}, dest_new);
     return true;
   }
+  LogUnconvertedCopy(
+      cmd_list->get_device(), source, source_desc, source_desc_new.texture.format, dest, dest_desc, dest_desc_new.texture.format);
 
   // Mismatched (don't copy);
 #ifdef DEBUG_LEVEL_2
@@ -3984,7 +4188,8 @@ inline bool OnResolveTextureRegion(
 
   auto* shared_data = shared.data;
   if (!can_be_resolved && shared_data->use_auto_cloning) {
-    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), source, source_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnResolveTextureRegion(";
@@ -4021,7 +4226,8 @@ inline bool OnResolveTextureRegion(
         });
       }
     }
-    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), dest, dest_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnResolveTextureRegion(";
@@ -4276,7 +4482,8 @@ inline bool OnCopyTextureRegion(
 
   auto* shared_data = shared.data;
   if (!can_be_copied && shared_data->use_auto_cloning) {
-    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!source_clone_enabled && source_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), source, source_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyTextureRegion(";
@@ -4313,7 +4520,8 @@ inline bool OnCopyTextureRegion(
         });
       }
     }
-    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format) {
+    if (!destination_clone_enabled && dest_desc.texture.format != shared_data->auto_upgrade_target.new_format
+        && !IsCpuReadableTexture(cmd_list->get_device(), dest, dest_desc)) {
 #ifdef DEBUG_LEVEL_0
       std::stringstream s;
       s << "utils::resource::upgrade::OnCopyTextureRegion(";
@@ -4401,14 +4609,19 @@ inline bool OnCopyTextureRegion(
     cmd_list->copy_texture_region(source_new, source_subresource, source_box, dest_new, dest_subresource, dest_box, filter);
     return true;
   }
-  if (const auto eight_bit = DrawToEightBit(
-          cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
-      eight_bit != nullptr) {
+  auto converted = DrawToEightBit(
+      cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
+  if (converted == nullptr) {
+    converted = DrawFromEightBit(cmd_list, source, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
+  }
+  if (converted != nullptr) {
     cmd_list->copy_texture_region(
-        {reinterpret_cast<uintptr_t>(eight_bit.Get())}, source_subresource, source_box,
+        {reinterpret_cast<uintptr_t>(converted.Get())}, source_subresource, source_box,
         dest_new, dest_subresource, dest_box, filter);
     return true;
   }
+  LogUnconvertedCopy(
+      cmd_list->get_device(), source, source_desc, source_desc_new.texture.format, dest, dest_desc, dest_desc_new.texture.format);
   // Mismatched (don't copy);
 
 #ifdef DEBUG_LEVEL_1

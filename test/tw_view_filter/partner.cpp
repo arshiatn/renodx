@@ -10,6 +10,11 @@ extern "C" __declspec(dllexport) void PartnerAttach(bool read) {
   test::upgrade::Use(DLL_PROCESS_ATTACH);
 }
 
+// Before PartnerAttach: the module asks for erase.
+extern "C" __declspec(dllexport) void PartnerAskErase() {
+  test::res::use_resource_erase = true;
+}
+
 extern "C" __declspec(dllexport) void PartnerDetach() {
   test::upgrade::Use(DLL_PROCESS_DETACH);
 }

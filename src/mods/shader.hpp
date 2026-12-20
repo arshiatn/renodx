@@ -218,7 +218,8 @@ static auto minimum_constant_buffer_stages = reshade::api::shader_stage::pixel |
 // and a driver that does not rename it waits for the GPU each time. On, the injection is bound from the add-on's own
 // buffers on the immediate context (PushNativeD3D11Injection) and uploaded only when its bytes change. On takes effect at
 // once; off only on a device that never used it: the device that did keeps it until its end (ReShade's buffer, idle
-// meanwhile, came back no longer renamed by NVIDIA's driver: a GPU wait every frame).
+// meanwhile, came back no longer renamed by NVIDIA's driver: one ~33 ms GPU wait a frame, +47 ms a frame, measured in
+// Attila's test batch 2b, commit 29db74221).
 static std::atomic_bool use_native_d3d11_injection = false;
 
 namespace internal {
@@ -227,6 +228,9 @@ namespace internal {
 // to a new one while the GPU may still read the next (up to NATIVE_INJECTION_BUFFERS; then that one is discarded anyway:
 // still correct, the driver renames or waits). It follows one D3D11 device: a push from another rebuilds it. A b13 reader
 // that did not push itself (no on_inject, or a save/restore around an upload) can see an earlier push's buffer.
+// [OFFICIAL: ReShade's push_constants, one dynamic buffer a slot with Map(WRITE_DISCARD) every push,
+// external/reshade/source/d3d11/d3d11_impl_command_list.cpp] [OURS: the ring, an upload only when the bytes change: the
+// waits above; test/tw_injection_buffers].
 constexpr size_t NATIVE_INJECTION_BUFFERS = 8;
 struct NativeInjectionBuffer {
   Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;

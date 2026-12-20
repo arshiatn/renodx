@@ -225,6 +225,7 @@ static cross_addon::Shared<BindCacheData> bind_cache;
 static thread_local std::unique_ptr<BindCacheTable> bind_cache_table;
 static bool bind_cache_token = false;     // this module's token is in BindCacheData::modules
 static bool bind_cache_checking = false;  // this module opted in: it checks the writers at init_device and present
+static std::atomic_size_t bind_cache_seen_phase = 0u;  // the self-check phase after this module's last present
 // RENODX_PIPELINE_MEMO_CHECK=1: the handler module's counts (plain loads and stores: a check mode for tests and runs).
 static std::atomic_uint32_t bind_cache_hits = 0u;
 static std::atomic_uint32_t bind_cache_misses = 0u;
@@ -1192,7 +1193,16 @@ static void OnBindCachePresent(
     uint32_t dirty_rect_count,
     const reshade::api::rect* dirty_rects) {
   if (auto* cache = internal::bind_cache.data; cache != nullptr) {
-    cache->self_check_phase.fetch_add(1u, std::memory_order_relaxed);
+    // One step a present, whatever the number of checking modules (a step each would leave indices out of the
+    // self-check: every second one with two): the first module steps from the phase all of them saw at the last present,
+    // the others find it moved and only follow. A present of any swap chain is a step: a game that draws in only one of
+    // two chains' turns sees every second phase, so half the indices. [OURS: the event handler module alone, the usual
+    // election here, need not be a checking one]
+    size_t phase = internal::bind_cache_seen_phase.load(std::memory_order_relaxed);
+    if (cache->self_check_phase.compare_exchange_strong(phase, phase + 1u, std::memory_order_relaxed)) {
+      ++phase;
+    }
+    internal::bind_cache_seen_phase.store(phase, std::memory_order_relaxed);
   }
   CheckBindCacheWriters();
 }

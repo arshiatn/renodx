@@ -8,7 +8,7 @@
 #include <array>
 #include <cstdint>
 
-// The draw of resource_upgrade.hpp's DrawToEightBit, precompiled: utilities have no shader build step.
+// The draw of resource_upgrade.hpp's DrawConvertedCopy, precompiled: utilities have no shader build step.
 // fxc /T vs_4_0 (ps_4_0) /E main /O3 /Qstrip_reflect /Qstrip_debug of:
 //
 //   float4 main(uint id : SV_VertexID) : SV_POSITION {

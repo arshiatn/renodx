@@ -20,7 +20,6 @@
 #include <shared_mutex>
 #include <span>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,17 +28,19 @@
 
 #include "./command_action.hpp"
 #include "./cross_addon.hpp"
+#include "./data.hpp"
 #include "./pipeline.hpp"
 #include "./platform.hpp"
 #include "./shader.hpp"
 #include "./state.hpp"
 
-// Opt-in fast dispatch of command_action's draw, indexed draw and dispatch commands (the Total War add-ons turn it on;
-// every other module keeps RunCallbacks). RunCallbacks recomputes, on every command, which callbacks the bound
-// pipelines have: five bound-slot reads, a registrations_by_pipeline_handle lookup under its shared lock per bound
-// pipeline, every command-wide callback called. This keeps the answer per command list: what each pipeline brings to
-// its slot, resolved at its first bind, and each command type's command-wide callbacks with their gates, both until the
-// registrations, the modules or the gates change (the epoch); a command reads its slots and combines only what changed.
+// Opt-in fast dispatch of command_action's draw, indexed draw and dispatch commands (on in the add-ons that call
+// twattila::draw_dispatch::Use; every other module keeps RunCallbacks). RunCallbacks recomputes, on every command, which
+// callbacks the bound pipelines have: five bound-slot reads, a registrations_by_pipeline_handle lookup under its shared
+// lock per bound pipeline, every command-wide callback called. This keeps the answer per command list: what each
+// pipeline brings to its slot, resolved at its first bind, and each command type's command-wide callbacks with their
+// gates, both until the registrations, the modules or the gates change (the epoch); a command reads its slots and
+// combines only what changed.
 // A command-wide callback with a gate (SetGate) is called only when its gate says it can act. Everything else is
 // RunCallbacks' order and semantics, which the replay oracle (tools/tw/draw_redesign) and test/tw_draw_dispatch
 // compare decision for decision. command_action's OfferOrRunCallbacks offers each command (Use sets its hook).
@@ -52,10 +53,12 @@
 //   (global_callbacks_by_command_type). Every change to them bumps the epoch, which drops what the caches hold:
 //   command_action's OnInitPipeline / OnDestroyPipeline / RegisterCallback (command-wide) / UnregisterCallback in every
 //   module that opted in, also after its detach (command_action::internal::on_registrations_changed stays set). A
-//   module without the opt-in doesn't bump it:
-//   while one is attached to command_action, every command takes RunCallbacks; when the attached modules change, the
-//   caches resolve everything again (module signature). Registrations, like today, must not change while a command
-//   dispatches.
+//   module without the opt-in doesn't bump it: while one is attached to command_action, every command takes
+//   RunCallbacks; when the attached modules change, the caches resolve everything again (module signature). Left open:
+//   an Unregister such a module makes after its command_action detach is seen by neither, and the caches keep what they
+//   borrowed. No command runs then only because ReShade unloads its add-ons together, after the last device
+//   (external/reshade/source/addon_manager.cpp unload_addons). Registrations, like today, must not change while a
+//   command dispatches.
 namespace renodx::utils::command_action::fast {
 
 // When a command-wide callback (Register without a shader hash) can act. A gate may only leave out calls that would
@@ -94,6 +97,23 @@ constexpr std::array SLOT_STAGES = {
     reshade::api::pipeline_stage::compute_shader,
 };
 constexpr size_t COMPUTE_SLOT = 5u;
+
+// Run handles a callback's result as RunCallbacks does (a copy of its run_registration_list and of its replay, post and
+// finalize part). A field added, removed or moved means RunCallbacks changed: carry the change over to Run, then run
+// test/tw_draw_dispatch. The asserts pin that copy, not the ABI: add-ons built apart call each other's callbacks through
+// command_action's SharedData, so a changed CallbackResult also needs a new uuid there.
+using PinnedResult = CallbackResult<CommandContext<DrawArguments>>;
+static_assert(sizeof(PinnedResult) == 4u * sizeof(void*)
+              && offsetof(PinnedResult, post_callback) == 0u
+              && offsetof(PinnedResult, post_data) == sizeof(void*)
+              && offsetof(PinnedResult, bypass) == 2u * sizeof(void*)
+              && offsetof(PinnedResult, replay) == (2u * sizeof(void*)) + 1u
+              && offsetof(PinnedResult, finalize_callback) == 3u * sizeof(void*));
+// The number of fields: a third bool would fit in the padding behind the first two.
+static_assert([] {
+  const auto [post_callback, post_data, bypass, replay, finalize_callback] = PinnedResult{};
+  return post_callback == nullptr && post_data == nullptr && !bypass && !replay && finalize_callback == nullptr;
+}());
 
 struct GateEntry {
   const void* callback = nullptr;  // command_action::internal::CALLBACK_IDENTITY of the gated callback
@@ -172,10 +192,10 @@ struct CommandListCache {
 
 // This module's private-data key: a fixed prefix and the module's token, so a module never reads another's cache.
 static std::array<uint8_t, 16> cache_guid = {};
-static std::mutex caches_mutex;  // caches: a list's first command, its destroy, the detach
 // What the log last said of the opt-in of every attached module (fast::Use said "on").
 static std::atomic_bool logged_all_opted_in = true;
-static std::unordered_map<reshade::api::command_list*, std::unique_ptr<CommandListCache>> caches;
+// Written at a list's first command, its destroy and the detach; the cache's own address never moves.
+static data::ParallelFlatHashMap<reshade::api::command_list*, std::unique_ptr<CommandListCache>, std::shared_mutex> caches;
 
 inline void BumpEpoch() {
   if (shared.data != nullptr) {
@@ -189,7 +209,6 @@ inline void OnDestroyCommandList(reshade::api::command_list* cmd_list) {
   cmd_list->get_private_data(cache_guid.data(), &value);
   if (value == 0u) return;
   cmd_list->set_private_data(cache_guid.data(), 0u);
-  const std::unique_lock lock(caches_mutex);
   caches.erase(cmd_list);
 }
 
@@ -218,10 +237,7 @@ bool Run(CommandContext<Arguments>* context, bool* skip) {
     auto made = std::make_unique<CommandListCache>();
     made->d3d11 = (cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11);
     cache = made.get();
-    {
-      const std::unique_lock lock(caches_mutex);
-      caches.insert_or_assign(cmd_list, std::move(made));
-    }
+    caches.insert_or_assign(cmd_list, std::move(made));
     cmd_list->set_private_data(cache_guid.data(), reinterpret_cast<uintptr_t>(cache));
   }
   if (!cache->d3d11) return false;
@@ -234,6 +250,9 @@ bool Run(CommandContext<Arguments>* context, bool* skip) {
   // Everything again when the epoch moved or the modules attached to command_action changed (the sum of the active
   // module records' addresses): whether every one of them opted in, the gates, each command type's command-wide
   // callbacks with their gates; the pipelines' resolutions dropped, every slot read.
+  // `active` and `next` are plain fields, written at a module's attach and detach. The walk reads them without a lock:
+  // records are never freed, and the attach and detach run in an add-on's DllMain (under the loader lock), which ReShade
+  // enters before the first device and after the last. Atomics would change a layout that add-ons built apart share.
   uintptr_t module_signature = 0u;
   for (const auto* module = action_control->modules; module != nullptr; module = module->next) {
     if (module->active) {
@@ -527,8 +546,7 @@ bool Run(CommandContext<Arguments>* context, bool* skip) {
 // Gates a command-wide callback of this module on the fast dispatch (RunCallbacks ignores gates). Pair with ClearGate
 // before the module unloads.
 template <typename Callback>
-inline void SetGate(const Callback& callback, const Gate& gate) {
-  (void)callback;
+inline void SetGate(const Callback& /*callback*/, const Gate& gate) {
   internal::shared.RegisterModule();
   auto* data = internal::shared.data;
   if (data == nullptr) return;
@@ -553,8 +571,7 @@ inline void SetGate(const Callback& callback, const Gate& gate) {
 }
 
 template <typename Callback>
-inline void ClearGate(const Callback& callback) {
-  (void)callback;
+inline void ClearGate(const Callback& /*callback*/) {
   auto* data = internal::shared.data;
   if (data == nullptr) return;
   const void* const callback_identity = &command_action::internal::CALLBACK_IDENTITY<std::remove_cvref_t<Callback>>;
@@ -593,10 +610,21 @@ inline void Use(DWORD fdw_reason) {
       if (slot.handle != nullptr) {
         ::CloseHandle(slot.handle);
       }
-      if (internal::action_control == nullptr) return;
+      // Both lines say "off": tools/tw/check_logs.py fails a run on it (a CPU measurement would show no gain).
+      if (internal::action_control == nullptr) {
+        reshade::log::message(reshade::log::level::warning,
+                              "utils::command_action fast dispatch off: command_action is not attached yet (attach it first); every "
+                              "command takes RunCallbacks.");
+        return;
+      }
       internal::shared.RegisterModule();
       auto* data = internal::shared.data;
-      if (data == nullptr) return;
+      if (data == nullptr) {
+        reshade::log::message(reshade::log::level::warning,
+                              "utils::command_action fast dispatch off: its shared block could not be opened; every command takes "
+                              "RunCallbacks.");
+        return;
+      }
       bool table_full = false;
       {
         const std::unique_lock lock(data->mutex);
@@ -607,7 +635,7 @@ inline void Use(DWORD fdw_reason) {
       }
       // Out of room the module stays without the opt-in: attached to command_action but not here, it turns the fast
       // dispatch off for every module (RunCallbacks: correct, only slower). MAX_MODULES is part of SharedData's layout
-      // (a new size needs a new uuid). The detach finds no opt-in, so the registration is balanced here.
+      // (a new size needs a new uuid).
       if (table_full) {
         reshade::log::message(reshade::log::level::warning,
                               "utils::command_action fast dispatch: all module slots taken, this module stays without the fast dispatch (off for all).");
@@ -630,7 +658,12 @@ inline void Use(DWORD fdw_reason) {
     }
     case DLL_PROCESS_DETACH: {
       auto* data = internal::shared.data;
-      if (data == nullptr || command_action::internal::fast_run_callbacks<DrawArguments> == nullptr) return;
+      if (data == nullptr) return;
+      if (command_action::internal::fast_run_callbacks<DrawArguments> == nullptr) {
+        // Never opted in (refused at the attach): a SetGate since has registered the module all the same.
+        internal::shared.UnregisterModule();
+        return;
+      }
       command_action::internal::fast_run_callbacks<DrawArguments> = nullptr;
       command_action::internal::fast_run_callbacks<DrawIndexedArguments> = nullptr;
       command_action::internal::fast_run_callbacks<DispatchArguments> = nullptr;
@@ -638,13 +671,11 @@ inline void Use(DWORD fdw_reason) {
       // Unregister after command_action's detach, as resource_upgrade's in swapchain::Use(DETACH)), and the other
       // opted-in modules' caches must see that. BumpEpoch touches only the process-shared block, which outlives the module.
       reshade::unregister_event<reshade::addon_event::destroy_command_list>(internal::OnDestroyCommandList);
-      {
-        const std::unique_lock lock(internal::caches_mutex);
-        for (const auto& [cmd_list, cache] : internal::caches) {
-          cmd_list->set_private_data(internal::cache_guid.data(), 0u);
-        }
-        internal::caches.clear();
-      }
+      internal::caches.for_each([](const auto& entry) {
+        const auto& [cmd_list, cache] = entry;
+        cmd_list->set_private_data(internal::cache_guid.data(), 0u);
+      });
+      internal::caches.clear();
       {
         const std::unique_lock lock(data->mutex);
         const auto modules = std::span(data->modules.data(), data->module_count);
