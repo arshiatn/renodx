@@ -109,6 +109,16 @@
 //      pixels; C, D, F non-finite on >= 99 % of the camera pixels.
 //   S6 frame 2: this tree's history and results finite everywhere. CONTROL base: C, D, F's frame-2 result non-finite on
 //      >= 99 % of the camera pixels.
+// The word (motion.hlsli MotionWord), four quarters of the screen: a mover known (the drawn depth 0.5), a standing object (it writes
+// depth 0: its own draw says it stands), one not known in its draw (-0.5) and one not known drawn again (-0.5 in the
+// texel), the last two with a motion in the targets that is not the camera's. Bars, set before any data (12-20 06:0x):
+//   S7 our TAA where a passer stood last frame (its distance 0.4, the surface's 1.5: uncovered): standing and not known
+//      bit-equal to the base (the camera's motion, the distance test: less history), known bit-equal to the base without its
+//      distance test. CONTROLS: the line before 12-20 (the word only told "none" apart): both not-known quarters differ from
+//      the base on >= 99 %; the standing object as it was before 12-20 (known, its motion the camera's): differs on >= 99 % of
+//      the pixels whose past lies on the screen (the others take this frame's colour either way).
+//   S8 aa_dlaa_prepare, both bindings: known the drawn halves; standing and not known bit-equal to the output without any
+//      object motion (the precise camera's). CONTROL: that line: both not-known quarters differ on >= 99 %.
 //
 // tests.exe <twattila folder> <base twattila folder> <TAA base twattila folder> <folder with .cso> [...]: the byte gate over
 // those folders, then the value rows and smokes; exit 0 only when this tree passes every bar and every CONTROL fails as
@@ -1668,6 +1678,109 @@ static void TaaSmoke(const TaaShader& tree, const TaaShader& base, const TaaShad
   }
 }
 
+// The word's readers: S7 and S8 (`*_before`: with the line before 12-20).
+static void WordRows(const TaaShader& taa, const TaaShader& taa_base, const TaaShader& taa_base_untested, const TaaShader& taa_before, const Prepare& prepare,
+                     const Prepare& prepare_before, ID3D11ShaderResourceView* scene_depth) {
+  std::printf("The word's rows: quarters known / standing / not known in the draw / not known drawn again\n");
+  const size_t pixels = size_t{W} * H;
+  constexpr std::array<float, 2> OBJECT = {3.f, -2.f};
+  const TaaCase& seen = TAA_CASES[0];  // last frame's w 1.5: the camera's motion not 0
+  const auto quarter = [](size_t pixel) { return (pixel % W) * 4 / W; };
+  const auto targets = [&](bool standing_known) {
+    std::vector<uint16_t> motion(pixels * 2, 0);
+    std::vector<float> depth(pixels, 0.f);
+    std::vector<uint32_t> texels(pixels * 2, 0u);
+    for (size_t pixel = 0; pixel < pixels; ++pixel) {
+      const size_t part = quarter(pixel);
+      const std::array<uint16_t, 2> halves = {Half(OBJECT[0]), Half(OBJECT[1])};
+      if (part == 0 || part == 2) {
+        std::ranges::copy(halves, motion.begin() + std::ptrdiff_t(2 * pixel));
+        depth[pixel] = (part == 0 ? SCENE_DEPTH : -SCENE_DEPTH);
+      } else if (part == 3) {
+        texels[2 * pixel] = uint32_t{halves[0]} | (uint32_t{halves[1]} << 16);
+        texels[2 * pixel + 1] = std::bit_cast<uint32_t>(-SCENE_DEPTH);
+      } else if (standing_known) {
+        // The camera's own motion, to where the pixel was.
+        const std::array<double, 2> uv = PreviousUv(seen.previous, pixel);
+        motion[2 * pixel] = Half(float(uv[0] * W - (double(pixel % W) + 0.5)));
+        motion[2 * pixel + 1] = Half(float(uv[1] * H - (double(pixel / W) + 0.5)));
+        depth[pixel] = SCENE_DEPTH;
+      }
+    }
+    return std::array<Surface, 3>{MakeSurface(DXGI_FORMAT_R32G32_UINT, texels), MakeSurface(DXGI_FORMAT_R16G16_FLOAT, motion), MakeSurface(DXGI_FORMAT_R32_FLOAT, depth)};
+  };
+  const std::array<Surface, 3> words = targets(false);
+  const std::array<Surface, 3> words_before = targets(true);
+  const auto noise = [&](uint32_t seed) {
+    std::vector<float> texels(pixels * 4, 1.f);
+    for (size_t pixel = 0; pixel < pixels; ++pixel) {
+      for (uint32_t channel = 0; channel < 3; ++channel) texels[4 * pixel + channel] = Noise(pixel, seed + channel);
+    }
+    return MakeSurface(DXGI_FORMAT_R32G32B32A32_FLOAT, texels);
+  };
+  const Surface current = noise(20);
+  const Surface history = noise(23);
+  const Surface passer_distance = MakeSurface(DXGI_FORMAT_R32_FLOAT, std::vector<float>(pixels, 0.4f));
+  const auto resolve = [&](const TaaShader& shader, const std::array<Surface, 3>& object) {
+    const Surface result = MakeSurface(DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<float>(pixels * 4, CLEAR));
+    const Surface distance = MakeSurface(DXGI_FORMAT_R32_FLOAT, std::vector<float>(pixels, CLEAR));
+    TaaFrame frame = TaaCaseFrame(seen, 0.f);
+    frame.object_motion = 1.f;
+    RunTaa(shader, frame, {current.view.Get(), history.view.Get(), scene_depth, passer_distance.view.Get(), object[0].view.Get(), object[1].view.Get(), object[2].view.Get()},
+           {result.uav.Get(), distance.uav.Get()});
+    return ReadBack<uint32_t>(result.texture.Get(), 16);
+  };
+  // The share of a quarter's pixels where `a` and `b` (`values` a pixel) are the same bits; `with_past`: of those whose past
+  // lies on the screen.
+  const auto same_share = [&](const auto& a, const auto& b, size_t values, size_t part, bool with_past = false) {
+    size_t all = 0, same = 0;
+    for (size_t pixel = 0; pixel < pixels; ++pixel) {
+      if (quarter(pixel) != part) continue;
+      if (with_past && !std::ranges::all_of(PreviousUv(seen.previous, pixel), [](double uv) { return uv >= 0.0 && uv <= 1.0; })) continue;
+      ++all;
+      same += std::equal(a.begin() + std::ptrdiff_t(values * pixel), a.begin() + std::ptrdiff_t(values * (pixel + 1)), b.begin() + std::ptrdiff_t(values * pixel)) ? 1 : 0;
+    }
+    return Share(same, all);
+  };
+  {
+    const auto tree = resolve(taa, words);
+    const auto base = resolve(taa_base, words);
+    const auto untested = resolve(taa_base_untested, words);
+    const auto line_before = resolve(taa_before, words);
+    const auto standing_before = resolve(taa, words_before);
+    std::printf(" S7: bit-equal to the base: standing %.3f %%, not known %.3f %% / %.3f %%; known to the base untested %.3f %%; the line before 12-20: not known "
+                "%.3f %% / %.3f %%; a standing object known: %.3f %%\n",
+                same_share(tree, base, 4, 1), same_share(tree, base, 4, 2), same_share(tree, base, 4, 3), same_share(tree, untested, 4, 0),
+                same_share(line_before, base, 4, 2), same_share(line_before, base, 4, 3), same_share(standing_before, base, 4, 1, true));
+    Check(same_share(tree, base, 4, 1) == 100.0, "S7 a standing object uncovered by a passer: bit-equal to the base on every pixel");
+    Check(same_share(tree, base, 4, 2) == 100.0 && same_share(tree, base, 4, 3) == 100.0, "S7 objects not known uncovered by a passer: bit-equal to the base on every pixel");
+    Check(same_share(tree, untested, 4, 0) == 100.0, "S7 a known mover: bit-equal to the base without its distance test on every pixel");
+    Check(same_share(line_before, base, 4, 2) <= 1.0 && same_share(line_before, base, 4, 3) <= 1.0, "S7 CONTROL the line before 12-20: not known differs from the base on >= 99 %: fails");
+    Check(same_share(standing_before, base, 4, 1, true) <= 1.0, "S7 CONTROL a standing object's motion known: differs from the base on >= 99 % of those with a past: fails");
+  }
+  for (const bool trace : {false, true}) {
+    const Row& row = seen.previous;
+    const Matrix camera = {row.x_term, row.y_term, std::array<double, 4>{}, row.constant};
+    const PrepareInputs inputs = {.scene_depth = scene_depth, .redrawn = words[0].view.Get(), .drawn_motion = words[1].view.Get(), .drawn_depth = words[2].view.Get(), .previous_camera = camera};
+    const auto tree = RunPrepare(prepare, inputs, trace).motion;
+    const auto before = RunPrepare(prepare_before, inputs, trace).motion;
+    const auto camera_alone = RunPrepare(prepare, {.scene_depth = scene_depth, .previous_camera = camera}, trace).motion;
+    size_t known = 0, known_right = 0;
+    for (size_t pixel = 0; pixel < pixels; ++pixel) {
+      if (quarter(pixel) != 0) continue;
+      ++known;
+      known_right += (tree[2 * pixel] == Half(OBJECT[0]) && tree[2 * pixel + 1] == Half(OBJECT[1])) ? 1 : 0;
+    }
+    const std::string label = std::string("S8 aa_dlaa_prepare") + (trace ? ", trace binding" : ", DLAA binding");
+    std::printf(" %s: known the drawn halves %.3f %%; the camera's: standing %.3f %%, not known %.3f %% / %.3f %%; the line before 12-20: %.3f %% / %.3f %%\n", label.c_str(),
+                Share(known_right, known), same_share(tree, camera_alone, 2, 1), same_share(tree, camera_alone, 2, 2), same_share(tree, camera_alone, 2, 3),
+                same_share(before, camera_alone, 2, 2), same_share(before, camera_alone, 2, 3));
+    Check(known_right == known && same_share(tree, camera_alone, 2, 1) == 100.0 && same_share(tree, camera_alone, 2, 2) == 100.0 && same_share(tree, camera_alone, 2, 3) == 100.0,
+          label + ": known the object's own, standing and not known the camera's, bit for bit");
+    Check(same_share(before, camera_alone, 2, 2) <= 1.0 && same_share(before, camera_alone, 2, 3) <= 1.0, label + " CONTROL the line before 12-20: not known differs on >= 99 %: fails");
+  }
+}
+
 int main(int argc, char** argv) {
   // WARP: the gate (tw_device.hpp, ATN 12-04: WARP = the gate, the GPU a smoke bar), no GPU lock.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(true);
@@ -1701,9 +1814,10 @@ int main(int argc, char** argv) {
                                             "aa_taa_resolve.cs_5_0.hlsl");
   const TaaShader taa_m1 = taa_mutant("  if (before.w > 0.f) motion = ", "  motion = ");
   const TaaShader taa_m2 = taa_mutant("if (world.w != 0.f) world /= world.w;", "world /= world.w;");
+  const TaaShader taa_before = taa_mutant("nearest_depth, object_motion) == MOTION_KNOWN;", "nearest_depth, object_motion) != MOTION_NONE;");
   const TaaShader sharpen_tree = MakeTaaShader(tree_source, "aa_taa_sharpen.cs_5_0.hlsl");
   const TaaShader sharpen_base = MakeTaaShader(taa_base_source, "aa_taa_sharpen.cs_5_0.hlsl");
-  if (!taa_tree.shader || !taa_base.shader || !taa_base_untested.shader || !taa_m1.shader || !taa_m2.shader || !sharpen_tree.shader || !sharpen_base.shader) {
+  if (!taa_tree.shader || !taa_base.shader || !taa_base_untested.shader || !taa_m1.shader || !taa_m2.shader || !taa_before.shader || !sharpen_tree.shader || !sharpen_base.shader) {
     std::printf("FAIL the TAA shaders not made (resolve tree %d, base %d, M1 %d, M2 %d; sharpen tree %d, base %d)\n", taa_tree.shader != nullptr,
                 taa_base.shader != nullptr, taa_m1.shader != nullptr, taa_m2.shader != nullptr, sharpen_tree.shader != nullptr,
                 sharpen_base.shader != nullptr);
@@ -1712,7 +1826,11 @@ int main(int argc, char** argv) {
   const Prepare tree = MakePrepare(tree_source);
   const Prepare base = MakePrepare(base_source);
   const Prepare mutant = mutant_source.folder.empty() ? Prepare{} : MakePrepare(mutant_source);
-  if (!tree.shader || !base.shader || !mutant.shader) {
+  const std::string prepare_before_text = ReplaceOnce(SourceText(tree_source, "aa_dlaa_prepare.cs_5_0.hlsl"), "depth, object_motion) == MOTION_KNOWN)",
+                                                      "depth, object_motion) != MOTION_NONE)");
+  const Prepare prepare_before =
+      prepare_before_text.empty() ? Prepare{} : MakePrepare({.folder = tree_source.folder, .replaced = {{"aa_dlaa_prepare.cs_5_0.hlsl", prepare_before_text}}});
+  if (!tree.shader || !base.shader || !mutant.shader || !prepare_before.shader) {
     std::printf("FAIL aa_dlaa_prepare not made (tree %d, base %d, mutant %d: its replacements found once each %d)\n", tree.shader != nullptr,
                 base.shader != nullptr, mutant.shader != nullptr, !mutant_source.folder.empty());
     return 2;
@@ -1734,6 +1852,7 @@ int main(int argc, char** argv) {
   RedrawRows(tree_source, base_source, mutant_source, tree, scene_depth_view.Get());
   TaaRows(taa_tree, taa_base, taa_m1, taa_m2);
   TaaSmoke(taa_tree, taa_base, taa_base_untested, sharpen_tree, sharpen_base);
+  WordRows(taa_tree, taa_base, taa_base_untested, taa_before, tree, prepare_before, scene_depth_view.Get());
   std::printf("peak private %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("%s: %d failures\n",
               failures == 0 ? "MOTION GUARD PASS (R-1965 in-draw, R-1969 camera + redraw, R-1973 TAA: this tree every bar, every CONTROL fails)"

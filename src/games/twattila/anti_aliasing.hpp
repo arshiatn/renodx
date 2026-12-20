@@ -233,11 +233,14 @@ struct GuidesCamera {
 static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
-// aa.hlsli's aa_taa: the cameras in the game's register layout.
-struct TaaConstants {
+// aa.hlsli's aa_taa: the cameras in the game's register layout, for places from this frame's eye (CamerasFromEye).
+struct TaaCameras {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
   std::array<float, 16> previous_view_projection = {};
+};
+struct TaaConstants {
+  TaaCameras cameras;
   std::array<float, 2> projection_z = {};
   float history_weight = 0.f;
   float reset = 1.f;
@@ -330,6 +333,8 @@ struct DeviceObjects {
   // The bridge's size its making failed at: tried once a device and size, not each frame.
   std::array<uint32_t, 2> water_motion_refused = {};
   uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
+  bool trace_motion_early = false;  // that one before the frame's sun light draws: written again after them
+  bool motion_joined = false;  // WriteMotion's last: made against last frame's camera (else every motion is 0)
   ComPtr<ID3D11Buffer> taa_constants;
   ComPtr<ID3D11ComputeShader> exposure;  // SceneReaders::exposure_shader
   // The target's size and the method: its copy, the result and the method's working storage.
@@ -532,6 +537,65 @@ inline bool CameraSized(ID3D11Buffer* buffer) {
   return (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0 && desc.ByteWidth >= CAMERA_BYTES && desc.ByteWidth <= 4096;
 }
 
+// A matrix's inverse (the registers hold the transposes: their inverse is the inverse's transpose); null: it has none.
+template <typename Real>
+inline std::optional<std::array<Real, 16>> Inverse(std::span<const Real, 16> m) {
+  std::array<Real, 16> inverse;
+  inverse[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+  inverse[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+  inverse[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+  inverse[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+  inverse[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+  inverse[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+  inverse[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+  inverse[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+  inverse[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+  inverse[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+  inverse[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+  inverse[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+  inverse[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+  inverse[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+  inverse[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+  inverse[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+  const Real determinant = m[0] * inverse[0] + m[1] * inverse[4] + m[2] * inverse[8] + m[3] * inverse[12];
+  if (determinant == Real{0}) return std::nullopt;
+  for (Real& element : inverse) {
+    element /= determinant;
+  }
+  return inverse;
+}
+
+// aa_dlaa_prepare's and aa_taa_resolve's cameras: a pixel's place from its depth, then where both frames' cameras see it. They
+// use the place for nothing else, so it is taken from `camera`'s eye (frame_history::RowsFromEye): from the map's origin
+// float32 rounds a moving camera's motion by up to 0.14 pixels at 1 km (tw_before_tonemap B18). In doubles, the inverse
+// of the rows with the jitter (as the depth was drawn); the game's matrices where the eye or the inverse is none.
+inline TaaCameras CamerasFromEye(const Camera& camera, const Camera& previous) {
+  const auto rows = frame_history::RowsFromEye(camera.view_projection, camera.position);
+  auto jittered = rows;
+  for (size_t component = 0; component < 4; ++component) {
+    jittered[component] += camera.jitter_clip[0] * rows[12 + component];
+    jittered[4 + component] += camera.jitter_clip[1] * rows[12 + component];
+  }
+  const auto inverse = Inverse(std::span<const double, 16>(jittered));
+  if (!inverse || !std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {
+    return {
+        .view_projection = camera.view_projection,
+        .inverse_view_projection = camera.inverse_view_projection,
+        .previous_view_projection = previous.view_projection,
+    };
+  }
+  const auto uploaded = [](const std::array<double, 16>& matrix) {
+    std::array<float, 16> elements;
+    std::ranges::transform(matrix, elements.begin(), [](double element) { return static_cast<float>(element); });
+    return elements;
+  };
+  return {
+      .view_projection = uploaded(rows),
+      .inverse_view_projection = uploaded(*inverse),
+      .previous_view_projection = uploaded(frame_history::RowsFromEye(previous.view_projection, camera.position)),
+  };
+}
+
 // An upload into `buffer` (`data`: at least CAMERA_BYTES): the main view's camera noted and jittered; true: `data`
 // changed.
 inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
@@ -602,30 +666,10 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
     reg(VIEW_PROJECTION + 1, component) += jitter_y * reg(VIEW_PROJECTION + 3, component);
   }
   camera.jitter_clip = {jitter_x, jitter_y};
-  // The inverses again (the registers hold the transposes: their inverse is the inverse's transpose).
+  // The inverses again.
   const auto invert = [&](size_t from, size_t to) {
-    const float* m = &c[from * 4];
-    std::array<float, 16> inverse;
-    inverse[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inverse[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inverse[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inverse[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inverse[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inverse[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inverse[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inverse[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inverse[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inverse[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inverse[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inverse[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inverse[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inverse[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inverse[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inverse[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
-    const float determinant = m[0] * inverse[0] + m[1] * inverse[4] + m[2] * inverse[8] + m[3] * inverse[12];
-    if (determinant == 0.f) return;
-    for (size_t index = 0; index < 16; ++index) {
-      c[to * 4 + index] = inverse[index] / determinant;
+    if (const auto inverse = Inverse(std::span<const float, 16>(&c[from * 4], 16))) {
+      std::ranges::copy(*inverse, &c[to * 4]);
     }
   };
   invert(PROJECTION, INVERSE_PROJECTION);
@@ -1718,9 +1762,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       motion_census = CensusUav(device.Get(), 8, MOTION_CENSUS);
     }
     const TaaConstants taa = {
-        .view_projection = runtime.camera.view_projection,
-        .inverse_view_projection = runtime.camera.inverse_view_projection,
-        .previous_view_projection = (continued ? runtime.previous_camera : runtime.camera).view_projection,
+        .cameras = CamerasFromEye(runtime.camera, (continued ? runtime.previous_camera : runtime.camera)),
         .projection_z = runtime.camera.projection_z,
         .history_weight = (t2x ? 0.5f : std::clamp(runtime.settings.history_weight, 0.f, 0.980087f)),
         .reset = (continued ? 0.f : 1.f),
@@ -2003,9 +2045,7 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   const Camera& previous = (sun_drawn ? runtime.previous_camera : runtime.camera);
   const bool joined = runtime.applied_frame + 1 == runtime.frame && previous.valid;
   const TaaConstants taa = {
-      .view_projection = camera.view_projection,
-      .inverse_view_projection = camera.inverse_view_projection,
-      .previous_view_projection = (joined ? previous : camera).view_projection,
+      .cameras = CamerasFromEye(camera, (joined ? previous : camera)),
       .projection_z = camera.projection_z,
       .reset = (joined ? 0.f : 1.f),
   };
@@ -2055,19 +2095,47 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   for (auto* buffer : game_constants) {
     if (buffer != nullptr) buffer->Release();
   }
+  objects.motion_joined = joined;
   return true;
 }
 
-inline void WriteTraceMotion(ID3D11DeviceContext* native) {
+// True (dlaa_bridge::RT_SCENE_TRACE_MOTION, R-1022): the bridge's motion is this frame's against last frame's camera. Not
+// where it could not be written, on a frame without a last one (its motion is 0: the frame after one without DLSS and TAA),
+// on a camera cut or before this frame's camera was seen (a cut not told yet), nor for a host whose objects' motion is not
+// found every frame (object_motion::Shaders::past_compute_shader): the helper's denoisers then keep their own camera's
+// motion. Written once before the frame's sun light draws (a trace at the game's AO pass), and once more at the first request
+// after them, with what was drawn in between (the ocean). The helper is done with the first one by then: it reads the motion
+// in the one command list between its wait for a request's value and its signal of the next (rt_d3d12.hpp Trace, Paths, Di),
+// which the game's GPU was told to wait for right after that request (dlaa_bridge.hpp Request), or is told here
+// (BeforeSharedWrites, where that request had no result).
+inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
   const std::unique_lock lock(runtime.mutex);
   auto& bridge = dlaa_bridge::bridge;
-  if (runtime.objects.trace_motion_frame == runtime.frame || !bridge.motion.uav) return;
-  // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
-  // waited for it already).
-  dlaa_bridge::BeforeSharedWrites(native);
-  if (WriteMotion(native, runtime.scene_depth.Get(), bridge.motion.uav.Get())) {
-    runtime.objects.trace_motion_frame = runtime.frame;
+  auto& objects = runtime.objects;
+  if (!bridge.motion.uav) return false;
+  const bool early = !runtime.scene_depth;
+  if (objects.trace_motion_frame != runtime.frame || (objects.trace_motion_early && !early)) {
+    // Before the frame's first sun light draw its depth is the kept channel 4, the same depth-stencil buffer, once the game
+    // copied it this frame for its AO pass (TraceGuides' from_copy).
+    ComPtr<ID3D11Texture2D> depth = runtime.scene_depth;
+    if (early && object_motion::KnowsPast() && runtime.gbuffer_frame + 1 >= runtime.frame && runtime.guides_gbuffer[3]
+        && depth_copy.load(std::memory_order_relaxed) != 0) {
+      ComPtr<ID3D11Resource> kept;
+      runtime.guides_gbuffer[3]->GetResource(kept.GetAddressOf());
+      kept.As(&depth);
+    }
+    // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
+    // waited for it already).
+    dlaa_bridge::BeforeSharedWrites(native);
+    if (!WriteMotion(native, depth.Get(), bridge.motion.uav.Get())) return false;
+    objects.trace_motion_frame = runtime.frame;
+    objects.trace_motion_early = early;
+    if (frame_trace::Tracing()) {
+      frame_trace::Mark(early ? "bridge motion written before the sun light draws" : "bridge motion written after the first sun light draw");
+    }
   }
+  return objects.motion_joined && runtime.camera_frame == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed)
+         && object_motion::KnowsPast();
 }
 
 // Object motion's view of a draw with `camera`: DLAA or TAA ran last frame, `camera` holds the main view's camera uploaded
@@ -2086,7 +2154,9 @@ inline bool MotionView(ID3D11Buffer* camera, object_motion::View* view) {
                     .previous = previous.view_projection,
                     .times = {previous.time, upload->camera.time, static_cast<float>(runtime.render_width),
                               static_cast<float>(runtime.render_height)},
-                    .game_jitter = {upload->camera.jitter_clip[0], upload->camera.jitter_clip[1], 0.f, 0.f}},
+                    .game_jitter = {upload->camera.jitter_clip[0], upload->camera.jitter_clip[1], 0.f, 0.f},
+                    .eye = {upload->camera.position[0], upload->camera.position[1], upload->camera.position[2], 0.f}},
+      .camera_cut = camera_cut::frame_cut.load(std::memory_order_relaxed),
   };
   return true;
 }
@@ -2633,6 +2703,21 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + UPLOAD_FRAMES < runtime.frame; });
 }
 
+// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw; object_motion.hpp: the
+// frame's first moving draw, with Shaders::past_compute_shader), with the camera constants it reads (`camera`): where they
+// hold the main view's camera (a watching method), the frame's camera cut is told there (camera_cut::frame_cut), so that
+// history can start again this frame too.
+inline void NoteMainCamera(ID3D11Buffer* camera) {
+  if (!internal::camera_watched.load(std::memory_order_relaxed)) return;
+  const std::unique_lock lock(internal::runtime.mutex);
+  auto& runtime = internal::runtime;
+  if (runtime.camera_frame == runtime.frame) return;
+  const auto upload = std::ranges::find(runtime.uploads, camera, &internal::Upload::buffer);
+  if (upload == runtime.uploads.end() || !upload->camera.valid) return;
+  internal::NoteCamera(upload->camera);
+  runtime.camera = upload->camera;
+}
+
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
 // moving draws drawn again for DLAA's motion (`motion`: the addon's, kept while installed); the game's passes that read
 // render-size textures at the display's size below 100% (`region_reads`, with the half-size passes drawn whole and the
@@ -2675,7 +2760,11 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
         {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
   }
   reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);
-  object_motion::Install(motion, internal::MotionView);
+  ObjectMotion object_motion_shaders = motion;
+  if (!motion.past_compute_shader.empty()) {
+    object_motion_shaders.note_camera = NoteMainCamera;
+  }
+  object_motion::Install(object_motion_shaders, internal::MotionView);
   dlaa_bridge::before_trace.store(internal::WriteTraceMotion);
 }
 
@@ -2915,20 +3004,6 @@ inline void RewriteSunGuides(ID3D11DeviceContext* native) {
   auto& runtime = internal::runtime;
   if (runtime.objects.sun_guides_frame != runtime.frame) return;
   internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()});
-}
-
-// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw), with the camera
-// constants it reads (`camera`): where they hold the main view's camera (a watching method), the frame's camera cut is
-// told there (camera_cut::frame_cut), so that history can start again this frame too.
-inline void NoteMainCamera(ID3D11Buffer* camera) {
-  if (!internal::camera_watched.load(std::memory_order_relaxed)) return;
-  const std::unique_lock lock(internal::runtime.mutex);
-  auto& runtime = internal::runtime;
-  if (runtime.camera_frame == runtime.frame) return;
-  const auto upload = std::ranges::find(runtime.uploads, camera, &internal::Upload::buffer);
-  if (upload == runtime.uploads.end() || !upload->camera.valid) return;
-  internal::NoteCamera(upload->camera);
-  runtime.camera = upload->camera;
 }
 
 // DLAA's render size this frame (DLSS: below the display's).
