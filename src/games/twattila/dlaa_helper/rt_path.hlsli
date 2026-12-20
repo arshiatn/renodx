@@ -136,6 +136,9 @@ static const uint PATH_NRD = 268435456u;                // NVIDIA's REBLUR denoi
 static const uint PATH_SKY_APART = 134217728u;          // Own Sky Rays: Path-Traced AO's sky past the reservoirs
 static const uint PATH_REFLECT_FOG = 16384u;            // reflections: the game's fog between a pixel and what its rays met
 static const uint PATH_REFLECT_STEADY = 32768u;         // Steadier Water Reflections (rt_reflect_filter.cs_6_5.hlsl)
+// A reflections request's outputs are this frame's samples as they come: no history, no filter, no clamp after the pass
+// (RT_REFLECTION_WHOLE under Ray Reconstruction). The Light Bounce's PATH_REUSE_HISTORY: another request's word.
+static const uint PATH_REFLECT_WHOLE = 2048u;
 static const uint PATH_SKY_HISTORY = 131072u;  // own_sky's other set the last paths' (the trace's PATH_LIGHT_HISTORY: another request's word)
 static const uint PATH_SKY_PARITY = 1048576u;  // the paths write own_sky's set 1, the other is read (else 0; the trace's PATH_TINT)
 static const uint PATH_SUN_LIGHT = 2097152u;   // with PATH_KEEP_LIGHT: RT_PATH_SUN_LIGHT, SUN_LIGHT_TEXEL holds the game's sun light (the trace's PATH_TINT_GUIDES)
@@ -989,6 +992,7 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
 // The local lights' light on a surface the screen never saw: one of them picked by what it would give (LightArriving: its
 // colour, its shader's falloff, its angle; reservoir sampling with one number) and weighted back by its odds, if a ray
 // reaches it.
+// [OURS until R-1942 8.1 G2 / U6f: the first 32 in importance order, the request's old light list size]
 float3 LocalLight(float3 surface, float3 normal, float u) {
   float total = 0.f;
   float picked_weight = 0.f;
@@ -1061,7 +1065,9 @@ static const uint TORCH_CANDIDATES = 2u;
 #else
 #define TORCH_REGIR false
 #endif
-#define TORCH_LIGHT_COUNT (TORCH_REGIR ? 128u : 32u)  // the lights TorchLight covers (LocalLight's first 32)
+// The lights TorchLight covers (LocalLight's first 32).
+// [OURS until R-1942 8.1 G2 / U6f: the first 32 in importance order, the request's old light list size]
+#define TORCH_LIGHT_COUNT (TORCH_REGIR ? 128u : 32u)
 
 // The local lights' light on a surface (`seed`: Random's lanes). With TORCH_REGIR all of them (not only the first 32):
 // TORCH_CANDIDATES of its ReGIR cell's picks (RTXDI's; the uniform pick of all lights outside the onion) resampled by
@@ -3852,8 +3858,15 @@ void ReflectPixel(uint2 id) {
   const float raw_roughness = ((path_flags & PATH_GUIDES) != 0u) ? guide_roughness[id] : 0.f;
   const Neighbours neighbours = LoadNeighbours(int2(id));
   if (position.w <= 0.f || (path_flags & PATH_GUIDES) == 0u) {
-    specular_accumulated[id] = 0.f;
-    specular_meta[id] = float2(1.f, 0.f);
+    if ((path_flags & PATH_REFLECT_WHOLE) != 0u) {
+#if !defined(MUTANT_REFLECT_WHOLE_SKY)
+      reflection[id] = 0.f;  // MUTANT_REFLECT_WHOLE_SKY (tests): not written, the last frame's stay in the sky
+      specular_occlusion[id] = 1.f;
+#endif
+    } else {
+      specular_accumulated[id] = 0.f;
+      specular_meta[id] = float2(1.f, 0.f);
+    }
     if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = SKY_HIT_DISTANCE;
     if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(0.f, 0.f, 0.f, SKY_HIT_DISTANCE);
     return;
@@ -4179,6 +4192,15 @@ void ReflectPixel(uint2 id) {
   // FullSample LightingPasses/GI/FinalShading.hlsl:127-128 gives distance 0, for which ShadingHelpers.hlsli:151-152 keeps the
   // prior], as the Light Bounce here.
   if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(current.rgb * current.a, nearest);
+  // Ray Reconstruction is the one denoiser (PATH_REFLECT_WHOLE): this frame's samples, stored here, no history before it
+  // and no filter after [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. Every draw below the horizon: no
+  // ray was kept, the game's own environment undimmed (share 0, open 1) [OURS: no official case, NVIDIA draws once and
+  // skips such a ray; at the default lobe at most 4e-5 of the pixels].
+  if ((path_flags & PATH_REFLECT_WHOLE) != 0u) {
+    reflection[id] = StoredHalf(current);
+    specular_occlusion[id] = (lobe > 0.f) ? current_open : 1.f;
+    return;
+  }
   // Mirrors keep no history; rougher lobes up to MAX_SPECULAR_FRAMES (last frame's where it saw this surface).
   float4 previous = 0.f;
   float2 previous_meta = float2(1.f, 0.f);

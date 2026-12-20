@@ -36,6 +36,11 @@
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
 //    turn's and the 8 x 8 blocks'. CONTROL CONTROL_TURNS_SWAPPED (each form where the other belongs) fails both.
+// 10. The reflections' samples as they come (PATH_REFLECT_WHOLE, Ray Reconstruction the one denoiser; fixed values in either
+//    mode): the pass's own outputs are the first frame's samples that the history would have taken (bit for bit, the light of
+//    part 7's reservoir in them), the history's textures stay untouched, the sky gets light 0, share 0, open 1 over what the
+//    last frame left there, and a pixel whose every draw fell below the horizon (Squared Lobe's widest, 1 sample) shows the
+//    open environment. CONTROL MUTANT_REFLECT_WHOLE_SKY: the last frame's stay in the sky.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -855,6 +860,116 @@ int main(int argc, char** argv) {
                     control ? " CONTROL CONTROL_REFLECT_REUSE_DISTANCE" : "", joined, lobes, raw_wrong, nrd_wrong,
                     control ? "the old form's: all that joined" : "fixed: 0", met);
         if (!holds) ++failures;
+      }
+
+      // 10: each run 1 sample, the squared lobe; the history's form, the samples as they come, the mutant; the open ground
+      // (occlusion alone) and the roof (reflections, occlusion above roughness 0.75, the reservoir).
+      constexpr uint32_t PATH_REFLECT_WHOLE = 2048u;
+      ComPtr<ID3D12Resource> reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      ComPtr<ID3D12Resource> occlusion_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+      // What the last frame left everywhere: halves of 0.25 (0x3400), an occlusion of 51.
+      const std::vector<std::array<uint16_t, 4>> old_light(positions.size(), {0x3400, 0x3400, 0x3400, 0x3400});
+      const std::vector<std::array<uint16_t, 2>> old_meta(positions.size(), {0x3400, 0x3400});
+      const std::vector<uint8_t> old_open(positions.size(), 51);
+      Pass reflect_mutant;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"MUTANT_REFLECT_WHOLE_SKY"}, &reflect_mutant));
+      // The pixels no ray was kept at: closed on the open ground in the history's form, where every kept ray is open. The same
+      // ones under the roof (a pixel's draws do not know the scene).
+      std::vector<uint8_t> none_kept(positions.size(), 0);
+      for (const bool roof : {false, true}) {
+        std::vector<uint8_t> history_light;
+        std::vector<uint8_t> history_meta;
+        std::vector<uint8_t> history_distance;
+        for (int run = 0; run < 3; ++run) {
+          const Scene& scene = roof ? roofed_scene : open_scene;
+          Pass* pass = (run == 2) ? &reflect_mutant : &reflect;
+          fill(reflection_texture.Get(), old_light.data(), 8);
+          fill(accumulated_texture.Get(), old_light.data(), 8);
+          fill(meta_texture.Get(), old_meta.data(), 4);
+          fill(occlusion_texture.Get(), old_open.data(), 1);
+          CHECK(execute());
+          bind_pass(pass, {{"scene", scene.tlas.Get()},
+                           {"position_pool", scene.vertices.Get()},
+                           {"positions", positions_texture.Get()},
+                           {"sun", sun_texture.Get()},
+                           {"guide_normals", normals_texture.Get()},
+                           {"guide_roughness", roughness_texture.Get()},
+                           {"surface_origins", origins_texture.Get()},
+                           {"reuse_samples", samples_texture.Get()},
+                           {"reuse_data", data_texture.Get()},
+                           {"specular_hit_distance", hit_distance_texture.Get()},
+                           {"specular_accumulated", accumulated_texture.Get()},
+                           {"specular_meta", meta_texture.Get()},
+                           {"reflection", reflection_texture.Get()},
+                           {"specular_occlusion", occlusion_texture.Get()}});
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_uint(pass, "Settings", "frame", 1);
+          set_uint(pass, "Paths", "path_flags",
+                   PATH_GUIDES | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_SQUARED_LOBE | (roof ? (PATH_REFLECTIONS | PATH_REFLECT_REUSE) : 0u)
+                       | ((run != 0) ? PATH_REFLECT_WHOLE : 0u));
+          set_uint(pass, "Paths", "path_samples", 1);
+          set_uint(pass, "Paths", "bounce_width", WIDTH);
+          set_uint(pass, "Paths", "bounce_height", HEIGHT);
+          set_uint(pass, "Paths", "bounce_scale", 1);
+          set_float(pass, "Paths", "bounce_range", 10.f);
+          set_float(pass, "Paths", "sky_range", 10.f);
+          set_float(pass, "Paths", "reflection_range", roof ? 1.0e4f : 10.f);
+          CHECK(dispatch(pass, WIDTH, HEIGHT));
+          const std::vector<uint8_t> light = read(reflection_texture.Get(), 8);
+          const std::vector<uint8_t> open = read(occlusion_texture.Get(), 1);
+          const std::vector<uint8_t> accumulated = read(accumulated_texture.Get(), 8);
+          const std::vector<uint8_t> meta = read(meta_texture.Get(), 4);
+          const std::vector<uint8_t> distance = read(hit_distance_texture.Get(), 4);
+          if (run == 0) {
+            // The history's form leaves both outputs to the filter after it.
+            const bool untouched = std::memcmp(light.data(), old_light.data(), light.size()) == 0 && open == old_open;
+            std::printf("%s 10 %s, without PATH_REFLECT_WHOLE: the pass leaves both outputs alone%s\n", untouched ? "PASS" : "FAIL",
+                        roof ? "under the roof" : "on the open ground", untouched ? "" : " (NOT)");
+            if (!untouched) ++failures;
+            history_light = accumulated;
+            history_meta = meta;
+            history_distance = distance;
+            if (!roof) {
+              for (size_t index = 0; index < positions.size(); ++index) {
+                none_kept[index] = (positions[index][3] > 0.f && half_at(meta, index * 2) == 0.0) ? 1 : 0;
+              }
+            }
+            continue;
+          }
+          size_t wrong = 0;       // surfaces whose outputs are not the history's first frame
+          size_t lit = 0;         // whose light is not 0
+          size_t unkept = 0;      // no ray kept: closed in the history's form (above roughness 0.75 under the roof), here open
+          size_t sky = 0;         // pixels of no surface
+          size_t sky_wrong = 0;
+          for (size_t index = 0; index < positions.size(); ++index) {
+            if (positions[index][3] <= 0.f) {
+              ++sky;
+              sky_wrong += (half_at(light, index * 4) != 0.0 || half_at(light, index * 4 + 1) != 0.0 || half_at(light, index * 4 + 2) != 0.0
+                            || half_at(light, index * 4 + 3) != 0.0 || open[index] != 255)
+                               ? 1
+                               : 0;
+              continue;
+            }
+            lit += (half_at(light, index * 4) > 0.0) ? 1 : 0;
+            unkept += none_kept[index];
+            const double expected_open = (none_kept[index] != 0) ? 1.0 : half_at(history_meta, index * 2);
+            wrong += (std::memcmp(light.data() + index * 8, history_light.data() + index * 8, 8) != 0
+                      || open[index] != static_cast<uint8_t>((expected_open * 255.0) + 0.5))
+                         ? 1
+                         : 0;
+          }
+          const bool history_untouched = std::memcmp(accumulated.data(), old_light.data(), accumulated.size()) == 0
+                                         && std::memcmp(meta.data(), old_meta.data(), meta.size()) == 0;
+          const bool mutant = run == 2;
+          const bool holds = wrong == 0 && history_untouched && distance == history_distance && sky > 0 && (sky_wrong == (mutant ? sky : 0))
+                             && unkept > 0 && (lit > 0) == roof;
+          std::printf("%s 10 %s%s: %zu surfaces not the history's first frame (light in %zu, no ray kept at %zu); the sky wrong at %zu of %zu; the "
+                      "history's textures %s; hit distances %s\n", holds ? "PASS" : "FAIL", roof ? "under the roof" : "on the open ground",
+                      mutant ? " CONTROL MUTANT_REFLECT_WHOLE_SKY" : "", wrong, lit, unkept, sky_wrong, sky, history_untouched ? "untouched" : "WRITTEN",
+                      (distance == history_distance) ? "equal" : "DIFFER");
+          if (!holds) ++failures;
+        }
       }
     }
   }

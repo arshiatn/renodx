@@ -4018,10 +4018,11 @@ class RtScene12 {
     }
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
-    // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS=<set>[,<clear>]
-    // (tests; 0x for hex): every request's rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags with `clear`'s bits off,
-    // then `set`'s on, as the addon's settings would send them (the helper makes what they need as it does live; the last
-    // two read from bridge v32 recordings on, as live: NS-U3's mode on recorded views, RT_DI_UNIFIED + RT_RESTIR_UNIFIED).
+    // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS /
+    // RENODX_TW_PLAY_REFLECTION_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's rt_flags / rt_path_flags /
+    // rt_di_flags / rt_restir_flags / rt_reflection_flags with `clear`'s bits off, then `set`'s on, as the addon's settings
+    // would send them (the helper makes what they need as it does live; the DI and ReSTIR words read from bridge v32
+    // recordings on, the reflections' from v33, as live: NS-U3's mode on recorded views, RT_DI_UNIFIED + RT_RESTIR_UNIFIED).
     const auto masks = [](const wchar_t* variable) {
       std::array<wchar_t, 64> value = {};
       if (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 0) return std::pair{0u, 0u};
@@ -4033,6 +4034,7 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> path_masks = masks(L"RENODX_TW_PLAY_PATH_FLAGS");
     const std::pair<uint32_t, uint32_t> di_masks = masks(L"RENODX_TW_PLAY_DI_FLAGS");
     const std::pair<uint32_t, uint32_t> restir_masks = masks(L"RENODX_TW_PLAY_RESTIR_FLAGS");
+    const std::pair<uint32_t, uint32_t> reflection_masks = masks(L"RENODX_TW_PLAY_REFLECTION_FLAGS");
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -4199,6 +4201,14 @@ class RtScene12 {
                                  playback_.requests[index].path.filename().string(), recorded_flags, block->rt_flags, recorded_path_flags,
                                  block->rt_path_flags, recorded_di_flags, block->rt_di_flags, recorded_restir_flags, block->rt_restir_flags,
                                  ((std::max(playback_.version, block->version) >= 32) ? "" : " (DI / ReSTIR ignored: v<32)"));
+          }
+          if ((reflection_masks.first | reflection_masks.second) != 0) {
+            const uint32_t recorded_reflection_flags =
+                std::exchange(block->rt_reflection_flags, (block->rt_reflection_flags & ~reflection_masks.second) | reflection_masks.first);
+            if (loop == 0) {
+              flags += std::format("; {}: reflection flags {} -> {}{}", playback_.requests[index].path.filename().string(), recorded_reflection_flags,
+                                   block->rt_reflection_flags, ((std::max(playback_.version, block->version) >= 33) ? "" : " (ignored: v<33)"));
+            }
           }
           if (rays.has_value()) {
             const uint32_t recorded_rays = std::exchange(block->rt_bounce_rays, *rays);
@@ -4858,6 +4868,10 @@ class RtScene12 {
         });
         ID3D12Resource* resource = (entry.member != nullptr) ? entry.member(this)[set].Get() : nullptr;
         if (range == use_ranges_.end() || (entry.member != nullptr && resource == nullptr)) continue;
+        // Null views until a request brought motion, whatever the textures are.
+        if ((descriptor == RENDER_MOTION && bounce_motion_views_[0] == nullptr) || (descriptor == BOUNCE_MOTION && bounce_motion_views_[1] == nullptr)) {
+          continue;
+        }
         const bool uav = range->RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         emit(uav ? "uav" : "srv",
              std::format("{}{}:{}", uav ? 'u' : 't', range->BaseShaderRegister + descriptor - range->OffsetInDescriptorsFromTableStart, range->RegisterSpace),
@@ -5678,9 +5692,16 @@ class RtScene12 {
     // positions and guides have replaced the scene's, and last frame's colour is the upscaler's input: ATN's broken water).
     const bool fills_cache = !reflections && !path_traced && version >= 28 && (requested & dlaa_bridge::RT_PATH_CACHE_FILL) != 0;
     const bool uses_paths = path_traced || reflections || fills_cache;
+    // Ray Reconstruction denoises the frame (RAW): the reflections' hit distance for it. It is the one denoiser, given
+    // independent samples [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757], for a host that says so
+    // (RT_REFLECTION_WHOLE): no history (its textures not made), no Steadier Water clamp, no filter. A host without that bit
+    // keeps all three: its game's blur after the pass would tie raw samples of neighbours together.
+    const bool raw = reflections && (requested & dlaa_bridge::RT_REFLECTIONS_RAW) != 0;
+    const bool rr_sole_denoiser = raw && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0;
     bool recorded = wanted && traced_ && !Lost()
                     && (!uses_paths
-                        || (EnsureCache() && EnsureHistory(HISTORY_PATHS, frame) && (!reflections || EnsureHistory(HISTORY_SPECULAR, frame))))
+                        || (EnsureCache() && EnsureHistory(HISTORY_PATHS, frame)
+                            && (!reflections || rr_sole_denoiser || EnsureHistory(HISTORY_SPECULAR, frame))))
                     && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
     if (recorded) {
       // (A removed device's slots keep their last request and passes: LostReport.)
@@ -5807,8 +5828,8 @@ class RtScene12 {
       }
 #if defined(NRD_BOUNCE_MOTION)
       // R-1814: the Light Bounce's REBLUR is over its grid's texels: its front writes the render motion at each texel's
-      // centre pixel, in texels, into nrd_bounce_motion_ (rt_nrd_front.hlsl NRD_BOUNCE_MOTION; a test define until R-1022's
-      // add-on hunk sets RT_SCENE_TRACE_MOTION, build.ps1). t16 / u89 name motion_ and that texture once it exists; they
+      // centre pixel, in texels, into nrd_bounce_motion_ (rt_nrd_front.hlsl NRD_BOUNCE_MOTION, build.ps1). t16 / u89
+      // name motion_ and that texture once it exists (until then t16 keeps what the AO at half size named); they
       // are rewritten only when what they name changes, after the GPU is past every list that may still read them (one
       // table for every slot). Whether this frame has motion is Run's argument alone.
       if (nrd_signal != nullptr && !reflections) {
@@ -5825,7 +5846,7 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (Light Bounce): no memory for its motion texture: camera motion only",
                                       slow_report_.empty() ? "" : "\n");
         }
-        const std::array<ID3D12Resource*, 2> named = {(nrd_bounce_motion_ ? motion_.Get() : nullptr), nrd_bounce_motion_.Get()};
+        const std::array<ID3D12Resource*, 2> named = {(nrd_bounce_motion_ ? motion_.Get() : bounce_motion_views_[0]), nrd_bounce_motion_.Get()};
         if (named != bounce_motion_views_ && WaitFor(own_value_)) {
           device_->CreateShaderResourceView(named[0], &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
           device_->CreateUnorderedAccessView(named[1], nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
@@ -5956,17 +5977,8 @@ class RtScene12 {
         if (reflections && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0) flags |= PATH_SPECULAR_OCCLUSION;
         if (history_valid_) flags |= PATH_HISTORY_VALID;
         if (cache_filled_) flags |= PATH_CACHE_VALID;
-        // Ray Reconstruction denoises the frame: the reflections' hit distance for it (their history and filter stay: RR
-        // alone left them noisy, ATN's debug33). RR_REFLECT_RAW (#48, R-1820, swd_1211 B4; with rt_reflect_filter's half, a
-        // build define until water14b's verdict): under RR neither the history nor the Steadier Water clamp, RR the one
-        // denoiser given independent samples [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757].
-        const bool raw = reflections && (requested & dlaa_bridge::RT_REFLECTIONS_RAW) != 0;
-#if defined(RR_REFLECT_RAW)
-        const bool rr_sole_denoiser = raw;
-#else
-        constexpr bool rr_sole_denoiser = false;
-#endif
         if (raw) flags |= PATH_RAW;
+        if (rr_sole_denoiser) flags |= PATH_REFLECT_WHOLE;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) flags |= PATH_SQUARED_LOBE;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
         if (reflections && !rr_sole_denoiser && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
@@ -7440,10 +7452,13 @@ class RtScene12 {
           list->SetPipelineState(reflect_state.Get());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
-          list->SetPipelineState(reflect_filter_pipeline_.Get());
-          list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-          specular_frame_ = frame;
-          specular_history_valid_ = true;
+          // PATH_REFLECT_WHOLE: the pass wrote its outputs itself, and there is no history a later request could read.
+          if (!rr_sole_denoiser) {
+            list->SetPipelineState(reflect_filter_pipeline_.Get());
+            list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+            specular_frame_ = frame;
+            specular_history_valid_ = true;
+          }
         }
         // Unused root descriptors still point at a buffer.
         if (sharc) {
@@ -8186,6 +8201,7 @@ class RtScene12 {
   static constexpr uint32_t PATH_LIGHT = 256;
   static constexpr uint32_t PATH_REUSE = 1024;
   static constexpr uint32_t PATH_REUSE_HISTORY = 2048;
+  static constexpr uint32_t PATH_REFLECT_WHOLE = 2048;  // a reflections request's (the Light Bounce's PATH_REUSE_HISTORY: another request's word)
   static constexpr uint32_t PATH_REUSE_PARITY = 4096;
   static constexpr uint32_t PATH_REFLECT_REUSE = 4194304;
   static constexpr uint32_t PATH_REFLECT_OWN = 8388608;
