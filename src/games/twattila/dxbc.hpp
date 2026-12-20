@@ -22,7 +22,10 @@
 namespace twattila::dxbc {
 
 // The opcodes the shader patches use, by Microsoft's names (D3D12TokenizedProgramFormat.hpp: D3D10_SB_OPCODE_<name> and
-// D3D11_SB_OPCODE_<name>, checked by test/tw_dxbc_tokens): one list, in place of one in each patch.
+// D3D11_SB_OPCODE_<name>, checked by test/tw_dxbc_tokens). Own lists, unchecked, remain in screen_space_shadows.hpp,
+// water_effects.hpp, rt_core.hpp, twpharaohdynasties/fog_strength.hpp, twwarhammer/grass_height.hpp,
+// twwarhammer3/vfx_particles.hpp and the vfx_brightness.hpp of twtroy and divinityoriginalsinenhanced: each goes with that
+// file's next change.
 constexpr uint32_t OP_ADD = 0;
 constexpr uint32_t OP_AND = 1;
 constexpr uint32_t OP_CALL = 4;
@@ -175,7 +178,11 @@ inline Program Read(std::span<const uint8_t> code) {
   program.chunk = chunk_count;
   for (uint32_t index = 0; index < chunk_count; ++index) {
     program.offsets[index] = read(32 + 4 * size_t{index});
-    if (program.offsets[index] > code.size() - 8) return {};
+    // Every chunk whole, not the program's alone: ReadElements and ReplaceChunks read the others by their sizes.
+    if (program.offsets[index] > code.size() - 8
+        || read(size_t{program.offsets[index]} + 4) > code.size() - 8 - program.offsets[index]) {
+      return {};
+    }
     if (std::memcmp(code.data() + program.offsets[index], "SHDR", 4) == 0
         || std::memcmp(code.data() + program.offsets[index], "SHEX", 4) == 0) {
       program.chunk = index;
@@ -183,7 +190,7 @@ inline Program Read(std::span<const uint8_t> code) {
   }
   if (program.chunk == chunk_count) return {};
   const uint32_t size = read(program.offsets[program.chunk] + 4);
-  if (size > code.size() - 8 - program.offsets[program.chunk] || size % 4 != 0) return {};
+  if (size % 4 != 0) return {};
   program.tokens.resize(size / 4);
   std::memcpy(program.tokens.data(), code.data() + program.offsets[program.chunk] + 8, size);
   if (program.tokens.size() < 2 || program.tokens[1] != program.tokens.size()) return {};
@@ -357,10 +364,10 @@ inline bool ReadElements(std::span<const uint8_t> code, const Program& program, 
     return value;
   };
   const size_t data = program.offsets[chunk] + 8;
-  const size_t size = read(program.offsets[chunk] + 4);
-  if (size < 8 || data + size > code.size()) return false;
+  const size_t size = read(program.offsets[chunk] + 4);  // inside `code` (Read)
+  if (size < 8) return false;
   const uint32_t count = read(data);
-  if (8 + 24 * size_t{count} > size) return false;
+  if (count > (size - 8) / 24) return false;
   for (uint32_t element = 0; element < count; ++element) {
     const size_t at = data + 8 + 24 * size_t{element};
     const size_t name = read(at);

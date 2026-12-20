@@ -3,8 +3,9 @@
 //    patches take for declarations (143 to 162, 206).
 // 2. ConstantBufferDeclaration is what fxc writes for a constant buffer read at literal indices.
 // 3. A shader of fxc's: read, every instruction's length adds up to the program, written back byte for byte.
-// 4. Malformed containers (an offset or a size near 2^32, too many chunks, a program cut inside an instruction, custom data
-//    whose length is missing or too long): refused, nothing read past the end (the bytes lie against a page that faults).
+// 4. Malformed containers (an offset or any chunk's size too large, too many chunks or signature elements, a program cut
+//    inside an instruction, custom data whose length is missing or too long): refused, nothing read past the end (the bytes
+//    lie against a page that faults).
 #include <windows.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -168,18 +169,25 @@ float4 main(float4 position : SV_Position, uint index : INDEX) : SV_Target {
   CHECK(ReadGuarded(shader) == Outcome::TAKEN);
   const size_t chunk_at = 32 + (4 * program.chunk);
   const size_t program_at = program.offsets[program.chunk];
+  const size_t input_chunk = dxbc::internal::FindChunk(shader, program, "ISGN");
+  CHECK(input_chunk < program.offsets.size());
+  const size_t inputs_at = program.offsets[input_chunk];
+  const size_t last_at = std::ranges::max(program.offsets);
+  CHECK(last_at != program_at && last_at != inputs_at);
   struct Broken {
     const char* name;
     size_t at;
     uint32_t value;
   };
-  const std::array<Broken, 8> broken = {{
+  const std::array<Broken, 10> broken = {{
       {.name = "a chunk's offset 2^32 - 8", .at = chunk_at, .value = 0xFFFFFFF8u},
       {.name = "a chunk's offset 2^32 - 1", .at = chunk_at, .value = 0xFFFFFFFFu},
       {.name = "a chunk's offset 4 bytes before the end", .at = chunk_at, .value = static_cast<uint32_t>(shader.size() - 4)},
       {.name = "the program's size 2^32 - 4", .at = program_at + 4, .value = 0xFFFFFFFCu},
       {.name = "the program's size 2^32 - its offset - 8", .at = program_at + 4, .value = 0u - static_cast<uint32_t>(program_at) - 8u},
       {.name = "the program's size 4 too many", .at = program_at + 4, .value = static_cast<uint32_t>(shader.size() - program_at - 8 + 4)},
+      {.name = "the input signature's size 2^32 - 4", .at = inputs_at + 4, .value = 0xFFFFFFFCu},
+      {.name = "the last chunk's size 4 too many", .at = last_at + 4, .value = static_cast<uint32_t>(shader.size() - last_at - 8 + 4)},
       {.name = "2^30 chunks", .at = 28, .value = 0x40000000u},
       {.name = "2^32 - 1 chunks", .at = 28, .value = 0xFFFFFFFFu},
   }};
@@ -195,15 +203,22 @@ float4 main(float4 position : SV_Position, uint index : INDEX) : SV_Target {
   }
   CHECK(Get(shader, 24) == shader.size());
 
-  // Length, on tokens that end inside what they declare. The vector's last token is the last one of a full allocation.
-  const auto length_at_end = [](std::vector<uint32_t> cut) {
-    cut.shrink_to_fit();
-    return dxbc::Length(cut, cut.size() - 1);
-  };
-  const std::vector<uint32_t> custom_data_alone = {0, 0, dxbc::OP_CUSTOMDATA};
+  // A signature's count whose elements' 24 bytes each pass 2^32 (32-bit: 8 left over): refused, none of them read.
+  std::vector<dxbc::internal::Element> elements;
+  CHECK(dxbc::internal::ReadElements(shader, program, input_chunk, &elements) && elements.size() == 2);
+  std::vector<uint8_t> counted = shader;
+  Put(&counted, inputs_at + 8, 0x0AAAAAABu);
+  elements.clear();
+  const bool counted_refused = !dxbc::internal::ReadElements(counted, program, input_chunk, &elements) && elements.empty();
+  std::printf("4. a signature of 0x0AAAAAAB elements: %s\n", counted_refused ? "refused" : "FAIL: read");
+  failures += (counted_refused ? 0 : 1);
+
+  // Length, on tokens that end inside what they declare. Behind the first one's end lies a 1, a length that would fit.
+  std::vector<uint32_t> custom_data_alone = {0, 0, dxbc::OP_CUSTOMDATA, 1};
+  custom_data_alone.pop_back();
   const std::vector<uint32_t> custom_data_too_long = {0, 0, dxbc::OP_CUSTOMDATA, 0xFFFFFFFFu};
   const std::vector<uint32_t> mov_cut = {0, 0, dxbc::OP_MOV | (5u << 24), 0, 0};
-  CHECK(length_at_end(custom_data_alone) == 0);
+  CHECK(dxbc::Length(custom_data_alone, 2) == 0);
   CHECK(dxbc::Length(custom_data_too_long, 2) == 0);
   CHECK(dxbc::Length(mov_cut, 2) == 0);
   CHECK(failures == 0);
