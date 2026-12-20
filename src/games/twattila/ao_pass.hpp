@@ -601,6 +601,9 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         history_constants.previous_camera = now.cameras->previous_eye;
         runtime.known_frame = runtime.frame;
       }
+      // Whole for what the AO's depth holds: the game copies the main depth for it just before its draw, and every draw
+      // that writes motion does it at its own draw; the few after it (forward rigid draws, the ocean) are not in that copy.
+      // Ten recorded frames show it (ruling_ao2.md Z8: lanes\work\AO2\z8\z8_order.txt).
       const object_motion::Targets motion = object_motion::Target(now.frame);
       motion_views = {motion.redrawn, motion.drawn_motion, motion.drawn_depth};
       history_constants.object_motion =
