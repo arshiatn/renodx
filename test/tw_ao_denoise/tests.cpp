@@ -1097,10 +1097,18 @@ const std::vector<double> THREE_THINGS = {0.15, 0.15 + 4.0 / 16.0, 0.15 + 9.0 / 
 void TestSignal() {
   for (const bool partial : {false, true}) {
     for (const Size& size : {SizeOf(1, 1, partial), SizeOf(4, 3, partial)}) {
-      for (const char* arm : {"N", "N-C", "N-CU"}) {
+      for (const char* arm : {"N", "N-C", "N-CU", "Nstar"}) {
         const Signal signal = RunSignal(arm, size, ONE_THING, 0.8);
         Check(signal.ratio <= 0.11, "B3 six turns, arm %s (%s): a swing of %.3f keeps %.3f of itself (bar 0.11)", arm, size.Name().c_str(), signal.swing, signal.ratio);
       }
+    }
+  }
+  // The shipped clamp (Nstar's; N-C's is NR11's 1.5) is NRD's 1.1 sigma (NRDSettings.h:301; ruling_ao2.md Z5); its floor is
+  // ours (OURS-2), for this.
+  for (const bool partial : {false, true}) {
+    for (const Size& size : {SizeOf(1, 1, partial), SizeOf(4, 3, partial)}) {
+      const Signal bare = RunSignal("C-floor", size, ONE_THING, 0.8);
+      Check(bare.ratio > 0.11, "CONTROL B3 six turns, Nstar's clamp without its floor (%s): a swing of %.3f keeps %.3f", size.Name().c_str(), bare.swing, bare.ratio);
     }
   }
   const Size size = SizeOf(1, 1, false);

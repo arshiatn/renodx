@@ -148,13 +148,15 @@ ARMS = [
 # tests.cpp's own, never NR11's.
 CONTROLS = [
     arm(SHIPPED, "the add-on's own files (this tree): N* (ruling_nr11.md), W under Ray Reconstruction at Full", ()),
-    arm("Nstar", "NR11's N* as the arms built it: N-L's steps and N-C's clamp (the shipped files' bytes and pictures)",
-        NEW + ("AO_ARM_LINEAR_STEPS=1", "AO_ARM_CLAMP=1"), scales=EVERY_SCALE),
+    arm("Nstar", "NR11's N* as the arms built it: N-L's steps and N-C's clamp at NRD's 1.1 sigma (ruling_ao2.md Z5; the shipped files' "
+        "bytes and pictures)", NEW + ("AO_ARM_LINEAR_STEPS=1", "AO_ARM_CLAMP=1", "AO_CLAMP_SIGMAS=1.1f"), scales=EVERY_SCALE),
     arm("C-depth", "must fail: the filter without its distance test", NEW + ("AO_FILTER_DEPTH=1e9f",)),
     arm("C-sigma", "must fail: the clamp at one sigma of the filtered AO", NEW + ("AO_ARM_CLAMP=1", "AO_CLAMP_SIGMAS=1.f", "AO_CLAMP_FLOOR=0.f")),
     arm("C-weight", "must fail: N-U with any weight of the history", NEW + ("AO_ARM_TODAYS_PLACE=1", "AO_HISTORY_WEIGHT=0.f")),
     arm("C-open", "must fail: X's 3x3 closing at no edge", NEW + ("AO_ARM_HILBERT=1", "AO_ARM_OPEN_EDGES=1")),
     arm("T-white", "the tile's directions and sector numbers with white noise's step offsets", NEW + ("AO_ARM_STEP_OFFSET=3",)),
+    arm("C-floor", "must fail: Nstar's clamp (NRD's 1.1 sigma) without its floor",
+        NEW + ("AO_ARM_CLAMP=1", "AO_CLAMP_SIGMAS=1.1f", "AO_CLAMP_FLOOR=0.f"), scales=EVERY_SCALE),
 ]
 
 HEADER = """\

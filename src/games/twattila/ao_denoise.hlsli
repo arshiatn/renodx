@@ -32,11 +32,13 @@
 #ifndef AO_HISTORY_WEIGHT
 #define AO_HISTORY_WEIGHT 0.f  // [NV: AOTemporalUpscale.hlsl:154]
 #endif
-// [OURS-2: Salvi 2016 gives mean +- k sigma, not k. One sigma of the filtered AO is 0 on a flat surface and would stop the
-// history; these keep a turn's swing of up to about 0.06 whole (NR11 W1b: this window, of the filtered AO, kept).]
+// The history clamp's window (Salvi 2016: mean +- k sigma): k is NVIDIA's for occlusion ("1.1 is a safe value for occlusion
+// denoising"); it meets NR11 W1b as the 1.5 before it did, SAME against it in pass B (ruling_ao2.md Z5).
 #ifndef AO_CLAMP_SIGMAS
-#define AO_CLAMP_SIGMAS 1.5f
+#define AO_CLAMP_SIGMAS 1.1f  // [NV: NRD NRDSettings.h:301]
 #endif
+// [OURS-2: the floor. One sigma of the filtered AO is 0 on a flat surface and would stop the history: 1.1 sigma alone keeps
+// 1.00 of a turn's 0.05 swing, with the floor 0.094 (tw_ao_denoise B3, arms N-C11n and N-C; bar 0.11).]
 #ifndef AO_CLAMP_FLOOR
 #define AO_CLAMP_FLOOR 0.05f
 #endif
