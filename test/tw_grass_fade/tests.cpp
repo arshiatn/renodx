@@ -32,7 +32,10 @@ using Microsoft::WRL::ComPtr;
 namespace fade = twattila::grass_fade;
 namespace action = renodx::utils::command_action;
 
+// CHECK: nothing after it can run. EXPECT: counted, the next cases still run (an older header fails more than one).
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
+#define EXPECT(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
+static int failures = 0;
 
 extern "C" __declspec(dllexport) const char* const NAME = "Grass fade test";
 static std::vector<std::string> log_lines;
@@ -115,11 +118,15 @@ static int Run(const char* kind) {
     const bool waited = draw.wait_for(std::chrono::seconds(3)) != std::future_status::ready;
     held.unlock();
     const bool second_pass = draw.get();
-    CHECK(!waited);
-    CHECK(!second_pass);
+    EXPECT(!waited);
+    EXPECT(!second_pass);
   }
-  CHECK(buffers_asked == 0);
-  CHECK(game.Bound() == nullptr);
+  EXPECT(buffers_asked == 0);
+  EXPECT(game.Bound() == nullptr);
+  ID3D11Buffer* none = nullptr;
+  game.list.native->PSSetConstantBuffers(fade::SLOT, 1, &none);
+  fade::internal::runtime.device.Reset();
+  fade::internal::runtime.buffer.Reset();
 
   // 2. Twice the distance, then half of it.
   ComPtr<ID3D11Buffer> staging;
@@ -136,7 +143,7 @@ static int Run(const char* kind) {
     result.post_callback(command, result.post_data);
     CHECK(game.Bound() == nullptr);
   }
-  CHECK(buffers_asked == 1);
+  EXPECT(buffers_asked == 1);
 
   // 3. The fade as the game writes it: 1 - min(1, distance x 0.01), 150 m away.
   constexpr std::string_view SOURCE = R"(
@@ -194,21 +201,22 @@ float4 Pixel(float3 world : WORLD) : SV_Target { return 1 - min(1, length(world)
   refuse_buffers = true;
   for (uint32_t draw = 0; draw < 3; ++draw) CHECK(fade::OnGrassDraw(command).post_callback == nullptr);
   refuse_buffers = false;
-  CHECK(buffers_asked == 1);
-  CHECK(game.Bound() == nullptr);
-  CHECK(std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("Grass fade: its constant buffer could not be made (0x8007000E)") != std::string::npos; }) == 1);
+  EXPECT(buffers_asked == 1);
+  EXPECT(game.Bound() == nullptr);
+  EXPECT(std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("Grass fade: its constant buffer could not be made (0x8007000E)") != std::string::npos; }) == 1);
   Game other;
   CHECK(other.Make());
   Context other_command = {.cmd_list = &other.list};
   CHECK(fade::OnGrassDraw(other_command).post_callback != nullptr);
-  CHECK(other.Bound() != nullptr && log_lines.size() == 1);
-  std::printf("%s: passed\n", kind);
+  EXPECT(other.Bound() != nullptr && log_lines.size() == 1);
+  std::printf("%s: %s\n", kind, failures == 0 ? "passed" : "FAIL");
   return 0;
 }
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
-  const int failures = Run<action::DrawArguments>("draws") + Run<action::DrawIndexedArguments>("indexed draws");
+  failures += Run<action::DrawArguments>("draws");
+  failures += Run<action::DrawIndexedArguments>("indexed draws");
   // The module's buffer goes with its device here, not at the process's end.
   fade::internal::runtime.buffer.Reset();
   fade::internal::runtime.device.Reset();
