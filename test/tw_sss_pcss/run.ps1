@@ -26,6 +26,14 @@ function Invoke-Fxc([string]$Source, [string]$Target, [string]$Out) {
   if ($LASTEXITCODE -ne 0) { throw "fxc $Source failed: $($output -join ' ')" }
 }
 
+# The exe with `Arguments`, each line shown and appended to `Log` as UTF-8 while it runs (a monitor can grep it;
+# PowerShell 5.1's Tee-Object writes UTF-16); its exit code returned.
+function Invoke-Logged([string]$Log, [string[]]$Arguments) {
+  [IO.File]::WriteAllText($Log, '')
+  & $exe @Arguments 2>&1 | ForEach-Object { $line = "$_"; [Console]::Out.WriteLine($line); [IO.File]::AppendAllText($Log, $line + [Environment]::NewLine) }
+  return $LASTEXITCODE
+}
+
 if ($Step -eq 'build' -or $Step -eq 'all') {
   # B1's text: the arrays in sss_soft.hlsli are poisson_disks.py's.
   $made = @(& python -I -B (Join-Path $PSScriptRoot 'poisson_disks.py') | Where-Object { $_ -match '^\s+float2\(' } | ForEach-Object { $_.Trim() })
@@ -78,7 +86,9 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
     $copy = Join-Path $gateSource $relative
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $copy) | Out-Null
     if ($changed.ContainsKey($path)) {
-      if ($added -contains $changed[$path]) { throw "$relative is new since $GateBase but a base shader reaches it" }
+      # A new include (sss_view / sss_sun: code moved out of base shaders): the base's own text doesn't include it; the
+      # bytes below still say whether the move changed anything.
+      if ($added -contains $changed[$path]) { continue }
       $baseText = (& git -C $repairRoot show "${GateBase}:$($changed[$path])") -join "`n"
       if ($LASTEXITCODE -ne 0) { throw "git show ${GateBase}:$($changed[$path]) failed" }
       [IO.File]::WriteAllText($copy, $baseText + "`n")
@@ -133,8 +143,7 @@ if ($Step -eq 'run' -or $Step -eq 'all') {
   $callerWarp = $env:RENODX_TW_TEST_WARP
   $env:RENODX_TW_TEST_WARP = '1'
   try {
-    & $exe @csos 2>&1 | Tee-Object -FilePath (Join-Path $testBuild 'run.log')
-    $code = $LASTEXITCODE
+    $code = Invoke-Logged (Join-Path $testBuild 'run.log') $csos
   } finally {
     $env:RENODX_TW_TEST_WARP = $callerWarp
   }
@@ -145,16 +154,15 @@ if ($Step -eq 'run' -or $Step -eq 'all') {
 if ($Step -eq 'time') {
   $ErrorActionPreference = 'Continue'
   if ($DryRun) {
-    & $exe @csos '--time-dry' 2>&1 | Tee-Object -FilePath (Join-Path $testBuild 'time_dry.log')
-    if ($LASTEXITCODE -ne 0) { throw "tw_sss_pcss --time-dry failed (exit $LASTEXITCODE)" }
+    $code = Invoke-Logged (Join-Path $testBuild 'time_dry.log') ($csos + '--time-dry')
+    if ($code -ne 0) { throw "tw_sss_pcss --time-dry failed (exit $code)" }
     return
   }
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   # GPU timing runs alone.
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sss_pcss --time (GPU, 4K)' -Kind exclusive
   try {
-    & $exe @csos '--time' 2>&1 | Tee-Object -FilePath (Join-Path $testBuild 'time.log')
-    $code = $LASTEXITCODE
+    $code = Invoke-Logged (Join-Path $testBuild 'time.log') ($csos + '--time')
   } finally {
     Exit-GpuLock -Record $record
   }

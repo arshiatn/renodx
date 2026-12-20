@@ -5,7 +5,8 @@
 
 // Softer Away from the Caster in Fernando 2005's whole form (twattila/sss_soft_pcss.cs_5_0.hlsl: sss_soft.hlsli under
 // SSS_SOFT_PCSS) on WARP at 3840 x 2160, with the build's bytes (run.ps1's fxc csos), against the paper's three steps written
-// here on the CPU and against a supersampled truth: 256 rays over the sun's disk a pixel.
+// here on the CPU (in the light's space on the receiver's plane, as the shader) and against a supersampled truth: 256 rays
+// over the sun's disk a pixel. The camera (b0, Attila's camera_VS_PS) and the sun (b1, lighting_VS_PS) as the game's.
 // tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <sss_soft.hlsli> <out folder>
 // The scenes, ray-traced on the CPU: a ground plane, a camera 2 m above it looking 25 degrees down (60 degrees high), boxes;
 // the pass's inputs as an ideal march gives them (sss_bend.cs_5_0.hlsl:163-175): the occlusion 0 / 1 (the ray to the sun's
@@ -48,6 +49,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -250,51 +252,130 @@ float SurfaceDistance(float depth) { return 1.f / std::max(std::fabs(DEPTH_AT_IN
 
 uint8_t Unorm8(float value) { return uint8_t(std::nearbyint(std::clamp(value, 0.f, 1.f) * 255.f)); }
 
-// Fernando 2005 section 3 as the paper's shader and NVIDIA's whitepaper write it, on the screen: step 1 the blockers (taps
-// on the receiver's surface with a caster) within the search disk and their average gap, step 2 the penumbra it gives at
-// the receiver (at least Softness), step 3 the PCF over the filter disk, taps weighed the same; no blocker: no filter.
-// `no_blocker` marks the pixels with none.
+// HLSL's mul(row vector, matrix); a matrix [row][column].
+using Matrix = std::array<std::array<float, 4>, 4>;
+
+std::array<float, 4> Mul(const std::array<float, 4>& vector, const Matrix& matrix) {
+  std::array<float, 4> out = {};
+  for (int column = 0; column < 4; ++column) {
+    out[column] = vector[0] * matrix[0][column] + vector[1] * matrix[1][column] + vector[2] * matrix[2][column] + vector[3] * matrix[3][column];
+  }
+  return out;
+}
+
+// The camera in Attila's camera_VS_PS (projection c5, view_projection c9, inv_projection c17): left-handed, the depth
+// A + DEPTH_SLOPE / z = A - NEAR x FAR / ((FAR - NEAR) z) as Trace writes it.
+constexpr float DEPTH_SLOPE = -NEAR_PLANE * FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+const Matrix PROJECTION = {{{P00, 0.f, 0.f, 0.f}, {0.f, P11, 0.f, 0.f}, {0.f, 0.f, DEPTH_AT_INFINITY, 1.f}, {0.f, 0.f, DEPTH_SLOPE, 0.f}}};
+const Matrix INVERSE_PROJECTION = {
+    {{1.f / P00, 0.f, 0.f, 0.f}, {0.f, 1.f / P11, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f / DEPTH_SLOPE}, {0.f, 0.f, 1.f, -DEPTH_AT_INFINITY / DEPTH_SLOPE}}};
+const Matrix VIEW_PROJECTION = [] {
+  const Matrix view = {{{RIGHT[0], UP[0], FORWARD[0], 0.f},
+                        {RIGHT[1], UP[1], FORWARD[1], 0.f},
+                        {RIGHT[2], UP[2], FORWARD[2], 0.f},
+                        {-Dot(EYE, RIGHT), -Dot(EYE, UP), -Dot(EYE, FORWARD), 1.f}}};
+  Matrix product = {};
+  for (int row = 0; row < 4; ++row) product[row] = Mul(view[row], PROJECTION);
+  return product;
+}();
+
+Vector Sub(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+
+// sss_view.hlsli's ViewPosition and ViewNormal, sss_soft.hlsli's SssSoftScreen.
+Vector ViewPosition(const Frame& frame, int x, int y) {
+  const float u = (float(x) + 0.5f) / float(WIDTH);
+  const float v = (float(y) + 0.5f) / float(HEIGHT);
+  const std::array<float, 4> view = Mul({u * 2.f - 1.f, v * -2.f + 1.f, std::fabs(frame.depth[size_t(y) * WIDTH + x]), 1.f}, INVERSE_PROJECTION);
+  return {view[0] / view[3], view[1] / view[3], view[2] / view[3]};
+}
+
+Vector ViewNormal(const Frame& frame, int x, int y, const Vector& position) {
+  const Vector left = ViewPosition(frame, std::max(x - 1, 0), y);
+  const Vector right = ViewPosition(frame, std::min(x + 1, WIDTH - 1), y);
+  const Vector up = ViewPosition(frame, x, std::max(y - 1, 0));
+  const Vector down = ViewPosition(frame, x, std::min(y + 1, HEIGHT - 1));
+  const Vector across = (x == WIDTH - 1 || (x > 0 && std::fabs(position[2] - left[2]) < std::fabs(right[2] - position[2]))) ? Sub(position, left) : Sub(right, position);
+  const Vector along = (y == HEIGHT - 1 || (y > 0 && std::fabs(position[2] - up[2]) < std::fabs(down[2] - position[2]))) ? Sub(position, up) : Sub(down, position);
+  const Vector normal = Cross(across, along);
+  const float length_squared = Dot(normal, normal);
+  if (!(length_squared > 0.f)) return {0.f, 0.f, 0.f};
+  return Scale(normal, (1.f / std::sqrt(length_squared)) * ((Dot(normal, position) > 0.f) ? -1.f : 1.f));
+}
+
+Point Screen(const Vector& position) {
+  const std::array<float, 4> clip = Mul({position[0], position[1], position[2], 1.f}, PROJECTION);
+  return {clip[0] / clip[3] * 0.5f * float(WIDTH), clip[1] / clip[3] * -0.5f * float(HEIGHT)};
+}
+
+// Fernando 2005 section 3 as the paper's shader and NVIDIA's whitepaper write it, in the light's space on the receiver's
+// plane (sss_soft.hlsli's steps, in its order): step 1 the blockers (disk points across the light, moved along it onto the
+// receiver's plane; a tap on that plane with a caster) within the search disk and their average (the receiver's depth less
+// the blocker's), step 2 the penumbra it gives at the receiver (at least Softness), step 3 the PCF over the filter disk
+// the same way, taps weighed the same; no blocker: no filter. `no_blocker` marks the pixels with none.
 std::vector<uint8_t> Model(const Frame& frame, const std::vector<Point>& search, const std::vector<Point>& filter,
-                           float softness, std::vector<uint8_t>* no_blocker) {
+                           float softness, float disk_degrees, std::vector<uint8_t>* no_blocker) {
   std::vector<uint8_t> out(frame.depth.size());
   no_blocker->assign(frame.depth.size(), 0);
+  const float tangent = std::tan(0.5f * disk_degrees * PI / 180.f);
+  const std::array<float, 4> light_clip = Mul({SUN[0], SUN[1], SUN[2], 0.f}, VIEW_PROJECTION);
+  const std::array<float, 4> light_view = Mul(light_clip, INVERSE_PROJECTION);
+  const Vector light = Normalize({light_view[0], light_view[1], light_view[2]});
+  const Vector across = Normalize(Cross(light, (std::fabs(light[1]) < 0.9f) ? Vector{0.f, 1.f, 0.f} : Vector{1.f, 0.f, 0.f}));
+  const Vector along = Cross(light, across);
   ParallelRows([&](int y) {
     for (int x = 0; x < WIDTH; ++x) {
       const size_t index = size_t(y) * WIDTH + x;
-      const float centre = SurfaceDistance(frame.depth[index]);
-      const float same_surface = 0.02f * centre;
-      const auto tap_index = [&](const Point& offset, float radius) {
-        const int tap_x = std::clamp(x + int(std::nearbyint(offset[0] * radius)), 0, WIDTH - 1);
-        const int tap_y = std::clamp(y + int(std::nearbyint(offset[1] * radius)), 0, HEIGHT - 1);
+      const Vector position = ViewPosition(frame, x, y);
+      const float distance = SurfaceDistance(frame.depth[index]);
+      const Vector normal = ViewNormal(frame, x, y, position);
+      const float facing = Dot(normal, light);
+      const float unit = std::fabs(position[2]) / (0.5f * float(HEIGHT) * P11);
+      const Point screen = Screen(position);
+      // A disk point of `radius` view units: its pixel's index, the plane's distance there and how much farther from the
+      // light the plane lies there.
+      const auto plane_tap = [&](const Point& disk, float radius, float* plane_distance, float* farther) {
+        const Vector offset = Scale(Add(Scale(across, disk[0]), Scale(along, disk[1])), radius);
+        *farther = Dot(normal, offset) / facing;
+        const Vector on_plane = Sub(Add(position, offset), Scale(light, *farther));
+        *plane_distance = distance * std::fabs(on_plane[2]) / std::fabs(position[2]);
+        const Point at = Screen(on_plane);
+        const int tap_x = std::clamp(x + int(std::nearbyint(at[0] - screen[0])), 0, WIDTH - 1);
+        const int tap_y = std::clamp(y + int(std::nearbyint(at[1] - screen[1])), 0, HEIGHT - 1);
         return size_t(tap_y) * WIDTH + tap_x;
       };
-      float gap_sum = 0.f;
+      float sum = 0.f;
       float blockers = 0.f;
-      for (const Point& offset : search) {
-        const size_t tap = tap_index(offset, SOFT_RADIUS);
-        const float tap_radius = DirectX::PackedVector::XMConvertHalfToFloat(frame.penumbra[tap]);
-        const float tap_distance = SurfaceDistance(frame.depth[tap]);
-        if (tap_radius > 0.f && std::fabs(tap_distance - centre) <= same_surface) {
-          gap_sum += tap_radius * tap_distance;
-          blockers += 1.f;
+      if (facing > 1e-3f) {
+        for (const Point& disk : search) {
+          float plane_distance = 0.f;
+          float farther = 0.f;
+          const size_t tap = plane_tap(disk, SOFT_RADIUS * unit, &plane_distance, &farther);
+          const float tap_radius = DirectX::PackedVector::XMConvertHalfToFloat(frame.penumbra[tap]);
+          const float tap_distance = SurfaceDistance(frame.depth[tap]);
+          if (tap_radius > 0.f && std::fabs(tap_distance - plane_distance) <= 0.02f * plane_distance) {
+            sum += tap_radius * unit * tap_distance / distance - farther * tangent;
+            blockers += 1.f;
+          }
         }
       }
       (*no_blocker)[index] = (blockers == 0.f) ? 1 : 0;
-      const float radius = std::max((blockers > 0.f) ? gap_sum / (blockers * centre) : 0.f, softness);
-      if (radius < 0.5f) {
+      const float radius = std::max((blockers > 0.f) ? std::max(sum / blockers, 0.f) / unit : 0.f, softness);
+      if (!(radius > 0.f && facing > 1e-3f)) {
         out[index] = frame.occlusion[index];
         continue;
       }
-      float sum = 0.f;
+      float occlusion = 0.f;
       float taps = 0.f;
-      for (const Point& offset : filter) {
-        const size_t tap = tap_index(offset, radius);
-        if (std::fabs(SurfaceDistance(frame.depth[tap]) - centre) <= same_surface) {
-          sum += frame.occlusion[tap] / 255.f;
+      for (const Point& disk : filter) {
+        float plane_distance = 0.f;
+        float farther = 0.f;
+        const size_t tap = plane_tap(disk, radius * unit, &plane_distance, &farther);
+        if (std::fabs(SurfaceDistance(frame.depth[tap]) - plane_distance) <= 0.02f * plane_distance) {
+          occlusion += frame.occlusion[tap] / 255.f;
           taps += 1.f;
         }
       }
-      out[index] = Unorm8(sum / taps);
+      out[index] = Unorm8(occlusion / taps);
     }
   });
   return out;
@@ -336,9 +417,12 @@ ComPtr<ID3D11Buffer> Constants(const Gpu& gpu, const void* data, UINT size) {
 }
 
 // A frame's inputs on the GPU with sss_soft.cs_5_0.hlsl's bindings (t0 depth, t1 occlusion, t2 penumbra, t3 sss_setup's
-// parameters, u0 the output, b2 sss_settings, b4 sss_extended) and the output's read-back copy.
+// parameters, u0 the output, b0 camera_VS_PS, b1 lighting_VS_PS, b2 sss_settings, b4 sss_extended) and the output's
+// read-back copy.
 struct Inputs {
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+  ComPtr<ID3D11Buffer> camera;
+  ComPtr<ID3D11Buffer> lighting;
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11Buffer> extended;
   ComPtr<ID3D11Texture2D> out;
@@ -356,13 +440,30 @@ Inputs Upload(const Gpu& gpu, const Frame& frame, float disk_degrees, float soft
                                              .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16};
   const D3D11_SUBRESOURCE_DATA parameters_data = {.pSysMem = parameters.data()};
   ComPtr<ID3D11Buffer> parameters_buffer;
-  // sss.hlsli's sss_settings (screen_space_shadows.hpp ShaderSettings): the size, Softness (13), the render size (17, 18).
+  // camera_VS_PS (HLSL's column-major matrices: register c + k holds column k): projection c5, view_projection c9,
+  // inv_projection c17.
+  std::array<float, 21 * 4> camera = {};
+  for (const auto& [first, matrix] : {std::pair{5, &PROJECTION}, std::pair{9, &VIEW_PROJECTION}, std::pair{17, &INVERSE_PROJECTION}}) {
+    for (int column = 0; column < 4; ++column) {
+      for (int row = 0; row < 4; ++row) camera[size_t(first + column) * 4 + row] = (*matrix)[row][column];
+    }
+  }
+  // lighting_VS_PS: the sun's travel direction at its float 1 (Attila's c0.y; sss_settings' sun_direction 1).
+  std::array<float, 16> lighting = {};
+  lighting[1] = -SUN[0];
+  lighting[2] = -SUN[1];
+  lighting[3] = -SUN[2];
+  inputs.camera = Constants(gpu, camera.data(), sizeof(camera));
+  inputs.lighting = Constants(gpu, lighting.data(), sizeof(lighting));
+  // sss.hlsli's sss_settings (screen_space_shadows.hpp ShaderSettings): the size, Softness (13), the sun's float in
+  // lighting_VS_PS (16), the render size (17, 18).
   std::array<float, 24> settings = {};
   settings[0] = float(WIDTH);
   settings[1] = float(HEIGHT);
   settings[2] = 1.f / WIDTH;
   settings[3] = 1.f / HEIGHT;
   settings[13] = softness;
+  settings[16] = 1.f;
   settings[17] = float(WIDTH);
   settings[18] = float(HEIGHT);
   // sss_extended (ExtendedSettings): the sun's tangent (1), the albedo power (4), the penumbra's most (5).
@@ -391,13 +492,11 @@ Inputs Upload(const Gpu& gpu, const Frame& frame, float disk_degrees, float soft
 
 void Dispatch(const Gpu& gpu, ID3D11ComputeShader* shader, const Inputs& inputs) {
   ID3D11ShaderResourceView* views[] = {inputs.views[0].Get(), inputs.views[1].Get(), inputs.views[2].Get(), inputs.views[3].Get()};
-  ID3D11Buffer* settings = inputs.settings.Get();
-  ID3D11Buffer* extended = inputs.extended.Get();
+  ID3D11Buffer* constants[] = {inputs.camera.Get(), inputs.lighting.Get(), inputs.settings.Get(), nullptr, inputs.extended.Get()};
   gpu.context->CSSetShader(shader, nullptr, 0);
   gpu.context->CSSetShaderResources(0, 4, views);
   gpu.context->CSSetUnorderedAccessViews(0, 1, inputs.out_view.GetAddressOf(), nullptr);
-  gpu.context->CSSetConstantBuffers(2, 1, &settings);
-  gpu.context->CSSetConstantBuffers(4, 1, &extended);
+  gpu.context->CSSetConstantBuffers(0, 5, constants);
   gpu.context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
 }
 
@@ -601,7 +700,7 @@ int main(int argc, char** argv) {
       for (const float softness : {0.f, 2.f}) {
         std::printf("%s, %.1f degrees, Softness %.0f (traced in %.1f s)\n", scene.name, disk, softness, trace_seconds);
         std::vector<uint8_t> no_blocker;
-        const std::vector<uint8_t> model = Model(frame, search, filter, softness, &no_blocker);
+        const std::vector<uint8_t> model = Model(frame, search, filter, softness, disk, &no_blocker);
         const Inputs inputs = Upload(gpu, frame, disk, softness);
         const auto ran_at = std::chrono::steady_clock::now();
         Dispatch(gpu, pcss.Get(), inputs);
