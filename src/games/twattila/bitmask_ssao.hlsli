@@ -146,14 +146,11 @@ float AoScale()
 }
 
 // The full-size point an AO texel stands for (a pixel's centre) [NV: RTXPT IntroSampleCommon.hlsli:124-134, ao_denoise.hlsli
-// AoPixelOf]. The one pass with the Light Bounce (GTVB_UNIFIED, not drawn) keeps the texel x the scale: its records' lattice.
+// AoPixelOf]; the one pass with the Light Bounce (GTVB_UNIFIED) too, so that its AO stays the shipped pass's (tw_gtvb_unified
+// G-1). Its records' lattice (gtvb_unified.hlsli: a = round(g x r)) is of AO texel indices, not of this point.
 float2 AoPointOf(uint2 texel)
 {
-#if defined(GTVB_UNIFIED)
-  return texel * AoScale() + 0.5f;
-#else
   return AoPixelOf(texel, AoScale(), ao_view_pixels) + 0.5f;
-#endif
 }
 
 // The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks (ao_pass.hpp Update): n < 0 white, of frame -n, for
