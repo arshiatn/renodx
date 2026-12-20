@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <format>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -97,14 +98,21 @@ inline void InsertBefore(std::vector<renodx::utils::settings::Setting*>* setting
   settings->insert(at, rows.begin(), rows.end());
 }
 
-// Every row at its default (the presets).
+// Every row at its default (the presets): Rows' own values, on fields no shader reads. The registered rows don't serve: a
+// game's own fit changes their defaults (its V35_GAME_RESPONSE).
 inline std::vector<std::pair<std::string, float>> Defaults(float hue_clip) {
-  return {
-      {"v35_exposure", 1.f}, {"v35_highlights", 1.f}, {"v35_shadows", 1.f}, {"v35_contrast", 1.f},
-      {"v35_highlight_contrast", 1.f}, {"v35_shadow_contrast", 1.f}, {"v35_flare", 0.f}, {"v35_saturation", 1.f},
-      {"v35_dechroma", 0.f}, {"v35_roll_off", 1.f}, {"v35_gamut_compression", 1.f}, {"v35_highlight_saturation", 1.f},
-      {"hue_clip", hue_clip},
-  };
+  struct {
+    float v35_exposure, v35_highlights, v35_shadows, v35_contrast, v35_highlight_contrast, v35_shadow_contrast, v35_flare,
+        v35_saturation, v35_dechroma, v35_roll_off, v35_gamut_compression, v35_highlight_saturation, hue_clip;
+  } unused;
+  std::vector<std::pair<std::string, float>> defaults;
+  for (const auto* setting : Rows(&unused, nullptr, hue_clip)) {
+    const std::unique_ptr<const renodx::utils::settings::Setting> row(setting);
+    if (!row->key.empty()) {
+      defaults.emplace_back(row->key, row->default_value);
+    }
+  }
+  return defaults;
 }
 
 }  // namespace twattila::psycho35
