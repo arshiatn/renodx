@@ -192,8 +192,11 @@ int main() {
   plugin::originals[plugin::LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(&GameAdd);
   plugin::originals[plugin::LABEL_VIEW_DRAW_ENTRY] = reinterpret_cast<void*>(&GameViewDraw);
   view_table[plugin::VIEW_KIND_SLOT] = reinterpret_cast<const void*>(&GameViewKind);
+  // The row's memory and TLS slot, as the plugin's init takes them before its hooks are written.
   plugin::soldier_id::UseMemory(static_cast<uint8_t*>(
       VirtualAlloc(nullptr, plugin::soldier_id::MEMORY_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
+  plugin::soldier_id::state.submit_slot = TlsAlloc();
+  CHECK(plugin::soldier_id::state.submit_slot < TLS_MINIMUM_AVAILABLE);
   constexpr uint32_t SOLDIER_ROW = plugin::RowBit(plugin::ROW_SOLDIER_ID);
   constexpr uint32_t PASS_ROW = plugin::RowBit(plugin::ROW_PASS_DRAW);
 
