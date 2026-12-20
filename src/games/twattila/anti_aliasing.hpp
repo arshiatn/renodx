@@ -330,6 +330,7 @@ struct DeviceObjects {
   // The bridge's size its making failed at: tried once a device and size, not each frame.
   std::array<uint32_t, 2> water_motion_refused = {};
   uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
+  bool trace_motion_early = false;  // that one before the frame's sun light draws: written again after them
   bool motion_joined = false;  // WriteMotion's last: made against last frame's camera (else every motion is 0)
   ComPtr<ID3D11Buffer> taa_constants;
   ComPtr<ID3D11ComputeShader> exposure;  // SceneReaders::exposure_shader
@@ -2062,21 +2063,41 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
 
 // True (dlaa_bridge::RT_SCENE_TRACE_MOTION, R-1022): the bridge's motion is this frame's against last frame's camera. Not
 // where it could not be written, on a frame without a last one (its motion is 0: the frame after one without DLSS and TAA),
-// on a camera cut, nor for a host whose objects' motion is not found every frame (object_motion::Shaders::
-// past_compute_shader): the helper's denoisers then keep their own camera's motion.
+// on a camera cut or before this frame's camera was seen (a cut not told yet), nor for a host whose objects' motion is not
+// found every frame (object_motion::Shaders::past_compute_shader): the helper's denoisers then keep their own camera's
+// motion. Written once before the frame's sun light draws (a trace at the game's AO pass), and once more at the first request
+// after them, with what was drawn in between (the ocean). The helper is done with the first one by then: it reads the motion
+// in the one command list between its wait for a request's value and its signal of the next (rt_d3d12.hpp Trace, Paths, Di),
+// which the game's GPU was told to wait for right after that request (dlaa_bridge.hpp Request), or is told here
+// (BeforeSharedWrites, where that request had no result).
 inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
   const std::unique_lock lock(runtime.mutex);
   auto& bridge = dlaa_bridge::bridge;
   auto& objects = runtime.objects;
   if (!bridge.motion.uav) return false;
-  if (objects.trace_motion_frame != runtime.frame) {
+  const bool early = !runtime.scene_depth;
+  if (objects.trace_motion_frame != runtime.frame || (objects.trace_motion_early && !early)) {
+    // Before the frame's first sun light draw its depth is the kept channel 4, the same depth-stencil buffer, once the game
+    // copied it this frame for its AO pass (TraceGuides' from_copy).
+    ComPtr<ID3D11Texture2D> depth = runtime.scene_depth;
+    if (early && object_motion::KnowsPast() && runtime.gbuffer_frame + 1 >= runtime.frame && runtime.guides_gbuffer[3]
+        && depth_copy.load(std::memory_order_relaxed) != 0) {
+      ComPtr<ID3D11Resource> kept;
+      runtime.guides_gbuffer[3]->GetResource(kept.GetAddressOf());
+      kept.As(&depth);
+    }
     // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
     // waited for it already).
     dlaa_bridge::BeforeSharedWrites(native);
-    if (!WriteMotion(native, runtime.scene_depth.Get(), bridge.motion.uav.Get())) return false;
+    if (!WriteMotion(native, depth.Get(), bridge.motion.uav.Get())) return false;
     objects.trace_motion_frame = runtime.frame;
+    objects.trace_motion_early = early;
+    if (frame_trace::Tracing()) {
+      frame_trace::Mark(early ? "bridge motion written before the sun light draws" : "bridge motion written after the first sun light draw");
+    }
   }
-  return objects.motion_joined && !camera_cut::frame_cut.load(std::memory_order_relaxed) && object_motion::KnowsPast();
+  return objects.motion_joined && runtime.camera_frame == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed)
+         && object_motion::KnowsPast();
 }
 
 // Object motion's view of a draw with `camera`: DLAA or TAA ran last frame, `camera` holds the main view's camera uploaded
