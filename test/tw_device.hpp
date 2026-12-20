@@ -126,7 +126,7 @@ size_t MatchVariant(const Off& off, const Gap& gap, const BitEqual& bit_equal, c
     const bool pass_flipped = !bit_equal(again, *pass);
     const size_t reference_gap = new_variant ? gap(reference, (*variants)[0]) : 0;
     const size_t pass_gap = pass_flipped ? gap(again, *pass) : 0;
-    *largest_gap = std::max({*largest_gap, reference_gap, pass_gap});
+    *largest_gap = (std::max)({*largest_gap, reference_gap, pass_gap});
     std::printf(
         "  %s: try %d, a new reference variant %d (%zu values off the first), the pass flipped %d (%zu values)\n",
         label.c_str(), tries + 1, new_variant ? 1 : 0, reference_gap, pass_flipped ? 1 : 0, pass_gap);
