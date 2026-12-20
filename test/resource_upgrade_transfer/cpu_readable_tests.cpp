@@ -1,7 +1,7 @@
-// Which textures count as CPU-readable (resource_upgrade.hpp, IsCpuReadableTexture: they never get a clone), API by API, from
-// the descriptions ReShade makes of them, and what is logged when a copy of one has no conversion. The D3D9 and D3D10 rows
-// need the description alone; D3D11's default memory and D3D12's custom heaps are real textures on WARP. Exit code 0 when
-// every check holds.
+// Which textures count as CPU-readable (resource_upgrade.hpp, IsCpuReadableTexture: they never get a clone, nor an in-place
+// format change), API by API, from the descriptions ReShade makes of them, and what is logged when a copy of one has no
+// conversion. The D3D9 and D3D10 rows need the description alone; D3D11's default memory and D3D12's custom heaps are real
+// textures on WARP, and description rows at creation (a null object). Exit code 0 when every check holds.
 
 #include <windows.h>
 
@@ -110,6 +110,32 @@ void Descriptions() {
   CheckReadable("Vulkan image, no heap on record", false, resource_type::texture_2d, memory_heap::unknown);
   device.api = device_api::d3d11;
   CheckReadable("D3D11 staging buffer", false, resource_type::buffer, memory_heap::gpu_to_cpu);
+
+  // At creation (no object yet, OnCreateResource's in-place rules): where only the object would tell, CPU-readable.
+  CheckReadable("D3D11 default memory with a CPU access flag, at creation", true, resource_type::texture_2d, memory_heap::custom,
+                resource_usage::shader_resource, resource_flags::none, 0u);
+  CheckReadable("D3D11 3D, default memory with a CPU access flag, at creation", true, resource_type::texture_3d, memory_heap::custom,
+                resource_usage::shader_resource, resource_flags::none, 0u);
+  CheckReadable("D3D11 staging, read, at creation", true, resource_type::texture_2d, memory_heap::gpu_to_cpu, resource_usage::copy_source,
+                resource_flags::none, 0u);
+  CheckReadable("D3D11 default memory, at creation", false, resource_type::texture_2d, memory_heap::gpu_only, TARGET, resource_flags::none, 0u);
+  CheckReadable("D3D11 dynamic texture, at creation", false, resource_type::texture_2d, memory_heap::cpu_to_gpu, resource_usage::shader_resource,
+                resource_flags::dynamic, 0u);
+  device.api = device_api::d3d12;
+  CheckReadable("D3D12 custom heap, at creation", true, resource_type::texture_2d, memory_heap::custom, resource_usage::copy_dest,
+                resource_flags::none, 0u);
+  CheckReadable("D3D12 GPU upload heap or reserved texture, at creation", true, resource_type::texture_2d, memory_heap::unknown,
+                resource_usage::copy_dest, resource_flags::sparse_binding, 0u);
+  CheckReadable("D3D12 default heap, at creation", false, resource_type::texture_2d, memory_heap::gpu_only, TARGET, resource_flags::none, 0u);
+  device.api = device_api::d3d9;
+  CheckReadable("D3D9 managed texture, at creation", false, resource_type::texture_2d, memory_heap::custom, resource_usage::shader_resource,
+                resource_flags::none, 0u);
+  device.api = device_api::d3d10;
+  CheckReadable("D3D10 custom heap, at creation", false, resource_type::texture_2d, memory_heap::custom, TARGET, resource_flags::none, 0u);
+  device.api = device_api::vulkan;
+  CheckReadable("Vulkan image, at creation", false, resource_type::texture_2d, memory_heap::unknown, resource_usage::copy_dest,
+                resource_flags::none, 0u);
+  device.api = device_api::d3d11;
 }
 
 // Default memory with a CPU access flag (D3D11.3): made where the device shares its memory with the CPU, as WARP does.
