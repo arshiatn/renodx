@@ -21,7 +21,7 @@
 // Controls, each must fail: the index shifted by one; the part counted per add; a table read without its stamp; the
 // movement read from the game's record (the form before this round); a hand-over that waits for the main view.
 // soldier_id_test.exe; exit code = failures. `-log` keeps the test arm's file (for the log's checker). `-bench` times the
-// two hooks instead (a quiet PC; no gate).
+// two hooks and the rigid part site's stub instead (a quiet PC; no gate).
 
 #include <windows.h>
 #include <d3d11.h>
@@ -221,6 +221,9 @@ std::array<uint8_t, 48> clip_bytes;
 // for the one behind its frame's hand-over (a read of the table).
 void (*inside_submit)(uint32_t soldier) = nullptr;
 void (*after_first_add)(uint32_t soldier) = nullptr;
+// A stand-in of the rigid model add around its first site (WriteRigidSite), called at the end of each submit when set.
+using RigidSiteFn = void(ATTILA64_GAME_CALL*)();
+RigidSiteFn rigid_site = nullptr;
 
 ATTILA64_GAME_CALL void GameAdd(const void* mesh, const void* handle, void* bones, void* bone_rows, const float* rows,
                                 const void* clip, const void* params, uintptr_t flag) noexcept {
@@ -246,8 +249,10 @@ struct RigidFrame {
   std::array<float, 12> rows;
 };
 static_assert(offsetof(RigidFrame, rows) == sizeof(trampoline::MidContext) + trampoline::RED_ZONE + RIGID_PART_ROWS);
-// A rigid part through one of the two sites' handlers; false: the handler changed a byte of the frame.
+// A rigid part through one of the two sites' handlers, behind the stub's gate (no call without a submit open on the
+// thread; the gate itself is checked through the stub below); false: the handler changed a byte of the frame.
 bool AddRigid(const Instance& instance, uint32_t site) {
+  if (soldier_id::OpenSubmit() == nullptr) return true;
   thread_local RigidFrame frame;
   frame = {};
   frame.context.rdi = reinterpret_cast<uintptr_t>(instance.mesh);
@@ -257,6 +262,40 @@ bool AddRigid(const Instance& instance, uint32_t site) {
   const RigidFrame before = frame;
   rigid_hooks[site % 2u](&frame.context);
   return std::memcmp(&before, &frame, sizeof(frame)) == 0;
+}
+
+// The stand-in of the rigid model add around its first site: mov rax, <a keyed class's add>; the site's own bytes; ret.
+// With `stub_at` (within a jump of `function`) the site is written as main.cpp writes it: a jump to its stub there
+// (trampoline::BuildMidStub with `handler` and `gate`), int3 after it.
+RigidSiteFn WriteRigidSite(uint8_t* function, uint8_t* stub_at, trampoline::MidHandler handler,
+                           const trampoline::MidGate& gate) {
+  const Site& site = SITES[LABEL_RIGID_PART_ADD_1];
+  function[0] = 0x48;  // mov rax, imm64
+  function[1] = 0xb8;
+  std::memcpy(function + 2, &RIGID_KEEPS, sizeof(RIGID_KEEPS));
+  uint8_t* const at = function + 10;
+  std::memcpy(at, site.window.data() + SITE_MARGIN, site.length);
+  at[site.length] = 0xc3;  // ret
+  if (stub_at != nullptr) {
+    std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
+    const size_t bytes = trampoline::BuildMidStub(reinterpret_cast<uintptr_t>(stub_at), reinterpret_cast<uintptr_t>(at),
+                                                  {site.window.data() + SITE_MARGIN, site.length}, handler, gate, &stub);
+    std::memcpy(stub_at, stub.data(), bytes);
+    FlushInstructionCache(GetCurrentProcess(), stub_at, bytes);
+    const auto jump = static_cast<int32_t>(stub_at - (at + trampoline::JUMP_BYTES));
+    at[0] = 0xe9;
+    std::memcpy(at + 1, &jump, sizeof(jump));
+    std::fill(at + trampoline::JUMP_BYTES, at + site.length, uint8_t{0xcc});
+  }
+  FlushInstructionCache(GetCurrentProcess(), function, 11 + site.length);
+  return reinterpret_cast<RigidSiteFn>(function);
+}
+// A handler that counts its calls and the ones without a submit open on its thread.
+std::atomic<uint32_t> gate_calls = 0;
+std::atomic<uint32_t> gate_calls_outside = 0;
+ATTILA64_GAME_CALL void CountingHandler(trampoline::MidContext* /*context*/) noexcept {
+  gate_calls.fetch_add(1, std::memory_order_relaxed);
+  gate_calls_outside.fetch_add(((soldier_id::OpenSubmit() == nullptr) ? 1u : 0u), std::memory_order_relaxed);
 }
 
 ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, const uint8_t* record, uintptr_t handle,
@@ -297,8 +336,9 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, 
     if (added == 0 && inside_submit != nullptr) inside_submit(index);
     if (added == 0 && after_first_add != nullptr) after_first_add(index);
   }
-  if (soldier_id::open_submit != nullptr && drawn_frame != counter) {
-    old_moves[soldier_id::open_submit->frame.number % soldier_id::TABLES][index] =
+  if (rigid_site != nullptr) rigid_site();
+  if (const soldier_id::Submit* open = soldier_id::OpenSubmit(); open != nullptr && drawn_frame != counter) {
+    old_moves[open->frame.number % soldier_id::TABLES][index] =
         ((counter > 1 && drawn_frame == counter - 1)
              ? SoldierMove{.move = {place_before[0] - place[0], place_before[1] - place[1], place_before[2] - place[2]},
                            .known = 1.f}
@@ -752,6 +792,46 @@ void RunBench() {
                 SUBMITS, adds, THREADS, best[0], best[1], best[1] - best[0],
                 (best[1] - best[0]) * 1000. * THREADS / SUBMITS);
   }
+
+  // The rigid part site, one thread: the stand-in without the stub; through the stub as main.cpp writes it with no
+  // submit open on the thread (every rigid part of the scene but a soldier's), and inside one (a key and its insert each
+  // call, as a soldier's part); control: the gate on the row's bit (the form before the gate per thread), open for
+  // every thread while the row is wanted, with a handler that returns at once, as that form's did outside a submit.
+  auto* code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+  const auto time_calls = [](RigidSiteFn function, soldier_id::Submit* inside) {
+    constexpr uint32_t CALLS = 2'000'000;
+    double best = 1e30;
+    for (uint32_t round = 0; round < 7; ++round) {
+      const auto start = std::chrono::steady_clock::now();
+      for (uint32_t call = 0; call < CALLS; ++call) {
+        if (inside != nullptr) inside->row_set_count = 0;
+        function();
+      }
+      best = std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / CALLS);
+    }
+    return best;
+  };
+  const RigidSiteFn plain = WriteRigidSite(code, nullptr, nullptr, {});
+  const RigidSiteFn patched = WriteRigidSite(code + 0x100, code + 0x1000, &RigidPartHandler<LABEL_RIGID_PART_ADD_1>,
+                                             MID_SITE_GATES[LABEL_RIGID_PART_ADD_1]);
+  const RigidSiteFn word_gate = WriteRigidSite(
+      code + 0x200, code + 0x2000,
+      static_cast<trampoline::MidHandler>([](trampoline::MidContext* /*context*/) ATTILA64_GAME_CALL noexcept {}),
+      {.word = &block.hooks_wanted, .mask = RowBit(ROW_SOLDIER_ID)});
+  const double base = time_calls(plain, nullptr);
+  const double closed = time_calls(patched, nullptr);
+  const double word_open = time_calls(word_gate, nullptr);
+  game.SetCounter(game.Counter() + 1);
+  soldier_id::Submit soldier_submit;
+  soldier_id::Begin(game.display.data(), &game.soldiers[1], game.Record(1), &soldier_submit);
+  TlsSetValue(soldier_id::state.submit_slot, &soldier_submit);
+  const double inside_base = time_calls(plain, &soldier_submit);
+  const double inside = time_calls(patched, &soldier_submit);
+  TlsSetValue(soldier_id::state.submit_slot, nullptr);
+  std::printf("bench: rigid part site, one thread: %.1f ns a call without the stub; with it, no submit open on the "
+              "thread +%.1f ns, inside a submit (a key and its insert) +%.1f ns; control, the gate on the row's bit while "
+              "the row is wanted +%.1f ns\n",
+              base, closed - base, inside - inside_base, word_open - base);
 }
 
 }  // namespace
@@ -769,6 +849,9 @@ int wmain(int argc, wchar_t** argv) {
   view_table[VIEW_KIND_SLOT] = reinterpret_cast<const void*>(&GameViewKind);
   for (std::vector<SoldierMove>& moves : old_moves) moves.resize(SOLDIERS);
   const bool keep_log = (argc > 1 && std::wstring_view(argv[1]) == L"-log");
+  // The row's TLS slot, taken as main.cpp takes it before the row's hooks are written.
+  soldier_id::state.submit_slot = TlsAlloc();
+  Expect(soldier_id::state.submit_slot < TLS_MINIMUM_AVAILABLE, "the row's TLS slot is one of the TEB's own");
 
   // The hash against its reference (MurmurHash3_x86_128 written from its source in another language, checked there with
   // the published verification value 0xB3ECE62A), and the constants both sides share.
@@ -805,12 +888,10 @@ int wmain(int argc, wchar_t** argv) {
                && SITES[LABEL_RIGID_PART_ADD_1].kind == SITE_MID && SITES[LABEL_RIGID_PART_ADD_2].kind == SITE_MID
                && SITES[LABEL_RIGID_PART_ADD_1].group == LABEL_RIGID_PART_ADD_1
                && SITES[LABEL_RIGID_PART_ADD_2].group == LABEL_RIGID_PART_ADD_1
-               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_1].word == &block.hooks_wanted
-               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_2].word == &block.hooks_wanted
-               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_1].mask == RowBit(ROW_SOLDIER_ID)
-               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_2].mask == RowBit(ROW_SOLDIER_ID),
+               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_1].thread_slot == &soldier_id::state.submit_slot
+               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_2].thread_slot == &soldier_id::state.submit_slot,
            "the row, its key, off by default, its two sites in one group, its two rigid part sites in another, gated by "
-           "the add-on's bit");
+           "the thread's open submit");
   }
   RunShaderChecks();
 
@@ -825,7 +906,7 @@ int wmain(int argc, wchar_t** argv) {
   Submit(107);
   DrawView();
   Expect(arguments_ok.load() && game_submits.load() == 2 && game_adds.load() != 0 && game_view_draws.load() == 2
-             && soldier_id::state.frame.load() == 0 && soldier_id::open_submit == nullptr
+             && soldier_id::state.frame.load() == 0 && soldier_id::OpenSubmit() == nullptr
              && soldier_id::state.tables[1].slots[0].key.load() == 0,
          "the row out, or not wanted: each call passed on with its arguments, nothing written");
 
@@ -1039,7 +1120,7 @@ int wmain(int argc, wchar_t** argv) {
     const soldier_id::Frame nested_frame = soldier_id::Unpack(soldier_id::state.frame.load());
     const auto* keys = reinterpret_cast<const SoldierKeySlot*>(
         soldier_id::state.tables[nested_frame.number % soldier_id::TABLES].slots);
-    bool right = soldier_id::open_submit == nullptr;
+    bool right = soldier_id::OpenSubmit() == nullptr;
     for (const uint32_t soldier : {chariot, other}) {
       const Instances instances = InstancesOf(soldier, history[soldier].now.place, game.time - 1);
       for (uint32_t added = 0; added < instances.count; ++added) {
@@ -1124,7 +1205,7 @@ int wmain(int argc, wchar_t** argv) {
     static uint32_t who_inside = 0;
     static float known_inside = -1.f;
     after_first_add = [](uint32_t soldier) {
-      const soldier_id::Submit& submit = *soldier_id::open_submit;
+      const soldier_id::Submit& submit = *soldier_id::OpenSubmit();
       who_inside = SoldierFind(reinterpret_cast<const SoldierKeySlot*>(submit.table->slots), submit.frame.slots,
                                submit.frame.number,
                                KeyOfRows(InstancesOf(soldier, history[soldier].now.place, game.time).list[0].rows));
@@ -1143,7 +1224,42 @@ int wmain(int argc, wchar_t** argv) {
            "old and known before), its movement right in the frame after");
   }
 
-  // A rigid part outside a submit, and one in a submit with the parts' group out: no key, and the frame's counts stay.
+  // The rigid part sites' gate per thread, through the stub as main.cpp writes it: a frame on 16 threads calls the site
+  // once inside each soldier's submit and once outside it. Control: the gate on the row's bit (the form before it).
+  {
+    auto* code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    std::array<uint32_t, 2> inside_calls = {};
+    std::array<uint32_t, 2> outside_calls = {};
+    std::array<uint32_t, 2> submits = {};
+    for (const bool per_thread : {true, false}) {
+      const trampoline::MidGate word_gate = {.word = &block.hooks_wanted, .mask = RowBit(ROW_SOLDIER_ID)};
+      rigid_site = WriteRigidSite(code, code + 0x1000, &CountingHandler,
+                                  (per_thread ? MID_SITE_GATES[LABEL_RIGID_PART_ADD_1] : word_gate));
+      gate_calls = 0;
+      gate_calls_outside = 0;
+      const uint32_t submits_before = game_submits.load();
+      loop.Run(SOLDIERS, [](uint32_t soldier) {
+        SubmitIfDrawn(soldier);
+        rigid_site();
+      });
+      game.SetCounter(game.Counter() + 1);
+      DrawViews();
+      ++game.time;
+      submits[per_thread ? 0 : 1] = game_submits.load() - submits_before;
+      outside_calls[per_thread ? 0 : 1] = gate_calls_outside.load();
+      inside_calls[per_thread ? 0 : 1] = gate_calls.load() - gate_calls_outside.load();
+    }
+    rigid_site = nullptr;
+    std::printf("  rigid part sites' gate: %u calls inside %u submits, %u of %u outside; control (the row's bit): %u "
+                "outside\n",
+                inside_calls[0], submits[0], outside_calls[0], SOLDIERS, outside_calls[1]);
+    Expect(submits[0] > SOLDIERS * 9u / 10u && inside_calls[0] == submits[0] && outside_calls[0] == 0
+               && inside_calls[1] == submits[1] && outside_calls[1] == SOLDIERS,
+           "the rigid part sites' gate opens on a thread inside a soldier's submit only; control: the gate on the row's "
+           "bit opens for every rigid part");
+  }
+
+  // A rigid part in a submit with the parts' group out: no key, the skinned parts keep theirs.
   {
     // A soldier with a shield and a model at this time.
     uint32_t shield = 4;
@@ -1164,18 +1280,12 @@ int wmain(int argc, wchar_t** argv) {
       const uint32_t who = SoldierFind(keys, frame.slots, frame.number, KeyOfRows(instances.list[added].rows));
       ((instances.list[added].rigid_class != 0) ? rigid_found : skinned_found) += ((who != 0) ? 1u : 0u);
     }
-    const Instance part = {.mesh = &meshes[40], .rows = RowsOf({1.f, 2.f, 3.f}, 0.4f, 0.2f), .rigid_class = RIGID_KEEPS};
-    const uint32_t keys_before = soldier_id::TotalsOf(table).keys;
-    const bool unchanged = AddRigid(part, 0) && AddRigid(part, 1);
-    const bool outside = SoldierFind(keys, frame.slots, frame.number, KeyOfRows(part.rows)) == 0
-                         && soldier_id::TotalsOf(table).keys == keys_before;
     game.SetCounter(game.Counter() + 1);
     ++game.time;
-    std::printf("  rigid parts: outside a submit %s; with their group out %u rigid of the shield's found, %u skinned\n",
-                (outside ? "no key" : "a key"), rigid_found, skinned_found);
-    Expect(unchanged && outside && rigid_found == 0 && skinned_found != 0,
-           "a rigid part outside a submit gets no key; with the parts' group out only the skinned parts are keyed; the "
-           "handler writes no register");
+    std::printf("  rigid parts: with their group out %u rigid of the shield's found, %u skinned\n", rigid_found,
+                skinned_found);
+    Expect(rigid_found == 0 && skinned_found != 0 && arguments_ok.load(),
+           "with the parts' group out only the skinned parts are keyed; the handler writes no register");
   }
 
   // A record that is no entry of the display's array, and one past the most soldiers: passed on, no identity.

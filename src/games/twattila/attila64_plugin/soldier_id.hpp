@@ -6,6 +6,8 @@
 #pragma once
 
 #include <windows.h>
+#include <intrin.h>
+#include <winternl.h>
 
 #include <algorithm>
 #include <array>
@@ -128,15 +130,16 @@ constexpr uint32_t SlotsFor(uint32_t keys) noexcept {
 }
 
 // `tables` and `last` are final at init (main.cpp, with the row in; UseMemory): without them the hooks only pass their
-// calls on.
+// calls on. `submit_slot` is final at init before any of the row's hooks is written (main.cpp).
 struct State {
   std::atomic<uint64_t> frame = 0;  // Pack(Frame)
   std::atomic<uint32_t> handed = 0;  // the number of the last frame taken for the hand-over
   std::atomic<const uint8_t*> display = nullptr;  // the frame's, for the log
   std::array<Table, TABLES> tables = {};
   LastPlace* last = nullptr;  // SOLDIER_COUNT_MAX of them
+  // The TLS slot of the submit open on a thread (OpenSubmit), below TLS_MINIMUM_AVAILABLE.
+  uint32_t submit_slot = TLS_OUT_OF_INDEXES;
   // The rigid parts' two sites are in (main.cpp): a refused one leaves its stub in, and its handler then does nothing.
-  // Their stubs call it only while the add-on wants the row, so the test arm without the add-on logs no rigid part.
   bool rigid_parts = false;
 };
 static State state;
@@ -236,8 +239,12 @@ struct Submit {
   std::array<float, 3> place;                 // the record's, before the call (for the log)
   std::array<RowSet, ROW_SETS_MAX> row_sets;  // the first row_set_count; the rest is never set
 };
-// The submit open on this thread.
-static thread_local Submit* open_submit = nullptr;
+// The submit open on this thread (SoldierSubmitEntry sets it with TlsSetValue around the game's call). It lies in one
+// of the TEB's own TLS slots, which the rigid part stubs' gate reads in one instruction (hooks.hpp MID_SITE_GATES);
+// the hooks read it from there too, since TlsGetValue would write the game thread's last error.
+inline Submit* OpenSubmit() noexcept {
+  return reinterpret_cast<Submit*>(__readgsqword(offsetof(TEB, TlsSlots) + (sizeof(void*) * state.submit_slot)));
+}
 
 // Reads what the game's submit is about to overwrite, and finds the frame of a submit of `display` at its counter's
 // value: the one being written, or the next, begun here. False: the record is no entry of the display's array, or lies

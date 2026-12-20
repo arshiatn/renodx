@@ -549,6 +549,23 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                 "the shadow map row stays out",
                 static_cast<uint32_t>(MEDIUM_CASCADES_ADDRESS));
   }
+  // The soldier identity row keeps each thread's open submit in a TLS slot of its own, before its hooks and stubs are
+  // written (soldier_id.hpp OpenSubmit): an index past the TEB's own slots has no place its stubs' gate can read, and
+  // the row stays out.
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_SOLDIER_ID)) != 0) {
+    const DWORD slot = TlsAlloc();
+    if (slot < TLS_MINIMUM_AVAILABLE) {
+      soldier_id::state.submit_slot = slot;
+    } else {
+      if (slot != TLS_OUT_OF_INDEXES) {
+        TlsFree(slot);
+      }
+      block.rows_refused |= RowBit(ROW_SOLDIER_ID);
+      loader->log("renodx_attila64: soldier id: no TLS slot among the thread's own 64 (%#lx), the soldier id row stays "
+                  "out",
+                  slot);
+    }
+  }
   // The sound guard row's own check (sound_guard.hpp), with the row tried and each of its sites the game's or another
   // guard's: whether its step below writes them. When it does not, the site loop takes them as patch sites with
   // nothing to write (checked, the bytes that stand there kept) and the row is in: standing aside for another guard
@@ -697,8 +714,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       check.refusal = apply_hook(site, REPLACEMENTS[site.label], &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(near_api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
-                                   MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask,
-                                   &applied_sites[index]);
+                                   MID_SITE_GATES[site.label], &applied_sites[index]);
       if (check.refusal == REFUSAL_NONE) {
         count_near_code(static_cast<const uint8_t*>(applied_sites[index].original) - trampoline::MID_GATE_BYTES,
                         trampoline::MID_STUB_FIXED_BYTES + site.length);

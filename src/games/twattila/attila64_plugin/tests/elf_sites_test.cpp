@@ -516,7 +516,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (site.kind == SITE_MID) {
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
-                          MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask, &applied)
+                          MID_SITE_GATES[site.label], &applied)
                  == REFUSAL_NONE,
              "the site's stub is built near the game and the fake loader writes the jump");
       // The stub's trampoline: the site's own bytes, then a jump back to the instruction after them.

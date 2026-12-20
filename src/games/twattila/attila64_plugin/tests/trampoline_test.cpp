@@ -10,7 +10,7 @@
 // Each of the two at two stack alignments and with the status flags all clear and all
 // set: the stub's layout, the gate (no call, the game's result, every register and flag as without the stub), the
 // handler's context, a handler that changes nothing, one that changes a register, one that does the site's work itself
-// and skips it, the refusals, and code memory mapped without write access.
+// and skips it, the gate's thread form (a TLS slot), the refusals, and code memory mapped without write access.
 // trampoline_test.exe; exit code = failures.
 
 #include <windows.h>
@@ -26,6 +26,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <thread>
 
 #include "../loader_api.h"
 #include "../patcher.hpp"
@@ -110,7 +111,7 @@ int main() {
     constexpr uintptr_t SITE = 0xa5049c;
     std::atomic<uint32_t> gate = 0;
     std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
-    const size_t size = trampoline::BuildMidStub(CODE, SITE, SPRITE_BYTES, &TestHandler, &gate, GATE_MASK, &stub);
+    const size_t size = trampoline::BuildMidStub(CODE, SITE, SPRITE_BYTES, &TestHandler, {.word = &gate, .mask = GATE_MASK}, &stub);
     Expect(size == trampoline::MID_STUB_FIXED_BYTES + SPRITE_BYTES.size(), "stub: its size is the fixed part and the site's bytes");
     const uint8_t* trampoline_code = stub.data() + trampoline::MID_GATE_BYTES;
     int32_t back = 0;
@@ -133,6 +134,20 @@ int main() {
     // The gate's jnz lands on the slow path's first byte, right after the trampoline's jump.
     Expect(stub[28] == 0x75 && 30 + stub[29] == trampoline::MID_GATE_BYTES + SPRITE_BYTES.size() + trampoline::JUMP_BYTES,
            "stub: the gate's branch skips the trampoline");
+    // The thread form: cmp qword ptr gs:[the slot's place in the TEB], 0, then the same jnz, trampoline and slow path.
+    constexpr uint32_t SLOT = 37;
+    constexpr std::array<uint8_t, 5> CMP_GS = {0x65, 0x48, 0x83, 0x3c, 0x25};
+    std::array<uint8_t, trampoline::MID_STUB_CAPACITY> thread_stub = {};
+    const size_t thread_size = trampoline::BuildMidStub(CODE, SITE, SPRITE_BYTES, &TestHandler, {.thread_slot = &SLOT},
+                                                        &thread_stub);
+    uint32_t slot_place = 0;
+    std::memcpy(&slot_place, thread_stub.data() + 15, sizeof(slot_place));
+    Expect(thread_size == size && std::equal(thread_stub.begin(), thread_stub.begin() + 10, stub.begin())
+               && std::equal(thread_stub.begin() + 28, thread_stub.begin() + size, stub.begin() + 28)
+               && std::equal(CMP_GS.begin(), CMP_GS.end(), thread_stub.begin() + 10)
+               && slot_place == offsetof(TEB, TlsSlots) + (8 * SLOT) && slot_place == 0x1480 + (8 * SLOT)
+               && thread_stub[19] == 0,
+           "stub, thread form: the slot's place in the TEB compared with 0, the rest as the word form's");
   }
 
   // The beds' code: within jmp rel32 reach of the fake loader's code memory, as the game is.
@@ -197,6 +212,7 @@ int main() {
   const auto site_bytes = [](const Bed& bed) { return reinterpret_cast<const uint8_t*>(uintptr_t{bed.site.address}); };
 
   std::atomic<uint32_t> gate = 0;
+  const trampoline::MidGate word_gate = {.word = &gate, .mask = GATE_MASK};
   for (const bool prologue : {false, true}) {
     for (const uint32_t reserve : {0u, 8u}) {
       for (const uint64_t status_flags : {uint64_t{0}, STATUS_FLAGS}) {
@@ -216,7 +232,7 @@ int main() {
         AppliedSite applied;
         gate = 0;
         plan = {};
-        Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NONE && applied.applied,
+        Expect(ApplyMidSite(api, bed.site, &TestHandler, word_gate, &applied) == REFUSAL_NONE && applied.applied,
                "mid site: applied");
         const auto* stub = static_cast<const uint8_t*>(applied.original) - trampoline::MID_GATE_BYTES;
         int32_t to_stub = 0;
@@ -313,7 +329,7 @@ int main() {
       AppliedSite applied;
       gate = 0;
       plan = {};
-      Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NONE && applied.applied,
+      Expect(ApplyMidSite(api, bed.site, &TestHandler, word_gate, &applied) == REFUSAL_NONE && applied.applied,
              named("applied").c_str());
       Expect(run(bed, in) == game && plan.calls == 0, named("gate closed: the site's result, no call").c_str());
       gate = ~GATE_MASK;
@@ -323,6 +339,35 @@ int main() {
              named("gate open: the handler called once, the same result").c_str());
       gate = 0;
     }
+  }
+
+  // The thread form of the gate on the sprite bed, with the status flags all set: open only on a thread whose own TLS
+  // slot holds a value. Another thread's value does not open it on this one, and that thread's own call goes through.
+  {
+    const DWORD slot = TlsAlloc();
+    const uint32_t thread_slot = slot;
+    const Bed bed = make_bed(SPRITE_BYTES, 0, 0, {});
+    const Registers in = registers_in(STATUS_FLAGS);
+    const Registers game = run(bed, in);
+    AppliedSite applied;
+    plan = {};
+    Expect(slot < TLS_MINIMUM_AVAILABLE
+               && ApplyMidSite(api, bed.site, &TestHandler, {.thread_slot = &thread_slot}, &applied) == REFUSAL_NONE,
+           "thread gate: applied");
+    Expect(run(bed, in) == game && plan.calls == 0, "thread gate: the slot empty, the game's result, no call");
+    bool other_called = false;
+    std::thread([&] {
+      TlsSetValue(slot, &plan);
+      other_called = run(bed, in) == game && plan.calls == 1;
+    }).join();
+    Expect(other_called && run(bed, in) == game && plan.calls == 1,
+           "thread gate: another thread's value opens it on that thread only");
+    TlsSetValue(slot, &plan);
+    Expect(run(bed, in) == game && plan.calls == 2 && (plan.seen.rflags & STATUS_FLAGS) == STATUS_FLAGS,
+           "thread gate: this thread's value opens it, every register and flag as at the site");
+    TlsSetValue(slot, nullptr);
+    Expect(run(bed, in) == game && plan.calls == 2, "thread gate: the slot empty again, no call");
+    TlsFree(slot);
   }
 
   // Refusals: each leaves the site's bytes alone.
@@ -336,7 +381,7 @@ int main() {
     AppliedSite applied;
     LoaderApi other = api;
     other.code_near_game = &NoCode;
-    Expect(ApplyMidSite(other, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NO_MEMORY && !applied.applied
+    Expect(ApplyMidSite(other, bed.site, &TestHandler, word_gate, &applied) == REFUSAL_NO_MEMORY && !applied.applied
                && untouched(),
            "refused: no code memory left (NO_MEMORY)");
     for (uintptr_t at = 0x700000000000; far_code == nullptr && at < 0x700010000000; at += 0x10000) {
@@ -344,15 +389,15 @@ int main() {
           VirtualAlloc(reinterpret_cast<void*>(at), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     }
     other.code_near_game = &FarCode;
-    Expect(far_code != nullptr && ApplyMidSite(other, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NO_MEMORY
+    Expect(far_code != nullptr && ApplyMidSite(other, bed.site, &TestHandler, word_gate, &applied) == REFUSAL_NO_MEMORY
                && !applied.applied && untouched() && far_code[0] == 0,
            "refused: code memory out of a jump's reach (NO_MEMORY), nothing written there");
     failing_patch_calls = 1;
-    Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
+    Expect(ApplyMidSite(api, bed.site, &TestHandler, word_gate, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
                && untouched(),
            "refused: the loader did not write the site (WRITE_FAILED)");
     lying_patch_calls = 1;
-    Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
+    Expect(ApplyMidSite(api, bed.site, &TestHandler, word_gate, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
                && lying_patch_calls == 0 && untouched(),
            "refused: the loader said written and left the site's bytes (WRITE_FAILED)");
 
@@ -363,7 +408,7 @@ int main() {
     plan = {};
     gate = GATE_MASK;
     MEMORY_BASIC_INFORMATION page = {};
-    Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NONE
+    Expect(ApplyMidSite(api, bed.site, &TestHandler, word_gate, &applied) == REFUSAL_NONE
                && VirtualQuery(next_code, &page, sizeof(page)) != 0 && page.Protect == PAGE_EXECUTE_READ
                && static_cast<uint8_t*>(applied.original) == next_code + trampoline::MID_GATE_BYTES
                && run(bed, in) == game && plan.calls == 1,

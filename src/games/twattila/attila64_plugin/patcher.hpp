@@ -423,11 +423,11 @@ inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
 
 // A mid-function site CheckSite accepted: its stub (trampoline.hpp) into code memory near the game, then, through the
 // loader, the site's jump to it (ApplyJump). On success *applied holds the trampoline (the site's instructions and the
-// jump back) and the bytes written. `handler` runs only while a bit of `gate_mask` is set in *gate. A refused site
-// keeps the game's bytes; the code memory taken for it is not given back.
+// jump back) and the bytes written. `handler` runs only while `gate` is open. A refused site keeps the game's bytes;
+// the code memory taken for it is not given back.
 static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site's stub is no bigger than a page");
 [[nodiscard]] inline Refusal ApplyMidSite(const LoaderApi& api, const Site& site, trampoline::MidHandler handler,
-                                          const std::atomic<uint32_t>* gate, uint32_t gate_mask, AppliedSite* applied) {
+                                          const trampoline::MidGate& gate, AppliedSite* applied) {
   auto* code = static_cast<uint8_t*>(api.code_near_game(trampoline::MID_STUB_FIXED_BYTES + site.length));
   const auto code_address = reinterpret_cast<uintptr_t>(code);
   // The site's jump to the stub and the trampoline's jump back.
@@ -439,7 +439,7 @@ static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site'
   const uint8_t* expect = site.window.data() + SITE_MARGIN;
   std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
   const size_t stub_bytes =
-      trampoline::BuildMidStub(code_address, site.address, {expect, site.length}, handler, gate, gate_mask, &stub);
+      trampoline::BuildMidStub(code_address, site.address, {expect, site.length}, handler, gate, &stub);
   DWORD close_error = 0;
   if (!WriteNearCode(code, {stub.data(), stub_bytes}, &close_error)) return REFUSAL_WRITE_FAILED;
   if (close_error != 0) {

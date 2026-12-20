@@ -676,7 +676,8 @@ int wmain(int argc, wchar_t** argv) {
       const Site& site = SITES[index];
       labels_ok = labels_ok && site.label == index
                   && (REPLACEMENTS[site.label] != nullptr) == (site.kind == SITE_HOOK || site.kind == SITE_MID)
-                  && (MID_SITE_GATES[site.label].word != nullptr) == (site.kind == SITE_MID);
+                  && (MID_SITE_GATES[site.label].word != nullptr || MID_SITE_GATES[site.label].thread_slot != nullptr)
+                         == (site.kind == SITE_MID);
     }
     Expect(labels_ok && SITES.size() == LABEL_COUNT,
            "labels: one per site in label order, a hook for each hook and mid-function site (its gate for that "
@@ -1858,9 +1859,10 @@ int wmain(int argc, wchar_t** argv) {
     shared->core_wanted.store(CORE_WANTED_DEFAULT & ~CORE_RENDER);
   };
 
-  // This exe's copy of hooks.hpp.
+  // This exe's copy of hooks.hpp, with the soldier identity row's TLS slot taken as main.cpp takes it.
   std::printf("  hooks: the test's copy\n");
   write_game();
+  soldier_id::state.submit_slot = TlsAlloc();
   for (const Site& site : SITES) {
     if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA || site.kind == SITE_CALL
         || site.kind == SITE_SLOT_CALL) {
@@ -1869,7 +1871,7 @@ int wmain(int argc, wchar_t** argv) {
     if (site.kind == SITE_MID) {
       AppliedSite applied;
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
-                          MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask, &applied)
+                          MID_SITE_GATES[site.label], &applied)
                  == REFUSAL_NONE,
              "hooks: site hooked");
       originals[site.label] = applied.original;
