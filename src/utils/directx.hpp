@@ -115,7 +115,11 @@ inline bool NativeFromReShadeProxy(T** reshade_proxy) {
 // Whether the Direct3D 11 runtime itself made the object: its QueryInterface lies in the system's d3d11.dll. By that
 // function, not by the vtable (the runtime keeps its contexts' vtables on the heap), and by the module's full path
 // (ReShade and other wrappers can be installed as d3d11.dll); pinned, so that the range stays the runtime's. False when
-// the runtime was not loaded at the first call.
+// the runtime was not loaded at the first call. A function of its own for its static: inside the template below there
+// would be one for every T.
+// [OFFICIAL: api_object::get_native() is already the object behind the proxy
+// (external/reshade/source/reshade_api_object_impl.hpp:79), so a pointer from it needs no query] [OURS: told by the
+// address of QueryInterface in one place, because the call sites pass both get_native() and pointers the game returned]
 inline bool IsD3D11RuntimeObject(IUnknown* object) {
   static const auto runtime = [] {
     // A 32-bit process sees its SysWOW64 modules under System32's name.

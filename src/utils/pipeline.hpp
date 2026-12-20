@@ -1195,8 +1195,9 @@ static void OnBindCachePresent(
   if (auto* cache = internal::bind_cache.data; cache != nullptr) {
     // One step a present, whatever the number of checking modules (a step each would leave indices out of the
     // self-check: every second one with two): the first module steps from the phase all of them saw at the last present,
-    // the others find it moved and only follow. [OURS: the event handler module alone, the usual election here, need
-    // not be a checking one]
+    // the others find it moved and only follow. A present of any swap chain is a step: a game that draws in only one of
+    // two chains' turns sees every second phase, so half the indices. [OURS: the event handler module alone, the usual
+    // election here, need not be a checking one]
     size_t phase = internal::bind_cache_seen_phase.load(std::memory_order_relaxed);
     if (cache->self_check_phase.compare_exchange_strong(phase, phase + 1u, std::memory_order_relaxed)) {
       ++phase;

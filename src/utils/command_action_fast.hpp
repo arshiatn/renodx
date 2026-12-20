@@ -100,7 +100,8 @@ constexpr size_t COMPUTE_SLOT = 5u;
 
 // Run handles a callback's result as RunCallbacks does (a copy of its run_registration_list and of its replay, post and
 // finalize part). A field added, removed or moved means RunCallbacks changed: carry the change over to Run, then run
-// test/tw_draw_dispatch.
+// test/tw_draw_dispatch. The asserts pin that copy, not the ABI: add-ons built apart call each other's callbacks through
+// command_action's SharedData, so a changed CallbackResult also needs a new uuid there.
 using PinnedResult = CallbackResult<CommandContext<DrawArguments>>;
 static_assert(sizeof(PinnedResult) == 4u * sizeof(void*)
               && offsetof(PinnedResult, post_callback) == 0u

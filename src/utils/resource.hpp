@@ -531,8 +531,10 @@ inline std::string_view EraseOffReason() {
   return block->off_reason.data();
 }
 
-// Whether entries may have left the maps: WANTED stays set after OFF, so a second destroy event of an entry erased
-// before OFF is told apart from a process where no module asked.
+// Whether a module asked for erase, so that entries may have left the maps: WANTED stays set after OFF, and a second
+// destroy event of an entry erased before OFF stays quiet. The block keeps no order of the two: with OFF first
+// (RENODX_RESOURCE_ERASE=0, a full table, an older add-on) nothing was ever erased, and the destroy event of a handle
+// never seen is quiet there as well.
 inline bool EraseWanted() {
   const auto* block = erase_block.data;
   return block != nullptr && (block->control.load() & RESOURCE_ERASE_WANTED) != 0u;
