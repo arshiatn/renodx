@@ -2167,7 +2167,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
                                 shader_injection.ssao_temporal != 0.f,
                                 shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f,
-                                shader_injection.ssao_sky != 0.f);
+                                shader_injection.ssao_sky != 0.f,
+                                shader_injection.rt_ambient_alone != 0.f && !rt_settings.path_ambient);
   if constexpr (ATTILA64) {
     // The game's ELF image, mapped by the loader's game thread before the first frame (the probe and test devices never
     // present): its build id and code ranges for the map trace's callers, read inside its first page only.
@@ -4570,7 +4571,8 @@ bool AttachAddon() {
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
   // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
-  // draws the sun draws itself: no callback after it runs).
+  // draws the sun draws itself: no callback after it runs). Its blur hooks before rt_scene's too: a draw one leaves out
+  // stops the callbacks after it (command_action.hpp:376-379), and under Path-Traced Ambient it leaves none out.
   // Sky Light Through Openings (64-bit) copies the ambient cube at the sun draws.
   twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection),
                              std::span(LIGHT_BOUNCE_DRAWS).first(ATTILA64 ? LIGHT_BOUNCE_DRAWS.size() : 0));

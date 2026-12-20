@@ -17,6 +17,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -29,6 +30,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/resource.hpp"
 #include "./anti_aliasing.hpp"
 #include "./camera_cut.hpp"
 #include "./depth_levels.hpp"
@@ -54,6 +56,8 @@
 // - Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, d_gtvb_unified_build_1204.md sec. 3.14): the frame's
 //   first standard sun draw of the main view copies its lighting_VS_PS (the game's ambient cube); the next AO draws
 //   with a copy from this frame or the last are the sky build, the copy at b12.
+// - The lights' read (d_ao_noise.md 3.7, OnOwnBlurDraw): where the AO target holds ours, the game's half-size blurs are left
+//   out and the lights read the target's view part at its size.
 // The game's bindings are put back after it. D3D11, no MSAA.
 namespace twattila::ao_pass {
 
@@ -69,7 +73,8 @@ struct AmbientOcclusionDraw {
   std::span<const uint8_t> denoise;   // the Denoiser (none: not offered)
   // The game's blurs of the pass's result, in order (Attila's blur_x, blur_y), where the pass writes white under the rays'
   // ambient (rt_ambient_alone) and only the lights and the reflections read the last one's target (a reader census of
-  // the traces): under Path-Traced Ambient they are left out, that target cleared white (rt_scene.hpp OnAmbientBlurDraw).
+  // the traces): under Path-Traced Ambient they are left out, that target cleared white (rt_scene.hpp OnAmbientBlurDraw);
+  // where the target holds ours, left out and its views read ours (OnOwnBlurDraw: the host's use_resource_cloning on).
   // 0: none, the game's draws as they are.
   std::array<uint32_t, 2> blurs = {};
   // Where the settings hold Update's noise code (bitmask_ssao.hlsli SI.ssao_frame): another view's draw gets the still
@@ -180,9 +185,193 @@ struct Runtime {
   bool sky_drawn = false;
   ComPtr<ID3D11Buffer> game_sky;
   bool keep_camera = false;  // the draw stepped the history: its camera kept for the next frame's (HistoryKind::GAME)
+  // The lights' read (OnOwnBlurDraw): the rays' AO stands alone in the game's target (Update), the frame whose last AO draw
+  // left ours in its target (GT-VBAO in the main view, or the rays' AO alone that RR or NRD denoises, d_ao_noise.md 3.9),
+  // that target (held until the present) and the view's part in it, and the frame whose blur_x was left out.
+  bool rays_alone = false;
+  uint64_t ours_frame = UINT64_MAX;
+  ComPtr<ID3D11Resource> ao_target;
+  std::array<UINT, 2> ao_view = {};
+  uint64_t left_out_frame = UINT64_MAX;
 };
 
 static Runtime runtime;
+
+constexpr UINT BLUR_SLOTS = 2;  // the blurs' reads: t0 (the AO, or blur_x's target), t1 (the depth); every host's bytes
+
+// One of blur_y's target's views and `result`'s view given to it as its clone (utils::resource ResourceViewInfo::clone):
+// ours until the game's view goes (resource_upgrade.hpp OnAfterDestroy frees it then, by the clone's own entry) or it is
+// taken back.
+struct LightClone {
+  uint64_t view = 0;
+  uint64_t clone = 0;
+};
+
+// The lights' read (d_ao_noise.md 3.7) [OURS-9: the engine's lights read a half-size texture; NVIDIA's sample owns its light
+// pass and reads the full-size AO, the swap gives the same read]: where the AO target holds ours the game's blurs are left
+// out and blur_y's target's views read `result` (the target's view part, as the lights read blur_y's whole texture)
+// through RenoDX's view clones, which resource_upgrade.hpp OnPushDescriptors binds wherever the game binds the view: no
+// shader list. The chain is learned at a frame whose blurs ran: blur_x reading the AO target, blur_y reading blur_x's
+// target; used while blur_x reads exactly those views (t0, t1, its target) and blur_y its noted ones; a noted view gone, the
+// device or the view part changed, any view with another clone: the game's blurs, learned again. Outside
+// Runtime::objects, which Update empties while GT-VBAO is off. utils::resource calls OnLightViewGone inside its map's
+// locks: this mutex is taken after those and never held while taking one.
+struct LightRead {
+  std::shared_mutex mutex;
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11Texture2D> result;
+  bool on = false;  // the clones are read (SetLightRead)
+  uint64_t learned_frame = UINT64_MAX;
+  bool known = false;
+  bool stale = false;     // a noted view went, or a view of blur_y's target came without an entry
+  bool unusable = false;  // a view of blur_y's target with another clone, or a clone not made
+  uint64_t ao_target = 0;  // identities, no references held
+  std::array<UINT, 2> view = {};
+  uint64_t blur_x_target = 0;
+  uint64_t blur_target = 0;                         // blur_y's: its views get result's
+  std::array<uint64_t, 2 * (BLUR_SLOTS + 1)> noted = {};  // blur_x's views (t0, t1, target), then blur_y's
+  std::vector<LightClone> clones;
+};
+
+static LightRead light_read;
+
+// A shader resource view of blur_y's target gets a view of `result` as its clone, read while the lights' read is on; one
+// with another clone makes the chain unusable. Outside utils::resource's locks: the learning's walk over blur_y's
+// target's views, and ReShade's view init (OnInitLightView). The clone gets its own entry before it is given, as
+// resource_upgrade.hpp CloneResourceView's clones do: that entry, written over whatever entry its address kept (a gone
+// view's), is what resource_upgrade's OnAfterDestroy finds and frees with the game's view. False: the view has no entry.
+inline bool CloneLightView(reshade::api::resource_view view) {
+  namespace resource = renodx::utils::resource;
+  std::optional<resource::ResourceViewInfo> game;
+  resource::GetResourceViewInfo(view, [&game](const resource::ResourceViewInfo& info) { game = info; });
+  if (!game.has_value()) return false;
+  if (game->destroyed || game->is_clone || game->usage != reshade::api::resource_usage::shader_resource) return true;
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11Texture2D> result;
+  {
+    const std::shared_lock lock(light_read.mutex);
+    if (light_read.blur_target == 0u || game->original_resource.handle != light_read.blur_target) return true;
+    device = light_read.device;
+    result = light_read.result;
+  }
+  ComPtr<ID3D11ShaderResourceView> clone;
+  if (!result || FAILED(device->CreateShaderResourceView(result.Get(), nullptr, clone.GetAddressOf()))) {
+    const std::unique_lock lock(light_read.mutex);
+    light_read.unusable = true;
+    return true;
+  }
+  D3D11_TEXTURE2D_DESC result_desc = {};
+  result->GetDesc(&result_desc);
+  const reshade::api::resource_view made = {reinterpret_cast<uint64_t>(clone.Get())};
+  resource::UpsertResourceViewInfo(made, [&](resource::ResourceViewInfo* info, bool) {
+    *info = {
+        .device = game->device,
+        .desc = reshade::api::resource_view_desc(reshade::api::resource_view_type::texture_2d,
+                                                 static_cast<reshade::api::format>(result_desc.Format), 0, 1, 0, 1),
+        .fallback_desc = game->desc,
+        .view = made,
+        .fallback = view,
+        .original_resource = game->original_resource,
+        .clone_resource = {reinterpret_cast<uint64_t>(result.Get())},
+        .usage = game->usage,
+        .is_clone = true,
+    };
+  });
+  bool given = false;
+  resource::UpdateResourceViewInfo(view, [&](resource::ResourceViewInfo* info) {
+    if (info->destroyed || info->original_resource.handle != game->original_resource.handle) return;
+    const std::unique_lock lock(light_read.mutex);
+    if (light_read.blur_target != info->original_resource.handle || light_read.result != result) return;
+    if (info->clone.handle != 0u || info->clone_enabled) {
+      // Ours already (the walk and the view's init met), or another's.
+      light_read.unusable = light_read.unusable || std::ranges::none_of(light_read.clones, [info](const LightClone& held) {
+                              return held.view == info->view.handle && held.clone == info->clone.handle;
+                            });
+      return;
+    }
+    info->clone = made;
+    info->clone_enabled = light_read.on;
+    light_read.clones.push_back({.view = view.handle, .clone = made.handle});
+    given = true;
+  });
+  if (given) {
+    clone.Detach();
+  } else {
+    resource::UpdateResourceViewInfo(made, [](resource::ResourceViewInfo* info) { info->destroyed = true; });
+  }
+  return true;
+}
+
+// ReShade's view init, after utils::resource's (Install comes after its Use): a view of blur_y's target made after the
+// learning gets its clone at once (a light may read it this frame); one without an entry is learned again.
+inline void OnInitLightView(reshade::api::device* /*device*/, reshade::api::resource resource,
+                            reshade::api::resource_usage /*usage*/, const reshade::api::resource_view_desc& /*desc*/,
+                            reshade::api::resource_view view) {
+  {
+    const std::shared_lock lock(light_read.mutex);
+    if (light_read.blur_target == 0u || resource.handle != light_read.blur_target) return;
+  }
+  if (CloneLightView(view)) return;
+  const std::unique_lock lock(light_read.mutex);
+  light_read.stale = true;
+}
+
+// utils::resource's view destroy: a noted view gone (learned again); a clone's game view gone (its clone freed with it).
+inline void OnLightViewGone(renodx::utils::resource::ResourceViewInfo* info) {
+  const std::unique_lock lock(light_read.mutex);
+  light_read.stale = light_read.stale || std::ranges::find(light_read.noted, info->view.handle) != light_read.noted.end();
+  std::erase_if(light_read.clones, [info](const LightClone& clone) { return clone.view == info->view.handle; });
+}
+
+// The one place the lights' read switches: off at every present and each blur_x that is not left out, on at blur_y's place
+// once `result` holds this frame's AO (OnOwnBlurDraw).
+inline void SetLightRead(bool on) {
+  std::vector<LightClone> clones;
+  {
+    const std::unique_lock lock(light_read.mutex);
+    if (light_read.on == on) return;
+    light_read.on = on;
+    clones = light_read.clones;
+  }
+  for (const LightClone& clone : clones) {
+    renodx::utils::resource::UpdateResourceViewInfo({clone.view}, [&](renodx::utils::resource::ResourceViewInfo* info) {
+      if (!info->destroyed && info->clone.handle == clone.clone) info->clone_enabled = on;
+    });
+  }
+}
+
+// The clones taken back from the game's views and freed (a game view gone or made again: freed with it already); with
+// `forget`, `result` and the chain too.
+inline void TakeBackLightViews(bool forget) {
+  std::vector<LightClone> clones;
+  {
+    const std::unique_lock lock(light_read.mutex);
+    clones.swap(light_read.clones);
+    light_read.on = false;
+    light_read.blur_target = 0u;
+    light_read.known = false;
+    if (forget) {
+      light_read.device.Reset();
+      light_read.result.Reset();
+      light_read.learned_frame = UINT64_MAX;
+    }
+  }
+  for (const LightClone& clone : clones) {
+    bool taken = false;
+    renodx::utils::resource::UpdateResourceViewInfo({clone.view}, [&](renodx::utils::resource::ResourceViewInfo* info) {
+      taken = !info->destroyed && info->clone.handle == clone.clone;
+      if (!taken) return;
+      info->clone = {0u};
+      info->clone_enabled = false;
+    });
+    if (!taken) continue;
+    // Its entry ended first (CloneResourceView's way): the address may be the next view's.
+    renodx::utils::resource::UpdateResourceViewInfo({clone.clone}, [](renodx::utils::resource::ResourceViewInfo* info) {
+      info->destroyed = true;
+    });
+    reinterpret_cast<IUnknown*>(clone.clone)->Release();
+  }
+}
 
 inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
@@ -205,7 +394,9 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     if (native == nullptr) return {};
     auto& runtime = internal::runtime;
     const std::unique_lock lock(runtime.mutex);
-    if (!runtime.bitmask || runtime.settings == nullptr) return {};
+    // Ours in its target after this draw (the lights' read): set below where it is.
+    runtime.ours_frame = UINT64_MAX;
+    if ((!runtime.bitmask && !runtime.rays_alone) || runtime.settings == nullptr) return {};
 
     std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_target_pointers = {};
@@ -232,6 +423,18 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     UINT game_viewport_count = static_cast<UINT>(game_viewports.size());
     native->RSGetViewports(&game_viewport_count, game_viewports.data());
     if (game_viewport_count == 0 || game_viewports[0].TopLeftX != 0.f || game_viewports[0].TopLeftY != 0.f) return {};
+    const std::array<UINT, 2> view_pixels = {static_cast<UINT>(game_viewports[0].Width), static_cast<UINT>(game_viewports[0].Height)};
+    const bool main_view = frame_history::MainViewport(native);
+    // The rays' AO alone, in the main view and denoised by Ray Reconstruction or NRD: ours in the target after the game's
+    // draw (rt_scene.hpp multiplies it in at its post callback).
+    if (!runtime.bitmask) {
+      if (main_view && dlaa_bridge::AmbientDenoisedElsewhere()) {
+        runtime.ours_frame = runtime.frame;
+        runtime.ao_target = target_resource;
+        runtime.ao_view = view_pixels;
+      }
+      return {};
+    }
 
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
@@ -270,7 +473,6 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     // campaign's small views) the tile standing still, the filter as its row says, no history: its own frame code and its own
     // test of the addon's target, as the shader's (bitmask_ssao.hlsli: a frame below 0 is straight, else the rows). A host
     // that keeps its own frame (no frame_offset) keeps it in every view.
-    const bool main_view = frame_history::MainViewport(native);
     const bool own_noise = main_view || draw.frame_offset == SIZE_MAX;
     const float noise = (own_noise ? runtime.noise : 0.f);
     const bool own_targets =
@@ -333,7 +535,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);
     std::array<ComPtr<ID3D11ShaderResourceView>, 3> motion_views;
     internal::HistoryConstants history_constants = {
-        .view_pixels = {static_cast<uint32_t>(game_viewports[0].Width), static_cast<uint32_t>(game_viewports[0].Height)},
+        .view_pixels = view_pixels,
         .view_texels = {static_cast<uint32_t>(std::ceil(game_viewports[0].Width / runtime.scale)),
                         static_cast<uint32_t>(std::ceil(game_viewports[0].Height / runtime.scale))},
     };
@@ -397,6 +599,8 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       pass_dump::Resource(native, "ao.redrawn", motion_views[0].Get());
       pass_dump::Resource(native, "ao.drawn_motion", motion_views[1].Get());
       pass_dump::Resource(native, "ao.drawn_depth", motion_views[2].Get());
+      const std::shared_lock light_lock(internal::light_read.mutex);
+      pass_dump::Resource(native, "ao.result", internal::light_read.result.Get());
     }
     // No-op in the game, where it is always true; in the replay the game's own draw, nothing of ours set yet.
     if (!pass_dump::Bytes("ao.settings", runtime.settings, runtime.settings_size)) return {};
@@ -495,6 +699,11 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     }
     runtime.drawn_frame = runtime.frame;
     runtime.keep_camera = history_step;
+    if (main_view) {
+      runtime.ours_frame = runtime.frame;
+      runtime.ao_target = target_resource;
+      runtime.ao_view = view_pixels;
+    }
 
     // After the draw: this frame's camera for the next (Temporal Smoothing), and the game's bindings back.
     return {
@@ -552,6 +761,144 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
   }
 };
 
+// The game's blurs of the AO target (AmbientOcclusionDraw::blurs; internal::LightRead), where it holds ours this frame
+// (OnAmbientOcclusionDraw: GT-VBAO in the main view, or the rays' AO alone that RR or NRD denoises; the game's own AO and
+// the rays' AO that nobody denoises keep their blur): blur_x left out; blur_y left out, the AO target's view part copied
+// into `result` at its place (after rt_scene's multiply of the rays' AO, at the AO draw's post callback) and the lights'
+// read on. Registered before rt_scene.hpp's OnAmbientBlurDraw (Path-Traced Ambient: never ours here, so it runs as before).
+constexpr auto OnOwnBlurDraw = []<typename T, typename Context>(
+                                   Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    auto* native = internal::NativeContext(command.cmd_list);
+    if (native == nullptr) return {};
+    auto& runtime = internal::runtime;
+    auto& light = internal::light_read;
+    const std::unique_lock lock(runtime.mutex);
+    const auto handle = [](IUnknown* object) { return reinterpret_cast<uint64_t>(object); };
+    const auto resource_of = [](ID3D11View* view) {
+      ComPtr<ID3D11Resource> resource;
+      if (view != nullptr) view->GetResource(resource.GetAddressOf());
+      return resource;
+    };
+    std::array<ID3D11ShaderResourceView*, internal::BLUR_SLOTS> reads = {};
+    native->PSGetShaderResources(0, internal::BLUR_SLOTS, reads.data());
+    std::array<ComPtr<ID3D11ShaderResourceView>, internal::BLUR_SLOTS> held_reads;
+    for (size_t slot = 0; slot < reads.size(); ++slot) held_reads[slot].Attach(reads[slot]);
+    ComPtr<ID3D11RenderTargetView> target;
+    native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+    const std::array<uint64_t, internal::BLUR_SLOTS + 1> views = {handle(reads[0]), handle(reads[1]), handle(target.Get())};
+    const ComPtr<ID3D11Resource> input = resource_of(reads[0]);
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    const bool ours = runtime.ours_frame == runtime.frame;
+    const auto& blurs = command.template GetCallbackData<T>().blurs;
+
+    if (command.matched_shader_hash != blurs[1]) {
+      // blur_x: left out where it reads exactly the noted views of the noted target and view part; else the game's, the
+      // chain learned again from this frame's blurs where they blur ours (where they do not, as another view's or the
+      // game's AO, the chain is kept for the next frame that is ours).
+      bool same = false;
+      {
+        const std::unique_lock light_lock(light.mutex);
+        same = ours && light.known && !light.stale && !light.unusable && light.device == device
+               && light.ao_target == handle(runtime.ao_target.Get())
+               && light.view == runtime.ao_view && std::ranges::equal(views, std::span(light.noted).first(views.size()));
+        if (!same && ours) {
+          light.known = false;
+          light.stale = false;
+          light.learned_frame = ((input == runtime.ao_target && target) ? runtime.frame : UINT64_MAX);
+          light.ao_target = handle(runtime.ao_target.Get());
+          light.view = runtime.ao_view;
+          light.blur_x_target = handle(resource_of(target.Get()).Get());
+          light.noted = {views[0], views[1], views[2]};
+        }
+      }
+      runtime.left_out_frame = (same ? runtime.frame : UINT64_MAX);
+      if (same) return {.bypass = true};
+      internal::SetLightRead(false);
+      return {};
+    }
+
+    // blur_y after blur_x was left out: left out where it reads and writes its noted views.
+    if (runtime.left_out_frame == runtime.frame) {
+      ComPtr<ID3D11Texture2D> result;
+      {
+        const std::shared_lock light_lock(light.mutex);
+        if (!light.stale && std::ranges::equal(views, std::span(light.noted).last(views.size()))) result = light.result;
+      }
+      if (result) {
+        const D3D11_BOX box = {.right = runtime.ao_view[0], .bottom = runtime.ao_view[1], .back = 1};
+        native->CopySubresourceRegion(result.Get(), 0, 0, 0, 0, runtime.ao_target.Get(), 0, &box);
+        internal::SetLightRead(true);
+        return {.bypass = true};
+      }
+      // Its views changed after blur_x was left out: the game's blur_y over blur_x's last picture this frame, learned again.
+      static std::atomic_bool logged = false;
+      if (!logged.exchange(true)) {
+        renodx::utils::log::w("[Total War] Ambient Occlusion: the game's AO blurs changed between blur_x and blur_y: learned again.");
+      }
+      const std::unique_lock light_lock(light.mutex);
+      light.known = false;
+      light.learned_frame = UINT64_MAX;
+      return {};
+    }
+
+    // The game's blurs ran: blur_y reading the learned blur_x's target completes the chain; `result` made at the view
+    // part's size and the AO target's format, and each view of blur_y's target given its clone (CloneLightView).
+    const ComPtr<ID3D11Resource> blur_target = resource_of(target.Get());
+    {
+      const std::unique_lock light_lock(light.mutex);
+      if (light.learned_frame != runtime.frame || handle(input.Get()) != light.blur_x_target || !blur_target) return {};
+      std::ranges::copy(views, light.noted.begin() + views.size());
+    }
+    internal::TakeBackLightViews(false);
+    ComPtr<ID3D11Texture2D> ao_texture;
+    D3D11_TEXTURE2D_DESC ao_desc = {};
+    if (SUCCEEDED(runtime.ao_target.As(&ao_texture))) ao_texture->GetDesc(&ao_desc);
+    const D3D11_TEXTURE2D_DESC result_desc = {
+        .Width = runtime.ao_view[0],
+        .Height = runtime.ao_view[1],
+        .MipLevels = 1,
+        .ArraySize = 1,
+        .Format = ao_desc.Format,
+        .SampleDesc = {.Count = 1},
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+    };
+    {
+      const std::unique_lock light_lock(light.mutex);
+      D3D11_TEXTURE2D_DESC made_desc = {};
+      if (light.result) light.result->GetDesc(&made_desc);
+      if (light.device != device || made_desc.Width != result_desc.Width || made_desc.Height != result_desc.Height
+          || made_desc.Format != result_desc.Format) {
+        light.result.Reset();
+        if (ao_texture) device->CreateTexture2D(&result_desc, nullptr, light.result.GetAddressOf());
+      }
+      light.device = device;
+      light.unusable = !light.result;
+      light.blur_target = handle(blur_target.Get());
+    }
+    std::vector<uint64_t> blur_views;
+    renodx::utils::resource::GetResourceInfo({handle(blur_target.Get())}, [&](const renodx::utils::resource::ResourceInfo& info) {
+      blur_views.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
+    });
+    for (const uint64_t blur_view : blur_views) internal::CloneLightView({blur_view});
+    const std::unique_lock light_lock(light.mutex);
+    light.known = !light.unusable && !light.clones.empty();
+    static std::atomic_bool logged = false;
+    if (!light.known && !logged.exchange(true)) {
+      renodx::utils::log::w(std::format(
+          "[Total War] Ambient Occlusion: the lights keep the game's blurred AO: {} of blur_y's target's views read ours ({}).",
+          light.clones.size(), (light.unusable ? "a view has another clone, or ours could not be made" : "no view known")));
+    }
+    return {};
+  }
+};
+
 // A standard sun draw (light_bounce::SunDraw): with Sky Light Through Openings, the frame's first of the main view
 // copies its lighting_VS_PS (the ambient cube at c2-c7) for the next frame's AO draws (sec. 3.14.4, D5: the AO draws
 // before the sun draws; the cube changes slowly). Registered for as long as the add-on is installed, not only while the
@@ -605,10 +952,17 @@ inline float ResolutionScale(float resolution) {
 // `bridge.reconstructing` alone, not NRD's (rt_core.hpp's nrd_ambient says NRD was asked for the rays' AO, and this one is
 // drawn exactly where no rays were traced lately: dlaa_bridge.hpp AmbientDenoisedElsewhere is the rays' question).
 // The shader's own test of the addon's target is the same (bitmask_ssao.hlsli): own_targets.
-inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool sky = false) {
+// `rays_alone`: the rays' AO stands alone in the game's target (not under Path-Traced Ambient), for the lights' read
+// (OnOwnBlurDraw); it and `bitmask` off, that read's memory and views are let go.
+inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool sky = false, bool rays_alone = false) {
   const bool reconstructing = dlaa_bridge::bridge.reconstructing;
   const std::unique_lock lock(internal::runtime.mutex);
   auto& runtime = internal::runtime;
+  // The lights read the game's AO until this frame's blur_y says otherwise; the frame's AO target let go.
+  internal::SetLightRead(false);
+  runtime.ao_target.Reset();
+  runtime.rays_alone = rays_alone;
+  if (!bitmask && !rays_alone) internal::TakeBackLightViews(true);
   runtime.bitmask = bitmask;
   runtime.scale = std::max(scale, 1.f);
   const bool white = bitmask && reconstructing && runtime.scale == 1.f;
@@ -649,11 +1003,23 @@ inline void Install(std::span<const AmbientOcclusionDraw> draws, const void* set
     internal::runtime.settings = settings;
     internal::runtime.settings_size = settings_size;
   }
+  bool blurred = false;
   for (const AmbientOcclusionDraw& draw : draws) {
     renodx::utils::command_action::Register(
         OnAmbientOcclusionDraw,
         {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
         &draw);
+    for (const uint32_t blur : draw.blurs) {
+      if (blur == 0u) continue;
+      renodx::utils::command_action::Register(
+          OnOwnBlurDraw, {.shader_hash = blur, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
+      blurred = true;
+    }
+  }
+  // The views of blur_y's target made later get theirs; a noted view gone is learned again (internal::LightRead).
+  if (blurred) {
+    reshade::register_event<reshade::addon_event::init_resource_view>(&internal::OnInitLightView);
+    renodx::utils::resource::RegisterOnDestroyResourceViewInfoCallback(&internal::OnLightViewGone);
   }
   for (const light_bounce::SunDraw& draw : sun_draws) {
     if (!draw.standard) continue;
@@ -672,15 +1038,27 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  bool light_device = false;
+  {
+    const std::shared_lock light_lock(internal::light_read.mutex);
+    light_device = internal::light_read.device.Get() == native;
+  }
+  if (light_device) internal::TakeBackLightViews(true);
+  runtime.ao_target.Reset();
   if (runtime.objects.device.Get() != native) return;
   runtime.objects = {};
 }
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnAmbientOcclusionDraw);
+  renodx::utils::command_action::Unregister(OnOwnBlurDraw);
   renodx::utils::command_action::Unregister(OnSunDraw);
+  reshade::unregister_event<reshade::addon_event::init_resource_view>(&internal::OnInitLightView);
+  renodx::utils::resource::UnregisterOnDestroyResourceViewInfoCallback(&internal::OnLightViewGone);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  internal::TakeBackLightViews(true);
+  runtime.ao_target.Reset();
   runtime.objects = {};
 }
 
