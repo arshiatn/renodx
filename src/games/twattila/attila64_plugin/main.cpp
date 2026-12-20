@@ -2079,7 +2079,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The soldier identity row's three tables (soldier_id.hpp, 30 MB, touched only as far as a battle's soldiers need),
   // committed here because its hooks may not allocate. Without them the hooks only pass their calls on, and the row is
-  // out for the add-on. Then its test arm, with room for its log (201 MB, touched only as rows come).
+  // out for the add-on. Then its test arm, with room for its log (403 MB, touched only as rows come).
   if ((block.rows_applied & RowBit(ROW_SOLDIER_ID)) != 0) {
     auto* memory = static_cast<uint8_t*>(
         VirtualAlloc(nullptr, soldier_id::TABLES * soldier_id::TABLE_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));

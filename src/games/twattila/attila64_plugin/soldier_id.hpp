@@ -120,7 +120,7 @@ static State state;
 // The row's test arm (plugin_block.h INI_SOLDIER_ID_LOG). `rows`, `first_frame` and `path` are final at init (rows
 // null: the arm is off). A hook takes a place between raising and lowering `appenders`; the hand-over that ends the log
 // raises `closed`, waits until `appenders` reads 0 and writes the file (seq_cst on both sides, as CallbackScope's).
-inline constexpr size_t LOG_ROWS = size_t{1} << 22;  // 201 MB, touched only as rows come: 600 frames of 6,990 soldiers
+inline constexpr size_t LOG_ROWS = size_t{1} << 23;  // 403 MB, touched only as rows come: 600 frames of 13,980 soldiers
 inline constexpr size_t LOG_PATH_CAPACITY = 1024;
 struct Log {
   SoldierLogRow* rows = nullptr;
