@@ -130,7 +130,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
   [branch]
   if (motion_phase == PHASE_SETTLE) {
-    // 2: the object that holds its record's claim goes on from it, standing (equal rows: no velocity) or moving.
+    // 2: the object that holds its record's claim goes on from it, standing or moving.
     if (!wins) {
       InterlockedOr(motion_slot_flags[slot], 4u, ignored);
       if (pick != PICK_NONE) {
@@ -143,12 +143,11 @@ void main(uint3 id : SV_DispatchThreadID)
     uint4 state;
     float3 velocity;
     MotionReadRecord(pick - 1u, past_rows, state, velocity);
-    const bool stands = MotionSameRows(past_rows, rows);
-    InterlockedOr(motion_slot_flags[slot], stands ? 2u : 1u, ignored);
+    InterlockedOr(motion_slot_flags[slot], MotionStands(past_rows, rows) ? 2u : 1u, ignored);
     uint trusted = state.y;
     if (motion_time_step > 0.f) {
       trusted = MOTION_TRUSTED;
-      velocity = stands ? 0.f : (place - MotionPlace(past_rows)) / motion_time_step;
+      velocity = (place - MotionPlace(past_rows)) / motion_time_step;
     }
     KeepRecord(id.x, rows, mesh, slot, trusted, velocity);
     for (uint guess = 0u; guess < MOTION_GUESSES; ++guess) {

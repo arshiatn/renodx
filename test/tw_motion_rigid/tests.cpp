@@ -594,13 +594,12 @@ struct Result {
 // The world drawn through the add-on: one draw of all its objects a frame. The truth: each object's own rows of the last
 // frame (an object without a last frame stands where it is). `tolerance`: px. `nearest`: only objects on the screen and at
 // least this far from the eye, now and last frame, from the fourth frame on (0: all).
+// `local`: the vertex, off the object's middle, so its turn shows.
 static Result Run(Host* host, const Row& row, const World& world, float tolerance, const std::function<Matrix(int)>& camera, bool standing = false,
-                  double nearest = 0.0) {
+                  double nearest = 0.0, const std::array<float, 4>& local = {0.3f, 0.2f, 0.1f, 1.f}) {
   Start(host, row);
-  // One vertex off the object's middle, so its turn shows.
-  constexpr std::array<float, 4> LOCAL = {0.3f, 0.2f, 0.1f, 1.f};
   std::vector<float> vertex(size_t{host->vertex_stride} / 4 * 3, 0.f);
-  for (size_t index = 0; index < 3; ++index) std::ranges::copy(LOCAL, vertex.begin() + static_cast<std::ptrdiff_t>(index * host->vertex_stride / 4));
+  for (size_t index = 0; index < 3; ++index) std::ranges::copy(local, vertex.begin() + static_cast<std::ptrdiff_t>(index * host->vertex_stride / 4));
   const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
   size_t most = 1;
   for (const Frame& frame : world) most = std::max(most, frame.objects.size());
@@ -641,12 +640,11 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
       const auto& [number, rows] = frame.objects[object];
       const auto own = last.find(number);
       const Rows& past = (own != last.end() ? own->second : rows);
-      const bool moves = own != last.end()
-                         && std::ranges::any_of(std::views::iota(size_t{0}, size_t{12}), [&](size_t at) { return std::abs(past[at] - rows[at]) > 1e-4f; });
+      const bool moves = past != rows;
       const auto pixels = [&](const Rows& placed, const Matrix& view) {
         std::array<double, 3> world_place = {};
         for (size_t axis = 0; axis < 3; ++axis) {
-          for (size_t at = 0; at < 4; ++at) world_place[axis] += static_cast<double>(placed[(axis * 4) + at]) * LOCAL[at];
+          for (size_t at = 0; at < 4; ++at) world_place[axis] += static_cast<double>(placed[(axis * 4) + at]) * local[at];
         }
         const auto clip = [&](size_t of) { return (view[of * 4] * world_place[0]) + (view[(of * 4) + 1] * world_place[1]) + (view[(of * 4) + 2] * world_place[2]) + view[(of * 4) + 3]; };
         return std::array<double, 3>{clip(0) / clip(3) * 0.5 * WIDTH, clip(1) / clip(3) * -0.5 * HEIGHT, clip(3)};
@@ -1057,7 +1055,7 @@ static void TestFar() {
   }
   // The controls, without the standing objects' "none": their sums are judged.
   camera_eye_left_out = true;
-  const Change standing = {"motion_stands = past.stands;", "motion_stands = false;"};
+  const Change standing = {"motion_stands = motion_known && MotionStands(past.rows, rows);", "motion_stands = false;"};
   Host absolute = MakeHost(RIGID_SM3, true, true, {standing});
   Host before = MakeHost(RIGID_SM3, true, true, {standing, {"  return now + float4(apart.xy * scale, apart.zw);",
                                                             "  const float4 clip = MotionClip(motion_previous, previous_from_eye);\n  return float4(clip.xy * scale, clip.zw);"}});
@@ -1071,6 +1069,60 @@ static void TestFar() {
     report(!within(paired), "CONTROL T-FAR both sums absolute, without the jitter (" + name + ") must fail", paired);
   }
   camera_eye_left_out = false;
+}
+
+// ----------------------------------------------------------------------------------------------------------------- T-SLOW
+
+// Things whose rows change by less than 1e-4 an element a frame (the look-up's tolerance) at 60 frames a second, a still camera: T-RIG's
+// bar at the origin, T-FAR's 1 km from it. The truth is the rows as they are drawn: where a place's float32 step is wider than the
+// frame's, a frame's rows can be last frame's.
+static void TestSlow() {
+  constexpr float STEP = 1.f / 60.f;
+  constexpr double DEGREE = std::numbers::pi / 180.0;
+  constexpr std::array<double, 3> BATTLE = {-812.8 / 921.5, 92.4 / 921.5, 424.2 / 921.5};
+  struct Slow {
+    std::string name;
+    std::array<float, 4> local = {};
+    double before = 0.0;  // the eye, metres before the thing's place
+    std::function<std::array<double, 2>(double)> at;  // x and turn at a time
+  };
+  const std::vector<Slow> tests = {
+      {"a hull that turns 0.3 degrees a second, its bow 15 m from its axis and 10 m from the eye", {0.f, 1.f, -15.f, 1.f}, 25.0,
+       [](double time) { return std::array{0.0, 0.3 * DEGREE * time}; }},
+      {"a moored hull that swings 2 degrees each way in 6 s, its bow at the same place", {0.f, 1.f, -15.f, 1.f}, 25.0,
+       [](double time) { return std::array{0.0, 2.0 * DEGREE * std::sin(2.0 * std::numbers::pi * time / 6.0)}; }},
+      {"a thing that slides 5 mm a second, 3 m from the eye", {0.f, 1.f, 0.f, 1.f}, 3.0, [](double time) { return std::array{0.005 * time, 0.0}; }},
+  };
+  Host host = MakeHost(RIGID_SM3, true, true);
+  // As before 12-20: what the look-up takes for equal stands.
+  Host tolerant = MakeHost(RIGID_SM3, true, true, {{"all(asuint(past_rows[0]) == asuint(rows[0])) && all(asuint(past_rows[1]) == asuint(rows[1])) && all(asuint(past_rows[2]) == asuint(rows[2]))",
+                                                    "MotionSameRows(past_rows, rows)"}});
+  for (const double metres : {0.0, 1000.0}) {
+    for (const Slow& test : tests) {
+      const World world = Movers([&](double time, int) {
+        const auto [x, turn] = test.at(time);
+        return std::vector{At((BATTLE[0] * metres) + x, BATTLE[1] * metres, BATTLE[2] * metres, turn)};
+      }, 400, false, std::vector<float>(400, STEP));
+      const Matrix camera = Camera(Eye{.at = {BATTLE[0] * metres, (BATTLE[1] * metres) + 1.5, (BATTLE[2] * metres) - test.before}});
+      camera_jitters = metres != 0.0;
+      const float bar = (metres != 0.0 ? 0.1f : 1e-3f);
+      const auto good = [&](const Result& result) {
+        return result.wrong == 0 && result.unknown_value == 0 && result.none == 0 && result.meshes_moving == 1
+               && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
+               && static_cast<double>(result.moving_known) >= 0.95 * static_cast<double>(result.moving);
+      };
+      const auto run = [&](Host* of) { return Run(of, RIGID_SM3, world, bar, [&](int) { return camera; }, false, 0.0, test.local); };
+      const std::string name = std::format("{}, {} m from the origin", test.name, metres);
+      const Result result = run(&host);
+      Report(good(result), "T-SLOW " + name, result);
+      const Result before = run(&tolerant);
+      Report(!good(before), "CONTROL T-SLOW the look-up's tolerance for what stands (" + name + ") must fail", before);
+      const auto standing = [](const Result& of) { return std::ranges::count_if(of.words.at(0), [](char word) { return word == 'S' || word == 'X'; }); };
+      std::printf("     without a motion of its own on %td frames (the rows the same bits on %zu), with the tolerance on %td\n", standing(result),
+                  result.draws - result.moving, standing(before));
+      camera_jitters = false;
+    }
+  }
 }
 
 // ----------------------------------------------------------------------------------------------------------------- T-SIZE
@@ -1793,6 +1845,7 @@ int main(int argc, char** argv) try {
       {"word", TestWord},   {"kinds", TestKinds}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
+      {"slow", TestSlow},
   };
   size_t ran = 0;
   for (const auto& [name, part] : parts) {

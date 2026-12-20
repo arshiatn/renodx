@@ -23,7 +23,8 @@
 
 // The look-up's numbers [OURS, measured in the design's simulation], metres x PlacementScale: how far from where it was
 // looked for an object may be (under half of 0.2 m, the closest equal objects of the bars), how far one without a past
-// looks for what nobody took, what counts as one place, and a row element's difference that counts as equal.
+// looks for what nobody took, what counts as one place, and a row element's difference that counts as equal where a record is looked for
+// (never for whether an object stands: MotionStands).
 static const float MOTION_OWN = 0.08f;
 static const float MOTION_WIDE = 2.5f;
 static const float MOTION_TIE = 0.001f;
@@ -51,7 +52,6 @@ struct MotionPast
 {
   uint record;   // its record + 1, 0: none
   float from;    // how far the object is from where that record was looked for
-  bool stands;   // equal rows
   float4 rows[3];
   float3 velocity;
 };
@@ -59,6 +59,13 @@ struct MotionPast
 bool MotionSameRows(float4 a[3], float4 b[3])
 {
   return all(abs(a[0] - b[0]) <= MOTION_EQUAL) && all(abs(a[1] - b[1]) <= MOTION_EQUAL) && all(abs(a[2] - b[2]) <= MOTION_EQUAL);
+}
+
+// Whether an object stands: last frame's rows, the same bits. What moves a little (a hull that turns 0.3 degrees a second) changes no
+// element by MOTION_EQUAL a frame, and its bow moves a quarter of a pixel (tw_motion_rigid T-SLOW).
+bool MotionStands(float4 past_rows[3], float4 rows[3])
+{
+  return all(asuint(past_rows[0]) == asuint(rows[0])) && all(asuint(past_rows[1]) == asuint(rows[1])) && all(asuint(past_rows[2]) == asuint(rows[2]));
 }
 
 float3 MotionPlace(float4 rows[3])
@@ -117,7 +124,6 @@ MotionPast MotionNoPast(float4 rows[3])
   MotionPast none;
   none.record = 0u;
   none.from = 0.f;
-  none.stands = false;
   none.rows = rows;
   none.velocity = 0.f;
   return none;
@@ -203,9 +209,9 @@ MotionPast MotionOwnPast(float4 rows[3], uint mesh, uint last, float time, float
       if (state.x != mesh) continue;
       const bool trusted = state.y == MOTION_TRUSTED;
       const bool mover = trusted && any(past.velocity != 0.f);
-      past.stands = MotionSameRows(past.rows, rows);
-      if (past.stands && !mover) return past;
-      if (past.stands) stopped = past;
+      const bool same = MotionSameRows(past.rows, rows);
+      if (same && !mover) return past;
+      if (same) stopped = past;
       if (!trusted) continue;
       past.from = distance(MotionPlace(past.rows) + past.velocity * time, place);
       if (mover) {
@@ -316,8 +322,8 @@ bool MotionPastRigidPlacement(float4 rows[3], out float4 previous[3])
     // A time that stands or steps back: the places compared as they are (object_motion.hpp's time_step).
     const MotionPast past = MotionOwnPast(rows, motion_unit.x, motion_draw.x, max(motion_times.y - motion_times.x, 0.f), PlacementScale(motion_unit.z));
     previous = past.rows;
-    motion_stands = past.stands;
     MotionSetKnown(past.record != 0u);
+    motion_stands = motion_known && MotionStands(past.rows, rows);
   }
   return motion_known;
 }
