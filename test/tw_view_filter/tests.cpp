@@ -1267,7 +1267,7 @@ static int RunPart(const char* part) {
     CHECK(!EraseOff() && HasResource(resource_handle));
     InitResource(&first_device, resource_handle);
     CHECK(EraseOff() && EraseOffReason().find("re-initialized over its live views (OnInitResource)") != std::string::npos);
-    CHECK(CountLog(infos, "utils::resource erase off: a resource re-initialized over its live views") == 1u);
+    CHECK(CountLog(warnings, "utils::resource erase off: a resource re-initialized over its live views") == 1u);
     resource::OnDestroyResource(&first_device, {resource_handle});
     CHECK(HasResource(resource_handle) && DanglingViews() == 0u);
     resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1000u});
@@ -1294,7 +1294,7 @@ static int RunPart(const char* part) {
       SwapchainEvent(api_event::init_swapchain, &swapchain, true);
       CHECK(EraseOff() && EraseOffReason().find("(RegisterSwapchainInitialized)") != std::string::npos);
     }
-    CHECK(CountLog(infos, "re-initialized over its live views") == 1u);
+    CHECK(CountLog(warnings, "re-initialized over its live views") == 1u);
     resource::OnDestroyResource(&first_device, {resource_handle});
     CHECK(HasResource(resource_handle) && DanglingViews() == 0u);
     return 0;
@@ -1318,7 +1318,7 @@ static int RunPart(const char* part) {
     cycles.Run(2000);
     CHECK(EraseOff() && EraseOffReason().find("a module without the erase protocol: ") != std::string::npos);
     CHECK(EraseOffReason().find("view_filter_old") != std::string::npos);
-    CHECK(CountLog(infos, "utils::resource erase off: a module without the erase protocol") == 1u);
+    CHECK(CountLog(warnings, "utils::resource erase off: a module without the erase protocol") == 1u);
     const MapCounts counts = CountMaps();
     CHECK(counts.destroyed_resources == cycles.tombstone_resources.size() && counts.destroyed_views == cycles.tombstone_views.size());
     Export<void (*)()>(old, (name == "erase_old_module") ? "OldDetach" : "TodayDetach")();
@@ -1340,7 +1340,7 @@ static int RunPart(const char* part) {
       CHECK(!EraseOff());
       [[maybe_unused]] auto* resource_info = resource::GetResourceInfoUnsafe(reshade::api::resource{resource_handle});
       CHECK(EraseOff() && EraseOffReason().find("a ResourceInfo pointer left the map") != std::string::npos);
-      CHECK(CountLog(infos, "utils::resource erase off: a ResourceInfo pointer left the map") == 1u);
+      CHECK(CountLog(warnings, "utils::resource erase off: a ResourceInfo pointer left the map") == 1u);
       ClearEraseOff();
       [[maybe_unused]] auto* view_info = resource::GetResourceViewInfo(reshade::api::resource_view{resource_handle + 0x2000u}, create);
       CHECK(EraseOff() && EraseOffReason().find("a ResourceViewInfo pointer left the map") != std::string::npos);
@@ -1551,7 +1551,7 @@ static int RunPart(const char* part) {
     }));
     CHECK(counts.destroyed_resources == cycles.tombstone_resources.size() && counts.destroyed_views == cycles.tombstone_views.size());
     CHECK(!cycles.tombstone_resources.empty());
-    CHECK(CountLog(infos, "utils::resource erase") == 0u);
+    CHECK(CountLog(infos, "utils::resource erase") == 0u && CountLog(warnings, "utils::resource erase") == 0u);
     CHECK(CountLog(infos, "; erase off (not D3D9 / D3D10 / D3D11)") == 1u);
     return 0;
   }
@@ -1576,6 +1576,31 @@ static int RunPart(const char* part) {
       CHECK(HasResource(resource_handle) && HasView(resource_handle + 0x1000u));
       CHECK(CountLog(warnings, "Resource view already destroyed") == 1u);
     }
+    return 0;
+  }
+
+  if (name == "erase_double_destroy_after_off") {
+    // E10b. The second destroy events come once erase has turned off: the entries left the maps before that, so they are
+    // quiet too. A module asking now is told with a warning.
+    Attach(true, true);
+    const uint64_t resource_handle = 0x31000000u;
+    InitResource(&first_device, resource_handle);
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    InitResource(&first_device, resource_handle + 0x10u);
+    InitView(&first_device, resource_handle + 0x10u, resource_handle + 0x1000u);
+    resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1000u});
+    CHECK(!HasResource(resource_handle) && !HasView(resource_handle + 0x1000u));
+    resource::TurnOffErase("the test");
+    CHECK(EraseOff() && CountLog(warnings, "utils::resource erase off: the test") == 1u);
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1000u});
+    CHECK(errors.empty());
+    HMODULE partner = LoadTestDll(L"view_filter_partner");
+    CHECK(partner != nullptr);
+    Export<void (*)()>(partner, "PartnerAskErase")();
+    Export<void (*)(bool)>(partner, "PartnerAttach")(false);
+    CHECK(CountLog(warnings, "utils::resource erase off at attach: the test") == 1u);
+    Export<void (*)()>(partner, "PartnerDetach")();
     return 0;
   }
 
@@ -1640,7 +1665,7 @@ int main(int argc, char** argv) {
     const char* check;
     const char* erase = nullptr;
   };
-  constexpr std::array<Part, 40> PARTS = {{
+  constexpr std::array<Part, 41> PARTS = {{
       {"random", nullptr, nullptr},
       {"check", nullptr, "1"},
       {"threads_check", nullptr, "1"},
@@ -1680,6 +1705,7 @@ int main(int argc, char** argv) {
       {"erase_api", nullptr, nullptr},
       {"erase_double_destroy", nullptr, nullptr},
       {"erase_double_destroy_env0", nullptr, nullptr, "0"},
+      {"erase_double_destroy_after_off", nullptr, nullptr},
       {"erase_ports_inert", nullptr, nullptr},
   }};
   // --only a,b,c: those parts alone (the mutants' runs).
