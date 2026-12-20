@@ -322,6 +322,49 @@ inline uint32_t BufferBitDepthUpsizeRatio(const utils::resource::ResourceUpgrade
   return bit_depth_ratio;
 }
 
+// A texture the CPU reads (a staging or read-back one: a screenshot, a thumbnail, a cursor pick). The application copies
+// into it and maps it, so the copy has to land in the texture itself: it never gets a clone.
+inline bool IsCpuReadableTexture(
+    reshade::api::device* device,
+    const reshade::api::resource& resource,
+    const reshade::api::resource_desc& desc) {
+  if (desc.type == reshade::api::resource_type::buffer) return false;
+  switch (desc.heap) {
+    case reshade::api::memory_heap::gpu_to_cpu:
+    case reshade::api::memory_heap::cpu_only:  // D3D10 / D3D11: staging the CPU writes as well; D3D9: D3DPOOL_SCRATCH
+      return true;
+    case reshade::api::memory_heap::cpu_to_gpu:  // D3D9: D3DPOOL_SYSTEMMEM, where GetRenderTargetData writes
+      return device->get_api() == reshade::api::device_api::d3d9;
+    case reshade::api::memory_heap::custom:
+      break;
+    default:
+      return false;
+  }
+  // Custom: default memory with a CPU access flag (D3D11) or a custom heap (D3D12), where only the object says who reads
+  // it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes.
+  switch (device->get_api()) {
+    case reshade::api::device_api::d3d11: {
+      auto* texture = reinterpret_cast<ID3D11Resource*>(resource.handle);
+      if (desc.type == reshade::api::resource_type::texture_3d) {
+        D3D11_TEXTURE3D_DESC texture_desc = {};
+        static_cast<ID3D11Texture3D*>(texture)->GetDesc(&texture_desc);
+        return (texture_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) != 0u;
+      }
+      if (desc.type != reshade::api::resource_type::texture_2d) return false;
+      D3D11_TEXTURE2D_DESC texture_desc = {};
+      static_cast<ID3D11Texture2D*>(texture)->GetDesc(&texture_desc);
+      return (texture_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) != 0u;
+    }
+    case reshade::api::device_api::d3d12: {
+      D3D12_HEAP_PROPERTIES properties = {};
+      return SUCCEEDED(reinterpret_cast<ID3D12Resource*>(resource.handle)->GetHeapProperties(&properties, nullptr))
+             && properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+    }
+    default:
+      return false;
+  }
+}
+
 inline reshade::api::resource CloneResource(
     const reshade::api::resource& resource,
     std::optional<utils::resource::ResourceInfo> resource_info = std::nullopt) {
@@ -353,6 +396,7 @@ inline reshade::api::resource CloneResource(
   }
   const bool is_vulkan = resource_info->device->get_api() == reshade::api::device_api::vulkan;
   if (is_buffer && !is_vulkan) return {0u};
+  if (IsCpuReadableTexture(resource_info->device, resource, resource_info->desc)) return {0u};
 
   auto new_desc = resource_info->desc;
   if (is_buffer) {
@@ -1492,14 +1536,17 @@ inline void OnInitResourceInfo(renodx::utils::resource::ResourceInfo* resource_i
         private_data->resource_upgrade_finished.store(true, std::memory_order_release);
       }
 
-      // On the fly generation
-      resource_info->clone_target = found_target;
+      const bool is_cpu_readable = IsCpuReadableTexture(device, resource, desc);
+      if (!is_cpu_readable) {
+        // On the fly generation
+        resource_info->clone_target = found_target;
+      }
       // resource_info.initial_state = initial_state;
       resource_info->resource_tag = found_target->resource_tag;
       if (found_target->resource_tag != -1) {
         resource_info->resource_tag = found_target->resource_tag;
       }
-      if (!found_target->use_resource_view_hot_swap) {
+      if (!found_target->use_resource_view_hot_swap && !is_cpu_readable) {
         resource_info->clone_enabled = true;
         resource_info->clone_can_deactivate = false;
 #ifdef DEBUG_LEVEL_1

@@ -90,8 +90,19 @@ void Require(HRESULT result, const char* what) {
   if (FAILED(result)) throw std::runtime_error(what);
 }
 
+// The heap ReShade reports for a D3D11 texture (d3d11_impl_type_convert.cpp, convert_d3d_usage_to_memory_heap; no
+// dynamic texture here).
+reshade::api::memory_heap Heap(const D3D11_TEXTURE2D_DESC& desc) {
+  if (desc.Usage == D3D11_USAGE_STAGING) {
+    return (desc.CPUAccessFlags == D3D11_CPU_ACCESS_READ) ? reshade::api::memory_heap::gpu_to_cpu : reshade::api::memory_heap::cpu_only;
+  }
+  return (desc.CPUAccessFlags != 0u) ? reshade::api::memory_heap::custom : reshade::api::memory_heap::gpu_only;
+}
+
 struct Device : mock::Device {
   std::map<std::array<uint8_t, 16>, uint64_t> private_data;
+  // What create_resource made: the clones.
+  std::vector<ComPtr<ID3D11Texture2D>> created;
 
   static std::array<uint8_t, 16> Key(const uint8_t guid[16]) {
     std::array<uint8_t, 16> key = {};
@@ -103,6 +114,25 @@ struct Device : mock::Device {
     *data = (it == private_data.end() ? 0u : it->second);
   }
   void set_private_data(const uint8_t guid[16], const uint64_t data) override { private_data[Key(guid)] = data; }
+  bool create_resource(
+      const reshade::api::resource_desc& desc, const reshade::api::subresource_data*, reshade::api::resource_usage,
+      reshade::api::resource* out_resource, void**) override {
+    const bool gpu_only = (desc.heap == reshade::api::memory_heap::gpu_only);
+    const D3D11_TEXTURE2D_DESC native_desc = {
+        .Width = desc.texture.width,
+        .Height = desc.texture.height,
+        .MipLevels = desc.texture.levels,
+        .ArraySize = desc.texture.depth_or_layers,
+        .Format = static_cast<DXGI_FORMAT>(desc.texture.format),
+        .SampleDesc = {.Count = desc.texture.samples},
+        .Usage = gpu_only ? D3D11_USAGE_DEFAULT : D3D11_USAGE_STAGING,
+        .BindFlags = gpu_only ? static_cast<UINT>(D3D11_BIND_RENDER_TARGET) : 0u,
+        .CPUAccessFlags = gpu_only ? 0u : static_cast<UINT>(D3D11_CPU_ACCESS_READ),
+    };
+    Require(native->CreateTexture2D(&native_desc, nullptr, &created.emplace_back()), "create_resource");
+    *out_resource = {reinterpret_cast<uintptr_t>(created.back().Get())};
+    return true;
+  }
 };
 
 // The two copies as ReShade's D3D11 command list does them, their sources kept.
@@ -236,7 +266,7 @@ struct Test {
     return {
         desc.Width, desc.Height, static_cast<uint16_t>(desc.ArraySize), static_cast<uint16_t>(desc.MipLevels),
         static_cast<reshade::api::format>(desc.Format), static_cast<uint16_t>(desc.SampleDesc.Count),
-        reshade::api::memory_heap::gpu_only, reshade::api::resource_usage::copy_source | reshade::api::resource_usage::copy_dest};
+        Heap(desc), reshade::api::resource_usage::copy_source | reshade::api::resource_usage::copy_dest};
   }
 
   // utils' record of a texture: plain, with an enabled clone, or upgraded in place from original_format. A back buffer
@@ -772,6 +802,92 @@ void Run(Test* test) {
     test->Track(plain.Get());
     test->Copy(plain.Get(), dest.Get());
     test->Check(!marked(plain.Get()), "W17 no mark for a plain copy");
+  }
+  {
+    // W18: a CPU-readable texture never gets a clone, whatever asks for one; CONTROL: a GPU texture gets it.
+    auto* data = renodx::utils::data::Get<resource::upgrade::DeviceData>(&test->device);
+    data->upgrade_infos = {{
+        .old_format = reshade::api::format::r8g8b8a8_unorm,
+        .new_format = reshade::api::format::r16g16b16a16_float,
+        .ignore_size = true,
+        .use_resource_view_cloning = true,
+    }};
+    data->upgrade_counts = std::vector<std::atomic<uint32_t>>(1u);
+    data->upgrade_completed = std::vector<std::atomic<bool>>(1u);
+    auto* shared_data = resource::upgrade::shared.data;
+    const auto flags = std::pair(shared_data->use_resource_cloning, shared_data->use_auto_cloning);
+    shared_data->use_resource_cloning = true;
+    // The rule, as the application's creation of the texture reaches it.
+    const auto track_with_rule = [&](ID3D11Texture2D* texture) {
+      test->Track(texture);
+      bool marked = false;
+      resource::UpdateResourceInfo(Test::Handle(texture), [&](resource::ResourceInfo* info) {
+        resource::upgrade::OnInitResourceInfo(info);
+        marked = (info->clone_target != nullptr || info->clone_enabled);
+      });
+      return marked;
+    };
+    const auto readable = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Check(!track_with_rule(readable.Get()), "W18 a rule matches a CPU-readable texture: not marked for a clone");
+    test->Copy(original.Get(), readable.Get());
+    test->CheckBytes(test->Read(readable.Get()), expected, "W18 a rule matches the destination, CopyResource: the picture read back");
+    const auto readable_region = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    track_with_rule(readable_region.Get());
+    test->CopyRegion(original.Get(), readable_region.Get());
+    test->CheckBytes(test->Read(readable_region.Get()), expected_region, "W18 CopySubresourceRegion");
+    // A mark an add-on sets itself (the DevKit does).
+    const auto activated = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(activated.Get());
+    resource::UpdateResourceInfo(Test::Handle(activated.Get()), [&](resource::ResourceInfo* info) { info->clone_target = data->upgrade_infos.data(); });
+    test->Check(resource::upgrade::GetResourceClone(Test::Handle(activated.Get()), {.allow_create = true, .activate = true}).handle == 0u,
+                "W18 GetResourceClone, activated: none");
+    test->Copy(original.Get(), activated.Get());
+    test->CheckBytes(test->Read(activated.Get()), expected, "W18 the picture after that");
+    // Auto cloning: the source upgraded in place, so its format no longer fits the destination's.
+    shared_data->use_auto_cloning = true;
+    test->Track(in_place.Get(), nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+    const auto automatic = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(automatic.Get());
+    test->Copy(in_place.Get(), automatic.Get());
+    test->CheckBytes(test->Read(automatic.Get()), expected, "W18 auto cloning, CopyResource");
+    const auto automatic_region = test->Staging(DXGI_FORMAT_R8G8B8A8_UNORM);
+    test->Track(automatic_region.Get());
+    test->CopyRegion(in_place.Get(), automatic_region.Get());
+    test->CheckBytes(test->Read(automatic_region.Get()), expected_region, "W18 auto cloning, CopySubresourceRegion");
+    shared_data->use_auto_cloning = flags.second;
+    const size_t clones = test->device.created.size();
+    test->Check(clones == 0u, "W18 no clone made: " + std::to_string(clones));
+    const auto gpu_only = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+    const bool marked = track_with_rule(gpu_only.Get());
+    test->Copy(original.Get(), gpu_only.Get());
+    test->Check(marked && test->device.created.size() == clones + 1u, "W18 CONTROL a GPU texture: marked and cloned");
+    shared_data->use_resource_cloning = flags.first;
+    data->upgrade_infos.clear();
+    data->upgrade_counts.clear();
+    data->upgrade_completed.clear();
+    // Default memory the CPU maps (D3D11.3, where the device shares its memory with the CPU).
+    for (const UINT access : {UINT{D3D11_CPU_ACCESS_READ}, UINT{D3D11_CPU_ACCESS_WRITE}}) {
+      const D3D11_TEXTURE2D_DESC desc = {
+          .Width = WIDTH,
+          .Height = HEIGHT,
+          .MipLevels = 1u,
+          .ArraySize = 1u,
+          .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .SampleDesc = {.Count = 1u},
+          .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+          .CPUAccessFlags = access,
+      };
+      const std::string label = (access == D3D11_CPU_ACCESS_READ) ? "W18 default memory the CPU reads" : "W18 default memory the CPU only writes";
+      ComPtr<ID3D11Texture2D> mapped;
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, &mapped))) {
+        std::printf("SKIP %s: not supported at this level\n", label.c_str());
+        continue;
+      }
+      test->Check(resource::upgrade::IsCpuReadableTexture(&test->device, Test::Handle(mapped.Get()), Test::Desc(mapped.Get()))
+                      == (access == D3D11_CPU_ACCESS_READ),
+                  label);
+    }
+    test->device.created.clear();
   }
 }
 
