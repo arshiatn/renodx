@@ -4,8 +4,12 @@
 //    the hit target third; after them the game's view at t10, all 8 of its targets and its depth-stencil are bound again,
 //    the resolve ran (it found the depth at t1), the compute stage holds what it held and no game object gained a
 //    reference. With the march off t10 is empty in the draw and the game's again after it. The resolve's history is kept
-//    from one frame to the next and starts again at another render size. OnReflectionDrawn without its
-//    draw changes nothing; a draw without its OnReflectionDrawn holds the game's objects until OnDestroyDevice, also with
+//    from one frame to the next and starts again at another render size. Its cameras from this frame's eye (V16) where the
+//    main view's are known at it (b0 one of their uploads this frame) and were at the last frame's resolve: over 10 frames
+//    known no, yes, yes, yes, no, yes, yes, then b0 an older upload, then yes, yes:
+//    b2 says 0 0 1 1 0 0 1, 0, 0 1, its rows from this frame's eye the inverse of this frame's rows as uploaded and the last
+//    frame's as uploaded (anti_aliasing.hpp HistoryCamerasNow), bit for bit. OnReflectionDrawn without its draw changes
+//    nothing; a draw without its OnReflectionDrawn holds the game's objects until OnDestroyDevice, also with
 //    the march off in that draw or since.
 // 2. The AO filter: the compute stage's bindings (t0-t2, b0-b3, u0, s0) and the references as before, with and without a
 //    sun mapping. At a sun draw the game's view is held (no other view can get its address) until the next present.
@@ -26,7 +30,10 @@
 //    cameras known (KNOWN, with or without jitter), none without jitter (GAME: b0 and the kept b10), none under jitter
 //    (NONE); NONE at the first frame and after a gap, Temporal Smoothing or Ray Reconstruction at Full toggled, another
 //    render size or AO scale, a camera cut; another view's draw has none and keeps the main view's; a view that does not
-//    start at texel 0 gets the game's AO. The histories R16G16_FLOAT.
+//    start at texel 0 gets the game's AO. The histories R16G16_FLOAT. V16: two cameras 1 km from the map's origin uploaded
+//    through JitterCamera and noted: its rows are the noted camera's with the jitter added in float32, bit for bit; b11
+//    holds the rows from this frame's eye (RowsFromEye's of both frames' rows, the inverse of the uploaded rows, the last
+//    eye from this one), bit for bit; an eye that is not a number: GAME.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -42,6 +49,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <set>
 #include <span>
@@ -258,6 +266,36 @@ Targets BoundTargets(ComPtr<ID3D11DepthStencilView>* depth = nullptr) {
   return targets;
 }
 
+// V16: a noted camera's rows as JitterCamera uploads them (the jitter's clip share of the w row added in float32); rows in
+// doubles stored as float32; the inverse of the uploaded rows from the camera's eye (frame_history::RowsFromEye).
+std::array<float, 16> UploadedRows(const twattila::anti_aliasing::internal::Camera& camera) {
+  std::array<float, 16> rows = camera.view_projection;
+  for (size_t component = 0; component < 4; ++component) {
+    rows[component] += camera.jitter_clip[0] * rows[12 + component];
+    rows[4 + component] += camera.jitter_clip[1] * rows[12 + component];
+  }
+  return rows;
+}
+
+std::array<float, 16> Stored(const std::array<double, 16>& rows) {
+  std::array<float, 16> elements;
+  std::ranges::transform(rows, elements.begin(), [](double element) { return static_cast<float>(element); });
+  return elements;
+}
+
+std::array<float, 16> InverseFromEye(const twattila::anti_aliasing::internal::Camera& camera) {
+  const auto inverse = twattila::anti_aliasing::internal::Inverse(std::span<const double, 16>(twattila::frame_history::RowsFromEye(UploadedRows(camera), camera.position)));
+  return inverse ? Stored(*inverse) : std::array<float, 16>{};
+}
+
+// A camera 1 km from the map's origin, where Attila's battles are fought, `moved` metres along x, with `jitter_clip`.
+twattila::anti_aliasing::internal::Camera FarCamera(float moved, const std::array<float, 2>& jitter_clip) {
+  twattila::anti_aliasing::internal::Camera camera = {.view_projection = {0.9f, 0.f, 0.1f, -700.f, 0.f, 1.6f, 0.2f, -100.f, 0.f, 0.f, 1.f, -500.f, 0.1f, 0.f, 0.995f, -480.f},
+                                                     .position = {-881.8f + moved, 100.2f, 460.2f}, .jitter_clip = jitter_clip, .valid = true};
+  camera.view_projection[3] -= 0.9f * moved;
+  return camera;
+}
+
 ComPtr<ID3D11ShaderResourceView> BoundView(UINT slot) {
   ComPtr<ID3D11ShaderResourceView> view;
   context->PSGetShaderResources(slot, 1, &view);
@@ -320,6 +358,48 @@ void TestReflections(reshade::api::command_list* cmd_list, reshade::api::device*
   twattila::frame_history::render_height = 0;
   Check(starts_again[2], "1 without a gap, the first resolve at 67%% after 100%% %s (bar: starts its history again)", starts_again[2] ? "starts its history again" : "reads the other size's");
   Check(!starts_again[0] && !starts_again[1] && !starts_again[3], "CONTROL 1 at the same size the history goes on (%d %d %d, bar 0 0 0)", starts_again[0], starts_again[1], starts_again[3]);
+
+  // The cameras from this frame's eye (V16): known at the resolve now (b0 one of their uploads this frame) and at the last
+  // frame's, else b0's and the kept b1.
+  {
+    namespace aa = twattila::anti_aliasing::internal;
+    const aa::Camera noted = FarCamera(0.f, {0.0003f, -0.0002f});
+    const aa::Camera previous = FarCamera(-0.17f, {-0.0001f, 0.0004f});
+    aa::camera_watched = true;
+    aa::runtime.camera = noted;
+    aa::runtime.previous_camera = previous;
+    aa::runtime.uploads = {{.buffer = camera.Get(), .held = camera, .camera = noted}};
+    const auto inverse = InverseFromEye(noted);
+    const auto previous_uploaded = Stored(twattila::frame_history::RowsFromEye(UploadedRows(previous), noted.position));
+    struct Step {
+      bool known;     // the main view's camera noted this frame
+      bool uploaded;  // b0 its upload this frame
+      bool from_eye;  // wanted
+    };
+    constexpr std::array<Step, 10> STEPS = {{{false, true, false}, {true, true, false}, {true, true, true}, {true, true, true}, {false, true, false},
+                                             {true, true, false}, {true, true, true}, {true, false, false}, {true, true, false}, {true, true, true}}};
+    size_t wrong = 0;
+    size_t other_rows = 0;
+    for (const auto& [known, uploaded, from_eye] : STEPS) {
+      ++aa::runtime.frame;
+      aa::runtime.camera_frame = known ? aa::runtime.frame : 0;
+      aa::runtime.uploads[0].frame = uploaded ? aa::runtime.frame : aa::runtime.frame - 1;
+      ssr::Update(true, true, 1);
+      ssr::OnReflectionDraw(cmd_list, 1);
+      ssr::OnReflectionDrawn(cmd_list);
+      ssr::internal::ResolveSettings settings = {};
+      const std::vector<uint8_t> bytes = ReadBuffer(runtime.objects.resolve_settings.Get());
+      std::memcpy(&settings, bytes.data(), std::min(bytes.size(), sizeof(settings)));
+      wrong += (settings.from_eye == 1.f) != from_eye;
+      if (from_eye) other_rows += settings.inverse_view_projection != inverse || settings.previous_view_projection != previous_uploaded || inverse == std::array<float, 16>{};
+    }
+    Check(wrong == 0 && other_rows == 0, "1 V16 the resolve's cameras from this frame's eye over 10 frames (wanted 0 0 1 1 0 0 1, b0 an older upload 0, 0 1): %zu wrong, %zu with other rows (bar 0, 0)", wrong, other_rows);
+    aa::camera_watched = false;
+    aa::runtime.camera = {};
+    aa::runtime.previous_camera = {};
+    aa::runtime.camera_frame = UINT64_MAX;
+    aa::runtime.uploads.clear();
+  }
   const auto [slots, counts] = compute.Changed();
   const size_t leaked = game_objects.Changed();
   Check(slots == 0 && counts == 0 && leaked == 0, "1 %zu compute slots hold another object, %zu and %zu of the game's objects another reference count (bar 0)", slots, counts, leaked);
@@ -610,7 +690,8 @@ void TestHistory(mock::CommandList* cmd_list) {
   auto& bridge = twattila::dlaa_bridge::bridge;
   auto& aa = twattila::anti_aliasing::internal::runtime;
   twattila::anti_aliasing::internal::camera_watched = true;
-  aa.camera.valid = aa.previous_camera.valid = true;
+  aa.camera = FarCamera(0.f, {});  // cameras with an inverse (anti_aliasing.hpp HistoryCamerasNow)
+  aa.previous_camera = FarCamera(-0.17f, {});
 
   struct Present {
     bool temporal = true;
@@ -624,7 +705,9 @@ void TestHistory(mock::CommandList* cmd_list) {
     bool other_view = false;  // a second draw after the main view's, from another view
     float corner = 0.f;       // the view's TopLeftX
   };
-  // One present and its AO draw(s): the kind bound at the last draw (none: the game's AO; NONE where nothing was drawn).
+  // One present and its AO draw(s): the kind bound at the last draw (none: the game's AO; NONE where nothing was drawn) and
+  // what b11 held then.
+  std::optional<ao::internal::HistoryConstants> last_bound;
   const auto present = [&](const Present& wanted) -> std::optional<Kind> {
     bridge.reconstructing = wanted.reconstructing;
     settings.ssao_scale = wanted.scale;
@@ -650,6 +733,7 @@ void TestHistory(mock::CommandList* cmd_list) {
       action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &smoothed};
       const auto result = ao::OnAmbientOcclusionDraw.template operator()<ao::AmbientOcclusionDraw>(command);
       const auto bound = BoundHistory();
+      last_bound = bound;
       kind = bound ? std::optional<Kind>(bound->history) : std::nullopt;
       context->Draw(3, 0);
       if (result.post_callback != nullptr) {
@@ -708,6 +792,56 @@ void TestHistory(mock::CommandList* cmd_list) {
   if (runtime.objects.history[0].texture) runtime.objects.history[0].texture->GetDesc(&history);
   Check(wrong == 0 && history.Format == DXGI_FORMAT_R16G16_FLOAT, "7 the history's kind over %zu presents: %zu wrong (bar 0); the histories R16G16_FLOAT: %s", steps.size(), wrong,
         history.Format == DXGI_FORMAT_R16G16_FLOAT ? "yes" : "NO");
+
+  // V16: two cameras 1 km from the map's origin, 0.17 m apart, uploaded through JitterCamera under a jitter and noted as
+  // the main view's; then two presents.
+  const ComPtr<ID3D11Buffer> uploads = MakeConstants(static_cast<UINT>(twattila::anti_aliasing::internal::CAMERA_BYTES));
+  aa.display_width = 1920;
+  aa.display_height = 1080;
+  aa.jitter = {0.3f, -0.2f};
+  size_t uploaded_wrong = 0;
+  for (const float moved : {-0.17f, 0.f}) {
+    const auto seen = FarCamera(moved, {});
+    std::array<float, twattila::anti_aliasing::internal::CAMERA_BYTES / 4> registers = {};
+    std::copy(seen.position.begin(), seen.position.end(), registers.begin());
+    // A perspective projection (its last column 0, 0, 1, 0), the display's size.
+    registers[(5 * 4) + 0] = 0.9f;
+    registers[(6 * 4) + 1] = 1.6f;
+    registers[(7 * 4) + 2] = 1.0001f;
+    registers[(7 * 4) + 3] = -0.1f;
+    registers[(8 * 4) + 2] = 1.f;
+    std::copy(seen.view_projection.begin(), seen.view_projection.end(), registers.begin() + (9 * 4));
+    registers[27 * 4] = registers[29 * 4] = 1920.f;
+    registers[(27 * 4) + 1] = registers[(29 * 4) + 1] = 1080.f;
+    std::array<std::byte, twattila::anti_aliasing::internal::CAMERA_BYTES> data;
+    std::memcpy(data.data(), registers.data(), data.size());
+    ++aa.frame;
+    twattila::anti_aliasing::internal::JitterCamera(uploads.Get(), data.data());
+    twattila::anti_aliasing::NoteMainCamera(uploads.Get());
+    std::array<float, 16> rows;
+    std::memcpy(rows.data(), data.data() + (9 * 16), sizeof(rows));
+    uploaded_wrong += aa.camera_frame != aa.frame || aa.camera.jitter_clip[0] == 0.f || rows != UploadedRows(aa.camera) || rows == aa.camera.view_projection;
+  }
+  present({.jitter = true});
+  present({.jitter = true});
+  std::array<float, 3> eye_step;
+  for (size_t axis = 0; axis < 3; ++axis) eye_step[axis] = static_cast<float>(double{aa.previous_camera.position[axis]} - double{aa.camera.position[axis]});
+  const bool from_eye = last_bound && last_bound->history == Kind::KNOWN
+                        && last_bound->view_projection == Stored(twattila::frame_history::RowsFromEye(aa.camera.view_projection, aa.camera.position))
+                        && last_bound->previous_view_projection == Stored(twattila::frame_history::RowsFromEye(aa.previous_camera.view_projection, aa.camera.position))
+                        && last_bound->inverse_view_projection == InverseFromEye(aa.camera) && last_bound->previous_camera == eye_step
+                        && last_bound->view_projection != aa.camera.view_projection && eye_step[0] != 0.f;
+  Check(uploaded_wrong == 0 && from_eye,
+        "7 V16 two cameras 1 km from the origin through JitterCamera: %zu uploads not the noted camera's rows with its jitter added in float32 (bar 0); b11 holds the rows from this "
+        "frame's eye (RowsFromEye's, the inverse of the uploaded rows, the last eye from this one): %s",
+        uploaded_wrong, from_eye ? "yes" : "NO");
+  // An eye that is not a number: the game's matrices (without jitter: b0 and b10).
+  aa.camera.position[0] = std::numeric_limits<float>::quiet_NaN();
+  const auto not_a_number = present({});
+  Check(not_a_number == Kind::GAME, "7 V16 an eye that is not a number: %s (bar GAME)", name_of(not_a_number));
+  aa.uploads.clear();
+  aa.display_width = 0;
+  aa.display_height = 0;
   ao::internal::runtime.objects = {};
   bridge.reconstructing = false;
   twattila::camera_cut::frame_cut = false;

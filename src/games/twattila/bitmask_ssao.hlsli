@@ -83,8 +83,9 @@ cbuffer ao_test_replicate : register(b9)
 #endif
 
 // Both frames' cameras without the jitter (registers as camera_VS_PS c9-c12), so that a still camera moves nothing [NV:
-// RTXPT AOTemporalUpscale.hlsl:91-94]; what the history is this frame; the view's part, in full-size pixels and in the
-// AO's texels; whether object motion runs. ao_pass.hpp fills it.
+// RTXPT AOTemporalUpscale.hlsl:91-94], and this one's inverse with it, all for places from this frame's eye (the last
+// camera's place too) [NV: Streamline sl_matrix_helpers.h:135-170]; what the history is this frame; the view's part, in
+// full-size pixels and in the AO's texels; whether object motion runs. ao_pass.hpp fills it.
 static const uint AO_HISTORY_NONE = 0u;   // none that counts: this frame's AO alone
 static const uint AO_HISTORY_KNOWN = 1u;  // the cameras here
 static const uint AO_HISTORY_GAME = 2u;   // the game's own camera and the kept one (b10): no jitter in this host
@@ -97,6 +98,7 @@ cbuffer ao_history_motion : register(b11)
   uint2 ao_view_pixels : packoffset(c9);
   uint2 ao_view_texels : packoffset(c9.z);
   uint ao_object_motion : packoffset(c10);
+  float4x4 ao_inverse_view_projection : packoffset(c11);
 }
 
 #define AO_LOAD(texel) t_ao_input.Load(int3(texel, 0))
@@ -505,20 +507,17 @@ float2 AoAccumulateAt(float2 full_point)
   const float distance = length(position);
   if (!(position.z > 0.f && distance < 6e4f)) return float2(1.f, 0.f);
 
-  // Where the point was: by its own motion, else by both frames' cameras, each without the jitter (aa_dlaa_prepare.cs_5_0.hlsl).
-  // Behind the last camera: motion 0 as NVIDIA's. `precise`: both projections rounded alike, so a still camera moves exactly
-  // 0 (without it up to 5.7e-5 pixel on an RTX 5090).
-  const float4 homogeneous = mul(float4(uv * AoViewScale() * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), inv_view_projection);
+  // Where the point was: by its own motion, else by both frames' cameras, each without the jitter (aa_dlaa_prepare.cs_5_0.hlsl),
+  // the place from this frame's eye (the game's own matrices from the map's origin where the host gives none). Behind the
+  // last camera: motion 0 as NVIDIA's. `precise`: both projections rounded alike, so a still camera moves exactly 0 (without
+  // it up to 5.7e-5 pixel on an RTX 5090).
+  const float4 ndc = float4(uv * AoViewScale() * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f);
+  const bool game = ao_history == AO_HISTORY_GAME;
+  const float4 homogeneous = mul(ndc, game ? inv_view_projection : ao_inverse_view_projection);
   const float4 world = float4(homogeneous.xyz / homogeneous.w, 1.f);
-  precise float4 now = mul(world, ao_view_projection);
-  precise float4 before = mul(world, ao_previous_view_projection);
-  float3 last_camera = ao_previous_camera_position;
-  [flatten]
-  if (ao_history == AO_HISTORY_GAME) {
-    now = mul(world, view_projection);
-    before = mul(world, previous_view_projection);
-    last_camera = previous_camera_position;
-  }
+  precise float4 now = mul(world, game ? view_projection : ao_view_projection);
+  precise float4 before = mul(world, game ? previous_view_projection : ao_previous_view_projection);
+  const float3 last_camera = game ? previous_camera_position : ao_previous_camera_position;
   precise float2 motion = 0.f;
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * ao_view_pixels;
   // Only a known motion is the point's own; "not known" (there, without a past: motion.hlsli) keeps the camera's and the

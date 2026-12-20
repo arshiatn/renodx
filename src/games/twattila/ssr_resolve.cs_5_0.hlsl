@@ -29,9 +29,13 @@ cbuffer ssr_resolve : register(b2)
   float g_denoise;         // 1: blended with the history
   float g_reset;           // 1: no history (the first frame, a new size)
   float g_history_weight;  // the history's share
-  float g_padding;
+  float g_from_eye;        // 1: the two below (ssr_hiz.hpp: anti_aliasing.hpp HistoryCamerasNow), else b0's and b1's
   float2 g_texture_inverse_size;  // 1 / the targets' size
   float2 g_padding2;
+  // For places from this frame's eye [NV: Streamline sl_matrix_helpers.h:135-170]: this frame's inverse and the last
+  // frame's rows, each with its jitter (as the depth and the history were drawn).
+  float4x4 g_inverse_view_projection;
+  float4x4 g_previous_view_projection;
 }
 
 Texture2D<float4> t_reflection : register(t0);  // this frame's (a copy of the draw's target)
@@ -114,13 +118,16 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 group : SV_GroupID, uint2 loc
   low = min(low, current);
   high = max(high, current);
 
-  // Where the reflected point was last frame.
+  // Where the reflected point was last frame, from this frame's eye where the host gives it (float32 from the map's origin
+  // rounds it by 0.13 pixels on average, V16).
   const float2 uv = (float2(pixel) + 0.5f) * g_inverse_size;
-  float4 world = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), inv_view_projection);
+  const bool from_eye = g_from_eye != 0.f;
+  const float4 ndc = float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f);
+  float4 world = mul(ndc, from_eye ? g_inverse_view_projection : inv_view_projection);
   world /= world.w;
-  const float3 view_ray = normalize(world.xyz - camera_position);
+  const float3 view_ray = normalize(world.xyz - (from_eye ? 0.f : camera_position));
   const float reflected = (hit.y > 0.f) ? hit.x : 1000.f;
-  const float4 before = mul(float4(world.xyz + view_ray * reflected, 1.f), previous_view_projection);
+  const float4 before = mul(float4(world.xyz + view_ray * reflected, 1.f), from_eye ? g_previous_view_projection : previous_view_projection);
   const float2 history_uv = before.xy / before.w * float2(0.5f, -0.5f) + 0.5f;
   const bool valid = g_reset == 0.f && before.w > 0.f && all(history_uv >= 0.f) && all(history_uv <= 1.f);
   const float3 history = clamp(t_history.SampleLevel(s_linear, history_uv * g_size * g_texture_inverse_size, 0).rgb, low, high);

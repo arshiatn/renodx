@@ -98,7 +98,8 @@ enum class HistoryKind : uint32_t {
 };
 
 // bitmask_ssao.hlsli ao_history_motion (b11): both frames' view-projections without the jitter (camera_VS_PS's c9-c12
-// layout), the last camera's place, the history's kind, the view's part in full-size pixels and in AO texels, object motion.
+// layout) and this one's inverse with it, for places from this frame's eye (anti_aliasing.hpp HistoryCamerasNow), the last
+// camera's place from it, the history's kind, the view's part in full-size pixels and in AO texels, object motion.
 struct HistoryConstants {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
@@ -108,8 +109,9 @@ struct HistoryConstants {
   std::array<uint32_t, 2> view_texels = {};
   uint32_t object_motion = 0;
   std::array<uint32_t, 3> padding = {};
+  std::array<float, 16> inverse_view_projection = {};
 };
-static_assert(sizeof(HistoryConstants) == 11 * 16);
+static_assert(sizeof(HistoryConstants) == 15 * 16);
 
 // The addon's shader made from a pass's bytecode.
 struct OwnShader {
@@ -322,8 +324,9 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       }
     }
 
-    // The history's cameras (anti_aliasing.hpp HistoryMotion, after NoteMainCamera told this frame's camera cut there) and
-    // whether this frame's history counts: written the frame before at the same 3D size and AO scale, no camera cut
+    // The history's cameras from this frame's eye (anti_aliasing.hpp HistoryMotion, after NoteMainCamera told this frame's
+    // camera cut there: float32 from the map's origin rounds the motion by 0.008 pixels on average at 1 km, V16) and whether
+    // this frame's history counts: written the frame before at the same 3D size and AO scale, no camera cut
     // (camera_cut.hpp, R-2357 b), cameras known in both frames (else, without jitter, the game's own camera and the kept one;
     // under jitter none). Else this frame's AO alone (d_ao_noise.md 3.6).
     // Another draw of the main view in the same frame (none seen): this frame's AO alone.
@@ -347,9 +350,10 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         history_constants.history = internal::HistoryKind::GAME;
       }
       if (answer.cameras) {
-        history_constants.view_projection = answer.cameras->camera.view_projection;
-        history_constants.previous_view_projection = answer.cameras->previous.view_projection;
-        history_constants.previous_camera = answer.cameras->previous.position;
+        history_constants.view_projection = answer.cameras->view_projection;
+        history_constants.previous_view_projection = answer.cameras->previous_view_projection;
+        history_constants.inverse_view_projection = answer.cameras->inverse_view_projection;
+        history_constants.previous_camera = answer.cameras->previous_eye;
         runtime.known_frame = runtime.frame;
       }
       motion_views = {answer.motion.redrawn, answer.motion.drawn_motion, answer.motion.drawn_depth};
