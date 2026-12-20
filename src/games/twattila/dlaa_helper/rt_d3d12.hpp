@@ -166,6 +166,23 @@
 #include "rt_reflect_one_graze_rows_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_graze_rows.h"     // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_graze_rows_omm.h" // dxc -Fh (build.ps1)
+#include "rt_reflect_whole.h"                    // dxc -Fh (build.ps1)
+#include "rt_reflect_whole_omm.h"                // dxc -Fh (build.ps1)
+#include "rt_reflect_one_whole.h"                // dxc -Fh (build.ps1)
+#include "rt_reflect_one_whole_omm.h"            // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_whole.h"              // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_whole_omm.h"          // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_whole.h"          // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_whole_omm.h"      // dxc -Fh (build.ps1)
+#include "rt_reflect_whole_rows.h"               // dxc -Fh (build.ps1)
+#include "rt_reflect_whole_rows_omm.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_whole_rows.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_whole_rows_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_whole_rows.h"         // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_whole_rows_omm.h"     // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_whole_rows.h"     // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_whole_rows_omm.h" // dxc -Fh (build.ps1)
+#include "rt_reflect_filter_whole.h"             // dxc -Fh (build.ps1)
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -1442,6 +1459,7 @@ class RtScene12 {
         || (!cache_fill_pipeline_ && !MakePso(RT_CACHE_FILL, sizeof(RT_CACHE_FILL), &cache_fill_pipeline_))
         || !MakePso(RT_CACHE_RESOLVE, sizeof(RT_CACHE_RESOLVE), &cache_resolve_pipeline_)
         || !MakePso(RT_REFLECT_FILTER, sizeof(RT_REFLECT_FILTER), &reflect_filter_pipeline_)
+        || !MakePso(RT_REFLECT_FILTER_WHOLE, sizeof(RT_REFLECT_FILTER_WHOLE), &reflect_filter_whole_pipeline_)
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(descriptors_.GetAddressOf())))) {
       return Fail("Ray tracing: the trace shaders failed (needs shader model 6.5)");
     }
@@ -2246,6 +2264,7 @@ class RtScene12 {
     environment_cube_.Reset();
     environment_count_ = 0;
     lobe_weight_.Reset();
+    lobe_weight_unmade_ = false;
     environment_refused_ = false;
     unified_gi_frame_ = UINT32_MAX;
     unified_gi_reasons_ = 0;
@@ -5730,16 +5749,43 @@ class RtScene12 {
     // (RT_REFLECTION_WHOLE): no history (its textures not made), no Steadier Water clamp, no filter. A host without that bit
     // keeps all three: its game's blur after the pass would tie raw samples of neighbours together.
     const bool raw = reflections && (requested & dlaa_bridge::RT_REFLECTIONS_RAW) != 0;
-    const bool rr_sole_denoiser = raw && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0;
+    // That bit's form runs its own builds (REFLECT_WHOLE_FORM, made at the first request that asks: the builds without it
+    // carry none of its code, R-2322 Y13) and needs the lobes' mean weight (t20, made at a v37 host's first trace: the
+    // split's shares too are over the draws x that weight, Y12). Without either the request keeps the split with its
+    // history and filter, as a host without the bit (each said once). A host whose specular occlusion is R8_UNORM (the
+    // bridge's v37 hosts share it as R16_FLOAT with the bit; a test's old take with a planted cube) keeps the form, its
+    // open share clamped at 1 by the format: one frame's over the draws x the mean weight reads up to 1.63, so its open
+    // planes read up to 19 % dark at the rough end (R-2322 Y12, r8_clamp.txt). Said once.
+    const bool whole_asked = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0;
+    if (whole_asked && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0 && specular_ && specular_->GetDesc().Format != DXGI_FORMAT_R16_FLOAT
+        && !whole_r8_said_) {
+      whole_r8_said_ = true;
+      slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE with an R8_UNORM specular occlusion: its open share "
+                                  "clamped at 1 (dark at the rough end).",
+                                  (slow_report_.empty() ? "" : "\n"));
+    }
+    if (whole_asked && lobe_weight_ && !whole_tried_) {
+      whole_tried_ = true;
+      if (!(dxr12_ ? (MakePso(RT_REFLECT_WHOLE_OMM, sizeof(RT_REFLECT_WHOLE_OMM), &reflect_whole_pipeline_)
+                      && MakePso(RT_REFLECT_ONE_WHOLE_OMM, sizeof(RT_REFLECT_ONE_WHOLE_OMM), &reflect_one_whole_pipeline_))
+                   : (MakePso(RT_REFLECT_WHOLE, sizeof(RT_REFLECT_WHOLE), &reflect_whole_pipeline_)
+                      && MakePso(RT_REFLECT_ONE_WHOLE, sizeof(RT_REFLECT_ONE_WHOLE), &reflect_one_whole_pipeline_)))) {
+        reflect_whole_pipeline_.Reset();
+        reflect_one_whole_pipeline_.Reset();
+        slow_report_ += std::format("{}[TW ray tracing] Reflections: their builds for RT_REFLECTION_WHOLE failed: the split with its history and filter.",
+                                    (slow_report_.empty() ? "" : "\n"));
+      }
+    }
+    const bool whole_form = whole_asked && lobe_weight_ && reflect_whole_pipeline_;
+    const bool rr_sole_denoiser = raw && whole_form;
     // The host sent the game's environment (v37, RT_REFLECTION_WHOLE): the rays' light whole, misses and all (rt_path.hlsli
     // `whole`). Not with Own ReSTIR, whose light is the met surfaces' alone: its split, as a host without the cube gets [OURS
     // until RTXDI's ReSTIR GI on this lobe is in]. Both fields read behind v37: an older host's mapped block ends before them.
     const std::array<uint32_t, 2> environment_size_count =
         ((planted_environment_ != 0)
              ? ((frame >= planted_off_[0] && frame < planted_off_[1]) ? std::array{0u, 0u} : std::array{planted_environment_, 1u})
-             : ((version >= 37) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
-    const bool environment_sent = reflections && environment_size_count[1] != 0
-                                  && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
+             : ((version >= ENVIRONMENT_VERSION) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
+    const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
     bool recorded = wanted && traced_ && !Lost()
                     && (!uses_paths
                         || (EnsureCache() && EnsureHistory(HISTORY_PATHS, frame)
@@ -6090,7 +6136,22 @@ class RtScene12 {
             slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off, its reflection builds failed.", (slow_report_.empty() ? "" : "\n"));
           }
         }
-        const bool graze = graze_asked && reflect_graze_pipeline_;
+        // A request of RT_REFLECTION_WHOLE's form runs its own twins of them (R-2322 Y13), made on the first that asks; none:
+        // Grazing-Angle Reflections off in that form, said once.
+        const bool whole_pass = whole_outputs || environment;
+        if (graze_asked && whole_pass && reflect_graze_pipeline_ && !graze_whole_tried_) {
+          graze_whole_tried_ = true;
+          if (!(dxr12_ ? (MakePso(RT_REFLECT_GRAZE_WHOLE_OMM, sizeof(RT_REFLECT_GRAZE_WHOLE_OMM), &reflect_graze_whole_pipeline_)
+                          && MakePso(RT_REFLECT_ONE_GRAZE_WHOLE_OMM, sizeof(RT_REFLECT_ONE_GRAZE_WHOLE_OMM), &reflect_one_graze_whole_pipeline_))
+                       : (MakePso(RT_REFLECT_GRAZE_WHOLE, sizeof(RT_REFLECT_GRAZE_WHOLE), &reflect_graze_whole_pipeline_)
+                          && MakePso(RT_REFLECT_ONE_GRAZE_WHOLE, sizeof(RT_REFLECT_ONE_GRAZE_WHOLE), &reflect_one_graze_whole_pipeline_)))) {
+            reflect_graze_whole_pipeline_.Reset();
+            reflect_one_graze_whole_pipeline_.Reset();
+            slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off with RT_REFLECTION_WHOLE, its builds failed.",
+                                        (slow_report_.empty() ? "" : "\n"));
+          }
+        }
+        const bool graze = graze_asked && reflect_graze_pipeline_ && (!whole_pass || reflect_graze_whole_pipeline_);
         if (reflections && graze != graze_logged_) {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
@@ -7523,15 +7584,21 @@ class RtScene12 {
           Mark(list, L"reflections");
           // One sample a pixel: its own build (the same picture; the general one spilled registers at 4K). Not reordered
           // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup). Grazing-Angle Reflections: their twins.
-          const ComPtr<ID3D12PipelineState>& one_sample_pipeline = (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_);
-          const ComPtr<ID3D12PipelineState>& samples_pipeline = (graze ? reflect_graze_pipeline_ : reflect_pipeline_);
+          // RT_REFLECTION_WHOLE's form (PATH_REFLECT_WHOLE or the environment): the twins with its code (R-2322 Y13).
+          const ComPtr<ID3D12PipelineState>& one_sample_pipeline =
+              (whole_pass ? (graze ? reflect_one_graze_whole_pipeline_ : reflect_one_whole_pipeline_) : (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_));
+          const ComPtr<ID3D12PipelineState>& samples_pipeline =
+              (whole_pass ? (graze ? reflect_graze_whole_pipeline_ : reflect_whole_pipeline_) : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
           const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
           list->SetPipelineState(reflect_state.Get());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
-          // PATH_REFLECT_WHOLE: the pass wrote its outputs itself, and there is no history a later request could read.
+          // PATH_REFLECT_WHOLE: the pass wrote its outputs itself, and there is no history a later request could read. An
+          // R16_FLOAT occlusion (an add-on with the environment): the filter's twin that stores it.
           if (!whole_outputs) {
-            list->SetPipelineState(reflect_filter_pipeline_.Get());
+            const bool open_half = specular_->GetDesc().Format == DXGI_FORMAT_R16_FLOAT;
+            const ComPtr<ID3D12PipelineState>& filter = (open_half ? reflect_filter_whole_pipeline_ : reflect_filter_pipeline_);
+            list->SetPipelineState(filter.Get());
             list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
             specular_frame_ = frame;
             specular_history_valid_ = true;
@@ -8352,6 +8419,14 @@ class RtScene12 {
   static constexpr uint32_t PATH_LIGHT_HISTORY = 131072;
   static constexpr uint32_t PATH_PERMUTE = 65536;
   static constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536;  // rt_camera.hlsli, a reflections request's (PATH_PERMUTE: another request's word)
+  // The bridge version of the game's environment and of RT_REFLECTION_WHOLE: the cube's fields read and the lobes' mean
+  // weight made from it on (an older host's mapped block ends before the fields). CONTROL_ENVIRONMENT_UNGATED (tests,
+  // R-2322 Y16): from any version (tw_helper_lifetime's v36 block must tell it apart).
+#if defined(CONTROL_ENVIRONMENT_UNGATED)
+  static constexpr uint32_t ENVIRONMENT_VERSION = 0;
+#else
+  static constexpr uint32_t ENVIRONMENT_VERSION = 37;
+#endif
   static constexpr uint32_t PATH_AMBIENT = 262144;  // rt_path.hlsli
   static constexpr uint32_t PATH_KEEP_LIGHT = 524288;
   static constexpr uint32_t PATH_KEEP_CUBE = 1073741824;
@@ -10565,7 +10640,7 @@ class RtScene12 {
 
   // The game's environment a reflections request sent (bridge v37): the `size` x `size` corner of each of the add-on's six
   // slices into the cube t19 reads, again when `count` moved [NV: RTXPT EnvMapBaker.cpp:505-508 bakes when its version
-  // changed], and the lobes' mean weight at t20, once. False (said once, until the next textures): the split.
+  // changed]. False (said once, until the next textures): the split.
   bool EnsureEnvironment(ID3D12GraphicsCommandList* list, uint32_t size, uint32_t count) {
     if (environment_refused_) return false;
     const auto refuse = [&](std::string_view why) {
@@ -10583,37 +10658,8 @@ class RtScene12 {
                                   static_cast<uint32_t>(sent.Format), static_cast<uint32_t>(specular_->GetDesc().Format)));
       }
     }
-    // Their views are written into every table: no list on the GPU may still read the last ones (A F6, B N5).
-    if ((!lobe_weight_ || new_cube) && !WaitFor(own_value_)) return false;
-    if (!lobe_weight_) {
-      constexpr UINT PITCH = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
-      static_assert(lobe_weight::SIZE * sizeof(uint16_t) <= PITCH);
-      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = lobe_weight::SIZE, .Height = lobe_weight::SIZE, .DepthOrArraySize = 1,
-                                        .MipLevels = 1, .Format = DXGI_FORMAT_R16_UNORM, .SampleDesc = {.Count = 1}};
-      ComPtr<ID3D12Resource> upload = Buffer(uint64_t{PITCH} * lobe_weight::SIZE, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-      ComPtr<ID3D12Resource> table;
-      uint8_t* bytes = nullptr;
-      if (!upload || FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&bytes)))
-          || FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(table.GetAddressOf())))) {
-        return refuse("no memory for the lobes' weights");
-      }
-      for (size_t row = 0; row < lobe_weight::SIZE; ++row) {
-        std::memcpy(bytes + (row * PITCH), lobe_weight::TEXELS.data() + (row * lobe_weight::SIZE), lobe_weight::SIZE * sizeof(uint16_t));
-      }
-      upload->Unmap(0, nullptr);
-      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = table.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-      const D3D12_TEXTURE_COPY_LOCATION from = {
-          .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-          .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R16_UNORM, .Width = lobe_weight::SIZE, .Height = lobe_weight::SIZE, .Depth = 1, .RowPitch = PITCH}}};
-      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-      const D3D12_RESOURCE_BARRIER to_read = Transition(table.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      list->ResourceBarrier(1, &to_read);
-      releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
-      lobe_weight_ = std::move(table);
-      for (UINT table_index = 0; table_index < TABLES; ++table_index) {
-        device_->CreateShaderResourceView(lobe_weight_.Get(), &LOBE_WEIGHT_VIEW, Descriptor((table_index * DESCRIPTOR_COUNT) + LOBE_WEIGHT));
-      }
-    }
+    // Its views are written into every table: no list on the GPU may still read the last ones (A F6, B N5).
+    if (new_cube && !WaitFor(own_value_)) return false;
     if (new_cube) {
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = size, .Height = size, .DepthOrArraySize = 6, .MipLevels = 1,
                                         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
@@ -13585,6 +13631,50 @@ class RtScene12 {
         // Every table's slot (the reference's frozen one too, if it was made before them).
         for (UINT table = 0; table < TABLES; ++table) {
           device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + SUN_BLUE_NOISE));
+        }
+      }
+    }
+    // The lobes' mean weight (t20, rt_lobe_weight.h; rt_path.hlsli LobeMeanWeight), made and uploaded once at a v37 host's
+    // first trace as the masks above: RT_REFLECTION_WHOLE's form takes its shares over it (R-2322 Y12) and needs it before
+    // its first reflections request decides its form. Not made (said once): that form stays off, the split with its
+    // history and filter. A recorder at every version: a play may plant the environment or set the bit on an older take.
+#if defined(RENODX_RECORDER)
+    constexpr bool lobe_weight_wanted = true;
+#else
+    const bool lobe_weight_wanted = version >= ENVIRONMENT_VERSION;
+#endif
+    if (lobe_weight_wanted && !lobe_weight_ && !lobe_weight_unmade_) {
+      constexpr UINT PITCH = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+      static_assert(lobe_weight::SIZE * sizeof(uint16_t) <= PITCH);
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = lobe_weight::SIZE, .Height = lobe_weight::SIZE, .DepthOrArraySize = 1,
+                                        .MipLevels = 1, .Format = DXGI_FORMAT_R16_UNORM, .SampleDesc = {.Count = 1}};
+      ComPtr<ID3D12Resource> upload = Buffer(uint64_t{PITCH} * lobe_weight::SIZE, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      ComPtr<ID3D12Resource> table;
+      uint8_t* bytes = nullptr;
+      // Its view is written into every table: no list on the GPU may still read the last one (A F6, B N5).
+      if (!WaitFor(own_value_) || !upload || FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&bytes)))
+          || FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(table.GetAddressOf())))) {
+        lobe_weight_unmade_ = true;
+        slow_report_ += std::format("{}[TW ray tracing] Reflections: the lobes' mean weight could not be made: RT_REFLECTION_WHOLE's form off, the split "
+                                    "with its history and filter until the ray tracing restarts.",
+                                    (slow_report_.empty() ? "" : "\n"));
+      } else {
+        for (size_t row = 0; row < lobe_weight::SIZE; ++row) {
+          std::memcpy(bytes + (row * PITCH), lobe_weight::TEXELS.data() + (row * lobe_weight::SIZE), lobe_weight::SIZE * sizeof(uint16_t));
+        }
+        upload->Unmap(0, nullptr);
+        const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = table.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_TEXTURE_COPY_LOCATION from = {
+            .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R16_UNORM, .Width = lobe_weight::SIZE, .Height = lobe_weight::SIZE, .Depth = 1, .RowPitch = PITCH}}};
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        const D3D12_RESOURCE_BARRIER to_read = Transition(table.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list->ResourceBarrier(1, &to_read);
+        releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
+        lobe_weight_ = std::move(table);
+        for (UINT table_index = 0; table_index < TABLES; ++table_index) {
+          device_->CreateShaderResourceView(lobe_weight_.Get(), &LOBE_WEIGHT_VIEW, Descriptor((table_index * DESCRIPTOR_COUNT) + LOBE_WEIGHT));
         }
       }
     }
@@ -17452,6 +17542,16 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reflect_reservoir_graze_pipeline_;
   bool graze_tried_ = false;
   bool graze_logged_ = false;
+  // RT_REFLECTION_WHOLE's twins (build.ps1 REFLECT_WHOLE_FORM, R-2322 Y13) of reflect_pipeline_ and reflect_one_pipeline_
+  // (both or none, made on the first request that asks) and of the two graze ones (both or none, on the first that asks
+  // with Grazing-Angle Reflections), and whether each pair was tried.
+  ComPtr<ID3D12PipelineState> reflect_whole_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_one_whole_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_graze_whole_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_one_graze_whole_pipeline_;
+  bool whole_tried_ = false;
+  bool graze_whole_tried_ = false;
+  bool whole_r8_said_ = false;  // RT_REFLECTION_WHOLE with an R8_UNORM specular occlusion said
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
   ComPtr<ID3D12StateObject> path_ser_;
@@ -17652,6 +17752,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> environment_cube_;
   uint32_t environment_count_ = 0;
   ComPtr<ID3D12Resource> lobe_weight_;
+  bool lobe_weight_unmade_ = false;  // its making failed (said once): RT_REFLECTION_WHOLE's form off until the next textures
   bool environment_refused_ = false;
 #if defined(RENODX_RECORDER)
   uint32_t planted_environment_ = 0;  // PlantEnvironment's side (tests; 0: none): a take older than v33 then keeps its reflection flags too
@@ -17699,6 +17800,8 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> cache_fill_pipeline_;
   ComPtr<ID3D12PipelineState> cache_resolve_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_filter_pipeline_;
+  // Its twin for an add-on whose specular occlusion is R16_FLOAT (the environment's; REFLECT_WHOLE_FORM, R-2322 Y13).
+  ComPtr<ID3D12PipelineState> reflect_filter_whole_pipeline_;
   // The test rows' twins (Sky Light at Path End, Short Ray Light Fix: build.ps1's PATH_TEST_ROWS builds) of each pipeline
   // they change: its twin's code (shader model 6.5 / with micromaps), the pipeline, the twin once made (the first request
   // that asks) and whether the pipeline holds the twin's code now (the two swap places; both stay alive, so a list
@@ -17720,6 +17823,10 @@ class RtScene12 {
       {.code = RT_REFLECT_GRAZE_ROWS, .code_omm = RT_REFLECT_GRAZE_ROWS_OMM, .state = &reflect_graze_pipeline_},
       {.code = RT_REFLECT_ONE_GRAZE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_ROWS_OMM, .state = &reflect_one_graze_pipeline_},
       {.code = RT_REFLECT_RESERVOIR_GRAZE_ROWS, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_ROWS_OMM, .state = &reflect_reservoir_graze_pipeline_},
+      {.code = RT_REFLECT_WHOLE_ROWS, .code_omm = RT_REFLECT_WHOLE_ROWS_OMM, .state = &reflect_whole_pipeline_},
+      {.code = RT_REFLECT_ONE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_WHOLE_ROWS_OMM, .state = &reflect_one_whole_pipeline_},
+      {.code = RT_REFLECT_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_graze_whole_pipeline_},
+      {.code = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_one_graze_whole_pipeline_},
 #if defined(RENODX_SHARC)
       {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS, .state = &sharc_path_pipeline_},
       {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS, .state = &sharc_path_one_pipeline_},

@@ -148,6 +148,16 @@ static const uint PATH_REFLECT_STEADY = 32768u;         // Steadier Water Reflec
 // (RT_REFLECTION_WHOLE under Ray Reconstruction, or with the environment under NRD). The Light Bounce's PATH_REUSE_HISTORY:
 // another request's word.
 static const uint PATH_REFLECT_WHOLE = 2048u;
+// The whole form's code (PATH_REFLECT_WHOLE, PATH_REFLECT_ENVIRONMENT: NVIDIA's bounded cap, the environment in the rays,
+// NRD's occlusion, the samples stored as they come) is only in the builds with REFLECT_WHOLE_FORM (build.ps1: each
+// reflections stem's _whole twin), which rt_d3d12.hpp runs for such a request alone. Every other build compiles it out, so
+// a host that asks neither runs the base's code: with it in, the pass's code grew (DXIL +424 lines) and cost that host
+// +53 to +58 us at 4K on instruction-cache misses and spills alone (R-2322 Y13, d7hb M2).
+#if defined(REFLECT_WHOLE_FORM)
+static const bool REFLECT_WHOLE_BUILD = true;
+#else
+static const bool REFLECT_WHOLE_BUILD = false;
+#endif
 static const uint PATH_SKY_HISTORY = 131072u;  // own_sky's other set the last paths' (the trace's PATH_LIGHT_HISTORY: another request's word)
 static const uint PATH_SKY_PARITY = 1048576u;  // the paths write own_sky's set 1, the other is read (else 0; the trace's PATH_TINT)
 static const uint PATH_SUN_LIGHT = 2097152u;   // with PATH_KEEP_LIGHT: RT_PATH_SUN_LIGHT, SUN_LIGHT_TEXEL holds the game's sun light (the trace's PATH_TINT_GUIDES)
@@ -3749,11 +3759,14 @@ float3 EnvironmentLight(float3 direction) {
   return environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f);
 }
 
-// The specular occlusion into the output of the texture's own format: R8_UNORM at u21, R16_FLOAT at u96. The other is a
-// null view: a store to it goes nowhere.
+// The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds
+// R16_FLOAT at u96 (only a host with the environment makes it so: rt_d3d12.hpp runs rt_reflect_filter_whole there). The
+// other is a null view: a store to it goes nowhere.
 void StoreOpen(uint2 id, float open) {
   specular_occlusion[id] = open;
+#if defined(REFLECT_WHOLE_FORM)
   specular_open[id] = StoredHalf(open.xxxx).x;
+#endif
 }
 
 // NVIDIA MathLib's Sequence::Weyl2D [NV: ml.hlsli:1715-1716].
@@ -3922,8 +3935,9 @@ void ReflectPixel(uint2 id) {
   const float3 guide = GuideNormal(id);
   const float raw_roughness = ((path_flags & PATH_GUIDES) != 0u) ? guide_roughness[id] : 0.f;
   const Neighbours neighbours = LoadNeighbours(int2(id));
+  const bool whole_outputs = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_WHOLE) != 0u;
   if (position.w <= 0.f || (path_flags & PATH_GUIDES) == 0u) {
-    if ((path_flags & PATH_REFLECT_WHOLE) != 0u) {
+    if (whole_outputs) {
 #if !defined(MUTANT_REFLECT_WHOLE_SKY)
       reflection[id] = 0.f;  // MUTANT_REFLECT_WHOLE_SKY (tests): not written, the last frame's stay in the sky
       StoreOpen(id, 1.f);
@@ -3975,7 +3989,7 @@ void ReflectPixel(uint2 id) {
   // :958-967; RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form:
   // at one ray that is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 %
   // at 0.55 where bright and dark split the lobe). Without it (older hosts, no cube) the split below, as it was [OURS].
-  const bool whole = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
+  const bool whole = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
   // A request without history (PATH_REFLECT_WHOLE) or with the environment draws as NVIDIA does: the bounded cap
   // (GgxVisibleNormal), one draw a sample, a draw still below the horizon counted with nothing [NV: RTXPT
   // Rtxpt\Shaders\PathTracer\BSDFs\BxDF.hlsli:340-356 `return false`; NRD-Sample RaytracingShared.hlsli:913, NoL 0], each kept
@@ -3983,8 +3997,8 @@ void ReflectPixel(uint2 id) {
   // / (n.v + t) [NV: Microfacet.hlsli:84-94 against :105-123, the two densities' ratio; BxDF.hlsli:353-354 eval / pdf].
   // Its kept draws have the whole cap's distribution above the horizon: GgxSampleWeight and the table hold. Hosts without
   // either keep the whole cap and its two redraws below, byte for byte (the lane's bar B4: their pictures stay until their
-  // own row) [OURS until that row].
-  const bool bounded = (path_flags & (PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT)) != 0u;
+  // own row) [OURS until R-2369: the old hosts move to the bounded cap in the add-on's round, W4].
+  const bool bounded = whole_outputs || whole;
   float cap_k = 1.f;
   float cap_share = 1.f;
   if (bounded && !mirror) {
