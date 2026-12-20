@@ -40,14 +40,18 @@
 //    mode): the pass's outputs are this frame's alone (bit for bit the same over two different last frames), the history's
 //    textures stay untouched, the sky gets light 0, share 0, open 1 over what the last frame left there; under the roof
 //    the pixels whose one draw (Squared Lobe) fell below the horizon, a cell at a time, are the bounded cap's share below
-//    (RTXPT's sampleGGX_BVNDF, NVIDIA's default; R-2322 Y2), CONTROL the whole cap's share must fail somewhere. CONTROL
-//    MUTANT_REFLECT_WHOLE_SKY: the last frame's stay in the sky.
+//    (RTXPT's sampleGGX_BVNDF, NVIDIA's default; R-2322 Y2), CONTROL the whole cap's share must fail somewhere. The
+//    shares' means are the lobe's (over the draws x the mean weight, R-2322 Y12): under the roof the share that met 1 and
+//    the open share 0, on the open ground the open share 1; CONTROL today's before Y12 (a pixel without a kept ray open:
+//    1 - P(below), P(below)) must fail somewhere. CONTROL MUTANT_REFLECT_WHOLE_SKY: the last frame's stay in the sky. The
+//    base build has none of the whole form's resources, REFLECT_WHOLE_FORM's twin all five (R-2322 Y13).
 // 11. The furnace (R-2322 Y5; PATH_REFLECT_ENVIRONMENT, the game's environment in the rays, 1 sample, both lobes): on the
 //    open ground under a cube of 1 every traced cell's light and every occlusion cell's open share is 1; under a two-tone
 //    cube (+y 2, the rest 1) the light is the lobe's weighted mean of the cube (G2 / G1 over the whole cap's draws, a grid);
 //    with REBLUR's occlusion (PATH_NRD) the open share is the draws' mean normalized hit distance, a draw below the horizon
-//    0: the bounded cap's share above. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
-//    weight) fails the cube of 1, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the two-tone one.
+//    0: the bounded cap's share above; under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells' light 1,
+//    the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean weight) fails
+//    the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the two-tone one.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -908,23 +912,46 @@ int main(int argc, char** argv) {
         if (!holds) ++failures;
       }
 
-      // 10: each run 1 sample, the squared lobe; the history's form, the samples as they come, the mutant, the samples over
-      // another last frame; the open ground (occlusion alone) and the roof (reflections, occlusion above roughness 0.75, the
-      // reservoir).
+      // 10: each run 1 sample, the squared lobe, the whole form's build (REFLECT_WHOLE_FORM); without PATH_REFLECT_WHOLE (the
+      // history's form), the samples as they come, the mutant, the samples over another last frame; the open ground
+      // (occlusion alone) and the roof (reflections, occlusion above roughness 0.75, the reservoir). The occlusion as a host
+      // with the bit shares it: R16_FLOAT (u96).
       constexpr uint32_t PATH_REFLECT_WHOLE = 2048u;
       ComPtr<ID3D12Resource> reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-      ComPtr<ID3D12Resource> occlusion_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
-      // What the last frame left everywhere: halves of 0.25 (0x3400), an occlusion of 51; the other last frame: halves of 1
-      // (0x3C00), an occlusion of 200.
+      ComPtr<ID3D12Resource> open_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+      // The lobes' mean weight (t20): the split's shares are over the draws x it too (Y12).
+      namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
+      ComPtr<ID3D12Resource> table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16_UNORM);
+      fill(table_texture.Get(), lobe_weight::TEXELS.data(), 2);
+      // What the last frame left everywhere: halves of 0.25 (0x3400); the other last frame: halves of 1 (0x3C00), an open
+      // share of 0.75 (0x3A00).
       const std::array<std::vector<std::array<uint16_t, 4>>, 2> old_light = {
           std::vector<std::array<uint16_t, 4>>(positions.size(), {0x3400, 0x3400, 0x3400, 0x3400}),
           std::vector<std::array<uint16_t, 4>>(positions.size(), {0x3C00, 0x3C00, 0x3C00, 0x3C00})};
       const std::vector<std::array<uint16_t, 2>> old_meta(positions.size(), {0x3400, 0x3400});
-      const std::array<std::vector<uint8_t>, 2> old_open = {std::vector<uint8_t>(positions.size(), 51), std::vector<uint8_t>(positions.size(), 200)};
+      const std::array<std::vector<uint16_t>, 2> old_open = {std::vector<uint16_t>(positions.size(), 0x3400),
+                                                              std::vector<uint16_t>(positions.size(), 0x3A00)};
+      Pass reflect_whole;
       Pass reflect_mutant;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"MUTANT_REFLECT_WHOLE_SKY"}, &reflect_mutant));
-      // Under the roof every kept ray is closed or lit: a pixel without one (share 0, open 1) had its draw below the horizon.
-      // Its share a cell: the bounded cap's (NVIDIA's one draw); CONTROL the whole cap's must miss somewhere.
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &reflect_whole));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_WHOLE_SKY"}, &reflect_mutant));
+      // R-2322 Y13: the base build carries none of the whole form's outputs and inputs (its code compiled out), its twin all.
+      {
+        size_t base_has = 0;
+        size_t whole_has = 0;
+        for (const char* name : {"reflection", "specular_occlusion", "specular_open", "environment", "reflect_lobe_weight"}) {
+          D3D12_SHADER_INPUT_BIND_DESC bind = {};
+          base_has += SUCCEEDED(reflect.reflection->GetResourceBindingDescByName(name, &bind)) ? 1 : 0;
+          whole_has += SUCCEEDED(reflect_whole.reflection->GetResourceBindingDescByName(name, &bind)) ? 1 : 0;
+        }
+        const bool apart = base_has == 0 && whole_has == 5;
+        std::printf("%s 10 the builds: the base's has %zu of the whole form's 5 resources (reflection, specular_occlusion, specular_open, "
+                    "environment, reflect_lobe_weight), REFLECT_WHOLE_FORM's %zu\n",
+                    apart ? "PASS" : "FAIL", base_has, whole_has);
+        if (!apart) ++failures;
+      }
+      // Under the roof every kept ray meets it: a traced pixel whose hit distance is the sky's had its draw below the
+      // horizon. Its share a cell: the bounded cap's (NVIDIA's one draw); CONTROL the whole cap's must miss somewhere.
       const auto uniform = [](const Vec3&) { return 1.0; };
       std::array<std::array<std::array<double, 7>, 6>, 2> below = {};  // [bounded][column][row], the squared lobe
       for (size_t column = 0; column < roughnesses.size(); ++column) {
@@ -941,12 +968,12 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> first_distance;
         for (int run = 0; run < 4; ++run) {
           const Scene& scene = roof ? roofed_scene : open_scene;
-          Pass* pass = (run == 2) ? &reflect_mutant : &reflect;
+          Pass* pass = (run == 2) ? &reflect_mutant : &reflect_whole;
           const size_t last = (run == 3) ? 1 : 0;
           fill(reflection_texture.Get(), old_light[last].data(), 8);
           fill(accumulated_texture.Get(), old_light[0].data(), 8);
           fill(meta_texture.Get(), old_meta.data(), 4);
-          fill(occlusion_texture.Get(), old_open[last].data(), 1);
+          fill(open_texture.Get(), old_open[last].data(), 2);
           CHECK(execute());
           bind_pass(pass, {{"scene", scene.tlas.Get()},
                            {"position_pool", scene.vertices.Get()},
@@ -961,7 +988,8 @@ int main(int argc, char** argv) {
                            {"specular_accumulated", accumulated_texture.Get()},
                            {"specular_meta", meta_texture.Get()},
                            {"reflection", reflection_texture.Get()},
-                           {"specular_occlusion", occlusion_texture.Get()}});
+                           {"specular_open", open_texture.Get()},
+                           {"reflect_lobe_weight", table_texture.Get()}});
           set_uint(pass, "Settings", "width", WIDTH);
           set_uint(pass, "Settings", "height", HEIGHT);
           set_uint(pass, "Settings", "frame", 1);
@@ -977,14 +1005,15 @@ int main(int argc, char** argv) {
           set_float(pass, "Paths", "reflection_range", roof ? 1.0e4f : 10.f);
           CHECK(dispatch(pass, WIDTH, HEIGHT));
           const std::vector<uint8_t> light = read(reflection_texture.Get(), 8);
-          const std::vector<uint8_t> open = read(occlusion_texture.Get(), 1);
+          const std::vector<uint8_t> open = read(open_texture.Get(), 2);
           const std::vector<uint8_t> accumulated = read(accumulated_texture.Get(), 8);
           const std::vector<uint8_t> meta = read(meta_texture.Get(), 4);
           const std::vector<uint8_t> distance = read(hit_distance_texture.Get(), 4);
           const char* place = roof ? "under the roof" : "on the open ground";
           if (run == 0) {
             // The history's form leaves both outputs to the filter after it.
-            const bool untouched = std::memcmp(light.data(), old_light[0].data(), light.size()) == 0 && open == old_open[0];
+            const bool untouched = std::memcmp(light.data(), old_light[0].data(), light.size()) == 0
+                                   && std::memcmp(open.data(), old_open[0].data(), open.size()) == 0;
             std::printf("%s 10 %s, without PATH_REFLECT_WHOLE: the pass leaves both outputs alone%s\n", untouched ? "PASS" : "FAIL", place,
                         untouched ? "" : " (NOT)");
             if (!untouched) ++failures;
@@ -1005,22 +1034,29 @@ int main(int argc, char** argv) {
           size_t lit = 0;  // surfaces whose light is not 0
           size_t sky = 0;  // pixels of no surface
           size_t sky_wrong = 0;
-          std::array<std::array<Stats, 7>, 6> none = {};  // under the roof, a cell's pixels: 1 without a kept ray
+          std::array<std::array<Stats, 7>, 6> none = {};    // under the roof, traced cells: 1 where no ray met it (the sky's hit distance)
+          std::array<std::array<Stats, 7>, 6> shares = {};  // traced cells: the share that met; the rest: the open share
           for (uint32_t y = 0; y < HEIGHT; ++y) {
             for (uint32_t x = 0; x < WIDTH; ++x) {
               const size_t index = size_t{y} * WIDTH + x;
               if (positions[index][3] <= 0.f) {
                 ++sky;
                 sky_wrong += (half_at(light, index * 4) != 0.0 || half_at(light, index * 4 + 1) != 0.0 || half_at(light, index * 4 + 2) != 0.0
-                              || half_at(light, index * 4 + 3) != 0.0 || open[index] != 255)
+                              || half_at(light, index * 4 + 3) != 0.0 || half_at(open, index) != 1.0)
                                  ? 1
                                  : 0;
                 continue;
               }
               lit += (half_at(light, index * 4) > 0.0) ? 1 : 0;
-              if (!roof || x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+              if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
               if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
-              none[x / cell_width][y / cell_height].Add((half_at(light, index * 4 + 3) == 0.0 && open[index] == 255) ? 1.0 : 0.0);
+              const bool traced = roof && roughnesses[x / cell_width] <= 0.75;
+              shares[x / cell_width][y / cell_height].Add(traced ? half_at(light, index * 4 + 3) : half_at(open, index));
+              if (traced) {
+                float nearest = 0.f;
+                std::memcpy(&nearest, distance.data() + index * 4, 4);
+                none[x / cell_width][y / cell_height].Add((nearest == SKY_HIT_DISTANCE) ? 1.0 : 0.0);
+              }
             }
           }
           const bool history_untouched = std::memcmp(accumulated.data(), old_light[0].data(), accumulated.size()) == 0
@@ -1031,12 +1067,36 @@ int main(int argc, char** argv) {
           double worst = -1.0;
           size_t worst_column = 0;
           size_t worst_row = 0;
-          for (size_t column = 0; roof && column < roughnesses.size(); ++column) {
+          // R-2322 Y12: the shares' means are the lobe's (over the draws x the mean weight, a draw below the horizon 0): under
+          // the roof the share that met 1, the open share 0; on the open ground the open share 1. CONTROL today's (before Y12:
+          // over the kept draws, a pixel without one open) under the roof 1 - P(below) and P(below): must miss somewhere.
+          bool exact_holds = true;
+          bool today_holds = true;
+          double value_worst = -1.0;
+          size_t value_column = 0;
+          size_t value_row = 0;
+          double value_exact = 0.0;
+          for (size_t column = 0; column < roughnesses.size(); ++column) {
+            const bool traced = roof && roughnesses[column] <= 0.75;
             for (size_t row = 0; row < view_cosines.size(); ++row) {
+              const double p = below[1][column][row];
+              const double exact = (traced || !roof) ? 1.0 : 0.0;
+              const double today = !roof ? 1.0 : (traced ? 1.0 - p : p);
+              const double value_tolerance = 4.0 * shares[column][row].Error() + 1e-3;
+              const double value_off = std::abs(shares[column][row].Mean() - exact);
+              exact_holds = exact_holds && value_off <= value_tolerance;
+              today_holds = today_holds && std::abs(shares[column][row].Mean() - today) <= value_tolerance;
+              if (value_off > value_worst) {
+                value_worst = value_off;
+                value_column = column;
+                value_row = row;
+                value_exact = exact;
+              }
+              if (!traced) continue;
               const Stats& cell = none[column][row];
-              const auto tolerance = [&](double p) { return 4.0 * std::sqrt(p * (1.0 - p) / cell.count) + 1e-3; };
-              const double off = std::abs(cell.Mean() - below[1][column][row]);
-              bounded_holds = bounded_holds && off <= tolerance(below[1][column][row]);
+              const auto tolerance = [&](double q) { return 4.0 * std::sqrt(q * (1.0 - q) / cell.count) + 1e-3; };
+              const double off = std::abs(cell.Mean() - p);
+              bounded_holds = bounded_holds && off <= tolerance(p);
               whole_holds = whole_holds && std::abs(cell.Mean() - below[0][column][row]) <= tolerance(below[0][column][row]);
               if (off > worst) {
                 worst = off;
@@ -1045,14 +1105,19 @@ int main(int argc, char** argv) {
               }
             }
           }
-          const bool holds = history_untouched && sky > 0 && (sky_wrong == (mutant ? sky : 0)) && (lit > 0) == roof && (!roof || (bounded_holds && !whole_holds));
-          std::printf("%s 10 %s%s: light in %zu; the sky wrong at %zu of %zu; the history's textures %s", holds ? "PASS" : "FAIL", place,
-                      mutant ? " CONTROL MUTANT_REFLECT_WHOLE_SKY" : "", lit, sky_wrong, sky, history_untouched ? "untouched" : "WRITTEN");
+          const bool holds = history_untouched && sky > 0 && (sky_wrong == (mutant ? sky : 0)) && (lit > 0) == roof && exact_holds
+                             && (!roof || (!today_holds && bounded_holds && !whole_holds));
+          std::printf("%s 10 %s%s: light in %zu; the sky wrong at %zu of %zu; the history's textures %s; the shares' means the lobe's %s "
+                      "(worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)",
+                      holds ? "PASS" : "FAIL", place, mutant ? " CONTROL MUTANT_REFLECT_WHOLE_SKY" : "", lit, sky_wrong, sky,
+                      history_untouched ? "untouched" : "WRITTEN", exact_holds ? "in every cell" : "NOT in every cell", value_worst,
+                      roughnesses[value_column], view_cosines[value_row], shares[value_column][value_row].Mean(), value_exact);
           if (roof) {
-            std::printf("; no ray kept: the bounded cap's share below %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f), CONTROL the "
-                        "whole cap's %s",
-                        bounded_holds ? "in every cell" : "NOT in every cell", worst, roughnesses[worst_column], view_cosines[worst_row],
-                        none[worst_column][worst_row].Mean(), below[1][worst_column][worst_row], whole_holds ? "holds too (NOT told apart)" : "misses");
+            std::printf(", CONTROL today's (a pixel without a kept ray open) %s; no ray kept: the bounded cap's share below %s (worst %.5f off "
+                        "at r %.2f n.v %.3f: %.5f against %.5f), CONTROL the whole cap's %s",
+                        today_holds ? "holds too (NOT told apart)" : "misses", bounded_holds ? "in every cell" : "NOT in every cell", worst,
+                        roughnesses[worst_column], view_cosines[worst_row], none[worst_column][worst_row].Mean(), below[1][worst_column][worst_row],
+                        whole_holds ? "holds too (NOT told apart)" : "misses");
           }
           std::printf("\n");
           if (!holds) ++failures;
@@ -1062,6 +1127,7 @@ int main(int argc, char** argv) {
       // 11: the furnace (PATH_REFLECT_ENVIRONMENT, the game's cube on every ray that meets nothing). Cubes of 256 texels a
       // side: 1 everywhere, and 2 on +y with 1 elsewhere; the lobes' table; 1 sample, FURNACE_FRAMES frames; the open ground.
       constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;
+      constexpr uint32_t PATH_HISTORY_VALID = 8u;
       constexpr uint32_t FURNACE_FRAMES = 4;
       constexpr uint32_t CUBE_SIZE = 256;
       const D3D12_HEAP_PROPERTIES default_heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -1089,15 +1155,20 @@ int main(int argc, char** argv) {
           list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         }
       }
-      namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
-      ComPtr<ID3D12Resource> table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16_UNORM);
-      fill(table_texture.Get(), lobe_weight::TEXELS.data(), 2);
-      ComPtr<ID3D12Resource> open_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);  // u96: a host with the environment
+      // A roof of light 1 (the met surfaces' branch): every hit seen last frame (one texel whose reach takes in all of
+      // them, HitLight's SeenLastFrame) with a colour of 1.
+      const std::vector<std::array<uint16_t, 4>> white(positions.size(), {0x3C00, 0x3C00, 0x3C00, 0x3C00});
+      const std::vector<std::array<float, 4>> seen_roof(positions.size(), {0.f, 1.f, 0.f, 2.0e6f});
+      ComPtr<ID3D12Resource> white_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      ComPtr<ID3D12Resource> seen_roof_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      fill(white_texture.Get(), white.data(), 8);
+      fill(seen_roof_texture.Get(), seen_roof.data(), 16);
       CHECK(execute());
+      const std::array<std::array<float, 4>, 4> to_centre = {{{}, {}, {}, {0.f, 0.f, 0.f, 1.f}}};  // every point at the centre texel
       Pass reflect_no_mean;
       Pass reflect_mirror;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"MUTANT_REFLECT_NO_MEAN_WEIGHT"}, &reflect_no_mean));
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"MUTANT_REFLECT_MIRROR_ENVIRONMENT"}, &reflect_mirror));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_MEAN_WEIGHT"}, &reflect_no_mean));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_MIRROR_ENVIRONMENT"}, &reflect_mirror));
       // The two-tone cube along a world direction: 2 where +y is its largest axis.
       const auto two_tone = [](const Vec3& world) { return (world.y >= std::abs(world.x) && world.y >= std::abs(world.z)) ? 2.0 : 1.0; };
       // Its means: a lobe's (the whole cap's draws above the horizon, weighed by G2 / G1: what sum(weight x light) / (draws
@@ -1131,20 +1202,24 @@ int main(int argc, char** argv) {
         Pass* pass;
         const char* control;  // nullptr: the shipped pass, which must hold; else its mutant, which must fail somewhere
         bool nrd;
+        bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0
       };
-      const std::array<FurnaceRun, 8> furnace_runs = {{
-          {false, 0, &reflect, nullptr, false},
-          {true, 0, &reflect, nullptr, false},
-          {false, 1, &reflect, nullptr, false},
-          {true, 1, &reflect, nullptr, false},
-          {true, 0, &reflect, nullptr, true},
-          {false, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false},
-          {true, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false},
-          {true, 1, &reflect_mirror, "MUTANT_REFLECT_MIRROR_ENVIRONMENT", false},
+      const std::array<FurnaceRun, 10> furnace_runs = {{
+          {false, 0, &reflect_whole, nullptr, false, false},
+          {true, 0, &reflect_whole, nullptr, false, false},
+          {false, 1, &reflect_whole, nullptr, false, false},
+          {true, 1, &reflect_whole, nullptr, false, false},
+          {true, 0, &reflect_whole, nullptr, true, false},
+          {true, 1, &reflect_whole, nullptr, false, true},
+          {false, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
+          {true, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
+          {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
+          {true, 1, &reflect_mirror, "MUTANT_REFLECT_MIRROR_ENVIRONMENT", false, false},
       }};
       for (const FurnaceRun& furnace : furnace_runs) {
-        std::map<std::string, ID3D12Resource*> bound = {{"scene", open_scene.tlas.Get()},
-                                                        {"position_pool", open_scene.vertices.Get()},
+        const Scene& scene = furnace.roof ? roofed_scene : open_scene;
+        std::map<std::string, ID3D12Resource*> bound = {{"scene", scene.tlas.Get()},
+                                                        {"position_pool", scene.vertices.Get()},
                                                         {"positions", positions_texture.Get()},
                                                         {"sun", sun_texture.Get()},
                                                         {"guide_normals", normals_texture.Get()},
@@ -1154,15 +1229,21 @@ int main(int argc, char** argv) {
                                                         {"reflection", reflection_texture.Get()},
                                                         {"specular_open", open_texture.Get()}};
         if (furnace.pass == &reflect_no_mean) bound.erase("reflect_lobe_weight");  // its mutant reads no table
+        if (furnace.roof) {
+          bound["previous_color"] = white_texture.Get();
+          bound["previous_positions"] = seen_roof_texture.Get();
+        }
         bind_pass(furnace.pass, bound);
         set_uint(furnace.pass, "Settings", "width", WIDTH);
         set_uint(furnace.pass, "Settings", "height", HEIGHT);
         set_uint(furnace.pass, "Paths", "path_flags",
                  PATH_GUIDES | PATH_REFLECTIONS | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT
-                     | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u));
+                     | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u) | (furnace.roof ? PATH_HISTORY_VALID : 0u));
         set_uint(furnace.pass, "Paths", "path_samples", 1);
         set_float(furnace.pass, "Paths", "bounce_range", 10.f);
-        set_float(furnace.pass, "Paths", "reflection_range", 10.f);
+        // Under the roof every ray above the horizon meets it (1 m up, within 1e4 m down to n.l 1e-4).
+        set_float(furnace.pass, "Paths", "reflection_range", furnace.roof ? 1.0e4f : 10.f);
+        if (furnace.roof) set_constant(furnace.pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
         // Traced cells (roughness <= 0.75): the light; the rest: the open share.
         std::array<std::array<Stats, 7>, 6> cells = {};
         for (uint32_t frame = 1; frame <= FURNACE_FRAMES; ++frame) {
@@ -1189,7 +1270,9 @@ int main(int argc, char** argv) {
           if (furnace.nrd && traced) continue;  // REBLUR's occlusion: where the rays are not traced
           for (size_t row = 0; row < view_cosines.size(); ++row) {
             double expected = 1.0;
-            if (furnace.nrd) {
+            if (furnace.roof) {
+              expected = traced ? 1.0 : 0.0;
+            } else if (furnace.nrd) {
               expected = 1.0 - below[1][column][row];  // NVIDIA's: a draw below the horizon 0
             } else if (furnace.tone == 1 && traced) {
               expected = (roughnesses[column] < 0.05) ? mirror_mean[row].Mean() : lobe_mean[furnace.squared ? 1 : 0][column][row];
@@ -1205,9 +1288,9 @@ int main(int argc, char** argv) {
           }
         }
         const bool passed = (furnace.control == nullptr) ? holds : !holds;
-        std::printf("%s 11 %s lobe, %s%s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)\n", passed ? "PASS" : "FAIL",
+        std::printf("%s 11 %s lobe, %s%s%s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)\n", passed ? "PASS" : "FAIL",
                     furnace.squared ? "squared" : "default", (furnace.tone == 0) ? "a cube of 1" : "the two-tone cube",
-                    furnace.nrd ? ", REBLUR's occlusion" : "", (furnace.control != nullptr) ? " CONTROL " : "",
+                    furnace.roof ? ", under a roof of light 1" : "", furnace.nrd ? ", REBLUR's occlusion" : "", (furnace.control != nullptr) ? " CONTROL " : "",
                     (furnace.control != nullptr) ? furnace.control : "", holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002",
                     worst, roughnesses[worst_column], view_cosines[worst_row], cells[worst_column][worst_row].Mean(), worst_expected);
         if (!passed) ++failures;

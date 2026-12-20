@@ -4020,7 +4020,7 @@ void ReflectPixel(uint2 id) {
   // The shares (met, open) are of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none
   // there). Of the sample count they were the lobe's share above the horizon: an open plane's specular occlusion 0.965 to
   // 0.990 at the default lobe's rough end, 0.50 at Squared Lobe's roughness 1 head-on, and under a roof the game's sky in
-  // the rest (reference suite I5, test/tw_rt_open_sky). `whole`: every draw, after the loop x the lobe's mean weight.
+  // the rest (reference suite I5, test/tw_rt_open_sky). `bounded`: every draw, after the loop x the lobe's mean weight.
   float lobe = 0.f;
   float open = 0.f;
   // Reflection Reuse from ReSTIR GI (below): the draws the rays took (redraws too: the rays' light over them is the lobe's
@@ -4119,9 +4119,12 @@ void ReflectPixel(uint2 id) {
       open += weight;
     }
   }
-  // `whole`: over every draw x the lobe's mean weight; a mirror's and NRD's occlusion: the plain mean.
-  // MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
-  if (whole) {
+  // `bounded`: over every draw x the lobe's mean weight, so a draw below the horizon counts with nothing in the shares too,
+  // the split's (light x the share that met, the open share) as the whole light [NV: RTXPT BxDF.hlsli:340-356; NRD-Sample
+  // TraceOpaque.cs.hlsl:792-794]. Over the kept draws' weights alone a split pixel whose one draw fell below kept no ray
+  // and showed the game's environment undimmed: 1.5 to 6.2 % of the pixels, a bias toward it (R-2322 Y12, d7hb M1). A
+  // mirror's and NRD's occlusion: the plain mean. MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
+  if (bounded) {
 #if defined(MUTANT_REFLECT_NO_MEAN_WEIGHT)
     lobe = draws;
 #else
@@ -4316,12 +4319,18 @@ void ReflectPixel(uint2 id) {
       weights = 1.f;
     }
   }
-  float4 current = float4((weights > 0.f) ? gathered / weights : 0.f, (lobe > 0.f) ? min(met_weights / lobe, 1.f) : 0.f);
+  // The share that met a surface. `bounded` (the split with bit 512 and no cube, R-2322 Y12): the lobe's estimate, which
+  // one frame may read above 1 (at most 1.63 a draw, as the open share below) and is not clamped, or its mean would be
+  // dark; the add-on's composite (rt_reflection.hlsli RtReflection: light x share + environment x (1 - share)) then takes
+  // a little of the environment away in that frame, and the mean is the lobe's [OURS: the split is ours; NVIDIA's whole
+  // form has no share].
+  float4 current = float4((weights > 0.f) ? gathered / weights : 0.f,
+                          (lobe > 0.f) ? (bounded ? (met_weights / lobe) : min(met_weights / lobe, 1.f)) : 0.f);
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
   }
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
-  // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `whole`: one frame's may read above
+  // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `bounded`: one frame's may read above
   // 1 (at most 1.63 a draw: GgxSampleWeight x cap_share over the table, at roughness 1 head-on) and is not clamped, or its
   // mean would be dark [OURS: NVIDIA has no raw occlusion signal for Ray Reconstruction]; under NRD the mean normalized hit
   // distance.
@@ -4330,21 +4339,25 @@ void ReflectPixel(uint2 id) {
   // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe
   // hit distance must be used as the fallback" [NV: NRD README.md:521]; RTXDI's GI keeps the own ray's too [NV: RTXDI
   // FullSample LightingPasses/GI/FinalShading.hlsl:127-128 gives distance 0, for which ShadingHelpers.hlsli:151-152 keeps the
-  // prior], as the Light Bounce here.
-  if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(current.rgb * current.a, nearest);
+  // prior], as the Light Bounce here. `whole`: a pixel without traced rays is the occlusion's alone, and -1 in place of its
+  // hit distance tells the reflections' front so (rt_nrd_front.hlsl `left_out`). NRD never sees the -1: the front writes
+  // such a pixel past the denoising range and its signal 0 [NV: NRD README.md:874, :432, :506]; the front read the
+  // reflection's share (u20) at every pixel for it before, +63 to +78 us at 4K (R-2322 Y14, d7hb b).
+  if ((path_flags & PATH_NRD) != 0u) {
+    nrd_reflection[id] = float4(current.rgb * current.a, (whole && current.a <= 0.f) ? -1.f : nearest);
+  }
   // Ray Reconstruction is the one denoiser (PATH_REFLECT_WHOLE): this frame's samples, stored here, no history before it
-  // and no filter after [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. The split (no cube) with every
-  // draw below the horizon: no ray was kept, the game's own environment undimmed (share 0, open 1) [OURS: the split is
-  // ours; the whole form counts such draws with nothing. With the bounded cap a draw falls below at most 6.2 % of the time
-  // (the worst of 484 alpha, n.v cells: alpha 0.6, n.v 0.75), never at alpha 1].
-  if ((path_flags & PATH_REFLECT_WHOLE) != 0u) {
+  // and no filter after [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. Its shares are over the draws x
+  // the mean weight (`bounded`): a pixel whose draws all fell below the horizon adds 0 to the share that met and to the open
+  // share, the pixels that kept a ray read more than their kept draws' share, and the mean of each is the lobe's.
+  if (whole_outputs) {
 #if defined(DIAGNOSTIC_REFLECT_STORE_SCALE)
     // DIAGNOSTIC_REFLECT_STORE_SCALE (lab, R-2322 Y8's From ReSTIR GI row): the light / 256 before the half store, so no
     // sample meets its 65504 limit (its reader multiplies back).
     current.rgb /= 256.f;
 #endif
     reflection[id] = StoredHalf(current);
-    StoreOpen(id, (lobe > 0.f) ? current_open : 1.f);
+    StoreOpen(id, current_open);
     return;
   }
   // Mirrors keep no history; rougher lobes up to MAX_SPECULAR_FRAMES (last frame's where it saw this surface).

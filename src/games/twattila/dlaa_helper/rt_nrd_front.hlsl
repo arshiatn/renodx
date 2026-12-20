@@ -58,8 +58,7 @@ Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 Texture2D<float> guide_roughness : register(t14);
 RWTexture2D<float> view_z : register(u48);
 RWTexture2D<unorm float4> normal_roughness : register(u49);
-RWTexture2D<float4> signal : register(u50);  // in: light x the share that met, metres; out: packed
-RWTexture2D<float4> reflection : register(u20);  // a 1: the pixel holds its rays' whole light
+RWTexture2D<float4> signal : register(u50);  // in: light x the share that met, metres (-1: left out); out: packed
 #elif defined(NRD_FRONT_REFLECT_OCCLUSION)
 Texture2D<float4> guide_normals : register(t12);
 Texture2D<float> guide_roughness : register(t14);
@@ -97,9 +96,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   const float4 position = positions[pixel];
   // With the game's environment each pixel is one signal's: its rays' light (share 1) or its occlusion. The other's lie
-  // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:874].
+  // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:874]. The reflections'
+  // own input says which: rt_path.hlsli ReflectPixel's hit distance -1 at a pixel without traced rays (R-2322 Y14: no
+  // second texture read a pixel; the sky's pixels read nothing more).
 #if defined(NRD_FRONT_REFLECT)
-  const bool left_out = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && reflection[id.xy].a <= 0.f;
+  float4 traced = 0.f;
+  if (position.w > 0.f) traced = signal[id.xy];
+  const bool left_out = traced.a < 0.f;
 #elif defined(NRD_FRONT_REFLECT_OCCLUSION)
   const bool left_out = reflection[id.xy].a > 0.f;
 #else
@@ -141,7 +144,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float gbuffer_roughness = GuideRoughness(saturate(guide_roughness[pixel]));
   const float roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlpha(gbuffer_roughness));
 #if defined(NRD_FRONT_REFLECT)
-  const float4 traced = signal[id.xy];
   const float reflect_hit = REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true);
 #else

@@ -9,7 +9,8 @@
 // 4. The reflections' two signals with the game's environment (PATH_REFLECT_ENVIRONMENT): a pixel whose rays brought light
 //    (share 1) is NRD_FRONT_REFLECT's alone, one whose rays measured the occlusion (share 0) NRD_FRONT_REFLECT_OCCLUSION's:
 //    the view's z in its own signal, SKY_VIEW_Z (beyond NRD's range) in the other, the sky in neither; the occlusion as the
-//    trace left it. Without the flag NRD_FRONT_REFLECT holds every surface, as before.
+//    trace left it. NRD_FRONT_REFLECT knows them by its own input's hit distance (-1: no traced rays, R-2322 Y14) and binds
+//    no `reflection`. Without the flag (no -1 in the input) NRD_FRONT_REFLECT holds every surface, as before.
 //    CONTROL: the flag left out must fail the check with it.
 // 5. NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl, R-2322 Y5) over 4's occlusion front: REBLUR's x where the front held
 //    the pixel, 1 where it left it out. CONTROL: REBLUR's x everywhere must fail.
@@ -305,7 +306,8 @@ int main(int argc, char** argv) {
     std::map<std::string, ID3D12Resource*> all = bound;
     all.insert({{"view_z", view_z_texture.Get()}, {"normal_roughness", normal_texture.Get()}, {"ambient", ambient_texture.Get()}});
     ComPtr<ID3D12Resource> occlusion_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
-    all["signal"] = (kind == Signal::AMBIENT) ? ambient_signal.Get() : ((kind == Signal::OCCLUSION) ? occlusion_signal.Get() : signal_texture.Get());
+    // A caller's own `signal` (part 4: the reflections' input as ReflectPixel writes it) stays.
+    all.insert({"signal", (kind == Signal::AMBIENT) ? ambient_signal.Get() : ((kind == Signal::OCCLUSION) ? occlusion_signal.Get() : signal_texture.Get())});
     std::vector<ComPtr<ID3D12Resource>> constants;
     const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
@@ -438,8 +440,22 @@ int main(int argc, char** argv) {
       {"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"reflection", reflection_texture.Get()}, {"specular_open", open_texture.Get()},
       {"guide_normals", guide_normal_texture.Get()}, {"guide_roughness", guide_rough_texture.Get()}};
   std::vector<float> occlusion_view_z;  // the environment's REFLECT_OCCLUSION front: part 5's input
+  // R-2322 Y14: NRD_FRONT_REFLECT's own input says which pixels it leaves out: ReflectPixel's hit distance -1 where no rays
+  // were traced (with the environment alone; else a distance, 10 m here). It reads no `reflection` (u20): its inputs leave
+  // that out, and a pass that bound it would not run.
+  ComPtr<ID3D12Resource> signal_input_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  std::map<std::string, ID3D12Resource*> light_inputs = reflect_inputs;
+  light_inputs.erase("reflection");
+  light_inputs["signal"] = signal_input_texture.Get();
   for (const uint32_t path_flags : {PATH_REFLECT_ENVIRONMENT, 0u}) {
-    const Result light = run({L"NRD_FRONT_REFLECT"}, reflect_inputs, Signal::COLOUR, true, path_flags);
+    std::vector<std::array<float, 4>> signal_input(WIDTH * HEIGHT);
+    for (size_t index = 0; index < signal_input.size(); ++index) {
+      const float share = reflected[index][3];
+      signal_input[index] = {0.5f * share, 0.5f * share, 0.5f * share, (path_flags != 0u && share <= 0.f) ? -1.f : 10.f};
+    }
+    CHECK(copy(signal_input_texture.Get(), signal_input.data(), 16, true));
+    CHECK(execute());
+    const Result light = run({L"NRD_FRONT_REFLECT"}, light_inputs, Signal::COLOUR, true, path_flags);
     const Result occlusion = run({L"NRD_FRONT_REFLECT_OCCLUSION"}, reflect_inputs, Signal::OCCLUSION, true, path_flags);
     CHECK(light.ran && occlusion.ran);
     if (path_flags != 0u) occlusion_view_z = occlusion.view_z;
