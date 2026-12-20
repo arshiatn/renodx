@@ -33,8 +33,8 @@ $GateBase = '535bd2a47'
 # The readers of the motion targets (motion.hlsli: the depth's sign is the word). Not the motion shaders themselves: without
 # motion_past.hlsli they are the parked games' and stay as they were.
 $IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'aa_dlaa_finish.cs_5_0.hlsl', 'aa_taa_resolve.cs_5_0.hlsl', 'velocity_merge.cs_5_0.hlsl')
-# What the motion lane changes since $GateBase: its motion files and the three readers.
-$GateFiles = '^src/games/twattila/(motion[^/]*|aa_dlaa_prepare\.cs_5_0|aa_dlaa_finish\.cs_5_0|aa_taa_resolve\.cs_5_0)\.hlsli?$'
+# What the motion lane changes since $GateBase: its motion files, its unit capture shaders and the three readers.
+$GateFiles = '^src/games/twattila/(motion[^/]*|rt_capture_unit[^/]*|aa_dlaa_prepare\.cs_5_0|aa_dlaa_finish\.cs_5_0|aa_taa_resolve\.cs_5_0)\.hlsli?$'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
