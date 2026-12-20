@@ -290,11 +290,17 @@ void MotionRowsFromEye(inout float4 rows[3])
 }
 
 // Last frame's clip position beside this frame's as the game drew it (`now`: x and y in render pixels by `scale`, the game's
-// sum and its rounding in it): as far from it as the two sums from the eye are apart, so that rounding is in both.
+// sum and its rounding in it): on the screen as far from `now` as the two sums from the eye are apart after their divides, as
+// NRD-Sample's GetMotion takes both screen positions of one point (Shared.hlsli:329-345); so the game's rounding, divided by its
+// own w, leaves the motion (tw_motion_rigid T-FAR). Where nothing moved the two sums are equal and it is exactly `now` [OURS: z and
+// w are the game's plus the sums' difference, so the stored depth stays the drawn one (MotionDepthMatches)].
 float4 MotionBefore(float4 now, float2 scale, float4 from_eye, float4 previous_from_eye)
 {
-  precise const float4 apart = MotionClip(motion_previous, previous_from_eye) - MotionClip(motion_current, from_eye);
-  return now + float4(apart.xy * scale, apart.zw);
+  precise const float4 previous = MotionClip(motion_previous, previous_from_eye);
+  precise const float4 current = MotionClip(motion_current, from_eye);
+  precise const float w = now.w + (previous.w - current.w);
+  precise const float2 moved = (previous.xy / previous.w - current.xy / current.w) * scale;
+  return float4(now.xy + (now.xy * ((previous.w - current.w) / now.w) + moved * w), now.z + (previous.z - current.z), w);
 }
 
 void MotionSetKnown(bool known)

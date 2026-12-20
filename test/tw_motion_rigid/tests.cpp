@@ -24,8 +24,9 @@
 //   T-FAR   T-RIG0 and T-RIG where the battles are fought (a recording's eye: -812.8, 92.4, 424.2): the eye and 400 objects 3
 //           to 30 m before it 300 m and 1 km from the world's origin, the camera turned, still and moving, a new jitter
 //           each frame in the game's rows: T-RIG0's bars (99.9 % within 1e-2 px, none above 0.1 px), >= 95 % of the moving known
-//           from their fourth frame. CONTROLS at 1 km: the sums as before 12-20 (absolute, the jitter taken off in the shader);
-//           both sums absolute without the jitter (the eye left at the origin); the standing objects' own motion with those.
+//           from their fourth frame; the moving ones within T-RIG's 1e-3 px (ruling V23). CONTROLS at 1 km: the sums as before 12-20
+//           (absolute, the jitter taken off in the shader); both sums absolute without the jitter (the eye left at the origin); the
+//           standing objects' own motion with those; the movers' difference added to the game's place in clip space (before V23).
 //   T-SIZE  65,536 and 131,072 objects: 0 dropped; no list of the place cells longer than 64, of the untaken ones 128; the
 //           131,073rd not known, counted; no walk of a list cut short. CONTROL: walks cut short after 2 (the longest list of the
 //           places is 5, so the 8 slots a cell of today's tables would leave nothing out), counted. The bars' world: equal objects 1 m
@@ -999,7 +1000,7 @@ static void TestFar() {
   constexpr double NEAREST = 3.0;
   constexpr std::array<double, 3> BATTLE = {-812.8 / 921.5, 92.4 / 921.5, 424.2 / 921.5};
   constexpr int FRAMES = 43;
-  const auto run = [&](Host* host, double metres, bool camera_moves, bool objects_move) {
+  const auto run = [&](Host* host, double metres, bool camera_moves, bool objects_move, float tolerance) {
     const auto eye_at = [&](int frame) {
       Eye eye = {.at = {BATTLE[0] * metres, BATTLE[1] * metres, BATTLE[2] * metres}, .yaw = 0.7, .pitch = -0.2};
       if (camera_moves) {
@@ -1040,7 +1041,7 @@ static void TestFar() {
       world.push_back(std::move(made));
     }
     camera_jitters = true;
-    const Result result = Run(host, RIGID_SM3, world, 0.1f, [&](int frame) { return Camera(eye_at(frame)); }, !objects_move, NEAREST);
+    const Result result = Run(host, RIGID_SM3, world, tolerance, [&](int frame) { return Camera(eye_at(frame)); }, !objects_move, NEAREST);
     camera_jitters = false;
     return result;
   };
@@ -1049,35 +1050,46 @@ static void TestFar() {
            && (result.moving != 0 || result.own == 0) && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
            && static_cast<double>(result.moving_known) >= 0.95 * static_cast<double>(result.moving);
   };
-  const auto report = [](bool passed, const std::string& name, const Result& result) {
+  // T-RIG's bar for what moves (ruling V23), T-RIG0's for what stands and for the controls of the sums.
+  constexpr float RIG_BAR = 1e-3f;
+  constexpr float RIG0_BAR = 0.1f;
+  const auto report = [](bool passed, const std::string& name, const Result& result, float bar) {
     Report(passed, name, result);
-    std::printf("     %.2f %% of them above 1e-2 px (bar 0.1 %%), the largest %.3f px (bar 0.1)\n",
-                100.0 * static_cast<double>(result.over_hundredth) / static_cast<double>(std::max(result.draws, size_t{1})), result.largest);
+    std::printf("     %.2f %% of them above 1e-2 px (bar 0.1 %%), the largest %.2e px (bar %.0e)\n",
+                100.0 * static_cast<double>(result.over_hundredth) / static_cast<double>(std::max(result.draws, size_t{1})), result.largest, bar);
   };
   Host host = MakeHost(RIGID_SM3, true, true);
   for (const double metres : {0.0, 300.0, 1000.0}) {
     for (const bool camera_moves : {false, true}) {
       for (const bool objects_move : {false, true}) {
-        const Result result = run(&host, metres, camera_moves, objects_move);
+        const float bar = (objects_move ? RIG_BAR : RIG0_BAR);
+        const Result result = run(&host, metres, camera_moves, objects_move, bar);
         report(good(result), std::format("T-FAR {} {} m from the origin, a {} camera", (objects_move ? "T-RIG moving objects" : "T-RIG0 standing objects"), metres,
-                                         (camera_moves ? "moving" : "still")), result);
+                                         (camera_moves ? "moving" : "still")), result, bar);
       }
     }
   }
-  // The controls, without the standing objects' "none": their sums are judged.
+  const std::string drawn_return = "  return float4(now.xy + (now.xy * ((previous.w - current.w) / now.w) + moved * w), now.z + (previous.z - current.z), w);";
+  // The movers' control: the eye's difference added to the game's `now` in clip space (MotionBefore before 12-20 18:x).
+  Host in_clip = MakeHost(RIGID_SM3, true, true, {{drawn_return, "  precise const float4 apart = previous - current;\n  return now + float4(apart.xy * scale, apart.zw);"}});
+  for (const bool camera_moves : {false, true}) {
+    const Result was = run(&in_clip, 1000.0, camera_moves, true, RIG_BAR);
+    report(!good(was), std::format("CONTROL T-FAR the difference added in clip space (moving objects, a {} camera, 1000 m) must fail", (camera_moves ? "moving" : "still")),
+           was, RIG_BAR);
+  }
+  // The controls of the sums, without the standing objects' "none": their sums are judged.
   camera_eye_left_out = true;
   const Change standing = {"motion_stands = motion_known && MotionStands(past.rows, rows);", "motion_stands = false;"};
   Host absolute = MakeHost(RIGID_SM3, true, true, {standing});
-  Host before = MakeHost(RIGID_SM3, true, true, {standing, {"  return now + float4(apart.xy * scale, apart.zw);",
-                                                            "  const float4 clip = MotionClip(motion_previous, previous_from_eye);\n  return float4(clip.xy * scale, clip.zw);"}});
+  Host before = MakeHost(RIGID_SM3, true, true, {standing, {drawn_return, "  return float4(previous.xy * scale, previous.zw);"}});
   const auto within = [](const Result& result) { return result.wrong == 0 && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws); };
   for (const auto& [camera_moves, objects_move] : std::to_array<std::pair<bool, bool>>({{false, false}, {false, true}, {true, false}, {true, true}})) {
     const std::string name = std::format("{} objects, a {} camera", (objects_move ? "moving" : "standing"), (camera_moves ? "moving" : "still"));
-    const Result was = run(&before, 1000.0, camera_moves, objects_move);
-    report(!within(was), "CONTROL T-FAR the sums as before 12-20 (" + name + ") must fail", was);
+    const Result was = run(&before, 1000.0, camera_moves, objects_move, RIG0_BAR);
+    report(!within(was), "CONTROL T-FAR the sums as before 12-20 (" + name + ") must fail", was, RIG0_BAR);
     if (!camera_moves && !objects_move) continue;  // the same two sums: 0
-    const Result paired = run(&absolute, 1000.0, camera_moves, objects_move);
-    report(!within(paired), "CONTROL T-FAR both sums absolute, without the jitter (" + name + ") must fail", paired);
+    const Result paired = run(&absolute, 1000.0, camera_moves, objects_move, RIG0_BAR);
+    report(!within(paired), "CONTROL T-FAR both sums absolute, without the jitter (" + name + ") must fail", paired, RIG0_BAR);
   }
   camera_eye_left_out = false;
 }
