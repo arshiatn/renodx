@@ -413,7 +413,7 @@ if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notc
 $nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_lean_perf' } else { 'NRD_lean' })"
 $nrd_include = @()
 $nrd_library = @()
-$nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT')
+$nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT', 'REFLECT_OCCLUSION')
 foreach ($signal in $nrd_signals) { Remove-Item "$out\rt_nrd_front_$signal.h", "$out\rt_nrd_finish_$signal.h" -ErrorAction SilentlyContinue }
 Remove-Item "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
 if (Test-Path "$nrd\_Bin\NRD.lib") {

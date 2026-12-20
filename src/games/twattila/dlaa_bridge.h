@@ -15,7 +15,7 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 36;
+constexpr uint32_t VERSION = 37;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -33,6 +33,8 @@ constexpr uint32_t RT_DRAWN = 16384;
 // The leaves' opacity masks (v6): an R8 texture array of RT_ATLAS_SLICES slices RT_ATLAS_SIZE square.
 constexpr uint32_t RT_ATLAS_SIZE = 512;
 constexpr uint32_t RT_ATLAS_SLICES = 256;
+// The game's environment for the reflections (v37, Shared::rt_environment): its faces' largest size.
+constexpr uint32_t RT_ENVIRONMENT_SIZE = 512;
 // Local lights' shadows (v9): at most this many lights a request (a bit each in the lit mask); v31: RT_ALL_LIGHTS, each
 // 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on).
 constexpr uint32_t RT_MAX_LIGHTS = 32;
@@ -419,6 +421,11 @@ constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // helper alone would map every raw-writer game's guide a second time.] 64 and 128 are R-1558's (r1558c_1210: Own
 // ReSTIR (Glossy) and its temporal replay): kept free.
 constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
+// The host takes the reflections' own samples as they come (helpers before it ignore the bit): its game's blur after the
+// pass leaves a ray-traced pixel alone, one centre tap [NV: RTXPT RTReflections.hlsl:13-14; NRD-Sample Composition.cs.hlsl:
+// 96-109]. Under Ray Reconstruction no history, filter or clamp runs over them [NV: DLSS-RR Integration Guide 3.5]. Not
+// for a game whose blur still mixes neighbours there.
+constexpr uint32_t RT_REFLECTION_WHOLE = 512;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
 // change: Smoke Shadow Quality's count).
@@ -802,13 +809,25 @@ struct Shared {
   uint32_t render_sizes_output_width = 0;
   uint32_t render_sizes_output_height = 0;
   RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_MODES] = {};
+  // v37 (R-2322). The addon's, for a reflections request: the cube the game's reflection pass reads (t4), its six faces
+  // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array (0:
+  // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a
+  // host shares `rt_specular` as R16_FLOAT and sends RT_REFLECTION_WHOLE.
+  uint64_t rt_environment = 0;
+  uint32_t rt_environment_count = 0;
+  uint32_t rt_environment_size = 0;
+  // The addon's: what a request for the screen-space reflections' denoiser cleans (0: not that request; 1 every pixel, 2 Half,
+  // 3 Quarter). The helper's: 1 when it refused; the addon's own denoiser from the next frame on.
+  uint32_t reflect_denoise = 0;
+  uint32_t reflect_denoise_off = 0;
 };
 // SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
 constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 36) return sizeof(Shared);
+  if (version >= 37) return sizeof(Shared);
+  if (version == 36) return offsetof(Shared, rt_environment);
   if (version >= 34) return offsetof(Shared, dlss_exposure_texture);
   if (version == 33) return offsetof(Shared, shot_texture);
   if (version == 32) return offsetof(Shared, metres_per_unit);
@@ -844,7 +863,9 @@ static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(
               "v34 starts right after v33's block in both builds");
 static_assert(SharedBytes(35) == offsetof(Shared, rt_sharc_scene_scale) + sizeof(float),
               "v36 starts right after v34's and v35's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, render_sizes) + sizeof(Shared::render_sizes),
+static_assert(SharedBytes(36) == offsetof(Shared, render_sizes) + sizeof(Shared::render_sizes),
+              "v37 starts right after v36's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, reflect_denoise_off) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 
