@@ -17,8 +17,10 @@
 
 // PsychoV31, anchored at mid gray (the game's own curve runs before it, as a grade); target-only where its source cage
 // returns black. Highlight Hue / Saturation Shift: toward the SDR image's, which clips each channel at white (bright fire
-// turns orange / yellow there, V31 keeps the scene's hue), above mid gray, fully from white. Last, what the shifts pushed
-// out of the target gamut is brought back, by the Gamut Compression slider's share (0: not at all, 1: the whole way).
+// turns orange / yellow there, V31 keeps the scene's hue), above mid gray, fully from white. Gamut Compression (0: not at
+// all, 1: the whole way) acts twice: PsychoV31's own compression first takes its share of what lies outside the target
+// gamut, then, last, the fit its share of the rest and of what the shifts pushed out. So at 0.5 at most a quarter of what
+// lay outside before the shifts stays there.
 float3 ApplyPsychoV31(float3 color)
 {
   // SDR output: BT.709 (the proxy clips per channel).
@@ -53,8 +55,9 @@ float3 ApplyPsychoV31(float3 color)
   }
   [branch]
   if (SI.v31_gamut_compression > 0.f) {
-    // From the fitted colour, so that the slider's 1 is it to the bit. [OURS: RenoDX's fit has no partial form, its own
-    // strength only goes from a hard to a soft one, both within the gamut]
+    // From the fitted colour, so that the slider's 1 is it to the bit. [OURS: a straight blend, the form of PsychoV31's own
+    // gamut_compression (psycho_test31.hlsli, output_lms); RenoDX's fit has no partial one, its strength only goes from a
+    // hard to a soft fit, both within the gamut]
     result = lerp(renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut), result, 1.f - SI.v31_gamut_compression);
   }
   return result;
