@@ -1661,13 +1661,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (has_word) {
     // Both cameras' rows for places from the eye: their last elements what they give there (motion_past.hlsli MotionClip).
     for (auto* rows : {&constants.current, &constants.previous}) {
-      for (size_t row = 0; row < rows->size(); row += 4) {
-        double at_eye = (*rows)[row + 3];
-        for (size_t axis = 0; axis < 3; ++axis) {
-          at_eye += static_cast<double>((*rows)[row + axis]) * constants.eye[axis];
-        }
-        (*rows)[row + 3] = static_cast<float>(at_eye);
-      }
+      std::ranges::transform(frame_history::RowsFromEye(*rows, std::span(constants.eye).first<3>()), rows->begin(),
+                             [](double element) { return static_cast<float>(element); });
     }
     if (!may_know) {
       // Drawn at this frame's time twice: the camera's motion.

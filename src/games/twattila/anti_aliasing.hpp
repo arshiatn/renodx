@@ -233,11 +233,14 @@ struct GuidesCamera {
 static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
-// aa.hlsli's aa_taa: the cameras in the game's register layout.
-struct TaaConstants {
+// aa.hlsli's aa_taa: the cameras in the game's register layout, for places from this frame's eye (CamerasFromEye).
+struct TaaCameras {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
   std::array<float, 16> previous_view_projection = {};
+};
+struct TaaConstants {
+  TaaCameras cameras;
   std::array<float, 2> projection_z = {};
   float history_weight = 0.f;
   float reset = 1.f;
@@ -534,6 +537,65 @@ inline bool CameraSized(ID3D11Buffer* buffer) {
   return (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0 && desc.ByteWidth >= CAMERA_BYTES && desc.ByteWidth <= 4096;
 }
 
+// A matrix's inverse (the registers hold the transposes: their inverse is the inverse's transpose); null: it has none.
+template <typename Real>
+inline std::optional<std::array<Real, 16>> Inverse(std::span<const Real, 16> m) {
+  std::array<Real, 16> inverse;
+  inverse[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+  inverse[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+  inverse[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+  inverse[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+  inverse[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+  inverse[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+  inverse[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+  inverse[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+  inverse[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+  inverse[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+  inverse[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+  inverse[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+  inverse[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+  inverse[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+  inverse[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+  inverse[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+  const Real determinant = m[0] * inverse[0] + m[1] * inverse[4] + m[2] * inverse[8] + m[3] * inverse[12];
+  if (determinant == Real{0}) return std::nullopt;
+  for (Real& element : inverse) {
+    element /= determinant;
+  }
+  return inverse;
+}
+
+// aa_dlaa_prepare's and aa_taa_resolve's cameras: a pixel's place from its depth, then where both frames' cameras see it. They
+// use the place for nothing else, so it is taken from `camera`'s eye (frame_history::RowsFromEye): from the map's origin
+// float32 rounds a moving camera's motion by up to 0.14 pixels at 1 km (tw_before_tonemap B18). In doubles, the inverse
+// of the rows with the jitter (as the depth was drawn); the game's matrices where the eye or the inverse is none.
+inline TaaCameras CamerasFromEye(const Camera& camera, const Camera& previous) {
+  const auto rows = frame_history::RowsFromEye(camera.view_projection, camera.position);
+  auto jittered = rows;
+  for (size_t component = 0; component < 4; ++component) {
+    jittered[component] += camera.jitter_clip[0] * rows[12 + component];
+    jittered[4 + component] += camera.jitter_clip[1] * rows[12 + component];
+  }
+  const auto inverse = Inverse(std::span<const double, 16>(jittered));
+  if (!inverse || !std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {
+    return {
+        .view_projection = camera.view_projection,
+        .inverse_view_projection = camera.inverse_view_projection,
+        .previous_view_projection = previous.view_projection,
+    };
+  }
+  const auto uploaded = [](const std::array<double, 16>& matrix) {
+    std::array<float, 16> elements;
+    std::ranges::transform(matrix, elements.begin(), [](double element) { return static_cast<float>(element); });
+    return elements;
+  };
+  return {
+      .view_projection = uploaded(rows),
+      .inverse_view_projection = uploaded(*inverse),
+      .previous_view_projection = uploaded(frame_history::RowsFromEye(previous.view_projection, camera.position)),
+  };
+}
+
 // An upload into `buffer` (`data`: at least CAMERA_BYTES): the main view's camera noted and jittered; true: `data`
 // changed.
 inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
@@ -604,30 +666,10 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
     reg(VIEW_PROJECTION + 1, component) += jitter_y * reg(VIEW_PROJECTION + 3, component);
   }
   camera.jitter_clip = {jitter_x, jitter_y};
-  // The inverses again (the registers hold the transposes: their inverse is the inverse's transpose).
+  // The inverses again.
   const auto invert = [&](size_t from, size_t to) {
-    const float* m = &c[from * 4];
-    std::array<float, 16> inverse;
-    inverse[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inverse[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inverse[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inverse[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inverse[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inverse[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inverse[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inverse[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inverse[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inverse[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inverse[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inverse[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inverse[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inverse[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inverse[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inverse[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
-    const float determinant = m[0] * inverse[0] + m[1] * inverse[4] + m[2] * inverse[8] + m[3] * inverse[12];
-    if (determinant == 0.f) return;
-    for (size_t index = 0; index < 16; ++index) {
-      c[to * 4 + index] = inverse[index] / determinant;
+    if (const auto inverse = Inverse(std::span<const float, 16>(&c[from * 4], 16))) {
+      std::ranges::copy(*inverse, &c[to * 4]);
     }
   };
   invert(PROJECTION, INVERSE_PROJECTION);
@@ -1720,9 +1762,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       motion_census = CensusUav(device.Get(), 8, MOTION_CENSUS);
     }
     const TaaConstants taa = {
-        .view_projection = runtime.camera.view_projection,
-        .inverse_view_projection = runtime.camera.inverse_view_projection,
-        .previous_view_projection = (continued ? runtime.previous_camera : runtime.camera).view_projection,
+        .cameras = CamerasFromEye(runtime.camera, (continued ? runtime.previous_camera : runtime.camera)),
         .projection_z = runtime.camera.projection_z,
         .history_weight = (t2x ? 0.5f : std::clamp(runtime.settings.history_weight, 0.f, 0.980087f)),
         .reset = (continued ? 0.f : 1.f),
@@ -2005,9 +2045,7 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   const Camera& previous = (sun_drawn ? runtime.previous_camera : runtime.camera);
   const bool joined = runtime.applied_frame + 1 == runtime.frame && previous.valid;
   const TaaConstants taa = {
-      .view_projection = camera.view_projection,
-      .inverse_view_projection = camera.inverse_view_projection,
-      .previous_view_projection = (joined ? previous : camera).view_projection,
+      .cameras = CamerasFromEye(camera, (joined ? previous : camera)),
       .projection_z = camera.projection_z,
       .reset = (joined ? 0.f : 1.f),
   };

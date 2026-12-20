@@ -161,6 +161,21 @@ inline std::array<UINT, 2> RenderSize(UINT width, UINT height) {
   return {scaled_width, scaled_height};
 }
 
+// A camera's view-projection rows (they act on column vectors) for places from `eye`: their last elements what they give
+// there, in doubles. With both frames' rows from this frame's eye the motion between them stays what it is, and no sum holds a
+// number the size of the map for float32 to round [REF: Streamline 2.14.16 sl_matrix_helpers.h:135-170, NVIDIA's
+// calcCameraToPrevCamera: both cameras moved by the current one's place, "to avoid precision issues"].
+inline std::array<double, 16> RowsFromEye(const std::array<float, 16>& rows, std::span<const float, 3> eye) {
+  std::array<double, 16> from_eye;
+  std::ranges::copy(rows, from_eye.begin());
+  for (size_t row = 0; row < rows.size(); row += 4) {
+    for (size_t axis = 0; axis < eye.size(); ++axis) {
+      from_eye[row + 3] += from_eye[row + axis] * eye[axis];
+    }
+  }
+  return from_eye;
+}
+
 // A run of bytes of a game's camera constants at their place in Attila's camera_VS_PS (c0-c29), for the games whose
 // layout differs (Warhammer III).
 struct CameraRun {

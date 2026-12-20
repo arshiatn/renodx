@@ -40,6 +40,15 @@
 //     the tone mapper's linear output.
 // B17 2227 x 1253 (odd, not the display's exact aspect): 0 motion on a still jittered camera, at every pixel (a moved camera
 //     gives some: the control); a half-size pass's viewport is its camera's.
+// B18 (ruling_s06 V14, 12-20) the readers' own camera motion where Attila's battles are fought: aa_dlaa_prepare's and
+//     aa_taa_resolve's (its real text, the motion kept instead of the picture), at 32 bits, 1920 x 1080, from the constants the
+//     host uploads, against the game's float32 rows in doubles. This frame's eye at the map's origin, 300 m and 1 km from it;
+//     surfaces 3 to 30 m away and 30 m to 2 km away (with the far plane), each its own bars; a new jitter a frame. A still
+//     camera: exactly 0. Moving, turning, both fast: 99.9 % within 1e-2 pixels, none above 0.1 (design d_motion T-RIG0's).
+//     Never farther from the truth than the game's matrices give it, the origin's rows too: the mean by 1e-5 pixels, the
+//     worst by 1e-3. Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km. A cut and the
+//     first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
+//     An eye that is not a number: the game's matrices as they are.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -56,6 +65,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 #include <span>
@@ -175,7 +188,9 @@ struct Picture {
   }
 };
 
-float BufferValue(ID3D11Buffer* buffer) {
+// A buffer's first bytes as a `Value`.
+template <typename Value = float>
+Value BufferValue(ID3D11Buffer* buffer) {
   D3D11_BUFFER_DESC desc = {};
   buffer->GetDesc(&desc);
   desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
@@ -183,9 +198,9 @@ float BufferValue(ID3D11Buffer* buffer) {
   device->CreateBuffer(&desc, nullptr, staging.GetAddressOf());
   context->CopyResource(staging.Get(), buffer);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
-  float value = -1.f;
+  Value value = {};
   if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-    std::memcpy(&value, mapped.pData, 4);
+    std::memcpy(&value, mapped.pData, sizeof(value));
     context->Unmap(staging.Get(), 0);
   }
   return value;
@@ -1108,6 +1123,42 @@ int main() {
     state.objects = {};
   }
 
+  // The game's camera constants as it uploads them: a perspective from `eye`, `planes` its near and far, at the display's size.
+  const auto camera_registers = [](const std::array<float, 3>& eye, const std::array<float, 3>& direction, const std::array<float, 2>& planes,
+                                   float width, float height) {
+    std::array<float, (aa::internal::CAMERA_BYTES / 4)> registers = {};
+    const auto row = [&registers](size_t index) { return registers.begin() + (index * 4); };
+    const DirectX::XMMATRIX view = DirectX::XMMatrixLookToLH(DirectX::XMVectorSet(eye[0], eye[1], eye[2], 1.f),
+                                                             DirectX::XMVectorSet(direction[0], direction[1], direction[2], 0.f),
+                                                             DirectX::XMVectorSet(0.f, 1.f, 0.f, 0.f));
+    const DirectX::XMMATRIX projection = DirectX::XMMatrixPerspectiveFovLH(0.9f, 16.f / 9.f, planes[0], planes[1]);
+    const auto store = [&](size_t index, DirectX::FXMMATRIX matrix) {
+      DirectX::XMFLOAT4X4 transposed;
+      DirectX::XMStoreFloat4x4(&transposed, DirectX::XMMatrixTranspose(matrix));
+      std::copy_n(&transposed.m[0][0], 16, row(index));
+    };
+    store(aa::internal::PROJECTION, projection);
+    store(aa::internal::INVERSE_PROJECTION, DirectX::XMMatrixInverse(nullptr, projection));
+    store(aa::internal::VIEW_PROJECTION, DirectX::XMMatrixMultiply(view, projection));
+    store(aa::internal::INVERSE_VIEW_PROJECTION, DirectX::XMMatrixInverse(nullptr, DirectX::XMMatrixMultiply(view, projection)));
+    std::copy_n(std::array<float, 4>{eye[0], eye[1], eye[2], 1.f}.begin(), 4, row(0));
+    std::copy_n(std::array<float, 4>{float(W), float(H), 1.f / float(W), 1.f / float(H)}.begin(), 4, row(aa::internal::SCREEN_SIZE));
+    std::copy_n(std::array<float, 4>{width, height, 1.f / width, 1.f / height}.begin(), 4, row(aa::internal::VIEWPORT));
+    return registers;
+  };
+  // A whole frame from that camera (`registers`: then as drawn, with the jitter); `between` the sun light's draw and the readers.
+  const auto camera_frame = [&](const aa::Settings& settings, auto* registers, auto&& between) {
+    present(settings);
+    runtime.uploads.clear();
+    aa::internal::JitterCamera(camera.Get(), reinterpret_cast<std::byte*>(registers->data()));
+    sun_draw();
+    game_viewport(FULL);
+    between();
+    read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+    read(T00, scene.srv.Get(), output.rtv.Get());
+    aa::OnTonemapDrawn(&commands);
+  };
+
   // B17.
   {
     odd_sizes = true;
@@ -1115,50 +1166,26 @@ int main() {
     aa::Settings balanced = half;
     balanced.render_scale = 0.58f;
     balanced.dlss_mode = bridge_ns::RENDER_SIZES_BALANCED;
-    // The game's camera constants as it uploads them: a perspective at the display's size, turned and away from the origin.
-    const auto camera_registers = [](float x, float width, float height) {
-      std::array<float, (aa::internal::CAMERA_BYTES / 4)> registers = {};
-      const auto row = [&registers](size_t index) { return registers.begin() + (index * 4); };
-      const DirectX::XMMATRIX view = DirectX::XMMatrixLookToLH(DirectX::XMVectorSet(x, 23.f, -40.f, 1.f), DirectX::XMVectorSet(0.4f, -0.3f, 0.85f, 0.f),
-                                                               DirectX::XMVectorSet(0.f, 1.f, 0.f, 0.f));
-      const DirectX::XMMATRIX projection = DirectX::XMMatrixPerspectiveFovLH(0.9f, 16.f / 9.f, 0.5f, 4000.f);
-      const auto store = [&](size_t index, DirectX::FXMMATRIX matrix) {
-        DirectX::XMFLOAT4X4 transposed;
-        DirectX::XMStoreFloat4x4(&transposed, DirectX::XMMatrixTranspose(matrix));
-        std::copy_n(&transposed.m[0][0], 16, row(index));
-      };
-      store(aa::internal::PROJECTION, projection);
-      store(aa::internal::INVERSE_PROJECTION, DirectX::XMMatrixInverse(nullptr, projection));
-      store(aa::internal::VIEW_PROJECTION, DirectX::XMMatrixMultiply(view, projection));
-      store(aa::internal::INVERSE_VIEW_PROJECTION, DirectX::XMMatrixInverse(nullptr, DirectX::XMMatrixMultiply(view, projection)));
-      std::copy_n(std::array<float, 4>{x, 23.f, -40.f, 1.f}.begin(), 4, row(0));
-      std::copy_n(std::array<float, 4>{float(W), float(H), 1.f / float(W), 1.f / float(H)}.begin(), 4, row(aa::internal::SCREEN_SIZE));
-      std::copy_n(std::array<float, 4>{width, height, 1.f / width, 1.f / height}.begin(), 4, row(aa::internal::VIEWPORT));
-      return registers;
+    // Turned and away from the origin.
+    const auto camera_at = [&](float x, float width, float height) {
+      return camera_registers({x, 23.f, -40.f}, {0.4f, -0.3f, 0.85f}, {0.5f, 4000.f}, width, height);
     };
     context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.9991f, 0);
     const auto worst_motion = [&](float moved) {
       for (int index = 0; index < 6; ++index) {
-        present(balanced);
-        runtime.uploads.clear();
-        auto registers = camera_registers((index == 5) ? moved : 0.f, float(W), float(H));
-        aa::internal::JitterCamera(camera.Get(), reinterpret_cast<std::byte*>(registers.data()));
-        sun_draw();
-        game_viewport(FULL);
-        if (index == 5) {
+        auto registers = camera_at((index == 5) ? moved : 0.f, float(W), float(H));
+        camera_frame(balanced, &registers, [&] {
+          if (index != 5) return;
           CHECK("B17", runtime.render_width == 2227 && runtime.render_height == 1253 && (runtime.jitter[0] != 0.f || runtime.jitter[1] != 0.f));
           // A half-size pass: its camera's viewport and the bound one.
-          auto half_registers = camera_registers(0.f, float(W / 2), float(H / 2));
+          auto half_registers = camera_at(0.f, float(W / 2), float(H / 2));
           CHECK("B17", aa::internal::JitterCamera(half_share.Get(), reinterpret_cast<std::byte*>(half_registers.data())));
           game_viewport({.Width = float(W / 2), .Height = float(H / 2), .MaxDepth = 1.f});
           const auto viewport = BoundViewport();
           CHECK("B17", Covers(viewport, 1113, 626) && half_registers[aa::internal::VIEWPORT * 4] == viewport.Width
                            && half_registers[(aa::internal::VIEWPORT * 4) + 1] == viewport.Height);
           game_viewport(FULL);
-        }
-        read(LUMA, scene.srv.Get(), downsample.rtv.Get());
-        read(T00, scene.srv.Get(), output.rtv.Get());
-        aa::OnTonemapDrawn(&commands);
+        });
       }
       const std::vector<uint8_t> motion = Read(bridge.motion.texture.Get(), 4);
       float worst = 0.f;
@@ -1176,6 +1203,253 @@ int main() {
     std::printf("  B17: 2227 x 1253: the worst motion of a still camera %.6f px (bar 0), of a moved one %.3f px\n", still, moved);
     CHECK("B17", still == 0.f && moved > 0.05f);
     odd_sizes = false;
+    cold();
+  }
+
+  // B18.
+  {
+    using aa::internal::TaaConstants;
+    constexpr UINT WIDTH = 1920;
+    constexpr UINT HEIGHT = 1080;
+    // Near and far: a recording's of Attila, and a near plane ten times closer (the more the inverse's w row cancels).
+    constexpr std::array<std::array<float, 2>, 2> PROJECTIONS = {{{1.f, 13008.5f}, {0.1f, 100000.f}}};
+    const auto compute_texture = [&](DXGI_FORMAT format, ComPtr<ID3D11UnorderedAccessView>* uav) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+      ComPtr<ID3D11Texture2D> texture;
+      if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))) {
+        device->CreateUnorderedAccessView(texture.Get(), nullptr, uav->GetAddressOf());
+      }
+      return texture;
+    };
+    ComPtr<ID3D11UnorderedAccessView> prepared_uav;
+    ComPtr<ID3D11UnorderedAccessView> resolved_uav;
+    const auto prepared = compute_texture(DXGI_FORMAT_R32G32_FLOAT, &prepared_uav);
+    const auto resolved = compute_texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &resolved_uav);
+    ComPtr<ID3D11ComputeShader> prepare;
+    device->CreateComputeShader(__aa_dlaa_prepare.data(), __aa_dlaa_prepare.size(), nullptr, prepare.GetAddressOf());
+    // The resolve: its motion (in pixels to where its nearest texel was, as the prepare's) and that texel, then no more.
+    ComPtr<ID3D11ComputeShader> resolve;
+    {
+      const std::string path = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/twattila/aa_taa_resolve.cs_5_0.hlsl").string();
+      std::ifstream file(path, std::ios::binary);
+      std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+      constexpr std::string_view MOTION = "if (before.w > 0.f) motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);";
+      const size_t at = text.find(MOTION);
+      CHECK("B18", at != std::string::npos);
+      if (at != std::string::npos) {
+        text.insert(at + MOTION.size(), "\n  t_rw_result[pixel] = float4((before.w > 0.f) ? -motion * g_aa_metrics.zw : 0.f, float2(nearest));\n  return;\n");
+      }
+      ComPtr<ID3DBlob> code;
+      ComPtr<ID3DBlob> errors;
+      D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                 code.GetAddressOf(), errors.GetAddressOf());
+      if (code) {
+        device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, resolve.GetAddressOf());
+      } else if (errors) {
+        std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+      }
+    }
+    // The surfaces' depths, as the game's float32 depth could hold them: the left half 3 to 30 m away, the right half 30 m
+    // to 2 km and a sky every 97th texel.
+    std::vector<float> depths(size_t{WIDTH} * HEIGHT);
+    ComPtr<ID3D11ShaderResourceView> depths_view;
+    const auto make_depths = [&](const std::array<float, 2>& near_far) {
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const uint32_t texel = (y * WIDTH) + x;
+          const double random = ((texel * 2654435761u) >> 8) / double(1u << 24);
+          const double metres = ((x < WIDTH / 2) ? 3. * std::pow(10., random) : 30. * std::pow(2000. / 30., random));
+          const bool sky = (x >= WIDTH / 2) && texel % 97 == 0;
+          depths[texel] = (sky ? 1.f : static_cast<float>(double(near_far[1]) / (double(near_far[1]) - near_far[0]) * (1. - (near_far[0] / metres))));
+        }
+      }
+      const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = depths.data(), .SysMemPitch = WIDTH * 4};
+      ComPtr<ID3D11Texture2D> texture;
+      device->CreateTexture2D(&desc, &data, texture.GetAddressOf());
+      if (texture) device->CreateShaderResourceView(texture.Get(), nullptr, depths_view.ReleaseAndGetAddressOf());
+      CHECK("B18", texture && depths_view);
+    };
+    const auto constants_of = [&](const auto& values) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(values), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = &values};
+      ComPtr<ID3D11Buffer> buffer;
+      device->CreateBuffer(&desc, &data, buffer.GetAddressOf());
+      return buffer;
+    };
+    const auto metrics = constants_of(aa::internal::ShaderSettings{.metrics = {1.f / float(WIDTH), 1.f / float(HEIGHT), float(WIDTH), float(HEIGHT)}});
+    CHECK("B18", prepared_uav && resolved_uav && prepare && resolve && metrics);
+
+    // Both readers' motion with `constants`: (motion, the texel it is of) a texel, the prepare's then the resolve's.
+    const auto motions = [&](const TaaConstants& constants) {
+      const std::array<ID3D11Buffer*, 2> buffers = {metrics.Get(), nullptr};
+      const auto cameras = constants_of(constants);
+      context->CSSetConstantBuffers(0, 1, buffers.data());
+      context->CSSetConstantBuffers(1, 1, cameras.GetAddressOf());
+      constexpr std::array<ID3D11ShaderResourceView*, 7> NO_VIEWS = {};
+      constexpr std::array<ID3D11UnorderedAccessView*, 4> NO_UAVS = {};
+      const auto pass = [&](ID3D11ComputeShader* shader, UINT depth_slot, UINT slot, ID3D11UnorderedAccessView* uav) {
+        context->CSSetShaderResources(0, 7, NO_VIEWS.data());
+        context->CSSetUnorderedAccessViews(0, 4, NO_UAVS.data(), nullptr);
+        context->CSSetShader(shader, nullptr, 0);
+        context->CSSetShaderResources(depth_slot, 1, depths_view.GetAddressOf());
+        context->CSSetUnorderedAccessViews(slot, 1, &uav, nullptr);
+        context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+        context->CSSetUnorderedAccessViews(0, 4, NO_UAVS.data(), nullptr);
+        context->CSSetShaderResources(0, 7, NO_VIEWS.data());
+      };
+      pass(prepare.Get(), 1, 2, prepared_uav.Get());
+      pass(resolve.Get(), 2, 0, resolved_uav.Get());
+      std::vector<std::array<float, 4>> results(depths.size() * 2);
+      const std::vector<uint8_t> prepares = Read(prepared.Get(), 8);
+      const std::vector<uint8_t> resolves = Read(resolved.Get(), 16);
+      for (size_t texel = 0; texel < depths.size(); ++texel) {
+        std::memcpy(results[texel].data(), prepares.data() + (texel * 8), 8);
+        results[texel][2] = static_cast<float>(texel % WIDTH);
+        results[texel][3] = static_cast<float>(texel / WIDTH);
+      }
+      std::memcpy(results.data() + depths.size(), resolves.data(), resolves.size());
+      return results;
+    };
+    const auto all_zero = [](const std::vector<std::array<float, 4>>& results) {
+      return std::ranges::all_of(results, [](const auto& result) { return result[0] == 0.f && result[1] == 0.f; });
+    };
+    struct Misses {
+      size_t pixels = 0;
+      size_t above = 0;  // 1e-2 pixels
+      double worst = 0.;
+      double sum = 0.;
+      double Share() const { return double(above) / double(std::max<size_t>(pixels, 1)); }
+      double Mean() const { return sum / double(std::max<size_t>(pixels, 1)); }
+    };
+    // The rows in doubles: a texel's place from the camera as drawn, then in both frames'.
+    const auto truth_of = [&](const std::array<double, 16>& inverse, const std::array<float, 16>& now, const std::array<float, 16>& before) {
+      std::vector<std::array<double, 2>> truth(depths.size());
+      const auto transform = [](const auto& rows, const std::array<double, 4>& place) {
+        std::array<double, 4> clip = {};
+        for (size_t row = 0; row < 4; ++row) {
+          for (size_t column = 0; column < 4; ++column) clip[row] += double(rows[(row * 4) + column]) * place[column];
+        }
+        return clip;
+      };
+      for (size_t texel = 0; texel < depths.size(); ++texel) {
+        const double x = ((double(texel % WIDTH) + 0.5) / WIDTH * 2.) - 1.;
+        const double y = 1. - ((double(texel / WIDTH) + 0.5) / HEIGHT * 2.);
+        std::array<double, 4> world = transform(inverse, {x, y, double(depths[texel]), 1.});
+        const double w = world[3];
+        for (double& axis : world) axis /= w;
+        const auto here = transform(now, world);
+        const auto there = transform(before, world);
+        if (there[3] > 0.) {
+          truth[texel] = {((there[0] / there[3]) - (here[0] / here[3])) * 0.5 * WIDTH, ((there[1] / there[3]) - (here[1] / here[3])) * -0.5 * HEIGHT};
+        }
+      }
+      return truth;
+    };
+
+    struct Path {
+      const char* name;
+      float metres;   // a frame
+      float radians;  // a frame
+    };
+    constexpr std::array<Path, 4> PATHS = {{{"still", 0.f, 0.f}, {"moving", 0.17f, 0.f}, {"turning", 0.f, 0.005f}, {"both, fast", 1.5f, 0.03f}}};
+    constexpr std::array<const char*, 2> SURFACES = {"3 to 30 m", "30 m to 2 km"};
+    constexpr int FRAMES = 4;  // of a path: the first a cut from the last one, or a gap
+    cold();
+    context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.9991f, 0);
+    const auto look_from = [&](const std::array<float, 2>& near_far, float metres, const Path& path, int frame) {
+      // Attila's battles lie this way from the origin (a recording's eye: -812.8, 92.4, 424.2).
+      const float way = path.metres * float(frame);
+      const float yaw = 0.7f + (path.radians * float(frame));
+      return camera_registers({(-0.8818f * metres) + (0.8f * way), (0.1002f * metres) + (0.1f * way), (0.4602f * metres) + (0.59f * way)},
+                              {std::sin(yaw), -0.25f, std::cos(yaw)}, near_far, float(W), float(H));
+    };
+    // The sizes the upscaler asks for, first.
+    for (int index = 0; index < 4; ++index) {
+      auto registers = look_from(PROJECTIONS[0], 0.f, PATHS[0], 0);
+      camera_frame(half, &registers, [] {});
+    }
+    CHECK("B18", runtime.render_width == WIDTH && runtime.render_height == HEIGHT && runtime.upscaled_frame == runtime.frame);
+    for (const auto& near_far : PROJECTIONS) {
+      make_depths(near_far);
+      for (const float metres : {0.f, 300.f, 1000.f}) {
+        for (const Path& path : PATHS) {
+          std::array<std::array<Misses, 2>, 2> misses = {};  // ours and the game's matrices, by surface
+          bool still = true;
+          for (int index = 0; index < FRAMES; ++index) {
+            auto registers = look_from(near_far, metres, path, index);
+            if (index == 0 && path.metres == 0.f) runtime.applied_frame = UINT64_MAX;  // a gap: the history's first frame
+            bool written = false;
+            TaaConstants early = {};
+            camera_frame(half, &registers, [&] {
+              if (index == 0 && path.metres != 0.f) twattila::camera_cut::frame_cut.store(true);
+              const std::unique_lock lock(runtime.mutex);
+              written = aa::internal::WriteMotion(context.Get(), depth.Get(), bridge.motion.uav.Get());
+              early = BufferValue<TaaConstants>(runtime.objects.taa_constants.Get());
+            });
+            const auto ours = BufferValue<TaaConstants>(runtime.objects.taa_constants.Get());
+            CHECK("B18", runtime.upscaled_frame == runtime.frame && (runtime.jitter[0] != 0.f || runtime.jitter[1] != 0.f));
+            if (index == 0) {
+              CHECK("B18", ours.reset == 1.f && ours.cameras.previous_view_projection == ours.cameras.view_projection);
+              TaaConstants kept = ours;
+              kept.reset = 0.f;  // the cameras alone: the shader's own zero off
+              CHECK("B18", all_zero(motions(ours)) && all_zero(motions(kept)));
+              continue;
+            }
+            CHECK("B18", ours.reset == 0.f && written && std::memcmp(&early.cameras, &ours.cameras, sizeof(ours.cameras)) == 0);
+            TaaConstants game = ours;
+            game.cameras = {.view_projection = runtime.camera.view_projection,
+                            .inverse_view_projection = runtime.camera.inverse_view_projection,
+                            .previous_view_projection = runtime.previous_camera.view_projection};
+            std::array<double, 16> drawn;
+            std::copy_n(registers.begin() + (aa::internal::VIEW_PROJECTION * 4), 16, drawn.begin());
+            const auto inverse = aa::internal::Inverse(std::span<const double, 16>(drawn));
+            CHECK("B18", inverse.has_value());
+            if (!inverse) continue;
+            const auto truth = truth_of(*inverse, game.cameras.view_projection, game.cameras.previous_view_projection);
+            const std::array<std::vector<std::array<float, 4>>, 2> results = {motions(ours), motions(game)};
+            still = still && all_zero(results[0]);
+            for (size_t arm = 0; arm < results.size(); ++arm) {
+              for (const auto& [x, y, texel_x, texel_y] : results[arm]) {
+                const auto& exact = truth[(size_t(texel_y) * WIDTH) + size_t(texel_x)];
+                const double error = std::max(std::abs(double(x) - exact[0]), std::abs(double(y) - exact[1]));
+                Misses& miss = misses[arm][(texel_x < WIDTH / 2) ? 0 : 1];
+                ++miss.pixels;
+                // Not a number: above every bar.
+                if (!(error <= 1e-2)) ++miss.above;
+                miss.worst = std::max(miss.worst, std::isnan(error) ? std::numeric_limits<double>::max() : error);
+                miss.sum += error;
+              }
+            }
+          }
+          for (size_t surface = 0; surface < SURFACES.size(); ++surface) {
+            const Misses& ours = misses[0][surface];
+            const Misses& game = misses[1][surface];
+            std::printf("  B18: near %.1f m, %4.0f m from the origin, %-10s, %-12s: above 1e-2 px %.4f %% (bar 0.1), the worst %.5f px (bar 0.1), the mean %.2e; "
+                        "the game's matrices %.4f %%, %.5f, %.2e\n",
+                        near_far[0], metres, path.name, SURFACES[surface], ours.Share() * 100., ours.worst, ours.Mean(), game.Share() * 100., game.worst, game.Mean());
+            CHECK("B18", ours.pixels != 0 && ours.Share() <= 0.001 && ours.worst <= 0.1);
+            CHECK("B18", ours.Mean() <= game.Mean() + 1e-5 && ours.worst <= game.worst + 1e-3);
+            if (path.metres == 0.f && path.radians == 0.f) {
+              CHECK("B18", still);
+            } else if (metres == 1000.f && surface == 0) {
+              CHECK("B18 CONTROL", game.Share() > 0.001);
+            }
+          }
+        }
+      }
+    }
+    // An eye that is not a number.
+    for (int index = 0; index < 2; ++index) {
+      auto registers = look_from(PROJECTIONS[0], 1000.f, PATHS[1], index);
+      registers[0] = std::numeric_limits<float>::quiet_NaN();
+      camera_frame(half, &registers, [] {});
+    }
+    const auto kept = BufferValue<TaaConstants>(runtime.objects.taa_constants.Get()).cameras;
+    CHECK("B18", kept.view_projection == runtime.camera.view_projection && kept.inverse_view_projection == runtime.camera.inverse_view_projection
+                     && std::ranges::all_of(kept.inverse_view_projection, [](float element) { return std::isfinite(element); }));
     cold();
   }
 
