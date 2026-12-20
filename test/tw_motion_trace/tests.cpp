@@ -374,7 +374,8 @@ int main() {
       runtime.applied_frame = runtime.frame;
     }
     const std::array<float, 2> expected = frame({9, -6});
-    const ComPtr<ID3D11Texture2D> drawn_motion = MakeTexture(DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    // The in-draw targets as object_motion.hpp makes them (V27: the motion in 32 bits).
+    const ComPtr<ID3D11Texture2D> drawn_motion = MakeTexture(DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     const ComPtr<ID3D11Texture2D> drawn_depth = MakeTexture(DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     ComPtr<ID3D11RenderTargetView> motion_target;
     ComPtr<ID3D11RenderTargetView> depth_target;
@@ -400,11 +401,10 @@ int main() {
     std::printf("T5 at the AO pass: the camera's motion at both pixels %d; CONTROL: the patch is not in it, so one write alone misses it\n", first_without ? 1 : 0);
     CHECK("T5", first_without && !is(INSIDE, OBJECT));
     // Drawn after it: the patch, its depth the scene's.
-    const std::array<uint16_t, 2> halves = {DirectX::PackedVector::XMConvertFloatToHalf(OBJECT[0]), DirectX::PackedVector::XMConvertFloatToHalf(OBJECT[1])};
-    const std::vector<std::array<uint16_t, 2>> patch(64 * 64, halves);
+    const std::vector<std::array<float, 2>> patch(64 * 64, OBJECT);
     const std::vector<float> patch_depth(64 * 64, 0.5f);
     const D3D11_BOX box = {.left = INSIDE[0] - 32, .top = INSIDE[1] - 32, .front = 0, .right = INSIDE[0] + 32, .bottom = INSIDE[1] + 32, .back = 1};
-    context->UpdateSubresource(drawn_motion.Get(), 0, &box, patch.data(), 64 * 4, 0);
+    context->UpdateSubresource(drawn_motion.Get(), 0, &box, patch.data(), 64 * 8, 0);
     context->UpdateSubresource(drawn_depth.Get(), 0, &box, patch_depth.data(), 64 * 4, 0);
     sun_draw();
     CHECK("T5", bridge_ns::TraceBounce(context.Get(), {.width = W, .height = H}) && bit());

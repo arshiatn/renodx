@@ -43,7 +43,9 @@
 //           view not read again after note_camera; may_know always true (each kind); the ocean without a past with the textures mixed;
 //           the cloth's anchors read while its capture's writes are bound, or their view not set again for a second draw
 //           (both ways no cloth had a past before 12-20).
-//   T-SLOW  (ruling V17) a hull turning 0.3 degrees a second, a moored hull swinging through its turning points, a thing sliding
+//   T-WORD32 (ruling V27) the motion in 32 bits: a flat face at ~500 px a frame within 1e-3 px, in the draw and drawn again.
+//           CONTROL: the in-draw motion target in 16 bits (object_motion.hpp, run.ps1 half_motion).
+//   T-SLOW (ruling V17) a hull turning 0.3 degrees a second, a moored hull swinging through its turning points, a thing sliding
 //           5 mm a second, at the origin and 1 km from it, a still camera: T-RIG's bar at both (ruling V26). CONTROL: the look-up's
 //           tolerance deciding what stands. Eight equal things 12 mm apart sliding 5 mm a second, one frame of 2 s: T-RIG's bar.
 //           MUTANT: SETTLE's velocity 0 where the rows are within the tolerance (ruling V26).
@@ -1378,11 +1380,11 @@ static float HalfToFloat(uint32_t half) {
 static std::vector<Texel> ReadWordsAt(const std::vector<std::array<double, 2>>& pixels) {
   std::vector<Texel> texels(pixels.size());
   const auto targets = om::Target(frame_number);
-  if (!targets.redrawn) return texels;
-  // A view's texel (up to eight bytes; none without the view).
+  if (!targets.redrawn && !targets.drawn_motion) return texels;
+  // A view's texel (up to eight bytes; none without the view) and its format.
   const auto texel_at = [](ID3D11ShaderResourceView* view, const std::array<double, 2>& pixel) {
-    std::array<uint32_t, 2> values = {};
-    if (view == nullptr) return values;
+    std::pair<DXGI_FORMAT, std::array<uint32_t, 2>> texel = {DXGI_FORMAT_UNKNOWN, {}};
+    if (view == nullptr) return texel;
     ComPtr<ID3D11Resource> resource;
     view->GetResource(resource.GetAddressOf());
     ComPtr<ID3D11Texture2D> texture;
@@ -1402,19 +1404,31 @@ static std::vector<Texel> ReadWordsAt(const std::vector<std::array<double, 2>>& 
     context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), 0, &box);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     Require(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map texture");
-    std::memcpy(values.data(), mapped.pData, (desc.Format == DXGI_FORMAT_R32G32_UINT ? 8 : 4));
+    texel.first = desc.Format;
+    std::memcpy(texel.second.data(), mapped.pData, ((desc.Format == DXGI_FORMAT_R32G32_UINT || desc.Format == DXGI_FORMAT_R32G32_FLOAT) ? 8 : 4));
     context->Unmap(staging.Get(), 0);
-    return values;
+    return texel;
   };
   for (size_t index = 0; index < pixels.size(); ++index) {
-    uint32_t packed = texel_at(targets.drawn_motion.Get(), pixels[index])[0];
-    auto stored = std::bit_cast<float>(texel_at(targets.drawn_depth.Get(), pixels[index])[0]);
+    // The in-draw targets (the redraw's too with the word: R32G32_FLOAT, or 16 bits in T-WORD32's control), else the
+    // redraw's own (motion.hlsli MotionTexel: two halves, the depth).
+    auto [format, motion] = texel_at(targets.drawn_motion.Get(), pixels[index]);
+    auto stored = std::bit_cast<float>(texel_at(targets.drawn_depth.Get(), pixels[index]).second[0]);
     if (stored == 0.f) {
-      const auto redrawn = texel_at(targets.redrawn.Get(), pixels[index]);
-      packed = redrawn[0];
+      const auto redrawn = texel_at(targets.redrawn.Get(), pixels[index]).second;
+      format = DXGI_FORMAT_R16G16_FLOAT;
+      motion = {redrawn[0], 0u};
       stored = std::bit_cast<float>(redrawn[1]);
     }
-    texels[index] = {.word = (stored == 0.f ? 0 : (stored < 0.f ? 1 : 2)), .x = HalfToFloat(packed & 0xFFFFu), .y = HalfToFloat(packed >> 16)};
+    Texel& texel = texels[index];
+    texel.word = (stored == 0.f ? 0 : (stored < 0.f ? 1 : 2));
+    if (format == DXGI_FORMAT_R32G32_FLOAT) {
+      texel.x = std::bit_cast<float>(motion[0]);
+      texel.y = std::bit_cast<float>(motion[1]);
+    } else {
+      texel.x = HalfToFloat(motion[0] & 0xFFFFu);
+      texel.y = HalfToFloat(motion[0] >> 16);
+    }
   }
   return texels;
 }
@@ -1476,13 +1490,62 @@ static void TestWord() {
     good = good && noted_cameras - noted == (host->past_code.empty() ? 0 : steps.size());
     Check(control ? !good : good, name, "words (0 none, 1 not known, 2 known) " + words + std::format("; the camera noted {} times", noted_cameras - noted));
   };
+  // T-WORD32 (ruling V27: every motion target RG32_FLOAT [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6]): a flat face
+  // (one depth, so one motion over it) moving 0.04 m a frame under a camera that swings 5.2 m to and fro, ~500 px a frame,
+  // where a 16-bit store's step is 0.25 px. The motion at the face's middle against its own in doubles, within 1e-3 px in
+  // the draw and drawn again (the redraw writes the in-draw targets with the word).
+  const auto run32 = [&](Host* host, bool follows, const std::string& name, bool control) {
+    Start(host, RIGID_SM3, follows);
+    auto quad = Quad(host->vertex_stride, 0.5f);
+    quad[(size_t{host->vertex_stride} / 4) + 2] = 0.f;
+    quad[(size_t{host->vertex_stride} / 4 * 5) + 2] = 0.f;
+    const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
+    double largest = 0.0;
+    double largest_motion = 0.0;
+    size_t known = 0;
+    for (size_t index = 0; index < 12; ++index) {
+      const Matrix camera = Camera((index % 2 == 0 ? -2.6f : 2.6f), 1.5f, -20.f);
+      BeginFrame(camera, FRAME);
+      cut_told = false;
+      const Rows rows = At(3.1 + (0.04 * static_cast<double>(index)), 1.0, 0.0);
+      const auto instances = MakeBuffer(sizeof(rows), D3D11_BIND_VERTEX_BUFFER, rows.data());
+      BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
+      Command command = MakeCommand(*host, 6, 1, 0);
+      bool draw_again = false;
+      const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
+      if (!drawn) {
+        om::internal::RestoreBindings(context.Get());
+      }
+      context->DrawInstanced(6, 1, 0, 0);
+      if (!drawn && draw_again) {
+        om::internal::DrawObjectMotion(command, nullptr);
+      }
+      EndFrame();
+      const auto pixel = PixelOf(rows[3], rows[7], 0.0, camera_now);
+      const Texel texel = ReadWordsAt({pixel})[0];
+      if (texel.word != 2) continue;
+      ++known;
+      const double expected = PixelOf(rows[3] - 0.04, rows[7], 0.0, camera_before)[0] - pixel[0];
+      largest = std::max({largest, std::abs(texel.x - expected), std::abs(static_cast<double>(texel.y))});
+      largest_motion = std::max(largest_motion, std::abs(expected));
+    }
+    const bool good = known >= 3 && largest <= 1e-3;
+    Check(control ? !good : good, name, std::format("{} of 12 frames known (3 needed), the largest error {:.2e} px (bar 1e-3) at motions up to {:.1f} px", known, largest, largest_motion));
+  };
   Host host = MakeHost(RIGID_SM3, true, true);
   if (control_header == "no_reread") {
     run(&host, true, "CONTROL T-WORD the view not read again after note_camera must fail", true);
     return;
   }
+  if (control_header == "half_motion") {
+    run32(&host, true, "CONTROL T-WORD32 the in-draw motion target in 16 bits must fail, in the draw", true);
+    run32(&host, false, "CONTROL T-WORD32 the in-draw motion target in 16 bits must fail, drawn again", true);
+    return;
+  }
   run(&host, true, "T-WORD a rigid draw, in the draw", false);
   run(&host, false, "T-WORD a rigid draw whose pixel shader is not known, drawn again", false);
+  run32(&host, true, "T-WORD32 the motion in 32 bits, in the draw", false);
+  run32(&host, false, "T-WORD32 the motion in 32 bits, drawn again", false);
   Host changed = MakeHost(RIGID_SM3, true, true, {{"#define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z", "#define MOTION_WORD(clip)"}});
   run(&changed, true, "CONTROL T-WORD always known must fail", true);
 }

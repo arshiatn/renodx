@@ -21,6 +21,23 @@
 #define MOTION_PAST
 #include "./motion.hlsli"
 
+// The redraw's output (motion_wind.ps, motion_unit.ps through their `_past` versions; a struct without semantics under
+// main's SV_Target is targets 0 and 1): object_motion.hpp's in-draw targets, which the redraw writes too with the word, the
+// motion in 32-bit floats as the in-draw shaders' [NV: DLSS Programming Guide 3.6.1 and the RR guide 3.4.6 take RG32_FLOAT
+// motion; ruling V27: ATN's 32 bits everywhere] and the stored depth.
+struct MotionRedrawn {
+  float2 motion;
+  float depth;
+};
+
+MotionRedrawn MotionRedraw(float2 motion, float depth)
+{
+  MotionRedrawn redrawn;
+  redrawn.motion = motion;
+  redrawn.depth = depth;
+  return redrawn;
+}
+
 // The look-up's numbers [OURS, measured in the design's simulation], metres x PlacementScale: how far from where it was
 // looked for an object may be (under half of 0.2 m, the closest equal objects of the bars), how far one without a past
 // looks for what nobody took, what counts as one place, and a row element's difference that counts as equal where a record is looked for

@@ -82,11 +82,20 @@ uint MotionWord(float motion_depth)
   return (motion_depth < 0.f) ? MOTION_NOT_KNOWN : MOTION_KNOWN;
 }
 
-// The word into a motion shader's clip position (its z negative: not known) and a redraw's stored depth: motion_past.hlsli
-// (a host with Shaders::past_compute_shader) defines them, the others store the depth as it is.
+// The word into a motion shader's clip position (its z negative: not known), a redraw's stored depth and the redraw's output
+// (motion_wind.ps, motion_unit.ps: MotionRedraw under main's SV_Target): motion_past.hlsli (a host with
+// Shaders::past_compute_shader) defines them, the others store the depth as it is and draw into the redraw's own target
+// (MotionTexel).
 #ifndef MOTION_PAST
 #define MOTION_WORD(clip)
 #define MOTION_STORED_DEPTH(clip, depth) (depth)
+
+typedef uint2 MotionRedrawn;
+
+MotionRedrawn MotionRedraw(float2 motion, float depth)
+{
+  return MotionTexel(motion, depth);
+}
 #endif
 
 // Whether a motion target texel is of the final surface: its depth (without the word's sign) is the final depth [OURS:
