@@ -1,3 +1,6 @@
+#ifndef SRC_TWATTILA_SKY_HLSLI_
+#define SRC_TWATTILA_SKY_HLSLI_
+
 #include "./sky_smooth.hlsli"
 
 // skydome.hlsl (ps30_main, ps30_gbuffer): the sky cube, banded (its gradients are compressed). Sky Debanding
@@ -99,3 +102,5 @@ float4 SkySample(float3 direction, float2 pixel)
   }
   return color;
 }
+
+#endif  // SRC_TWATTILA_SKY_HLSLI_
