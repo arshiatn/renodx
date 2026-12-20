@@ -1946,6 +1946,9 @@ renodx::utils::resource::ResourceUpgradeInfo devkit_texture_file_clone_target = 
   if (device->get_api() == reshade::api::device_api::vulkan) {
     return "Vulkan per-resource clone hotswap is not supported in devkit yet.";
   }
+  if (renodx::utils::resource::upgrade::IsCpuReadableTexture(device, info->resource, info->desc)) {
+    return "The CPU maps this texture: it never gets a clone.";
+  }
   if (enabling
       && info->clone_target != nullptr
       && info->clone_target != target) {
