@@ -2718,6 +2718,37 @@ inline void NoteMainCamera(ID3D11Buffer* camera) {
   runtime.camera = upload->camera;
 }
 
+// What a history of the main view needs at a pass after NoteMainCamera (ao_pass.hpp's AO draw): this frame's camera and the
+// one noted before it (the last frame's where the pass noted one then too: its own to know), whether the camera jitters
+// this frame, and this frame's object motion targets (object_motion::Target; none: nothing moved, or no object motion).
+// `cameras` empty: this frame's camera not seen yet (not watched, or its upload not found).
+struct HistoryCameras {
+  internal::Camera camera;
+  internal::Camera previous;
+};
+struct HistoryAnswer {
+  std::optional<HistoryCameras> cameras;
+  bool jittered = false;
+  object_motion::Targets motion;
+};
+
+inline HistoryAnswer HistoryMotion() {
+  HistoryAnswer answer;
+  uint64_t frame = 0;
+  {
+    const std::shared_lock lock(internal::runtime.mutex);
+    const auto& runtime = internal::runtime;
+    frame = runtime.frame;
+    answer.jittered = runtime.jitter[0] != 0.f || runtime.jitter[1] != 0.f;
+    if (internal::camera_watched.load(std::memory_order_relaxed) && runtime.camera_frame == runtime.frame
+        && runtime.camera.valid && runtime.previous_camera.valid) {
+      answer.cameras = HistoryCameras{.camera = runtime.camera, .previous = runtime.previous_camera};
+    }
+  }
+  answer.motion = object_motion::Target(frame);
+  return answer;
+}
+
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
 // moving draws drawn again for DLAA's motion (`motion`: the addon's, kept while installed); the game's passes that read
 // render-size textures at the display's size below 100% (`region_reads`, with the half-size passes drawn whole and the

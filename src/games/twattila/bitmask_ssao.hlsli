@@ -8,30 +8,20 @@
 // with Mirko Salm's ground-truth weighting): each slice's occlusion kept as 32 sectors and every depth sample taken as
 // a surface of constant thickness, so light passes behind thin objects (soldiers, spears, poles, trunks) instead of the
 // dark halos a height field gives them. Radius in metres, Strength an exponent (1: GT-VBAO's result, without the
-// game's strength and minimum); the game's blur follows. Its noise: bitmask.hlsli BitmaskNoise (as XeGTAO's), moving every
-// frame with Temporal Smoothing; under Ray Reconstruction white noise (noise.hlsli). Depth
-// Levels (depth_levels.hlsli): samples far from the pixel read the depth at a lower resolution, so they stay in the
-// texture cache. Below full resolution, with Temporal Smoothing or the Denoiser (ao_pass.hpp) it draws into the addon's
-// target (its result and distance; below full resolution each AO pixel the one at its texel x SI.ssao_scale), then the
-// pass's
-// other builds: AO_RESOLVE (BitmaskResolve: the last frames' result held within this frame's neighbourhood),
-// AO_DENOISE (BitmaskDenoise: 5 x 5 along the surface), AO_UPSAMPLE (BitmaskUpsample: into the game's target). The
-// includer declares first (its shared.h, then the pass's
-// camera_VS_PS at b0 with camera_position, inv_projection, inv_view_projection, g_screen_size, g_vpos_texel_offset,
-// g_viewport_dimensions;
-// ssao_resolve_PS with g_AOResolution and g_VerticalFieldOfView; gbuffer_channel_4_sampler and its sampler); the
-// camera's view_projection at c9 in every one of them.
-//
-// AO_TEST_ARM (test builds alone, test/tw_ao_denoise/arms.py; no add-on build sets it): NVIDIA's form (ao_denoise.hlsli,
-// noise.hlsli), off until ao_pass.hpp binds its inputs (b11, t43-t45) and codes SI.ssao_frame as AmbientNoise reads it.
-// The passes are then the filter, the resolve, the upsample. Its arms, for the comparison with the path-traced truth, each
-// a define of its own: AO_ARM_STEP_OFFSET 1 a step offset per pixel, 2 also over the frames, 3 white noise's (the test's
-// alone); AO_ARM_HILBERT today's noise; AO_ARM_LINEAR_STEPS the steps evenly spaced; AO_ARM_TODAYS_PLACE an AO texel's pixel
-// and the upsample as today; AO_ARM_HISTORY_FULL the history at full size; AO_ARM_CLAMP 1 the history held where nothing says
-// how a pixel moved, 2 within the unfiltered AO; AO_ARM_CENTRED, AO_ARM_BOX the filter's window; AO_ARM_WHITE_DISTANCE white
-// noise into the addon's target. AO_TEST_NOISE_OFFSET: b9 moves the noise's pixel (the comparison's replicates), also in
-// today's form.
-#include "./ao_upsample.hlsli"
+// game's strength and minimum). Depth Levels (depth_levels.hlsli): samples far from the pixel read the depth at a lower
+// resolution, so they stay in the texture cache.
+// The denoise is NVIDIA's RTXPT sample's (GTAO's; ao_denoise.hlsli), chosen against the path-traced truth (NR11, ruling
+// N*): its noise (noise.hlsli: the 4 x 4 tile, 6 turns, each sample at its even step's end), the 4 x 4 filter, then the
+// history at the AO's size and the upsample in one body, its motion without the jitter. SI.ssao_frame says which noise
+// (ao_pass.hpp Update): 0 the tile standing still, n > 0 the tile at turn n - 1 (Temporal Smoothing), n < 0 white noise of
+// frame -n, Ray Reconstruction's at Full resolution (raw, straight into the game's target: RR guide 3.5). Below full
+// resolution, with Temporal Smoothing or the Denoiser, it draws into the addon's target (its result and distance; each AO
+// texel at the pixel AoPixelOf gives), then the pass's other builds: AO_DENOISE (BitmaskDenoise: the filter), AO_RESOLVE
+// (BitmaskResolve: the next history at each texel's pixel), AO_UPSAMPLE (BitmaskUpsample: the same body at every pixel into
+// the game's target). The includer declares first (its shared.h, then the pass's camera_VS_PS at b0 with camera_position,
+// inv_projection, inv_view_projection, g_screen_size, g_vpos_texel_offset, g_viewport_dimensions; ssao_resolve_PS with
+// g_AOResolution and g_VerticalFieldOfView; gbuffer_channel_4_sampler and its sampler); the camera's view_projection at c9
+// in every one of them. AO_TEST_NOISE_OFFSET (test builds alone): b9 moves the noise's pixel (the comparison's replicates).
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
 #include "./noise.hlsli"
@@ -74,9 +64,9 @@ float AoSkyLuminance(float3 direction)
 }
 #endif
 
-// The input of the addon's later passes (the result before them, its distance from the camera; 0: nothing there), and
-// for the resolve the last frame's history (as the input, its distance from the camera then, how many frames it holds)
-// and that frame's camera (only what is read). ao_pass.hpp binds them.
+// The input of the addon's later passes (the result before them, its distance from the camera; 0: nothing there), the
+// last frame's history (the same two, at the AO's size), and the kept camera of the last frame (only what is read: the
+// hosts that do not watch their camera). ao_pass.hpp binds them.
 Texture2D<float2> t_ao_input : register(t40);
 Texture2D<float3> t_ao_history : register(t42);
 cbuffer previous_camera : register(b10)
@@ -85,17 +75,16 @@ cbuffer previous_camera : register(b10)
   float4x4 previous_view_projection : packoffset(c9);
 }
 
-#if AO_TEST_ARM || AO_TEST_NOISE_OFFSET
+#if AO_TEST_NOISE_OFFSET
 cbuffer ao_test_replicate : register(b9)
 {
   uint2 ao_test_noise_offset : packoffset(c0);
 }
 #endif
 
-#if AO_TEST_ARM
 // Both frames' cameras without the jitter (registers as camera_VS_PS c9-c12), so that a still camera moves nothing [NV:
 // RTXPT AOTemporalUpscale.hlsl:91-94]; what the history is this frame; the view's part, in full-size pixels and in the
-// AO's texels; whether object motion runs.
+// AO's texels; whether object motion runs. ao_pass.hpp fills it.
 static const uint AO_HISTORY_NONE = 0u;   // none that counts: this frame's AO alone
 static const uint AO_HISTORY_KNOWN = 1u;  // the cameras here
 static const uint AO_HISTORY_GAME = 2u;   // the game's own camera and the kept one (b10): no jitter in this host
@@ -112,12 +101,7 @@ cbuffer ao_history_motion : register(b11)
 
 #define AO_LOAD(texel) t_ao_input.Load(int3(texel, 0))
 #define AO_HISTORY_LOAD(texel) t_ao_history.Load(int3(texel, 0)).xy
-#if AO_ARM_CLAMP == 2
-Texture2D<float2> t_ao_unfiltered : register(t46);
-#define AO_WINDOW_LOAD(texel) t_ao_unfiltered.Load(int3(texel, 0))
-#endif
 #include "./ao_denoise.hlsli"
-#endif
 
 // A texture uv (of the screen-size textures) x this: the view's own uv, as its projection takes it. DLSS below 100%
 // draws the view into their top-left corner (g_viewport_dimensions the render size); 1 otherwise.
@@ -159,85 +143,47 @@ float AoScale()
   return max(SI.ssao_scale, 1.f);
 }
 
-#if AO_TEST_ARM
-// The full-size point an AO texel stands for (a pixel's centre).
+// The full-size point an AO texel stands for (a pixel's centre) [NV: RTXPT IntroSampleCommon.hlsli:124-134, ao_denoise.hlsli
+// AoPixelOf]. The one pass with the Light Bounce (GTVB_UNIFIED, not drawn) keeps the texel x the scale: its records' lattice.
 float2 AoPointOf(uint2 texel)
 {
-#if AO_ARM_TODAYS_PLACE || defined(GTVB_UNIFIED)
+#if defined(GTVB_UNIFIED)
   return texel * AoScale() + 0.5f;
 #else
   return AoPixelOf(texel, AoScale(), ao_view_pixels) + 0.5f;
 #endif
 }
-#endif
 
 // The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks (ao_pass.hpp Update): n < 0 white, of frame -n, for
 // Ray Reconstruction [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise: white noise or a high-quality hash, no sampling
-// pattern shared across the screen]; else XeGTAO's at frame n. With AO_TEST_ARM in place of XeGTAO's 0 the tile, still;
-// n > 0 the tile at turn n - 1.
+// pattern shared across the screen]; 0 the tile, still; n > 0 the tile at turn n - 1 [NV: RTXPT IntroSampleCommon.hlsli:158-174,
+// GTAOPass.hlsl:28, :86].
 float3 AmbientNoise(uint2 pixel, float frame)
 {
-#if AO_ARM_HILBERT
-  return BitmaskNoise(pixel, (uint)frame);
-#elif !AO_TEST_ARM
-  float3 noise;
-  [branch]
-  if (frame < 0.f) {
-    noise = WhiteNoise(pixel, (uint)-frame);
-  } else {
-    noise = BitmaskNoise(pixel, (uint)frame);
-  }
-  return noise;
-#else
   if (frame < 0.f) return WhiteNoise(pixel, (uint)-frame);
   const uint turn = (uint)max(frame - 1.f, 0.f);
   float3 noise = TileNoise(pixel, turn);
-#if AO_ARM_STEP_OFFSET == 3
-  noise.y = WhiteNoise(pixel, turn + 1u).y;
-#elif AO_ARM_STEP_OFFSET
-  // SSRT3 SSRTCS.compute:121-124, SSRT_HDRP.cs:161-165, :307-309 (the GTAO slides' offsets; MIT).
-  noise.y = 0.25f * ((pixel.y - pixel.x) & 3u);
-#endif
-#if AO_ARM_STEP_OFFSET == 2
-  static const float FRAME_OFFSETS[4] = {0.f, 0.5f, 0.25f, 0.75f};
-  noise.y = frac(noise.y + FRAME_OFFSETS[(turn / TILE_TURNS) & 3u]);
-#endif
   return noise;
-#endif
 }
 
-#if AO_TEST_ARM
 // Where sample `step` of `steps` lies on the radius (0-1), `offset` (AmbientNoise's y) the part of its step before it. The
-// tile's offset is every step's, as RTXPT's (GTAOPass.hlsl:83-96: 1, so k / n); white and today's noise move from step to
-// step by 0.618034 (XeGTAO.hlsli:420 stepBaseNoise, the R1 sequence).
-// [OURS: the steps at t x t beside a fixed step's end (arm N). RTXPT's steps are even (its pair: AO_ARM_LINEAR_STEPS, the
-// official side along the step); XeGTAO (XeGTAO.hlsli:420-427) and the visibility bitmask's paper (Therrien et al.)
-// space them t x t and move the sample inside its step. No source has the two together. The comparison with the path-traced
-// truth chose the even steps; these stay until the AO lane's step 2 binds that form.]
+// tile's: at its even step's end, k / n [NV: RTXPT GTAOPass.hlsl:83-96], chosen against the path-traced truth (NR11 W1e,
+// arm N-L). White noise's (Ray Reconstruction): XeGTAO's, its offset moved from step to step by 0.618034 (XeGTAO.hlsli:420
+// stepBaseNoise, the R1 sequence) and the steps spaced t x t (XeGTAO.hlsli:427; the visibility bitmask's paper, Therrien
+// et al. 2023 sec. 4: "exponential sample distribution"), as NR11's arm W that won under Ray Reconstruction (W2).
 float AmbientStepAt(uint step, uint steps, uint slice, float offset)
 {
-#if AO_ARM_HILBERT || AO_ARM_STEP_OFFSET == 3
-  const float along = (step + frac(offset + 0.618034f * (step + slice * steps))) / steps;
-#else
-  const float along = (step + ((SI.ssao_frame < 0.f) ? frac(offset + 0.618034f * (step + slice * steps)) : offset)) / steps;
-#endif
-#if AO_ARM_LINEAR_STEPS
-  return along;
-#else
-  return along * along;
-#endif
+  if (SI.ssao_frame < 0.f) {
+    const float along = (step + frac(offset + 0.618034f * (step + slice * steps))) / steps;
+    return along * along;
+  }
+  return (step + offset) / steps;
 }
-#endif
 
 // The result (as the game's: x the strength, above the minimum; in the addon's target with its distance).
 float4 BitmaskAmbientOcclusion(float4 v0)
 {
-#if AO_TEST_ARM
   const float2 uv = g_screen_size.zw * (AoPointOf(uint2(v0.xy)) + g_vpos_texel_offset);
-#else
-  const float scale = AoScale();
-  const float2 uv = g_screen_size.zw * ((v0.xy - 0.5f) * scale + 0.5f + g_vpos_texel_offset);
-#endif
   const float2 tan_half_fov = AoTanHalfFov();
   const float3 position = AoViewPosition(uv, tan_half_fov);
   const float radius = SI.ssao_radius;
@@ -282,7 +228,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     // stays as players have it.]
     const float thickness = SI.ssao_thickness * (1.f + 0.02f * position.z);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
-#if AO_TEST_ARM || AO_TEST_NOISE_OFFSET
+#if AO_TEST_NOISE_OFFSET
     const float3 noises = AmbientNoise(uint2(v0.xy) + ao_test_noise_offset, SI.ssao_frame);
 #else
     const float3 noises = AmbientNoise(uint2(v0.xy), SI.ssao_frame);
@@ -348,16 +294,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
       [loop]
       for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
 #endif
-#if AO_TEST_ARM
         // At least one AO pixel away (the centre itself is no occluder).
         const float distance = max(AmbientStepAt(step, steps, slice, noises.y), 1.f / radius_pixels);
-#else
-        // The offset moves from step to step (XeGTAO.hlsli:420 stepBaseNoise, the R1 sequence).
-        float distance = (step + frac(noises.y + 0.618034f * (step + slice * steps))) / steps;
-        // Denser near the pixel (t x t: XeGTAO.hlsli:427 and the paper); at least one AO pixel away (the centre
-        // itself is no occluder).
-        distance = max(distance * distance, 1.f / radius_pixels);
-#endif
         const float2 offset = step_uv * distance;
         const uint level = BitmaskSampleLevel(length(offset * depth_size), levels.count);
         [unroll]
@@ -537,11 +475,10 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     u_gtvb_receivers[receiver_index] = receiver;
   }
 #endif
-  // The addon's target: the result and its distance from the camera (0: nothing there); else the game's.
-#if AO_TEST_ARM && !AO_ARM_WHITE_DISTANCE
-  // White noise is Ray Reconstruction's: straight into the game's target, no pass after it.
+  // The addon's target: the result and its distance from the camera (0: nothing there); else the game's. White noise is
+  // Ray Reconstruction's at Full resolution: straight into the game's target, no pass after it (ao_pass.hpp Update's
+  // own_targets: the same test).
   if (SI.ssao_frame < 0.f) return value;
-#endif
   [branch]
   if (AoScale() > 1.f || SI.ssao_temporal != 0.f || SI.ssao_denoise != 0.f) {
     const float distance = length(position);
@@ -550,7 +487,6 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   return value;
 }
 
-#if AO_TEST_ARM
 #if defined(AO_RESOLVE) || defined(AO_UPSAMPLE)
 #include "./motion.hlsli"
 // What moved on its own (motion.hlsli ObjectMotionAt): drawn again, and the game's own draws' with their depth.
@@ -599,168 +535,34 @@ float2 AoAccumulateAt(float2 full_point)
   // [OURS: also for what moves on its own: the motion targets carry no change of depth, and a running soldier's is under
   // 1% a frame against a test of 10%.]
   history.expected = length(world.xyz - last_camera);
-#if AO_ARM_CLAMP
+  // [OURS-2: the history held within this frame's filtered AO where nothing says how the pixel moved (variance clipping,
+  // Salvi 2016; ao_denoise.hlsli AoHistoryClamp). NVIDIA's history has no clamp: its motion covers everything that moves;
+  // ours does not yet (sprite soldiers, banners, ropes) nor at all under AA Off, SMAA and FXAA. NR11 W1b kept it: trails
+  // 25-35 % shorter in the moving cells' pass without the walkers' motion, the still views SAME. It goes per motion kind.]
   history.clamped = !own_motion;
-#else
-  history.clamped = false;
-#endif
   return float2(AoAccumulate(full_point, distance, AoScale(), ao_view_pixels, ao_view_texels, history), distance);
 }
 #endif
 
 #if defined(AO_RESOLVE)
-// Temporal Smoothing: the next history, each AO texel written at the point it stands for.
+// Temporal Smoothing: the next history, each AO texel written at the point it stands for [NV: RTXPT
+// AOTemporalUpscale.hlsl:174-185, the history at the AO's size].
 float4 BitmaskResolve(float4 v0)
 {
-#if AO_ARM_HISTORY_FULL
-  return float4(AoAccumulateAt(v0.xy), 0.f, 0.f);
-#else
   return float4(AoAccumulateAt(AoPointOf(uint2(v0.xy))), 0.f, 0.f);
-#endif
 }
 #endif
 
-// The Denoiser: GTAO's 4 x 4 filter, before the history.
+// The Denoiser: GTAO's 4 x 4 filter, before the history [NV: RTXPT AOSpatialPass.hlsl:49-81].
 float4 BitmaskDenoise(float4 v0)
 {
   return float4(AoSpatialFilter(int2(v0.xy), ao_view_texels), 0.f, 0.f);
 }
-#else
-// Temporal Smoothing: this frame's result (t40) and the last frames' at this point (t42: moved with the camera,
-// bilinear from the 4 history texels around it, each only if it held the same surface, its distance from the camera
-// then within 5%), the history held within this frame's 3 x 3 results of the same surface (mean +- 1.5 x their spread,
-// at least 0.05: variance clipping, Salvi 2016; as SVGF's temporal step), so a soldier walking by leaves no trail although
-// only the camera's motion is known. The history's frames counted (as SVGF's history length): a newly seen spot averages
-// its first frames evenly, then 95% history (about the last 20 frames). Edge Fix (SI.ssao_edge_fix; ATN: thin halos
-// along outlines): on an outline (a 3 x 3 neighbour of another surface) the one history texel nearest to where the
-// point was, within 2% (no blend with what lies behind it), and with fewer than 5 of the same surface the history held
-// within 0.2 of this frame's (not free: old shading lingered there; WARP: 0.1 tripled the worst outline flicker at one
-// direction, 0.2 doubles it, 0.3 none). Into the next history: the result, its distance
-// and the count.
-// 95% history and the count to 32 are SVGF's sample's (Falcor SVGFPass.h:76 alpha 0.05, SVGFReproject.ps.slang:216, :221).
-// [OURS: 1.5 x spread and its 0.05 floor (Salvi gives mean +- k spreads, no k): a looser hold than 1 x, so a few rays' noise
-// in the 3 x 3 does not set it, the floor where the spread is near 0; 5% for the same surface. The comparison with the
-// path-traced truth chose the new form (AO_TEST_ARM's arms): these stay until the AO lane's step 2 binds it.]
-float4 BitmaskResolve(float4 v0)
-{
-  const int2 texel = int2(v0.xy);
-  const float2 current = t_ao_input.Load(int3(texel, 0));
-  if (!(current.y > 0.f)) return float4(current, 1.f, 0.f);
-  float3 moments = 0.f;  // count, sum, sum of squares
-  [unroll]
-  for (int y = -1; y <= 1; ++y) {
-    [unroll]
-    for (int x = -1; x <= 1; ++x) {
-      const float2 neighbour = t_ao_input.Load(int3(texel + int2(x, y), 0));
-      if (abs(neighbour.y - current.y) < 0.05f * current.y) moments += float3(1.f, neighbour.x, neighbour.x * neighbour.x);
-    }
-  }
-  const float mean = moments.y / moments.x;
-  const float spread = sqrt(max(moments.z / moments.x - mean * mean, 0.f));
-  const float scale = AoScale();
-  const float2 uv = g_screen_size.zw * ((v0.xy - 0.5f) * scale + 0.5f + g_vpos_texel_offset);
-  const float depth = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, uv, 0).x;
-  const float4 world = mul(float4(uv * AoViewScale() * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), inv_view_projection);
-  const float3 world_position = world.xyz / world.w;
-  const float4 clip = mul(float4(world_position, 1.f), previous_view_projection);
-  float value = current.x;
-  float frames = 0.f;  // the history's
-  [branch]
-  if (clip.w > 0.f) {
-    const float2 previous_uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
-    const float2 coordinate = (previous_uv / AoViewScale() / g_screen_size.zw - g_vpos_texel_offset - 0.5f) / scale;
-    const int2 base = int2(floor(coordinate));
-    const float2 blend = coordinate - base;
-    const float expected = length(world_position - previous_camera_position);
-    const bool edge = (SI.ssao_edge_fix != 0.f) && (moments.x < 9.f);
-    const float tolerance = edge ? 0.02f : 0.05f;
-    float3 sum = 0.f;  // result, frames, weight
-    float3 nearest = 0.f;
-    float nearest_weight = 0.f;
-    [unroll]
-    for (int y = 0; y <= 1; ++y) {
-      [unroll]
-      for (int x = 0; x <= 1; ++x) {
-        const float3 previous = t_ao_history.Load(int3(base + int2(x, y), 0));
-        const float2 weights = (int2(x, y) == 1) ? blend : (1.f - blend);
-        const float weight = weights.x * weights.y;
-        const bool same = abs(previous.y - expected) < tolerance * expected;
-        sum += float3(previous.xz, 1.f) * (same ? weight : 0.f);
-        [flatten]
-        if (same && weight > nearest_weight) {
-          nearest = float3(previous.xz, 1.f);
-          nearest_weight = weight;
-        }
-      }
-    }
-    if (edge && nearest_weight > 0.f) sum = nearest;
-    [flatten]
-    if (sum.z > 0.01f) {
-      // Fewer than 5 of the same surface (thin things, edges): their spread says nothing (one alone has none, which
-      // would hold the history to this frame's noise), only the distance check; with the Edge Fix a loose hold.
-      float width = 1.f;
-      if (moments.x >= 5.f) {
-        width = max(1.5f * spread, 0.05f);
-      } else if (edge) {
-        width = 0.2f;
-      }
-      const float held = clamp(sum.x / sum.z, mean - width, mean + width);
-      // Partly the same surface: fewer frames trusted.
-      frames = sum.y / sum.z * saturate(2.f * sum.z);
-      value = lerp(current.x, held, min(frames / (frames + 1.f), 0.95f));
-    }
-  }
-  return float4(value, current.y, min(frames + 1.f, 32.f), 0.f);
-}
 
-// The Denoiser: the 5 x 5 results around this one (t40), each by its distance (binomial weights) and only where its
-// distance from the camera is within 3% of this one's (no blending across edges). The result and its distance. [OURS:
-// GTAO's is a 4 x 4 with equal weights, XeGTAO's a 3 x 3 on packed depth edges, which this pass does not write. The
-// comparison with the path-traced truth chose GTAO's: this one stays until the AO lane's step 2 binds it.]
-float4 BitmaskDenoise(float4 v0)
-{
-  const int2 texel = int2(v0.xy);
-  const float2 center = t_ao_input.Load(int3(texel, 0));
-  if (!(center.y > 0.f)) return float4(center, 0.f, 0.f);
-  static const float BINOMIAL[5] = {1.f, 4.f, 6.f, 4.f, 1.f};
-  float2 sum = 0.f;
-  [unroll]
-  for (int y = -2; y <= 2; ++y) {
-    [unroll]
-    for (int x = -2; x <= 2; ++x) {
-      const float2 other = t_ao_input.Load(int3(texel + int2(x, y), 0));
-      const float alike = saturate(1.f - abs(other.y - center.y) / (0.03f * center.y));
-      sum += float2(other.x, 1.f) * (BINOMIAL[x + 2] * BINOMIAL[y + 2] * ((other.y > 0.f) ? alike : 0.f));
-    }
-  }
-  return float4(sum.x / sum.y, center.y, 0.f, 0.f);
-}
-#endif
-
-#if AO_TEST_ARM && AO_ARM_HISTORY_FULL
-// Into the game's target: the new history's own pixel (the sky open in it).
-float4 BitmaskUpsample(float4 v0)
-{
-  return t_ao_input.Load(int3(v0.xy, 0)).x;
-}
-#elif AO_TEST_ARM && !AO_ARM_TODAYS_PLACE
 #if defined(AO_UPSAMPLE)
 // Into the game's target: the filtered AO upsampled, with the last history.
 float4 BitmaskUpsample(float4 v0)
 {
   return AoAccumulateAt(v0.xy).x;
-}
-#endif
-#else
-// Into the game's target from the addon's (t40): at Half resolution from the half-size results (ao_upsample.hlsli), else
-// the pixel's own; the sky open.
-float4 BitmaskUpsample(float4 v0)
-{
-  const float2 uv = g_screen_size.zw * (v0.xy + g_vpos_texel_offset);
-  const float3 position = AoViewPosition(uv, AoTanHalfFov());
-  const float distance = length(position);
-  if (!(position.z > 0.f && distance < 6e4f)) return 1.f;
-  if (AoScale() > 1.f) return AoUpsample(t_ao_input, int2(v0.xy), distance, AoScale());
-  return t_ao_input.Load(int3(v0.xy, 0)).x;
 }
 #endif

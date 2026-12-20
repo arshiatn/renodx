@@ -1,18 +1,20 @@
-// The ambient occlusion's noise, filter and history in NVIDIA's form (twattila/noise.hlsli, ao_denoise.hlsli and the arms of
-// bitmask_ssao.hlsli, AO_TEST_ARM): design D4 ao_noise, section 5.1's B1-B3, on WARP at 3840 x 2160 (the passes are the arms'
-// own .cso files, built by arms.py with the add-on build's flags).
+// The ambient occlusion's noise, filter and history in NVIDIA's form (twattila/noise.hlsli, ao_denoise.hlsli and NR11's arms
+// of bitmask_ssao.hlsli, AO_TEST_ARM, built from arms.py's ARMS_COMMIT): design D4 ao_noise, section 5.1's B1-B3, on WARP at
+// 3840 x 2160 (the passes are the arms' own .cso files, built by arms.py with the add-on build's flags). The shipped files
+// are N* (ruling_nr11.md) and W under Ray Reconstruction at Full: R shows their filter, resolve and upsample byte-equal to
+// arm Nstar's and their raw pass's pictures bit-equal to Nstar's and W's, so every bar of those arms is the shipped form's.
 //   B1  the tile and the white noise as numbers, the pixel an AO texel stands for, each arm's step offsets and where its
 //       samples lie.
 //   B2  the 4 x 4 filter: the tile cancels on a plane, one lit texel's share, no tap across a 6 % step, nothing from outside
 //       the view, a view that starts elsewhere.
 //   B3  the history: the 6 turns settle, old values go, a still camera under jitter keeps a line sharp, a moved box reads its
 //       own old texel, a moving camera finds the old place, every reset gives this frame's AO. At 100 % and with a 67 % view.
-//   R   the raw pass's wiring: today's arm is the shipped shader's picture, the replicate's offset, the step offsets, white
-//       noise straight into the game's target, the tile's directions estimate white noise's AO; arm X's edges.
+//   R   the raw pass's wiring: the shipped passes are Nstar's and W's, the replicate's offset, the step offsets, white noise
+//       straight into the game's target, the tile's directions estimate white noise's AO; arm X's edges.
 // Each CONTROL must fail its bar (a line "PASS CONTROL" says that it did); mutants.py has the wrong arms that must fail. The
 // bars were written before any data (d_ao_noise.md 25e941e1, ruling_ao_arms.md); the other R ones are this test's own, about
 // wiring alone.
-// tests.exe <repository> <arms folder>
+// tests.exe <repository> <arms folder> <the arms' tree (arms.py --tree)> [test]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -55,6 +57,7 @@ constexpr double FIELD_OF_VIEW = 1.0472;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 std::string arms_root;
+std::string arms_tree;  // ARMS_COMMIT's sources: the arms' probes compile from them, the shipped ones from the repository
 int failures = 0;
 
 void Check(bool passed, const char* format, ...) {
@@ -623,8 +626,9 @@ void TestSteps(const std::string& repository) {
   constexpr UINT SPAN = 16;
   constexpr int TURNS = 24;
   const Size size = SizeOf(1, 1, false);
-  for (const std::string arm : {"N", "N-J", "N-S", "N-L"}) {
-    const ComPtr<ID3D11ComputeShader> shader = CompileProbe(repository, ARM_PROBE, DefinesOf(arm));
+  for (const std::string arm : {"N", "N-J", "N-S", "N-L", "shipped"}) {
+    const ComPtr<ID3D11ComputeShader> shader = CompileProbe((arm == "shipped") ? repository : arms_tree, ARM_PROBE, DefinesOf(arm));
+    const bool linear = arm == "N-L" || arm == "shipped";
     const auto offset_of = [&](UINT x, UINT y, int turn) {
       if (arm == "N-J") return PIXELS[y & 3][x & 3];
       if (arm == "N-S") return std::fmod(PIXELS[y & 3][x & 3] + FRAMES[(turn / 6) & 3], 1.f);
@@ -647,29 +651,31 @@ void TestSteps(const std::string& repository) {
         for (UINT y = 0; y < 4; ++y) {
           for (UINT step = 0; step < steps; ++step) {
             const double t = (step + double{offset_of(0, y, turn)}) / steps;
-            places += std::abs(along[size_t{y} * steps + step][0] - (arm == "N-L" ? t : t * t)) > 1e-6;
+            places += std::abs(along[size_t{y} * steps + step][0] - (linear ? t : t * t)) > 1e-6;
           }
         }
       }
     }
     Check(offsets == 0 && others == 0 && places == 0, "B1 steps, arm %s, 24 turns: %zu pixels have another step offset than %s, %zu another direction or z than the tile, %zu samples lie off %s (bar 0)",
-          arm.c_str(), offsets, (arm == "N-J" || arm == "N-S") ? "SSRT3's table" : "1", others, places, arm == "N-L" ? "k / n (RTXPT's even steps)" : "((k + offset) / n)^2");
+          arm.c_str(), offsets, (arm == "N-J" || arm == "N-S") ? "SSRT3's table" : "1", others, places, linear ? "k / n (RTXPT's even steps)" : "((k + offset) / n)^2");
   }
   // White noise: each step's offset 0.618034 after the last one's (XeGTAO's stepBaseNoise).
-  const ComPtr<ID3D11ComputeShader> shader = CompileProbe(repository, ARM_PROBE, DefinesOf("W"));
-  SetFrame(size, {.history = History::NONE}, -5.f);
-  const auto noise = RunProbe(shader.Get(), NOISE, 0, SPAN, SPAN);
-  const auto white = RunProbe(repository, WHITE, 5, SPAN, SPAN);
-  const auto along = RunProbe(shader.Get(), STEPS, 0, 32, SPAN);
-  size_t wrong = 0, places = 0;
-  for (UINT y = 0; y < SPAN; ++y) {
-    for (UINT x = 0; x < SPAN; ++x) wrong += noise[y * SPAN + x] != white[y * SPAN + x];
-    for (UINT step = 0; step < 32; ++step) {
-      const double t = (step + std::fmod(white[y * SPAN][1] + 0.618034 * step, 1.0)) / 32.0;
-      places += std::abs(along[y * 32 + step][0] - t * t) > 1e-5;
+  for (const std::string arm : {"W", "shipped"}) {
+    const ComPtr<ID3D11ComputeShader> shader = CompileProbe((arm == "shipped") ? repository : arms_tree, ARM_PROBE, DefinesOf(arm));
+    SetFrame(size, {.history = History::NONE}, -5.f);
+    const auto noise = RunProbe(shader.Get(), NOISE, 0, SPAN, SPAN);
+    const auto white = RunProbe(repository, WHITE, 5, SPAN, SPAN);
+    const auto along = RunProbe(shader.Get(), STEPS, 0, 32, SPAN);
+    size_t wrong = 0, places = 0;
+    for (UINT y = 0; y < SPAN; ++y) {
+      for (UINT x = 0; x < SPAN; ++x) wrong += noise[y * SPAN + x] != white[y * SPAN + x];
+      for (UINT step = 0; step < 32; ++step) {
+        const double t = (step + std::fmod(white[y * SPAN][1] + 0.618034 * step, 1.0)) / 32.0;
+        places += std::abs(along[y * 32 + step][0] - t * t) > 1e-5;
+      }
     }
+    Check(wrong == 0 && places == 0, "B1 steps, %s at code -5: %zu pixels have another noise than WhiteNoise's frame 5, %zu samples lie off their place (bar 0)", arm.c_str(), wrong, places);
   }
-  Check(wrong == 0 && places == 0, "B1 steps, arm W: %zu pixels have another noise than WhiteNoise's frame 5, %zu samples lie off their place (bar 0)", wrong, places);
 }
 
 struct WhiteWord {
@@ -1576,11 +1582,32 @@ size_t Differ(const std::vector<Texel>& first, const std::vector<Texel>& second)
 void TestRaw() {
   const Size size = SizeOf(4, 3, false);
   const Texture depth = SceneTexture(size);
-  const auto shipped = Raw("shipped", size, depth, 5.f);
-  const size_t today = Differ(Raw("O", size, depth, 5.f), shipped);
-  Check(today == 0, "R arm O's raw AO with no offset: %zu texels differ from the shipped shader's (bar 0)", today);
-  const size_t moved = Differ(Raw("O", size, depth, 5.f, {1u, 2u}), shipped);
-  Check(moved > shipped.size() / 10, "R the replicate's offset reaches arm O's noise: %zu texels change", moved);
+  const auto today = Raw("O", size, depth, 5.f);
+  const size_t moved = Differ(Raw("O", size, depth, 5.f, {1u, 2u}), today);
+  Check(moved > today.size() / 10, "R the replicate's offset reaches arm O's noise: %zu texels change", moved);
+
+  // The shipped files are NR11's N*: the filter, the resolve and the upsample as arm Nstar built them, byte for byte; the raw
+  // pass (one shader for the tile and for white noise) Nstar's picture at every code from 0 up, W's below 0.
+  size_t passes = 0;
+  for (const char* pass : {"ao_denoise", "ao_resolve", "ao_upsample"}) {
+    passes += ReadPass(arms_root + "\\shipped\\" + pass + ".cso") == ReadPass(arms_root + "\\Nstar\\" + pass + ".cso");
+  }
+  size_t star = 0;
+  for (const Size& at : {size, SizeOf(1, 1, false), SizeOf(2, 1, true)}) {
+    const Texture at_depth = SceneTexture(at);
+    for (const float code : {0.f, 1.f, 2.f, 7.f, 24.f}) star += Differ(Raw("shipped", at, at_depth, code), Raw("Nstar", at, at_depth, code));
+  }
+  const Size full = SizeOf(1, 1, false);
+  const Texture full_depth = SceneTexture(full);
+  size_t white_codes = 0;
+  for (const float code : {-8.f, -9.f, -1048576.f}) white_codes += Differ(Raw("shipped", full, full_depth, code), Raw("W", full, full_depth, code));
+  Check(passes == 3 && star == 0 && white_codes == 0,
+        "R shipped = N* / W: %zu of 3 passes byte-equal to Nstar's; the raw pass at codes 0, 1, 2, 7, 24 (3/4, Full, Half with a 67 %% view): %zu texels differ from Nstar's; at -8, -9, -2^20 (Full): %zu from W's (bar 3, 0, 0)",
+        passes, star, white_codes);
+  const size_t squared = Differ(Raw("shipped", size, depth, 1.f), Raw("N", size, depth, 1.f));
+  const size_t next_white = Differ(Raw("shipped", full, full_depth, -9.f), Raw("W", full, full_depth, -8.f));
+  Check(squared > today.size() / 10 && next_white > today.size() / 10,
+        "CONTROL R the same against N's steps (t x t) at code 1: %zu texels differ; W's next frame: %zu", squared, next_white);
 
   const auto tile = Raw("N", size, depth, 1.f);
   const size_t period = Differ(Raw("N", size, depth, 1.f, {4u, 8u}), tile);
@@ -1604,7 +1631,6 @@ void TestRaw() {
   Check(linear > tile.size() / 10 && hilbert > tile.size() / 10 && todays_place > tile.size() / 20, "R arms N-L, X and N-U are not N: %zu, %zu, %zu texels differ", linear, hilbert, todays_place);
 
   // The white noise goes straight to the game's target (its AO in every channel); W-U keeps the distance for its upsample.
-  const Size full = SizeOf(1, 1, false);
   const auto white = Raw("W", full, depth, -8.f);
   const auto kept = Raw("W-U", size, depth, -8.f);
   size_t split = 0, distances = 0;
@@ -1617,41 +1643,6 @@ void TestRaw() {
     }
   }
   Check(split == 0 && distances == 0, "R white noise: %zu pixels of arm W hold anything but the AO alone, %zu texels of arm W-U a wrong distance (bar 0, 0)", split, distances);
-
-  // The raw pass that ships under Ray Reconstruction (ao_pass.hpp Update's negative frames) is arm W's; the game's blurs
-  // and, below Full, the upsample still follow it (arm W+b). One operation differs: arm W rounds the pixel's uv and adds a
-  // sample's offset to it, the shipped shader's `mad` rounds the two once, so a sample on a texel's edge reads the texel
-  // beside it here and there (arm W with the shipped uv line: 0 pixels differ, on WARP and on an RTX 5090 both). One slice
-  // at Strength 1: every difference is whole sectors of 32. The largest has no bar of its own: at a depth edge one sample
-  // moved to the other surface can change its whole side of the slice. The bar a row and a column: 0.1 % of the pixels,
-  // scattered evenly, puts more than 22 in one of them less than once in a million pictures; another noise changes about a
-  // third of every one.
-  struct Other {
-    size_t pixels = 0, parts = 0, row = 0, column = 0;
-    double largest = 0.0, mean = 0.0;
-  };
-  const auto other_aos = [&](const std::vector<Texel>& seen) {
-    Other other;
-    std::vector<size_t> rows(HEIGHT), columns(WIDTH);
-    for (size_t i = 0; i < seen.size(); ++i) {
-      const double difference = double{seen[i][0]} - white[i][0], sectors = 32.0 * std::abs(difference);
-      if (difference == 0.0) continue;
-      ++other.pixels, ++rows[i / WIDTH], ++columns[i % WIDTH];
-      other.parts += std::abs(sectors - std::round(sectors)) > 1e-4;
-      other.largest = std::max(other.largest, sectors);
-      other.mean += difference / static_cast<double>(seen.size());
-    }
-    other.row = std::ranges::max(rows), other.column = std::ranges::max(columns);
-    return other;
-  };
-  const Other shipped_white = other_aos(Raw("shipped", full, depth, -8.f));
-  const Other next_frame = other_aos(Raw("shipped", full, depth, -9.f));
-  const Other without = other_aos(Raw("shipped", full, depth, 8.f));
-  Check(shipped_white.pixels <= white.size() / 1000 && next_frame.pixels > white.size() / 10 && without.pixels > white.size() / 10,
-        "R the shipped shader under Ray Reconstruction: %zu pixels' AO differ from arm W's (bar 0.1 %%), %zu from the next frame's; CONTROL frame 8 without it: %zu", shipped_white.pixels, next_frame.pixels, without.pixels);
-  Check(shipped_white.parts == 0 && shipped_white.row <= 22 && shipped_white.column <= 22 && next_frame.row > 22 && next_frame.column > 22,
-        "R those differences: the largest %.0f sectors of 32, %zu no whole sectors (bar 0), the mean's %+.1e; at most %zu in a row and %zu in a column (bar 22), the next frame's %zu and %zu",
-        shipped_white.largest, shipped_white.parts, shipped_white.mean, shipped_white.row, shipped_white.column, next_frame.row, next_frame.column);
 }
 
 // What each arm's noise alone does to the AO's mean: the occlusion over the blocks where white noise finds any, against it.
@@ -1714,10 +1705,11 @@ void TestBias() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 3) return 2;
+  if (argc < 4) return 2;
   const std::string repository = argv[1];
   arms_root = argv[2];
-  const std::string only = (argc > 3) ? argv[3] : "";
+  arms_tree = argv[3];
+  const std::string only = (argc > 4) ? argv[4] : "";
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   Require(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "device");
   constexpr const char* FULL_SCREEN = R"(

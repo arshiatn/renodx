@@ -406,6 +406,14 @@ struct Bridge {
 
 static Bridge bridge;
 
+// The rays' ambient occlusion is denoised by Ray Reconstruction or NRD: the addon's own filter and history leave its noise
+// to them (ao_filter.hpp Update; ao_pass.hpp's GT-VBAO asks `reconstructing` alone: drawn where no rays were traced, NRD
+// never has it). [NV: DLSS-RR Integration Guide 3.5, p22: RR "allows turning off other denoising passes"; NRD's README:
+// its input is the raw signal.]
+inline bool AmbientDenoisedElsewhere() {
+  return bridge.reconstructing || bridge.nrd_ambient;
+}
+
 // Before a trace request's signal (the helper's reads of the last shared textures already waited for), on the request's
 // context: the add-on's writes the traces read that its AA pass would make only later in the frame (anti_aliasing.hpp
 // WriteTraceMotion: this frame's motion). True: the shared `motion` is this frame's against last frame's camera

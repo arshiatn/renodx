@@ -1195,7 +1195,8 @@ static_assert(std::ranges::find(HAND_OVER_TEXTS, nullptr) == HAND_OVER_TEXTS.end
 // pass (whose replacement is the game's code only).
 constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
     {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .sky = __ao_bitmask_sky, .upsample = __ao_upsample,
-     .resolve = __ao_resolve, .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824}},  // ssao00, blur_x, blur_y
+     .resolve = __ao_resolve, .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824},  // ssao00, blur_x, blur_y
+     .frame_offset = offsetof(ShaderInjectData, ssao_frame)},
 }};
 
 // The Dawnless Days (TDD 1.1.x: its shader pack tdd_pack1_main v1.1.0) rebuilds these game shaders. Ours apply to its
