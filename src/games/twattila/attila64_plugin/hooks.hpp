@@ -2201,6 +2201,8 @@ inline constexpr uintptr_t RIGID_PART_ROWS = 0x250;
 // the soldier's part (a soldier's model add runs on its submit's thread, elf_sites_test); a part added outside one
 // gets no key. The two sites are a refusal group of their own (sites.h): with one of them refused the soldiers keep
 // their identity without their rigid parts (soldier_id::state.rigid_parts). It reads the registers and writes none.
+// Their windows were checked offline against PerfFix 7.5's part cull rows; against 7.7.1's (not re-read) they rest on
+// the window check at init and at the game's start, which refuses a site whose window holds a byte not the game's.
 template <SiteLabel LABEL>
 static ATTILA64_GAME_CALL void RigidPartHandler(trampoline::MidContext* context) noexcept {
   LogFirstCall(LABEL);
