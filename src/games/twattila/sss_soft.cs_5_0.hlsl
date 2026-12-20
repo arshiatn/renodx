@@ -5,11 +5,14 @@
 
 // Screen-space shadows' Softer Away from the Caster (screen_space_shadows.hpp): Bend's occlusion (t1) softened by the
 // sun's disk as the extended march measured it (t2: each shadowed pixel's penumbra radius in render pixels, from its
-// caster's distance). A pixel takes the largest radius whose penumbra reaches it from the taps around it on the same
-// surface (it may lie in the penumbra of a shadow next to it), at least Softness, then the occlusion averaged over a
-// fixed spiral disc of that radius, only on the same surface (distance within 2%, from the depth at t0 and t3's depth
-// at infinity, as sss_blur's, X30): sharp
-// where things touch the ground, softer farther from what casts the shadow. The pattern stays the same every frame.
+// caster's distance), sss_soft.hlsli's two steps: a pixel's penumbra radius from the taps around it on the same surface
+// (it may lie in the penumbra of a shadow next to it), at least Softness, then the occlusion over a fixed disc of that
+// radius, only on the same surface (distance within 2%, from the depth at t0 and t3's depth at infinity, as sss_blur's,
+// X30): sharp where things touch the ground, softer farther from what casts the shadow. The pattern stays the same every
+// frame. Attila's form is sss_soft_pcss.cs_5_0.hlsl (SSS_SOFT_PCSS: Fernando 2005's PCSS); this file without it is the
+// form the other add-ons include.
+// [OURS: Softness (a player row, default off) is the least radius in both forms: the paper has no such floor, NVIDIA's
+// PCSS+ a least penumbra (GFSDK_ShadowLib PCSSPenumbraParams fMinSizePercent).]
 #include "./sss.hlsli"
 
 Texture2D<float> t_sss_depth : register(t0);
