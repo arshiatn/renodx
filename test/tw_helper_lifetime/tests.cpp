@@ -478,7 +478,8 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 // game's goes on unanswered and is answered after it, a harness's waits for it, and the answers' own 20 s wait (the
 // bridge before READY_WARMING) leaves the helper off. `old_hosts` (R-2322 Y1) instead: older addons' blocks (v20 and v30
 // end before v37's cube fields, v36's last page holds them), each with a trace, a Light Bounce and a reflections request:
-// the helper lives through them (without the zeros after the view, both v20 builds of 12-20 faulted at rt_di_flags).
+// the helper lives through them (without the zeros after the view, both v20 builds of 12-20 faulted at rt_di_flags); then
+// this addon's block with the game's environment: the cube's size, count and refusal (Start::cube).
 int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
@@ -527,6 +528,10 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // RENODX_TW_TEST_BRIDGE_VERSION (R-2322 Y1): the helper reads the block as this older addon's, its view that version's
     // size; a trace, a Light Bounce and a reflections request (the cube's fields set) follow the first request.
     uint32_t bridge_version = 0;
+    // R-2322 Y5: the set with the game's environment (PrepareOptions::environment, a 512 cube); after a trace, reflections
+    // requests with a cube of 256 (count 1, then 2: copied again), 128 (a new cube), 1024 (more than the add-on's slices:
+    // refused) and 256 again (still refused, not said again).
+    bool cube = false;
   };
   std::vector<long> cold_blocks;
   std::vector<long> warm_blocks;
@@ -557,7 +562,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const UINT height = start.second_set ? 1440 : 2160;
     const bool first_guides = start.guides && !start.upgrade;
     const bool first_ray_tracing = start.ray_tracing && !start.upgrade;
-    Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler),
+    Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
+                              bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube}),
           "the set published (the helper started)");
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
@@ -659,6 +665,19 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         get_past();
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "an older addon's helper alive after its paths requests");
       }
+      if (start.cube) {
+        bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
+        get_past();
+        uint32_t frame = 1;
+        for (const auto& [size, count] : std::array<std::array<uint32_t, 2>, 5>{{{256, 1}, {256, 2}, {128, 3}, {1024, 4}, {256, 5}}}) {
+          bridge_api::TraceReflections(game.context.Get(), {.frame = frame++, .width = width, .height = height,
+                                                            .flags = bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION,
+                                                            .reflection_flags = bridge_api::RT_REFLECTION_WHOLE, .environment_size = size,
+                                                            .environment_count = count});
+          get_past();
+        }
+        Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the cube's requests");
+      }
     } else if (!start.idle_release) {
       Sleep(4000);  // the warm done before the unload ends the helper
     }
@@ -705,6 +724,16 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                + ".";
       std::printf("  %s: %s (this bridge's block ends at +%zu)\n", start.name, line.c_str(), sizeof(bridge_api::Shared));
       Check(has(line.c_str()), "the helper's view of an older addon's block ends at its own size's page, zeros after it to a whole block");
+    }
+    if (start.cube) {
+      // One refusal, of the 1024 cube: the 256 and 128 ones (and the second count) were taken, the last 256 not said again.
+      const char* refusal = "[TW ray tracing] Reflections: the game's environment stays out of their rays (";
+      const size_t first = log.find(refusal);
+      const std::string said = (first == std::string::npos) ? std::string() : log.substr(first, log.find('\n', first) - first);
+      std::printf("  %s: %s\n", start.name, said.empty() ? "no refusal line" : said.c_str());
+      Check(first != std::string::npos && said.find("(a cube of 1024 in 512 x 512 x 6, format 10") != std::string::npos
+                && log.find(refusal, first + 1) == std::string::npos,
+            "the cube's size and count taken, a cube larger than the add-on's slices refused once");
     }
     const long ready_ms = number_after(log, "Ready after ");
     Check(ready_ms >= 0, "the ready line");
@@ -826,7 +855,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v20)", .bridge_version = 20});
     run({.name = "an older addon's block (v30)", .bridge_version = 30});
     run({.name = "an older addon's block (v36)", .bridge_version = 36});
-    std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros");
+    run({.name = "this addon's block with the game's environment", .cube = true});
+    std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
+              "size, count and refusal");
     return 0;
   }
   // Each alone once every 4 cold or warm starts (at least once; 10 at 20 + 20, GL-a's count: 5 gave an A/A spread of 5.6

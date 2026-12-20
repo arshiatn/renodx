@@ -11,6 +11,8 @@
 //    the view's z in its own signal, SKY_VIEW_Z (beyond NRD's range) in the other, the sky in neither; the occlusion as the
 //    trace left it. Without the flag NRD_FRONT_REFLECT holds every surface, as before.
 //    CONTROL: the flag left out must fail the check with it.
+// 5. NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl, R-2322 Y5) over 4's occlusion front: REBLUR's x where the front held
+//    the pixel, 1 where it left it out. CONTROL: REBLUR's x everywhere must fail.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder>
@@ -20,6 +22,7 @@
 #include <dxcapi.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include <DirectXPackedVector.h>
 
 #include <algorithm>
 #include <array>
@@ -225,8 +228,9 @@ int main(int argc, char** argv) {
   CHECK(copy(bounce_texture.Get(), bounce.data(), 16, true));
   CHECK(execute());
 
-  // One front pass: compiled with `defines`, every binding from its reflection bound by name to `bound` (none may be
-  // missing), the cbuffers filled by name; it runs over the view, then its view_z and signal come back.
+  // One front pass (or `file`, another of the helper's NRD passes): compiled with `defines`, every binding from its
+  // reflection bound by name to `bound` (none may be missing), the cbuffers filled by name; it runs over the view, then its
+  // view_z and signal come back.
   struct Result {
     bool ran = false;
     std::vector<float> view_z;
@@ -234,9 +238,9 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> occlusion;
   };
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
-                       uint32_t path_flags = 0u) {
+                       uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl") {
     Result out;
-    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\rt_nrd_front.hlsl";
+    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return out;
     std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", nrd_shaders.c_str()};
@@ -433,10 +437,12 @@ int main(int argc, char** argv) {
   const std::map<std::string, ID3D12Resource*> reflect_inputs = {
       {"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"reflection", reflection_texture.Get()}, {"specular_open", open_texture.Get()},
       {"guide_normals", guide_normal_texture.Get()}, {"guide_roughness", guide_rough_texture.Get()}};
+  std::vector<float> occlusion_view_z;  // the environment's REFLECT_OCCLUSION front: part 5's input
   for (const uint32_t path_flags : {PATH_REFLECT_ENVIRONMENT, 0u}) {
     const Result light = run({L"NRD_FRONT_REFLECT"}, reflect_inputs, Signal::COLOUR, true, path_flags);
     const Result occlusion = run({L"NRD_FRONT_REFLECT_OCCLUSION"}, reflect_inputs, Signal::OCCLUSION, true, path_flags);
     CHECK(light.ran && occlusion.ran);
+    if (path_flags != 0u) occlusion_view_z = occlusion.view_z;
     uint32_t light_wrong = 0;
     uint32_t light_before = 0;
     uint32_t occlusion_wrong = 0;
@@ -455,6 +461,42 @@ int main(int argc, char** argv) {
       std::printf("FAIL: %s\n", (path_flags != 0u) ? "a pixel is not in its own signal alone" : "the control passed, or the pass without the environment changed");
       ++failures;
     }
+  }
+
+  // 5: NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl) over part 4's occlusion front: REBLUR's x (a value of its own at
+  // every pixel) where the front held the pixel, 1 where it left it out (the rays' light, the sky); every pixel written over
+  // what stood there (0.25). CONTROL: REBLUR's x everywhere must fail (the left-out pixels told apart).
+  std::vector<uint16_t> denoised(WIDTH * HEIGHT);
+  for (size_t index = 0; index < denoised.size(); ++index) denoised[index] = static_cast<uint16_t>((index * 104729u) % 65536u);
+  std::vector<uint16_t> before(WIDTH * HEIGHT, 0x3400);  // halves of 0.25
+  ComPtr<ID3D12Resource> finish_view_z = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+  ComPtr<ID3D12Resource> denoised_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
+  ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+  CHECK(copy(finish_view_z.Get(), occlusion_view_z.data(), 4, true) && copy(denoised_texture.Get(), denoised.data(), 2, true)
+        && copy(written_texture.Get(), before.data(), 2, true));
+  CHECK(execute());
+  CHECK(run({L"NRD_FINISH_REFLECT_OCCLUSION"},
+            {{"denoised", denoised_texture.Get()}, {"view_z", finish_view_z.Get()}, {"written", written_texture.Get()}}, Signal::OCCLUSION, true, 0u,
+            L"rt_nrd_finish.hlsl")
+            .ran);
+  std::vector<uint16_t> written(WIDTH * HEIGHT);
+  CHECK(copy(written_texture.Get(), written.data(), 2, false));
+  uint32_t left_out = 0;
+  uint32_t finish_wrong = 0;
+  uint32_t control_wrong = 0;  // against REBLUR's x everywhere
+  for (size_t index = 0; index < written.size(); ++index) {
+    const float found = DirectX::PackedVector::XMConvertHalfToFloat(written[index]);
+    const float reblur = denoised[index] / 65535.f;
+    const bool out = occlusion_view_z[index] >= SKY_VIEW_Z;
+    left_out += out ? 1u : 0u;
+    finish_wrong += (std::abs(found - (out ? 1.f : reblur)) > 1e-3f) ? 1u : 0u;
+    control_wrong += (std::abs(found - reblur) > 1e-3f) ? 1u : 0u;
+  }
+  std::printf("NRD_FINISH_REFLECT_OCCLUSION: wrong at %u of %u texels (%u left out by the front: 1 there); CONTROL REBLUR's x everywhere: wrong at %u\n",
+              finish_wrong, WIDTH * HEIGHT, left_out, control_wrong);
+  if (finish_wrong != 0 || left_out == 0 || left_out == WIDTH * HEIGHT || control_wrong == 0) {
+    std::printf("FAIL: the finish's two cases\n");
+    ++failures;
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return (failures == 0) ? 0 : 1;
