@@ -8,7 +8,8 @@
 # CONTROL_REFLECT_FORM_NO_RESET (no restart) must show U's five frames of the whole light (U / T away from 1).
 # -Helper / -Control: folders of a recorder build's renodx-tw-dlaa64.exe (build.ps1 with RENODX_TW_RECORDER_BUILD=1; the
 # control's also with RENODX_TW_CONTROL_DEFINES=CONTROL_REFLECT_FORM_NO_RESET) and its runtime DLLs. -Take: a recording
-# (complete.txt in it) whose add-on asks reflections. -Cube: six RGBA16F faces (RENODX_TW_PLAY_ENVIRONMENT's file). -Out: the
+# (complete.txt in it) whose add-on asks reflections and whose roughness guide has pixels past the traced ones (the
+# occlusion's: D:\Dev\tw_recordings\sea1_low\frame_1131; night1s0's every pixel is traced, its occlusion 1). -Cube: six RGBA16F faces (RENODX_TW_PLAY_ENVIRONMENT's file). -Out: the
 # plays' dumps. Each play holds a shared ticket of tools/tw's GPU lock when its module is there.
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Control, [Parameter(Mandatory)][string]$Take,
       [Parameter(Mandatory)][string]$Cube, [Parameter(Mandatory)][string]$Out)

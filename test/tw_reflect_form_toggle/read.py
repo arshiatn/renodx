@@ -2,8 +2,11 @@
 U of the helper (test) and of its CONTROL_REFLECT_FORM_NO_RESET build (control): mean |T - U| over mean T and mean U over
 mean T of the light's luminance (reflection) and of the occlusion (specular), and the occlusion's share of pixels below
 0.99. PASS: the test's T and U within 1e-3 in both, its occlusion below 0.99 at 0.5 % of the pixels or more (not the
-uniform 1 of a request without the occlusion's pixels); the control's light U / T at least 10 % away from 1 and its
-occlusion's |T - U| above 1e-3 (both histories kept across the toggle). python -I -B read.py <the plays' folder>"""
+uniform 1 of a take whose every pixel is traced: night1s0's roughness guide tops out at 0.32, sea1_low's reaches 1); the
+control's light U / T at least 10 % away from 1 (its history kept across the toggle). The control's occlusion is printed,
+not judged: the split runs no REBLUR occlusion (rt_path.hlsli `nrd_occlusion` needs the cube), so a history kept across
+the toggle holds the same quantity, the whole form's, a few frames old; on a still take it cannot show (sea1_low: |T - U|
+0.044 % with the restart and without it, 12-20). python -I -B read.py <the plays' folder>"""
 import pathlib
 import struct
 import sys
@@ -54,7 +57,7 @@ for arm in ("test", "control"):
     if arm == "test":
         holds = apart["reflection"] <= 1e-3 and apart["specular"] <= 1e-3 and below >= 0.005
     else:
-        holds = abs(ratio["reflection"] - 1.0) >= 0.1 and apart["specular"] > 1e-3
+        holds = abs(ratio["reflection"] - 1.0) >= 0.1
     failed = failed or not holds
     print(f"{'PASS' if holds else 'FAIL'} {arm}{' CONTROL CONTROL_REFLECT_FORM_NO_RESET' if arm == 'control' else ''} ({name_t}): "
           f"reflection mean |T - U| / mean T {apart['reflection']:.5f}, U / T {ratio['reflection']:.5f}; specular mean |T - U| / mean T "
