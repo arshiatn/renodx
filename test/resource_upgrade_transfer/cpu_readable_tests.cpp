@@ -1,6 +1,7 @@
 // Which textures count as CPU-readable (resource_upgrade.hpp, IsCpuReadableTexture: they never get a clone), API by API, from
-// the descriptions ReShade makes of them. The D3D9 and D3D10 rows need the description alone; D3D11's default memory and
-// D3D12's custom heaps are real textures on WARP. Exit code 0 when every check holds.
+// the descriptions ReShade makes of them, and what is logged when a copy of one has no conversion. The D3D9 and D3D10 rows
+// need the description alone; D3D11's default memory and D3D12's custom heaps are real textures on WARP. Exit code 0 when
+// every check holds.
 
 #include <windows.h>
 
@@ -13,15 +14,22 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "src/utils/resource_upgrade.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
+
+static std::vector<std::string> warnings;
 
 // The ReShade exports the utilities call (no ReShade in this process).
 extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
-__declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+__declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
+  if (level == static_cast<int>(reshade::log::level::warning)) {
+    warnings.emplace_back(message);
+  }
+}
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
 __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
@@ -181,6 +189,55 @@ void Direct3D12CustomHeaps() {
   }
 }
 
+// An upgraded texture copied into a CPU-readable one where nothing converts: one warning a reason, however often it is
+// copied. CONTROL: no warning for a copy that upgraded nothing, nor for one the CPU reads nothing of.
+void UnconvertedCopies() {
+  mock::CommandList commands;
+  commands.owner = &device;
+  const auto track = [](uint64_t handle, reshade::api::format format, memory_heap heap, reshade::api::format clone_format) {
+    resource::UpsertResourceInfo({handle}, [&](resource::ResourceInfo* info, bool) {
+      *info = {
+          .device = &device,
+          .desc = {64u, 48u, 1u, 1u, format, 1u, heap, resource_usage::copy_source | resource_usage::copy_dest},
+          .resource = {handle},
+      };
+      if (clone_format == reshade::api::format::unknown) return;
+      info->clone_desc = info->desc;
+      info->clone_desc.texture.format = clone_format;
+      info->clone = {handle + 0x8000u};
+      info->clone_enabled = true;
+    });
+  };
+  const auto copy_twice = [&](uint64_t source, uint64_t dest) {
+    warnings.clear();
+    resource::upgrade::OnCopyResource(&commands, {source}, {dest});
+    resource::upgrade::OnCopyResource(&commands, {source}, {dest});
+    std::string lines;
+    for (const auto& warning : warnings) lines += " | " + warning;
+    return lines;
+  };
+  using reshade::api::format;
+  device.api = device_api::d3d10;
+  track(0x100u, format::r8g8b8a8_unorm, memory_heap::gpu_only, format::unknown);
+  track(0x200u, format::r16g16b16a16_float, memory_heap::gpu_to_cpu, format::unknown);
+  const auto none = copy_twice(0x100u, 0x200u);
+  Check(none.empty(), "CONTROL the application's own mismatched copy: nothing logged" + none);
+  track(0x300u, format::r8g8b8a8_unorm, memory_heap::gpu_only, format::r16g16b16a16_float);
+  track(0x700u, format::r8g8b8a8_unorm, memory_heap::gpu_only, format::unknown);
+  const auto gpu_lines = copy_twice(0x300u, 0x700u);
+  Check(gpu_lines.empty(), "CONTROL an upgraded texture into a GPU texture: nothing logged" + gpu_lines);
+  track(0x400u, format::r8g8b8a8_unorm, memory_heap::gpu_to_cpu, format::unknown);
+  const auto api_lines = copy_twice(0x300u, 0x400u);
+  Check(warnings.size() == 1u && api_lines.find("Direct3D 11 alone") != std::string::npos, "D3D10, out of the upgraded texture: one warning" + api_lines);
+  const auto again = copy_twice(0x400u, 0x300u);
+  Check(again.empty(), "D3D10, back into it: not logged again" + again);
+  device.api = device_api::d3d11;
+  track(0x500u, format::r8g8_unorm, memory_heap::gpu_only, format::r16g16b16a16_float);
+  track(0x600u, format::r8g8_unorm, memory_heap::gpu_to_cpu, format::unknown);
+  const auto format_lines = copy_twice(0x600u, 0x500u);
+  Check(warnings.size() == 1u && format_lines.find("r8g8_unorm") != std::string::npos, "D3D11, a format without a conversion: one warning" + format_lines);
+}
+
 }  // namespace
 
 int main() {
@@ -190,6 +247,7 @@ int main() {
     Descriptions();
     Direct3D11DefaultMemory();
     Direct3D12CustomHeaps();
+    UnconvertedCopies();
     std::printf("%s (%d failed)\n", failures == 0 ? "All passed" : "FAILED", failures);
     return failures == 0 ? 0 : 1;
   } catch (const std::exception& error) {
