@@ -41,7 +41,7 @@ if (-not $Fxc) {
 # past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name):
 # driver-class shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its
 # smoke bars, tests.cpp); StockBloom (by shader name): tone mappers that read the bloom with the game's own tap in
-# Rendering Mode SDR: EXACT or FAIL, never "accepted".
+# Rendering Mode SDR, and the high passes that make it with the game's own tap there: EXACT or FAIL, never "accepted".
 # $screen: tests.cpp's WIDTH x HEIGHT (tw_tiles.hpp's 3840 x 2160) as a constant (size, 1 / size) for the registers (Ryse's
 # post: 0.5 / size, its PS_ScreenSize.zw).
 $screen = '3840,2160,0.00026041668,0.00046296296'
@@ -97,7 +97,7 @@ $table = [ordered]@{
   'Shogun2CS'   = @{ Folder = 'twshogun2completeedition'; Dump = 'dump_shader_shogun2_pack\cso'; Shaders = '^dofcoc0[01]_'; Target = 'float'
                      Registers = @{ '^dofcoc' = 'camera_VS_PS[26]=1,0,0,0;camera_VS_PS[27]=0,1,0,0;camera_VS_PS[28]=0,0,1,0;camera_VS_PS[29]=0,0,0,1;Depth_of_field_cb[1]=4,1.4,0,0;Depth_of_field_cb[3]=0,0,0,0' }
                      Textures = @{ '^dofcoc' = 't_image_lowres=0.5;t_focal_depth=0.5,0.25,0.35,0.15,0.6,0.85' } }
-  'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'; StockBloom = '^t0[09]_'
+  'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'; StockBloom = '^(t0[09]|bloom0[01])_'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscene|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Attila's per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the
   # point lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w: the generated inputs lit

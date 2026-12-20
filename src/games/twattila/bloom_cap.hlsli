@@ -10,8 +10,9 @@
 float3 CapBloomSource(float3 bloom_source) {
   float luminance = dot(bloom_source, float3(0.212599993f, 0.715200007f, 0.0722000003f));
   if (luminance <= 25.f) return bloom_source;
-  float capped = (HDR >= 1.f ? 25.f + 25.f * log2(luminance / 25.f) : 25.f);
-  return bloom_source * (capped / luminance);
+  // Rendering Mode SDR: the game's cap in its own order (x 25, then / luminance), bit for bit.
+  if (HDR < 1.f) return bloom_source * 25.f / luminance;
+  return bloom_source * ((25.f + 25.f * log2(luminance / 25.f)) / luminance);
 }
 
 #endif  // SRC_TWATTILA_BLOOM_CAP_HLSLI_
