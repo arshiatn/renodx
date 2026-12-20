@@ -15,6 +15,11 @@
 # them (in every add-on that has it); every other one is byte-equal; every compile succeeds in both. dxc's shaders (the
 # helper's) are counted and left to the helper's own byte check. A shader $GateBase does not have has no bytes to compare:
 # it must be named in $NewShaders. A later change moves $GateBase to its own parent and updates both lists.
+# The gate's scope is the motion lane's files ($GateFiles): on a joined tree another lane's HLSL changes are this tree's text
+# on both sides (named in the gate's line), so only the motion lane's show. The base side compiles from a mirror of what
+# its own includes reach ($GateBase's text for the scope's changed files, this tree's for the rest): a file whose include
+# moved elsewhere (lane S03's hdr_to_screen.hlsli, 12-20) is followed where the base has it, and a shader that reaches a
+# changed file in either tree is a unit.
 # The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder). The dxbc byte gate reads every .cso of
 # the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~2 GB: the run stops
 # below 7 GB free RAM (the GPU-job floor). -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
@@ -28,6 +33,8 @@ $GateBase = '535bd2a47'
 # The readers of the motion targets (motion.hlsli: the depth's sign is the word). Not the motion shaders themselves: without
 # motion_past.hlsli they are the parked games' and stay as they were.
 $IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'aa_dlaa_finish.cs_5_0.hlsl', 'aa_taa_resolve.cs_5_0.hlsl', 'velocity_merge.cs_5_0.hlsl')
+# What the motion lane changes since $GateBase: its motion files and the three readers.
+$GateFiles = '^src/games/twattila/(motion[^/]*|aa_dlaa_prepare\.cs_5_0|aa_dlaa_finish\.cs_5_0|aa_taa_resolve\.cs_5_0)\.hlsli?$'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -52,11 +59,41 @@ foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src') -Recu
     ForEach-Object { [IO.Path]::GetFullPath((Join-Path $file.DirectoryName $_.Groups[1].Value)) })
 }
 $changed = @{}
+$others = [Collections.Generic.List[string]]::new()  # other lanes' (a joined tree)
 foreach ($path in @(& git -C $repairRoot diff --name-only $GateBase -- src | Where-Object { $_ -match '\.hlsli?$' })) {
+  if ($path -notmatch $GateFiles) { $others.Add($path); continue }
   $changed[[IO.Path]::GetFullPath((Join-Path $repairRoot $path))] = $path
 }
-if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file changed since $GateBase" }
-$added = @(& git -C $repairRoot diff --name-only --diff-filter=A $GateBase -- src | Where-Object { $_ -match '\.hlsli?$' })
+if ($LASTEXITCODE -ne 0 -or -not $changed.Count) { throw "no HLSL file of the motion lane changed since $GateBase" }
+$added = @(& git -C $repairRoot diff --name-only --diff-filter=A $GateBase -- src | Where-Object { $_ -match $GateFiles })
+# The base side's include graph: $GateBase's text where the scope changed a file (the scope's added files are not there), this
+# tree's elsewhere.
+$baseTexts = @{}
+$baseIncludes = @{}
+foreach ($path in $changed.Keys) {
+  if ($added -contains $changed[$path]) { continue }
+  $baseTexts[$path] = (& git -C $repairRoot show "${GateBase}:$($changed[$path])") -join "`n"
+  if ($LASTEXITCODE -ne 0) { throw "git show ${GateBase}:$($changed[$path]) failed" }
+  $folder = Split-Path -Parent $path
+  $baseIncludes[$path] = @($includePattern.Matches($baseTexts[$path]) | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $folder $_.Groups[1].Value)) })
+}
+# Every file `start` reaches in this tree or (-Base) in $GateBase's. An include of a file the side does not have sits in an #if
+# the compiles skip (CMAA2.hlsl's macro file): a needed one fails that side's compile below.
+function Get-IncludeClosure([string]$start, [switch]$Base) {
+  $closure = @{ $start = $true }
+  $queue = [Collections.Generic.Queue[string]]::new()
+  $queue.Enqueue($start)
+  while ($queue.Count) {
+    $from = $queue.Dequeue()
+    foreach ($included in @($(if ($Base -and $baseIncludes.ContainsKey($from)) { $baseIncludes[$from] } else { $includes[$from] }))) {
+      if (-not $included -or $closure.ContainsKey($included)) { continue }
+      if (-not $(if ($Base -and $changed.ContainsKey($included)) { $baseTexts.ContainsKey($included) } else { Test-Path -LiteralPath $included })) { continue }
+      $closure[$included] = $true
+      $queue.Enqueue($included)
+    }
+  }
+  return $closure
+}
 $addedShaders = @($added | Where-Object { $_ -match '\.hlsl$' } | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object -Unique)
 if (Compare-Object $addedShaders $NewShaders) { throw "new shaders since ${GateBase}: $($addedShaders -join ', '); named: $($NewShaders -join ', ')" }
 $units = [Collections.Generic.List[object]]::new()
@@ -67,26 +104,16 @@ foreach ($file in $includes.Keys) {
   if ($name -notmatch '\.([pcv]s)_(\d)_(\d|x)\.hlsl$' -or (Split-Path -Leaf (Split-Path -Parent $file)).StartsWith('.')) { continue }
   if ($NewShaders -contains $name) { continue }
   $stage, $major, $minor = $Matches[1], $Matches[2], $Matches[3]
-  $closure = @{ $file = $true }
-  $queue = [Collections.Generic.Queue[string]]::new()
-  $queue.Enqueue($file)
-  while ($queue.Count) {
-    foreach ($included in @($includes[$queue.Dequeue()])) {
-      # An include of a file the repository does not have sits in an #if the compiles skip (CMAA2.hlsl's macro file): a
-      # needed one fails both compiles below.
-      if ($included -and (Test-Path -LiteralPath $included) -and -not $closure.ContainsKey($included)) {
-        $closure[$included] = $true
-        $queue.Enqueue($included)
-      }
-    }
-  }
-  if (-not @($closure.Keys | Where-Object { $changed.ContainsKey($_) }).Count) { continue }
+  $closure = Get-IncludeClosure $file
+  $baseClosure = Get-IncludeClosure $file -Base
+  if (-not @(@($closure.Keys) + @($baseClosure.Keys) | Where-Object { $changed.ContainsKey($_) }).Count) { continue }
   if ([int]$major -ge 6 -or $minor -eq 'x') { ++$dxcShaders; continue }
   $units.Add([pscustomobject]@{ File = $file; Target = "${stage}_${major}_${minor}"; Major = $major; Minor = $minor })
-  foreach ($path in $closure.Keys) { $mirrored[$path] = $true }
+  foreach ($path in $baseClosure.Keys) { $mirrored[$path] = $true }
 }
 $addons = @($units | ForEach-Object { ($_.File.Substring($repairRoot.Length + 1) -split '\\')[2] } | Sort-Object -Unique)
-"byte gate H: $($units.Count) shaders in $($addons.Count) add-ons reach the $($changed.Count) changed files ($(@($changed.Values) -join ', ')); $dxcShaders dxc shaders do too, not compiled here"
+"byte gate H: $($units.Count) shaders in $($addons.Count) add-ons reach the $($changed.Count) changed files ($(@($changed.Values) -join ', ')); $dxcShaders dxc shaders do too, not compiled here; the base side's mirror $($mirrored.Count) files, $(@($mirrored.Keys | Where-Object { $baseTexts.ContainsKey($_) }).Count) of them ${GateBase}'s"
+"  other lanes' HLSL changes, this tree's on both sides: $(if ($others.Count) { $others -join ', ' } else { 'none' })"
 $fxc = Join-Path $repairRoot 'bin\fxc.exe'
 if (-not (Test-Path -LiteralPath $fxc)) { throw "no $fxc" }
 
@@ -106,7 +133,7 @@ $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedVa
 if ($free -lt 7168) { throw "only $free MB free RAM (7168 needed)" }
 "free RAM $free MB"
 
-# Byte gate H's base side: every file its shaders reach, from $GateBase where it changed, else this tree's (the same bytes).
+# Byte gate H's base side: every file its shaders reach there, from $GateBase where the scope changed it, else this tree's.
 $gateSource = Join-Path $testBuild 'gate_src'
 $gateRoot = Join-Path $testBuild 'gate_cso'
 $baseRoot = Join-Path $testBuild 'base_src'
@@ -115,16 +142,10 @@ foreach ($folder in @($gateSource, $gateRoot, $baseRoot, $taaBaseRoot)) {
   if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
 foreach ($path in $mirrored.Keys) {
-  if ($added -contains $changed[$path]) { continue }  # an include the base does not have: its compile fails if it needs it
   $copy = Join-Path $gateSource $path.Substring($repairRoot.Length + 1)
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $copy) | Out-Null
-  if ($changed.ContainsKey($path)) {
-    $baseText = (& git -C $repairRoot show "${GateBase}:$($changed[$path])") -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "git show ${GateBase}:$($changed[$path]) failed" }
-    $treeIncludes = @($includePattern.Matches([IO.File]::ReadAllText($path)) | ForEach-Object { $_.Groups[1].Value })
-    $gone = @($includePattern.Matches($baseText) | ForEach-Object { $_.Groups[1].Value } | Where-Object { $treeIncludes -notcontains $_ })
-    if ($gone.Count) { throw "$path lost includes since ${GateBase} ($($gone -join ', ')): byte gate H's mirror would miss them" }
-    [IO.File]::WriteAllText($copy, $baseText + "`n")
+  if ($baseTexts.ContainsKey($path)) {
+    [IO.File]::WriteAllText($copy, $baseTexts[$path] + "`n")
   } else {
     Copy-Item -LiteralPath $path -Destination $copy
   }
