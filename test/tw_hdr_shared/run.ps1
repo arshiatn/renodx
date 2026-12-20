@@ -1,5 +1,5 @@
-# The Total War add-ons' shared HDR code (src/games/twattila: psycho31.hlsli, bloom_filter.hlsli, psycho35_settings.hpp) on
-# the GPU (tests.cpp), compiled with the build's flags. amd64.
+# The Total War add-ons' shared HDR code (src/games/twattila: psycho31.hlsli, frame_gamma.hlsli, swap_chain_proxy.hlsli,
+# bloom_filter.hlsli, psycho35_settings.hpp) on the GPU (tests.cpp), compiled with the build's flags. amd64.
 # -Step build: the shaders and the exe alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the
 # exe -Step build made, run alone; default both. The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock
 # file; '' = the default gpu_job.lock ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock.
@@ -14,6 +14,7 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $v31 = Join-Path $testBuild 'v31.cso'
 $control = Join-Path $testBuild 'v31_control.cso'
 $withoutFit = Join-Path $testBuild 'v31_without_fit.cso'
+$proxy = Join-Path $testBuild 'proxy.cso'
 $bloom = Join-Path $testBuild 'bloom.cso'
 
 if ($Step -ne 'run') {
@@ -29,7 +30,8 @@ if ($Step -ne 'run') {
   # The build's flags (CMakeLists.txt): fxc, shader model 5.0, NDEBUG, /Gec, /O3, /Qstrip_reflect.
   $fxc = Join-Path $repairRoot 'bin\fxc.exe'
   foreach ($build in @(@($v31, 'v31', @()), @($control, 'v31', @('/D', 'CONTROL', '/I', $testBuild)),
-                       @($withoutFit, 'v31', @('/D', 'WITHOUT_FIT', '/I', $testBuild)), @($bloom, 'bloom', @()))) {
+                       @($withoutFit, 'v31', @('/D', 'WITHOUT_FIT', '/I', $testBuild)), @($proxy, 'proxy', @()),
+                       @($bloom, 'bloom', @()))) {
     # fxc's warnings go to stderr: not errors here (the exit code is).
     $ErrorActionPreference = 'Continue'
     & $fxc (Join-Path $testRoot 'shared_hdr.hlsl') /T cs_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /Qstrip_reflect @($build[2]) /E $build[1] /Fo $build[0] 2>$null | Out-Null
@@ -63,7 +65,7 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'hdr_shared.exe') $v31 $control $withoutFit $bloom
+  & (Join-Path $testBuild 'hdr_shared.exe') $v31 $control $withoutFit $proxy $bloom
   if ($LASTEXITCODE -ne 0) { throw 'Shared HDR test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

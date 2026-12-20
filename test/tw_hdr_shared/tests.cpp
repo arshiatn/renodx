@@ -1,11 +1,13 @@
 // The Total War add-ons' shared HDR code (src/games/twattila) as fxc compiles it with the build's flags (shared_hdr.hlsl).
-// Bars set before the first run (12-20):
+// Bars set before the first run (12-20); the 1e-5 of part 2 was set after it:
 // 1. PsychoV31's Gamut Compression (R-2336 S3) over a grid of BT.709 colours (-0.5 - 100 a channel) x 6 slider sets: at 0
 //    and at 1 (the default) every output bit the old code's (the control: any value above 0 fits the whole way).
 // 2. Between them the slider blends: how far a colour stays outside the target gamut (its most negative channel over its
 //    largest, in the target's primaries) falls by at most 5 % at slider 0.01 and never rises by more than 0.001 from one
 //    value to the next, for every colour more than 1 % outside at 0. The control must miss the first (over 90 % gone).
-//    Printed: how many colours the change moves at each value, the largest move, and the largest in HDR10 codes as shown.
+//    Printed, as the display gets them (HdrToFrame, then the swap chain proxy's own pass): how many colours the change moves
+//    by more than 0.001 of Paper White at each value (the pass's PQ in single precision is off by up to 0.0005), the largest
+//    move in a channel, on HDR10 in 10-bit codes too.
 //    First run (12-20): 20.13 % at 0.01. The slider also drives PsychoV31's own compression (custom_psychotm_test31, upstream's
 //    code), which runs before the fit and is not this check's subject. So the 5 % is now measured from V31's output at the
 //    same slider without the fit (the third shader), whose own share is printed beside it; and the blend is checked itself:
@@ -13,7 +15,7 @@
 // 3. The bloom's tap (R-2337d S12): Rendering Mode SDR the game's own (every bit of its sampler's), the HDR modes the
 //    cubic B-spline's every bit. Control: the cubic one, which SDR read before, must differ from the game's tap.
 // 4. PsychoV35's presets (R-2336 N7): Defaults gives the 13 values it gave when they were written out beside the rows.
-// hdr_shared.exe <v31 cso> <v31 control cso> <v31 without the fit cso> <bloom cso>; exit code 0 when every check holds.
+// hdr_shared.exe <v31 cso> <v31 control cso> <v31 without the fit cso> <proxy cso> <bloom cso>; exit code 0 when every check holds.
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -83,7 +85,7 @@ static std::vector<Float4> Run(const std::filesystem::path& path, const ShaderIn
   context->ClearState();
   context->CSSetShader(shader.Get(), nullptr, 0);
   context->CSSetConstantBuffers(13, 1, constant_buffer.GetAddressOf());
-  ID3D11ShaderResourceView* const views[] = {input_view.Get(), texture};
+  ID3D11ShaderResourceView* const views[] = {texture, input_view.Get()};
   context->CSSetShaderResources(0, 2, views);
   context->CSSetSamplers(0, 1, &sampler);
   context->CSSetUnorderedAccessViews(0, 1, output_view.GetAddressOf(), nullptr);
@@ -99,6 +101,26 @@ static std::vector<Float4> Run(const std::filesystem::path& path, const ShaderIn
   std::memcpy(results.data(), mapped.pData, output_bytes);
   context->Unmap(staging.Get(), 0);
   return results;
+}
+
+static ComPtr<ID3D11ShaderResourceView> FloatTexture(UINT width, UINT height, const std::vector<Float4>& texels) {
+  const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init = {texels.data(), width * static_cast<UINT>(sizeof(Float4)), 0};
+  ComPtr<ID3D11Texture2D> texture;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)));
+  ComPtr<ID3D11ShaderResourceView> view;
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+  return view;
+}
+
+static ComPtr<ID3D11SamplerState> ClampSampler(D3D11_FILTER filter) {
+  D3D11_SAMPLER_DESC desc = {};
+  desc.Filter = filter;
+  desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  desc.MaxLOD = D3D11_FLOAT32_MAX;
+  ComPtr<ID3D11SamplerState> sampler;
+  REQUIRE(SUCCEEDED(device->CreateSamplerState(&desc, &sampler)));
+  return sampler;
 }
 
 static int DifferentBits(const std::vector<Float4>& a, const std::vector<Float4>& b) {
@@ -128,18 +150,15 @@ static float Outside(const Matrix& to_target, const Float4& color) {
   return (largest > 0.f) ? std::max(0.f, -std::min({target[0], target[1], target[2]})) / largest : 0.f;
 }
 
-// The swap chain proxy's HDR10 code (10 bits) of a tone mapped colour (1 = Paper White), at 203 nits: BT.2020, below 0 clipped.
-static Float3 Hdr10Codes(const Float4& color) {
-  Float3 codes = Multiply(BT709_TO_BT2020, color);
-  for (float& code : codes) {
-    const double y = std::pow(std::clamp(double(code) * 203. / 10000., 0., 1.), 0.1593017578125);
-    code = float(1023. * std::pow((0.8359375 + 18.8515625 * y) / (1. + 18.6875 * y), 78.84375));
-  }
-  return codes;
+// The light the display makes of the proxy's value, 1 = Paper White: PQ (SMPTE ST 2084) at 203 nits, Output SDR gamma 2.2.
+static double Light(double value, bool sdr) {
+  if (sdr) return std::pow(value, 2.2);
+  const double root = std::pow(value, 1. / 78.84375);
+  return std::pow(std::max(root - 0.8359375, 0.) / (18.8515625 - 18.6875 * root), 1. / 0.1593017578125) * 10000. / 203.;
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(argc >= 5);
+  REQUIRE(argc >= 6);
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
 
   // 1, 2. PsychoV31's Gamut Compression.
@@ -166,7 +185,10 @@ int main(int argc, char** argv) {
     ShaderInjectData settings;
     Matrix to_target;
   };
-  std::vector<Set> sets = {{"V31's rows at their defaults", base, BT709_TO_BT2020}};
+  ShaderInjectData shipped = base;  // addon.cpp's defaults
+  shipped.v31_highlight_saturation = 0.7f;
+  shipped.v31_highlight_hue_shift = 0.04f;
+  std::vector<Set> sets = {{"V31's rows at their defaults", shipped, BT709_TO_BT2020}};
   ShaderInjectData shifted = base;
   shifted.v31_highlight_hue_shift = 1.f;
   shifted.v31_highlight_saturation_shift = 1.f;
@@ -184,6 +206,24 @@ int main(int argc, char** argv) {
   sdr.swap_chain_encoding = 2.f;
   sets.push_back({"both shifts 1, Output SDR", sdr, BT709});
 
+  // ApplyPsychoV31's colours, and what the proxy makes of their frame, each a texel.
+  std::vector<Float4> texel_centres(colours.size());
+  for (size_t i = 0; i < colours.size(); ++i) texel_centres[i] = {(i + 0.5f) / colours.size(), 0.5f, 0.f, 0.f};
+  const ComPtr<ID3D11SamplerState> point_sampler = ClampSampler(D3D11_FILTER_MIN_MAG_MIP_POINT);
+  struct Drawn {
+    std::vector<Float4> tone_mapped, shown;
+  };
+  const auto draw = [&](const char* shader, const ShaderInjectData& settings) {
+    const std::vector<Float4> both = Run(shader, settings, colours, 2, nullptr, nullptr);
+    Drawn drawn;
+    std::vector<Float4> frame;
+    for (size_t i = 0; i < colours.size(); ++i) {
+      drawn.tone_mapped.push_back(both[i * 2]);
+      frame.push_back(both[i * 2 + 1]);
+    }
+    drawn.shown = Run(argv[4], settings, texel_centres, 1, FloatTexture(static_cast<UINT>(colours.size()), 1, frame).Get(), point_sampler.Get());
+    return drawn;
+  };
   constexpr std::array<float, 7> STRENGTHS = {0.f, 0.01f, 0.25f, 0.5f, 0.75f, 0.99f, 1.f};
   float worst_lost = 0.f;
   float worst_lost_whole = 0.f;
@@ -198,9 +238,11 @@ int main(int argc, char** argv) {
     for (const float strength : STRENGTHS) {
       ShaderInjectData settings = set.settings;
       settings.v31_gamut_compression = strength;
-      ours.push_back(Run(argv[1], settings, colours, 1, nullptr, nullptr));
-      const std::vector<Float4> control = Run(argv[2], settings, colours, 1, nullptr, nullptr);
-      const std::vector<Float4> without_fit = Run(argv[3], settings, colours, 1, nullptr, nullptr);
+      const Drawn now = draw(argv[1], settings);
+      const Drawn before = draw(argv[2], settings);
+      ours.push_back(now.tone_mapped);
+      const std::vector<Float4>& control = before.tone_mapped;
+      const std::vector<Float4> without_fit = draw(argv[3], settings).tone_mapped;
       for (size_t i = 0; i < colours.size(); ++i) {
         for (int c = 0; c < 3; ++c) {
           const double expected = double(strength) * control[i][c] + (1. - strength) * without_fit[i][c];
@@ -209,26 +251,28 @@ int main(int argc, char** argv) {
         }
       }
       if (strength == 0.f || strength == 1.f) {
-        const int different = DifferentBits(ours.back(), control);
+        const int different = DifferentBits(ours.back(), control) + DifferentBits(now.shown, before.shown);
         std::printf("   slider %.0f: %d colours differ from the old code's bits\n", strength, different);
         CHECK(different == 0);
       } else {
         int moved = 0;
-        float worst = 0.f;
-        float worst_codes = 0.f;
+        double worst = 0.;
+        double worst_codes = 0.;
+        const bool sdr_output = settings.swap_chain_encoding == 2.f;
         for (size_t i = 0; i < colours.size(); ++i) {
-          const Float3 shown = Hdr10Codes(ours.back()[i]);
-          const Float3 control_shown = Hdr10Codes(control[i]);
-          float difference = 0.f;
+          double difference = 0.;
           for (int c = 0; c < 3; ++c) {
-            difference = std::max(difference, std::abs(ours.back()[i][c] - control[i][c]));
-            worst_codes = std::max(worst_codes, std::abs(shown[c] - control_shown[c]));
+            const double ours_value = now.shown[i][c];
+            const double control_value = before.shown[i][c];
+            difference = std::max(difference, std::abs(Light(ours_value, sdr_output) - Light(control_value, sdr_output)));
+            worst_codes = std::max(worst_codes, 1023. * std::abs(ours_value - control_value));
           }
-          moved += (difference > 1e-5f);
+          moved += (difference > 1e-3);
           worst = std::max(worst, difference);
         }
-        std::printf("   slider %.2f: %d colours move, at most %.3f of Paper White in a BT.709 channel, %.1f HDR10 codes as shown\n", strength,
-                    moved, worst, worst_codes);
+        std::printf("   slider %.2f: %d colours shown move by over 0.001, at most %.4f of Paper White in a channel", strength, moved, worst);
+        if (!sdr_output) std::printf(", %.1f of 1023 HDR10 codes", worst_codes);
+        std::printf("\n");
       }
       for (const Float4& color : ours.back()) REQUIRE(std::isfinite(color[0]) && std::isfinite(color[1]) && std::isfinite(color[2]));
       if (strength == 0.01f) {
@@ -268,24 +312,14 @@ int main(int argc, char** argv) {
   std::uniform_real_distribution<float> unit(0.f, 1.f);
   std::vector<Float4> texels(WIDTH * HEIGHT);
   for (Float4& texel : texels) texel = {std::pow(unit(random), 8.f) * 150.f, std::pow(unit(random), 8.f) * 150.f, std::pow(unit(random), 8.f) * 150.f, unit(random)};
-  const D3D11_TEXTURE2D_DESC texture_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA texture_init = {texels.data(), WIDTH * sizeof(Float4), 0};
-  ComPtr<ID3D11Texture2D> texture;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&texture_desc, &texture_init, &texture)));
-  ComPtr<ID3D11ShaderResourceView> texture_view;
-  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &texture_view)));
-  D3D11_SAMPLER_DESC sampler_desc = {};
-  sampler_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-  sampler_desc.AddressU = sampler_desc.AddressV = sampler_desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-  sampler_desc.MaxLOD = D3D11_FLOAT32_MAX;
-  ComPtr<ID3D11SamplerState> sampler;
-  REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, &sampler)));
+  const ComPtr<ID3D11ShaderResourceView> bloom = FloatTexture(WIDTH, HEIGHT, texels);
+  const ComPtr<ID3D11SamplerState> linear_sampler = ClampSampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR);
   std::vector<Float4> positions(4096);
   for (Float4& position : positions) position = {unit(random), unit(random), 0.f, 0.f};
   for (const float mode : {0.f, 1.f, 2.f, 3.f}) {
     ShaderInjectData settings = base;
     settings.hdr = mode;
-    const std::vector<Float4> taps = Run(argv[4], settings, positions, 3, texture_view.Get(), sampler.Get());
+    const std::vector<Float4> taps = Run(argv[5], settings, positions, 3, bloom.Get(), linear_sampler.Get());
     int wrong = 0;
     int apart = 0;
     float worst = 0.f;
