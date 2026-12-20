@@ -264,12 +264,12 @@ static float4 motion_draw_times = motion_times;
 #define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z
 #define MOTION_STORED_DEPTH(clip, depth) (((clip).z < 0.f) ? -(depth) : (((clip).z == 0.f) ? 0.f : (depth)))
 
-// The motion's sums, from the eye, as NVIDIA takes its cameras' (Streamline sl_matrix_helpers.h:135-170) [OURS: for the draws'
-// places too. NVIDIA's samples (Donut motion_vectors_ps.hlsl, RTXDI GetMotionVector) multiply absolute
-// places with the cameras' rows, near the world's origin. Attila's battles are fought 900 m from it (a recording's eye:
+// The motion's sums, from the eye, as NVIDIA takes its cameras' (Streamline sl_matrix_helpers.h:135-170) and its places
+// [NV: NRD-Sample NRDSample.cpp:34 CAMERA_RELATIVE: the sample's places are the camera's, its GetMotion (Shared.hlsli:329)
+// takes them]. Absolute places would not do here: Attila's battles are fought 900 m from the origin (a recording's eye:
 // -812.8, 92.4, 424.2), where such a sum is rounded by up to 6e-5 m a term: 15 to 19 % of a surface 3 to 30 m away
 // above 1e-2 pixels and up to 0.096 (the bar: 0.1 %), 11 to 19 % with the same jitter in both frames' rows; from the eye none, up to
-// 0.0055 (tw_motion_rigid T-FAR).]
+// 7.5e-4 (tw_motion_rigid T-FAR).
 // So the eye comes off a place first (exact for two floats that near; off a rigid object's rows before its vertex is placed), and the
 // rows' last elements are what they give at the eye (object_motion.hpp, in double).
 float4 MotionClip(float4 rows[4], float4 from_eye)
