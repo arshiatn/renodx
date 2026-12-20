@@ -1308,9 +1308,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = key, .section = section, .shown = more_gtvbao});
     }
     page.Take({.match = "ssao_exact_depth", .section = section, .shown = more_gtvbao, .only_some_games = true});
-    for (const auto* key : {"ssao_temporal", "ssao_edge_fix", "ssao_denoise"}) {
-      page.Take({.match = key, .section = section, .shown = more_gtvbao});
-    }
+    // Temporal Edge Fix: the games whose AO history is ao_filter.hpp's alone (lighting_settings.hpp).
+    page.Take({.match = "ssao_temporal", .section = section, .shown = more_gtvbao});
+    page.Take({.match = "ssao_edge_fix", .section = section, .shown = more_gtvbao, .only_some_games = true});
+    page.Take({.match = "ssao_denoise", .section = section, .shown = more_gtvbao});
     page.Add(EmptyLine(section));
   }
 
