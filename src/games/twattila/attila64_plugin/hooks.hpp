@@ -2149,7 +2149,7 @@ static ATTILA64_GAME_CALL uintptr_t LightDefinitionEntry(uint8_t* node, uintptr_
 
 // ROW_SOLDIER_ID: the submit of one soldier's drawing, on one of the game's worker threads. The row works with its
 // memory, while the add-on wants it or the log still takes rows. Then the instances the game adds inside the call are
-// this soldier's (SkinnedAddEntry), and after it the soldier's movement and its sprite's key are kept.
+// this soldier's (SkinnedAddEntry, RigidPartHandler), and after it the soldier's movement and its sprite's key are kept.
 // The thread's outer submit is put back, not cleared [OURS: a worker thread that waits inside a submit may run another
 // one].
 static ATTILA64_GAME_CALL void SoldierSubmitEntry(const uint8_t* display, const void* soldier, const uint8_t* record,
@@ -2181,6 +2181,35 @@ static ATTILA64_GAME_CALL void SkinnedAddEntry(const void* mesh, const void* han
   }
   [[clang::musttail]] return reinterpret_cast<SkinnedAddFn>(originals[LABEL_SKINNED_ADD_ENTRY])(
       mesh, handle, bones, bone_rows, rows, clip, params, flag);
+}
+
+// The mesh classes whose add copies the 48 bytes of the rows into its instance bit for bit (read in the game's code:
+// standard, terrain blend, unlit, tiled dirt map, ambient occlusion, decal, decal with dirt map, dirt map, rope,
+// vertex cloth, collision). Not keyed: the projected decal's add (it reads the rows as single floats and rearranges
+// them), the texture blend's (the translation only), and the classes not read. The weighted meshes' add calls the
+// skinned add, which keys them (SkinnedAddEntry).
+inline constexpr auto RIGID_PART_ADDS = std::to_array<uint64_t>(
+    {0x3406c30, 0x3407e60, 0x34085b0, 0x3408de0, 0x3409820, 0x340a2f0, 0x340aed0, 0x340bb90, 0x3414740, 0x34167b0, 0x341dd40});
+// Where the final rows stand in the rigid model add's frame, from the game's rsp at both sites.
+inline constexpr uintptr_t RIGID_PART_ROWS = 0x250;
+
+// ROW_SOLDIER_ID: a rigid part of a model is added. The rigid model add hands each of its meshes the rows it computed
+// for that mesh (the model's, by the part's override or the mesh's pivot); both sites stand right before those two
+// calls: the mesh in rdi, its class's add in rax, the 12 final row floats at the game's rsp + RIGID_PART_ROWS (the call
+// hands them over in rdx). Inside a soldier's submit on this thread they are the soldier's part (a soldier's model add
+// runs on its submit's thread, elf_sites_test); a part added outside one gets no key. The two sites are a refusal
+// group of their own (sites.h): with one of them refused the soldiers keep their identity without their rigid parts
+// (soldier_id::state.rigid_parts). It reads the registers and writes none.
+template <SiteLabel LABEL>
+static ATTILA64_GAME_CALL void RigidPartHandler(trampoline::MidContext* context) noexcept {
+  LogFirstCall(LABEL);
+  if (soldier_id::open_submit == nullptr || !soldier_id::state.rigid_parts
+      || std::ranges::find(RIGID_PART_ADDS, context->rax) == RIGID_PART_ADDS.end()) {
+    return;
+  }
+  soldier_id::AddInstance(soldier_id::open_submit, reinterpret_cast<const void*>(context->rdi),
+                          reinterpret_cast<const float*>(reinterpret_cast<uintptr_t>(context) + sizeof(*context)
+                                                         + trampoline::RED_ZONE + RIGID_PART_ROWS));
 }
 
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
@@ -2216,10 +2245,13 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_LIGHT_DEFINITION_ENTRY] = reinterpret_cast<void*>(&LightDefinitionEntry);
   hooks[LABEL_SOLDIER_SUBMIT_ENTRY] = reinterpret_cast<void*>(&SoldierSubmitEntry);
   hooks[LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(&SkinnedAddEntry);
+  hooks[LABEL_RIGID_PART_ADD_1] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_1>);
+  hooks[LABEL_RIGID_PART_ADD_2] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_2>);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while a bit of `mask` is set in *word (the sprite site's
-// scales in scales_active; the hand-over points' switches in core_wanted, so each stub is its point's live switch).
+// scales in scales_active; the hand-over points' switches in core_wanted, so each stub is its point's live switch; the
+// rigid parts' the soldier identity row's bit in hooks_wanted, so a battle without the add-on's motion pays nothing).
 struct MidGate {
   const std::atomic<uint32_t>* word = nullptr;
   uint32_t mask = 0;
@@ -2229,6 +2261,8 @@ static constexpr std::array<MidGate, LABEL_COUNT> MID_SITE_GATES = [] {
   gates[LABEL_SPRITE_DISTANCE] = {.word = &block.scales_active, .mask = SPRITE_SCALES};
   gates[POINT_LABELS[0]] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT};
   gates[POINT_LABELS[1]] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT_2};
+  gates[LABEL_RIGID_PART_ADD_1] = {.word = &block.hooks_wanted, .mask = RowBit(ROW_SOLDIER_ID)};
+  gates[LABEL_RIGID_PART_ADD_2] = {.word = &block.hooks_wanted, .mask = RowBit(ROW_SOLDIER_ID)};
   return gates;
 }();
 

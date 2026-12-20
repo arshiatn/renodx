@@ -113,13 +113,15 @@ static_assert(std::ranges::all_of(SITES, [](const Site& data) {
   return data.kind != SITE_DATA || std::ranges::count(SITES, data.row, &Site::row) == 1;
 }), "a data site's row has no other site");
 // main.cpp's init keeps a group's first refusal under its lead's label. Every row but the game code row is one group,
-// so their sites still go in whole or not at all.
+// so their sites still go in whole or not at all; but for the soldier identity row's rigid parts, a group of their own
+// whose refusal leaves the row in (main.cpp refuse_site).
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   const Site& lead = SITES[site.group];
   const Site& row_first = *std::ranges::find(SITES, site.row, &Site::row);
   return lead.group == lead.label && lead.row == site.row && lead.label <= site.label
-         && (site.row == ROW_GAME_CODE || site.group == row_first.label);
-}), "each site's group is led by its first site, of the same row; only the game code row has more than one group");
+         && (site.row == ROW_GAME_CODE || site.group == row_first.label || site.group == LABEL_RIGID_PART_ADD_1);
+}), "each site's group is led by its first site, of the same row; only the game code row has more than one group, and "
+    "the soldier identity row its rigid parts' group");
 // The kinds whose sites stand on held game code (sites.h HELD_RANGES); the generator's HELD_KINDS is its twin. The
 // held-range assert, init's check loop and game start's held loop all ask it, so the three cannot differ.
 [[nodiscard]] constexpr bool StandsOnHeldCode(const Site& site) {

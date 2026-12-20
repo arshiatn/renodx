@@ -14,7 +14,9 @@
 //   soldier drawn in both by the same object, and "not known" for each other one: 100 %, the game's forced pose among
 //   them (the record written before the display's loop, after it, or both), a teleport and a recycled index;
 // - the hand-over comes before the frame's first view of any kind is drawn; a submit behind it reads "not known";
-// - every call reaches the game's functions with its arguments, and the hooks change no byte of the game's memory;
+// - every call reaches the game's functions with its arguments, and the hooks change no byte of the game's memory nor
+//   a register of the rigid model add; its rigid parts are keyed like the skinned ones (a crew's two of one mesh are
+//   parts 0 and 1), but for a class that changes the rows, a part outside a submit and the parts' group out;
 // - the key on the CPU is the key in the shader: 100 % of 100,000 rows, -0 and denormals among them (WARP, in software).
 // Controls, each must fail: the index shifted by one; the part counted per add; a table read without its stamp; the
 // movement read from the game's record (the form before this round); a hand-over that waits for the main view.
@@ -144,7 +146,12 @@ struct Instance {
   const void* mesh = nullptr;
   std::array<float, 12> rows = {};
   uint32_t part = 0;
+  uint64_t rigid_class = 0;  // the mesh class's add of a rigid part; 0: a skinned one
+  bool keyed = true;
 };
+// A class whose add keeps the rows, and one that rearranges them (not keyed).
+constexpr uint64_t RIGID_KEEPS = RIGID_PART_ADDS[0];
+constexpr uint64_t RIGID_REARRANGES = 0x3461510;
 struct Instances {
   std::array<Instance, 16> list;
   uint32_t count = 0;
@@ -188,6 +195,18 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
   for (uint32_t mesh = 0; mesh < ((detail == 1) ? 3u : 1u); ++mesh) {
     add(model + mesh, RowsOf(place, turn, 0.f), 0);
   }
+  // Rigid parts: a shield on one soldier in nine, a projected decal on one in 17 (not keyed), and on an engine's crew
+  // man (one in 100) the engine's two wheels, one mesh.
+  const auto add_rigid = [&instances](uint32_t mesh, const std::array<float, 12>& rows, uint32_t part, uint64_t rigid_class) {
+    instances.list[instances.count++] = {.mesh = &meshes[mesh], .rows = rows, .part = part, .rigid_class = rigid_class,
+                                         .keyed = (rigid_class != RIGID_REARRANGES)};
+  };
+  if (soldier % 9u == 4u) add_rigid(40, RowsOf(place, turn, 0.2f), 0, RIGID_KEEPS);
+  if (soldier % 17u == 3u) add_rigid(41, RowsOf(place, turn, 0.7f), 0, RIGID_REARRANGES);
+  if (soldier % 100u == 23u) {
+    add_rigid(42, RowsOf(place, turn, 1.5f), 0, RIGID_PART_ADDS[5]);
+    add_rigid(42, RowsOf(place, turn + 0.5f, 1.5f), 1, RIGID_PART_ADDS[5]);
+  }
   return instances;
 }
 
@@ -216,6 +235,29 @@ ATTILA64_GAME_CALL void GameAdd(const void* mesh, const void* handle, void* bone
 volatile SkinnedAddFn add_hook = reinterpret_cast<SkinnedAddFn>(&SkinnedAddEntry);
 volatile SoldierSubmitFn submit_hook = reinterpret_cast<SoldierSubmitFn>(&SoldierSubmitEntry);
 volatile ViewDrawFn view_hook = reinterpret_cast<ViewDrawFn>(&ViewDrawEntry);
+volatile trampoline::MidHandler rigid_hooks[2] = {&RigidPartHandler<LABEL_RIGID_PART_ADD_1>,
+                                                  &RigidPartHandler<LABEL_RIGID_PART_ADD_2>};
+
+// The rigid model add's frame as its two sites see it: the context the stub pushes under the game's rsp, and the rows
+// at the game's rsp + RIGID_PART_ROWS.
+struct RigidFrame {
+  trampoline::MidContext context;
+  std::array<uint8_t, trampoline::RED_ZONE + RIGID_PART_ROWS> between;
+  std::array<float, 12> rows;
+};
+static_assert(offsetof(RigidFrame, rows) == sizeof(trampoline::MidContext) + trampoline::RED_ZONE + RIGID_PART_ROWS);
+// A rigid part through one of the two sites' handlers; false: the handler changed a byte of the frame.
+bool AddRigid(const Instance& instance, uint32_t site) {
+  thread_local RigidFrame frame;
+  frame = {};
+  frame.context.rdi = reinterpret_cast<uintptr_t>(instance.mesh);
+  frame.context.rax = instance.rigid_class;
+  frame.context.rdx = 0x1111;  // the first site's rdx is not the rows yet
+  frame.rows = instance.rows;
+  const RigidFrame before = frame;
+  rigid_hooks[site % 2u](&frame.context);
+  return std::memcmp(&before, &frame, sizeof(frame)) == 0;
+}
 
 ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, const uint8_t* record, uintptr_t handle,
                                    const float* first, const float* second, float third, float fourth,
@@ -246,6 +288,10 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, 
   }
   const Instances instances = InstancesOf(index, place, game.time);
   for (uint32_t added = 0; added < instances.count; ++added) {
+    if (instances.list[added].rigid_class != 0) {
+      if (!AddRigid(instances.list[added], added)) arguments_ok.store(false);
+      continue;
+    }
     add_hook(instances.list[added].mesh, handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2,
              instances.list[added].rows.data(), clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
     if (added == 0 && inside_submit != nullptr) inside_submit(index);
@@ -387,6 +433,8 @@ struct Seen {
   uint64_t moves = 0, moves_wrong = 0;
   uint64_t known = 0;
   uint64_t old_form_wrong = 0;  // CONTROL: the movement read from the record
+  uint64_t rigid = 0, rigid_found = 0, crew_second = 0;  // rigid parts keyed, found right, a crew's second ones found
+  uint64_t unkeyed_found = 0;   // parts of a class that changes the rows, found
   uint64_t late_calls = 0;      // hand-overs behind a view's draw of their frame
   uint64_t shadow_calls = 0;    // hand-overs in a shadow map's view
   uint64_t shifted_right = 0;   // CONTROL: names the next soldier
@@ -423,7 +471,15 @@ void OnSoldierMoves(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slo
     for (uint32_t added = 0; added < instances.count; ++added) {
       const Instance& instance = instances.list[added];
       const uint32_t who = SoldierFind(keys, key_slots, frame, KeyOfRows(instance.rows));
+      if (!instance.keyed) {
+        seen.unkeyed_found += ((who != 0) ? 1u : 0u);
+        continue;
+      }
       ++seen.models;
+      seen.rigid += ((instance.rigid_class != 0) ? 1u : 0u);
+      seen.rigid_found +=
+          ((instance.rigid_class != 0 && who == ((soldier + 1u) | (instance.part << SOLDIER_INDEX_BITS))) ? 1u : 0u);
+      seen.crew_second += ((instance.rigid_class != 0 && instance.part == 1u && who != 0) ? 1u : 0u);
       const bool first_of_rows = std::ranges::none_of(instances.list.begin(), instances.list.begin() + added,
                                                       [&](const Instance& other) { return other.rows == instance.rows; });
       if (who == 0) {
@@ -478,7 +534,8 @@ void PrintSeen(const char* name) {
 }
 // The bars of a run.
 bool BarsHold() {
-  return seen.calls != 0 && seen.wrong == 0 && seen.moves != 0 && seen.moves_wrong == 0 && seen.shape_ok
+  return seen.calls != 0 && seen.wrong == 0 && seen.moves != 0 && seen.moves_wrong == 0 && seen.unkeyed_found == 0
+         && seen.shape_ok
          && seen.numbers_rise && seen.zero_stamps == 0 && seen.late_calls == 0
          && seen.models_found * 1000 >= seen.models * 999 && seen.sprites_found * 1000 >= seen.sprites * 999;
 }
@@ -743,8 +800,17 @@ int wmain(int argc, wchar_t** argv) {
     Expect(ROW_SOLDIER_ID == 24 && ROW_COUNT == 25 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_ID]) == L"SoldierId"
                && (ROWS_OFF_BY_DEFAULT & RowBit(ROW_SOLDIER_ID)) != 0 && SITES[LABEL_SOLDIER_SUBMIT_ENTRY].address == 0xa56ad0
                && SITES[LABEL_SKINNED_ADD_ENTRY].address == 0x34185f0
-               && SITES[LABEL_SKINNED_ADD_ENTRY].group == LABEL_SOLDIER_SUBMIT_ENTRY,
-           "the row, its key, off by default, and its two sites in one group");
+               && SITES[LABEL_SKINNED_ADD_ENTRY].group == LABEL_SOLDIER_SUBMIT_ENTRY
+               && SITES[LABEL_RIGID_PART_ADD_1].address == 0x33f3445 && SITES[LABEL_RIGID_PART_ADD_2].address == 0x33f3bc2
+               && SITES[LABEL_RIGID_PART_ADD_1].kind == SITE_MID && SITES[LABEL_RIGID_PART_ADD_2].kind == SITE_MID
+               && SITES[LABEL_RIGID_PART_ADD_1].group == LABEL_RIGID_PART_ADD_1
+               && SITES[LABEL_RIGID_PART_ADD_2].group == LABEL_RIGID_PART_ADD_1
+               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_1].word == &block.hooks_wanted
+               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_2].word == &block.hooks_wanted
+               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_1].mask == RowBit(ROW_SOLDIER_ID)
+               && MID_SITE_GATES[LABEL_RIGID_PART_ADD_2].mask == RowBit(ROW_SOLDIER_ID),
+           "the row, its key, off by default, its two sites in one group, its two rigid part sites in another, gated by "
+           "the add-on's bit");
   }
   RunShaderChecks();
 
@@ -755,6 +821,7 @@ int wmain(int argc, wchar_t** argv) {
   // The plugin's memory, as main.cpp commits it.
   soldier_id::UseMemory(static_cast<uint8_t*>(
       VirtualAlloc(nullptr, soldier_id::MEMORY_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
+  soldier_id::state.rigid_parts = true;
   Submit(107);
   DrawView();
   Expect(arguments_ok.load() && game_submits.load() == 2 && game_adds.load() != 0 && game_view_draws.load() == 2
@@ -819,6 +886,12 @@ int wmain(int argc, wchar_t** argv) {
          "600 frames of 10,000 soldiers on 16 threads: every key found is its own soldier's and part's, every movement "
          "the last place minus this one, at least 99.9 % of the keys found");
   Expect(dropped == missing, "the keys not found are the ones counted");
+  std::printf("  rigid parts: %llu of %llu found as their soldier's part, %llu crews' second parts; %llu of a class that "
+              "changes the rows found\n",
+              seen.rigid_found, seen.rigid, seen.crew_second, seen.unkeyed_found);
+  Expect(seen.rigid > 100000 && seen.rigid_found == seen.rigid && seen.crew_second > 1000 && seen.unkeyed_found == 0,
+         "rigid parts through both sites: each its soldier's, a crew's second part of one mesh part 1; a class that "
+         "changes the rows gets no key");
   std::printf("  views: %llu hand-overs in a shadow map's view of %u frames that drew one first, %llu behind a view's "
               "draw; control: waiting for the main view comes behind a view's draw in %u frames\n",
               seen.shadow_calls, main_not_first, seen.late_calls, main_not_first);
@@ -970,6 +1043,7 @@ int wmain(int argc, wchar_t** argv) {
     for (const uint32_t soldier : {chariot, other}) {
       const Instances instances = InstancesOf(soldier, history[soldier].now.place, game.time - 1);
       for (uint32_t added = 0; added < instances.count; ++added) {
+        if (!instances.list[added].keyed) continue;
         right = right
                 && SoldierFind(keys, nested_frame.slots, nested_frame.number, KeyOfRows(instances.list[added].rows))
                        == ((soldier + 1u) | (instances.list[added].part << SOLDIER_INDEX_BITS));
@@ -1067,6 +1141,41 @@ int wmain(int argc, wchar_t** argv) {
                && seen.calls == 2 && BarsHold() && history[late].before.time == game.time - 2,
            "a submit behind its frame's hand-over: its key in, its entry not known while it runs (control: three frames "
            "old and known before), its movement right in the frame after");
+  }
+
+  // A rigid part outside a submit, and one in a submit with the parts' group out: no key, and the frame's counts stay.
+  {
+    // A soldier with a shield and a model at this time.
+    uint32_t shield = 4;
+    while (std::ranges::none_of(InstancesOf(shield, PlaceOf(shield, game.time), game.time).list,
+                                [](const Instance& instance) { return instance.rigid_class == RIGID_KEEPS; })) {
+      shield += 9;
+    }
+    soldier_id::state.rigid_parts = false;
+    Submit(shield);
+    soldier_id::state.rigid_parts = true;
+    const soldier_id::Frame frame = soldier_id::Unpack(soldier_id::state.frame.load());
+    const soldier_id::Table& table = soldier_id::state.tables[frame.number % soldier_id::TABLES];
+    const auto* keys = reinterpret_cast<const SoldierKeySlot*>(table.slots);
+    const Instances instances = InstancesOf(shield, history[shield].now.place, game.time);
+    uint32_t skinned_found = 0;
+    uint32_t rigid_found = 0;
+    for (uint32_t added = 0; added < instances.count; ++added) {
+      const uint32_t who = SoldierFind(keys, frame.slots, frame.number, KeyOfRows(instances.list[added].rows));
+      ((instances.list[added].rigid_class != 0) ? rigid_found : skinned_found) += ((who != 0) ? 1u : 0u);
+    }
+    const Instance part = {.mesh = &meshes[40], .rows = RowsOf({1.f, 2.f, 3.f}, 0.4f, 0.2f), .rigid_class = RIGID_KEEPS};
+    const uint32_t keys_before = soldier_id::TotalsOf(table).keys;
+    const bool unchanged = AddRigid(part, 0) && AddRigid(part, 1);
+    const bool outside = SoldierFind(keys, frame.slots, frame.number, KeyOfRows(part.rows)) == 0
+                         && soldier_id::TotalsOf(table).keys == keys_before;
+    game.SetCounter(game.Counter() + 1);
+    ++game.time;
+    std::printf("  rigid parts: outside a submit %s; with their group out %u rigid of the shield's found, %u skinned\n",
+                (outside ? "no key" : "a key"), rigid_found, skinned_found);
+    Expect(unchanged && outside && rigid_found == 0 && skinned_found != 0,
+           "a rigid part outside a submit gets no key; with the parts' group out only the skinned parts are keyed; the "
+           "handler writes no register");
   }
 
   // A record that is no entry of the display's array, and one past the most soldiers: passed on, no identity.

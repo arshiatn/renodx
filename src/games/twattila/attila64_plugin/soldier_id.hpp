@@ -136,6 +136,7 @@ struct State {
   std::array<Table, TABLES> tables = {};
   LastPlace* last = nullptr;  // SOLDIER_COUNT_MAX of them
   // The rigid parts' two sites are in (main.cpp): a refused one leaves its stub in, and its handler then does nothing.
+  // Their stubs call it only while the add-on wants the row, so the test arm without the add-on logs no rigid part.
   bool rigid_parts = false;
 };
 static State state;

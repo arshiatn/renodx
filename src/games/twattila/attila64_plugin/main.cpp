@@ -468,13 +468,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   const bool hand_over_measure = ini_int(INI_HAND_OVER_MEASURE, 0) == 1;
   // The first refusal of each group, under its lead's label (sites.h Site::group); REFUSAL_NONE: in so far. The game
   // code row is in while one of its groups is (set after its steps). Any other row is one group: its bit goes into
-  // rows_refused with its first refusal.
+  // rows_refused with its first refusal. But for the soldier identity row's rigid parts, a group of their own inside
+  // the row: their refusal leaves the row in.
   std::array<Refusal, SITES.size()> group_refusals = {};
   const auto refuse_site = [&group_refusals](const Site& site, Refusal refusal) {
     if (group_refusals[site.group] == REFUSAL_NONE) {
       group_refusals[site.group] = refusal;
     }
-    if (site.row != ROW_GAME_CODE) {
+    if (site.row != ROW_GAME_CODE && site.group != LABEL_RIGID_PART_ADD_1) {
       block.rows_refused |= RowBit(static_cast<Row>(site.row));
     }
   };
@@ -740,6 +741,15 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       const bool foreign = (check.refusal == REFUSAL_FOREIGN);
       loader->log("renodx_attila64: site %s %#x: skipped (%s%s%s)", LABEL_WORDS[site.label], site.address,
                   REFUSAL_WORDS[check.refusal], (foreign ? " " : ""), (foreign ? OWNER_WORDS[check.owner] : ""));
+    }
+  }
+  // The rigid parts' handlers add keys only with both of their sites in (a site written before the other's refusal
+  // stays), and with the row.
+  if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_SOLDIER_ID)) != 0) {
+    soldier_id::state.rigid_parts = !group_out(SITES[LABEL_RIGID_PART_ADD_1]);
+    if (!soldier_id::state.rigid_parts) {
+      loader->log("renodx_attila64: soldier id: the rigid parts' sites are out, the soldiers keep their identity "
+                  "without them");
     }
   }
   // A site of a group that is out: one `skipped (GROUP)` line unless the site loop printed its own, and no write.

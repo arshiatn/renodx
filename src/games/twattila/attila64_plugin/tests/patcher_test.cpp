@@ -2776,9 +2776,13 @@ int wmain(int argc, wchar_t** argv) {
   // The soldier identity row, off by default: in by its key 1 alone, its two sites hooked and the memory there for its
   // test arm; with another party's byte at either site both stay the game's and the site is named once; without the pass
   // draw row, whose hook hands its table over, out with a line of its own; without its memory out with another line.
+  // Its two rigid part sites are a group of their own: another party's byte at either keeps both the game's, and the
+  // row stays in with a line.
   {
     const Site& submit_site = SITES[LABEL_SOLDIER_SUBMIT_ENTRY];
     const Site& add_site = SITES[LABEL_SKINNED_ADD_ENTRY];
+    const Site& rigid_site_1 = SITES[LABEL_RIGID_PART_ADD_1];
+    const Site& rigid_site_2 = SITES[LABEL_RIGID_PART_ADD_2];
     const auto soldier_case = [&](const wchar_t* folder, const wchar_t* log_text, const wchar_t* other_key_off,
                                   const Site* changed) {
       set_ini_key_off(other_key_off);
@@ -2810,11 +2814,13 @@ int wmain(int argc, wchar_t** argv) {
       case_commit = commit() - commit_before;
       Expect(result == 0 && plugin.block->version == VERSION && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
                  && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && *at(submit_site.address) == 0xe9
-                 && *at(add_site.address) == 0xe9
+                 && *at(add_site.address) == 0xe9 && *at(rigid_site_1.address) == 0xe9 && *at(rigid_site_2.address) == 0xe9
                  && Logged("renodx_attila64: site SOLDIER_SUBMIT_ENTRY 0xa56ad0: applied")
-                 && Logged("renodx_attila64: site SKINNED_ADD_ENTRY 0x34185f0: applied") && Logged(", soldier id on")
+                 && Logged("renodx_attila64: site SKINNED_ADD_ENTRY 0x34185f0: applied")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_1 0x33f3445: applied")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_2 0x33f3bc2: applied") && Logged(", soldier id on")
                  && !Logged("renodx_attila64: soldier id: "),
-             "soldier id: its key 1 puts the row in, both sites hooked, no line more");
+             "soldier id: its key 1 puts the row in, its two hooks and two rigid part stubs written, no line more");
       plugin.game_started(&api);
       Expect(plugin.block->rows_changed.load() == 0, "soldier id: the game's start finds both hooks unchanged");
     }
@@ -2827,6 +2833,26 @@ int wmain(int argc, wchar_t** argv) {
                  && site_untouched((changed == &submit_site) ? add_site : submit_site) && lines_with(taken) == 1
                  && lines_with("skipped (DIFFERS)") == 1 && Logged(", soldier id off"),
              "soldier id: another party's byte at one site: named once, neither site written, the row out");
+    }
+    for (const Site* changed : {&rigid_site_1, &rigid_site_2}) {
+      const auto [plugin, result] = soldier_case(
+          ((changed == &rigid_site_1) ? L"soldier_id_rigid_1_taken" : L"soldier_id_rigid_2_taken"), nullptr, nullptr,
+          changed);
+      const Site& other = ((changed == &rigid_site_1) ? rigid_site_2 : rigid_site_1);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
+                 && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && *at(submit_site.address) == 0xe9
+                 && *at(add_site.address) == 0xe9 && *at(changed->address + 1) == changed->window[SITE_MARGIN + 1]
+                 && site_untouched(other) && lines_with(std::string("site ") + LABEL_WORDS[changed->label]) == 1
+                 && lines_with("skipped (DIFFERS)") == 1
+                 && lines_with(std::string("renodx_attila64: site ") + LABEL_WORDS[other.label] + " "
+                               + ((other.label == LABEL_RIGID_PART_ADD_1) ? "0x33f3445" : "0x33f3bc2")
+                               + ": skipped (GROUP)")
+                        == 1
+                 && lines_with("renodx_attila64: soldier id: the rigid parts' sites are out, the soldiers keep their "
+                               "identity without them")
+                        == 1
+                 && Logged(", soldier id on"),
+             "soldier id: another party's byte at a rigid part site: both stay the game's, the row in with its line");
     }
     {
       const auto [plugin, result] = soldier_case(L"soldier_id_no_pass_draw", L"1", ROW_INI_KEYS[ROW_PASS_DRAW], nullptr);
