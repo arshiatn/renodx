@@ -74,7 +74,7 @@ constexpr size_t STALL_DUMP_BYTES = 8 * 1024 * 1024;
 #endif
 static bool stall_dump_always = false;
 // Set in the process's environment at a lost device: the image that comes with the game's next device (Attila's order)
-// is another one.
+// is another one. "1" until a frame comes after the loss, then "2".
 constexpr const wchar_t* DEVICE_LOST_MARK = L"RENODX_TW_DEVICE_LOST";
 constexpr DWORD WATCH_POLL_MS = 1000;
 constexpr DWORD WATCH_STOP_MS = 2000;
@@ -112,7 +112,8 @@ static bool release_flip_chains_before_recreate = false;
 static HWND released_flip_window = nullptr;           // destroy / create swap chain on the game's thread
 static ID3D11Device* released_flip_device = nullptr;  // not owned: cleared at its destroy_device
 static std::atomic<HWND> game_window = nullptr;
-static std::atomic_uint64_t last_present_tick = 0;
+static std::atomic_uint64_t last_present_tick = 0;   // the last frame's
+static std::atomic_uint64_t first_present_tick = 0;  // the first present's start: the stall clock until a frame came
 static std::atomic_uint32_t present_thread = 0;
 static HANDLE watch_thread = nullptr;
 static HANDLE watch_stop = nullptr;  // that thread's own: a watch that could not be waited for keeps its event
@@ -317,8 +318,10 @@ static void LogRemoved(ID3D11Device* device, HRESULT reason) {
   if (std::ranges::find(removed_logged, device) != removed_logged.end()) return;
   removed_logged.push_back(device);
   SetEnvironmentVariableW(DEVICE_LOST_MARK, L"1");
-  renodx::utils::log::w(std::format("[Total War] GPU reset: the game's device removed (0x{:08X}), last frame {} ms ago, the game's window {}.",
-                                    static_cast<uint32_t>(reason), GetTickCount64() - last_present_tick.load(std::memory_order_relaxed),
+  const uint64_t last_frame = last_present_tick.load(std::memory_order_relaxed);
+  renodx::utils::log::w(std::format("[Total War] GPU reset: the game's device removed (0x{:08X}), {}, the game's window {}.",
+                                    static_cast<uint32_t>(reason),
+                                    (last_frame == 0 ? "no frame yet" : std::format("last frame {} ms ago", GetTickCount64() - last_frame)),
                                     device_end::GameInFront() ? "in front" : "not in front"));
   if (device_end::terrain_crumb_put.load(std::memory_order_relaxed) != 0) {
     renodx::utils::log::w(std::format("[Total War] GPU reset: {}.", device_end::TerrainCrumbs()));
@@ -378,12 +381,11 @@ static std::string CodePlace(uintptr_t address) {
 static void LogStall(uint64_t age_ms, bool dump) {
   const DWORD frame_thread = present_thread.load(std::memory_order_relaxed);
   const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, frame_thread);
-  if (thread == nullptr) return;
   static std::array<uintptr_t, 4096> stack;
   SIZE_T stack_bytes = 0;
   CONTEXT context = {.ContextFlags = CONTEXT_CONTROL};
-  // Not stopped (its suspend count is full, or it is ending): not read and not resumed, the count is another's.
-  const bool suspended = SuspendThread(thread) != static_cast<DWORD>(-1);
+  // Not stopped (it has ended, or its suspend count is full): not read and not resumed, the count is another's.
+  const bool suspended = thread != nullptr && SuspendThread(thread) != static_cast<DWORD>(-1);
   const bool stopped = suspended && GetThreadContext(thread, &context) != FALSE;
   const DWORD error = (stopped ? ERROR_SUCCESS : GetLastError());
 #if defined(_WIN64)
@@ -404,7 +406,7 @@ static void LogStall(uint64_t age_ms, bool dump) {
   if (suspended) {
     ResumeThread(thread);
   }
-  CloseHandle(thread);
+  if (thread != nullptr) CloseHandle(thread);
   if (!stopped) {
     renodx::utils::log::w(std::format("[Total War] No frame for {} s, the game's window {}; the frame thread's place could not be read (error {}).",
                                       age_ms / 1000, device_end::GameInFront() ? "in front" : "not in front", error));
@@ -756,7 +758,9 @@ static DWORD WINAPI WatchLoop(void* stop) {
           }
         }
       }
-      if (const uint64_t frame = last_present_tick.load(std::memory_order_relaxed); frame != 0) {
+      // Before the first frame from the first present's start: one that never comes back is a stall too.
+      const uint64_t last_frame = last_present_tick.load(std::memory_order_relaxed);
+      if (const uint64_t frame = (last_frame != 0 ? last_frame : first_present_tick.load(std::memory_order_relaxed)); frame != 0) {
         if (const bool front = device_end::GameInFront(); !front_known || front != last_front) {
           if (front_known) {
             renodx::utils::log::i("[Total War] The game's window: ", front ? "in front" : "not in front", ".");
@@ -784,6 +788,7 @@ static DWORD WINAPI WatchLoop(void* stop) {
       if (presented.load(std::memory_order_relaxed)) {
         awaiting_frame.store(false, std::memory_order_relaxed);
         awaited_ms = 0;
+        SetEnvironmentVariableW(DEVICE_LOST_MARK, L"2");
         renodx::utils::log::i("[Total War] GPU reset: the game draws again.");
         continue;
       }
@@ -828,6 +833,13 @@ static void OnInitDevice(reshade::api::device* device) {
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   const std::unique_lock lock(devices_mutex);
   devices.push_back({.device = native, .single_threaded = (native->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0});
+  // Attila's order: the lost device went before this one was made (with it, most times, the image that saw the loss), so
+  // BeforeSwapchainMod finds none removed and the wait for a frame starts here.
+  std::array<wchar_t, 2> mark = {};
+  if (!presented.load(std::memory_order_relaxed)
+      && GetEnvironmentVariableW(DEVICE_LOST_MARK, mark.data(), static_cast<DWORD>(mark.size())) == 1 && mark[0] == L'1') {
+    awaiting_frame.store(true, std::memory_order_relaxed);
+  }
   if (watch_thread == nullptr) {
     watch_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (watch_stop != nullptr) {
@@ -878,6 +890,8 @@ static void OnDestroyDevice(reshade::api::device* device) {
       if (const HRESULT reason = native->GetDeviceRemovedReason(); FAILED(reason)) {
         LogRemoved(native, reason);
         DropBindings(native);
+        presenting.store(false, std::memory_order_relaxed);
+        presented.store(false, std::memory_order_relaxed);
       }
     }
     std::erase(removed_logged, native);
@@ -1029,6 +1043,8 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
   }
   presenting.store(true, std::memory_order_relaxed);
   present_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  uint64_t no_present = 0;
+  first_present_tick.compare_exchange_strong(no_present, GetTickCount64(), std::memory_order_relaxed);
   // Windows gives the game's filter back only once ours is in: an exception nothing handled on another thread between that and
   // the store goes on to Windows' own reporting without the game's. Accepted: no call swaps the two in one step.
   if (!unhandled_filter_set.load(std::memory_order_relaxed) && !unhandled_filter_set.exchange(true)) {

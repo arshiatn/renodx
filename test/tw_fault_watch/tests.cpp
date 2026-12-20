@@ -318,6 +318,10 @@ int main() {
   std::printf("%s\n", LineWith("No frame for 8 s").c_str());
   CHECK(WaitForSingleObject(stopped_thread, 10000) == WAIT_OBJECT_0);
   CloseHandle(stopped_thread);
+  // A frame thread that has ended: the same line, not none.
+  loss::LogStall(9000, false);
+  CHECK(Logged("No frame for 9 s") == 1 && LineWith("No frame for 9 s").find("; the frame thread's place could not be read (error ") != std::string::npos);
+  std::printf("%s\n", LineWith("No frame for 9 s").c_str());
 
   // 5. A page of the add-on's code outside its image: named like the image (fault line, places); 4 places.
   loss::present_thread = 0;

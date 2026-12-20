@@ -300,6 +300,7 @@ static void Reset() {
   loss::released_flip_window = nullptr;
   loss::released_flip_device = nullptr;
   loss::last_present_tick = 0;
+  loss::first_present_tick = 0;
   if (loss::create_swapchain_slot.installed_address != nullptr) {
     renodx::utils::vtable::Uninstall(&loss::create_swapchain_slot);
     loss::create_swapchain_slot = {};
@@ -354,15 +355,32 @@ static int Child(const std::wstring& mode) {
   mock::Device device;
   ComPtr<ID3D11DeviceContext> context;
   if (!MakeDevice(&device, &context)) return 3;
+  mock::Swapchain chain;
+  chain.owner = &device;
+  auto desc = GameDesc(DXGI_SWAP_EFFECT_FLIP_DISCARD);
+  constexpr const char* NO_FRAME = "GPU reset: no frame for 3 s after the game's new device; the game may have to be closed by hand.";
+  if (mode == L"new_image") {
+    // Attila's order: the image that saw the loss went with the old device; this one has the mark and a live device.
+    SetEnvironmentVariableW(loss::DEVICE_LOST_MARK, L"1");
+    loss::OnInitDevice(&device);
+    loss::BeforeSwapchainMod(reshade::api::device_api::d3d11, desc, window);
+    Sleep(40000);  // the window does not answer (as "hung")
+    if (Logged(NO_FRAME) != 1 || Logged("the game draws again") != 0) return 5;
+    PresentFrame(&chain);
+    Sleep(2500);
+    if (Logged(NO_FRAME) != 1 || Logged("the game draws again") != 1 || loss::awaiting_frame) return 6;
+    // A device the game makes after that frame, in an image that is new again: there is no loss to wait for.
+    loss::OnDestroyDevice(&device);
+    loss::presented = false;
+    loss::OnInitDevice(&device);
+    Sleep(2500);
+    return (!loss::awaiting_frame && Logged("the game draws again") == 1) ? 0 : 7;
+  }
   loss::OnInitDevice(&device);
   Remove(device.native.Get());
-  auto desc = GameDesc(DXGI_SWAP_EFFECT_FLIP_DISCARD);
   loss::BeforeSwapchainMod(reshade::api::device_api::d3d11, desc, window);
   if (!loss::awaiting_frame) return 4;
   Pump(1000);
-  mock::Swapchain chain;
-  chain.owner = &device;
-  constexpr const char* NO_FRAME = "GPU reset: no frame for 3 s after the game's new device; the game may have to be closed by hand.";
   if (mode == L"front") {
     if (GetForegroundWindow() != window) return SKIPPED;
     // Past the line twice over: said once, the game still runs, and a late frame ends the wait as ever.
@@ -400,7 +418,7 @@ static int Child(const std::wstring& mode) {
 
 static int Parent(const wchar_t* self) {
   // The no-frame line's children first: they run beside the rest.
-  const wchar_t* const modes[] = {L"front", L"background", L"minimised", L"hung", L"presents", L"refused"};
+  const wchar_t* const modes[] = {L"front", L"background", L"minimised", L"hung", L"presents", L"refused", L"new_image"};
   HANDLE children[std::size(modes)] = {};
   for (size_t index = 0; index < std::size(modes); ++index) {
     std::wstring command = std::wstring(L"\"") + self + L"\" " + modes[index];
@@ -547,6 +565,7 @@ static int Parent(const wchar_t* self) {
     CHECK(MakeChain(new_device.native.Get(), window, DXGI_SWAP_EFFECT_FLIP_DISCARD, &chain) == E_ACCESSDENIED);
     const size_t removals = Logged("GPU reset: the game's device removed");
     loss::OnInitDevice(&old_device);
+    loss::presented = true;
     Remove(old_device.native.Get());
     loss::OnDestroyDevice(&old_device);
     CHECK(Logged("GPU reset: the game's device removed") == removals + 1);
@@ -554,6 +573,10 @@ static int Parent(const wchar_t* self) {
     CHECK(SUCCEEDED(MakeChain(new_device.native.Get(), window, DXGI_SWAP_EFFECT_FLIP_DISCARD, &chain)));
     old_device.native->AddRef();
     CHECK(old_device.native->Release() == references_before);
+    // The same image goes on with the new device (one kept loaded): its first frame is waited for.
+    CHECK(!loss::presented && !loss::awaiting_frame);
+    loss::OnInitDevice(&new_device);
+    CHECK(loss::awaiting_frame);
     chain.Reset();
     DestroyWindow(window);
     Reset();
@@ -842,6 +865,44 @@ static int Parent(const wchar_t* self) {
     CHECK(loss::awaiting_frame && !loss::presented && loss::last_present_tick == 0);
     DestroyWindow(window);
     Reset();
+  }
+
+  // 3f. The game's first Present never comes back: a stall like any other, its clock from that present's start (a later
+  //     present without a finish_present does not set it back), and no frame. Then its device is lost: no frame to date.
+  {
+    mock::Device device;
+    ComPtr<ID3D11DeviceContext> context;
+    CHECK(MakeDevice(&device, &context));
+    mock::Swapchain chain;
+    chain.owner = &device;
+    loss::stall_log_ms = 2000;
+    loss::OnInitDevice(&device);
+    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    const uint64_t first_present = loss::first_present_tick;
+    Sleep(1000);
+    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    CHECK(loss::first_present_tick == first_present);
+    Sleep(2500);
+    CHECK(Logged("No frame for ") == 1);
+    CHECK(!loss::presented && loss::last_present_tick == 0);
+    const size_t undated = Logged("GPU reset: the game's device removed (0x887A0006), no frame yet, the game's window ");
+    const size_t dated = Logged(" ms ago, the game's window ");
+    Remove(device.native.Get());
+    Sleep(2500);
+    CHECK(Logged("GPU reset: the game's device removed (0x887A0006), no frame yet, the game's window ") == undated + 1);
+    // Its finish_present after all: from there the clock is the last frame's, and a removal's line dates it.
+    loss::OnFinishPresent(nullptr, &chain);
+    CHECK(loss::presented && loss::last_present_tick >= first_present + 5000);
+    {
+      const std::unique_lock lock(loss::devices_mutex);
+      loss::removed_logged.clear();
+    }
+    loss::OnDestroyDevice(&device);
+    CHECK(Logged(" ms ago, the game's window ") == dated + 1);
+    loss::stall_log_ms = 20000;
+    Reset();
+    const std::unique_lock lock(log_mutex);
+    std::erase_if(log_lines, [](const std::string& line) { return line.find("No frame for ") != std::string::npos; });
   }
 
   // 4. Who asks a device for its removed reason, and the frame thread's place when frames stop.
