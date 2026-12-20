@@ -7,7 +7,10 @@ param(
   [ValidateRange(2, 50)][int]$Cycles = 6,
   # Compile fg_bridge_test.exe only (no GPU; again after a bridge change). A run without it compiles only when there is no
   # exe yet, so a GPU job can use one built before it.
-  [switch]$BuildOnly
+  [switch]$BuildOnly,
+  # Where fg_bridge_test.exe and its output go (default: this tree's build\tw_fg_memory). A folder the antivirus excludes
+  # keeps it from stopping the compile or the test (12-20: the default folder's build vanished with no output).
+  [string]$BuildDir = ''
 )
 # Frame generation's memory over on / off cycles at 3840 x 2160 (1533, R-609's 11-03 "FG beside DLSS / RR +64 MiB per FG
 # set"): the helper's per-process counter (\GPU Process Memory(pid_*)) against the whole GPU's (\GPU Adapter Memory). The
@@ -18,7 +21,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $fgChild = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\fg_child'
-$build = Join-Path $repairRoot 'build\tw_fg_memory'
+$build = if ($BuildDir) { $BuildDir } else { Join-Path $repairRoot 'build\tw_fg_memory' }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 if ($BuildOnly -or -not (Test-Path -LiteralPath (Join-Path $build 'fg_bridge_test.exe'))) {
   # Its includes point at D:\Dev\renodx's bridge and a relative rt_harness path: this tree's bridge, the harness's absolute;
