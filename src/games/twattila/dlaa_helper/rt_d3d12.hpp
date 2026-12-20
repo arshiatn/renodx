@@ -5729,10 +5729,11 @@ class RtScene12 {
     const bool rr_sole_denoiser = raw && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0;
     // The host sent the game's environment (v37, RT_REFLECTION_WHOLE): the rays' light whole, misses and all (rt_path.hlsli
     // `whole`). Not with Own ReSTIR, whose light is the met surfaces' alone: its split, as a host without the cube gets [OURS
-    // until RTXDI's ReSTIR GI on this lobe is in].
-    const std::array<uint32_t, 2> environment_size_count = ((planted_environment_ != 0) ? std::array{planted_environment_, 1u}
-                                                                                        : std::array{shared.rt_environment_size, shared.rt_environment_count});
-    const bool environment_sent = reflections && (planted_environment_ != 0 || version >= 37) && environment_size_count[1] != 0
+    // until RTXDI's ReSTIR GI on this lobe is in]. Both fields read behind v37: an older host's mapped block ends before them.
+    const std::array<uint32_t, 2> environment_size_count =
+        ((planted_environment_ != 0) ? std::array{planted_environment_, 1u}
+                                     : ((version >= 37) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
+    const bool environment_sent = reflections && environment_size_count[1] != 0
                                   && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
     bool recorded = wanted && traced_ && !Lost()
                     && (!uses_paths

@@ -39,6 +39,9 @@ if ($RealHelper -ne '') {
   }
   & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm delayed
   if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
+  # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each.
+  & (Join-Path $realRoot 'helper_lifetime.exe') --real old
+  if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
   return
 }
 $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
