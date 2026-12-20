@@ -39,9 +39,9 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $repairRoot
-# A _past wrapper for every vertex shader of the base that draws motion (not those that record), two pixel shaders and the
-# past's compute shader.
-$NewShaders = @('motion_past.cs_5_0.hlsl', 'motion_wind_past.ps_5_0.hlsl', 'motion_unit_recorded_past.ps_5_0.hlsl') +
+# A _past wrapper for every vertex shader of the base that draws motion (not those that record), three pixel shaders (the
+# deformed meshes' capture since ruling V22) and the past's compute shader.
+$NewShaders = @('motion_past.cs_5_0.hlsl', 'motion_wind_past.ps_5_0.hlsl', 'motion_unit_recorded_past.ps_5_0.hlsl', 'motion_capture_past.ps_5_0.hlsl') +
   @(& git -C $repairRoot ls-tree --name-only $GateBase src/games/twattila/ | Split-Path -Leaf |
     Where-Object { $_ -match '^motion_(?!capture_|record_|unit_point).*\.vs_\d_\d\.hlsl$' } | ForEach-Object { $_ -replace '\.vs_', '_past.vs_' })
 $text = (& git -C $repairRoot show "${DrawBase}:src/games/twattila/dxbc.hpp") -join "`n"

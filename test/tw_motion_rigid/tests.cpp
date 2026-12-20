@@ -78,6 +78,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -320,7 +321,7 @@ static Host MakeHost(const Row& row, bool past, bool in_draw, std::vector<Change
     host.unit_records_code = CompileFile("motion_unit_records.cs_5_0", &changes);
   }
   if (row.kind == om::MotionKind::DEFORMED) {
-    host.capture_code = CompileFile("motion_capture.ps_5_0", &changes);
+    host.capture_code = CompileFile("motion_capture" + suffix + "ps_5_0", &changes);
   }
   if (in_draw) {
     host.draw_code = CompileFile("motion_draw_" + row.name + suffix + row.profile, &changes);
@@ -1640,7 +1641,11 @@ struct Sheet {
 static void TestOverlap() {
   constexpr UINT POINTS = 48;
   constexpr UINT MOST = POINTS + 8;
-  std::array<Host, 3> hosts = {MakeHost(CLOTH, true, true), MakeHost(SAIL, true, true), MakeHost(ROPE, true, true)};
+  // The three kinds' hosts, their shaders with `changes` (a control's).
+  const auto make_hosts = [](const std::vector<Change>& changes) {
+    return std::array<Host, 3>{MakeHost(CLOTH, true, true, changes), MakeHost(SAIL, true, true, changes), MakeHost(ROPE, true, true, changes)};
+  };
+  std::array<Host, 3> hosts = make_hosts({});
   std::array<float, 64> identity = {};
   for (size_t row = 0; row < 16; ++row) identity[(row * 4) + (row % 4)] = 1.f;
   const auto world_matrix = MakeBuffer(sizeof(identity), D3D11_BIND_CONSTANT_BUFFER, identity.data());
@@ -1818,18 +1823,40 @@ static void TestOverlap() {
   }
   std::vector<Sheet> wide;
   for (size_t index = 0; index < 24; ++index) wide.push_back({.at = {(0.6 * static_cast<double>(index % 12)) - 2.0, 1.0, 0.6 * static_cast<double>(index / 12)}});
-  const auto record = [&](const std::string& name, const std::vector<Sheet>& sheets) {
-    std::printf("     %s: %s\n", name.c_str(), tell(run(sheets, 120, false, false)).c_str());
-  };
-  // More equal meshes than a cell's PLACEMENT_SLOTS (8) in a cell and its reach (2 m): one left out of the cell its lookup reads takes the
-  // nearest other's past within PLACEMENT_REACH (0.5 m). Written as a Check before the data, it failed (result.md, V18): a missed bar,
-  // printed until it is ruled.
-  record("MISSED BAR (a Check before the data) T-OVER 24 equal cloths 0.3 m apart in two rows, no other one's past", crowd);
-  record("for the record, 12 equal cloths 0.3 m apart in one row", {crowd.begin(), crowd.begin() + 12});
-  record("for the record, 24 equal cloths 0.6 m apart in two rows", wide);
-  // Ropes that share their first point share a record (its key: the mesh and the anchor); d_motion.md 3.4 (T-ROPE) gives them the
-  // other end too. Not this ruling's: written down.
-  record("for the record, eight equal ropes from one pin", pin);
+  // Cloths have no widening: those from one pin have the same first point to the bit (the ropes' widened ones differ), each sways by itself.
+  // Four: fewer than a cell's slots, so the rival rule answers, not the full cell (eight fill it).
+  const std::vector<Sheet> cloth_pin(4, Sheet{.at = {0.0, 4.0, 0.0}});
+  const std::vector<Sheet> rope_pin(pin.begin(), pin.begin() + 4);
+  // More equal meshes than a cell's PLACEMENT_SLOTS (8) in a cell and its reach (2 m), and sheets that share their first point: none takes
+  // another one's past (ruling V22; the crowded cloths and the eight ropes failed before it, result.md V18); those that cannot be told apart
+  // are not known (motion_past.hlsli MotionDeformedPast: a full cell, a rival with another point), the share printed. CONTROLS, today's code
+  // a part at a time: the look-up as before (the nearest within the reach: the crowded cloths), the capture's key without the draw's slot
+  // (the cloths from one pin share one record).
+  const std::vector<Sheet> one_row(crowd.begin(), crowd.begin() + 12);
+  // The first three: the controls'.
+  const std::vector<std::pair<std::string, const std::vector<Sheet>*>> close_cases = {
+      {"24 equal cloths 0.3 m apart in two rows", &crowd}, {"four equal cloths from one pin", &cloth_pin}, {"four equal ropes from one pin", &rope_pin},
+      {"eight equal ropes from one pin", &pin}, {"12 equal cloths 0.3 m apart in one row", &one_row}, {"24 equal cloths 0.6 m apart in two rows", &wide}};
+  for (const auto& [name, sheets] : close_cases) {
+    const Found close_found = run(*sheets, 120, false, false);
+    Check(close_found.wrong == 0, "T-OVER " + name + ", no other one's past", tell(close_found));
+  }
+  // The case each control must make wrong.
+  const std::array<std::tuple<std::string, Change, size_t>, 2> controls = {{
+      {"the capture's key without the draw's slot", {"  key = (key ^ (motion_unit.w * 0x9E3779B9u)) | 1u;", ""}, 1},
+      {"the deformed look-up as before", {"MotionSetKnown(MotionDeformedPast(vertex, previous_world));", "MotionSetKnown(MotionPreviousDeformed(vertex, previous_world));"}, 0},
+  }};
+  for (const auto& [name, change, guarded] : controls) {
+    hosts = make_hosts({change});
+    std::string told;
+    size_t wrong = 0;
+    for (size_t at = 0; at < 3; ++at) {
+      const Found control_found = run(*close_cases[at].second, 120, false, false);
+      told += std::format("{}{}: {}", (told.empty() ? "" : "; "), close_cases[at].first, tell(control_found));
+      wrong += (at == guarded ? control_found.wrong : size_t{0});
+    }
+    Check(wrong != 0, "CONTROL T-OVER " + name + " must give " + close_cases[guarded].first + " another one's past", told);
+  }
 }
 
 // ----------------------------------------------------------------------------------------------------------------- T-CAM

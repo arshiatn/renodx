@@ -309,9 +309,59 @@ bool MotionPastPlacement(float4 rows[3], out float4 previous[3], out uint4 previ
   return motion_known;
 }
 
+// How far last frame's anchor in placement `slot` lies from `anchor`, squared.
+float MotionAnchorApart(uint slot, float3 anchor)
+{
+  const float3 offset = asfloat(uint3(motion_previous_placements[slot * 4u].w, motion_previous_placements[slot * 4u + 1u].w,
+                                      motion_previous_placements[slot * 4u + 2u].w)) - anchor;
+  return dot(offset, offset);
+}
+
+// Last frame's world position of this draw's `vertex`: the record (motion_capture_past.ps: one a draw) of the same mesh's
+// anchor nearest this frame's, within PLACEMENT_REACH. NVIDIA keeps a deforming mesh's last positions by vertex in each
+// instance (RTXPT DonutGeometryHelpers.hlsli:169-174, Falcor Skinning.slang:126-131) and takes the camera's motion where an
+// object has none of its own (DLSS PG 3.6.1.1 p18). So "not known" wherever the answer may be another sheet's: the anchor's
+// cell was full (a record nearer than the one found may have been left out of it), or another record within twice the nearest
+// one's distance or MOTION_TIE has another point for this vertex (equal sheets side by side, ropes from one pin; a sheet drawn
+// twice in a frame has the same points twice and is no rival) [OURS: the anchor is found by its place, the D3D11 stream names
+// no sheet; the rival rule is 3.3's one(list), "others with other rows", inside the table's reach; d_motion.md 3.4 is the full
+// form]. The campaign map: none, as MotionPreviousPlacement has always answered there (its record's counts left out).
+bool MotionDeformedPast(uint vertex, out float4 previous_world)
+{
+  previous_world = 0.f;
+  if (motion_unit.y == 0u || motion_unit.z != 0u) return false;
+  const float3 anchor = motion_anchors[motion_unit.w].xyz;
+  const uint first = PlacementCell(int2(floor(anchor.xz / PLACEMENT_CELL)), motion_unit.x) * PLACEMENT_SLOTS;
+  if (motion_previous_keys[first + PLACEMENT_SLOTS - 1u] != 0u) return false;
+  const float reach_squared = PLACEMENT_REACH * PLACEMENT_REACH;
+  float nearest = reach_squared;  // squared, as the limit below
+  uint4 record = 0u;              // (mesh key, first position, positions, anchor vertex); positions 0: none found
+  uint slot;
+  [loop]
+  for (slot = first; slot < first + PLACEMENT_SLOTS && motion_previous_keys[slot] != 0u; ++slot) {
+    const uint4 extra = motion_previous_placements[slot * 4u + 3u];
+    if (extra.x != motion_unit.x) continue;
+    const float apart = MotionAnchorApart(slot, anchor);
+    if (apart < nearest) {
+      nearest = apart;
+      record = extra;
+    }
+  }
+  if (vertex >= record.z) return false;
+  previous_world = motion_previous_positions[record.y + vertex];
+  const float limit = min(max(4.f * nearest, MOTION_TIE * MOTION_TIE), reach_squared);
+  [loop]
+  for (slot = first; slot < first + PLACEMENT_SLOTS && motion_previous_keys[slot] != 0u; ++slot) {
+    const uint4 extra = motion_previous_placements[slot * 4u + 3u];
+    if (extra.x != motion_unit.x || extra.y == record.y || MotionAnchorApart(slot, anchor) >= limit) continue;
+    if (vertex >= extra.z || any(asuint(motion_previous_positions[extra.y + vertex]) != asuint(previous_world))) return false;
+  }
+  return true;
+}
+
 bool MotionPastDeformed(uint vertex, out float4 previous_world)
 {
-  MotionSetKnown(MotionPreviousDeformed(vertex, previous_world));
+  MotionSetKnown(MotionDeformedPast(vertex, previous_world));
   return motion_known;
 }
 
