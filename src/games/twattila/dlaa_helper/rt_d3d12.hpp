@@ -2209,6 +2209,7 @@ class RtScene12 {
     ao_half_frame_ = UINT32_MAX;
     ao_denoising_ = std::nullopt;
     denoisers_reset_frame_ = UINT32_MAX;
+    nrd_reflections_whole_ = std::nullopt;
     light_history_ = {};
     previous_color_.Reset();
     guide_normals_.Reset();
@@ -4064,6 +4065,9 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> di_masks = masks(L"RENODX_TW_PLAY_DI_FLAGS");
     const std::pair<uint32_t, uint32_t> restir_masks = masks(L"RENODX_TW_PLAY_RESTIR_FLAGS");
     const std::pair<uint32_t, uint32_t> reflection_masks = masks(L"RENODX_TW_PLAY_REFLECTION_FLAGS");
+    // RENODX_TW_PLAY_ENVIRONMENT_OFF=<from>,<to> (tests, R-2322 Y3's row; with RENODX_TW_PLAY_ENVIRONMENT): the planted cube
+    // not sent in the take's frames from to to - 1 (counted from its first), the reflections' form switched there and back.
+    if (const auto [from, to] = masks(L"RENODX_TW_PLAY_ENVIRONMENT_OFF"); to > from) planted_off_ = {first_frame + from, first_frame + to};
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -5731,8 +5735,9 @@ class RtScene12 {
     // `whole`). Not with Own ReSTIR, whose light is the met surfaces' alone: its split, as a host without the cube gets [OURS
     // until RTXDI's ReSTIR GI on this lobe is in]. Both fields read behind v37: an older host's mapped block ends before them.
     const std::array<uint32_t, 2> environment_size_count =
-        ((planted_environment_ != 0) ? std::array{planted_environment_, 1u}
-                                     : ((version >= 37) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
+        ((planted_environment_ != 0)
+             ? ((frame >= planted_off_[0] && frame < planted_off_[1]) ? std::array{0u, 0u} : std::array{planted_environment_, 1u})
+             : ((version >= 37) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
     const bool environment_sent = reflections && environment_size_count[1] != 0
                                   && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
     bool recorded = wanted && traced_ && !Lost()
@@ -5797,14 +5802,17 @@ class RtScene12 {
           const uint32_t nrd_height = visibility_->GetDesc().Height;
           const bool light_asked = (requested & dlaa_bridge::RT_REFLECTIONS) != 0;
           const bool occlusion_asked = environment && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0;
-          if (guide_normals_ && shared.rt_guides != 0 && (light_asked || occlusion_asked)
-              && (!light_asked
-                  || EnsureNrd(&nrd_reflections_, nrd::Denoiser::REBLUR_SPECULAR, "NRD REBLUR (reflections)", {RT_NRD_FRONT_REFLECT, sizeof(RT_NRD_FRONT_REFLECT)},
-                               {RT_NRD_FINISH_REFLECT, sizeof(RT_NRD_FINISH_REFLECT)}, nrd_width, nrd_height, TEXTURES, frame))
+          // Both or neither: once either asked is refused (until the set closes) neither is asked again, so the other, if
+          // made, is no longer kept as used and goes after NRD_RELEASE_FRAMES (TraceScene).
+          const bool pair_refused = (light_asked && nrd_reflections_.failed) || (occlusion_asked && nrd_specular_occlusion_.failed);
+          if (guide_normals_ && shared.rt_guides != 0 && (light_asked || occlusion_asked) && !pair_refused
               && (!occlusion_asked
                   || EnsureNrd(&nrd_specular_occlusion_, nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, "NRD REBLUR (specular occlusion)",
                                {RT_NRD_FRONT_REFLECT_OCCLUSION, sizeof(RT_NRD_FRONT_REFLECT_OCCLUSION)},
-                               {RT_NRD_FINISH_REFLECT_OCCLUSION, sizeof(RT_NRD_FINISH_REFLECT_OCCLUSION)}, nrd_width, nrd_height, OCCLUSION_TEXTURES, frame))) {
+                               {RT_NRD_FINISH_REFLECT_OCCLUSION, sizeof(RT_NRD_FINISH_REFLECT_OCCLUSION)}, nrd_width, nrd_height, OCCLUSION_TEXTURES, frame))
+              && (!light_asked
+                  || EnsureNrd(&nrd_reflections_, nrd::Denoiser::REBLUR_SPECULAR, "NRD REBLUR (reflections)", {RT_NRD_FRONT_REFLECT, sizeof(RT_NRD_FRONT_REFLECT)},
+                               {RT_NRD_FINISH_REFLECT, sizeof(RT_NRD_FINISH_REFLECT)}, nrd_width, nrd_height, TEXTURES, frame))) {
             nrd_signal = (light_asked ? &nrd_reflections_ : nullptr);
             nrd_occlusion = (occlusion_asked ? &nrd_specular_occlusion_ : nullptr);
           }
@@ -5828,8 +5836,9 @@ class RtScene12 {
       }
 #endif
       // The pass's outputs are this frame's samples: no own history before them, no filter after (PATH_REFLECT_WHOLE). Ray
-      // Reconstruction's, or with the environment NRD's; without memory for the history too.
-      const bool whole_outputs = reflections && (rr_sole_denoiser || (environment && nrd_light) || !EnsureHistory(HISTORY_SPECULAR, frame));
+      // Reconstruction's, or with the environment NRD's; without memory for the history too (raw samples: said once, below).
+      const bool history_refused = reflections && !rr_sole_denoiser && !(environment && nrd_light) && !EnsureHistory(HISTORY_SPECULAR, frame);
+      const bool whole_outputs = reflections && (rr_sole_denoiser || (environment && nrd_light) || history_refused);
       const std::array<uint32_t, 12> settings = {
           frame,
           ((!reflections && nrd_light) ? TRACE_NRD_BOUNCE : 0u) | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u),
@@ -6001,8 +6010,12 @@ class RtScene12 {
         // Softer Water Reflections (RT_REFLECTIONS_WATER_POSITIONS): the addon wrote the water's surface over the positions
         // after the frame's first paths request took them (the riverbed's: deep water failed every reflection history test).
         // Last frame's at this request go over the slice the earlier requests read (the next frame's copy takes that slice),
-        // and this frame's are kept for the next: two copies at the render size (about 0.15 ms each at 4K).
-        if (reflections && !first_paths_request && (requested & dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS) != 0 && water_frame_ != frame
+        // and this frame's are kept for the next: two copies at the render size (about 0.15 ms each at 4K). Without history
+        // (PATH_REFLECT_WHOLE) only Own ReSTIR's reservoirs or the met light from last frame's colour (no light buffer)
+        // read last frame's positions: else neither made nor copied.
+        const bool final_light = reflections && light_ && (requested & dlaa_bridge::RT_REFLECTIONS_LIGHT) != 0;
+        const bool previous_read = !whole_outputs || (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 || !(light_frame_ == frame || final_light);
+        if (reflections && !first_paths_request && previous_read && (requested & dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS) != 0 && water_frame_ != frame
             && EnsureHistory(HISTORY_WATER, frame)) {
           const D3D12_BOX region = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
           const D3D12_TEXTURE_COPY_LOCATION water = {.pResource = water_positions_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
@@ -6124,9 +6137,8 @@ class RtScene12 {
         if (guides) flags |= PATH_GUIDES;
         if (sun_traced_frame_ == frame) flags |= PATH_SUN_TRACED;
         if ((shared.rt_flags & dlaa_bridge::RT_START_PAST) != 0) flags |= PATH_START_PAST;
-        // A reflections request's light buffer (RT_REFLECTIONS_LIGHT): what their hits read; without the paths' prepared
-        // light this frame the radiance cache's too, at the render pixels.
-        const bool final_light = reflections && light_ && (requested & dlaa_bridge::RT_REFLECTIONS_LIGHT) != 0;
+        // A reflections request's light buffer (RT_REFLECTIONS_LIGHT, final_light): what their hits read; without the
+        // paths' prepared light this frame the radiance cache's too, at the render pixels.
         if (light_frame_ == frame || final_light) flags |= PATH_LIGHT;
         if (final_light) flags |= PATH_LIGHT_FINAL;
         const bool render_pixels = final_light && light_frame_ != frame;
@@ -7546,6 +7558,16 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       const uint32_t nrd_width = reflections ? std::max(shared.rt_width, 1u) : shared.rt_bounce_width;
       const uint32_t nrd_height = reflections ? std::max(shared.rt_height, 1u) : shared.rt_bounce_height;
+      // REBLUR's reflections history restarts, the occlusion's with it, when their signal changes form (the split's met
+      // light x share <-> the whole light: the cube on or off, Own ReSTIR toggled): blended, the environment's part came in
+      // from dark over the history's frames, or went out too bright. Not at a play's first request (none known, as
+      // ao_denoising_). CONTROL_REFLECT_FORM_NO_RESET (tests): no restart (R-2322 Y3's row must tell it apart).
+#if defined(CONTROL_REFLECT_FORM_NO_RESET)
+      const bool form_reset = false;
+#else
+      const bool form_reset = reflections && nrd_light && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment;
+#endif
+      if (reflections && nrd_light) nrd_reflections_whole_ = environment;
       if (nrd_light) {
         // Their inputs (on this list's bindings), then REBLUR (on its own: nothing below needs these).
         list->ResourceBarrier(1, &uav_barrier);
@@ -7561,8 +7583,16 @@ class RtScene12 {
       if (nrd_signal != nullptr) {
         Mark(list, L"NRD REBLUR");
         // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal the front's (rt_nrd_front.hlsl
-        // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a).
+        // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a). DIAGNOSTIC_REBLUR_HISTORY
+        // (lab, R-2322 Y8, untimed): the reflections' without anti-firefly and with the fast history as long as the whole
+        // (NRDSettings.h: ">= maxAccumulatedFrameNum disable fast history").
+#if defined(DIAGNOSTIC_REBLUR_HISTORY)
+        const nrd::ReblurSettings reblur =
+            reflections ? nrd::ReblurSettings{.maxFastAccumulatedFrameNum = nrd::ReblurSettings{}.maxAccumulatedFrameNum, .enableAntiFirefly = false}
+                        : nrd::ReblurSettings{};
+#else
         const nrd::ReblurSettings reblur = {};
+#endif
         // The grid's motion the front wrote (NRD_BOUNCE_MOTION builds), read through Run (its screen_motion's state).
         const bool grid_motion = (!reflections && nrd_motion != nullptr);
         if (grid_motion) {
@@ -7572,8 +7602,8 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
-                                                  nrd_width, nrd_height, &reblur, nrd_motion);
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame,
+                                                  frame == denoisers_reset_frame_ || form_reset, nrd_width, nrd_height, &reblur, nrd_motion);
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &read);
@@ -7592,8 +7622,8 @@ class RtScene12 {
         // at the range, so one distance means the same on every surface. B = 0 is outside :226's "(> 0)": nothing divides by it
         // (Reblur.cpp:334, NRD.hlsli:601).]
         const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f}};
-        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
-                                                      nrd_width, nrd_height, &reblur, nrd_motion);
+        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame,
+                                                      frame == denoisers_reset_frame_ || form_reset, nrd_width, nrd_height, &reblur, nrd_motion);
         if (ran) {
           nrd_occlusion->denoiser->Finish(list, nrd::ResourceType::OUT_SPEC_HITDIST, nullptr, POSITIONS_VIEW, specular_.Get(), DXGI_FORMAT_R16_FLOAT);
         }
@@ -7602,6 +7632,12 @@ class RtScene12 {
 #endif
       if ((requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         NoteNrd(reflections ? dlaa_bridge::RT_NRD_OFF_REFLECTIONS : dlaa_bridge::RT_NRD_OFF_BOUNCE, nrd_light_ran);
+      }
+      // The pass's raw samples went out unfiltered where a denoiser was meant to take them.
+      if (!raw_reflections_said_ && (history_refused || (environment && nrd_light && !nrd_light_ran))) {
+        raw_reflections_said_ = true;
+        slow_report_ += std::format("{}[TW ray tracing] The reflections went out as this frame's raw samples ({}); said once.", slow_report_.empty() ? "" : "\n",
+                                    history_refused ? "no memory for their history" : "REBLUR did not run");
       }
 #if defined(UNIFIED_PT_CONTROL)
       // The CONTROL build's test route (tests only): a Light Bounce request in the mode (its own bit, not sent back to the
@@ -10538,6 +10574,17 @@ class RtScene12 {
       return false;
     };
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const bool new_cube = !environment_cube_ || environment_cube_->GetDesc().Width != size;
+    if (new_cube) {
+      const D3D12_RESOURCE_DESC sent = (environment_ ? environment_->GetDesc() : D3D12_RESOURCE_DESC{});
+      if (sent.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || sent.DepthOrArraySize < 6 || size == 0 || size > sent.Width || size > sent.Height
+          || specular_->GetDesc().Format != DXGI_FORMAT_R16_FLOAT) {
+        return refuse(std::format("a cube of {} in {} x {} x {}, format {}; the occlusion's format {}", size, sent.Width, sent.Height, sent.DepthOrArraySize,
+                                  static_cast<uint32_t>(sent.Format), static_cast<uint32_t>(specular_->GetDesc().Format)));
+      }
+    }
+    // Their views are written into every table: no list on the GPU may still read the last ones (A F6, B N5).
+    if ((!lobe_weight_ || new_cube) && !WaitFor(own_value_)) return false;
     if (!lobe_weight_) {
       constexpr UINT PITCH = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
       static_assert(lobe_weight::SIZE * sizeof(uint16_t) <= PITCH);
@@ -10567,15 +10614,7 @@ class RtScene12 {
         device_->CreateShaderResourceView(lobe_weight_.Get(), &LOBE_WEIGHT_VIEW, Descriptor((table_index * DESCRIPTOR_COUNT) + LOBE_WEIGHT));
       }
     }
-    if (!environment_cube_ || environment_cube_->GetDesc().Width != size) {
-      const D3D12_RESOURCE_DESC sent = (environment_ ? environment_->GetDesc() : D3D12_RESOURCE_DESC{});
-      if (sent.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || sent.DepthOrArraySize < 6 || size == 0 || size > sent.Width || size > sent.Height
-          || specular_->GetDesc().Format != DXGI_FORMAT_R16_FLOAT) {
-        return refuse(std::format("a cube of {} in {} x {} x {}, format {}; the occlusion's format {}", size, sent.Width, sent.Height, sent.DepthOrArraySize,
-                                  static_cast<uint32_t>(sent.Format), static_cast<uint32_t>(specular_->GetDesc().Format)));
-      }
-      // Its view is rewritten: no list on the GPU may still read the last one.
-      if (!WaitFor(own_value_)) return false;
+    if (new_cube) {
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = size, .Height = size, .DepthOrArraySize = 6, .MipLevels = 1,
                                         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
@@ -17340,6 +17379,10 @@ class RtScene12 {
   // keeps the recorded history as before.
   std::optional<AoDenoising> ao_denoising_;
   uint32_t denoisers_reset_frame_ = UINT32_MAX;
+  // The form (whole: true) of the last reflections request REBLUR denoised: a change restarts both reflections' histories
+  // (Paths). Not recorded, as ao_denoising_.
+  std::optional<bool> nrd_reflections_whole_;
+  bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
   // The local lights' bits kept over frames (HISTORY_LIGHTS), the last trace that wrote them and its lights.
   std::array<ComPtr<ID3D12Resource>, 2> light_history_;
   uint32_t lights_frame_ = UINT32_MAX;
@@ -17612,8 +17655,10 @@ class RtScene12 {
   bool environment_refused_ = false;
 #if defined(RENODX_RECORDER)
   uint32_t planted_environment_ = 0;  // PlantEnvironment's side (tests; 0: none): a take older than v33 then keeps its reflection flags too
+  std::array<uint32_t, 2> planted_off_ = {};  // RENODX_TW_PLAY_ENVIRONMENT_OFF's frames [from, to): the planted cube not sent
 #else
   static constexpr uint32_t planted_environment_ = 0;
+  static constexpr std::array<uint32_t, 2> planted_off_ = {};
 #endif
   // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
   // RT_RESERVOIR_COMPACT).
@@ -17911,6 +17956,7 @@ class RtScene12 {
     ao_half_frame_ = UINT32_MAX;
     ao_denoising_ = std::nullopt;
     denoisers_reset_frame_ = UINT32_MAX;
+    nrd_reflections_whole_ = std::nullopt;
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
