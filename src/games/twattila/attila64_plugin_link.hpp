@@ -74,6 +74,13 @@ inline constexpr bool HAND_OVER_DEFAULT =
 // 12-09) and the add-on writes no CORE_HAND_OVER_POINT. Here, not in addon.cpp, because KNOWN_ROWS reads it too.
 inline constexpr bool HAND_OVER_ROW_MEASURED = true;
 
+// Who reads the soldiers' table and movements (plugin_block.h Callbacks::soldier_moves, its arguments): called on the
+// game's drawing thread before a frame's first view of models; everything is valid during the call only. Set before
+// ROW_SOLDIER_ID is wanted (Update) and kept; null: nobody.
+using SoldierMovesReader = void (*)(uint32_t frame, const attila64_plugin::SoldierKeySlot* keys, uint32_t key_slots,
+                                    const attila64_plugin::SoldierMove* moves, uint32_t count);
+inline std::atomic<SoldierMovesReader> soldier_moves_reader = nullptr;
+
 // The restart-only on / off rows whose [Attila64Plugin.Values] key the plugin reads at its init (MirrorSwitch).
 enum class RestartSwitch : uint8_t {
   SPRITE_SHADOW_BUILD,
@@ -362,8 +369,23 @@ static void OnLightRow(const plugin::LightIdRow& row) noexcept {
   }
 }
 
-static constexpr plugin::Callbacks CALLBACKS = {
-    .before_pack = &BeforePack, .pass_begin = &PassBegin, .pass_end = &PassEnd, .light_row = &OnLightRow};
+// ROW_SOLDIER_ID's table and movements, before the frame's first view of models.
+static void OnSoldierMoves(uint32_t frame, const plugin::SoldierKeySlot* keys, uint32_t key_slots,
+                           const plugin::SoldierMove* moves, uint32_t count) noexcept {
+  const SoldierMovesReader reader = soldier_moves_reader.load(std::memory_order_acquire);
+  if (reader == nullptr) return;
+  try {
+    reader(frame, keys, key_slots, moves, count);
+  } catch (...) {
+    callback_failed.store(true, std::memory_order_relaxed);
+  }
+}
+
+static constexpr plugin::Callbacks CALLBACKS = {.before_pack = &BeforePack,
+                                                .pass_begin = &PassBegin,
+                                                .pass_end = &PassEnd,
+                                                .light_row = &OnLightRow,
+                                                .soldier_moves = &OnSoldierMoves};
 
 // Under the mutex. The hooks see no callback after this returns, unless the wait ran out (then this add-on stays
 // loaded). Never from a callback, or under a lock a callback takes (object_motion's, rt_core's): the wait would count

@@ -665,9 +665,10 @@ int wmain(int argc, wchar_t** argv) {
 
   // Block v2's size, and the per-site tables: one label per site, each label with its own hook (a swapped pair would
   // put a hook with another signature at a game site).
-  Expect(VERSION == 3 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(3) == 216
-             && sizeof(Block) == 216 && sizeof(Callbacks) == 40,
-         "block: v1 is 40 bytes, v2 and v3 216; v3's Callbacks 40");
+  Expect(VERSION == 4 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(3) == 216
+             && BlockBytes(4) == 216 && sizeof(Block) == 216 && offsetof(Callbacks, soldier_moves) == 40
+             && sizeof(Callbacks) == 48,
+         "block: v1 is 40 bytes, v2 to v4 216; v3's Callbacks 40, v4's 48");
   {
     bool labels_ok = true;
     for (size_t index = 0; index < SITES.size(); ++index) {
@@ -713,7 +714,9 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_LIGHT_FRAME_ENTRY] == reinterpret_cast<void*>(&LightFrameEntry)
                && REPLACEMENTS[LABEL_LIGHT_PLAIN_ENTRY] == reinterpret_cast<void*>(&LightPlainEntry)
                && REPLACEMENTS[LABEL_LIGHT_ANIMATED_ENTRY] == reinterpret_cast<void*>(&LightAnimatedEntry)
-               && REPLACEMENTS[LABEL_LIGHT_DEFINITION_ENTRY] == reinterpret_cast<void*>(&LightDefinitionEntry),
+               && REPLACEMENTS[LABEL_LIGHT_DEFINITION_ENTRY] == reinterpret_cast<void*>(&LightDefinitionEntry)
+               && REPLACEMENTS[LABEL_SOLDIER_SUBMIT_ENTRY] == reinterpret_cast<void*>(&SoldierSubmitEntry)
+               && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -2766,6 +2769,72 @@ int wmain(int argc, wchar_t** argv) {
     Expect(Logged("renodx_attila64: render thread ") == built
                && plugin.block->render_core_status.load() == (built ? (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) : 0),
            "dll: the render thread is captured only with the CPU row applied");
+  }
+  set_ini_key_off(nullptr);
+
+  // The soldier identity row, off by default: in by its key 1 alone, its two sites hooked and the memory there for its
+  // test arm; with another party's byte at either site both stay the game's and the site is named once; without the pass
+  // draw row, whose hook hands its table over, out with a line of its own.
+  {
+    const Site& submit_site = SITES[LABEL_SOLDIER_SUBMIT_ENTRY];
+    const Site& add_site = SITES[LABEL_SKINNED_ADD_ENTRY];
+    const auto soldier_case = [&](const wchar_t* folder, const wchar_t* log_text, const wchar_t* other_key_off,
+                                  const Site* changed) {
+      set_ini_key_off(other_key_off);
+      WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_SOLDIER_ID], L"1", ini_path.c_str());
+      if (log_text != nullptr) {
+        WritePrivateProfileStringW(INI_SECTION, INI_SOLDIER_ID_LOG, log_text, ini_path.c_str());
+      }
+      write_game();
+      if (changed != nullptr) {
+        *at(changed->address) = 0xe9;
+      }
+      return init_copy(folder, MODULE_NAME, api);
+    };
+    const auto lines_with = [](std::string_view text) {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines, [text](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    constexpr uint32_t SOLDIER = RowBit(ROW_SOLDIER_ID);
+    {
+      const auto [plugin, result] = soldier_case(L"soldier_id", nullptr, nullptr, nullptr);
+      Expect(result == 0 && plugin.block->version == VERSION && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
+                 && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && *at(submit_site.address) == 0xe9
+                 && *at(add_site.address) == 0xe9
+                 && Logged("renodx_attila64: site SOLDIER_SUBMIT_ENTRY 0xa56ad0: applied")
+                 && Logged("renodx_attila64: site SKINNED_ADD_ENTRY 0x34185f0: applied") && Logged(", soldier id on")
+                 && !Logged("renodx_attila64: soldier id: "),
+             "soldier id: its key 1 puts the row in, both sites hooked, no line more");
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0, "soldier id: the game's start finds both hooks unchanged");
+    }
+    for (const Site* changed : {&submit_site, &add_site}) {
+      const auto [plugin, result] = soldier_case(
+          ((changed == &submit_site) ? L"soldier_id_submit_taken" : L"soldier_id_add_taken"), nullptr, nullptr, changed);
+      const std::string taken = std::string("site ") + LABEL_WORDS[changed->label];
+      Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == OFF_ROWS
+                 && plugin.block->rows_tried == (ALL_ROWS | SOLDIER) && *at(changed->address + 1) == changed->window[SITE_MARGIN + 1]
+                 && site_untouched((changed == &submit_site) ? add_site : submit_site) && lines_with(taken) == 1
+                 && lines_with("skipped (DIFFERS)") == 1 && Logged(", soldier id off"),
+             "soldier id: another party's byte at one site: named once, neither site written, the row out");
+    }
+    {
+      const auto [plugin, result] = soldier_case(L"soldier_id_no_pass_draw", L"1", ROW_INI_KEYS[ROW_PASS_DRAW], nullptr);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_PASS_DRAW))
+                 && plugin.block->rows_refused == (OFF_ROWS | RowBit(ROW_PASS_DRAW)) && site_untouched(submit_site)
+                 && site_untouched(add_site)
+                 && lines_with("renodx_attila64: soldier id: the pass draw row is not in, the soldier id row stays out") == 1
+                 && Logged("SOLDIER_SUBMIT_ENTRY 0xa56ad0: skipped (ROW)")
+                 && Logged("SKINNED_ADD_ENTRY 0x34185f0: skipped (ROW)") && !Logged("SoldierIdLog"),
+             "soldier id: without the pass draw row it stays out, its line once, its test arm not read");
+    }
+    {
+      const auto [plugin, result] = soldier_case(L"soldier_id_log", L"100", nullptr, nullptr);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
+                 && Logged("renodx_attila64: soldier id: test arm SoldierIdLog=100: 600 frames of submits from that one on "
+                           "are written beside the exe"),
+             "soldier id: its test arm says what it writes");
+    }
   }
   set_ini_key_off(nullptr);
 

@@ -8,8 +8,8 @@
 # it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test, node_clears_test and soldier_pool_test with the DLL, battle_core_test, model_lods_test,
-# trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test and
-# light_id_test on their own;
+# trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test
+# and soldier_id_test on their own;
 # elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
 # node_clears_test and soldier_pool_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
@@ -178,7 +178,8 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
-                        'list_warm_test', 'unit_copy_test', 'sound_guard_test', 'light_id_test', 'battle_step_test',
+                        'list_warm_test', 'unit_copy_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
+                        'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
@@ -247,6 +248,11 @@ $failures += $LASTEXITCODE
 $failures += $LASTEXITCODE
 # The light identity row's four hooks on fake submits, and its test arm's window file in -TestOut.
 & "$TestOut\light_id_test.exe"
+$failures += $LASTEXITCODE
+# The soldier identity row's two hooks and its hand-over around a stand-in for the game's parallel loop (10,000
+# soldiers, 16 threads, 600 frames), its key on the CPU against its key in a shader (WARP), and its test arm's file in
+# -TestOut.
+& "$TestOut\soldier_id_test.exe"
 $failures += $LASTEXITCODE
 # The square root step is the game code row's last write and nothing is put back after it (main.cpp): no line behind
 # it may refuse that row, or its sites would stay written with the row out.

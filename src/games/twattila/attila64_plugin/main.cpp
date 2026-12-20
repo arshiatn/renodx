@@ -60,6 +60,7 @@
 #include "plugin_block.h"
 #include "rigid_pool.hpp"
 #include "sites.h"
+#include "soldier_id.hpp"
 #include "soldier_pool.hpp"
 #include "sound_guard.hpp"
 #include "trampoline.hpp"
@@ -81,7 +82,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
-    {"particle sum"}, {"unit copy"}, {"light id"}}};
+    {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -109,6 +110,10 @@ static_assert([] {
   }
   return true;
 }(), "the model detail row's sites come before the soldier parts row's");
+// And the soldier identity row when the pass draw row is not in by then.
+static_assert(std::ranges::is_partitioned(SITES, [](const Site& site) { return site.row != ROW_SOLDIER_ID; })
+                  && std::ranges::count(SITES, uint8_t{ROW_PASS_DRAW}, &Site::row) == 1,
+              "the soldier identity row's sites are the last in the table, behind the pass draw row's one site");
 // The two blocks of code this file writes into code near the game (patcher.hpp WriteNearCode); the maths kernels'
 // pointer slots go there too.
 static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
@@ -653,6 +658,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         && (block.rows_applied & ~block.rows_refused & RowBit(ROW_MODEL_DETAIL)) == 0) {
       block.rows_refused |= RowBit(ROW_SOLDIER_PARTS);
       loader->log("renodx_attila64: soldier parts: the model detail row is not in, the soldier parts row stays out");
+    }
+    // The soldier identity row's table goes to the add-on from the pass draw row's hook (hooks.hpp HandOverSoldiers), so
+    // without that row it stays out the same way.
+    if (row == ROW_SOLDIER_ID && (block.rows_refused & RowBit(ROW_SOLDIER_ID)) == 0
+        && (block.rows_applied & ~block.rows_refused & RowBit(ROW_PASS_DRAW)) == 0) {
+      block.rows_refused |= RowBit(ROW_SOLDIER_ID);
+      loader->log("renodx_attila64: soldier id: the pass draw row is not in, the soldier id row stays out");
     }
     if (check.refusal == REFUSAL_NONE && group_out(site)) {
       check.refusal = (((block.rows_refused & RowBit(row)) != 0) ? REFUSAL_ROW : REFUSAL_GROUP);
@@ -2064,6 +2076,36 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     loader->log("renodx_attila64: light id: test arm LightIdLog=1: %s",
                 ((light_log.rows != nullptr) ? "the rows of each window the add-on wants are written beside the exe"
                                              : "no room or no path, nothing is logged"));
+  }
+  // The soldier identity row's three tables (soldier_id.hpp, 30 MB, touched only as far as a battle's soldiers need),
+  // committed here because its hooks may not allocate. Without them the hooks only pass their calls on, and the row is
+  // out for the add-on. Then its test arm, with room for its log (201 MB, touched only as rows come).
+  if ((block.rows_applied & RowBit(ROW_SOLDIER_ID)) != 0) {
+    auto* memory = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, soldier_id::TABLES * soldier_id::TABLE_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (memory == nullptr) {
+      block.rows_applied &= ~RowBit(ROW_SOLDIER_ID);
+      block.rows_refused |= RowBit(ROW_SOLDIER_ID);
+      loader->log("renodx_attila64: soldier id: no memory for its tables, its hooks pass every call on");
+    } else {
+      for (soldier_id::Table& table : soldier_id::state.tables) {
+        table.slots = reinterpret_cast<soldier_id::KeySlot*>(memory);
+        table.moves =
+            reinterpret_cast<SoldierMove*>(memory + (size_t{SOLDIER_KEY_SLOTS_MAX} * sizeof(soldier_id::KeySlot)));
+        memory += soldier_id::TABLE_BYTES;
+      }
+      if (const int first_frame = ini_int(INI_SOLDIER_ID_LOG, 0); first_frame > 0) {
+        static_assert(soldier_id::LOG_PATH_CAPACITY == PATH_CAPACITY);
+        soldier_id::log.first_frame = static_cast<uint32_t>(first_frame);
+        if (beside_exe(SOLDIER_ID_LOG_FILE, soldier_id::log.path.data())) {
+          soldier_id::log.rows = static_cast<SoldierLogRow*>(VirtualAlloc(
+              nullptr, soldier_id::LOG_ROWS * sizeof(SoldierLogRow), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        }
+        loader->log("renodx_attila64: soldier id: test arm SoldierIdLog=%d: %s", first_frame,
+                    ((soldier_id::log.rows != nullptr) ? "600 frames of submits from that one on are written beside the exe"
+                                                       : "no room or no path, nothing is logged"));
+      }
+    }
   }
   // The unit copy row (hooks.hpp CopyRecords) by the node clears row's rule: with its value key 0 (the default until
   // its bar has passed) its hook stays in and passes every task on; else it copies only on the game's code as read,
