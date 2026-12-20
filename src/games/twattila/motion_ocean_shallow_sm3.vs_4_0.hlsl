@@ -268,9 +268,14 @@ void main(
   const float4 previous_world = o0;
   motion_position = float4(dot(world, view_projection._m00_m10_m20_m30), dot(world, view_projection._m01_m11_m21_m31),
                            dot(world, view_projection._m02_m12_m22_m32), dot(world, view_projection._m03_m13_m23_m33));
+#ifdef MOTION_PAST
+  motion_clip = MotionClip(motion_current, MotionFromEye(world));
+  motion_previous_clip = MotionClip(motion_previous, MotionFromEye(previous_world));
+#else
   motion_clip = float4(dot(world, motion_current[0]), dot(world, motion_current[1]), dot(world, motion_current[2]),
                        dot(world, motion_current[3]));
   motion_previous_clip = float4(dot(previous_world, motion_previous[0]), dot(previous_world, motion_previous[1]),
                                 dot(previous_world, motion_previous[2]), dot(previous_world, motion_previous[3]));
+#endif
   MOTION_WORD(motion_clip);
 }

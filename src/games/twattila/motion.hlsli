@@ -26,6 +26,9 @@ cbuffer motion_VS : register(b12)
                               // motion_past.hlsli's rigid objects: x the last of its place cells
   float4 motion_jitter;       // the rows' jitter in clip space (xy this frame's, zw last frame's; Shogun 2), else 0
   float4 motion_game_jitter;  // in-draw motion (motion_draw_*.vs): the jitter the game's rows hold (xy, clip per w)
+#ifdef MOTION_PAST
+  float4 motion_eye;  // xyz this frame's eye: both cameras' rows above take places from it (motion_past.hlsli MotionClip)
+#endif
 }
 
 // FP16's largest finite: a larger motion is stored as it (the motion targets' halves, f32tof16, and the bridge's

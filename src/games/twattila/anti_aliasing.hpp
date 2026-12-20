@@ -2116,7 +2116,8 @@ inline bool MotionView(ID3D11Buffer* camera, object_motion::View* view) {
                     .previous = previous.view_projection,
                     .times = {previous.time, upload->camera.time, static_cast<float>(runtime.render_width),
                               static_cast<float>(runtime.render_height)},
-                    .game_jitter = {upload->camera.jitter_clip[0], upload->camera.jitter_clip[1], 0.f, 0.f}},
+                    .game_jitter = {upload->camera.jitter_clip[0], upload->camera.jitter_clip[1], 0.f, 0.f},
+                    .eye = {upload->camera.position[0], upload->camera.position[1], upload->camera.position[2], 0.f}},
       .camera_cut = camera_cut::frame_cut.load(std::memory_order_relaxed),
   };
   return true;
@@ -2664,7 +2665,20 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + UPLOAD_FRAMES < runtime.frame; });
 }
 
-inline void NoteMainCamera(ID3D11Buffer* camera);
+// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw; object_motion.hpp: the
+// frame's first moving draw, with Shaders::past_compute_shader), with the camera constants it reads (`camera`): where they
+// hold the main view's camera (a watching method), the frame's camera cut is told there (camera_cut::frame_cut), so that
+// history can start again this frame too.
+inline void NoteMainCamera(ID3D11Buffer* camera) {
+  if (!internal::camera_watched.load(std::memory_order_relaxed)) return;
+  const std::unique_lock lock(internal::runtime.mutex);
+  auto& runtime = internal::runtime;
+  if (runtime.camera_frame == runtime.frame) return;
+  const auto upload = std::ranges::find(runtime.uploads, camera, &internal::Upload::buffer);
+  if (upload == runtime.uploads.end() || !upload->camera.valid) return;
+  internal::NoteCamera(upload->camera);
+  runtime.camera = upload->camera;
+}
 
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
 // moving draws drawn again for DLAA's motion (`motion`: the addon's, kept while installed); the game's passes that read
@@ -2952,21 +2966,6 @@ inline void RewriteSunGuides(ID3D11DeviceContext* native) {
   auto& runtime = internal::runtime;
   if (runtime.objects.sun_guides_frame != runtime.frame) return;
   internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()});
-}
-
-// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw; object_motion.hpp: the
-// frame's first moving draw, with Shaders::past_compute_shader), with the camera constants it reads (`camera`): where they
-// hold the main view's camera (a watching method), the frame's camera cut is told there (camera_cut::frame_cut), so that
-// history can start again this frame too.
-inline void NoteMainCamera(ID3D11Buffer* camera) {
-  if (!internal::camera_watched.load(std::memory_order_relaxed)) return;
-  const std::unique_lock lock(internal::runtime.mutex);
-  auto& runtime = internal::runtime;
-  if (runtime.camera_frame == runtime.frame) return;
-  const auto upload = std::ranges::find(runtime.uploads, camera, &internal::Upload::buffer);
-  if (upload == runtime.uploads.end() || !upload->camera.valid) return;
-  internal::NoteCamera(upload->camera);
-  runtime.camera = upload->camera;
 }
 
 // DLAA's render size this frame (DLSS: below the display's).

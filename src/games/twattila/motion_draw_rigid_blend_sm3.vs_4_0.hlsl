@@ -232,14 +232,26 @@ void main(
   float4 rows[3] = {v6, v7, v8};
   float4 previous_rows[3];
   MotionPreviousRigidPlacement(rows, previous_rows);
+#ifdef MOTION_PAST
+  // Both world positions from the eye.
+  MotionRowsFromEye(rows);
+  MotionRowsFromEye(previous_rows);
+  GameMain(v0, v1, v2, v3, v4, v5, rows[0], rows[1], rows[2], v9, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10);
+  const float4 from_eye = o0;
+#endif
   motion_time = motion_times.x;
   GameMain(v0, v1, v2, v3, v4, v5, previous_rows[0], previous_rows[1], previous_rows[2], v9, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10);
   const float4 previous_world = o0;
   // Both clip positions with x and y in render pixels; this frame's without the jitter (x w).
   const float2 motion_scale = float2(0.5f, -0.5f) * motion_times.zw;
   motion_now = float4((game_position.xy - motion_game_jitter.xy * game_position.w) * motion_scale, game_position.zw);
+#ifdef MOTION_PAST
+  motion_before = MotionBefore(motion_now, motion_scale, from_eye, previous_world);
+  if (motion_stands) motion_now.z = 0.f;
+#else
   const float4 previous_clip = float4(dot(previous_world, motion_previous[0]), dot(previous_world, motion_previous[1]),
                                       dot(previous_world, motion_previous[2]), dot(previous_world, motion_previous[3]));
   motion_before = float4(previous_clip.xy * motion_scale, previous_clip.zw);
+#endif
   MOTION_WORD(motion_now);
 }

@@ -46,6 +46,7 @@ static const uint PICK_NONE = 0u;
 static const uint PICK_DONE = 0xFFFFFFFFu;  // its past is settled
 static const uint PICK_LOST = 0xFFFFFFFEu;  // another object got its record: a new one, without a fit
 static const uint COUNT_LOST = 0u;
+static const uint COUNT_CUT = 1u;  // walks that ended at MOTION_LIST_STEPS
 
 void ListRecord(uint entry, uint cell)
 {
@@ -116,6 +117,7 @@ void main(uint3 id : SV_DispatchThreadID)
         claim = (MotionCost(past.from, MotionTurn(past.rows, rows), scale) << 17) | id.x;
         InterlockedMin(motion_claims[past.record - 1u], claim);
       }
+      if (motion_walk_cut) InterlockedAdd(motion_slot_flags[motion_count_at + COUNT_CUT], 1u, ignored);
     }
     motion_picks[id.x * 2u] = pick;
     motion_picks[id.x * 2u + 1u] = claim;
@@ -219,7 +221,9 @@ void main(uint3 id : SV_DispatchThreadID)
             fit = record + 1u;
           }
         }
+        if (entry != 0u) motion_walk_cut = true;
       }
+      if (motion_walk_cut) InterlockedAdd(motion_slot_flags[motion_count_at + COUNT_CUT], 1u, ignored);
     }
     KeepRecord(id.x, rows, mesh, slot, 0u, 0.f);
     for (guess = 0u; guess < MOTION_GUESSES; ++guess) {

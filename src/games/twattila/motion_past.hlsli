@@ -30,10 +30,12 @@ static const float MOTION_TIE = 0.001f;
 static const float MOTION_EQUAL = 1e-4f;
 static const float MOTION_CELL = 0.5f;
 static const uint MOTION_GUESSES = 4u;
-// A list is never walked further than this [OURS: the frame's time stays bounded when thousands of one mesh share a
-// cell. The design's bars are 64 and, of the untaken ones, 128: 131,072 equal objects a metre apart in all directions
-// reach 5 and 48 (tw_motion_rigid)].
+// A list is never walked further than this [OURS: thousands of equal objects in one cell walk it for each other, and a draw or
+// dispatch that outlasts the GPU's timeout (2 s) loses the device. No scene of the bars comes near: their lists are at
+// most 64 long and, of the untaken ones, 128; 131,072 equal objects a metre apart in all directions reach 5 and 48
+// (tw_motion_rigid)]. A walk cut short is counted (motion_past.cs COUNT_CUT).
 static const uint MOTION_LIST_STEPS = 1024u;
+static bool motion_walk_cut = false;
 
 // A record: rows 0-2, (mesh key, MOTION_TRUSTED, its draw's slot, guesses), (velocity per second, 0), and its guesses' velocities.
 static const uint MOTION_RECORD_TEXELS = 9u;
@@ -222,6 +224,7 @@ MotionPast MotionOwnPast(float4 rows[3], uint mesh, uint last, float time, float
         }
       }
     }
+    if (entry != 0u) motion_walk_cut = true;
   }
   const float tie = MOTION_TIE * scale;
   if (ahead.record != 0u) {
@@ -243,12 +246,49 @@ MotionPast MotionOwnPast(float4 rows[3], uint mesh, uint last, float time, float
 }
 
 // The draw's word: whether this vertex's past is known (the draw's own, motion_unit.y, else its look-up's answer), and the
-// time its past is drawn at: without one this frame's, so its motion is the camera's.
+// time its past is drawn at: without one this frame's, so its motion is the camera's. A rigid object that only its rows
+// move and whose rows are last frame's (`motion_stands`) writes no motion at all, depth 0: the camera's path, which is exactly 0 under
+// a still camera, is its own.
 static bool motion_known = (motion_unit.y != 0u);
+static bool motion_stands = false;
 static float4 motion_draw_times = motion_times;
 
 #define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z
-#define MOTION_STORED_DEPTH(clip, depth) (((clip).z < 0.f) ? -(depth) : (depth))
+#define MOTION_STORED_DEPTH(clip, depth) (((clip).z < 0.f) ? -(depth) : (((clip).z == 0.f) ? 0.f : (depth)))
+
+// The motion's sums, from the eye [OURS: NVIDIA's (Donut motion_vectors_ps.hlsl, RTXDI GetMotionVector) multiply absolute
+// places with the cameras' rows, near the world's origin. Attila's battles are fought 900 m from it (a recording's eye:
+// -812.8, 92.4, 424.2), where such a sum is rounded by up to 6e-5 m a term: 15 to 19 % of a surface 3 to 30 m away
+// above 1e-2 pixels and up to 0.096 (the bar: 0.1 %), 11 to 19 % with the same jitter in both frames' rows; from the eye none, up to
+// 0.005 (tw_motion_rigid T-FAR).]
+// So the eye comes off a place first (exact for two floats that near; off a rigid object's rows before its vertex is placed), and the
+// rows' last elements are what they give at the eye (object_motion.hpp, in double).
+float4 MotionClip(float4 rows[4], float4 from_eye)
+{
+  // precise: both frames' sums alike, so what stands under a still camera gives 0.
+  precise const float4 clip = float4(dot(from_eye, rows[0]), dot(from_eye, rows[1]), dot(from_eye, rows[2]), dot(from_eye, rows[3]));
+  return clip;
+}
+
+float4 MotionFromEye(float4 world)
+{
+  return float4(world.xyz - motion_eye.xyz * world.w, world.w);
+}
+
+void MotionRowsFromEye(inout float4 rows[3])
+{
+  rows[0].w -= motion_eye.x;
+  rows[1].w -= motion_eye.y;
+  rows[2].w -= motion_eye.z;
+}
+
+// Last frame's clip position beside this frame's as the game drew it (`now`: x and y in render pixels by `scale`, the game's
+// sum and its rounding in it): as far from it as the two sums from the eye are apart, so that rounding is in both.
+float4 MotionBefore(float4 now, float2 scale, float4 from_eye, float4 previous_from_eye)
+{
+  precise const float4 apart = MotionClip(motion_previous, previous_from_eye) - MotionClip(motion_current, from_eye);
+  return now + float4(apart.xy * scale, apart.zw);
+}
 
 void MotionSetKnown(bool known)
 {
@@ -272,8 +312,10 @@ bool MotionPastRigidPlacement(float4 rows[3], out float4 previous[3])
 {
   previous = rows;
   if (motion_unit.y != 0u) {
-    const MotionPast past = MotionOwnPast(rows, motion_unit.x, motion_draw.x, motion_times.y - motion_times.x, PlacementScale(motion_unit.z));
+    // A time that stands or steps back: the places compared as they are (object_motion.hpp's time_step).
+    const MotionPast past = MotionOwnPast(rows, motion_unit.x, motion_draw.x, max(motion_times.y - motion_times.x, 0.f), PlacementScale(motion_unit.z));
     previous = past.rows;
+    motion_stands = past.stands;
     MotionSetKnown(past.record != 0u);
   }
   return motion_known;

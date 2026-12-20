@@ -207,14 +207,27 @@ void main(
   float4 rows[3] = {v6, v7, v8};
   float4 previous_rows[3];
   MotionPreviousRigidPlacement(rows, previous_rows);
+#ifdef MOTION_PAST
+  // Both world positions from the eye.
+  MotionRowsFromEye(rows);
+  MotionRowsFromEye(previous_rows);
+  GameMain(v0, v1, v2, v3, v4, v5, rows[0], rows[1], rows[2], v9, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10);
+  const float4 from_eye = o0;
+#endif
   motion_time = motion_times.x;
   GameMain(v0, v1, v2, v3, v4, v5, previous_rows[0], previous_rows[1], previous_rows[2], v9, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10);
   const float4 previous_world = o0;
   motion_position = float4(dot(world, view_projection._m00_m10_m20_m30), dot(world, view_projection._m01_m11_m21_m31),
                            dot(world, view_projection._m02_m12_m22_m32), dot(world, view_projection._m03_m13_m23_m33));
+#ifdef MOTION_PAST
+  motion_clip = MotionClip(motion_current, from_eye);
+  motion_previous_clip = MotionClip(motion_previous, previous_world);
+  if (motion_stands) motion_clip.z = 0.f;
+#else
   motion_clip = float4(dot(world, motion_current[0]), dot(world, motion_current[1]), dot(world, motion_current[2]),
                        dot(world, motion_current[3]));
   motion_previous_clip = float4(dot(previous_world, motion_previous[0]), dot(previous_world, motion_previous[1]),
                                 dot(previous_world, motion_previous[2]), dot(previous_world, motion_previous[3]));
+#endif
   MOTION_WORD(motion_clip);
 }

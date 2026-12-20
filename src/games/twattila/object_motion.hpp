@@ -114,7 +114,8 @@ struct Shaders {
 // the draw's mesh key, whether last frame's placements were recorded (with Shaders::past_compute_shader: whether the draw
 // may have a past), its animation texture's key (units) or slot (rigid, deformed); deformed: its first position, positions
 // and first vertex, rigid objects by place: the last of the place cells; the cameras' jitter in clip space (this frame's
-// xy, last frame's zw) when their rows have it, else 0.
+// xy, last frame's zw) when their rows have it, else 0; this frame's eye, from which both cameras' rows then take places (with
+// Shaders::past_compute_shader).
 struct MotionConstants {
   std::array<float, 16> current = {};
   std::array<float, 16> previous = {};
@@ -123,6 +124,7 @@ struct MotionConstants {
   std::array<uint32_t, 4> draw = {};
   std::array<float, 4> jitter = {};
   std::array<float, 4> game_jitter = {};
+  std::array<float, 4> eye = {};
 };
 
 // A draw's view (the host's): the frame, the main view's depth size (and its depth texture when known: only draws
@@ -161,10 +163,14 @@ uint32_t MeshKey(ID3D11Buffer* index_buffer, UINT index_offset, const Arguments&
 namespace internal {
 
 constexpr UINT MOTION_SLOT = 12;
-// Last frame's camera constants, whole (DeviceObjects::cameras), beside them: with Shaders::past_compute_shader.
+// Last frame's camera constants, whole (DeviceObjects::cameras), beside them: with Shaders::past_compute_shader. As the game's
+// buffer held them: its projection and view-projection with last frame's jitter (anti_aliasing.hpp JitterCamera writes it
+// into the buffer).
 constexpr UINT CAMERA_SLOT = 11;
 // The motion constants' rings (DeviceObjects::motion_rings): slots of 16 constants (D3D11.1's unit of offsets and
-// counts), room for MOTION_RING_FRAMES frames of them, at most MOTION_RINGS rings (16 MB).
+// counts), room for MOTION_RING_FRAMES frames of them [OURS: as many as DXGI lets wait for the GPU by default
+// (IDXGIDevice1::SetMaximumFrameLatency)], at most MOTION_RINGS rings [OURS: 5,000 moving draws a frame
+// (tw_motion_rigid T-RING) take 15 over those frames; 64 leave room for four times as many, 16 MB].
 constexpr UINT MOTION_RING_SLOT_CONSTANTS = 16;
 constexpr UINT MOTION_RING_SLOT_BYTES = MOTION_RING_SLOT_CONSTANTS * 16;
 constexpr UINT MOTION_RING_SLOTS = 1024;
@@ -199,7 +205,7 @@ constexpr UINT PAST_RECORDS = 1u << 17;
 constexpr UINT PAST_RECORD_TEXELS = 9;
 constexpr UINT PAST_CELLS_PER_RECORD = 4;
 constexpr UINT PAST_ENTRIES_PER_RECORD = 2;
-constexpr UINT PAST_COUNTS = 1;
+constexpr UINT PAST_COUNTS = 2;
 constexpr UINT PAST_SRV_SLOT = 14;
 // Deformed meshes: a frame's positions (motion.hlsli: last frame's at t9, this frame's anchors at t10) and draws.
 constexpr UINT DEFORMED_POSITIONS = 1u << 20;
@@ -294,16 +300,17 @@ struct PastObjects {
   size_t index = 0;        // this frame's side
   uint64_t frame = UINT64_MAX;
   bool previous = false;   // last frame's records are listed
-  float time_step = 0.f;   // this frame's time_in_sec - last frame's
+  float time_step = 0.f;   // this frame's time_in_sec - last frame's, at least 0
   UINT count = 0;          // this frame's objects
   std::vector<uint32_t> draws;  // and their draws' meshes
   UINT asked = 0;          // the objects and draws that asked for room
   UINT draws_asked = 0;
-  // The trace's: objects without room (a larger frame than the last: no motion; above PAST_RECORDS: not known), and those
-  // another object's claim took the record from, in the last frame read back.
+  // The trace's: objects without room (a larger frame than the last: no motion; above PAST_RECORDS: not known), those
+  // another object's claim took the record from, and the walks of a list cut short, in the last frame read back.
   UINT no_room = 0;
   UINT not_tracked = 0;
   uint32_t lost = 0;
+  uint32_t cut = 0;
 };
 
 // motion_past.cs's constants and phases.
@@ -440,13 +447,12 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> motion_constants;
   // The motion constants of the draws that take none of the camera's on the GPU (a copy cannot write a dynamic buffer),
   // a slot each in a ring (a dynamic buffer) bound by its offset (D3D11.1), written with Map no-overwrite: no
-  // UpdateSubresource into a buffer the GPU may still read. A full ring hands over (MapMotionSlot) to the next in turn
+  // UpdateSubresource into a buffer the GPU may still read. A full ring hands over to the next in turn
   // where the GPU never had that one (discarded: its first map) or it is MOTION_RING_FRAMES frames old and the GPU has
   // finished its draws (its event: no-overwrite from its first slot), else to a new one (discarded) up to MOTION_RINGS,
   // and there to the next discarded (the driver may wait for its draws). Empty where the device has no constant offsets
-  // or no-overwrite maps of constant buffers
-  // (motion_constants then). The ring written, its next slot, the last one's first constant (UINT_MAX: none yet) and
-  // its constants.
+  // or no-overwrite maps of constant buffers (motion_constants then). The ring written, its next slot, the last one's
+  // first constant (UINT_MAX: none yet) and its constants.
   std::vector<MotionRing> motion_rings;
   ID3D11DeviceContext1* context1 = nullptr;  // `context`'s (the same object: no reference)
   size_t current_ring = 0;
@@ -802,63 +808,6 @@ inline void RestoreBindings(ID3D11DeviceContext* native) {
   }
 }
 
-// A slot of the motion rings mapped for writing (unmapped by the caller): its ring's buffer, its address, its index.
-struct MotionSlot {
-  ID3D11Buffer* buffer = nullptr;
-  uint8_t* mapped = nullptr;
-  UINT index = 0;
-};
-
-// The next slot of the motion rings. A ring's slots since it took over are new to the GPU (discarded, or the GPU done with
-// its draws): written without a wait. A full one hands over (its event ended here: every draw that read it was issued, this
-// one reads the next): DeviceObjects::motion_rings.
-inline bool MapMotionSlot(ID3D11DeviceContext* native, ID3D11Device* device, uint64_t frame, MotionSlot* slot) {
-  auto& objects = state.objects;
-  auto& rings = objects.motion_rings;
-  size_t next = objects.current_ring;
-  D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
-  bool retaken = false;
-  if (objects.ring_next == MOTION_RING_SLOTS) {
-    if (objects.ring_first != UINT_MAX) {
-      // An event never read back ended again (at the cap, after a failed map): the debug layer may warn
-      // QUERY_END_ABANDONING_PREVIOUS_RESULTS, harmless.
-      native->End(rings[objects.current_ring].read_done.Get());
-      rings[objects.current_ring].ended = true;
-      next = (objects.current_ring + 1) % rings.size();
-    }
-    const bool recent = rings[next].ended && rings[next].frame + MOTION_RING_FRAMES > frame;
-    if (!rings[next].ended) {
-      map_type = D3D11_MAP_WRITE_DISCARD;
-    } else if (recent || native->GetData(rings[next].read_done.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
-      map_type = D3D11_MAP_WRITE_DISCARD;
-      retaken = recent;
-      if (rings.size() < MOTION_RINGS) {
-        MotionRing grown;
-        if (const HRESULT result = MakeMotionRing(device, &grown); SUCCEEDED(result)) {
-          next = objects.current_ring + 1;
-          rings.insert(rings.begin() + static_cast<std::ptrdiff_t>(next), std::move(grown));
-          retaken = false;
-        } else {
-          SayFallback(Fallback::RING_GROWN, "one more constants ring could not be made, the next one discarded instead", result);
-        }
-      }
-    }
-  }
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (FAILED(native->Map(rings[next].buffer.Get(), 0, map_type, 0, &mapped))) return false;
-  if (objects.ring_next == MOTION_RING_SLOTS) {
-    objects.current_ring = next;
-    objects.ring_next = 0;
-    objects.rings_retaken += (retaken ? 1u : 0u);
-  }
-  rings[next].frame = frame;
-  *slot = {.buffer = rings[next].buffer.Get(),
-           .mapped = static_cast<uint8_t*>(mapped.pData) + (size_t{objects.ring_next} * MOTION_RING_SLOT_BYTES),
-           .index = objects.ring_next};
-  ++objects.ring_next;
-  return true;
-}
-
 // The game's compute bindings the records' recordings change (the shader, b0, t0, t14-t16 and u0-u5), put back after them.
 struct GameComputeBindings {
   ComPtr<ID3D11ComputeShader> shader;
@@ -988,7 +937,8 @@ inline bool BeginPasts(ID3D11DeviceContext* native, ID3D11Device* device, const 
   if (past.frame == view.frame) return past.capacity != 0;
   past.frame = view.frame;
   past.index ^= 1;
-  past.time_step = view.constants.times[1] - view.constants.times[0];
+  // A time that stands or steps back: 0, the places compared as they are and the records' state kept.
+  past.time_step = std::max(view.constants.times[1] - view.constants.times[0], 0.f);
   past.count = 0;
   past.draws.clear();
   const auto room = [](UINT now, UINT least, UINT asked) {
@@ -1004,6 +954,8 @@ inline bool BeginPasts(ID3D11DeviceContext* native, ID3D11Device* device, const 
     SayFallback(Fallback::TABLES, "its placement tables could not be made, no motion for rigid objects", result);
     const PastObjects none = {.compute = past.compute, .constants = past.constants, .frame = view.frame};
     past = none;
+    // The flags on their way back keep their counts where the tables said: let go with them.
+    state.objects.rigid_readbacks = {};
     return false;
   }
   const auto& last = past.sides[past.index ^ 1];
@@ -1062,20 +1014,6 @@ inline void FinishPasts(ID3D11DeviceContext* native) {
   side.frame = past.frame;
 }
 
-// The depth bound is the main view's (View's size, and its texture where the host knows it): the draw is the main view's.
-inline bool MainViewDepth(ID3D11DeviceContext* native, const View& view) {
-  ComPtr<ID3D11DepthStencilView> depth_stencil;
-  native->OMGetRenderTargets(0, nullptr, depth_stencil.GetAddressOf());
-  if (!depth_stencil) return false;
-  ComPtr<ID3D11Resource> resource;
-  depth_stencil->GetResource(resource.GetAddressOf());
-  ComPtr<ID3D11Texture2D> texture;
-  if (FAILED(resource.As(&texture))) return false;
-  D3D11_TEXTURE2D_DESC desc = {};
-  texture->GetDesc(&desc);
-  return desc.Width == view.width && desc.Height == view.height && (view.depth == nullptr || view.depth == resource.Get());
-}
-
 // A moving draw of the main view (the host's view). `draw_again` (before the draw: true when it then writes the motion
 // itself, its bindings set and left bound, RestoreBindings putting the game's back before the next other draw; false:
 // nothing done yet, `*draw_again` set when it has to be called again after the draw): the draw's in-draw vertex shader
@@ -1101,13 +1039,26 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (!camera || host_view == nullptr || !host_view(camera.Get(), &view)) return false;
   // The frame's first moving draw of the main view tells the host its camera (a cut is known from here on), outside the
   // lock: the host takes its own, under which it asks for Target.
-  if (by_past.load(std::memory_order_relaxed) && camera_noted_frame.load(std::memory_order_relaxed) != view.frame
-      && MainViewDepth(native, view)) {
-    if (const auto note_camera = state.shaders.note_camera; note_camera != nullptr) {
-      note_camera(camera.Get());
-      if (!host_view(camera.Get(), &view)) return false;
+  if (by_past.load(std::memory_order_relaxed) && camera_noted_frame.load(std::memory_order_relaxed) != view.frame) {
+    // The main view's draw: its depth has View's size (and is its texture where the host knows it).
+    D3D11_TEXTURE2D_DESC depth_desc = {};
+    ComPtr<ID3D11Resource> depth;
+    ComPtr<ID3D11DepthStencilView> depth_view;
+    native->OMGetRenderTargets(0, nullptr, depth_view.GetAddressOf());
+    if (depth_view) {
+      depth_view->GetResource(depth.GetAddressOf());
+      if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(depth.As(&texture))) {
+        texture->GetDesc(&depth_desc);
+      }
     }
-    camera_noted_frame.store(view.frame, std::memory_order_relaxed);
+    if (depth_desc.Width == view.width && depth_desc.Height == view.height && (view.depth == nullptr || view.depth == depth.Get())) {
+      // Read without the lock: written at attach and detach alone (Install, Uninstall).
+      if (const auto note_camera = state.shaders.note_camera; note_camera != nullptr) {
+        note_camera(camera.Get());
+        if (!host_view(camera.Get(), &view)) return false;
+      }
+      camera_noted_frame.store(view.frame, std::memory_order_relaxed);
+    }
   }
   const bool traced = frame_trace::Tracing();
   const std::unique_lock lock(state.mutex);
@@ -1642,6 +1593,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   std::array<ID3D11ShaderResourceView*, HISTORY_SLOTS> history_views = {};
   if (shader.kind == MotionKind::HISTORY) {
     std::array<ID3D11ShaderResourceView*, HISTORY_SLOTS> game_textures = {};
+    std::array<ID3D11ShaderResourceView*, HISTORY_SLOTS> textures_now = {};  // this frame's, still bound by the game
     native->VSGetShaderResources(0, HISTORY_SLOTS, game_textures.data());
     for (UINT slot = 0; slot < HISTORY_SLOTS; ++slot) {
       auto& history = objects.texture_histories[slot];
@@ -1649,6 +1601,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       texture_view.Attach(game_textures[slot]);
       if ((shader.history_textures & (1u << slot)) == 0 || !texture_view) continue;
       history_views[slot] = texture_view.Get();
+      textures_now[slot] = texture_view.Get();
       ComPtr<ID3D11Resource> resource;
       texture_view->GetResource(resource.GetAddressOf());
       ComPtr<ID3D11Texture2D> texture;
@@ -1691,6 +1644,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       }
     }
     may_know = may_know && history_known == shader.history_textures;
+    // Not known: the camera's motion, so no texture of last frame's beside this frame's.
+    if (has_word && !may_know) {
+      history_views = textures_now;
+    }
   }
   if (by_place) {
     may_know = may_know && tracked && objects.past.previous;
@@ -1701,9 +1658,21 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   constants.unit = {mesh_key, ((has_word ? may_know : objects.previous_placements) ? 1u : 0u),
                     (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), draw_word};
   constants.draw = draw_range;
-  if (has_word && !may_know) {
-    // Drawn at this frame's time twice: the camera's motion.
-    constants.times[0] = constants.times[1];
+  if (has_word) {
+    // Both cameras' rows for places from the eye: their last elements what they give there (motion_past.hlsli MotionClip).
+    for (auto* rows : {&constants.current, &constants.previous}) {
+      for (size_t row = 0; row < rows->size(); row += 4) {
+        double at_eye = (*rows)[row + 3];
+        for (size_t axis = 0; axis < 3; ++axis) {
+          at_eye += static_cast<double>((*rows)[row + axis]) * constants.eye[axis];
+        }
+        (*rows)[row + 3] = static_cast<float>(at_eye);
+      }
+    }
+    if (!may_know) {
+      // Drawn at this frame's time twice: the camera's motion.
+      constants.times[0] = constants.times[1];
+    }
   }
   // A ring's slot of these constants (written unless the last one holds them), or the one buffer written in place for
   // draws that take parts of the camera's.
@@ -1711,19 +1680,61 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   ID3D11Buffer* motion_constants = objects.motion_constants.Get();
   if (ring) {
     if (objects.ring_first == UINT_MAX || std::memcmp(&constants, &objects.ring_uploaded, sizeof(constants)) != 0) {
-      MotionSlot slot;
-      if (!MapMotionSlot(native, device, frame, &slot)) {
+      // The next slot. A ring's slots since it took over are new to the GPU (discarded, or the GPU done with its draws):
+      // written without a wait. A full one hands over (its event ended here: every draw that read it was issued, this one
+      // reads the next): DeviceObjects::motion_rings.
+      auto& rings = objects.motion_rings;
+      const bool hands_over = objects.ring_next == MOTION_RING_SLOTS;
+      size_t next = objects.current_ring;
+      D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
+      bool retaken = false;
+      if (hands_over) {
+        if (objects.ring_first != UINT_MAX) {
+          // An event never read back ended again (at the cap, after a failed map): the debug layer may warn
+          // QUERY_END_ABANDONING_PREVIOUS_RESULTS, harmless.
+          native->End(rings[objects.current_ring].read_done.Get());
+          rings[objects.current_ring].ended = true;
+          next = (objects.current_ring + 1) % rings.size();
+        }
+        const bool recent = rings[next].ended && rings[next].frame + MOTION_RING_FRAMES > frame;
+        if (!rings[next].ended) {
+          map_type = D3D11_MAP_WRITE_DISCARD;
+        } else if (recent || native->GetData(rings[next].read_done.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+          map_type = D3D11_MAP_WRITE_DISCARD;
+          retaken = recent;
+          if (rings.size() < MOTION_RINGS) {
+            MotionRing grown;
+            if (const HRESULT result = MakeMotionRing(device, &grown); SUCCEEDED(result)) {
+              next = objects.current_ring + 1;
+              rings.insert(rings.begin() + static_cast<std::ptrdiff_t>(next), std::move(grown));
+              retaken = false;
+            } else {
+              SayFallback(Fallback::RING_GROWN, "one more constants ring could not be made, the next one discarded instead", result);
+            }
+          }
+        }
+      }
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (FAILED(native->Map(rings[next].buffer.Get(), 0, map_type, 0, &mapped))) {
         release_targets();
         return false;
       }
+      if (hands_over) {
+        objects.current_ring = next;
+        objects.ring_next = 0;
+        objects.rings_retaken += (retaken ? 1u : 0u);
+      }
+      rings[next].frame = frame;
       // The slot's constants past MotionConstants 0, as past the one buffer's end.
-      std::memcpy(slot.mapped, &constants, sizeof(constants));
-      std::memset(slot.mapped + sizeof(constants), 0, MOTION_RING_SLOT_BYTES - sizeof(constants));
-      native->Unmap(slot.buffer, 0);
+      auto* slot = static_cast<uint8_t*>(mapped.pData) + (size_t{objects.ring_next} * MOTION_RING_SLOT_BYTES);
+      std::memcpy(slot, &constants, sizeof(constants));
+      std::memset(slot + sizeof(constants), 0, MOTION_RING_SLOT_BYTES - sizeof(constants));
+      native->Unmap(rings[next].buffer.Get(), 0);
       if (traced) {
         ++census.ring_maps;
       }
-      objects.ring_first = slot.index * MOTION_RING_SLOT_CONSTANTS;
+      objects.ring_first = objects.ring_next * MOTION_RING_SLOT_CONSTANTS;
+      ++objects.ring_next;
       objects.ring_uploaded = constants;
     }
     motion_constants = objects.motion_rings[objects.current_ring].buffer.Get();
@@ -2427,9 +2438,9 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     if (const auto& past = objects.past; past.compute) {
       frame_trace::Mark(std::format(
           "object motion by place: {} objects in {} draws (room for {} and {}), last frame's {}, a step of {:.5f} s; without room {}, "
-          "above the most {}, their record gone to another {} (of a few frames back)",
+          "above the most {}, their record gone to another {}, walks cut short {} (both of a few frames back)",
           past.count, past.draws.size(), past.capacity, past.draw_capacity, (past.previous ? past.sides[past.index ^ 1].records : 0u),
-          past.time_step, past.no_room, past.not_tracked, past.lost));
+          past.time_step, past.no_room, past.not_tracked, past.lost, past.cut));
     }
     state.census = {};
   }
@@ -2454,6 +2465,7 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     }
     if (objects.past.compute) {
       objects.past.lost = flags[objects.past.draw_capacity];
+      objects.past.cut = flags[objects.past.draw_capacity + 1];
     }
     native->Unmap(readback.flags.Get(), 0);
     readback.meshes.clear();
