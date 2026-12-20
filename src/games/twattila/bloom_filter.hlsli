@@ -12,7 +12,7 @@
 // of the small texture (its texels as blocks and diamonds around bright sources, more so in HDR). The includer (its
 // bloom.hlsli, or bloom_high_pass.hlsli) defines first:
 //   float4 BloomHighPassTap(float4 source, float cutoff)  its game's high pass of one source pixel
-// or BLOOM_SAMPLE_ONLY (the tone mappers: SampleBloomSmooth only).
+// or BLOOM_SAMPLE_ONLY (the tone mappers: the bloom's taps only). Include after the game's shared.h (HDR).
 
 #ifndef BLOOM_SAMPLE_ONLY
 // The high pass of every source pixel the bloom texel at `target_pixel` (SV_Position plus the game's texel offset)
@@ -60,6 +60,13 @@ float4 SampleBloomSmooth(Texture2D<float4> bloom, float2 uv) {
     }
   }
   return sum;
+}
+
+// The tone mapper's bloom: Rendering Mode SDR the game's own tap (its sampler), the HDR modes the smooth one.
+float4 SampleBloom(Texture2D<float4> bloom, SamplerState stock_sampler, float2 uv) {
+  [branch]
+  if (HDR < 1.f) return bloom.SampleLevel(stock_sampler, uv, 0.f);
+  return SampleBloomSmooth(bloom, uv);
 }
 
 #endif  // SRC_GAMES_TWATTILA_BLOOM_FILTER_HLSLI_

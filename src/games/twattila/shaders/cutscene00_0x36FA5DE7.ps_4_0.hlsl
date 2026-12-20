@@ -10,6 +10,7 @@ Texture2D<float4> s_diffuse_map_u : register(t2);
 
 // 3Dmigoto declarations
 #define cmp -
+#include "../shared.h"
 #include "../autohdr.hlsli"
 
 

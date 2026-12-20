@@ -1,7 +1,8 @@
 #ifndef PSYCHOV_CUSTOMTEST31_HLSLI_
 #define PSYCHOV_CUSTOMTEST31_HLSLI_
 
-// Total War: ATTILA: copy of upstream customtest31 (pragmata/onimusha/007/AC, 21.09.2026).
+// Copy of upstream customtest31 (pragmata/onimusha/007/AC, 21.09.2026), the one copy for every game (the parked games'
+// own go in their lanes).
 // Needs renodx.hlsl (shared.h), which brings the shared test30 it builds on.
 
 /*

@@ -3,6 +3,10 @@
 
 #include "../../shaders/color/rgb.hlsl"
 
+// Copy of upstream customtest30 (src/games/asscreedblackflagresynced/tonemap/customtest30.hlsli, Musa Haji, 23.08.2026,
+// commit 6fa395652) in a namespace of its own, without the streamlined variant at its end; Highlight Hue
+// Shift added by ATN.
+
 /*
  * Copyright (C) 2026 Carlos Lopez
  * SPDX-License-Identifier: MIT
