@@ -22,7 +22,9 @@
 // ..."), where the generated ones would discard nearly every pixel (a particle's depth behind the scene's).
 // Each shader: EXACT (the full set within TOLERANCE of the game's output or of its 8-bit target's clamp), accepted (R6:
 // the exact set within, the full set not, a shader that adds or makes bloom: the bloom smoothing, accepted by ATN as
-// intended 2026-11-16, its size reported), FAIL.
+// intended 2026-11-16, its size reported), FAIL. Never accepted: the manifest's StockBloom "stock" (the 14th field;
+// R-2337d S12), tone mappers whose Rendering Mode SDR reads the bloom with the game's own tap (Attila's t00, t09): the
+// full set not within is FAIL.
 // The manifest's WarpGate "warp" (the 13th field; ATN's one rule, 12-04): a driver-class shader, exact on WARP at 4K
 // but not on a GPU (the hardware's 8-bit filter weights against float math, a texel centre's uv rounded at 4K). WARP is
 // its gate (its bars as every shader's); on a GPU its FAIL is INFO where its smoke bars hold: a finite worst (Compare's
@@ -1401,6 +1403,7 @@ struct Case {
   std::string textures;      // MakeView's textures of one value (none: each by its kind)
   bool float_target = false;  // the manifest's Target "float": the game's target holds values past 0 - 1 (Compare)
   bool warp_gate = false;     // the manifest's WarpGate "warp" (the header): WARP its gate, a GPU's FAIL INFO
+  bool stock_bloom = false;   // the manifest's StockBloom "stock" (the header): the bloom smoothing is no excuse
 };
 
 static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
@@ -1437,6 +1440,7 @@ static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
     if (fields.size() >= 11) entry.textures = fields[10];
     if (fields.size() >= 12) entry.float_target = fields[11] == "float";
     if (fields.size() >= 13) entry.warp_gate = fields[12] == "warp";
+    if (fields.size() >= 14) entry.stock_bloom = fields[13] == "stock";
     cases.push_back(entry);
   }
   return cases;
@@ -1719,7 +1723,7 @@ int main(int argc, char** argv) {
       result = "FAIL";
     } else if (Exact(full_difference)) {
       result = (full_difference.worst <= TOLERANCE) ? "EXACT" : "EXACT*";
-    } else if (Exact(exact_difference) && (exact_setup.bloom || bright_pass)) {
+    } else if (Exact(exact_difference) && (exact_setup.bloom || bright_pass) && !entry.stock_bloom) {
       result = "accepted";
     }
     const bool smoke_bars = exact_difference.valid && std::isfinite(exact_difference.worst)
