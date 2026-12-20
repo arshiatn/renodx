@@ -30,8 +30,8 @@
 //    cameras known (KNOWN, with or without jitter), none without jitter (GAME: b0 and the kept b10), none under jitter
 //    (NONE); NONE at the first frame and after a gap, Temporal Smoothing or Ray Reconstruction at Full toggled, another
 //    render size or AO scale, a camera cut; another view's draw, after the main view's or before it, has none and keeps the
-//    main view's; a view that does not
-//    start at texel 0 gets the game's AO. The histories R16G16_FLOAT. V16: two cameras 1 km from the map's origin uploaded
+//    main view's; b0 an upload of the camera from an earlier frame: GAME (b0 and b10); a view that does not start at texel 0
+//    (TopLeftX or TopLeftY 16) gets the game's AO. The histories R16G16_FLOAT. V16: two cameras 1 km from the map's origin uploaded
 //    through JitterCamera and noted: its rows are the noted camera's with the jitter added in float32, bit for bit; b11
 //    holds the rows from this frame's eye (RowsFromEye's of both frames' rows, the inverse of the uploaded rows, the last
 //    eye from this one), bit for bit; an eye that is not a number: GAME.
@@ -705,7 +705,9 @@ void TestHistory(mock::CommandList* cmd_list) {
     std::array<UINT, 2> render = {0u, 0u};
     bool other_view = false;   // a second draw after the main view's, from another view
     bool other_first = false;  // a draw from another view before the main view's
+    bool stale_upload = false;  // the AO draw's b0 an upload of the camera from the frame before (known: this frame's)
     float corner = 0.f;        // the view's TopLeftX
+    float corner_y = 0.f;      // and TopLeftY
   };
   // One present and its AO draw(s): the kind bound at the last draw (none: the game's AO; NONE where nothing was drawn) and
   // what b11 held then.
@@ -717,6 +719,11 @@ void TestHistory(mock::CommandList* cmd_list) {
     settings.ssao_frame = ao::Update(true, wanted.temporal, wanted.scale, false);
     ++aa.frame;
     aa.camera_frame = wanted.known ? aa.frame : 0;
+    // The AO draw's b0 (the scene's camera) one of the noted camera's uploads (anti_aliasing.hpp HistoryCamerasNow's `bound`).
+    aa.uploads.clear();
+    if (wanted.known) {
+      aa.uploads.push_back({.buffer = scene.camera.Get(), .held = scene.camera, .frame = aa.frame - (wanted.stale_upload ? 1 : 0), .camera = aa.camera});
+    }
     aa.jitter = wanted.jitter ? std::array<float, 2>{0.25f, -0.25f} : std::array<float, 2>{};
     twattila::camera_cut::frame_cut = wanted.cut;
     twattila::frame_history::render_width = wanted.render[0];
@@ -735,7 +742,8 @@ void TestHistory(mock::CommandList* cmd_list) {
       // The 3D view's size below 100 % (MainViewport: the main view's viewport is it).
       const float width = (wanted.render[0] != 0) ? static_cast<float>(wanted.render[0]) : static_cast<float>(SMALL_WIDTH);
       const float height = (wanted.render[1] != 0) ? static_cast<float>(wanted.render[1]) : static_cast<float>(SMALL_HEIGHT);
-      const D3D11_VIEWPORT viewport = {.TopLeftX = wanted.corner, .Width = width - wanted.corner, .Height = height, .MaxDepth = 1.f};
+      const D3D11_VIEWPORT viewport = {.TopLeftX = wanted.corner, .TopLeftY = wanted.corner_y, .Width = width - wanted.corner, .Height = height - wanted.corner_y,
+                                       .MaxDepth = 1.f};
       context->RSSetViewports(1, &viewport);
       action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &smoothed};
       const auto result = ao::OnAmbientOcclusionDraw.template operator()<ao::AmbientOcclusionDraw>(command);
@@ -785,7 +793,11 @@ void TestHistory(mock::CommandList* cmd_list) {
       {{.known = false, .jitter = true}, Kind::NONE, "no cameras under jitter"},
       {{}, Kind::NONE, "cameras known again: the last frame's were not"},
       {{}, Kind::KNOWN, "then"},
+      {{.stale_upload = true}, Kind::GAME, "b0 an upload of the camera from the frame before: b0 and b10"},
+      {{}, Kind::NONE, "b0 this frame's upload again: the last frame's cameras were not known"},
+      {{}, Kind::KNOWN, "then"},
       {{.corner = 16.f}, std::nullopt, "a view 16 pixels in: the game's AO"},
+      {{.corner_y = 16.f}, std::nullopt, "a view 16 pixels down: the game's AO"},
   };
   const auto name_of = [](const std::optional<Kind>& kind) { return !kind ? "the game's" : (*kind == Kind::NONE) ? "NONE" : (*kind == Kind::KNOWN) ? "KNOWN" : "GAME"; };
   size_t wrong = 0;
@@ -887,7 +899,7 @@ void TestUpdateTable() {
               ++rows;
               wrong += runtime.temporal != history || runtime.denoise != filter || runtime.own_targets != own;
               const bool whole = code == std::floor(code);
-              codes += !(white ? (whole && code < 0.f && code >= -1048576.f) : history ? (whole && code >= 1.f && code <= 24.f) : code == 0.f);
+              codes += !(white ? (whole && code < 0.f && code >= -1048576.f) : history ? (whole && code >= 1.f && code <= 6.f) : code == 0.f);
               // The rules this one replaced, on the same rows.
               r2310 += (bitmask && !reconstructing && temporal) != history;
               nrd_rule += (bitmask && temporal && !(reconstructing || nrd)) != history;

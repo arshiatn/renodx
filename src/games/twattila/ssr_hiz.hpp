@@ -330,14 +330,16 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
     view = {(objects.target_width * render_size[0] + depth_desc.Width - 1) / depth_desc.Width,
             (objects.target_height * render_size[1] + depth_desc.Height - 1) / depth_desc.Height};
   }
-  const auto cameras = anti_aliasing::HistoryCamerasNow(camera);
+  const auto cameras = anti_aliasing::HistoryCamerasNow(camera).cameras;
   if (runtime.resolved_frame != runtime.frame) {
     // A new frame: the last one's camera becomes the previous one, the histories swap; after a gap, a camera cut
     // (camera_cut::frame_cut) or at another size of the 3D image (a point lies elsewhere in the same textures) the
     // history starts again.
     runtime.reset = !(runtime.history_valid && runtime.resolved_frame + 1 == runtime.frame && objects.last_camera)
                     || runtime.resolved_size != render_size || camera_cut::frame_cut.load(std::memory_order_relaxed);
-    if (objects.last_camera) frame_history::KeepCamera(device.Get(), native, objects.last_camera.Get(), std::addressof(objects.previous_camera));
+    if (objects.last_camera) {
+      frame_history::KeepCamera(device.Get(), native, objects.last_camera.Get(), std::addressof(objects.previous_camera));
+    }
     runtime.history_index ^= 1;
     runtime.resolved_frame = runtime.frame;
     runtime.resolved_size = render_size;
@@ -345,7 +347,9 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
     // the last frame's resolve: their last camera is then the last frame's, as the kept b1 is the last resolve's (else b0's
     // and the kept b1).
     runtime.from_eye = cameras && runtime.eye_frame + 1 == runtime.frame;
-    if (cameras) runtime.eye_frame = runtime.frame;
+    if (cameras) {
+      runtime.eye_frame = runtime.frame;
+    }
   }
   {
     const pass_timing::OwnPass mark(native, "ssr_resolve_copy", pass_timing::Stage::NONE);

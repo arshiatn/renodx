@@ -2727,8 +2727,8 @@ inline void NoteMainCamera(ID3D11Buffer* camera) {
 // the drawn ones) misses the reflections' history place by up to 0.028 pixels at 1 km, 17.9 % of the near pixels above
 // 1e-2 (tw_ao_denoise V16's control, denoise_full_c3b.log). None: this frame's camera not
 // seen yet at a pass after NoteMainCamera (not watched, or its upload not found), an eye that is not a number, rows
-// without an inverse, or a pass's camera constants (`bound`, given) that hold no upload of it this frame (the game's
-// matrices then, the caller's own).
+// without an inverse, or the pass's camera constants (`bound`) that hold no upload of it this frame (the game's matrices
+// then, the caller's own).
 struct HistoryCameras {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
@@ -2737,21 +2737,28 @@ struct HistoryCameras {
   std::array<float, 3> previous_eye = {};
 };
 
-inline std::optional<HistoryCameras> HistoryCamerasNow(ID3D11Buffer* bound = nullptr) {
+// What a history of the main view reads at its pass after NoteMainCamera (ao_pass.hpp's AO draw, ssr_hiz.hpp's resolve), in
+// one look: the cameras above, whether the camera jitters this frame, and the frame (object_motion::Target's).
+struct HistoryNow {
+  std::optional<HistoryCameras> cameras;
+  bool jittered = false;
+  uint64_t frame = 0;
+};
+
+inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
   const std::shared_lock lock(internal::runtime.mutex);
   const auto& runtime = internal::runtime;
+  HistoryNow now = {.jittered = runtime.jitter[0] != 0.f || runtime.jitter[1] != 0.f, .frame = runtime.frame};
   const auto& camera = runtime.camera;
   const auto& previous = runtime.previous_camera;
   if (!internal::camera_watched.load(std::memory_order_relaxed) || runtime.camera_frame != runtime.frame || !camera.valid
       || !previous.valid || !std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {
-    return std::nullopt;
+    return now;
   }
-  if (bound != nullptr) {
-    const auto upload = std::ranges::find(runtime.uploads, bound, &internal::Upload::buffer);
-    if (upload == runtime.uploads.end() || upload->frame != runtime.frame || upload->camera.view_projection != camera.view_projection
-        || upload->camera.position != camera.position) {
-      return std::nullopt;
-    }
+  const auto upload = std::ranges::find(runtime.uploads, bound, &internal::Upload::buffer);
+  if (upload == runtime.uploads.end() || upload->frame != runtime.frame || upload->camera.view_projection != camera.view_projection
+      || upload->camera.position != camera.position) {
+    return now;
   }
   // As JitterCamera uploaded them: the jitter's clip share of the w row added in float32.
   const auto uploaded = [](const internal::Camera& seen) {
@@ -2763,43 +2770,22 @@ inline std::optional<HistoryCameras> HistoryCamerasNow(ID3D11Buffer* bound = nul
     return rows;
   };
   const auto inverse = internal::Inverse(std::span<const double, 16>(frame_history::RowsFromEye(uploaded(camera), camera.position)));
-  if (!inverse) return std::nullopt;
+  if (!inverse) return now;
   const auto stored = [](const std::array<double, 16>& rows) {
     std::array<float, 16> elements;
     std::ranges::transform(rows, elements.begin(), [](double element) { return static_cast<float>(element); });
     return elements;
   };
-  HistoryCameras cameras = {
+  auto& cameras = now.cameras.emplace(HistoryCameras{
       .view_projection = stored(frame_history::RowsFromEye(camera.view_projection, camera.position)),
       .previous_view_projection = stored(frame_history::RowsFromEye(previous.view_projection, camera.position)),
       .inverse_view_projection = stored(*inverse),
       .previous_uploaded = stored(frame_history::RowsFromEye(uploaded(previous), camera.position)),
-  };
+  });
   for (size_t axis = 0; axis < 3; ++axis) {
     cameras.previous_eye[axis] = static_cast<float>(double{previous.position[axis]} - double{camera.position[axis]});
   }
-  return cameras;
-}
-
-// What a history of the main view needs at a pass after NoteMainCamera (ao_pass.hpp's AO draw): the cameras
-// (HistoryCamerasNow), whether the camera jitters this frame, and this frame's object motion targets (object_motion::Target;
-// none: nothing moved, or no object motion).
-struct HistoryAnswer {
-  std::optional<HistoryCameras> cameras;
-  bool jittered = false;
-  object_motion::Targets motion;
-};
-
-inline HistoryAnswer HistoryMotion() {
-  HistoryAnswer answer = {.cameras = HistoryCamerasNow()};
-  uint64_t frame = 0;
-  {
-    const std::shared_lock lock(internal::runtime.mutex);
-    frame = internal::runtime.frame;
-    answer.jittered = internal::runtime.jitter[0] != 0.f || internal::runtime.jitter[1] != 0.f;
-  }
-  answer.motion = object_motion::Target(frame);
-  return answer;
+  return now;
 }
 
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the

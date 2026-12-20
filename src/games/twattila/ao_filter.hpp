@@ -27,6 +27,7 @@
 #include "../../utils/log.hpp"
 #include "./camera_cut.hpp"
 #include "./compute_bindings.hpp"
+#include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
