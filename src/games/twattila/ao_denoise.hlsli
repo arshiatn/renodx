@@ -44,14 +44,19 @@
 #endif
 
 // The full-size pixel that AO texel `texel` stands for, of the `view_pixels` in view: one of the texel's two middle pixels
-// each way by the other axis's parity, so that 2 x 2 texels cover four different places [NV: RTXPT
-// IntroSampleCommon.hlsli:124-134]. [OURS: RTXPT's 2 x texel + offset is for half size only; this is its pixel at 1 and 2
-// and centred on the texel on average at 4/3, 4 and the render scales.] `precise`: a product one rounding off would take
-// the next pixel.
+// each way by the other axis's parity, so that 2 x 2 texels cover four different places, in whole numbers [NV: RTXPT
+// IntroSampleCommon.hlsli:124-134 HalfToFullRes]. [OURS: RTXPT's 2 x texel + offset is for half size only; this is its
+// pixel at 1 and 2 and centred on the texel on average at 4/3, 4 and the render scales: floor((t + 1/4) s) where the other
+// axis is even, ceil((t + 3/4) s) - 1 where it is odd, with s in whole AO_SCALE_UNITS, so that no compiler's rounding
+// moves a pixel without `precise` (which kept the whole march from fusing).]
+static const uint AO_SCALE_UNITS = 49152u;  // 3 x 2^14: 4/3 and 8/3 whole; below 2^32 up to 21845 pixels a side
+
 int2 AoPixelOf(int2 texel, float scale, int2 view_pixels) {
-  precise const float2 low = floor((texel + 0.25f) * scale);
-  precise const float2 high = ceil((texel + 0.75f) * scale) - 1.f;
-  return min(int2(((texel.yx & 1) != 0) ? high : low), view_pixels - 1);
+  const uint units = uint(round(scale * AO_SCALE_UNITS));
+  const uint2 odd = uint2(texel.yx) & 1u;
+  const uint2 pixel = ((uint2(texel) * 4u + 1u + 2u * odd) * units + odd * (4u * AO_SCALE_UNITS - 1u))
+                      / (4u * AO_SCALE_UNITS) - odd;
+  return min(int2(pixel), view_pixels - 1);
 }
 
 // The full-size point `point` (a pixel's centre: + 0.5) among the AO's texels (a texel's centre: its index).
