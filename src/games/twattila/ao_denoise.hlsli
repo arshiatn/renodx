@@ -32,10 +32,11 @@
 #ifndef AO_HISTORY_WEIGHT
 #define AO_HISTORY_WEIGHT 0.f  // [NV: AOTemporalUpscale.hlsl:154]
 #endif
-// The history clamp's window (Salvi 2016: mean +- k sigma): k is NVIDIA's for occlusion ("1.1 is a safe value for occlusion
-// denoising"); it meets NR11 W1b as the 1.5 before it did, SAME against it in pass B (ruling_ao2.md Z5).
+// The history clamp's window: mean +- k sigma of this frame's 3 x 3 (Salvi 2016). k is REBLUR's fast-history clamp number
+// (its slow history clamped to its fast one; "1.1 is a safe value for occlusion denoising"); it meets NR11 W1b as the 1.5
+// before it did, SAME against it in pass B (ruling_ao2.md Z5).
 #ifndef AO_CLAMP_SIGMAS
-#define AO_CLAMP_SIGMAS 1.1f  // [NV: NRD NRDSettings.h:301]
+#define AO_CLAMP_SIGMAS 1.1f  // [NV: NRD NRDSettings.h:298-301 fastHistoryClampingSigmaScale]
 #endif
 // [OURS-2: the floor. One sigma of the filtered AO is 0 on a flat surface and would stop the history: 1.1 sigma alone keeps
 // 1.00 of a turn's 0.05 swing, with the floor 0.094 (tw_ao_denoise B3, arms N-C11n and N-C; bar 0.11).]

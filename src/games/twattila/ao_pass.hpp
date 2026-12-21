@@ -38,6 +38,7 @@
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
+#include "./noise.h"
 #include "./object_motion.hpp"
 #include "./pass_timing.hpp"
 
@@ -1038,7 +1039,6 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
   if (white) {
     runtime.noise = -static_cast<float>(1u + (runtime.frame % (1u << 20)));
   } else if (runtime.temporal) {
-    constexpr uint64_t TILE_TURNS = 6;  // noise.hlsli TILE_TURNS
     runtime.noise = static_cast<float>(1u + (runtime.frame % TILE_TURNS));
   }
   return runtime.noise;
