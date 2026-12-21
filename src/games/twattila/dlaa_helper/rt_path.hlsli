@@ -1689,6 +1689,24 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 }
 #endif
 
+#if defined(GI_RTXDI)
+// RTXPT's realtime Russian roulette after a path vertex's scatter (R-1950's; the Light Bounce's paths in RTXDI's ReSTIR GI
+// form alone: the other builds and the reflections' paths keep none). True: the path ends at its next ray; else `boost` =
+// 1 / (1 - p) for the kept path. The chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L -
+// 0.4)) [NV: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209, Utils/Utils.hlsli:51-53]; `vertex` RTXPT's number
+// (PathState.hlsli:124: 0 the camera, 1 the surface the screen shows, this loop's vertex v is v + 2). L, RTXPT's limit of all
+// bounces, by the preset with our count of diffuse ones, its 1 / 2 / 3 our Bounces 0 / 1 / 2 [NV: Rtxpt/SampleUI.cpp:55-76:
+// Performance 10, Balanced 14, Quality 24]. dev: the boost stays fp32 (RTXPT packs it fp16); a white number of its own
+// (RTXPT draws it from its path's sequence).
+bool RouletteEnds(float3 throughput, uint vertex, uint2 seed, uint path, out float boost) {
+  const float limit = (path_bounces == 0u) ? 10.f : ((path_bounces == 1u) ? 14.f : 24.f);
+  const float kept = saturate(0.85f - sqrt(Luminance(throughput)));
+  const float chance = saturate(kept * kept + max(0.f, (float)vertex / limit - 0.4f));
+  boost = 1.f / (1.f - chance);
+  return Random(uint4(seed, frame, DIM_PATH_ROULETTE + path * 32u + vertex)) < chance;
+}
+#endif
+
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
@@ -1709,6 +1727,15 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 unseen_normal = 0.f;
   float3 unseen_throughput = 1.f;
   float3 radiance_before = 0.f;
+#endif
+#if defined(GI_RTXDI)
+  // The roulette runs after each vertex before the deepest lit one (which stops by the cap). Not after the screen's surface:
+  // a path that feeds ReSTIR GI leaves it with a throughput of 1, its BRDF applied in the final shading, and a chance of 0
+  // [NV: RTXPT PathTracerHandleHit.hlsli:47-66]. An ended path still traces its next ray and takes that ray's answers (the
+  // sky, the screen's, the own cache's or SHaRC's light); a kept path's boost comes after them, before that vertex's sun and
+  // lights [NV: PathTracerHandleHit.hlsli:361-376, :409-418, :487-493].
+  float roulette_boost = 1.f;
+  bool roulette_ended = false;
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
@@ -1822,6 +1849,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
     if (vertex > PATH_BOUNCES) break;
+#endif
+#if defined(GI_RTXDI)
+    // The boost is in the unseen record's throughput too, so the own cache's deposit below stays this surface's light: an
+    // ended path records nothing here.
+    if (roulette_ended) break;
+    throughput *= roulette_boost;
+    roulette_boost = 1.f;
 #endif
     const float3 albedo = HitAlbedo(position, normal);
 #if defined(PATH_PROBE)
@@ -1954,6 +1988,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #else
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
+#if defined(GI_RTXDI)
+    if (vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(throughput, vertex + 2u, seed, path, roulette_boost);
 #endif
 #if defined(START_CENSUS_ON)
     PathCensusStart(leaving_normal, direction);

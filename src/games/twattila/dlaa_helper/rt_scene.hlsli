@@ -1047,6 +1047,8 @@ static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
 // ReSTIR GI's passes in RTXDI's form (rt_gi_bridge.hlsli GiSampler; Pcg4d lane .y).
 static const uint DIM_GI_TEMPORAL = 46u << 12;  // rt_gi_temporal
 static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial
+// The Light Bounce's roulette (rt_path.hlsli RouletteEnds): a path vertex's (path x 32 + RTXPT's vertex number).
+static const uint DIM_PATH_ROULETTE = 48u << 12;
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
