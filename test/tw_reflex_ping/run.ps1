@@ -12,5 +12,9 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 $detours = "$repairRoot\external\Detours\lib.$(if ($Architecture -eq 'x86') { 'X86' } else { 'X64' })\detours.lib"
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:reflex_ping.exe /link /OPT:REF /OPT:ICF $detours user32.lib advapi32.lib d3d11.lib dxgi.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Reflex ping test compile failed' }
+foreach ($module in @(@{ Name = 'reflex_unload'; Define = '/DREFLEX_PINNED' }, @{ Name = 'reflex_unload_unpinned'; Define = '/DCONTROL_REFLEX_UNPINNED' })) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /LD /DNOMINMAX /DWIN32=1 $module.Define -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$PSScriptRoot\unload.cpp" "/Fe:$($module.Name).dll" /link /OPT:REF /OPT:ICF $detours user32.lib advapi32.lib d3d11.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'Reflex ping module compile failed' }
+}
 & (Join-Path $testBuild 'reflex_ping.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Reflex ping test failed' }
