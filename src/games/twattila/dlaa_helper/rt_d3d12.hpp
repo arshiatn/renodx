@@ -5770,8 +5770,11 @@ class RtScene12 {
     // reads up to 1.63 a frame, so it needs the R16_FLOAT occlusion the bridge shares with the environment: on R8_UNORM
     // the format clamps it at 1 and its mean goes dark (0.969 at roughness 0.9, 0.852 with Squared Lobe; R-2322 Y12,
     // r8_clamp.txt). There the bit is refused, said once: the split with its history and filter (Y19, the coordinator's
-    // ruling (a); NVIDIA's whole form has no share, the split and its R8 store are ours). Planted plays have R16_FLOAT
-    // (PlantEnvironment). CONTROL_WHOLE_ON_R8 (tests: tw_helper_lifetime -ControlWholeHelper): not refused, not said.
+    // ruling (a)), also for a request that asks the light alone, whose R8 store would hold only 1s: one form per add-on
+    // set, no flip when the occlusion flag toggles [OURS: the split's open share reaches 1.63 a frame, which R8 cannot
+    // hold; NRD itself takes R8+ (NRD Include/NRDDescs.h:76-80, :127-129); NVIDIA's whole form has no share, the split and
+    // its R8 store are ours] (R-2322 Y26). Planted plays have R16_FLOAT (PlantEnvironment). CONTROL_WHOLE_ON_R8 (tests:
+    // tw_helper_lifetime -ControlWholeHelper): not refused, not said.
     const bool whole_asked = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0;
 #if defined(CONTROL_WHOLE_ON_R8)
     constexpr bool whole_open = true;
@@ -7613,6 +7616,14 @@ class RtScene12 {
         }
         if (reflections) {
           Mark(list, L"reflections");
+          // The first request that runs RT_REFLECTION_WHOLE's form says so, and why (R-2322 Y24: tw_helper_lifetime tells a
+          // refused request, the split, from a kept one by it).
+          if (whole_pass && !whole_ran_said_) {
+            whole_ran_said_ = true;
+            slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's form runs ({}).", (slow_report_.empty() ? "" : "\n"),
+                                        (rr_sole_denoiser ? "Ray Reconstruction the one denoiser"
+                                                          : (environment ? "the game's environment in the rays" : "raw samples, no memory for the history")));
+          }
           // One sample a pixel: its own build (the same picture; the general one spilled registers at 4K). Not reordered
           // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup). Grazing-Angle Reflections: their twins.
           // RT_REFLECTION_WHOLE's form (PATH_REFLECT_WHOLE or the environment): the twins with its code (R-2322 Y13).
@@ -13700,9 +13711,11 @@ class RtScene12 {
       }
       if (!failed.empty()) {
         lobe_weight_unmade_ = true;
-        slow_report_ += std::format("{}[TW ray tracing] Reflections: the lobes' mean weight could not be made ({} failed, 0x{:08X}): RT_REFLECTION_WHOLE's "
+        // The HRESULT only where the step has one (Map, CreateCommittedResource; d7hd N2).
+        slow_report_ += std::format("{}[TW ray tracing] Reflections: the lobes' mean weight could not be made ({} failed{}): RT_REFLECTION_WHOLE's "
                                     "form off, the split with its history and filter until the ray tracing restarts.",
-                                    (slow_report_.empty() ? "" : "\n"), failed, static_cast<uint32_t>(result));
+                                    (slow_report_.empty() ? "" : "\n"), failed,
+                                    (FAILED(result) ? std::format(", 0x{:08X}", static_cast<uint32_t>(result)) : std::string()));
       } else {
         for (size_t row = 0; row < lobe_weight::SIZE; ++row) {
           std::memcpy(bytes + (row * PITCH), lobe_weight::TEXELS.data() + (row * lobe_weight::SIZE), lobe_weight::SIZE * sizeof(uint16_t));
@@ -17597,6 +17610,7 @@ class RtScene12 {
   bool graze_whole_tried_ = false;
   bool whole_r8_said_ = false;       // RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion said (Y19)
   bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
+  bool whole_ran_said_ = false;      // the first request that ran RT_REFLECTION_WHOLE's form said (R-2322 Y24)
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
   ComPtr<ID3D12StateObject> path_ser_;

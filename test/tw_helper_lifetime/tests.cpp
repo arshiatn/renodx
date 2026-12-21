@@ -533,8 +533,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // requests with a cube of 256 (count 1, then 2: copied again), 128 (a new cube), 1024 (more than the add-on's slices:
     // refused) and 256 again (still refused, not said again).
     bool cube = false;
-    // R-2322 Y19: the set without the environment (its specular occlusion R8_UNORM); after a trace, two reflections requests
-    // with RT_REFLECTION_WHOLE and no cube.
+    // R-2322 Y19 / Y24: the set without the environment (its specular occlusion R8_UNORM); after a trace, two reflections
+    // requests with RT_REFLECTION_WHOLE and RT_REFLECTIONS_RAW, no cube: kept, the bit would run the whole form (Ray
+    // Reconstruction the one denoiser), so the form that ran tells a refusal from its log line alone.
     bool r8_whole = false;
   };
   std::vector<long> cold_blocks;
@@ -687,7 +688,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         get_past();
         for (uint32_t frame = 1; frame <= 2; ++frame) {
           bridge_api::TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height,
-                                                            .flags = bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION,
+                                                            .flags = bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION
+                                                                     | bridge_api::RT_REFLECTIONS_RAW,
                                                             .reflection_flags = bridge_api::RT_REFLECTION_WHOLE});
           get_past();
         }
@@ -757,15 +759,21 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
             "the cube's size and count taken, a cube larger than the add-on's slices refused once");
     }
     if (start.cube || start.r8_whole) {
-      // R-2322 Y19 (the coordinator's ruling (a)): RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion, said once;
-      // on the environment's R16_FLOAT one honoured, not said. CONTROL: a helper built with CONTROL_WHOLE_ON_R8 keeps the
-      // form on R8_UNORM (run.ps1 -ControlWholeHelper: this check must fail).
+      // R-2322 Y19 / Y24 (the coordinator's ruling (a)): RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion, said
+      // once, and its form never ran (the split did); on the environment's R16_FLOAT one honoured: not said, its form ran.
+      // CONTROL: a helper built with CONTROL_WHOLE_ON_R8 keeps the form on R8_UNORM (run.ps1 -ControlWholeHelper: this check
+      // must fail).
       const char* whole_refusal = "[TW ray tracing] Reflections: RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion";
+      const char* whole_ran = "[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's form runs (";
       const size_t first = log.find(whole_refusal);
       const bool once = first != std::string::npos && log.find(whole_refusal, first + 1) == std::string::npos;
-      std::printf("  %s: %s\n", start.name,
-                  (first == std::string::npos) ? "RT_REFLECTION_WHOLE not refused" : (once ? "RT_REFLECTION_WHOLE refused, said once" : "RT_REFLECTION_WHOLE refused, said again"));
-      Check(start.r8_whole ? once : first == std::string::npos, "RT_REFLECTION_WHOLE refused on R8_UNORM (said once), honoured on R16_FLOAT");
+      const size_t ran = log.find(whole_ran);
+      const std::string ran_line = (ran == std::string::npos) ? std::string("its form never ran") : log.substr(ran, log.find('\n', ran) - ran);
+      std::printf("  %s: %s; %s\n", start.name,
+                  (first == std::string::npos) ? "RT_REFLECTION_WHOLE not refused" : (once ? "RT_REFLECTION_WHOLE refused, said once" : "RT_REFLECTION_WHOLE refused, said again"),
+                  ran_line.c_str());
+      Check(start.r8_whole ? (once && ran == std::string::npos) : (first == std::string::npos && ran != std::string::npos),
+            "RT_REFLECTION_WHOLE refused on R8_UNORM (said once, the split ran), honoured on R16_FLOAT (its form ran)");
     }
     const long ready_ms = number_after(log, "Ready after ");
     Check(ready_ms >= 0, "the ready line");

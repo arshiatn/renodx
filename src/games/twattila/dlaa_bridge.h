@@ -424,7 +424,8 @@ constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
 // The host takes the reflections' own samples as they come (helpers before it ignore the bit): its game's blur after the
 // pass leaves a ray-traced pixel alone, one centre tap [NV: RTXPT RTReflections.hlsl:13-14; NRD-Sample Composition.cs.hlsl:
 // 96-109]. Under Ray Reconstruction no history, filter or clamp runs over them [NV: DLSS-RR Integration Guide 3.5]. Not
-// for a game whose blur still mixes neighbours there.
+// for a game whose blur still mixes neighbours there. Needs an R16_FLOAT `rt_specular` (PrepareOptions::environment): on
+// R8_UNORM the helper refuses the bit, said once, and keeps the split with its history and filter (R-2322 Y19 / Y26).
 constexpr uint32_t RT_REFLECTION_WHOLE = 512;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
@@ -812,7 +813,8 @@ struct Shared {
   // v37 (R-2322). The addon's, for a reflections request: the cube the game's reflection pass reads (t4), its six faces
   // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array (0:
   // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a
-  // host shares `rt_specular` as R16_FLOAT and sends RT_REFLECTION_WHOLE.
+  // host shares `rt_specular` as R16_FLOAT and sends RT_REFLECTION_WHOLE. That bit needs the R16_FLOAT `rt_specular` with
+  // or without the cube (PrepareOptions::environment): on R8_UNORM the helper refuses it, said once (R-2322 Y19 / Y26).
   uint64_t rt_environment = 0;
   uint32_t rt_environment_count = 0;
   uint32_t rt_environment_size = 0;
