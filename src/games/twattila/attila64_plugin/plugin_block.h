@@ -445,6 +445,10 @@ inline constexpr wchar_t INI_SPRITE_ROWS_AVX512_ARM[] = L"SpriteRowsAvx512Arm";
 // four sites checked only, their groups in.
 inline constexpr wchar_t INI_HAS_ITEMS[] = L"HasItemsOnce";
 inline constexpr int HAS_ITEMS_DEFAULT = 0;
+// Behind the game code row: 1 writes the billboard count's prefetch stub (game_code.hpp FLAG_AHEAD), 0 leaves its site
+// checked only, its group in.
+inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
+inline constexpr int FLAG_AHEAD_DEFAULT = 0;
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).

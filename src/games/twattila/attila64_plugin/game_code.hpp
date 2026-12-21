@@ -746,9 +746,37 @@ static_assert([] {
   return true;
 }(), "each has-items stub holds its site's own store, and each exit's rel32 follows a jmp rel32 opcode");
 
+// The billboard count's prefetch stub. Once per batch and view the game's main thread goes through the batch's
+// instances (entries of 0x50 bytes in one array), reads and stores one flag byte of each instance's own object and adds
+// up the visible ones. The objects lie apart in memory, so nearly every flag is a cache miss that nothing announces.
+// The stub runs the instruction at the loop's head, then prefetches the flag of the entry FLAG_AHEAD_ENTRIES further
+// on, for writing since the loop stores it, while there is one: the array is never read past its end. Software prefetch
+// at a scheduling distance is Intel's and AMD's optimization guides' method; the distance is ours: 8, 16, 32 and 64
+// were measured, and 16 to 64 were alike.
+// The stub changes rcx and the flags only: at the loop's head both are dead (the loop's first compare and its setne cl
+// come before any read), and no way out of the loop reads rcx (the generator holds that over the site's held range).
+inline constexpr uint8_t FLAG_AHEAD_ENTRIES = 16;
+inline constexpr std::array<uint8_t, 30> FLAG_AHEAD = {
+    /* +0x0 mov rdi, qword ptr [rbx + 0xb8] (the game's) */ 0x48, 0x8b, 0xbb, 0xb8, 0x00, 0x00, 0x00,
+    /* +0x7 cmp eax, 16 (the entries left, this one included) */ 0x83, 0xf8, FLAG_AHEAD_ENTRIES,
+    /* +0xa jbe +0x19 */ 0x76, 0x0d,
+    /* +0xc mov rcx, qword ptr [rdi + rsi + 0x500] */ 0x48, 0x8b, 0x8c, 0x37, 0x00, 0x05, 0x00, 0x00,
+    /* +0x14 prefetchw byte ptr [rcx + r13] */ 0x42, 0x0f, 0x0d, 0x0c, 0x29,
+    /* +0x19 jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<StubExit, 1> FLAG_AHEAD_EXITS = {{
+    {.rel32_offset = 0x1a,
+     .target = SITES[LABEL_FLAG_AHEAD_32A9B90].address + SITES[LABEL_FLAG_AHEAD_32A9B90].length},
+}};
+static_assert(FLAG_AHEAD[FLAG_AHEAD_EXITS[0].rel32_offset - 1] == 0xe9
+              && std::ranges::equal(std::span(FLAG_AHEAD).first(SITES[LABEL_FLAG_AHEAD_32A9B90].length),
+                                    std::span(SITES[LABEL_FLAG_AHEAD_32A9B90].window)
+                                        .subspan(SITE_MARGIN, SITES[LABEL_FLAG_AHEAD_32A9B90].length)),
+              "the prefetch stub starts with its site's own instruction and ends with its jump back");
+
 // The key a stub is written behind, on top of the row's own (main.cpp reads each; a site whose stub is not wanted is
 // checked only).
-enum StubKey : uint8_t { STUB_KEY_NONE, STUB_KEY_HAS_ITEMS, STUB_KEY_COUNT };
+enum StubKey : uint8_t { STUB_KEY_NONE, STUB_KEY_HAS_ITEMS, STUB_KEY_FLAG_AHEAD, STUB_KEY_COUNT };
 // A site's stub: its bytes and its jumps back into the game. No bytes: none is placed, the site is only checked.
 struct Stub {
   const char* word = nullptr;  // in the log's stub line
@@ -770,6 +798,10 @@ inline constexpr std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> STUB
                                                       .code = HAS_ITEMS_CODE[index],
                                                       .exits = HAS_ITEMS_EXITS[index]};
   }
+  stubs[STUB_FORM_SSE2][LABEL_FLAG_AHEAD_32A9B90] = {.word = "flag ahead",
+                                                     .key = STUB_KEY_FLAG_AHEAD,
+                                                     .code = FLAG_AHEAD,
+                                                     .exits = FLAG_AHEAD_EXITS};
   stubs[STUB_FORM_AVX2] = stubs[STUB_FORM_SSE2];
   stubs[STUB_FORM_AVX2][LABEL_SPRITE_ROWS] = {.word = "sprite rows avx2",
                                               .code = SPRITE_ROWS_AVX2,

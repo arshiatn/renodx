@@ -1941,8 +1941,10 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
-    // The soldier lists' has-items stubs: only checked here; their own case sets the key.
+    // The stubs with a key of their own (the soldier lists' has-items byte, the billboard count's prefetch): only
+    // checked here; their own cases set the keys.
     WritePrivateProfileStringW(INI_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
     // The list sort's windows too (on without a key): only checked here; the sort's own cases set the key (sort_ini).
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
   };
@@ -8620,6 +8622,120 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(page != nullptr, "has items: a page for the byte");
     if (page != nullptr) VirtualFree(page, 0, MEM_RELEASE);
+  }
+
+  // The billboard count's prefetch stub (game_code.hpp FLAG_AHEAD), written by its key.
+  std::printf("  the billboard count's prefetch stub\n");
+  {
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
+    const auto [plugin, result] = init_case(L"flag_ahead", 0);
+    const Site& site = SITES[LABEL_FLAG_AHEAD_32A9B90];
+    const bool site_in = logged_line(site_line(site, "applied")) && *at(site.address) == 0xe9;
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && site_in
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
+           "flag ahead: with its key the site is written, every group in");
+    if (site_in && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && logged_line(started_line(code_sites + 1)),
+             "flag ahead, game start: the written site and its held range are unchanged");
+    }
+    // The game's whole loop from its head to its end, with the site the game's and with ours, from one state: the
+    // entries, the objects' flags, the sum and every register but rcx (dead on every way out). The entries end where
+    // memory ends, so a read past them faults; the control lets the stub read one entry further.
+    constexpr uint32_t LOOP_END = 0x32a9bd4;
+    constexpr size_t ENTRY_BYTES = 0x50;
+    constexpr size_t MOST_ENTRIES = 100;
+    constexpr size_t FLAG_BYTES = 8;  // an object here: one flag byte per view
+    constexpr size_t SPAN_BYTES = 3 * PAGE_BYTES;
+    static_assert(MOST_ENTRIES * ENTRY_BYTES <= SPAN_BYTES);
+    auto* span = static_cast<uint8_t*>(VirtualAlloc(nullptr, SPAN_BYTES + PAGE_BYTES, MEM_RESERVE, PAGE_NOACCESS));
+    const bool span_there = span != nullptr && VirtualAlloc(span, SPAN_BYTES, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    Expect(span_there, "flag ahead: memory for the entries");
+    if (site_in && span_there) {
+      std::array<uint8_t, SITE_MAX_LENGTH> ours = {};
+      std::memcpy(ours.data(), at(site.address), site.length);
+      int32_t to_stub = 0;
+      std::memcpy(&to_stub, ours.data() + 1, sizeof(to_stub));
+      uint8_t* const limit = at(uintptr_t{site.address} + trampoline::JUMP_BYTES + to_stub + site.length + 2);
+      write_jump(LOOP_END, exit_pad);
+      struct LoopResult {
+        CpuState out;
+        std::vector<uint8_t> entries;
+        std::vector<uint8_t> flags;
+        uint32_t sum = 0;
+      };
+      bool same = true;
+      bool control_faults = (*limit == game_code::FLAG_AHEAD_ENTRIES);
+      for (const uint32_t count : {1u, 2u, 15u, 16u, 17u, 18u, 32u, 33u, static_cast<uint32_t>(MOST_ENTRIES)}) {
+        std::vector<uint8_t> first_flags(size_t{count} * FLAG_BYTES);
+        std::vector<uint8_t> flags = first_flags;
+        std::vector<uint8_t> first_entries(count * ENTRY_BYTES);
+        for (uint8_t& byte : first_entries) {
+          byte = static_cast<uint8_t>(random());
+        }
+        for (uint32_t index = 0; index < count; ++index) {
+          // The objects in another order than the entries.
+          const uint8_t* object = flags.data() + ((size_t{index} * 7 % count) * FLAG_BYTES);
+          if (count % 7 == 0) {
+            object = flags.data() + (size_t{index} * FLAG_BYTES);
+          }
+          std::memcpy(first_entries.data() + (index * ENTRY_BYTES) + 8, &object, sizeof(object));
+        }
+        for (uint8_t& flag : first_flags) {
+          flag = static_cast<uint8_t>(random() & 1);
+        }
+        uint8_t* const entries = span + SPAN_BYTES - first_entries.size();
+        std::vector<uint8_t> node(0x100);
+        std::memcpy(node.data() + 0xb8, &entries, sizeof(entries));
+        uint32_t sum = 0;
+        CpuState in;
+        for (uint64_t& reg : in.gpr) {
+          reg = random();
+        }
+        in.gpr[RAX] = count;
+        in.gpr[RBX] = reinterpret_cast<uintptr_t>(node.data());
+        in.gpr[RSP] = arena_at(ARENA_RSP);
+        in.gpr[RSI] = 8;
+        in.gpr[uint8_t{8}] = 1;
+        in.gpr[uint8_t{9}] = uint64_t{1} << (random() % 64);
+        in.gpr[R13] = random() % FLAG_BYTES;
+        in.gpr[R15] = reinterpret_cast<uintptr_t>(&sum);
+        const auto run_loop = [&](const uint8_t* bytes) {
+          std::memcpy(at(site.address), bytes, site.length);
+          FlushInstructionCache(GetCurrentProcess(), at(site.address), site.length);
+          std::memcpy(entries, first_entries.data(), first_entries.size());
+          std::ranges::copy(first_flags, flags.begin());
+          sum = 0;
+          LoopResult loop;
+          fault_seen = false;
+          fault_expected = true;
+          run(site.address, in, &loop.out);
+          fault_expected = false;
+          loop.entries.assign(entries, entries + first_entries.size());
+          loop.flags = flags;
+          loop.sum = sum;
+          loop.out.gpr[RCX] = 0;
+          return loop;
+        };
+        const LoopResult game = run_loop(site.window.data() + SITE_MARGIN);
+        same = same && !fault_seen;
+        const LoopResult stub = run_loop(ours.data());
+        same = same && !fault_seen && game.out.gpr == stub.out.gpr && game.out.xmm == stub.out.xmm
+               && game.out.mxcsr == stub.out.mxcsr && game.entries == stub.entries && game.flags == stub.flags
+               && game.sum == stub.sum;
+        *limit = game_code::FLAG_AHEAD_ENTRIES - 1;
+        FlushInstructionCache(GetCurrentProcess(), limit, 1);
+        run_loop(ours.data());
+        control_faults = control_faults && fault_seen == (count >= game_code::FLAG_AHEAD_ENTRIES);
+        *limit = game_code::FLAG_AHEAD_ENTRIES;
+        FlushInstructionCache(GetCurrentProcess(), limit, 1);
+      }
+      Expect(same, "flag ahead: the game's loop and ours leave the same entries, flags, sum and registers, and neither "
+                   "reads past the last entry");
+      Expect(control_faults, "flag ahead, control: a stub that looks one entry too far reads past the array");
+    }
+    if (span != nullptr) VirtualFree(span, 0, MEM_RELEASE);
   }
 
   // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10): its two guards through the built DLL, with the unit LOD
