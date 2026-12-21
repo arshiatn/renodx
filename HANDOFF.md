@@ -1243,6 +1243,7 @@
 - [x] 12-21 23:4x: R-2397: Both blind reviews: the cause and the numbers hold (today's soldier motion costs about 11 ms in the heavy frame), code can not start yet: bones are re-packed inside the pass, a mark clashes with another one, some motion would still be missing. New: NVIDIA's own D3D11 way to number triangles measured fast (2.0 ms against 5.7). Revision 2 started. Owner: coord.
 - [x] 12-21 23:4x: R-1864: Disk D: done: 215.7 GB of identical copies are now links to one read-only original each, nothing lost, checked by hash. The older recordings on the delete list stay for now: the space is enough and two of them are in use. Disk C: still running. Owner: coord.
 - [x] 12-21 23:4x: R-1551: The 64 bytes a thread design: only after the shared byte step is merged and only while our own clear runs; then its bench decides. Waking fewer workers is dropped: by its own estimate it can not reach its bar. Owner: coord.
+- [x] 12-21 23:5x: R-2228: The blind judge kept version b; good parts of the other one are being carried over, then it is ready to merge.; R-2211: Fold table: same power and floor in both versions on 761 of 764 rows; the three ocean rows take the game's own 0.15 like its other sea shaders. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
