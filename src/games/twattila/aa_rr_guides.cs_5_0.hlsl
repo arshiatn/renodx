@@ -13,9 +13,10 @@
 //   pre-integrated at the view alone (RRG 4.2.1's EnvBRDFApprox2 takes F0 and its own F90 rule). deviation: skin pixels
 //   (stencil & 3 = 3: channel 2 w a Phong scale, channel 3 y the wrap light's share) take the same form, because the
 //   guide has no stencil (none bound at the sun draw's slots); fa9 B3 asks their own model: open.
-// - Roughness: the traced lobe's linear roughness, sqrt(ReflectAlphaOf(1 - gloss)) (rr_specular.hlsli, the helper's
-//   ReflectAlpha: the game's highlight and our rays have that width; src: RRG 3.4.4 linear roughness; NRD's guide the same
-//   since a8c251a14), 0 below MIRROR_ROUGHNESS (traced as mirrors), Squared Lobe by g_reflection_squared_lobe.
+// - Roughness: the surface's linear roughness, RoughnessGuideOf(1 - gloss) (rr_specular.hlsli: the helper's ReflectAlpha, the
+//   game's highlight and our rays have that width; src: RRG 3.4.4 linear roughness; NRD's guide the same since a8c251a14),
+//   below MIRROR_ROUGHNESS too, though those are traced as mirrors (R-2382); Squared Lobe by g_reflection_squared_lobe.
+//   TW_RR_MIRRORS_AT_ZERO (the parked games' includes): 0 below MIRROR_ROUGHNESS, their form until they are ported again.
 // - The sky (no normal: the G-buffer cleared): src: RRG 3.4.3 / 3.4.4: normal (0, 0, 0) and roughness 0; NVIDIA's
 //   defaults: diffuse albedo 0.5, specular albedo 0.
 // - Water (the material flag 4, written again at the reflection pass, after it is drawn: rt_core.hpp Reflections): no
@@ -83,7 +84,11 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 world = normal.xyz * 2.f - 1.f;
   const float3 world_normal = (sky || dot(world, world) == 0.f) ? (float3)0.f : normalize(world);
   const float gbuffer_roughness = saturate(1.f - normal.a);
+#ifdef TW_RR_MIRRORS_AT_ZERO
   const float linear_roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
+#else
+  const float linear_roughness = RoughnessGuideOf(gbuffer_roughness, g_reflection_squared_lobe != 0u);
+#endif
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
