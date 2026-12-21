@@ -1381,8 +1381,19 @@ bool HitLight(float3 hit, float3 hit_normal, out float3 light_there, bool cached
 #if defined(REFLECT_ONE_SAMPLE) || (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_UNSEEN_HELD))
 #define UNSEEN_IN_GROUP
 #endif
-#if defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)
+#if (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)) || defined(GI_RTXDI)
 #define TEXEL_READ_AGAIN
+#endif
+
+// ReSTIR GI in RTXDI's own form (R-2377, rt_gi_bridge.hlsli; the host's default, the other picks of the ReSTIR rows run the
+// fused reuse here): with GI_RTXDI the paths of one ray a texel only store their sample, a path that met nothing one of the
+// sky this far along its ray, facing back [REF RTXPT PathTracer.hlsli:260-261, Config.h:91 kMaxSceneDistance].
+static const float GI_SKY_DISTANCE = 50000.f;
+#if defined(GI_RTXDI)
+#if !defined(PATH_ONE_SAMPLE) || defined(REUSE) || defined(UNIFIED_PT)
+#error "GI_RTXDI: the paths of one ray a texel alone"
+#endif
+static float3 first_position;  // the first surface PathRadiance met: its exact point (HitSurfacePoint), not start + t x direction
 #endif
 
 #if defined(UNSEEN_IN_GROUP)
@@ -1766,6 +1777,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
+#if defined(GI_RTXDI)
+    if (vertex == 0u) first_position = position;
+#endif
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
@@ -2583,7 +2597,10 @@ void PathTraceTexel(uint2 id) {
     float3 first_normal;
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
-                                * ContactShade(first_distance);
+#if !defined(GI_RTXDI)  // RTXDI's passes take ContactShade at each receiver's own distance (rt_gi_bridge.hlsli GiShare)
+                                * ContactShade(first_distance)
+#endif
+                                ;
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
@@ -2638,6 +2655,19 @@ void PathTraceTexel(uint2 id) {
 #endif
     return;
   }
+#if defined(GI_RTXDI)
+  // RTXDI ReSTIR GI's initial sample (rt_gi_bridge.hlsli GiInitialReservoir), W one over its cosine density [REF RTXPT's
+  // u_SecondarySurfacePositionNormal and u_SecondarySurfaceRadiance], in the set the passes leave free: the other takes the
+  // temporal pass's result for the reflections. The origin and the normal read back as below.
+  const bool escaped = ray_distance >= 1e29f;
+  const float cosine = dot(surface_normal[id].xyz, ray_direction);
+  reservoir.hit = escaped ? THIS_SURFACE_ORIGIN[id].xyz + ray_direction * GI_SKY_DISTANCE : first_position;
+  reservoir.hit_normal = escaped ? -ray_direction : ray_normal;
+  reservoir.light = ray_light;
+  reservoir.count = 1.f;
+  reservoir.weight = (cosine > 0.f) ? 3.14159265f / cosine : 0.f;
+  StoreReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], id, reservoir, 0.f);
+#else
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
   // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
@@ -3039,6 +3069,7 @@ void PathTraceTexel(uint2 id) {
 #endif
   StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, normal);
   if (sky_apart) bounce[id] = float4(sky / samples, 0.f);
+#endif  // GI_RTXDI
 }
 
 #if defined(PATH_PROBE)
