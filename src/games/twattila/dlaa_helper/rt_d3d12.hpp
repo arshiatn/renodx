@@ -109,6 +109,11 @@
 #include "rt_path_omm.h"          // dxc -Fh (build.ps1)
 #include "rt_path_one.h"          // dxc -Fh (build.ps1)
 #include "rt_path_one_omm.h"      // dxc -Fh (build.ps1)
+#include "rt_path_gi.h"           // dxc -Fh (build.ps1)
+#include "rt_path_gi_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_path_gi_rows.h"      // dxc -Fh (build.ps1)
+#include "rt_path_gi_rows_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_path_ser_gi.h"       // dxc -Fh (build.ps1)
 #include "rt_path_ser.h"          // dxc -Fh (build.ps1)
 #include "rt_path_ser_one.h"      // dxc -Fh (build.ps1)
 #include "rt_place.h"             // dxc -Fh (build.ps1)
@@ -205,6 +210,8 @@
 #include "rt_path_sharc_one.h"
 #include "rt_path_sharc_rows.h"
 #include "rt_path_sharc_one_rows.h"
+#include "rt_path_sharc_gi.h"
+#include "rt_path_sharc_gi_rows.h"
 #include "rt_sharc_resolve.h"
 #include "rt_sharc_update.h"
 #include "rt_sharc_update_d3r2.h"
@@ -218,6 +225,14 @@
 #include "rt_reuse_boil.h"
 #define RENODX_RTXDI 1
 #endif
+// Its ReSTIR GI (R-2377; rt_gi_bridge.hlsli): the temporal, spatial and final passes, and its C++ for their settings.
+#include <Rtxdi/GI/ReSTIRGI.h>
+#include <Rtxdi/RtxdiUtils.h>
+
+#include "rt_gi_final.h"
+#include "rt_gi_final_omm.h"
+#include "rt_gi_spatial.h"
+#include "rt_gi_temporal.h"
 // Its ReGIR for Torch Light in Path-Traced GI (PT DI step 3, T2; build.ps1 adds the copy's C++ with the build): the cells'
 // build (rt_regir_presample) and the onion's parameters (ReGIR.cpp); rt_lights' twins with T1 (TORCH_IRRADIANCE).
 #if __has_include("rt_regir_presample.h")
@@ -278,6 +293,13 @@
 #include "rt_path_probe_unified.h"
 #include "rt_path_probe_unified_omm.h"
 #define RENODX_PATH_PROBE_UNIFIED 1
+#if __has_include("rt_pt_bridge_lab.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
+#include "rt_pt_bridge_lab.h"
+#include "rt_pt_bridge_lab_identity.h"
+#include "rt_pt_bridge_lab_identity_omm.h"
+#include "rt_pt_bridge_lab_omm.h"
+#define RENODX_PT_BRIDGE_LAB 1
+#endif
 #endif
 #endif
 // The unified mode's CONTROL build (tests only: build.ps1 compiles it with UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES):
@@ -1703,10 +1725,18 @@ class RtScene12 {
                  : MakePso(RT_PATH_ONE, sizeof(RT_PATH_ONE), &path_one_pipeline_))) {
       path_one_pipeline_.Reset();
     }
+    // ReSTIR GI in RTXDI's form: the paths' build that stores their sample alone and RTXDI's three passes (all or none:
+    // none, rt_path.hlsli's fused reuse).
+    if (!((dxr12_ ? MakePso(RT_PATH_GI_OMM, sizeof(RT_PATH_GI_OMM), &path_gi_pipeline_) : MakePso(RT_PATH_GI, sizeof(RT_PATH_GI), &path_gi_pipeline_))
+          && MakePso(RT_GI_TEMPORAL, sizeof(RT_GI_TEMPORAL), &gi_temporal_pipeline_) && MakePso(RT_GI_SPATIAL, sizeof(RT_GI_SPATIAL), &gi_spatial_pipeline_)
+          && (dxr12_ ? MakePso(RT_GI_FINAL_OMM, sizeof(RT_GI_FINAL_OMM), &gi_final_pipeline_)
+                     : MakePso(RT_GI_FINAL, sizeof(RT_GI_FINAL), &gi_final_pipeline_)))) {
+      path_gi_pipeline_.Reset();
+    }
     clusters_ = clusters_ && MakePso(RT_COMPACT, sizeof(RT_COMPACT), &compact_pipeline_);
     // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders), the general build
-    // and the one of one ray a texel, each its state object and its record (the general at 0, the other at
-    // PATH_SER_RECORD).
+    // the one of one ray a texel and ReSTIR GI's in RTXDI's form, each its state object and its record (PATH_SER_RECORD
+    // apart, in that order).
     if (dxr12_) {
       const D3D12_EXPORT_DESC ray_generation = {.Name = L"PathTraceRayGen"};
       const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
@@ -1714,7 +1744,7 @@ class RtScene12 {
                                                                  .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS};
       const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature_.Get()};
       uint8_t* table = nullptr;
-      path_ser_table_ = Buffer(PATH_SER_RECORD * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      path_ser_table_ = Buffer(PATH_SER_RECORD * 3, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       if (path_ser_table_ && FAILED(path_ser_table_->Map(0, nullptr, reinterpret_cast<void**>(&table)))) table = nullptr;
       const auto make_ser = [&](const void* code, size_t bytes, ComPtr<ID3D12StateObject>* state, uint64_t record) {
         const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = code, .BytecodeLength = bytes},
@@ -1739,9 +1769,11 @@ class RtScene12 {
       };
       make_ser(RT_PATH_SER, sizeof(RT_PATH_SER), std::addressof(path_ser_), 0);
       make_ser(RT_PATH_SER_ONE, sizeof(RT_PATH_SER_ONE), std::addressof(path_ser_one_), PATH_SER_RECORD);
+      make_ser(RT_PATH_SER_GI, sizeof(RT_PATH_SER_GI), std::addressof(path_ser_gi_), PATH_SER_RECORD * 2);
       if (table != nullptr) path_ser_table_->Unmap(0, nullptr);
       if (!path_ser_) {
         path_ser_one_.Reset();
+        path_ser_gi_.Reset();
         path_ser_table_.Reset();
       }
     }
@@ -1757,6 +1789,29 @@ class RtScene12 {
                     : MakePso(RT_PATH_PROBE_UNIFIED, sizeof(RT_PATH_PROBE_UNIFIED), &path_probe_unified_pipeline_))) {
       path_probe_unified_pipeline_.Reset();
     }
+#if defined(RENODX_PT_BRIDGE_LAB)
+    // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame in the mode's GI runs the ReSTIR PT
+    // bridge's lab kernel (rt_pt_bridge_lab.cs_6_5.hlsl) in rt_path_probe_unified's place: 1 its K stream, 2 the identity
+    // shift. Other values or unset: none made. A lab kernel asked but not made says so once (the job then sees no
+    // " rt_pt_bridge_lab" in the kernels line: the run is not the lab's).
+    if (std::array<wchar_t, 8> asked = {};
+        path_probe_unified_pipeline_
+        && GetEnvironmentVariableW(L"RENODX_TW_PT_BRIDGE", asked.data(), static_cast<DWORD>(asked.size())) != 0
+        && (asked[0] == L'1' || asked[0] == L'2')) {
+      const bool identity = asked[0] == L'2';
+      const std::span<const uint8_t> lab_code = identity ? (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY_OMM)
+                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY))
+                                                         : (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_OMM)
+                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB));
+      if (!MakePso(lab_code.data(), lab_code.size(), &pt_bridge_pipeline_)) {
+        pt_bridge_pipeline_.Reset();
+        probe_note += std::format(
+            "\n[TW ray tracing] Test: RENODX_TW_PT_BRIDGE={}: its lab kernel{} could not be made; the probe "
+            "runs rt_path_probe_unified.",
+            identity ? 2 : 1, dxr12_ ? " (_omm)" : "");
+      }
+    }
+#endif
 #endif
 #endif
 #if defined(RENODX_REFERENCE)
@@ -1860,9 +1915,10 @@ class RtScene12 {
     // SHaRC Radiance Cache (shader model 6.9 here: 64-bit atomics, 16-bit types): its pipelines, or none (the status says
     // which failed).
     if (dxr12_) {
-      const std::array<std::tuple<const void*, size_t, ComPtr<ID3D12PipelineState>*, const char*>, 4> sharc_pipelines = {{
+      const std::array<std::tuple<const void*, size_t, ComPtr<ID3D12PipelineState>*, const char*>, 5> sharc_pipelines = {{
           {RT_PATH_SHARC, sizeof(RT_PATH_SHARC), &sharc_path_pipeline_, "paths"},
           {RT_PATH_SHARC_ONE, sizeof(RT_PATH_SHARC_ONE), &sharc_path_one_pipeline_, "paths of one ray"},
+          {RT_PATH_SHARC_GI, sizeof(RT_PATH_SHARC_GI), &sharc_path_gi_pipeline_, "paths of ReSTIR GI"},
           {RT_SHARC_UPDATE, sizeof(RT_SHARC_UPDATE), &sharc_update_pipeline_, "update"},
           {RT_SHARC_RESOLVE, sizeof(RT_SHARC_RESOLVE), &sharc_resolve_pipeline_, "resolve"},
       }};
@@ -2249,6 +2305,10 @@ class RtScene12 {
     reuse_samples_ = {};
     reuse_data_ = {};
     reuse_surface_ = {};
+    gi_surfaces_ = {};
+    gi_reservoirs_.Reset();
+    gi_offsets_.Reset();
+    gi_frame_ = UINT32_MAX;
     own_sky_ = {};
     light_ratio_ = {};
     reflect_samples_ = {};
@@ -2702,6 +2762,9 @@ class RtScene12 {
         UseName{"ao_half_filtered", AO_HALF_FILTERED, [](RtScene12* scene) { return std::addressof(scene->ao_half_textures_[1]); }},
         UseName{"ao_half_history", AO_HALF_HISTORY, [](RtScene12* scene) { return scene->ao_half_textures_.data() + 2; }, 2},
         UseName{"ao_half_view_z", AO_HALF_VIEW_Z, [](RtScene12* scene) { return scene->ao_half_textures_.data() + 4; }, 2},
+        UseName{"gi_surfaces", GI_SURFACES, [](RtScene12* scene) { return scene->gi_surfaces_.data(); }, 2},
+        UseName{"gi_reservoirs", GI_RESERVOIRS, [](RtScene12* scene) { return std::addressof(scene->gi_reservoirs_); }},
+        UseName{"gi_offsets", GI_OFFSETS, [](RtScene12* scene) { return std::addressof(scene->gi_offsets_); }},
         UseName{"motion", RENDER_MOTION, [](RtScene12* scene) { return std::addressof(scene->motion_); }},
         UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
         UseName{"environment_cube", ENVIRONMENT, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
@@ -3631,6 +3694,7 @@ class RtScene12 {
       return false;
     }
     *first_frame = header.frame;
+    gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs are not recorded: its first frame starts without a history
     // F-T1K: the first ReSTIR GI history hop reads set 1 - reuse_parity_ of the kept ray starts; only set 0 is recorded
     // (reuse_surface_0), set 1 is made zero (rt_path.hlsli: this frame's start, J 1, no move).
     const char* first_hop = "";
@@ -4454,6 +4518,7 @@ class RtScene12 {
     // F-T1K's set 1 of the kept ray starts (reuse_surface_[2], no recorded row) made zero again, as LoadPlayback's
     // EnsureHistory made it, so a reset's first history hop reads what the load's read: a zero committed texture (~133 MB
     // at 4K until the list is done), made before the list is, copied over it after the saved resources.
+    gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs, not recorded either: no history, as after the load
     ComPtr<ID3D12Resource> zero;
     if (reuse_surface_[2] && !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &zero, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
       *why = "the kept ray starts' zero texture could not be made";
@@ -6300,6 +6365,17 @@ class RtScene12 {
         const uint32_t light_count = ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0) ? SharedLightCount(shared, version) : 0u;
         if (light_count != 0) {
           CopyLights(shared, version, light_count, slot.light_data);
+          // With the frame's light map from its trace (b4's light_previous: the PT bridge's RAB_TranslateLightIndex reads
+          // it in this request); without one this frame every light is new (no valid mapping).
+          // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:298 one
+          // mapping buffer a frame, bound for every pass (ReSTIR DI :689, GI :764, PT :771); PrepareLightsPass.cpp:466
+          // clears it to invalid before PrepareLights.hlsl:188-204 writes it. ours: a copy in each request's slot (b4 is
+          // per slot, written by the CPU after the slot's wait), not one GPU buffer.
+          if (light_previous_frame_ == frame) {
+            std::memcpy(slot.light_data + LIGHT_PREVIOUS_OFFSET, light_previous_.data(), light_previous_.size());
+          } else {
+            std::memset(slot.light_data + LIGHT_PREVIOUS_OFFSET, 255, light_previous_.size());
+          }
           flags |= PATH_LOCAL_LIGHTS;
         }
         list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
@@ -6796,6 +6872,44 @@ class RtScene12 {
 #else
         constexpr bool rtxdi_defaults = false;
 #endif
+        // Matched ReSTIR Neighbours (the reuse's pick below; out here for the [K6] line: its twins have no paired arm).
+        static const bool compatible_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0;
+        const bool compatible = reuse && reuse_compatible_pipeline_
+                                && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0) || compatible_test);
+        // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli) at the ReSTIR rows' defaults: Lean, Near and Balanced ReSTIR
+        // Light (Basic) on, Matched ReSTIR Neighbours off, Bounce History Check not kajiya's (ATN Q43). Any other pick keeps
+        // rt_path.hlsli's fused reuse, as does what RTXDI's form has no place for: the lights the reuse carries, the unified mode, the
+        // probe, a swapped stem and the reuse's test switches (but ContactShade's, which both read, and the mode's arms).
+        constexpr uint32_t GI_ROWS = dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
+        constexpr uint32_t GI_OTHER_TESTS = (REUSE_TEST_NO_SPATIAL | REUSE_TEST_NO_VALIDATE | REUSE_TEST_NO_SKY | REUSE_TEST_SEEN_LIGHTS_FRAME | REUSE_SUSPECT_BITS
+                                             | REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT | REUSE_TEST_RTXDI);
+        const RTXDI_ReservoirBufferParameters gi_layout =
+            rtxdi::CalculateReservoirBufferParameters(shared.rt_bounce_width, shared.rt_bounce_height, rtxdi::CheckerboardMode::Off);
+        const bool gi_rtxdi = reuse && path_gi_pipeline_ && version >= 31 && (requested & (GI_ROWS | dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED)) == GI_ROWS
+                              && !compatible && !history_kajiya && carried_mode == 0 && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
+                              && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, frame);
+        // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
+        // 2 the boiling filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        static const uint32_t gi_off = [] {
+          std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_GI_OFF", value.data(), static_cast<DWORD>(value.size()));
+          return static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10));
+        }();
+#else
+        constexpr uint32_t gi_off = 0;
+#endif
+        if (gi_rtxdi) {
+          constants.flags &= ~PATH_SKY_APART;  // the sky's samples are in the reservoirs [REF RTXPT PathTracer.hlsli:256-266]
+        }
+        // The two forms keep different histories: none after a frame of the other.
+        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && (gi_off & 1u) != 0)) {
+          constants.flags &= ~PATH_REUSE_HISTORY;
+        }
+        if (path_traced && gi_rtxdi != gi_logged_) {
+          gi_logged_ = gi_rtxdi;
+          slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI in RTXDI's passes: {}.", (slow_report_.empty() ? "" : "\n"), (gi_rtxdi ? "on" : "off"));
+        }
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
 #if defined(RENODX_REGIR)
@@ -7263,15 +7377,22 @@ class RtScene12 {
         // With Path Tracing SER (bridge v18) the paths' ray generation shaders.
         // Not with the test rows: their compute twins (SER only regroups the same paths). Nor in the unified mode's GI (no SER
         // twin yet): its compute paths.
-        const bool ser = !unified_gi && !test_rows && path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        const bool ser = !unified_gi && !test_rows && (gi_rtxdi ? path_ser_gi_ : path_ser_) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
 #if defined(RENODX_PATH_PROBE)
         if (probe_frame) {
 #if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
-          if (unified_gi && details_) {
-            gi_kernels += " rt_path_probe_unified";
+          ID3D12PipelineState* unified_probe = path_probe_unified_pipeline_.Get();
+          std::string_view unified_stem = " rt_path_probe_unified";
+#if defined(RENODX_PT_BRIDGE_LAB)
+          if (pt_bridge_pipeline_) {
+            unified_probe = pt_bridge_pipeline_.Get();
+            unified_stem = " rt_pt_bridge_lab";
           }
-          const ComPtr<ID3D12PipelineState>& probe_pipeline = (unified_gi ? path_probe_unified_pipeline_ : path_probe_pipeline_);
-          list->SetPipelineState(probe_pipeline.Get());
+#endif
+          if (unified_gi && details_) {
+            gi_kernels += unified_stem;
+          }
+          list->SetPipelineState(unified_gi ? unified_probe : path_probe_pipeline_.Get());
 #else
           list->SetPipelineState(path_probe_pipeline_.Get());
 #endif
@@ -7283,14 +7404,23 @@ class RtScene12 {
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced && sharc) {
           // One ray a texel: its own build, as without SHaRC.
-          list->SetPipelineState((constants.samples == 1) ? sharc_path_one_pipeline_.Get() : sharc_path_pipeline_.Get());
+          const ComPtr<ID3D12PipelineState>& one_ray = (gi_rtxdi ? sharc_path_gi_pipeline_ : sharc_path_one_pipeline_);
+          list->SetPipelineState((constants.samples == 1) ? one_ray.Get() : sharc_path_pipeline_.Get());
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced && ser) {
           // One ray a texel: its own build, as the compute paths'.
-          const bool one_sample = constants.samples == 1 && path_ser_one_;
-          list->SetPipelineState1(one_sample ? path_ser_one_.Get() : path_ser_.Get());
+          ID3D12StateObject* state = path_ser_.Get();
+          uint64_t record = 0;
+          if (gi_rtxdi) {
+            state = path_ser_gi_.Get();
+            record = PATH_SER_RECORD * 2;
+          } else if (constants.samples == 1 && path_ser_one_) {
+            state = path_ser_one_.Get();
+            record = PATH_SER_RECORD;
+          }
+          list->SetPipelineState1(state);
           const D3D12_DISPATCH_RAYS_DESC rays = {
-              .RayGenerationShaderRecord = {.StartAddress = path_ser_table_->GetGPUVirtualAddress() + (one_sample ? PATH_SER_RECORD : 0),
+              .RayGenerationShaderRecord = {.StartAddress = path_ser_table_->GetGPUVirtualAddress() + record,
                                             .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
               .Width = shared.rt_bounce_width,
               .Height = shared.rt_bounce_height,
@@ -7300,7 +7430,7 @@ class RtScene12 {
         } else if (path_traced) {
           // One ray a texel: its own build (the same picture in fewer registers).
           const ComPtr<ID3D12PipelineState>& compute_paths = ((constants.samples == 1 && path_one_pipeline_) ? path_one_pipeline_ : path_pipeline_);
-          list->SetPipelineState(gi_state(compute_paths.Get()));
+          list->SetPipelineState(gi_rtxdi ? path_gi_pipeline_.Get() : gi_state(compute_paths.Get()));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
@@ -7313,11 +7443,50 @@ class RtScene12 {
           sky_size_ = sky_size;
         }
         ProfileStamp(list, slot_index, 1);
-        // Matched ReSTIR Neighbours (the reuse's pick below; out here for the [K6] line: its twins have no paired arm).
-        static const bool compatible_test = GetEnvironmentVariableW(L"RENODX_TW_REUSE_COMPATIBLE", nullptr, 0) != 0;
-        const bool compatible = reuse && reuse_compatible_pipeline_
-                                && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0) || compatible_test);
-        if (reuse) {
+        if (gi_rtxdi) {
+          // RTXPT's settings [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], each one set here, whatever the library's own
+          // defaults; the spatial radius, 32 render pixels, in bounce texels.
+          rtxdi::ReSTIRGIContext gi({.RenderWidth = shared.rt_bounce_width, .RenderHeight = shared.rt_bounce_height});
+          gi.SetFrameIndex(frame);
+          gi.SetResamplingMode(rtxdi::ReSTIRGI_ResamplingMode::TemporalAndSpatial);
+          gi.SetTemporalResamplingParameters({.depthThreshold = 0.1f,
+                                              .normalThreshold = 0.6f,
+                                              .maxHistoryLength = 10,
+                                              .enableFallbackSampling = 1,
+                                              .biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Basic,
+                                              .maxReservoirAge = 50,
+                                              .enablePermutationSampling = ((gi_off & 32u) == 0) ? 1u : 0u});
+          gi.SetSpatialResamplingParameters({.depthThreshold = 0.1f,
+                                             .normalThreshold = 0.5f,
+                                             .numSamples = ((gi_off & 4u) == 0) ? 2u : 0u,
+                                             .samplingRadius = 32.f / static_cast<float>(constants.bounce_scale),
+                                             .biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Basic});
+          const RTXDI_GIBufferIndices indices = gi.GetBufferIndices();
+          uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u);
+          for (const auto& [index, role] : {std::pair{indices.temporalResamplingInputBufferIndex, GI_TEMPORAL_INPUT},
+                                            std::pair{indices.temporalResamplingOutputBufferIndex, GI_TEMPORAL_OUTPUT},
+                                            std::pair{indices.spatialResamplingInputBufferIndex, GI_SPATIAL_INPUT},
+                                            std::pair{indices.spatialResamplingOutputBufferIndex, GI_SPATIAL_OUTPUT},
+                                            std::pair{indices.finalShadingInputBufferIndex, GI_FINAL_INPUT}}) {
+            roles |= ((index != 0) ? role : 0u);
+          }
+          const GiPass gi_pass = {.temporal = gi.GetTemporalResamplingParameters(),
+                                  .spatial = gi.GetSpatialResamplingParameters(),
+                                  .block_row_pitch = gi_layout.reservoirBlockRowPitch,
+                                  .array_pitch = gi_layout.reservoirArrayPitch,
+                                  .boil_strength = ((gi_off & 2u) == 0) ? 0.35f : 0.f,
+                                  .roles = roles};
+          list->SetComputeRoot32BitConstants(ROOT_BOUNCE, sizeof(gi_pass) / sizeof(uint32_t), &gi_pass, 0);
+          for (const auto& [name, pipeline] : {std::pair{L"reuse temporal", gi_temporal_pipeline_.Get()}, std::pair{L"reuse spatial", gi_spatial_pipeline_.Get()},
+                                               std::pair{L"reuse final", gi_final_pipeline_.Get()}}) {
+            list->ResourceBarrier(1, &uav_barrier);
+            Mark(list, name);
+            list->SetPipelineState(pipeline);
+            list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          }
+          list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(bounce.size()), bounce.data(), 0);
+          gi_frame_ = frame;
+        } else if (reuse) {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
           if (reuse_boil_pipeline_ && (constants.reuse_tests & (REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT)) != 0) {
@@ -7563,16 +7732,18 @@ class RtScene12 {
           }
           list->SetPipelineState(gi_state(reuse_state));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
-          reuse_frame_ = frame;
-          reuse_reach_ = ((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range;
-          reuse_lights_mode_ = lights_mode;
-          reuse_parity_ ^= 1u;
-          reuse_size_ = reuse_size;
           if (ratio_written) {
             ratio_frame_ = frame;
             ratio_parity_ ^= 1u;
             ratio_size_ = reuse_size;
           }
+        }
+        if (reuse) {
+          reuse_frame_ = frame;
+          reuse_reach_ = ((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range;
+          reuse_lights_mode_ = lights_mode;
+          reuse_parity_ ^= 1u;
+          reuse_size_ = reuse_size;
         }
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
         // Log Details: the GI's entry into the mode and a change of its kernels and arms (each mode row's window starts at the
@@ -8386,6 +8557,11 @@ class RtScene12 {
     NRD_OCCLUSION_VIEW_Z,
     NRD_OCCLUSION_NORMAL_ROUGHNESS,
     NRD_OCCLUSION_SIGNAL,
+    // u100-u103 (R-2377): ReSTIR GI in RTXDI's form (rt_gi_bridge.hlsli; EnsureGi, null until then): its texels' surfaces,
+    // two sets by reuse_parity_, its reservoirs' two arrays and its neighbour offsets.
+    GI_SURFACES,
+    GI_RESERVOIRS = GI_SURFACES + 2,
+    GI_OFFSETS,
     // t16, an SRV range of its own after the UAVs: the render pixels' motion that front reads (render_motion; motion_), and
     // RT AO at Half Resolution (NVIDIA)'s temporal pass with RT_SCENE_TRACE_MOTION. Null without this frame's motion
     // (NrdMotion).
@@ -8413,7 +8589,8 @@ class RtScene12 {
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
   static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && BOUNCE_MOTION - CACHE_KEYS + 10 == 89);
   static_assert(AO_HALF_RAW - CACHE_KEYS + 10 == 90 && AO_HALF_VIEW_Z - CACHE_KEYS + 10 == 94 && SPECULAR_OPEN - CACHE_KEYS + 10 == 96);
-  static_assert(NRD_OCCLUSION_SIGNAL - CACHE_KEYS + 10 == 99 && RENDER_MOTION == NRD_OCCLUSION_SIGNAL + 1);
+  static_assert(NRD_OCCLUSION_SIGNAL - CACHE_KEYS + 10 == 99 && GI_SURFACES - CACHE_KEYS + 10 == 100);
+  static_assert(GI_RESERVOIRS - CACHE_KEYS + 10 == 102 && GI_OFFSETS - CACHE_KEYS + 10 == 103 && RENDER_MOTION == GI_OFFSETS + 1);
   static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1 && DESCRIPTOR_COUNT == LOBE_WEIGHT + 1);
   // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F, or RGBA32F with xy
   // used: the add-on's Motion Vector Precision, read here and by NRD as it is [NV: NRDDescs.h IN_MV "2D screen-space motion
@@ -9688,6 +9865,11 @@ class RtScene12 {
                                                                        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .Texture2D = {.MipLevels = 1}};
+  // ReSTIR GI's reservoirs' and neighbour offsets' views without them (rt_gi_bridge.hlsli; RTXDI_PackedGIReservoir).
+  static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_GI_RESERVOIRS = {
+      .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(RTXDI_PackedGIReservoir)}};
+  static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_GI_OFFSETS = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                                     .Buffer = {.NumElements = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_PAIRING = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                   .Buffer = {.NumElements = 1}};
   // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
@@ -9729,6 +9911,8 @@ class RtScene12 {
     device_->CreateShaderResourceView(nullptr, &LOBE_WEIGHT_VIEW, Descriptor(LOBE_WEIGHT));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_OFFSETS, Descriptor(GI_OFFSETS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
     device_->CreateShaderResourceView(nullptr, &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
     bounce_motion_views_ = {};
@@ -10918,10 +11102,11 @@ class RtScene12 {
     }
   }
 
-#if defined(RENODX_RTXDI_DI)
-  // RTXDI's neighbour offsets for the spatial pass (a power of two; rt_di_surface.hlsli di_offset_mask).
+  // RTXDI's neighbour offsets for the spatial passes, DI's and GI's (a power of two; rt_di_surface.hlsli di_offset_mask,
+  // rt_gi_bridge.hlsli gi_roles).
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/ReSTIRDI.h:44 NeighborOffsetCount 8192 (review pdi4cr_ S4: 1024 had no source).
-  static constexpr uint32_t DI_OFFSET_COUNT = 8192;
+  static constexpr uint32_t NEIGHBOR_OFFSETS = 8192;
+#if defined(RENODX_RTXDI_DI)
   static constexpr uint32_t DI_LIGHT_R11G11B10 = 32u;  // rt_di_surface.hlsli: the slm DI texture's format, the skinlm one's at the next bit
   static constexpr uint32_t DI_NO_BOIL = 128u;  // rt_di_surface.hlsli: no boiling filter (RENODX_TW_DI_TEST=128, tests)
   static constexpr uint64_t DI_RESERVOIR_BYTES = sizeof(RTXDI_PackedDIReservoir);
@@ -10932,6 +11117,57 @@ class RtScene12 {
                                                                       .Buffer = {.NumElements = 1}};
   static constexpr uint32_t DI_RESERVOIR_ARRAYS = 2;  // rt_di_surface.hlsli DI_*_ARRAY
 #endif
+
+  // RTXDI's neighbour offsets (`mode`'s layout, OFFSET pairs a power of two) into `offsets`, once: snorm8 pairs as floats (its
+  // shaders read the buffer's values times the radius). False: no upload.
+  // src: RG8_SNORM's v / 127 (RtxdiUtils.h FillNeighborOffsetBuffer), which writes -127..127 only, so SNORM's clamp of -128 never
+  // applies.
+  bool UploadNeighborOffsets(ID3D12GraphicsCommandList4* list, ID3D12Resource* offsets, ReSTIRDI_SpatialSamplingMode mode) {
+    ComPtr<ID3D12Resource> upload = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    if (!upload || FAILED(upload->Map(0, nullptr, &mapped))) return false;
+    std::array<uint8_t, size_t{NEIGHBOR_OFFSETS} * 2> pairs = {};
+    rtxdi::FillNeighborOffsetBuffer(pairs.data(), NEIGHBOR_OFFSETS, mode);
+    auto* floats = static_cast<float*>(mapped);
+    for (size_t index = 0; index < pairs.size(); ++index) {
+      floats[index] = static_cast<float>(static_cast<int8_t>(pairs[index])) / 127.f;
+    }
+    upload->Unmap(0, nullptr);
+    list->CopyBufferRegion(offsets, 0, upload.Get(), 0, uint64_t{NEIGHBOR_OFFSETS} * 8);
+    const D3D12_RESOURCE_BARRIER to_read = Transition(offsets, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->ResourceBarrier(1, &to_read);
+    releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
+    return true;
+  }
+
+  // ReSTIR GI's own resources in RTXDI's form (rt_gi_bridge.hlsli) for `layout`'s texels, with their views; `frame` their last use
+  // (ExpireHistory). A larger bounce makes larger reservoirs: its size changed, so the frame has no history. False: none.
+  bool EnsureGi(ID3D12GraphicsCommandList4* list, const RTXDI_ReservoirBufferParameters& layout, uint32_t frame) {
+    if (gi_failed_) return false;
+    gi_used_ = frame;
+    const uint64_t reservoirs = uint64_t{layout.reservoirArrayPitch} * rtxdi::c_NumReSTIRGIReservoirBuffers;
+    if (!gi_surfaces_[0]) {
+      gi_offsets_ = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      gi_failed_ = !Texture(DXGI_FORMAT_R32G32_UINT, &gi_surfaces_[0]) || !Texture(DXGI_FORMAT_R32G32_UINT, &gi_surfaces_[1]) || !gi_offsets_
+                   || !UploadNeighborOffsets(list, gi_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::LowDiscrepancy);
+    }
+    gi_failed_ = gi_failed_ || !GrowBuffer(std::addressof(gi_reservoirs_), reservoirs * sizeof(RTXDI_PackedGIReservoir));
+    if (gi_failed_) {
+      slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI: RTXDI's passes have no memory ({} MB of reservoirs): the reuse before them runs.",
+                                  (slow_report_.empty() ? "" : "\n"), (reservoirs * sizeof(RTXDI_PackedGIReservoir)) >> 20);
+      return false;
+    }
+    D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = NO_GI_RESERVOIRS;
+    reservoirs_view.Buffer.NumElements = static_cast<UINT>(reservoirs);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC offsets_view = NO_GI_OFFSETS;
+    offsets_view.Buffer.NumElements = NEIGHBOR_OFFSETS;
+    for (UINT set = 0; set < 2; ++set) {
+      Written(gi_surfaces_[set].Get(), DXGI_FORMAT_R32G32_UINT, GI_SURFACES + set);
+    }
+    device_->CreateUnorderedAccessView(gi_reservoirs_.Get(), nullptr, &reservoirs_view, Descriptor(GI_RESERVOIRS));
+    device_->CreateUnorderedAccessView(gi_offsets_.Get(), nullptr, &offsets_view, Descriptor(GI_OFFSETS));
+    return true;
+  }
 
   // The soft shadows' rays (rt_trace writes them, rt_soft and NRD SIGMA read them), the textures' size, with their view;
   // `frame` their last use (ExpireHistory). Made at their first use: a trace that filters soft shadows, a recording's load.
@@ -10988,6 +11224,14 @@ class RtScene12 {
       release("ReSTIR GI", {std::addressof(reuse_samples_[0]), std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[0]), std::addressof(reuse_data_[1]),
                             std::addressof(reuse_surface_[0]), std::addressof(reuse_surface_[1]), std::addressof(reuse_surface_[2])},
               {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL, SURFACE_ORIGINS, SURFACE_ORIGINS + 1});
+    }
+    // Its passes' own in RTXDI's form, by their last frame (no history kind: history_used_ is recorded).
+    if (gi_surfaces_[0] && gi_used_ + HISTORY_FRAMES < frame) {
+      release("ReSTIR GI passes'", {std::addressof(gi_surfaces_[0]), std::addressof(gi_surfaces_[1]), std::addressof(gi_reservoirs_), std::addressof(gi_offsets_)},
+              {GI_SURFACES, GI_SURFACES + 1});
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_OFFSETS, Descriptor(GI_OFFSETS));
+      gi_frame_ = UINT32_MAX;
     }
     if (own_sky_[0] && unused(HISTORY_SKY)) release("own sky's", {std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
     // Torch Light in Path-Traced GI's torch light and ReGIR cells: their row's paths' frame (no history kind of their own).
@@ -13358,23 +13602,25 @@ class RtScene12 {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
-    // reach: the same light), a byte each after the colours (255: new).
-    std::array<uint8_t, dlaa_bridge::RT_ALL_LIGHTS> light_previous = {};
+    // reach: the same light), a byte each after the colours (255: new): the frame's light map, kept for its paths
+    // requests (Paths).
     if (local_lights) {
       textures.emplace_back(light_mask_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       // With their colours for the fog's torch and fire light (rt_fog; the paths' requests copy them too).
       CopyLights(shared, version, light_count, slot->light_data);
+      light_previous_ = {};
       for (uint32_t light = 0; light < light_count; ++light) {
         const float* position = SharedLight(shared, light, false);
         const auto found = std::ranges::find_if(previous_lights_.begin(), previous_lights_.begin() + previous_light_count_,
                                                 [&](const std::array<float, 4>& other) {
                                                   return std::equal(other.begin(), other.end(), position);
                                                 });
-        light_previous[light] = (found != previous_lights_.begin() + previous_light_count_)
-                                    ? static_cast<uint8_t>(found - previous_lights_.begin())
-                                    : uint8_t{255};
+        light_previous_[light] = (found != previous_lights_.begin() + previous_light_count_)
+                                     ? static_cast<uint8_t>(found - previous_lights_.begin())
+                                     : uint8_t{255};
       }
-      std::memcpy(slot->light_data + LIGHT_PREVIOUS_OFFSET, light_previous.data(), light_previous.size());
+      light_previous_frame_ = frame;
+      std::memcpy(slot->light_data + LIGHT_PREVIOUS_OFFSET, light_previous_.data(), light_previous_.size());
     }
     std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
     for (const auto& [resource, used] : textures) {
@@ -13778,18 +14024,14 @@ class RtScene12 {
       surface_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const uint64_t reservoir_bytes = uint64_t{di_layout.reservoirArrayPitch} * DI_RESERVOIR_ARRAYS * DI_RESERVOIR_BYTES;
-      ComPtr<ID3D12Resource> upload = Buffer(uint64_t{DI_OFFSET_COUNT} * 8, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       di_reservoirs_ = Buffer(reservoir_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-      di_offsets_ = Buffer(uint64_t{DI_OFFSET_COUNT} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      di_offsets_ = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       // The first piece that could not be made (none: all of them).
-      void* mapped = nullptr;
       const char* failed = nullptr;
       if (!di_reservoirs_) {
         failed = "reservoirs";
-      } else if (!di_offsets_ || !upload) {
+      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)) {
         failed = "neighbour offsets";
-      } else if (FAILED(upload->Map(0, nullptr, &mapped))) {
-        failed = "neighbour offsets' upload (Map)";
       } else if (!Texture(DXGI_FORMAT_R32G32B32A32_UINT, &di_members_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dlaa_bridge::RT_LIGHT_TILE)) {
         failed = "tile members";
       } else if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[0]) || !Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[1])) {
@@ -13807,21 +14049,6 @@ class RtScene12 {
         di_origin_ = {};
         light_surface_previous_.Reset();
         light_surface_.Reset();
-      } else {
-        // RTXDI's stratified offsets as snorm8 pairs, as floats (its shaders read the buffer's values times the radius).
-        std::array<uint8_t, size_t{DI_OFFSET_COUNT} * 2> offsets = {};
-        rtxdi::FillNeighborOffsetBuffer(offsets.data(), DI_OFFSET_COUNT, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy);
-        auto* floats = static_cast<float*>(mapped);
-        for (size_t index = 0; index < offsets.size(); ++index) {
-          // src: RG8_SNORM's v / 127 (RtxdiUtils.h FillNeighborOffsetBuffer); its StoreSnorm8Offset writes -127..127
-          // only, so SNORM's clamp of -128 never applies.
-          floats[index] = static_cast<float>(static_cast<int8_t>(offsets[index])) / 127.f;
-        }
-        upload->Unmap(0, nullptr);
-        list->CopyBufferRegion(di_offsets_.Get(), 0, upload.Get(), 0, uint64_t{DI_OFFSET_COUNT} * 8);
-        const D3D12_RESOURCE_BARRIER to_read = Transition(di_offsets_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        list->ResourceBarrier(1, &to_read);
-        releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
       }
     }
     const bool di = di_asked && di_reservoirs_;
@@ -13830,7 +14057,7 @@ class RtScene12 {
           .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
           .Buffer = {.NumElements = static_cast<UINT>(di_reservoirs_->GetDesc().Width / DI_RESERVOIR_BYTES), .StructureByteStride = DI_RESERVOIR_BYTES}};
       const D3D12_UNORDERED_ACCESS_VIEW_DESC offsets_view = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                             .Buffer = {.NumElements = DI_OFFSET_COUNT}};
+                                                             .Buffer = {.NumElements = NEIGHBOR_OFFSETS}};
       device_->CreateUnorderedAccessView(di_reservoirs_.Get(), nullptr, &reservoirs_view, Descriptor(DI_RESERVOIRS));
       device_->CreateUnorderedAccessView(di_offsets_.Get(), nullptr, &offsets_view, Descriptor(DI_OFFSETS));
       Written(di_members_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, DI_MEMBERS);
@@ -13935,7 +14162,7 @@ class RtScene12 {
                    .slot = slot_index,
                    .settings = settings,
                    .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats,
-                               rtxdi::JenkinsHash(frame), DI_OFFSET_COUNT - 1},
+                               rtxdi::JenkinsHash(frame), NEIGHBOR_OFFSETS - 1},
                    .scene = scene_address,
                    .smoke = smoke_address,
                    .textures = textures,
@@ -17546,6 +17773,9 @@ class RtScene12 {
   uint32_t lights_mode_traced_ = 0;  // the last kept lights' bits' Torch and Fire Light in the Light Bounce mode (0 none, 1, 3 the ratio), | 4 with DI
   std::array<std::array<float, 4>, dlaa_bridge::RT_ALL_LIGHTS> previous_lights_ = {};
   uint32_t previous_light_count_ = 0;
+  // The frame's light map (b4's light_previous, Record) and that frame (UINT32_MAX: none): its paths requests copy it.
+  std::array<uint8_t, dlaa_bridge::RT_ALL_LIGHTS> light_previous_ = {};
+  uint32_t light_previous_frame_ = UINT32_MAX;
   ComPtr<ID3D12PipelineState> fog_pipeline_;
   ComPtr<ID3D12PipelineState> lights_pipeline_;
   // Torch and Fire Light in the Light Bounce (TORCHES_IN_BOUNCE builds): the local lights' trace, the reuse.
@@ -17593,10 +17823,36 @@ class RtScene12 {
   uint32_t kept_copy_frame_ = UINT32_MAX;
   ComPtr<ID3D12PipelineState> path_pipeline_;
   ComPtr<ID3D12PipelineState> path_one_pipeline_;  // its build for one ray a texel (PATH_ONE_SAMPLE)
+  // ReSTIR GI in RTXDI's own form (R-2377, rt_gi_bridge.hlsli): the paths' build that stores their sample alone (GI_RTXDI; null:
+  // the form is not there), its passes, their constants (b2, ROOT_BOUNCE's 20 values), its resources (EnsureGi), the frame
+  // they were last asked for and the one its reservoirs were last made in (UINT32_MAX: no history).
+  ComPtr<ID3D12PipelineState> path_gi_pipeline_;
+  ComPtr<ID3D12PipelineState> gi_temporal_pipeline_;
+  ComPtr<ID3D12PipelineState> gi_spatial_pipeline_;
+  ComPtr<ID3D12PipelineState> gi_final_pipeline_;
+  struct GiPass {
+    RTXDI_GITemporalResamplingParameters temporal;
+    RTXDI_GISpatialResamplingParameters spatial;
+    uint32_t block_row_pitch;
+    uint32_t array_pitch;
+    float boil_strength;
+    uint32_t roles;  // rt_reuse_bits.h GI_*
+  };
+  static_assert(sizeof(GiPass) == 20 * sizeof(uint32_t));
+  std::array<ComPtr<ID3D12Resource>, 2> gi_surfaces_;
+  ComPtr<ID3D12Resource> gi_reservoirs_;
+  ComPtr<ID3D12Resource> gi_offsets_;
+  bool gi_failed_ = false;
+  bool gi_logged_ = false;  // whether it ran at the last log line
+  uint32_t gi_used_ = 0;
+  uint32_t gi_frame_ = UINT32_MAX;
 #if defined(RENODX_PATH_PROBE)
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
 #if defined(RENODX_PATH_PROBE_UNIFIED)
   ComPtr<ID3D12PipelineState> path_probe_unified_pipeline_;  // its UNIFIED_PT twin (K-U3's streams in the mode's GI)
+#if defined(RENODX_PT_BRIDGE_LAB)
+  ComPtr<ID3D12PipelineState> pt_bridge_pipeline_;  // RENODX_TW_PT_BRIDGE's lab kernel (tests; U9-0), in that twin's place
+#endif
 #endif
 #endif
   ComPtr<ID3D12PipelineState> reflect_pipeline_;
@@ -17622,9 +17878,10 @@ class RtScene12 {
   bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
   bool whole_ran_said_ = false;      // the form the first request that asked RT_REFLECTION_WHOLE ran, said (R-2322 Y24 / Y28)
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
-  // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
+  // one ray a texel's (PATH_ONE_SAMPLE), ReSTIR GI's in RTXDI's form (GI_RTXDI), their records PATH_SER_RECORD apart.
   ComPtr<ID3D12StateObject> path_ser_;
   ComPtr<ID3D12StateObject> path_ser_one_;
+  ComPtr<ID3D12StateObject> path_ser_gi_;
   ComPtr<ID3D12Resource> path_ser_table_;
   static constexpr uint64_t PATH_SER_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
   // SHaRC Radiance Cache (rt_sharc.hlsli; null pipelines: unavailable): the paths' SHaRC variants (the general one and
@@ -17635,6 +17892,7 @@ class RtScene12 {
   // a slot from SHARC_CLEAR_VIEWS (a slot's own: a list still on the GPU keeps the views it cleared through).
   ComPtr<ID3D12PipelineState> sharc_path_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_path_one_pipeline_;
+  ComPtr<ID3D12PipelineState> sharc_path_gi_pipeline_;  // GI_RTXDI
   ComPtr<ID3D12PipelineState> sharc_update_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_resolve_pipeline_;
   static constexpr UINT SHARC_BUFFERS = 3;
@@ -17887,6 +18145,7 @@ class RtScene12 {
   std::vector<RowsTwin> rows_twins_ = {
       {.code = RT_PATH_ROWS, .code_omm = RT_PATH_ROWS_OMM, .state = &path_pipeline_},
       {.code = RT_PATH_ONE_ROWS, .code_omm = RT_PATH_ONE_ROWS_OMM, .state = &path_one_pipeline_},
+      {.code = RT_PATH_GI_ROWS, .code_omm = RT_PATH_GI_ROWS_OMM, .state = &path_gi_pipeline_},
       {.code = RT_REFLECT_ROWS, .code_omm = RT_REFLECT_ROWS_OMM, .state = &reflect_pipeline_},
       {.code = RT_REFLECT_ONE_ROWS, .code_omm = RT_REFLECT_ONE_ROWS_OMM, .state = &reflect_one_pipeline_},
       {.code = RT_REFLECT_RESERVOIR_ROWS, .code_omm = RT_REFLECT_RESERVOIR_ROWS_OMM, .state = &reflect_reservoir_pipeline_},
@@ -17900,6 +18159,7 @@ class RtScene12 {
 #if defined(RENODX_SHARC)
       {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS, .state = &sharc_path_pipeline_},
       {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS, .state = &sharc_path_one_pipeline_},
+      {.code = RT_PATH_SHARC_GI_ROWS, .code_omm = RT_PATH_SHARC_GI_ROWS, .state = &sharc_path_gi_pipeline_},
 #endif
   };
   bool rows_failed_ = false;
