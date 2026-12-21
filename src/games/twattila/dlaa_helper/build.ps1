@@ -325,14 +325,13 @@ if ($rtxdi_found) {
 # each with its OMM twin. The passes' files are plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here,
 # without RTXDI's include path (rt_path_ser.lib_6_9.hlsl's way). The initial samples' and the reuse passes' rays are RTXDI's
 # conservative ones, the shading's exact (DI_CONSERVATIVE, rt_di_surface.hlsli) [NV: RTXDI FullSample
-# RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82]; the spatial pass's neighbours come from the plain
-# low-discrepancy table rt_d3d12.hpp uploads (DI_OFFSETS_LOW_DISCREPANCY).
+# RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82].
 $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'), @('rt_lights.cs_6_5', 'LIGHTS_DI TORCH_IRRADIANCE', 'rt_lights_di_torch', 'RT_LIGHTS_DI_TORCH'),
                @('rt_lights.cs_6_5', 'LIGHTS_DI TORCHES_IN_BOUNCE', 'rt_lights_di_bounce', 'RT_LIGHTS_DI_BOUNCE'),
                @('rt_lights.cs_6_5', 'LIGHTS_DI TORCHES_IN_BOUNCE TORCH_IRRADIANCE', 'rt_lights_di_bounce_torch', 'RT_LIGHTS_DI_BOUNCE_TORCH'),
                @('rt_di_initial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_initial', 'RT_DI_INITIAL'),
                @('rt_di_temporal', 'PATH_DI DI_CONSERVATIVE', 'rt_di_temporal', 'RT_DI_TEMPORAL'),
-               @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE DI_OFFSETS_LOW_DISCREPANCY', 'rt_di_spatial', 'RT_DI_SPATIAL'),
+               @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_spatial', 'RT_DI_SPATIAL'),
                @('rt_di_shade', 'PATH_DI', 'rt_di_shade', 'RT_DI_SHADE'))
 foreach ($di in $di_builds) { Remove-Item "$out\$($di[2]).h", "$out\$($di[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($rtxdi_found) {

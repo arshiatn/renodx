@@ -329,16 +329,19 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   return (translated < 128u) ? (int)translated : -1;
 }
 
-// The temporal pass's bias ray: from the current surface toward the sample in this trace's scene, RTXDI's form where the
-// last trace's scene is not kept [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712; its "transient bias": a
-// history pixel's own shadow is not asked for].
+// The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample, in this trace's
+// scene [NV: RTX Remix without the last frame's scene, shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1046
+// RAB_GetSurfaceForTemporalBiasCorrection]. Open: Remix takes the current surface where the object moved, else the ray may
+// start inside it (its light comes out too bright); no ray-tracing shader here knows an object's motion yet (R-2381). With
+// the last trace's scene kept it would be RTXDI's first choice (R-2520).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
-#if defined(CONTROL_DI_BIAS_RAY_PREVIOUS)
-  // Tests only: from the history's surface (its own stored ray origin), the form before R-2379.
-  return DiVisible(previous.origin, light_sample.position);
-#else
+#if defined(CONTROL_DI_BIAS_RAY_CURRENT)
+  // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
+  // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
   return DiVisible(current.origin, light_sample.position);
+#else
+  return DiVisible(previous.origin, light_sample.position);
 #endif
 }
 
@@ -387,8 +390,9 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters() {
 }
 // The spatial reuse's (the split spatial pass's and the fused pass's): neighbours within 32 pixels, eight on a history
 // shorter than the temporal reuse's longest, similar materials only; none at all with DI_NO_SPATIAL.
-// src: RTXPT's settings [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:52-65: one neighbour, boost 8, 32 px, 0.1, 0.5,
-// ray traced; Rtxpt\RTXDI\SpatialResampling.hlsl:49 the target history, :54 the material test]. discountNaiveSamples the
+// src: the library's settings [NV: RTXDI-Library Source\ReSTIRDI.cpp:74-89: two stratified neighbours, boost 8, 32 px, 0.1,
+// 0.5, similar materials], ray traced [NV: RTXDI FullSample's Unbiased preset; RTXPT Rtxpt\RTXDI\RtxdiApplicationSettings.cpp
+// :52-65], the target history RTXPT's [NV: Rtxpt\RTXDI\SpatialResampling.hlsl:49]. discountNaiveSamples the
 // library's default, 0 [NV: RTXDI-Library Source\ReSTIRDI.cpp:85; RTXDI FullSample LightingPasses.cpp:116], not RTXPT's 1
 // (:61): with the ray-traced bias correction the library leaves a naive neighbour's light out but counts its M
 // (DI\SpatialResampling.hlsli:249, :258, :290, :326), so the first two frames without a history come out at 1 / 9 to 1 / 4 of
@@ -396,10 +400,12 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters() {
 RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
   RTXDI_DISpatialResamplingParameters parameters = (RTXDI_DISpatialResamplingParameters)0;
   const bool spatial = (di_flags & DI_NO_SPATIAL) == 0u;
-  // The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer; build.ps1 sets
-  // DI_OFFSETS_LOW_DISCREPANCY with it): RTXPT's plain sequence and its one neighbour [NV: RtxdiResources.cpp:164], else the
-  // stratified one, which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35].
+  // The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer): the stratified one,
+  // which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35; FullSample makes its presets' 1 a 2 with it,
+  // UserInterface.cpp:66-71].
 #if defined(DI_OFFSETS_LOW_DISCREPANCY)
+  // Tests only (with the plain table in rt_d3d12.hpp): RTXPT's one neighbour [NV: RtxdiApplicationSettings.cpp:56,
+  // RtxdiResources.cpp:164].
   parameters.numSamples = spatial ? 1u : 0u;
   parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_LOW_DISCREPANCY;
 #else

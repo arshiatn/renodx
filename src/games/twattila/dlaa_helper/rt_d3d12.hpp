@@ -14126,9 +14126,7 @@ class RtScene12 {
       const char* failed = nullptr;
       if (!di_reservoirs_) {
         failed = "reservoirs";
-      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::LowDiscrepancy)) {
-        // [NV: RTXPT Rtxpt\RTXDI\RtxdiResources.cpp:164 the plain table]; rt_di_spatial's mode is the same one's
-        // (build.ps1 DI_OFFSETS_LOW_DISCREPANCY).
+      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)) {
         failed = "neighbour offsets";
       } else if (!di_last_lights_) {
         failed = "last trace's lights";

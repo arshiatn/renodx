@@ -45,11 +45,11 @@
 //    not even.
 // 14. Similar materials (B9): RTXPT's three tests and the light model, over random light surfaces, against the CPU's.
 //    Mutants: each test left out.
-// 15. The temporal bias ray (B6) starts at the current surface: the floor between either surface and the light. Mutant:
-//    CONTROL_DI_BIAS_RAY_PREVIOUS.
-// 16. The spatial reuse's settings (B15-B17) are RTXPT's but for its discount of naive samples (part 4), one neighbour with
-//    DI_OFFSETS_LOW_DISCREPANCY, else two (the stratified offsets take even counts alone); build.ps1 sets that define where
-//    rt_d3d12.hpp uploads the plain table. Mutants: the controls.
+// 15. The temporal bias ray (B6) starts at the history's surface: the floor between either surface and the light. Mutant:
+//    CONTROL_DI_BIAS_RAY_CURRENT.
+// 16. The spatial reuse's settings (B15-B17): the library's two stratified neighbours, RTXPT's target history, no discount of
+//    naive samples (part 4); the test arm DI_OFFSETS_LOW_DISCREPANCY RTXPT's one neighbour on the plain table. build.ps1's
+//    mode and the table rt_d3d12.hpp uploads agree. Mutants: the controls.
 // 17. The paths' torch light (B2, G2-G5): rt_path's TorchLight over rt_light_pdf's and rt_regir_presample's passes, over 1024
 //    frames and a cloud of surfaces among walls, in and out of the cells, against the sum over all lights: the mean within
 //    3 standard errors (of 16 blocks of frames; at most 0.5 %) at 29 and 128 lights, cells of 0.5 m (and the 2 m before
@@ -460,7 +460,7 @@ int main(int argc, char** argv) {
                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   ComPtr<ID3D12Resource> last_lights = buffer(sizeof(Lights), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   std::array<uint8_t, OFFSETS * 2> offset_bytes = {};
-  rtxdi::FillNeighborOffsetBuffer(offset_bytes.data(), OFFSETS, ReSTIRDI_SpatialSamplingMode::LowDiscrepancy);
+  rtxdi::FillNeighborOffsetBuffer(offset_bytes.data(), OFFSETS, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy);
   std::array<float, OFFSETS * 2> offset_floats = {};
   for (size_t index = 0; index < offset_bytes.size(); ++index) offset_floats[index] = static_cast<float>(static_cast<int8_t>(offset_bytes[index])) / 127.f;
   ComPtr<ID3D12Resource> offsets = buffer(sizeof(offset_floats), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -1500,19 +1500,19 @@ int main(int argc, char** argv) {
     std::vector<Float4> seen;
     std::vector<Float4> seen_mutant;
     CHECK(probe(probe_shader({L"PROBE_BIAS_RAY", L"DI_CONSERVATIVE"}), surfaces, RECONSTRUCTED, &seen));
-    CHECK(probe(probe_shader({L"PROBE_BIAS_RAY", L"CONTROL_DI_BIAS_RAY_PREVIOUS"}), surfaces, RECONSTRUCTED, &seen_mutant));
+    CHECK(probe(probe_shader({L"PROBE_BIAS_RAY", L"CONTROL_DI_BIAS_RAY_CURRENT"}), surfaces, RECONSTRUCTED, &seen_mutant));
     const auto by = [](const std::vector<Float4>& results, std::array<float, 4> expected) {
       return results[0][0] == expected[0] && results[1][0] == expected[1] && results[2][0] == expected[2] && results[3][0] == expected[3];
     };
-    const bool part15 = by(seen, {1.f, 1.f, 0.f, 0.f}) && by(seen_mutant, {1.f, 0.f, 1.f, 0.f});
-    std::printf("%s 15 the temporal bias ray: over / over %g, over / under %g, under / over %g, under / under %g (current / previous surface: 1, 1, 0, 0); "
-                "mutant (the previous surface's) %g, %g, %g, %g (1, 0, 1, 0)\n",
+    const bool part15 = by(seen, {1.f, 0.f, 1.f, 0.f}) && by(seen_mutant, {1.f, 1.f, 0.f, 0.f});
+    std::printf("%s 15 the temporal bias ray: over / over %g, over / under %g, under / over %g, under / under %g (current / previous surface: 1, 0, 1, 0); "
+                "mutant (the current surface's) %g, %g, %g, %g (1, 1, 0, 0)\n",
                 part15 ? "PASS" : "FAIL", seen[0][0], seen[1][0], seen[2][0], seen[3][0], seen_mutant[0][0], seen_mutant[1][0], seen_mutant[2][0], seen_mutant[3][0]);
     failures += part15 ? 0 : 1;
   }
 
-  // 16. DiSpatialParameters against RTXPT's settings (RtxdiApplicationSettings.cpp:13-76, SpatialResampling.hlsl:46-55),
-  // discountNaiveSamples the library's default (ReSTIRDI.cpp:85).
+  // 16. DiSpatialParameters against the library's settings (ReSTIRDI.cpp:74-89), ray traced, with RTXPT's target history
+  // (SpatialResampling.hlsl:46-55).
   {
     const auto settings = [&](std::vector<std::wstring> defines, float neighbours, ReSTIRDI_SpatialSamplingMode mode, bool* same, std::string* found) {
       defines.emplace_back(L"PROBE_PARAMETERS");
@@ -1535,16 +1535,17 @@ int main(int argc, char** argv) {
     for (const wchar_t* control : {L"CONTROL_DI_TARGET_HISTORY_0", L"CONTROL_DI_TARGET_HISTORY_4", L"CONTROL_DI_DISCOUNT_NAIVE"}) {
       bool same = false;
       std::string ignored;
-      CHECK(settings({control, L"DI_OFFSETS_LOW_DISCREPANCY"}, 1.f, ReSTIRDI_SpatialSamplingMode::LowDiscrepancy, &same, &ignored));
+      CHECK(settings({control}, 2.f, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy, &same, &ignored));
       passing_mutants += same ? 1 : 0;
     }
-    const bool plain_table = text_of(helper + "rt_d3d12.hpp").find("UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::LowDiscrepancy)")
-                             != std::string::npos;
-    const bool plain_mode = std::ranges::find(shipped[2].defines, L"DI_OFFSETS_LOW_DISCREPANCY") != shipped[2].defines.end();
-    const bool part16 = plain && stratified && passing_mutants == 0 && plain_table && plain_mode;
-    std::printf("%s 16 the spatial reuse's settings: with DI_OFFSETS_LOW_DISCREPANCY %s; without %s; mutants that pass: %u of 3 (must be 0); the plain table "
-                "uploaded %d, its mode built %d (both 1)\n",
-                part16 ? "PASS" : "FAIL", plain_values.c_str(), stratified_values.c_str(), passing_mutants, plain_table ? 1 : 0, plain_mode ? 1 : 0);
+    const bool stratified_table =
+        text_of(helper + "rt_d3d12.hpp").find("UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)")
+        != std::string::npos;
+    const bool stratified_mode = std::ranges::find(shipped[2].defines, L"DI_OFFSETS_LOW_DISCREPANCY") == shipped[2].defines.end();
+    const bool part16 = plain && stratified && passing_mutants == 0 && stratified_table && stratified_mode;
+    std::printf("%s 16 the spatial reuse's settings: %s; the test arm %s; mutants that pass: %u of 3 (must be 0); the stratified table uploaded %d, its mode "
+                "built %d (both 1)\n",
+                part16 ? "PASS" : "FAIL", stratified_values.c_str(), plain_values.c_str(), passing_mutants, stratified_table ? 1 : 0, stratified_mode ? 1 : 0);
     failures += part16 ? 0 : 1;
   }
 
