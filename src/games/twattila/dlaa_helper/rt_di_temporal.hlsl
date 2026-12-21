@@ -35,10 +35,9 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // FullSample's order (TemporalResampling.hlsl:56-84): every thread reaches the boiling filter's barriers, a pixel off
   // the screen or without a DI surface (RAB_GetGBufferSurface's empty one) with an empty reservoir.
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
-  const bool valid = RAB_IsSurfaceValid(surface);
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
-  if (valid) {
+  if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_TEMPORAL));
@@ -56,10 +55,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   if ((di_flags & (DI_NO_TEMPORAL | DI_NO_BOIL)) == 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
     RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), DI_BOIL_STRENGTH, reservoir);
   }
-  // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/DI/TemporalResampling.hlsl:59: no store at a
-  // non-DI pixel (RTXDI stores an empty reservoir there); RAB_GetGBufferSurface rejects that pixel as a neighbour or
-  // history, so its old reservoir is never read.
-  if (valid) {
-    RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_TEMPORAL_ARRAY);
-  }
+  // Every thread stores, a pixel without a DI surface its empty reservoir [NV: RTXDI FullSample DI\TemporalResampling.hlsl:84]
+  // (a thread past the screen's edge its padding: the reservoirs' blocks are 16 x 16 pixels, RTXDI_RESERVOIR_BLOCK_SIZE).
+  RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_TEMPORAL_ARRAY);
 }

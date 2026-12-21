@@ -4,8 +4,8 @@
  */
 
 // Path-Traced Torch Light's initial sampling (PT DI step 4c; rt_di_initial.hlsl runs it a pixel a thread, unified
-// PT's primary pass can call the same): RTXDI's streamed RIS over the pixel's tile's listed lights, uniform candidates
-// (min(listed, DI_CANDIDATES) of them, source pdf 1 / listed), the target the game's light (rt_rtxdi_bridge.hlsli
+// PT's primary pass can call the same): RTXDI's streamed RIS over the pixel's tile's listed lights, DI_CANDIDATES
+// stratified uniform picks (source pdf 1 / listed), the target the game's light (rt_rtxdi_bridge.hlsli
 // RAB_GetLightSampleTargetPdfForSurface), then the pick's visibility ray (an invisible pick discarded, its M kept:
 // RTXDI's enableInitialVisibility). After rt_rtxdi_bridge.hlsli (PATH_DI).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_INITIAL_HLSLI_
@@ -22,10 +22,12 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
   const uint listed = countbits(surface.members.x) + countbits(surface.members.y) + countbits(surface.members.z) + countbits(surface.members.w);
   if (listed == 0u) return reservoir;
-  const uint candidates = min(listed, DI_CANDIDATES);
+  // DI_CANDIDATES picks however few lights the tile lists [NV: RTXDI-Library DI\InitialSampling.hlsli:272], pick i from the
+  // i-th of DI_CANDIDATES equal parts of the list [NV: DI\InitialSampling.hlsli:27, :280].
   [loop]
-  for (uint candidate = 0u; candidate < candidates; ++candidate) {
-    const uint slot = min((uint)(RTXDI_GetNextRandom(rng) * (float)listed), listed - 1u);
+  for (uint candidate = 0u; candidate < DI_CANDIDATES; ++candidate) {
+    const float stratified = (RTXDI_GetNextRandom(rng) + (float)candidate) / (float)DI_CANDIDATES;
+    const uint slot = min((uint)(stratified * (float)listed), listed - 1u);
     // The tile's list's light at `slot` (rt_lights' TileList: light_mask's tile words; without tiles the lights'
     // order).
     uint listed_light = slot;

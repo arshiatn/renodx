@@ -24,17 +24,17 @@ void main(uint3 id : SV_DispatchThreadID) {
   SceneRayFlags();
   if (id.x >= width || id.y >= height) return;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
-  // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/DI/SpatialResampling.hlsl:42: no store at a
-  // non-DI pixel (RTXDI stores an empty reservoir there); RAB_GetGBufferSurface rejects that pixel as a neighbour or
-  // history, so its old reservoir is never read.
-  if (!RAB_IsSurfaceValid(surface)) return;
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
-  RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_TEMPORAL_ARRAY);
-  if ((di_flags & DI_NO_SPATIAL) == 0u) {
-    RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIAL));
-    RAB_LightSample picked = RAB_EmptyLightSample();
-    reservoir = RTXDI_DISpatialResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DI_TEMPORAL_ARRAY, DiSpatialParameters(),
-                                          picked);
+  // A pixel without a DI surface stores an empty reservoir [NV: RTXDI FullSample DI\SpatialResampling.hlsl:53].
+  RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
+  if (RAB_IsSurfaceValid(surface)) {
+    reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_TEMPORAL_ARRAY);
+    if ((di_flags & DI_NO_SPATIAL) == 0u) {
+      RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIAL));
+      RAB_LightSample picked = RAB_EmptyLightSample();
+      reservoir = RTXDI_DISpatialResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DI_TEMPORAL_ARRAY, DiSpatialParameters(),
+                                            picked);
+    }
   }
   RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);
 }
