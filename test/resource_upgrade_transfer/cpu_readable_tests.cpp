@@ -119,8 +119,10 @@ void Descriptions() {
   CheckReadable("D3D11 staging, read, at creation", true, resource_type::texture_2d, memory_heap::gpu_to_cpu, resource_usage::copy_source,
                 resource_flags::none, 0u);
   CheckReadable("D3D11 default memory, at creation", false, resource_type::texture_2d, memory_heap::gpu_only, TARGET, resource_flags::none, 0u);
-  CheckReadable("D3D11 dynamic texture, at creation", false, resource_type::texture_2d, memory_heap::cpu_to_gpu, resource_usage::shader_resource,
-                resource_flags::dynamic, 0u);
+  // The answer of today, not the right one: the CPU writes a dynamic texture through Map in its own format (5.6.1), but an
+  // in-place rule still upgrades it (open, R-2392).
+  CheckReadable("D3D11 dynamic texture, at creation (open, R-2392: CPU-written, still upgraded in place)", false, resource_type::texture_2d,
+                memory_heap::cpu_to_gpu, resource_usage::shader_resource, resource_flags::dynamic, 0u);
   device.api = device_api::d3d12;
   CheckReadable("D3D12 custom heap, at creation", true, resource_type::texture_2d, memory_heap::custom, resource_usage::copy_dest,
                 resource_flags::none, 0u);

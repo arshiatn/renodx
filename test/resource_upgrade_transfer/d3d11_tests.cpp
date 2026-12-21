@@ -472,6 +472,9 @@ struct State {
     std::array<ID3D11ShaderResourceView*, 4> views = {};
     context->PSGetShaderResources(0u, static_cast<UINT>(views.size()), views.data());
     for (auto* view : views) object(view);
+    ID3D11Buffer* constants = nullptr;
+    context->PSGetConstantBuffers(0u, 1u, &constants);
+    object(constants);
     ID3D11RasterizerState* rasterizer = nullptr;
     context->RSGetState(&rasterizer);
     object(rasterizer);
@@ -494,9 +497,14 @@ struct State {
     value(stencil_ref);
     std::array<ID3D11RenderTargetView*, 1> targets = {};
     ID3D11DepthStencilView* depth_view = nullptr;
-    std::vector<ID3D11UnorderedAccessView*> unordered(unordered_slots - 1u);
-    context->OMGetRenderTargetsAndUnorderedAccessViews(
-        static_cast<UINT>(targets.size()), targets.data(), &depth_view, 1u, static_cast<UINT>(unordered.size()), unordered.data());
+    // Below feature level 11_0 the pixel shader has no unordered access views.
+    std::vector<ID3D11UnorderedAccessView*> unordered((std::max)(unordered_slots, 1u) - 1u);
+    if (unordered.empty()) {
+      context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth_view);
+    } else {
+      context->OMGetRenderTargetsAndUnorderedAccessViews(
+          static_cast<UINT>(targets.size()), targets.data(), &depth_view, 1u, static_cast<UINT>(unordered.size()), unordered.data());
+    }
     for (auto* target : targets) object(target);
     object(depth_view);
     for (auto* view : unordered) object(view);
@@ -1220,12 +1228,19 @@ void Run(Test* test) {
     // the texture's own format: D3D11.3 functional spec 5.6.1); the match still counts, as a clone rule's does. CONTROL: a
     // GPU texture the rule matches is upgraded.
     auto* data = renodx::utils::data::Get<resource::upgrade::DeviceData>(&test->device);
+    constexpr float RULE_TAG = 5.f;
+    const auto tag = [](ID3D11Texture2D* texture) {
+      float resource_tag = -1.f;
+      resource::GetResourceInfo(Test::Handle(texture), [&](const resource::ResourceInfo& info) { resource_tag = info.resource_tag; });
+      return resource_tag;
+    };
     const auto rule = [&](int32_t index) {
       data->upgrade_infos = {{
           .old_format = reshade::api::format::r8g8b8a8_unorm,
           .new_format = reshade::api::format::r16g16b16a16_float,
           .index = index,
           .ignore_size = true,
+          .resource_tag = RULE_TAG,
       }};
       data->upgrade_counts = std::vector<std::atomic<uint32_t>>(1u);
       data->upgrade_completed = std::vector<std::atomic<bool>>(1u);
@@ -1276,7 +1291,10 @@ void Run(Test* test) {
       ComPtr<ID3D11Texture2D> texture;
       const DXGI_FORMAT format = create(usage, bind_flags, access, &texture);
       test->Check(format == DXGI_FORMAT_R8G8B8A8_UNORM, std::string("W20 ") + name + ": format kept, " + std::to_string(static_cast<int>(format)));
-      if (texture == nullptr || format != DXGI_FORMAT_R8G8B8A8_UNORM || usage != D3D11_USAGE_STAGING) continue;
+      if (texture == nullptr) continue;
+      // As the clone path tags a CPU-readable match.
+      test->Check(tag(texture.Get()) == RULE_TAG, std::string("W20 ") + name + ": the rule's tag, " + std::to_string(tag(texture.Get())));
+      if (format != DXGI_FORMAT_R8G8B8A8_UNORM || usage != D3D11_USAGE_STAGING) continue;
       context->CopyResource(texture.Get(), plain.Get());
       test->CheckBytes(test->Read(texture.Get()), expected, std::string("W20 ") + name + ": the application's copy, read back");
     }
@@ -1284,13 +1302,17 @@ void Run(Test* test) {
     const DXGI_FORMAT gpu_format = create(D3D11_USAGE_DEFAULT, TARGET, 0u, &gpu_texture);
     bool upgraded = false;
     resource::GetResourceInfo(Test::Handle(gpu_texture.Get()), [&](const resource::ResourceInfo& info) { upgraded = info.upgraded; });
-    test->Check(gpu_format == FLOAT16 && upgraded, "W20 CONTROL a GPU texture: upgraded in place, " + std::to_string(static_cast<int>(gpu_format)));
+    test->Check(gpu_format == FLOAT16 && upgraded && tag(gpu_texture.Get()) == RULE_TAG,
+                "W20 CONTROL a GPU texture: upgraded in place, " + std::to_string(static_cast<int>(gpu_format)) + ", tagged");
     std::string lines;
     for (const auto& warning : warnings) lines += " | " + warning;
-    test->Check(warnings.size() <= 1u && std::ranges::all_of(warnings, [](const std::string& warning) {
+    // The guard warns once a process: at the first feature level, then never.
+    static size_t creation_warnings = 0u;
+    creation_warnings += warnings.size();
+    test->Check(creation_warnings == 1u && std::ranges::all_of(warnings, [](const std::string& warning) {
                   return warning.find("OnCreateResource(not upgraded in place, CPU-readable") != std::string::npos;
                 }),
-                "W20 at most one warning a process" + lines);
+                "W20 one warning a process, " + std::to_string(creation_warnings) + " so far" + lines);
     // An indexed rule: its first match is the staging texture, so the GPU texture after it is not the indexed one.
     rule(0);
     ComPtr<ID3D11Texture2D> first;
@@ -1308,9 +1330,13 @@ void Run(Test* test) {
   {
     // W21: the application's resolve of an upgraded multisampled texture into a texture of its own 8-bit (10-bit,
     // R11G11B10) family leaves what its own resolve of its own texture would, edges included: each sample as its render
-    // target stored it, then the resolve. Below feature level 10_1 (no sample-frequency shader) refused once.
+    // target stored it, then the resolve. From feature level 10_1 a sample-frequency shader, below a draw a sample; 2, 4, 8
+    // and 16 samples where the level has them.
     constexpr UINT SAMPLES = 4u;
-    const bool per_sample = device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_10_1;
+    // An application's render target, as the resolve's source. Below feature level 10_1 the draw reads it itself (no copy
+    // of a multisampled texture there), so only with a shader resource binding: the case without one is refused below.
+    const bool reads_source = device->GetFeatureLevel() < D3D_FEATURE_LEVEL_10_1;
+    const UINT upgraded_bind = (reads_source ? TARGET : D3D11_BIND_RENDER_TARGET);
     const auto wedge_code = Test::Compile("Wedge", "vs_4_0");
     ComPtr<ID3D11VertexShader> wedge;
     Require(device->CreateVertexShader(wedge_code->GetBufferPointer(), wedge_code->GetBufferSize(), nullptr, &wedge), "Wedge");
@@ -1357,72 +1383,98 @@ void Run(Test* test) {
         ResolveCase{"r11g11b10_float", DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT},
     };
     warnings.clear();
-    size_t refused_cases = 0u;
-    for (const auto& [name, format, view_format, dest_format] : RESOLVE_CASES) {
-      UINT quality_levels = 0u;
-      UINT support = 0u;
-      if (FAILED(device->CheckMultisampleQualityLevels(view_format, SAMPLES, &quality_levels)) || quality_levels == 0u
-          || FAILED(device->CheckFormatSupport(dest_format, &support)) || (support & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE) == 0u) {
-        std::printf("SKIP W21 %s: no %u-sample target or resolve at this level\n", name, SAMPLES);
-        continue;
-      }
-      // The application's own texture and resolve, without utils.
-      const auto own = test->Texture(format, TARGET, 1u, 1u, SAMPLES);
-      draw_edges(own.Get(), view_format);
-      const auto own_dest = test->Texture(dest_format, TARGET);
-      context->ResolveSubresource(own_dest.Get(), 0u, own.Get(), 0u, dest_format);
-      const auto expected_resolve = read_back(own_dest.Get(), dest_format);
-
-      // Without a shader resource binding, as a render target of the application.
-      const auto upgraded = test->Texture(FLOAT16, D3D11_BIND_RENDER_TARGET, 1u, 1u, SAMPLES);
-      draw_edges(upgraded.Get(), FLOAT16);
-      for (const bool is_clone : {true, false}) {
-        const auto original = test->Texture(format, TARGET, 1u, 1u, SAMPLES);
-        auto* source = (is_clone ? original : upgraded).Get();
-        if (is_clone) {
-          test->Track(source, upgraded.Get());
-        } else {
-          test->Track(source, nullptr, format);
-        }
-        test->TrackView(source, view_format);
-        const auto dest = cleared(test->Texture(dest_format, TARGET), dest_format);
-        test->Track(dest.Get());
-        const auto untouched_dest = read_back(dest.Get(), dest_format);
-        const std::string label = std::string("W21 ") + name + (is_clone ? ", clone" : ", in place");
-        if (!per_sample) {
-#ifdef NDEBUG
-          // The handler asserts when it drops a resolve.
-          resource::upgrade::OnResolveTextureRegion(
-              &test->commands, Test::Handle(source), 0u, nullptr, Test::Handle(dest.Get()), 0u, 0u, 0u, 0u,
-              static_cast<reshade::api::format>(dest_format));
-          test->Check(read_back(dest.Get(), dest_format) == untouched_dest, label + ", below feature level 10_1: untouched");
-          ++refused_cases;
-#else
-          std::printf("SKIP %s below feature level 10_1: the handler asserts\n", label.c_str());
-#endif
+    for (const UINT samples : {2u, 4u, 8u, 16u}) {
+      for (const auto& [name, format, view_format, dest_format] : RESOLVE_CASES) {
+        UINT quality_levels = 0u;
+        UINT upgraded_quality_levels = 0u;
+        UINT support = 0u;
+        if (FAILED(device->CheckMultisampleQualityLevels(view_format, samples, &quality_levels)) || quality_levels == 0u
+            || FAILED(device->CheckMultisampleQualityLevels(FLOAT16, samples, &upgraded_quality_levels)) || upgraded_quality_levels == 0u
+            || FAILED(device->CheckFormatSupport(dest_format, &support)) || (support & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE) == 0u) {
+          std::printf("SKIP W21 %s: no %u-sample target or resolve at this level\n", name, samples);
           continue;
         }
-        const bool handled = resource::upgrade::OnResolveTextureRegion(
-            &test->commands, Test::Handle(source), 0u, nullptr, Test::Handle(dest.Get()), 0u, 0u, 0u, 0u,
-            static_cast<reshade::api::format>(dest_format));
-        if (!handled) {
-          context->ResolveSubresource(dest.Get(), 0u, source, 0u, dest_format);
+        // The application's own texture and resolve, without utils.
+        const auto own = test->Texture(format, TARGET, 1u, 1u, samples);
+        draw_edges(own.Get(), view_format);
+        const auto own_dest = test->Texture(dest_format, TARGET);
+        context->ResolveSubresource(own_dest.Get(), 0u, own.Get(), 0u, dest_format);
+        const auto expected_resolve = read_back(own_dest.Get(), dest_format);
+
+        const auto upgraded = test->Texture(FLOAT16, upgraded_bind, 1u, 1u, samples);
+        draw_edges(upgraded.Get(), FLOAT16);
+        for (const bool is_clone : {true, false}) {
+          const auto original = test->Texture(format, TARGET, 1u, 1u, samples);
+          auto* source = (is_clone ? original : upgraded).Get();
+          if (is_clone) {
+            test->Track(source, upgraded.Get());
+          } else {
+            test->Track(source, nullptr, format);
+          }
+          test->TrackView(source, view_format);
+          const auto dest = cleared(test->Texture(dest_format, TARGET), dest_format);
+          test->Track(dest.Get());
+          const bool handled = resource::upgrade::OnResolveTextureRegion(
+              &test->commands, Test::Handle(source), 0u, nullptr, Test::Handle(dest.Get()), 0u, 0u, 0u, 0u,
+              static_cast<reshade::api::format>(dest_format));
+          if (!handled) {
+            context->ResolveSubresource(dest.Get(), 0u, source, 0u, dest_format);
+          }
+          test->CheckBytes(
+              read_back(dest.Get(), dest_format), expected_resolve,
+              std::string("W21 ") + name + ", " + std::to_string(samples) + " samples" + (is_clone ? ", clone" : ", in place"),
+              dest_format);
         }
-        test->CheckBytes(read_back(dest.Get(), dest_format), expected_resolve, label, dest_format);
       }
     }
     std::string lines;
     for (const auto& warning : warnings) lines += " | " + warning;
-    if (!per_sample) {
-      test->Check(refused_cases == 0u
-                      || (warnings.size() == 1u
-                          && warnings[0].find("ResolveToEightBit(failed: a multisampled texture below feature level 10_1") != std::string::npos),
-                  "W21 below feature level 10_1: one warning for " + std::to_string(refused_cases) + " resolves" + lines);
-    } else {
-      test->Check(warnings.empty(), "W21 no warning" + lines);
+    // A missed rule for the destination: warned once a device.
+    test->Check(warnings.size() == 1u && warnings[0].find("ResolveToEightBit(") != std::string::npos
+                    && warnings[0].find("HDR clamped") != std::string::npos,
+                "W21 one warning: HDR clamped by the resolve" + lines);
+#ifdef NDEBUG
+    {
+      // Resolves the draw refuses: the destination untouched, one warning. The handler asserts when it drops a resolve.
+      const auto refused = [&](UINT upgraded_width, UINT bind_flags, const std::string& label, const std::string& warning) {
+        const D3D11_TEXTURE2D_DESC upgraded_desc = {
+            .Width = upgraded_width,
+            .Height = HEIGHT,
+            .MipLevels = 1u,
+            .ArraySize = 1u,
+            .Format = FLOAT16,
+            .SampleDesc = {.Count = SAMPLES},
+            .BindFlags = bind_flags,
+        };
+        ComPtr<ID3D11Texture2D> upgraded;
+        Require(device->CreateTexture2D(&upgraded_desc, nullptr, &upgraded), "refused source");
+        const auto original = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 1u, SAMPLES);
+        test->Track(original.Get(), upgraded.Get());
+        test->TrackView(original.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+        const auto dest = cleared(test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET), DXGI_FORMAT_R8G8B8A8_UNORM);
+        test->Track(dest.Get());
+        const auto untouched_dest = read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+        renodx::utils::data::Get<resource::upgrade::EightBitCopyData>(&test->device)->resolve_to_eight_bit.logged_failure = false;
+        warnings.clear();
+        resource::upgrade::OnResolveTextureRegion(
+            &test->commands, Test::Handle(original.Get()), 0u, nullptr, Test::Handle(dest.Get()), 0u, 0u, 0u, 0u,
+            reshade::api::format::r8g8b8a8_unorm);
+        test->Check(read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM) == untouched_dest && warnings.size() == 1u
+                        && warnings[0].find("ResolveToEightBit(failed: " + warning) != std::string::npos,
+                    "W21 " + label + ": untouched, one warning" + (warnings.empty() ? std::string() : " | " + warnings[0]));
+      };
+      // A rule's new size: the application's resolve takes one size.
+      refused(WIDTH * 2u, upgraded_bind, "a rule's new size", "a resolve between sizes, 128x48 into 64x48");
+      if (reads_source) {
+        refused(WIDTH, D3D11_BIND_RENDER_TARGET, "below feature level 10_1, no shader resource binding",
+                "a multisampled texture without a shader resource binding below feature level 10_1");
+      }
+    }
+#endif
+    {
       // What the draw keeps between resolves, its mark, and the application's state.
       const auto original = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 1u, SAMPLES);
-      const auto upgraded = test->Texture(FLOAT16, D3D11_BIND_RENDER_TARGET, 1u, 1u, SAMPLES);
+      const auto upgraded = test->Texture(FLOAT16, upgraded_bind, 1u, 1u, SAMPLES);
       draw_edges(upgraded.Get(), FLOAT16);
       test->Track(original.Get(), upgraded.Get());
       test->TrackView(original.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -1446,15 +1498,20 @@ void Run(Test* test) {
       test->Check(!marked(), "W21 no mark after the present");
       resolve();
       test->Check(kept != nullptr && data->resolve_to_eight_bit.target == kept, "W21 kept while every frame resolves");
-      if (test->unordered_slots != 0u) {
+      {
         const auto bound = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
         const auto bound_view = test->TargetView(bound.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
         ComPtr<ID3D11ShaderResourceView> bound_shader_view;
         Require(device->CreateShaderResourceView(plain.Get(), nullptr, &bound_shader_view), "bound shader view");
+        // Slot 0 is the sample index's below feature level 10_1.
+        const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 16u, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+        ComPtr<ID3D11Buffer> constants;
+        Require(device->CreateBuffer(&constants_desc, nullptr, &constants), "constant buffer");
         context->OMSetRenderTargets(1u, bound_view.GetAddressOf(), nullptr);
         context->VSSetShader(test->full_screen.Get(), nullptr, 0u);
         context->PSSetShader(test->texel.Get(), nullptr, 0u);
         context->PSSetShaderResources(0u, 1u, bound_shader_view.GetAddressOf());
+        context->PSSetConstantBuffers(0u, 1u, constants.GetAddressOf());
         const D3D11_VIEWPORT viewport = {1.f, 2.f, 3.f, 4.f, 0.f, 1.f};
         context->RSSetViewports(1u, &viewport);
         context->OMSetBlendState(nullptr, nullptr, 0x5u);
@@ -1479,7 +1536,7 @@ int main() {
   try {
     resource::upgrade::Use(DLL_PROCESS_ATTACH);
     int failures = 0;
-    for (const auto feature_level : {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0}) {
+    for (const auto feature_level : {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0}) {
       std::printf("feature level 0x%x\n", static_cast<unsigned>(feature_level));
       Test test(feature_level);
       resource::upgrade::OnInitDevice(&test.device);
