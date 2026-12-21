@@ -422,8 +422,10 @@ inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
 // out only that many bytes.
 inline constexpr wchar_t INI_OWN_NEAR_CODE_ARM[] = L"OwnNearCodeArm";
 // A test key: 0 gives the game code row's SSE4.1 forms (the line-of-sight multiplies' kernels) no slot, as on a CPU
-// without SSE4.1: their sites are checked only. Absent or any other value: the CPU decides.
+// without SSE4.1: their sites are checked only. STLF_SSE41_ARM_NO_CPU_BIT: the CPU's own answer reads as "no SSE4.1",
+// so a CPU that has it goes the way of one that lacks it. Absent or any other value: the CPU decides.
 inline constexpr wchar_t INI_STLF_SSE41_ARM[] = L"StlfSse41Arm";
+inline constexpr int STLF_SSE41_ARM_NO_CPU_BIT = 2;
 // A test key, 1..7: the PART_ bits of battle_step.hpp the contact split prefetches, of the build's PREFETCH_PARTS (the
 // bench's pair for one part); no key, or ContactPrefetch 0, changes nothing; any other value is said and changes nothing.
 inline constexpr wchar_t INI_CONTACT_PREFETCH_PARTS_ARM[] = L"ContactPrefetchPartsArm";

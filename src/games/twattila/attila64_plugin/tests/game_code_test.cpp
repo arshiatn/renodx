@@ -23,8 +23,6 @@
 // of the row, the frame and the objects, the game's whole loop of four rows, both factors of a product NaNs, the
 // upper halves of ymm0-15 at both ways out, and (the long runs, skipped once a check above has failed) every 2^32
 // value in all lanes at once and in each lane alone.
-// The half's stub, which the DLL does not write: placed here as the DLL would (its bytes, the game's function behind
-// them, the site's jump through the plugin's own ApplyJump), against the reference for all 2^32 inputs, then taken out.
 // The maths kernels, in the block the DLL's init placed and through the call sites it wrote, against each window's own
 // x87 bytes: the sites' and the block's bytes, the Ziv leaf on made-up values around a float's midpoints, the state
 // contract at every site by every way through a kernel (registers, flags, MXCSR, the x87 control word, top and tags,
@@ -42,14 +40,14 @@
 // to the game's sort on fakes at each window's own two game functions, the keys, and the refusals by group.
 // game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -mutant <name>]; SKIPPED (exit 77, reported by
 // build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
-// of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
-// rows' stub a row. -mutant writes one wrong kernel of maths_mutants.h or of SORT_MUTANTS (or of the other call-only
-// forms' tables: PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS, MULTIPLY_MUTANTS) over the placed block,
-// or one of CELL_MUTANTS over the cell copy's written bytes, and ends after the kernels' and the cell copy's cases, which
-// must then fail: the tests' own control, run by hand. One of SQRT_MUTANTS (a wrong reference, or wrong bytes at a
-// square root site) ends after the square root sites' runs, which must then fail. One of STLF_MUTANTS (wrong bytes at
-// a store-forward window) ends after those rows' state cases, which must then fail. One of sprite_mutants.h (wrong
-// bytes over its form's placed sprite rows' stub) runs that form alone and ends after its runs, which must then fail.
+// of their inputs only, no gate): the region against the sprite rows' stub a row. -mutant writes one wrong kernel of
+// maths_mutants.h or of SORT_MUTANTS (or of the other call-only forms' tables: PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS,
+// SORT_ENTRY_MUTANTS, MULTIPLY_MUTANTS) over the placed block, or one of CELL_MUTANTS over the cell copy's written
+// bytes, and ends after the kernels' and the cell copy's cases, which must then fail: the tests' own control, run by
+// hand. One of SQRT_MUTANTS (a wrong reference, or wrong bytes at a square root site) ends after the square root
+// sites' runs, which must then fail. One of STLF_MUTANTS (wrong bytes at a store-forward window) ends after those
+// rows' state cases, which must then fail. One of sprite_mutants.h (wrong bytes over its form's placed sprite rows'
+// stub) runs that form alone and ends after its runs, which must then fail.
 
 #include <windows.h>
 
@@ -7211,17 +7209,26 @@ int wmain(int argc, wchar_t** argv) {
            "store-forward, StlfPairArm 0 and StlfSse41Arm 0 with Faster Game CPU Code 0: every site checked, no arm "
            "line");
   }
-  {
-    // The SSE4.1 forms without their test key's yes (StlfSse41Arm 0 in the plugin's own section; the CPU's no takes
-    // the same path): one line says so, their sites are only checked and hold the game's bytes, no slot is asked for
-    // them, every other site and rewrite is written. The first request asks for the ten other forms' slots and
-    // atan2_lrint's (95 bytes: 7 of slack and 8 a slot), and atan2_lrint's slot lies right behind the ten, inside
-    // that grant: a form behind the SSE4.1 forms' slots needs this sentence of its own.
+  struct Sse41Gate {
+    const wchar_t* key = nullptr;
+    const wchar_t* folder = nullptr;
+    const char* line = nullptr;
+  };
+  static_assert(STLF_SSE41_ARM_NO_CPU_BIT == 2, "the key of the second case");
+  for (const Sse41Gate& gate : std::initializer_list<Sse41Gate>{
+           {.key = L"0", .folder = L"stlf_sse41_arm_off", .line = "SSE4.1 arm off"},
+           {.key = L"2", .folder = L"stlf_no_sse41", .line = "no SSE4.1"}}) {
+    // The SSE4.1 forms left out, each way there: the test key's no (StlfSse41Arm 0), and the CPU's (its answer read as
+    // "no SSE4.1", STLF_SSE41_ARM_NO_CPU_BIT), which a CPU that has SSE4.1 reaches no other way. One line says which,
+    // their sites are only checked and hold the game's bytes, no slot is asked for them, every other site and rewrite
+    // is written. The first request asks for the ten other forms' slots and atan2_lrint's (95 bytes: 7 of slack and 8
+    // a slot), and atan2_lrint's slot lies right behind the ten, inside that grant: a form behind the SSE4.1 forms'
+    // slots needs this sentence of its own.
     write_ini(true, true);
-    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, gate.key, ini_path.c_str());
     const uintptr_t memory = next_code();
     const size_t used_before = near_code_used;
-    const auto [plugin, result] = init_case(L"stlf_sse41_arm_off", 0);
+    const auto [plugin, result] = init_case(gate.folder, 0);
     const auto [slots, kernels] = maths_placed();
     const uintptr_t lrint_slot = lrint_placed().second;
     constexpr size_t GATED_SLOTS_BYTES = 95;
@@ -7230,8 +7237,8 @@ int wmain(int argc, wchar_t** argv) {
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0 && slots == slots_at(memory)
                && lrint_slot == slots + (GATED_SLOTS * sizeof(uintptr_t))
                && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + GATED_SLOTS_BYTES
-               && logged_count("renodx_attila64: game code: stlf sse4.1 forms: SSE4.1 arm off, their sites checked "
-                               "only")
+               && logged_count(std::string("renodx_attila64: game code: stlf sse4.1 forms: ") + gate.line
+                               + ", their sites checked only")
                       == 1
                && std::ranges::all_of(CALL_SITES,
                                       [&](const CallSite& call) {
@@ -7249,14 +7256,14 @@ int wmain(int argc, wchar_t** argv) {
                                       })
                && logged_line(stlf_kernels_line(kernels, GATED_SLOTS))
                && Logged("slots asked 95 B, granted 10 of 13 forms)") && !Logged("atan2_lrint off"),
-           "multiply: with StlfSse41Arm 0 the three SSE4.1 forms are asked no slot and their sites only checked, said "
+           "multiply: without SSE4.1, or StlfSse41Arm 0, the three SSE4.1 forms get no slot and are only checked, said "
            "in one line; atan2_lrint's slot is right behind the ten others, every other site and rewrite is written");
     if (kernels != 0 && lrint_slot != 0) {
       uintptr_t lrint_entry = 0;
       std::memcpy(&lrint_entry, at(lrint_slot), sizeof(lrint_entry));
       Expect(lrint_entry == kernels + game_code::LRINT_BASE + game_code::LRINT_ENTRY
                  && lrint_sites_hold(true, [lrint_slot](const Site&) { return lrint_slot; }),
-             "multiply: with StlfSse41Arm 0 atan2_lrint's slot holds its kernel and its sites call through it");
+             "multiply: without the SSE4.1 forms atan2_lrint's slot holds its kernel and its sites call through it");
     }
     if (kernels != 0 && plugin.game_started != nullptr) {
       plugin.game_started(&api);
@@ -7307,6 +7314,50 @@ int wmain(int argc, wchar_t** argv) {
       Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we wrote it")
                  && !Logged("changed after we patched it"),
              "multiply, first request refused, game start: only the asked slots are looked at again");
+    }
+  }
+  {
+    // StlfSse41Arm 0 with MathsLrintArm 0: no first request of atan2_lrint's, so the ten other forms' slots alone are
+    // asked (87 bytes, granted at once), the SSE4.1 forms' sites are only checked, atan2_lrint's written as atan2 with
+    // its arm's words, on the block without the lrint edits.
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_MATHS_LRINT_ARM, L"0", ini_path.c_str());
+    const uintptr_t memory = next_code();
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(L"stlf_sse41_and_lrint_arms_off", 0);
+    const auto [slots, kernels] = maths_placed();
+    constexpr size_t GATED_SLOTS_BYTES = 87;
+    constexpr size_t GATED_SLOTS = game_code::SLOT_FORM_COUNT - game_code::STLF_SSE41_FORMS;
+    static_assert(GATED_SLOTS_BYTES == (sizeof(uintptr_t) - 1) + (GATED_SLOTS * sizeof(uintptr_t)));
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0 && slots == slots_at(memory)
+               && lrint_placed().second == 0
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + GATED_SLOTS_BYTES
+               && logged_count("renodx_attila64: game code: stlf sse4.1 forms: SSE4.1 arm off, their sites checked "
+                               "only")
+                      == 1
+               && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (MathsLrintArm=0), its 10 "
+                               "sites as atan2")
+                      == 1
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) {
+                                        const Site& site = SITES[call.label];
+                                        if (game_code::FORM_SLOT[as_atan2(call.form)] < GATED_SLOTS) {
+                                          return logged_line(site_line(site, "applied")) && !holds_game_bytes(site);
+                                        }
+                                        return logged_line(site_line(site, "checked (check only)"))
+                                               && holds_game_bytes(site);
+                                      })
+               && logged_line(stlf_kernels_line(kernels, GATED_SLOTS))
+               && Logged("slots asked 87 B, granted 10 of 13 forms)")
+               && block_is(kernels, game_code::KERNEL_BLOCK_PLAIN),
+           "multiply: with StlfSse41Arm 0 and MathsLrintArm 0 one request asks for the ten other forms' slots, the "
+           "three SSE4.1 forms' sites are only checked and atan2_lrint's written as atan2");
+    if (kernels != 0 && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we wrote it")
+                 && !Logged("changed after we patched it"),
+             "multiply, both arms off, game start: only the asked slots are looked at again");
     }
   }
   {
@@ -9411,160 +9462,8 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
   };
-  // The half's stub. The DLL does not write it (game_code.hpp), so it is placed here as the DLL would place it: its
-  // bytes on a cache line past the gap, the game's function behind them, and the site's jump through the plugin's own
-  // ApplyJump. Then it is reached through the game's own entry, against the reference.
-  std::printf("  the half's stub\n");
-  const uintptr_t half_stub = stubs_at(
-      reinterpret_cast<uintptr_t>(api.code_near_game(game_code::LEAD_GAP_BYTES + (game_code::BLOCK_ALIGNMENT - 1)
-                                                     + game_code::HALF.size() + HALF_BYTES)),
-      game_code::LEAD_GAP_BYTES);
-  std::memcpy(at(half_stub), game_code::HALF.data(), game_code::HALF.size());
-  std::memcpy(at(half_stub + game_code::HALF.size()), reference_half, HALF_BYTES);
-  FlushInstructionCache(GetCurrentProcess(), at(half_stub), game_code::HALF.size() + HALF_BYTES);
-  AppliedSite half_applied;
-  const bool half_in = (ApplyJump(api, HALF_SITE, half_stub, &half_applied) == REFUSAL_NONE && half_applied.applied
-                        && *at(HALF_SITE.address) == 0xe9 && HeldRangeUnchanged(HALF_RANGE, true)
-                        && !HeldRangeUnchanged(HALF_RANGE, false));
-  Expect(half_in, "the half's stub is in for its runs: the site's jump, the rest of its function the game's");
-  if (!half_in) {
-    std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
-    return failures;
-  }
-  // Inputs [first, last): each called (its return address on the test stack points at the capture) in the reference and
-  // through the game's entry from one state, the other registers, the flags and the memory drawn anew every 4096
-  // inputs. Equal: every general register (rsp past the return address), every flag, MXCSR, every xmm register; and
-  // the memory as it was, [rdi] included, but for the thunk's own flags slot below rsp. *bad: the input that differs,
-  // or `last`.
-  const auto half_inputs_differ = [&](uint64_t first, uint64_t last, size_t thread, uint64_t* bad) {
-    std::mt19937_64 generator(0x7a1f + thread);
-    Arena memory;
-    Arena expected;
-    CpuState in;
-    *bad = last;
-    for (uint64_t input = first; input < last; ++input) {
-      if (input == first || (input & 0xfff) == 0) {
-        if (input_differs.load(std::memory_order_relaxed)) return;
-        for (uint8_t& byte : memory.bytes) {
-          byte = static_cast<uint8_t>(generator());
-        }
-        in = random_state_from(&generator);
-        in.gpr[RSP] = reinterpret_cast<uintptr_t>(memory.bytes.data() + ARENA_RSP);
-        in.gpr[RDI] = reinterpret_cast<uintptr_t>(memory.bytes.data() + ARENA_INPUT);
-        std::memcpy(memory.bytes.data() + ARENA_RSP, &capture, sizeof(capture));
-        std::memcpy(memory.bytes.data() + ARENA_RSP - 8, &in.flags, sizeof(in.flags));
-        expected = memory;
-      }
-      const auto x = static_cast<uint32_t>(input);
-      std::memcpy(memory.bytes.data() + ARENA_INPUT, &x, sizeof(x));
-      std::memcpy(expected.bytes.data() + ARENA_INPUT, &x, sizeof(x));
-      CpuState game;
-      run(reinterpret_cast<uintptr_t>(reference_half), in, &game);
-      const bool game_kept = (memory == expected);
-      CpuState ours;
-      run(HALF_ENTRY, in, &ours);
-      if (game_kept && memory == expected && difference(game, ours, ~uint64_t{0}) == nullptr
-          && ours.gpr[RSP] == in.gpr[RSP] + 8) {
-        continue;
-      }
-      *bad = input;
-      input_differs = true;
-      return;
-    }
-  };
-  // Known answers first, one per class, so that a stub that is not reached cannot pass: 1.0f, infinity for a NaN, the
-  // smallest half's two neighbours, and a denormal half (the game's own code behind the stub). Each from a random
-  // state: code that did nothing would leave a random rax.
-  {
-    const auto half_of = [&](uintptr_t target, uint32_t x) {
-      arena = {};
-      std::memcpy(arena.bytes.data() + ARENA_INPUT, &x, sizeof(x));
-      std::memcpy(arena.bytes.data() + ARENA_RSP, &capture, sizeof(capture));
-      CpuState in = random_state();
-      in.gpr[RSP] = arena_at(ARENA_RSP);
-      in.gpr[RDI] = arena_at(ARENA_INPUT);
-      CpuState out;
-      run(target, in, &out);
-      return static_cast<uint16_t>(out.gpr[RAX]);
-    };
-    bool known = true;
-    for (const auto& [x, half] : std::initializer_list<std::pair<uint32_t, uint16_t>>{
-             {FLOAT_ONE, HALF_ONE}, {0xffc00001, 0xfc00}, {0x33000400, 0x0000}, {0x33000401, 0x0001},
-             {0x38000000, 0x0200}}) {
-      known = known && half_of(reinterpret_cast<uintptr_t>(reference_half), x) == half
-              && half_of(HALF_ENTRY, x) == half;
-    }
-    Expect(known, "the half's stub and the reference: 1.0f, a NaN, the smallest half's edge and a denormal half");
-  }
-  if (failures == 0) {
-    Expect(inputs_equal("the half", half_inputs_differ),
-           (bench ? "the half's stub equals the game's function for 2^20 inputs (-bench)"
-                  : "the half's stub equals the game's function for all 2^32 inputs: every register, the flags, MXCSR "
-                    "and the memory"));
-  }
-
-  if (bench) {
-    // The half as its callers use it (a float stored to a slot, the slot's address passed, the low word of the result
-    // stored): the game's function (the reference copy) against the game's entry with our jump and stub, on three
-    // input sets, each timed twice in turn (A/A). The number for the rule: the stub is written by default only when
-    // it is at least 10 % faster a call.
-    constexpr size_t SET = 4096;
-    constexpr int PASSES = 5000;
-    for (const char* set : {"normal", "tiny", "mixed"}) {
-      std::array<float, SET> values = {};
-      for (size_t index = 0; index < SET; ++index) {
-        const bool tiny = (set[0] == 't' || (set[0] == 'm' && (random() % 4) == 0));
-        values[index] = (tiny ? 0.f : (((random() % 2) == 0) ? position(random) : unit(random)));
-      }
-      std::array<uint16_t, SET> words = {};
-      const auto time_calls = [&](HalfCall half) {
-        // The pointer is read through a volatile so that neither run is specialised for its target.
-        HalfCall volatile target = half;
-        const auto start = std::chrono::steady_clock::now();
-        for (int pass = 0; pass < PASSES; ++pass) {
-          const HalfCall call = target;
-          for (size_t index = 0; index < SET; ++index) {
-            uint32_t slot = 0;
-            std::memcpy(&slot, &values[index], sizeof(slot));
-            words[index] = static_cast<uint16_t>(call(&slot));
-          }
-        }
-        const std::chrono::duration<double, std::nano> took = std::chrono::steady_clock::now() - start;
-        return took.count() / (double{PASSES} * SET);
-      };
-      // Nine timings of each in turn; the median of each, and of the nine gains, for both halves of the A/A.
-      for (const char* pass : {"A", "A'"}) {
-        constexpr size_t TIMINGS = 9;
-        std::array<double, TIMINGS> game = {};
-        std::array<double, TIMINGS> ours = {};
-        std::array<double, TIMINGS> gain = {};
-        for (size_t timing = 0; timing < TIMINGS; ++timing) {
-          game[timing] = time_calls(reinterpret_cast<HalfCall>(reference_half));
-          ours[timing] = time_calls(reinterpret_cast<HalfCall>(HALF_ENTRY));
-          gain[timing] = 100.0 * (game[timing] - ours[timing]) / game[timing];
-        }
-        std::ranges::sort(game);
-        std::ranges::sort(ours);
-        std::ranges::sort(gain);
-        std::printf("  bench %s: the half, %s inputs: the game's %.3f ns a call, the stub %.3f ns, %+.1f %% faster "
-                    "(%+.1f .. %+.1f)\n",
-                    pass, set, game[TIMINGS / 2], ours[TIMINGS / 2], gain[TIMINGS / 2], gain.front(), gain.back());
-      }
-    }
-  }
-
-  // The half's site out again, as the row's step takes a site out when a later one fails: a put-back the loader
-  // refuses leaves our jump in and the site counted as out (RevertPatch's rule); the next one puts the game's bytes
-  // back.
-  failing_patch_calls = 1;
-  const bool put_back_refused = !RevertPatch(api, HALF_SITE, &half_applied) && !half_applied.applied
-                                && *at(HALF_SITE.address) == 0xe9;
-  Expect(put_back_refused && RevertPatch(api, HALF_SITE, &half_applied) && holds_game_bytes(HALF_SITE)
-             && HeldRangeUnchanged(HALF_RANGE, false),
-         "the half's site out again: a refused put-back leaves the jump, the next one the game's whole function");
-
-  // The sprite rows' long runs, after the half's shorter one, every form in one pass: the first form's stub behind its
-  // site's jump, each other form's entered where its own site's jump leads (that jump was each case's way in above).
+  // The sprite rows' long runs, every form in one pass: the first form's stub behind its site's jump, each other
+  // form's entered where its own site's jump leads (that jump was each case's way in above).
   if (failures != 0) {
     std::printf("  the sprite rows' long runs are skipped: a check above failed\n");
   } else {

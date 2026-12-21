@@ -264,8 +264,10 @@ inline FpControl ReadFpControl() {
 // pointer slots in code near the game; nullptr = none placed. The block lives for the process: the call sites reach
 // it for as long as the game runs, so nothing frees it but init's own withdraw loop, before any game code runs.
 // maths_slot_count: the forms that got a slot, in slot order (game_code.hpp FORM_SLOT) from the first on: every form
-// but atan2_lrint, or fewer from the last one down to the maths forms alone when the code near the game had no room.
-// maths_lrint_slot: atan2_lrint's slot, behind the other forms' in the first request's grant; nullptr: it has none.
+// the start asked for (all but atan2_lrint, and without SSE4.1 all but STLF_SSE41_FORMS too), or fewer from the last
+// asked one down to the maths forms alone when the code near the game had no room.
+// maths_lrint_slot: atan2_lrint's slot, right behind the asked forms' in the first request's grant, not at its number
+// in FORM_SLOT; nullptr: it has none.
 uint8_t* maths_kernels = nullptr;
 const uintptr_t* maths_slots = nullptr;
 size_t maths_slot_count = 0;
@@ -831,9 +833,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   const bool game_code_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
   // The CPU's instruction sets, read once for every piece behind the game code row that asks (the sprite rows' form
   // here, the line-of-sight lanes below), and only when that row is tried: nothing else reads the answer.
-  const cpu_isa::IsaSupport isa = (((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0)
-                                       ? cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures())
-                                       : cpu_isa::IsaSupport{});
+  cpu_isa::IsaSupport isa = (((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0)
+                                 ? cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures())
+                                 : cpu_isa::IsaSupport{});
+  const int stlf_sse41_arm = ini_int(INI_STLF_SSE41_ARM, 1);
+  if (stlf_sse41_arm == STLF_SSE41_ARM_NO_CPU_BIT) {
+    isa.sse41 = cpu_isa::ISA_NO_CPU_BIT;
+  }
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
   // no code memory near the game is left, only these two rows' stubs stay out. All of its stubs go into one piece of
   // code memory, whole before the first site points at it, then the sites one by one; a site that fails takes its
@@ -1205,10 +1211,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       // The SSE4.1 forms (game_code.hpp STLF_SSE41_FORMS, the last forms: their kernels use insertps) are asked a slot
       // only with the test key's yes and then the CPU's; without one of them their sites are only checked, as a
-      // form's that the code near the game had no room for. The key first: its 0 is the way to this path on a CPU with
-      // SSE4.1, and the CPU's answer is not looked at then.
+      // form's that the code near the game had no room for. The key first: with its 0 the CPU's answer is not looked at.
       const char* sse41_forms_off = nullptr;
-      if (ini_int(INI_STLF_SSE41_ARM, 1) == 0) {
+      if (stlf_sse41_arm == 0) {
         sse41_forms_off = "SSE4.1 arm off";
       } else if (isa.sse41 != cpu_isa::ISA_USABLE) {
         sse41_forms_off = "no SSE4.1";
