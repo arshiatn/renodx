@@ -623,12 +623,12 @@ inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::r
   return false;
 }
 
-// After a copy's own line: utils drew it (an upgraded texture into an 8- or 10-bit one, or such a one the CPU reads into an
-// upgraded texture), a full-size copy and a draw beside the game's copy. A game that does it every frame shows it in every
-// trace.
+// After a copy's or a resolve's own line: utils drew it (an upgraded texture into an 8- or 10-bit one, or such a one the
+// CPU reads into an upgraded texture), a full-size copy and a draw (a resolve below feature level 10_1: a draw a sample,
+// no copy) beside the game's own. A game that does it every frame shows it in every trace.
 inline void AppendDrawnMark(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
   if (renodx::utils::resource::upgrade::IsDrawnToEightBit(cmd_list->get_device(), source, dest)) {
-    Append("MARK the copy above drawn by utils (converted copy)");
+    Append("MARK the copy or resolve above drawn by utils (converted copy)");
   }
 }
 
@@ -650,12 +650,13 @@ inline bool OnCopyTextureRegion(reshade::api::command_list* cmd_list, reshade::a
   return false;
 }
 
-inline bool OnResolveTextureRegion(reshade::api::command_list*, reshade::api::resource source, uint32_t,
+inline bool OnResolveTextureRegion(reshade::api::command_list* cmd_list, reshade::api::resource source, uint32_t,
                                    const reshade::api::subresource_box*, reshade::api::resource dest, uint32_t, uint32_t,
                                    uint32_t, uint32_t, reshade::api::format) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
   Append(std::format("resolve {} -> {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(source.handle)),
                      DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle))));
+  AppendDrawnMark(cmd_list, source, dest);
   return false;
 }
 
