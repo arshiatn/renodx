@@ -12,11 +12,13 @@
 //            apart (every record of both read): 0 missing.
 //   two      the largest frames of two battles in one frame (more different lights than 16,384): 0 missing.
 //   full     40,000 different lights: the ring's room and no more, in the list to the last.
+//   screen   no rays: the screen-space torch shadows' copy of the largest frame drawn twice holds every record, and is as
+//            large as the rays' ring.
 //   pick     the camera beside the light farthest east: Trace's 128 are the best 128 of all the frame's lights.
 // `time` prints instead what a frame costs on the largest logged frame: the reading draw (new places, a still camera) and
 // Trace's pick (Trace with the lights less Trace with one).
 // MUST FAIL (run.ps1 -Limits): MAX_LOCAL_LIGHTS 8,192: `logs`, 1,384 missing in the largest frame of night1's window 1;
-// POINT_LIGHT_BYTES 512 KB: `two`.
+// POINT_LIGHT_BYTES 512 KB: `two`; 512 KB for the screen-space copy alone: `screen`.
 // tests.exe check|time <renodx_light_records_*.bin> ...   exit 0 when every row passes
 #include <windows.h>
 #include <d3d11_4.h>
@@ -371,6 +373,41 @@ int main(int argc, char** argv) {
     const Difference found = difference(alone(draws), DifferentLights({many}));
     row(found.missing == 0 && found.wrong == 0, "full: 40000 lights drawn, the first " + std::to_string(RING_LIGHTS) + " kept: "
                                                     + std::to_string(found.missing) + " missing, " + std::to_string(found.wrong) + " wrong");
+  }
+  {
+    namespace shadows = twattila::screen_space_shadows::internal;
+    auto& screen = shadows::runtime;
+    screen.settings.enabled = true;
+    screen.settings.lights = 32;
+    screen.objects.device = device;
+    // Any shader: the march never runs (no depth), the copy alone.
+    if (FAILED(device->CreateComputeShader(__sss_lights.data(), __sss_lights.size(), nullptr, &screen.objects.bend_extended[0]))) {
+      return setup_failed("the screen-space shadows' shader");
+    }
+    ++screen.frame;
+    const uint64_t traced_frame = core::internal::light_frame.load();
+    core::internal::light_frame.store(traced_frame & ~1ull);
+    const auto& draw = largest[0];
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(draw.size() * sizeof(Instance)), .Usage = D3D11_USAGE_DEFAULT,
+                                    .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = draw.data()};
+    ComPtr<ID3D11Buffer> buffer;
+    if (FAILED(device->CreateBuffer(&desc, &data, &buffer))) return setup_failed("an instance buffer");
+    constexpr UINT STRIDE = sizeof(Instance);
+    constexpr UINT OFFSET = 0;
+    immediate->IASetVertexBuffers(1, 1, buffer.GetAddressOf(), &STRIDE, &OFFSET);
+    command.arguments.instance_count = static_cast<UINT>(draw.size());
+    for (int drawn = 0; drawn < 2; ++drawn) core::OnPointLightDraw(command);
+    core::internal::light_frame.store(traced_frame);
+    const auto& copies = screen.objects.lights;
+    if (!copies.instances[copies.current]) return setup_failed("the screen-space lights' buffers");
+    D3D11_BUFFER_DESC copy_desc = {};
+    copies.instances[copies.current]->GetDesc(&copy_desc);
+    D3D11_BUFFER_DESC ring_desc = {};
+    core::internal::point_light_readback.staging[0]->GetDesc(&ring_desc);
+    row(copies.complete[copies.current] && copies.bytes[copies.current] == desc.ByteWidth * 2 && copy_desc.ByteWidth == ring_desc.ByteWidth,
+        "screen: " + std::to_string(copies.bytes[copies.current] / STRIDE) + " of " + std::to_string(draw.size() * 2)
+            + " records copied, a copy of " + std::to_string(copy_desc.ByteWidth) + " bytes beside a ring of " + std::to_string(ring_desc.ByteWidth));
   }
   {
     const auto lights = DifferentLights(largest);

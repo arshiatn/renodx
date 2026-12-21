@@ -993,9 +993,8 @@ static bool point_light_layout_missed = false;
 static bool shadow_readers_installed = false;
 
 // The light draws' instances copied for the CPU into a ring of staging buffers, read when the ring comes round (three
-// frames on: the GPU done with them) into the lights the next trace picks from. Room for 32,768 records of 32 bytes: night1's
-// 9,593 drawn twice.
-constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;
+// frames on: the GPU done with them) into the lights the next trace picks from.
+using screen_space_lights::POINT_LIGHT_BYTES;
 struct PointLightCopy {
   UINT offset = 0;  // bytes into the staging buffer
   UINT count = 0;

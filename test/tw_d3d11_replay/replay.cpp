@@ -2283,6 +2283,18 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   own.records[last].resize(light_settings.light_draws);
   std::memcpy(own.records[last].data(), draws_bytes.data(), own.records[last].size() * 16);
   own.bytes[last] = static_cast<UINT>(Value(event, "sss.lights_last_bytes"));
+  // Last frame's copy at the dump's size (512 KB before R-1678): the fill below needs the same.
+  if (const Copy* copy = Find(frame, event, "before", "sss.lights_instances"); copy != nullptr) {
+    own.instances[last].Reset();
+    own.instances_srv[last].Reset();
+    if (const auto made = Make(*copy); made) made.As(&own.instances[last]);
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+                                                  .BufferEx = {.NumElements = copy->desc["ByteWidth"].get<UINT>() / 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+    if (!own.instances[last]
+        || FAILED(device->CreateShaderResourceView(own.instances[last].Get(), &view, own.instances_srv[last].GetAddressOf()))) {
+      return {.why = "sss.lights_instances was not made"};
+    }
+  }
   // R-817 L1's light_cull reads earlier frames' CPU state a new process (--only) lacks: whether last frame's copy holds
   // every light draw's instances and the sun draw's MSAA (sss.compute's). A dump without the first: false (L1 off).
   own.complete[last] = Value(event, "sss.lights_last_complete") != 0.0;

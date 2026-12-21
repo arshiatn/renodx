@@ -2,10 +2,11 @@
 # logs of two battles, on WARP (no GPU ticket). Needs a twattila build's include folder (rt_scene.hpp's embedded shaders):
 # -Include, by default build\twattila.include.
 # -Limits: new (the tree's), or a copy of the tree's headers with the old numbers, which must fail: list (MAX_LOCAL_LIGHTS
-# 8,192), ring (POINT_LIGHT_BYTES 512 KB), old (both; for -Time).
+# 8,192), ring (POINT_LIGHT_BYTES 512 KB), old (both; for -Time), screen (the
+# screen-space copy alone 512 KB: the two sizes apart).
 # -Time: a frame's cost in place of the check. -Logs: renodx_light_records_*.bin, night1's window 1 first.
 # -Out: the build folder (test programs only in the maintainer's excluded folder).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old')][string]$Limits = 'new', [switch]$Time,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen')][string]$Limits = 'new', [switch]$Time,
       [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -29,7 +30,8 @@ if ($Limits -ne 'new') {
     Copy-Item -Destination $copy -Force
   $edits = @(
     @{ File = 'rt_core.hpp'; New = 'MAX_LOCAL_LIGHTS = 32768;'; Old = 'MAX_LOCAL_LIGHTS = 8192;'; In = 'list', 'old' },
-    @{ File = 'rt_scene.hpp'; New = 'POINT_LIGHT_BYTES = 1024 * 1024;'; Old = 'POINT_LIGHT_BYTES = 512 * 1024;'; In = 'ring', 'old' }
+    @{ File = 'screen_space_lights.hpp'; New = 'POINT_LIGHT_BYTES = 1024 * 1024;'; Old = 'POINT_LIGHT_BYTES = 512 * 1024;'; In = 'ring', 'old', 'screen' },
+    @{ File = 'rt_scene.hpp'; New = 'using screen_space_lights::POINT_LIGHT_BYTES;'; Old = 'constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;'; In = @('screen') }
   )
   foreach ($edit in $edits | Where-Object { $Limits -in $_.In }) {
     $file = Join-Path $copy $edit.File
@@ -54,7 +56,7 @@ $printed
 if ($Time -or $Limits -eq 'new') {
   if ($code -ne 0) { throw 'Light records test failed' }
 } else {
-  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs' }[$Limits]
+  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576' }[$Limits]
   if ($code -ne 1 -or -not ($printed -match $expected)) { throw "The old limit ($Limits) was not caught" }
   "CAUGHT the old limit ($Limits)"
 }
