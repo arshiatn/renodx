@@ -49,6 +49,8 @@
 //     worst by 1e-3. Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km. A cut and the
 //     first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
 //     An eye that is not a number: the game's matrices as they are.
+// B19 (R-2382, 12-21) DLSS Sharpness: the host's sharpener gets the tone mapper's own output, once a frame DLSS ran in, before
+//     and after the tone mapper, never the output pass after it; never at 0, under XeSS, with a Debug View or without a result.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -245,6 +247,8 @@ constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> SMA
 constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> ODD_NGX_SIZES = {{
     {W, H}, {2560, 1440}, {2227, 1253}, {1920, 1080}, {1280, 720}}};
 bool odd_sizes = false;
+// Ultra Quality's: none, as NGX 310.9.16 answers, or this one (B9).
+bridge_ns::RenderSizes ultra_quality = {};
 
 void AnswerRequest(bridge_ns::Shared* shared) {
   shared->evaluated = 1;
@@ -252,8 +256,9 @@ void AnswerRequest(bridge_ns::Shared* shared) {
     ++size_requests;
     const auto& sizes = (shared->output_width == SMALL_W) ? SMALL_NGX_SIZES : (odd_sizes ? ODD_NGX_SIZES : NGX_SIZES);
     for (auto& modes : shared->render_sizes) {
-      for (size_t mode = 0; mode < sizes.size(); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
+      for (size_t mode = 0; mode < std::size(modes); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
     }
+    for (auto& size : shared->render_sizes_ultra_quality) size = ultra_quality;
     shared->render_sizes_output_width = shared->output_width;
     shared->render_sizes_output_height = shared->output_height;
     shared->render_sizes_known = (sizes_given ? shared->render_sizes_request : 0u);
@@ -816,7 +821,18 @@ int main() {
       return evaluations.empty() ? std::array<uint32_t, 2>{} : std::array<uint32_t, 2>{evaluations.back().width, evaluations.back().height};
     };
     constexpr std::array<float, bridge_ns::RENDER_SIZES_MODES> SHARES = {1.f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
-    for (uint32_t mode = 0; mode < bridge_ns::RENDER_SIZES_MODES; ++mode) {
+    // Ultra Quality: its row's 77 % without a size of NGX's, silent; else NGX's.
+    {
+      aa::Settings settings = half;
+      settings.render_scale = 0.77f;
+      settings.dlss_mode = bridge_ns::RENDER_SIZES_ULTRA_QUALITY;
+      const size_t logged = log_lines.size();
+      CHECK("B9", settled(settings) == twattila::frame_history::AspectSize(W, H, 0.77f) && logged_since(logged, "NVIDIA has no size") == 0);
+      ultra_quality = {.width = 2954, .height = 1662};
+      CHECK("B9", (settled(settings) == std::array<uint32_t, 2>{2954, 1662}));
+      ultra_quality = {};
+    }
+    for (uint32_t mode = 0; mode < bridge_ns::RENDER_SIZES_V36_MODES; ++mode) {
       aa::Settings settings = half;
       settings.render_scale = SHARES[mode];
       settings.dlss_mode = static_cast<bridge_ns::RenderSizesMode>(mode);
@@ -1203,6 +1219,46 @@ int main() {
     std::printf("  B17: 2227 x 1253: the worst motion of a still camera %.6f px (bar 0), of a moved one %.3f px\n", still, moved);
     CHECK("B17", still == 0.f && moved > 0.05f);
     odd_sizes = false;
+    cold();
+  }
+
+  // B19.
+  {
+    static std::vector<std::pair<ID3D11Texture2D*, float>> sharpened;
+    aa::InstallSharpener([](ID3D11DeviceContext*, ID3D11Texture2D* target, float sharpness) { sharpened.emplace_back(target, sharpness); });
+    const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    // The frames DLSS ran in, and whether the sharpener ran in those alone, once, on the tone mapper's output.
+    const auto run = [&](const aa::Settings& settings) {
+      cold();
+      sharpened.clear();
+      size_t ran = 0;
+      bool right = true;
+      for (int index = 0; index < 6; ++index) {
+        const size_t before = sharpened.size();
+        frame(settings, scene);
+        context->OMSetRenderTargets(1, screen.rtv.GetAddressOf(), nullptr);  // hdr_to_screen, as in B16
+        aa::OnTonemapDrawn(&commands);
+        const bool resolved = runtime.upscaled_frame == runtime.frame;
+        ran += resolved ? 1 : 0;
+        right = right && sharpened.size() == before + (resolved ? 1 : 0)
+                && (!resolved || sharpened.back() == std::pair{output.texture.Get(), settings.dlss_sharpness});
+      }
+      return std::pair{ran, right};
+    };
+    aa::Settings sharp = half;
+    sharp.dlss_sharpness = 0.5f;
+    const auto before_tone_map = run(sharp);
+    aa::Settings after = sharp;
+    after.before_tone_map = false;
+    const auto after_tone_map = run(after);
+    CHECK("B19", before_tone_map.first != 0 && before_tone_map.second && after_tone_map.first != 0 && after_tone_map.second);
+    aa::Settings xess = sharp;
+    xess.method = aa::Method::XESS;
+    xess.dlss_mode = std::nullopt;
+    aa::Settings viewed = sharp;
+    viewed.debug_view = 1;
+    for (const aa::Settings& settings : {half, xess, viewed}) CHECK("B19", run(settings).first != 0 && sharpened.empty());
+    aa::InstallSharpener(nullptr);
     cold();
   }
 

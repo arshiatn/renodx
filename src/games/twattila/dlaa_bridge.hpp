@@ -427,6 +427,14 @@ struct Bridge {
 
 static Bridge bridge;
 
+// The rays' ambient occlusion is denoised by Ray Reconstruction or NRD: the addon's own filter and history leave its noise
+// to them (ao_filter.hpp Update; ao_pass.hpp's GT-VBAO asks `reconstructing` alone: drawn where no rays were traced, NRD
+// never has it). [NV: DLSS-RR Integration Guide 3.5, p22: RR "allows turning off other denoising passes"; NRD's README:
+// its input is the raw signal.]
+inline bool AmbientDenoisedElsewhere() {
+  return bridge.reconstructing || bridge.nrd_ambient;
+}
+
 // Before a trace request's signal (the helper's reads of the last shared textures already waited for), on the request's
 // context: the add-on's writes the traces read that its AA pass would make only later in the frame (anti_aliasing.hpp
 // WriteTraceMotion: this frame's motion). True: the shared `motion` is this frame's against last frame's camera
@@ -2035,15 +2043,18 @@ inline bool AskRenderSizes(ID3D11DeviceContext* context, uint32_t features) {
   });
 }
 
-// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (empty: not known yet, AskRenderSizes; a
+// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes; a
 // mode's width 0: NGX gives none for it).
-inline std::span<const RenderSizes> NgxRenderSizes(RenderSizesFeature feature) {
+inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes(RenderSizesFeature feature) {
   const Shared* shared = bridge.shared;
   if (shared == nullptr || bridge.width == 0 || (shared->render_sizes_known & (1u << feature)) == 0
       || shared->render_sizes_output_width != bridge.width || shared->render_sizes_output_height != bridge.height) {
-    return {};
+    return std::nullopt;
   }
-  return shared->render_sizes[feature];
+  std::array<RenderSizes, RENDER_SIZES_MODES> sizes = {};
+  std::ranges::copy(shared->render_sizes[feature], sizes.begin());
+  sizes[RENDER_SIZES_ULTRA_QUALITY] = shared->render_sizes_ultra_quality[feature];
+  return sizes;
 }
 
 // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX or the driver): the settings run FSR in its place.

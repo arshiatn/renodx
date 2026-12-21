@@ -74,6 +74,7 @@
 #include "./lighting_settings.hpp"
 #include "./module_version.hpp"
 #include "./native_hook_lifetime.hpp"
+#include "./nis_sharpen.hpp"
 #include "./particle_layer.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
@@ -1195,7 +1196,8 @@ static_assert(std::ranges::find(HAND_OVER_TEXTS, nullptr) == HAND_OVER_TEXTS.end
 // pass (whose replacement is the game's code only).
 constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
     {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .sky = __ao_bitmask_sky, .upsample = __ao_upsample,
-     .resolve = __ao_resolve, .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824}},  // ssao00, blur_x, blur_y
+     .resolve = __ao_resolve, .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824},  // ssao00, blur_x, blur_y
+     .frame_offset = offsetof(ShaderInjectData, ssao_frame)},
 }};
 
 // The Dawnless Days (TDD 1.1.x: its shader pack tdd_pack1_main v1.1.0) rebuilds these game shaders. Ours apply to its
@@ -1538,6 +1540,14 @@ float water_guide_row = 0.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
+twattila::nis_sharpen::Pass nis_pass;  // DLSS Sharpness's
+
+// DLSS Sharpness on t00's output (anti_aliasing.hpp InstallSharpener): linear in the HDR modes, its 1.0 the paper white, else
+// SDR's encoded colour.
+void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
+  twattila::nis_sharpen::Sharpen(native, frame, sharpness, (IsHDRMode() ? shader_injection.diffuse_white_nits / 80.f : 0.f),
+                                 {.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr}, &nis_pass);
+}
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
 // Faster Job Wake-Ups (Experimental, off; graphics_page-style row below): engine_code.hpp's job system sites.
@@ -2158,6 +2168,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
+  if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) nis_pass = {};
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
@@ -2170,7 +2181,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
                                 shader_injection.ssao_temporal != 0.f,
                                 shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f,
-                                shader_injection.ssao_sky != 0.f);
+                                shader_injection.ssao_sky != 0.f,
+                                shader_injection.rt_ambient_alone != 0.f && !rt_settings.path_ambient);
   if constexpr (ATTILA64) {
     // The game's ELF image, mapped by the loader's game thread before the first frame (the probe and test devices never
     // present): its build id and code ranges for the map trace's callers, read inside its first page only.
@@ -3489,7 +3501,8 @@ void ConfigureAddon() {
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
-                                             .light_ratio = &rt_sliders.light_ratio});
+                                             .light_ratio = &rt_sliders.light_ratio,
+                                             .has_dlss_auto = true, .has_dlss_input = true, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4574,7 +4587,8 @@ bool AttachAddon() {
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
   // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
-  // draws the sun draws itself: no callback after it runs).
+  // draws the sun draws itself: no callback after it runs). Its blur hooks before rt_scene's too: a draw one leaves out
+  // stops the callbacks after it (command_action.hpp:376-379), and under Path-Traced Ambient it leaves none out.
   // Sky Light Through Openings (64-bit) copies the ambient cube at the sun draws.
   twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection),
                              std::span(LIGHT_BOUNCE_DRAWS).first(ATTILA64 ? LIGHT_BOUNCE_DRAWS.size() : 0));
@@ -4646,6 +4660,7 @@ bool AttachAddon() {
     twattila::anti_aliasing::InstallSceneReaders(
         {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure, .late_draws = SCENE_LATE_DRAWS});
   }
+  twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);

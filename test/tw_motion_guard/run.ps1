@@ -14,7 +14,8 @@
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
 # them (in every add-on that has it); every other one is byte-equal; every compile succeeds in both. dxc's shaders (the
 # helper's) are counted and left to the helper's own byte check. A shader $GateBase does not have has no bytes to compare:
-# it must be named in $NewShaders. A later change moves $GateBase to its own parent and updates both lists.
+# it must be named in $NewShaders; one whose base side cannot compile, in $NoBaseShaders. A later change moves $GateBase to
+# its own parent and updates the lists.
 # The gate's scope is the motion lane's files ($GateFiles): on a joined tree another lane's HLSL changes are this tree's text
 # on both sides (named in the gate's line), so only the motion lane's show. The base side compiles from a mirror of what
 # its own includes reach ($GateBase's text for the scope's changed files, this tree's for the rest): a file whose include
@@ -34,6 +35,14 @@ $GateBase = '535bd2a47'
 # The readers of the motion targets (motion.hlsli: the depth's sign is the word). Not the motion shaders themselves: without
 # motion_past.hlsli they are the parked games' and stay as they were.
 $IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'aa_dlaa_finish.cs_5_0.hlsl', 'aa_taa_resolve.cs_5_0.hlsl', 'velocity_merge.cs_5_0.hlsl')
+# No comparable base: these include motion.hlsli and use its MOTION_KNOWN since the AO's NVIDIA denoise (fix_AO2_1220,
+# a5c52854d / 54b492f26), and $GateBase's motion.hlsli has no such word, so their base side cannot compile. Each must fail
+# there for that reason alone (else its name is stale: FAIL) and compile from this tree; any other failed compile fails the
+# gate. Their bytes: test/tw_ao_denoise's byte list ($IntendedShaders there, against its -Base) and its rows R and B3
+# (the shipped resolve and upsample against NVIDIA's form, a motion not known); in the pass, test/tw_ao_ssr_passes.
+$NoBaseShaders = @('src\games\twattila\ao_resolve.ps_5_0.hlsl', 'src\games\twattila\ao_upsample.ps_5_0.hlsl',
+  'src\games\twthronesofbritannia\ao_resolve.ps_5_0.hlsl', 'src\games\twthronesofbritannia\ao_upsample.ps_5_0.hlsl',
+  'src\games\twrome2\ao_resolve01.ps_5_0.hlsl', 'src\games\twrome2\ao_upsample01.ps_5_0.hlsl')
 # What the motion lane changes since $GateBase: its motion files, its unit capture shaders and the three readers.
 $GateFiles = '^src/games/twattila/(motion[^/]*|rt_capture_unit[^/]*|aa_dlaa_prepare\.cs_5_0|aa_dlaa_finish\.cs_5_0|aa_taa_resolve\.cs_5_0)\.hlsli?$'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -201,6 +210,7 @@ foreach ($unit in $units) {
 New-Item -ItemType Directory -Force -Path (Join-Path $gateRoot 'tree'), (Join-Path $gateRoot 'base') | Out-Null
 $running = [Collections.Generic.List[object]]::new()
 $failedCompiles = [Collections.Generic.List[string]]::new()
+$noBase = [Collections.Generic.List[string]]::new()  # $NoBaseShaders whose base side failed for its reason
 $next = 0
 while ($next -lt $compiles.Count -or $running.Count) {
   while ($running.Count -lt 6 -and $next -lt $compiles.Count) {
@@ -217,7 +227,12 @@ while ($next -lt $compiles.Count -or $running.Count) {
     if (-not $job.Process.HasExited) { continue }
     $job.Process.WaitForExit()
     if ($job.Process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $job.Compile.Out)) {
-      $failedCompiles.Add("$($job.Compile.Side) $($job.Compile.Unit.File): $($job.Errors.Result.Trim())")
+      $failedFile = $job.Compile.Unit.File.Substring($repairRoot.Length + 1)
+      if ($job.Compile.Side -eq 'base' -and $NoBaseShaders -contains $failedFile -and $job.Errors.Result -match "undeclared identifier 'MOTION_KNOWN'") {
+        $noBase.Add($failedFile)
+      } else {
+        $failedCompiles.Add("$($job.Compile.Side) $($job.Compile.Unit.File): $($job.Errors.Result.Trim())")
+      }
     }
     [void]$running.Remove($job)
   }
@@ -239,12 +254,15 @@ foreach ($unit in $units) {
 $intended = @($units | Where-Object { $IntendedShaders -contains (Split-Path -Leaf $_.File) })
 $unintended = @($differ | Where-Object { $IntendedShaders -notcontains (Split-Path -Leaf $_.File) })
 $unchanged = @($intended | Where-Object { $differ -notcontains $_ })
+$staleNoBase = @($NoBaseShaders | Where-Object { $noBase -notcontains $_ })
 $failedCompiles | ForEach-Object { "  compile FAIL $_" }
+$noBase | ForEach-Object { "  no comparable base (MOTION_KNOWN): $_" }
+$staleNoBase | ForEach-Object { "  FAIL named without a comparable base, but its base side compiles or it reaches no changed file: $_" }
 $differ | ForEach-Object { "  differs: $($_.File.Substring($repairRoot.Length + 1))" }
 $unintended | ForEach-Object { "  FAIL unintended change: $($_.File.Substring($repairRoot.Length + 1))" }
 $unchanged | ForEach-Object { "  FAIL intended but byte-equal: $($_.File.Substring($repairRoot.Length + 1))" }
-$gatePassed = -not $failedCompiles.Count -and $intended.Count -and -not $unintended.Count -and -not $unchanged.Count
-"  $(if ($gatePassed) { 'PASS' } else { 'FAIL' }) byte gate H: $($units.Count) shaders, $($differ.Count) differ (intended $($intended.Count)), $equal byte-equal, $($failedCompiles.Count) compiles failed"
+$gatePassed = -not $failedCompiles.Count -and $intended.Count -and -not $unintended.Count -and -not $unchanged.Count -and -not $staleNoBase.Count
+"  $(if ($gatePassed) { 'PASS' } else { 'FAIL' }) byte gate H: $($units.Count) shaders, $($differ.Count) differ (intended $($intended.Count)), $equal byte-equal, $($noBase.Count) without a comparable base (named $($NoBaseShaders.Count)), $($failedCompiles.Count) compiles failed"
 Remove-Item -LiteralPath $gateRoot -Recurse -Force
 
 $callerWarp = $env:RENODX_TW_TEST_WARP

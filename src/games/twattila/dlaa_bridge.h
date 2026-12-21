@@ -18,7 +18,8 @@ namespace twattila::dlaa_bridge {
 // v38 (R-2396; no bytes, as v35): `motion` may be R32G32B32A32_FLOAT with xy, the add-on's 32-bit motion where D3D11 does
 // not share R32G32_FLOAT. An older helper would view it as RG16F (NRD, ray tracing) or refuse it (DLSS), so it refuses
 // this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
-constexpr uint32_t VERSION = 38;
+// v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
+constexpr uint32_t VERSION = 39;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -417,7 +418,7 @@ constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
 constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // The G-buffer guides' roughness holds the traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides
-// since 3989d8a89: sqrt(ReflectAlphaOf(1 - gloss)), 0 below MIRROR_ROUGHNESS; water's raw), not the G-buffer's roughness:
+// since 3989d8a89: RoughnessGuideOf(1 - gloss), a mirror's 0 before R-2382; water's raw), not the G-buffer's roughness:
 // the helper takes it back to that before its lobe (rr_specular.hlsli ReflectRoughnessOf; R-2033: helpers before it map
 // it a second time). Without it: the G-buffer's roughness (the other games' guides). [OURS: a bit per host: no NVIDIA
 // guide carries a roughness unit (RR guide 3.4.4 and NRD's README both take linear roughness only), and a decode in the
@@ -508,8 +509,10 @@ enum RenderSizesMode : uint32_t {
   RENDER_SIZES_BALANCED,
   RENDER_SIZES_PERFORMANCE,
   RENDER_SIZES_ULTRA_PERFORMANCE,
+  RENDER_SIZES_ULTRA_QUALITY,  // v39
   RENDER_SIZES_MODES,
 };
+constexpr uint32_t RENDER_SIZES_V36_MODES = RENDER_SIZES_ULTRA_QUALITY;  // Shared::render_sizes' modes
 
 // Shared::ready, the helper's: 0 starting; READY_UP its device is up (helpers before 12-04: requests from then on);
 // READY_WARMING up, its warm-ahead running (its devices and pipelines: 20.1-20.7 s on a cold driver, hs2_1204 T2, past
@@ -559,8 +562,10 @@ struct Shared {
   // The addon's (v4): ray tracing in the helper (DXR on its own D3D12 device), a request of its own (`rt_request` 1, no
   // DLAA; 2 and 3 below; v35: 4 the DI request: Path-Traced Torch Light's RTXDI passes after the G-buffer's last write, the
   // addon's light-surface pack at the first main-view light draw, its fields `rt_di_flags`, `rt_frame`, `rt_width`,
-  // `rt_height`; between a frame's trace request and its DI request the addon writes none of the textures the trace read,
-  // it packs the light surface only): its shared textures (opened with the others; 0: off), at the textures' size with
+  // `rt_height`; the order in a frame is trace, bounce, DI, reflections. The DI passes read the textures as they are at their
+  // request: between the trace and it the addon may write the motion again (at the first request after the sun's light draws,
+  // the units' motion in it) and the G-buffer guides (at the first of those draws), and packs the light surface; never the
+  // positions, the sun, the vertices or the captures): its shared textures (opened with the others; 0: off), at the textures' size with
   // the active `rt_width` x `rt_height`: world positions (RGBA32F: x, y, z metres, view depth; 0: sky), the sun (RGBA32F
   // 2 x 1: toward the sun, w 1 valid; the camera) in, the sun's visibility and the ambient visibility (R8) out; the vertex
   // texture (RGBA32F, RT_TRANSFER_WIDTH x RT_TRANSFER_HEIGHT). The frame's new captures and the meshes it drew (both by key).
@@ -812,7 +817,7 @@ struct Shared {
   uint32_t render_sizes_known = 0;
   uint32_t render_sizes_output_width = 0;
   uint32_t render_sizes_output_height = 0;
-  RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_MODES] = {};
+  RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_V36_MODES] = {};
   // v37 (R-2322). The addon's, for a reflections request: the cube the game's reflection pass reads (t4), its six faces
   // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array (0:
   // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a
@@ -825,13 +830,17 @@ struct Shared {
   // 3 Quarter). The helper's: 1 when it refused; the addon's own denoiser from the next frame on.
   uint32_t reflect_denoise = 0;
   uint32_t reflect_denoise_off = 0;
+  // v39 (R-2382). The helper's, with `render_sizes`: each feature's sizes for NGX's Ultra Quality mode
+  // [NV: nvsdk_ngx_defs.h:258 NVSDK_NGX_PerfQuality_Value_UltraQuality], all 0 where NGX gives none.
+  RenderSizes render_sizes_ultra_quality[RENDER_SIZES_FEATURES] = {};
 };
 // SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
 constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 37) return sizeof(Shared);  // v38: no bytes
+  if (version >= 39) return sizeof(Shared);
+  if (version >= 37) return offsetof(Shared, render_sizes_ultra_quality);  // v38: no bytes
   if (version == 36) return offsetof(Shared, rt_environment);
   if (version >= 34) return offsetof(Shared, dlss_exposure_texture);
   if (version == 33) return offsetof(Shared, shot_texture);
@@ -870,7 +879,9 @@ static_assert(SharedBytes(35) == offsetof(Shared, rt_sharc_scene_scale) + sizeof
               "v36 starts right after v34's and v35's block in both builds");
 static_assert(SharedBytes(36) == offsetof(Shared, render_sizes) + sizeof(Shared::render_sizes),
               "v37 starts right after v36's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, reflect_denoise_off) + sizeof(uint32_t),
+static_assert(SharedBytes(38) == offsetof(Shared, reflect_denoise_off) + sizeof(uint32_t),
+              "v39 starts right after v37's and v38's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, render_sizes_ultra_quality) + sizeof(Shared::render_sizes_ultra_quality),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 

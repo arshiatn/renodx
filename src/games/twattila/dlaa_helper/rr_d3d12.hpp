@@ -340,7 +340,7 @@ class RayReconstruction12 {
       NVSDK_NGX_Parameter_SetI(parameters_, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
       // At the request's size: a named mode's optimal one when the addon sends that [NV: DLSS Programming Guide 3.2.2
       // p. 12, "passed exactly as given"].
-      // [OURS] Any other size (Ultra Quality 77 %, the Custom scales) is created at itself too, not at the closest
+      // [OURS] Any other size (Ultra Quality's 77 % where NGX has none, the Custom scales) is created at itself too, not at the closest
       // mode's optimal size: Ray Reconstruction has no dynamic resolution (DLSS-RR Integration Guide 3.3 p. 13), so a
       // feature takes one input size only, and the player's pick is kept (R-2352; no size was refused in run H1).
       // No AutoExposure, and the evaluation's exposure fields stay at their defaults [NV: ibid. 3.7 p. 23, "not

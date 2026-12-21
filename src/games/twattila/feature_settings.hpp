@@ -59,8 +59,10 @@ struct AaSliders {
   float taa_motion = 0.f;  // Attila's (graphics_page.hpp): TAA's: the camera's motion, or the objects' own too
   float sharpening = 0.25f;
   float fsr_sharpness = 0.f;  // FSR's RCAS, 0-1 (0: off)
+  float dlss_sharpness = 0.f;  // DLSS's, 0-1 (0: off), Attila's (graphics_page.hpp)
+  float dlss_input = 1.f;      // DLSS's after the tone mapper: linear, square root; Attila's (graphics_page.hpp), root without the row
   float dlaa_preset = 2.f;  // K, M, L, NVIDIA's for the mode
-  float dlss_mode = 0.f;       // DLAA's scale: DLSS_MODE_SCALES, the last Custom (render_scale)
+  float dlss_mode = 0.f;       // DLAA's scale: DLSS_MODE_SCALES, then CUSTOM_MODE (render_scale), AUTO_MODE
   float render_scale = 100.f;  // Custom, in percent (below 100: DLSS)
   float effects_at_output = 1.f;   // DLSS: the effects keep their 100% detail (their resolutions follow the render scale)
   float ray_reconstruction = 0.f;  // DLAA's: off, NVIDIA's default preset, F
@@ -106,14 +108,17 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
 }
 
 // DLSS's modes, as Tales of Arise's and Shogun 2's: DLAA (100%), Ultra Quality, Quality, Balanced, Performance, Ultra
-// Performance; then Custom. NVIDIA's shares, rounded [NV: DLSS Programming Guide 310.9.16 3.2.1]: where the upscaler runs
-// before the tone mapper, NGX's own sizes of the modes are drawn instead (DLSS_MODE_SIZES). Ultra Quality and Custom are
-// player choices NGX has no mode for [OURS: kept, ATN 12-19].
+// Performance; then Custom, then Auto (upscaler_feed.hpp AutoMode; the last, so that no saved value changes its meaning).
+// NVIDIA's shares, rounded [NV: DLSS Programming Guide 310.9.16 3.2.1]: where the upscaler runs before the tone mapper,
+// NGX's own sizes of the modes are drawn instead (DLSS_MODE_SIZES). Ultra Quality where NGX has no size for it, and Custom:
+// player choices [OURS: kept, ATN 12-19, 12-20].
 constexpr std::array<float, 6> DLSS_MODE_SCALES = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
 // The modes NGX is asked the sizes of, in DLSS_MODE_SCALES' order.
-constexpr std::array<std::optional<dlaa_bridge::RenderSizesMode>, DLSS_MODE_SCALES.size()> DLSS_MODE_SIZES = {
-    dlaa_bridge::RENDER_SIZES_DLAA, std::nullopt, dlaa_bridge::RENDER_SIZES_QUALITY, dlaa_bridge::RENDER_SIZES_BALANCED,
-    dlaa_bridge::RENDER_SIZES_PERFORMANCE, dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE};
+constexpr std::array<dlaa_bridge::RenderSizesMode, DLSS_MODE_SCALES.size()> DLSS_MODE_SIZES = {
+    dlaa_bridge::RENDER_SIZES_DLAA, dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY, dlaa_bridge::RENDER_SIZES_QUALITY,
+    dlaa_bridge::RENDER_SIZES_BALANCED, dlaa_bridge::RENDER_SIZES_PERFORMANCE, dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE};
+constexpr size_t CUSTOM_MODE = DLSS_MODE_SCALES.size();
+constexpr size_t AUTO_MODE = CUSTOM_MODE + 1;
 // Balanced: the torch shadows' light forms from their timed Length there (screen_space_lights.hpp).
 static_assert(DLSS_MODE_SCALES[3] == screen_space_lights::internal::BALANCED_SHARE);
 constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns its scale (Warhammer III's row; whole at 1% in game).
@@ -124,8 +129,16 @@ inline bool Upscaling(const AaSliders& sliders) { return sliders.method >= 5.f; 
 // DLSS with Ray Reconstruction chosen (its rows shown, the steps it does not take hidden).
 inline bool Reconstructing(const AaSliders& sliders) { return sliders.method == 5.f && sliders.ray_reconstruction != 0.f; }
 
+// The mode that runs, a place in DLSS_MODE_SCALES or CUSTOM_MODE: Auto's by the display's size.
+inline size_t DlssMode(const AaSliders& sliders) {
+  const auto mode = static_cast<size_t>(std::clamp(sliders.dlss_mode, 0.f, static_cast<float>(AUTO_MODE)));
+  if (mode != AUTO_MODE) return mode;
+  const auto [width, height] = anti_aliasing::DisplaySize();
+  return static_cast<size_t>(std::ranges::find(DLSS_MODE_SIZES, upscaler_feed::AutoMode(width, height)) - DLSS_MODE_SIZES.begin());
+}
+
 inline float RenderScale(const AaSliders& sliders) {
-  const auto mode = static_cast<size_t>(std::clamp(sliders.dlss_mode, 0.f, static_cast<float>(DLSS_MODE_SCALES.size())));
+  const size_t mode = DlssMode(sliders);
   return (mode < DLSS_MODE_SCALES.size()) ? DLSS_MODE_SCALES[mode] : std::clamp(sliders.render_scale, 1.f, 100.f) / 100.f;
 }
 
@@ -133,7 +146,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
   // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: the helper's answer, latched until the game
   // restarts): FSR in its place, not saved, so DLSS comes back once it can.
   const bool dlss_refused = sliders.method == 5.f && dlaa_bridge::DlssRefused();
-  const auto mode = static_cast<size_t>(std::max(sliders.dlss_mode, 0.f));
+  const size_t mode = DlssMode(sliders);
   return {
       .method = (dlss_refused ? twattila::anti_aliasing::Method::FSR
                               : static_cast<twattila::anti_aliasing::Method>(std::clamp(static_cast<int>(sliders.method), 0, 7))),
@@ -142,9 +155,11 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .history_weight = sliders.taa_strength,
       .sharpening = sliders.sharpening,
       .fsr_sharpness = std::clamp(sliders.fsr_sharpness, 0.f, 1.f),
-      // NVIDIA's chosen here, not by NGX (its Default): what the preset reads (upscaler_feed.hpp) is known with it.
+      .dlss_sharpness = std::clamp(sliders.dlss_sharpness, 0.f, 1.f),
+      // NVIDIA's: NGX picks it by the mode [NV: DLSS Programming Guide 310.9.16 3.12.1]; the rules that read the preset take
+      // the one the guide names for the mode (upscaler_feed.hpp NamedPreset).
       .dlaa_preset = std::array<uint32_t, 4>{upscaler_feed::PRESET_K, upscaler_feed::PRESET_M, upscaler_feed::PRESET_L,
-                                             upscaler_feed::NvidiaPreset(RenderScale(sliders))}[std::clamp(static_cast<int>(sliders.dlaa_preset), 0, 3)],
+                                             upscaler_feed::PRESET_DEFAULT}[std::clamp(static_cast<int>(sliders.dlaa_preset), 0, 3)],
       .render_scale = RenderScale(sliders),
       .effects_at_output = (sliders.effects_at_output != 0.f),
       .ray_reconstruction = sliders.method == 5.f && sliders.ray_reconstruction != 0.f && !dlss_refused,
@@ -152,7 +167,8 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .ray_reconstruction_preset = std::array<uint32_t, 3>{0u, 0u, 6u}[std::clamp(static_cast<int>(sliders.ray_reconstruction), 0, 2)],
       .reflection_distance_hint = (sliders.reflection_distance_hint != 0.f),
       .before_tone_map = (sliders.before_tone_map != 0.f),
-      .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? DLSS_MODE_SIZES[mode] : std::nullopt,
+      .tone_mapped_root = (sliders.dlss_input != 0.f),
+      .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? std::optional(DLSS_MODE_SIZES[mode]) : std::nullopt,
       // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
       .frame_generation = (sliders.frame_generation >= 6.f   ? 1u
                            : sliders.frame_generation >= 1.f ? static_cast<uint32_t>(sliders.frame_generation) + 1u
@@ -168,6 +184,14 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .object_motion = ((sliders.method == 4.f ? sliders.taa_motion : sliders.object_motion) != 0.f),
       .debug_view = static_cast<uint32_t>(std::clamp(sliders.debug_view, 0.f, 4.f)),
   };
+}
+
+// Whether NVIDIA has a size for this mode here, where its sizes are drawn [NV: DLSS Programming Guide 310.9.16 3.2.1: a mode
+// without one is not offered]; true while they are not known, and for Ultra Quality and Custom (player choices).
+inline bool OffersMode(const AaSliders& sliders, size_t mode) {
+  if (sliders.method != 5.f || mode >= DLSS_MODE_SIZES.size() || DLSS_MODE_SIZES[mode] == dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY) return true;
+  const auto sizes = dlaa_bridge::NgxRenderSizes(anti_aliasing::internal::NgxSizesFeature(AaSettings(sliders)));
+  return !sizes || (*sizes)[DLSS_MODE_SIZES[mode]].width != 0;
 }
 
 // Screen-Space Shadows' settings, an empty line before them (after the GI, ATN); Bend's options after its own defaults.
@@ -235,7 +259,11 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .default_value = 0.f,
                                             .label = "Softness",
                                             .section = SSS_SECTION,
-                                            .tooltip = "Smooths the shadows' edges along surfaces, never across objects. Almost free.",
+                                            // Softer's PCSS form (Attila's) takes it as its least penumbra, across the light.
+                                            .tooltip = std::string("Smooths the shadows' edges along surfaces, never across objects. Almost free.")
+                                                       + (screen_space_shadows::SOFT_READS_SUN
+                                                              ? "\nWith Softer Away from the Caster on: its least softness, measured across the sun's light."
+                                                              : ""),
                                             .labels = {"Off", "1 px", "2 px", "3 px"},
                                             .is_enabled = sss_enabled,
                                         },
@@ -528,7 +556,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .max = 100.f,
         .format = "%.0f%%",
         .is_enabled = [sliders] { return Upscaling(*sliders); },
-        .is_visible = [sliders] { return sliders->dlss_mode >= static_cast<float>(DLSS_MODE_SCALES.size()); },
+        .is_visible = [sliders] { return DlssMode(*sliders) == CUSTOM_MODE; },
     });
     // Sharper is NVIDIA's bias, -1 at 100% too (DLSS Programming Guide 310.9.16 3.5). [OURS: the other steps, player choices.]
     settings->push_back(new renodx::utils::settings::Setting{

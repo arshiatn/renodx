@@ -1,9 +1,10 @@
 # Copyright (C) 2026 ArshiaTN
 # SPDX-License-Identifier: MIT
-"""Wrong arms that tests.cpp must see: each a line of the shaders changed in a copy of the tree, its arms built again beside the
-right ones and the test that should see it run. A mutant that passes its test is a FAIL here: the test proves nothing then.
+"""Wrong arms that tests.cpp must see: each a line of the shaders changed in a copy of the arms' tree (arms.py --tree; the
+shipped files' in a copy of this tree), its arms built again beside the right ones and the test that should see it run. A
+mutant that passes its test is a FAIL here: the test proves nothing then.
 
-  python -I -B mutants.py --out <scratch folder> --arms <the arms tests.cpp runs on> --exe <its exe> [--fxc <fxc.exe>]"""
+  python -I -B mutants.py --out <scratch folder> --arms <the arms tests.cpp runs on> --tree <the arms' tree> --exe <its exe> [--fxc <fxc.exe>]"""
 import argparse
 import os
 import shutil
@@ -17,8 +18,12 @@ DENOISE = "src/games/twattila/ao_denoise.hlsli"
 XEGTAO = "test/tw_ao_denoise/ao_xegtao.ps_5_0.hlsl"
 CENTRED = "((abs(x) == 2) ? 1.f : 2.f) * ((abs(y) == 2) ? 1.f : 2.f)"
 
-# what is wrong, the file, the right line and the wrong one, the arms to build again, the test that must see it, in what words
+# what is wrong, the file, the right line and the wrong one, the arms to build again (shipped: in this tree's copy, else in
+# the arms' tree's), the test that must see it, in what words
 MUTANTS = [
+    ("the shipped history at 0.8", DENOISE, "#define AO_HISTORY_SHARE 0.9f", "#define AO_HISTORY_SHARE 0.8f", "shipped", "motion", "shipped = N*'s history"),
+    ("the shipped motion's word as a bool", SSAO, "depth, object_motion) == MOTION_KNOWN;", "depth, object_motion) != MOTION_NONE;", "shipped", "motion",
+     "motion not known (shipped"),
     ("N-J with (x - y) for SSRT3's (y - x)", SSAO, "0.25f * ((pixel.y - pixel.x) & 3u)", "0.25f * ((pixel.x - pixel.y) & 3u)", "N-J", "steps", "arm N-J"),
     ("N-S with its frames' offsets in another order", SSAO, "FRAME_OFFSETS[(turn / TILE_TURNS) & 3u]", "FRAME_OFFSETS[((turn / TILE_TURNS) * 3u) & 3u]", "N-S", "steps", "arm N-S"),
     ("N-L at t ^ 1.5", SSAO, "  return along;\n", "  return along * sqrt(along);\n", "N-L", "steps", "arm N-L"),
@@ -28,7 +33,7 @@ MUTANTS = [
     ("the filter without its own value to fall back on", DENOISE, "(sum.y > 0.f) ? (sum.x / sum.y) : center.x", "sum.x / sum.y", "N,N-M", "view", "arm N"),
     ("N-CU's window from the filtered AO", SSAO, "#define AO_WINDOW_LOAD(texel) t_ao_unfiltered.Load(int3(texel, 0))",
      "#define AO_WINDOW_LOAD(texel) t_ao_input.Load(int3(texel, 0))", "N-CU", "signal", "arm N-CU"),
-    ("the motion without `precise`", SSAO, "  precise float2 motion = 0.f;", "  float2 motion = 0.f;", "N", "motion", "arm N's"),
+    ("the motion without `precise`", SSAO, "  precise float2 motion = 0.f;", "  float2 motion = 0.f;", "N", "motion", "the motion's code, N\\ao_"),
     ("the history read where the pixel is, not where it was", SSAO, "history.previous_point = full_point + motion;", "history.previous_point = full_point;", "N,N-F", "moving", "arm N"),
 ]
 
@@ -37,13 +42,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--arms", type=Path, required=True)
+    parser.add_argument("--tree", type=Path, required=True)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--fxc", type=Path, default=Path(r"D:\Dev\renodx\bin\fxc.exe"))
     arguments = parser.parse_args()
-    tree, arms = arguments.out / "tree", arguments.out / "arms"
+    tree, arms_tree, arms = arguments.out / "tree", arguments.out / "arms_tree", arguments.out / "arms"
     if arguments.out.exists():
         shutil.rmtree(arguments.out)
     shutil.copytree(arguments.arms, arms)
+    shutil.copytree(arguments.tree, arms_tree)
     for folder in ("src/shaders", "src/games/twattila", "test/tw_ao_denoise"):
         for path in (ROOT / folder).rglob("*"):
             if path.suffix in (".hlsl", ".hlsli", ".h", ".py"):
@@ -54,7 +61,7 @@ def main():
     environment = dict(os.environ, RENODX_TW_TEST_WARP="1")
     missed = 0
     for what, file, right, wrong, names, test, words in MUTANTS:
-        path = tree / file
+        path = (tree if names == "shipped" else arms_tree) / file
         original = path.read_bytes()
         text = original.decode("utf-8").replace("\r\n", "\n")
         if text.count(right) != 1:
@@ -63,12 +70,12 @@ def main():
             continue
         path.write_bytes(text.replace(right, wrong).encode("utf-8"))
         build = subprocess.run([sys.executable, "-I", "-B", str(tree / "test" / "tw_ao_denoise" / "arms.py"), "--controls", "--only", names, "--out", str(arms),
-                                "--fxc", str(arguments.fxc)], capture_output=True, text=True)
+                                "--tree", str(arms_tree), "--fxc", str(arguments.fxc)], capture_output=True, text=True)
         path.write_bytes(original)
         # The probes of the test compile from the wrong tree too.
         if build.returncode == 0:
             path.write_bytes(text.replace(right, wrong).encode("utf-8"))
-            run = subprocess.run([str(arguments.exe), str(tree), str(arms), test], capture_output=True, text=True, env=environment)
+            run = subprocess.run([str(arguments.exe), str(tree), str(arms), str(arms_tree), test], capture_output=True, text=True, env=environment)
             path.write_bytes(original)
             named = [line for line in run.stdout.splitlines() if line.startswith("FAIL ") and words in line]
         else:
