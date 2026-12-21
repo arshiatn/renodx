@@ -1,0 +1,150 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// What the passes of the unified mode's ReSTIR PT module share (R-1865 step P-0, b_u3d_1215 section 13): its constants (b6),
+// its buffers and textures under the names NVIDIA's RTXDI-Library 3.2 reads them by, the pixel's motion, the G-buffer's
+// material and its last frame's copy, and the bridge functions that need no path tracer. rt_rtxdi_pt_bridge.hlsli includes
+// it; the duplication map's passes include it alone. The library's headers come from the unmodified copy in build\downloads
+// (NVIDIA RTX SDKs License; build.ps1's -I; -enable-16bit-types). This software contains source code provided by NVIDIA
+// Corporation.
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_COMMON_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_COMMON_HLSLI_
+
+#include "./rt_pt_constants.h"
+#include "./rt_scene.hlsli"
+#include "./rt_camera.hlsli"
+
+// NVIDIA's sample's name: the library's neighbour choice reads its count through it (rt_pt_constants.h PtConstants).
+ConstantBuffer<PtConstants> g_Const : register(b6);
+
+Buffer<float2> pt_neighbour_offsets : register(t27);  // ReSTIR PT's own, rt_pt_host.hpp PT_NEIGHBOUR_OFFSETS
+// Three slices of the library's reservoirs: the reuse passes' two slots and the preserved initial samples
+// (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/ReSTIRPT.h:22-24).
+RWStructuredBuffer<RTXDI_PackedPTReservoir> pt_reservoirs : register(u104);
+RWTexture2D<uint> pt_sample_ids : register(u105);
+RWTexture2D<unorm float2> pt_dup_map : register(u106);  // x copies of the pixel's sample around it, y its age
+RWTexture2D<float> pt_smoothed[2] : register(u107);     // this frame's PT_SMOOTHED_SET, the other the last frame's
+// The last frame's G-buffer beside previous_positions (rt_camera.hlsli): the final pass writes it after the temporal pass has
+// read it. NVIDIA's sample keeps two G-buffers and swaps them (RtxdiApplicationBridge\RAB_Buffers.hlsli:22-31).
+RWTexture2D<uint> pt_previous_normals : register(u109);         // OctahedralEncode
+RWTexture2D<uint> pt_previous_base_colour : register(u110);     // PtPackMaterial.x
+RWTexture2D<uint> pt_previous_specular_rough : register(u111);  // PtPackMaterial.y
+
+#define RTXDI_NEIGHBOR_OFFSETS_BUFFER pt_neighbour_offsets
+#define RTXDI_PT_RESERVOIR_BUFFER pt_reservoirs
+#define RTXDI_PT_SAMPLE_ID_TEXTURE pt_sample_ids
+#define RTXDI_PT_DUPLICATION_MAP pt_dup_map
+#define RTXDI_PT_SMOOTHED_DUPLICATION_MAP pt_smoothed[(g_Const.flags & PT_SMOOTHED_SET) != 0u ? 1u : 0u]
+#define RTXDI_PT_PREV_SMOOTHED_DUPLICATION_MAP pt_smoothed[(g_Const.flags & PT_SMOOTHED_SET) != 0u ? 0u : 1u]
+#if defined(PT_MATCHED)
+// Matched ReSTIR Neighbours' builds (the choice's pass and its spatial pass): four neighbours a pixel, packed.
+RWByteAddressBuffer pt_selection : register(u112);
+#define RTXDI_SPATIAL_NEIGHBOR_SELECTION_BUFFER pt_selection
+#endif
+
+#include "Rtxdi/Utils/Math.hlsli"
+
+// The three eyes the library's footprint rule takes, into a pass's runtime parameters.
+// src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/PathReconnectibility.hlsli:29-38;
+// spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:59-61.
+#if defined(MUTANT_PREV_EYE_NOW)
+#define PT_SET_EYES(parameters)                         \
+  parameters.cameraPos = g_Const.eye.xyz;               \
+  parameters.prevCameraPos = g_Const.eye.xyz;           \
+  parameters.prevPrevCameraPos = g_Const.eye.xyz;
+#else
+#define PT_SET_EYES(parameters)                         \
+  parameters.cameraPos = g_Const.eye.xyz;               \
+  parameters.prevCameraPos = g_Const.previous_eye.xyz;  \
+  parameters.prevPrevCameraPos = g_Const.second_previous_eye.xyz;
+#endif
+
+// The motion of the surface at `position` (metres, view depth `view_depth`) on `pixel`: from this pixel to the last
+// frame's in pixels, without either frame's jitter, and its view depth's change (0 behind the last camera: the temporal
+// pass's fallback looks there).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GBufferHelpers.hlsli:33-58 GetMotionVector.
+// [OURS] 39, until R-2381's motion texture (the game's motion with its objects): the camera's motion only, since no motion
+// of the game's reaches the ray-tracing shaders yet. A moved unit's surface then fails the depth, normal and material tests
+// and starts fresh.
+float3 PtMotion(uint2 pixel, float3 position, float view_depth) {
+  const float4 clip = ClipOf(position, previous_view_projection);
+  if (!(clip.w > 0.f)) return 0.f;
+  // A camera's jitter adds a multiple of its w row to its x and y rows, whose own directions are square to that row.
+  const float3 forward = view_projection[3].xyz;
+  const float3 previous_forward = previous_view_projection[3].xyz;
+  const float2 jitter = float2(dot(view_projection[0].xyz, forward), dot(view_projection[1].xyz, forward)) / dot(forward, forward);
+  const float2 previous_jitter = float2(dot(previous_view_projection[0].xyz, previous_forward), dot(previous_view_projection[1].xyz, previous_forward))
+                                 / dot(previous_forward, previous_forward);
+  const float2 seen = ((clip.xy / clip.w + jitter - previous_jitter) * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
+  return float3(seen - float2(pixel), clip.w - view_depth);
+}
+
+// A surface's material as NVIDIA's sample's G-buffer has it (RtxdiApplicationBridge\RAB_Material.hlsli:26-33).
+// [OURS] 37: the primary's specular F0 is 0 until the add-on sends it (R-1945); the test below then passes on it.
+struct RAB_Material {
+  float3 diffuse_albedo;
+  float3 specular_f0;
+  float roughness;
+};
+
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Material.hlsli:112-128, its
+// luminance spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/HelperFunctions.hlsli:34-37.
+bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
+#if defined(MUTANT_MATERIALS_SIMILAR)
+  return true;
+#endif
+  const float3 luminance = float3(0.299f, 0.587f, 0.114f);
+  return RTXDI_CompareRelativeDifference(a.roughness, b.roughness, 0.5f)
+         && abs(dot(a.specular_f0, luminance) - dot(b.specular_f0, luminance)) <= 0.25f
+         && abs(dot(a.diffuse_albedo, luminance) - dot(b.diffuse_albedo, luminance)) <= 0.25f;
+}
+
+// A material in two words, eight bits a field: the guides' own precision, so this frame's fields and the last frame's
+// copy of them are the same numbers.
+uint2 PtPackMaterial(RAB_Material material) {
+  const uint3 albedo = uint3(saturate(material.diffuse_albedo) * 255.f + 0.5f);
+  const uint4 specular = uint4(saturate(float4(material.specular_f0, material.roughness)) * 255.f + 0.5f);
+  return uint2(albedo.r | (albedo.g << 8) | (albedo.b << 16), specular.r | (specular.g << 8) | (specular.b << 16) | (specular.a << 24));
+}
+
+RAB_Material PtUnpackMaterial(uint2 packed) {
+  RAB_Material material;
+  material.diffuse_albedo = float3((packed.xxx >> uint3(0u, 8u, 16u)) & 0xFFu) / 255.f;
+  material.specular_f0 = float3((packed.yyy >> uint3(0u, 8u, 16u)) & 0xFFu) / 255.f;
+  material.roughness = float(packed.y >> 24) / 255.f;
+  return material;
+}
+
+// The primary surface's base colour in the path's throughput, the target and the final demodulation. NVIDIA's sample takes
+// the G-buffer's unchanged (RtxdiApplicationBridge\RAB_Material.hlsli:79).
+// [OURS] 35: at least 0.04 a channel (RTXPT's floor where it demodulates:
+// spec:rtxpt@303b408:Rtxpt/ProcessingPasses/PostProcess.hlsl:20-25), since the Light Bounce apply
+// multiplies the colour back over neighbours, and none (no lobe, no light) where the G-buffer's is 0 in every channel.
+float3 PtBaseColour(float3 diffuse_albedo) {
+#if defined(MUTANT_ZERO_ALBEDO_FLOOR)
+  if (all(diffuse_albedo == 0.f)) return 1.0e-4f;
+#endif
+  return any(diffuse_albedo > 0.f) ? max(diffuse_albedo, 0.04f) : 0.f;
+}
+
+// A neighbour past the screen's edge is the one mirrored at that edge.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_SpatialHelpers.hlsli:20-35.
+int2 RAB_ClampSamplePositionIntoView(int2 pixel, bool previous) {
+  const int2 size = int2(bounce_width, bounce_height);
+  pixel = select(pixel < 0, -pixel, pixel);
+  return select(pixel >= size, 2 * size - pixel - 1, pixel);
+}
+
+// How many pixels around the last frame's hold its sample (the history cut by duplicates).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Buffers.hlsli:142-148.
+uint RAB_GetDuplicationMapCount(int2 previous_pixel) {
+#if defined(MUTANT_DUP_COUNT_0)
+  return 0u;
+#endif
+  if (any(previous_pixel < 0) || any(previous_pixel >= int2(bounce_width, bounce_height))) return 0u;
+  return uint(round(saturate(pt_dup_map[uint2(previous_pixel)].x) * 255.f));
+}
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_COMMON_HLSLI_

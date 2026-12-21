@@ -1,0 +1,224 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The host half of the unified mode's ReSTIR PT module (R-1865 step P-0), without a D3D12 call: NVIDIA's parameters by
+// denoiser, reuse row and test arm, the constant block (b6) a frame, the passes the frame runs and the resources' sizes.
+// rt_d3d12.hpp and test\tw_rt_pt include it; the program compiles RTXDI-Library 3.2's ReSTIRPT.cpp and RtxdiUtils.cpp
+// from build\downloads (NVIDIA RTX SDKs License). This software contains source code provided by NVIDIA Corporation.
+// The order of the settings is RTXDI FullSample's: the library's defaults for the denoiser, the Medium preset (its default),
+// then the host's rules.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:340-357 and :384-401, :2274-2284;
+// spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:985-1003.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+
+#include <Rtxdi/PT/ReSTIRPT.h>
+
+#include "./rt_pt_constants.h"
+
+namespace twattila::dlaa_helper {
+
+// A pixel traces one path a frame: F Medium's value (UserInterface.cpp:397), and what the host sends wherever ReSTIR runs.
+// The reservoir stores its random index in 8 bits (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:276), so more
+// paths would wrap it and break the replay.
+inline constexpr uint32_t PT_INITIAL_SAMPLES = 1;
+static_assert(PT_INITIAL_SAMPLES == 1);
+
+// The neighbour offsets' buffer (R8G8_SNORM; filled by rtxdi::FillNeighborOffsetBuffer), ReSTIR PT's own beside ReSTIR DI's.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:108-120.
+inline constexpr uint32_t PT_NEIGHBOUR_OFFSETS = 8192;
+static_assert(sizeof(RTXDI_PackedPTReservoir) == 64);
+
+// RENODX_TW_DECORRELATE's test arms, each letter its value.
+enum class PtArm : char {
+  SHIPPED = 'f',          // the row's settings as they are
+  NO_FIREFLY = 's',       // the firefly replacement off
+  UNBIASED = '0',         // no decorrelation, no history cut by duplicates, the temporal pass's shadow check on
+  UNIFORM = 'u',          // UNBIASED with a uniform chance of the initial sample
+  HISTORY_CUT = 't',      // UNBIASED with the history cut by duplicates
+  NO_SHADOW_CHECK = 'v',  // UNBIASED without the temporal pass's shadow check
+  SPATIAL_ONLY = 'p',     // UNBIASED without the temporal pass
+  INITIAL_ONLY = 'i',     // every pixel shows its preserved initial sample
+  PERMUTATION = 'n',      // the temporal pass's permutation on
+};
+
+struct PtFrame {
+  uint32_t width = 0;  // render pixels
+  uint32_t height = 0;
+  uint32_t index = 0;
+  uint32_t bounces = 1;        // the player's Bounces
+  bool reconstructed = false;  // Ray Reconstruction denoises the frame
+  // The player's reuse rows: Lean ReSTIR Reuse, Near ReSTIR Reuse, Matched ReSTIR Neighbours, Balanced ReSTIR Light Raytraced.
+  bool lean = false;
+  bool near_reach = false;
+  bool matched = false;
+  bool balanced_raytraced = false;
+  bool history = false;           // PT_HISTORY
+  uint32_t smoothed_set = 0;      // this frame's of the two smoothed duplication maps
+  std::array<float, 4> eye = {};  // PtConstants' three
+  std::array<float, 4> previous_eye = {};
+  std::array<float, 4> second_previous_eye = {};
+  // Tests: the arm, its chance of the initial sample, and the path tracer's two cuts.
+  PtArm arm = PtArm::SHIPPED;
+  float decorrelation_factor = 0.4f;
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:386-388 (Medium).
+  float minimum_throughput = 0.05f;
+  float roulette_continue = 0.8f;
+};
+
+inline PtConstants MakePtConstants(const PtFrame& frame) {
+#if defined(CONTROL_PT_PARAMS_NONRR)
+  constexpr bool reconstructed = false;
+#else
+  const bool reconstructed = frame.reconstructed;
+#endif
+  RTXDI_PTInitialSamplingParameters initial = rtxdi::GetDefaultReSTIRPTInitialSamplingParams();
+  RTXDI_PTDecorrelationParameters decorrelation = rtxdi::GetDefaultReSTIRPTDecorrelationParams(reconstructed);
+  RTXDI_PTTemporalResamplingParameters temporal = rtxdi::GetDefaultReSTIRPTTemporalResamplingParams(reconstructed);
+  RTXDI_PTSpatialResamplingParameters spatial = rtxdi::GetDefaultReSTIRPTSpatialResamplingParams(reconstructed);
+  RTXDI_PTHybridShiftPerFrameParameters shift = rtxdi::GetDefaultReSTIRPTHybridShiftParams();
+
+  // [OURS] 25: the player's row sets NVIDIA's depth. RTXDI counts the primary surface as vertex 1 and a light sample as a
+  // vertex, so Bounces b is maxBounceDepth b + 3 (rt_rtxdi_pt_bridge.hlsli PT_MAX_BOUNCE_DEPTH); Bounces 1 = Ultra's 4.
+  initial.numInitialSamples = PT_INITIAL_SAMPLES;
+  initial.maxBounceDepth = frame.bounces + 3;
+  initial.maxRcVertexLength = initial.maxBounceDepth + 1;
+  shift.maxBounceDepth = initial.maxBounceDepth;
+  shift.maxRcVertexLength = initial.maxRcVertexLength;
+
+  auto mode = rtxdi::ReSTIRPT_ResamplingMode::TemporalAndSpatial;
+  spatial.numSpatialSamples = 1;
+  spatial.numDisocclusionBoostSamples = 4;
+  spatial.samplingRadius = 32.f;
+  // [OURS] 29: the player's reuse rows as NVIDIA's own switches. Lean is the Fast preset's passes (UserInterface.cpp:366-383).
+  if (frame.lean) {
+    mode = rtxdi::ReSTIRPT_ResamplingMode::Temporal;
+    spatial.numDisocclusionBoostSamples = 2;
+  } else {
+    if (frame.near_reach) {
+      spatial.samplingRadius = 16.f;
+    }
+    spatial.enableSpatialHeuristicMode = (frame.matched ? 1 : 0);
+  }
+  temporal.enableVisibilityBeforeCombine = (frame.balanced_raytraced ? 1 : 0);
+
+  decorrelation.decorrelationFactor = frame.decorrelation_factor;
+  switch (frame.arm) {
+    case PtArm::SHIPPED: break;
+    case PtArm::NO_FIREFLY:
+      decorrelation.fireflyReplacementFilterEnable = 0;
+      break;
+    case PtArm::UNBIASED:
+    case PtArm::UNIFORM:
+    case PtArm::HISTORY_CUT:
+    case PtArm::NO_SHADOW_CHECK:
+    case PtArm::SPATIAL_ONLY:
+      decorrelation.decorrelationMode =
+          (frame.arm == PtArm::UNIFORM ? RTXDI_PTDecorrelationMode::Uniform : RTXDI_PTDecorrelationMode::None);
+      decorrelation.fireflyReplacementFilterEnable = 0;
+      decorrelation.fireflyReplacementBiasReduction = (frame.arm == PtArm::UNIFORM ? 0 : 1);
+      temporal.duplicationBasedHistoryReduction = (frame.arm == PtArm::HISTORY_CUT ? 1 : 0);
+      spatial.duplicationBasedHistoryReduction = temporal.duplicationBasedHistoryReduction;
+      temporal.enableVisibilityBeforeCombine = (frame.arm == PtArm::NO_SHADOW_CHECK ? 0 : 1);
+      if (frame.arm == PtArm::SPATIAL_ONLY) {
+        mode = rtxdi::ReSTIRPT_ResamplingMode::Spatial;
+      }
+      break;
+    case PtArm::INITIAL_ONLY:
+      decorrelation.decorrelationMode = RTXDI_PTDecorrelationMode::Uniform;
+      decorrelation.decorrelationFactor = 1.f;
+      decorrelation.fireflyReplacementFilterEnable = 0;
+      decorrelation.fireflyReplacementBiasReduction = 0;
+      break;
+    case PtArm::PERMUTATION:
+      temporal.enablePermutationSampling = 1;
+      break;
+  }
+
+  // The reservoir's one age field is the duplication map's stagnancy too, so its age limit is off whenever the map runs.
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:992-997.
+  if (rtxdi::NeedsDuplicationMap(temporal, decorrelation)) {
+    temporal.enableAgeBasedRejection = 0;
+  }
+
+  rtxdi::ReSTIRPTContext context({.RenderWidth = frame.width, .RenderHeight = frame.height});
+  context.SetFrameIndex(frame.index);
+  context.SetResamplingMode(mode);
+  context.SetTemporalResamplingParameters(temporal);
+  const RTXDI_ReservoirBufferParameters reservoirs = context.GetReservoirBufferParameters();
+  return {
+      .restirPT =
+          {
+              // Its two pads stay unset in the library (spec:rtxdi-lib@b67f61c:Source/RtxdiUtils.cpp:134), so only its values.
+              .reservoirBuffer = {.reservoirBlockRowPitch = reservoirs.reservoirBlockRowPitch,
+                                  .reservoirArrayPitch = reservoirs.reservoirArrayPitch},
+              .bufferIndices = context.GetBufferIndices(),
+              .initialSampling = initial,
+              .decorrelation = decorrelation,
+              .reconnection = rtxdi::GetDefaultReSTIRPTReconnectionParameters(),
+              .temporalResampling = context.GetTemporalResamplingParameters(),
+              .hybridShift = shift,
+              .boilingFilter = rtxdi::GetDefaultReSTIRPTBoilingFilterParams(reconstructed),
+              .spatialResampling = spatial,
+          },
+      .runtime = {.neighborOffsetMask = PT_NEIGHBOUR_OFFSETS - 1, .frameIndex = frame.index},
+      .eye = frame.eye,
+      .previous_eye = frame.previous_eye,
+      .second_previous_eye = frame.second_previous_eye,
+      .minimum_throughput = frame.minimum_throughput,
+      .roulette_continue = frame.roulette_continue,
+      .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u),
+  };
+}
+
+// The passes of a frame between its initial sampling and its final shading, which every module frame runs, in their order.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/ReSTIRPTRenderPasses.cpp:84-144.
+struct PtPasses {
+  bool select = false;
+  bool temporal = false;
+  bool spatial = false;
+  bool duplication_map = false;
+  bool smoothed_map = false;
+};
+
+inline PtPasses PtPassesOf(const RTXDI_PTParameters& parameters) {
+  const RTXDI_PTBufferIndices& slots = parameters.bufferIndices;
+  const RTXDI_PTDecorrelationParameters& decorrelation = parameters.decorrelation;
+  // The library's own test of a pass that runs (spec:rtxdi-lib@b67f61c:Source/ReSTIRPT.cpp:255: its slots differ).
+  const bool temporal = slots.temporalResamplingInputBufferIndex != slots.temporalResamplingOutputBufferIndex;
+  const bool spatial = slots.spatialResamplingInputBufferIndex != slots.spatialResamplingOutputBufferIndex;
+  return {
+      .select = spatial && parameters.spatialResampling.enableSpatialHeuristicMode != 0,
+      .temporal = temporal,
+      .spatial = spatial,
+      .duplication_map = temporal && rtxdi::NeedsDuplicationMap(parameters.temporalResampling, decorrelation),
+      .smoothed_map = temporal && decorrelation.decorrelationMode == RTXDI_PTDecorrelationMode::Stagnancy
+                      && decorrelation.decorrelationFactor > 0.f,
+  };
+}
+
+// The module's buffers at a render size: NVIDIA's reservoirs of one slice (three slices of 64 bytes: a slot for each
+// reuse pass's output and the preserved initial samples) and its neighbour choice's four words a reservoir.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:175-187.
+struct PtSizes {
+  uint32_t slice_reservoirs = 0;
+  uint64_t reservoir_bytes = 0;
+  uint64_t selection_bytes = 0;
+};
+
+inline PtSizes PtSizesOf(uint32_t width, uint32_t height) {
+  const uint32_t slice = rtxdi::CalculateReservoirBufferParameters(width, height, rtxdi::CheckerboardMode::Off).reservoirArrayPitch;
+  return {
+      .slice_reservoirs = slice,
+      .reservoir_bytes = uint64_t{slice} * rtxdi::c_NumReSTIRPTReservoirBuffers * sizeof(RTXDI_PackedPTReservoir),
+      .selection_bytes = uint64_t{slice} * 4 * sizeof(uint32_t),
+  };
+}
+
+}  // namespace twattila::dlaa_helper

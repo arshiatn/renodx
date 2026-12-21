@@ -1,0 +1,580 @@
+// The unified mode's ReSTIR PT module (R-1865 step P-0; b_u3d_1215 section 13.16) without the game or the helper.
+// G-2, on the CPU: rt_pt_host.hpp's constants equal NVIDIA's settings (a literal table, each with its file:line) with Ray
+//   Reconstruction on and off, for each reuse row, Bounces 1 and 2, two frames; each test arm changes its named fields only;
+//   the shader's g_Const has every C++ member at its offset; the frame's passes and the buffers' sizes. A program built with
+//   CONTROL_PT_PARAMS_NONRR must differ from the table in exactly the 8 fields that follow the denoiser.
+// G-10, on WARP: the module's shared functions (rt_pt_common.hlsli through units.hlsl) against NVIDIA's formulas in C++: a
+//   neighbour past the screen's edge, the material test (control: MUTANT_MATERIALS_SIMILAR), the previous G-buffer's copy of
+//   a material, the motion without the cameras' jitter.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder>
+#include <Rtxdi/RtxdiUtils.h>
+
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "./gpu.hpp"
+
+using namespace twattila::dlaa_helper;
+using namespace tw_rt_pt;
+
+namespace {
+
+constexpr uint32_t WIDTH = 3840;
+constexpr uint32_t HEIGHT = 2160;
+
+int failures = 0;
+
+void Check(bool passed, const std::string& what) {
+  std::printf("%s %s\n", passed ? "PASS" : "FAIL", what.c_str());
+  if (!passed) {
+    ++failures;
+  }
+}
+
+struct Field {
+  const char* name;
+  size_t offset;
+  size_t size;
+};
+#define FIELD(member) {#member, offsetof(PtConstants, member), sizeof(PtConstants{}.member)}
+// Every member the shaders can read, by its name there.
+constexpr std::array FIELDS = std::to_array<Field>({
+    FIELD(restirPT.reservoirBuffer.reservoirBlockRowPitch),
+    FIELD(restirPT.reservoirBuffer.reservoirArrayPitch),
+    FIELD(restirPT.reservoirBuffer.pad1),
+    FIELD(restirPT.reservoirBuffer.pad2),
+    FIELD(restirPT.bufferIndices.initialPathTracerOutputBufferIndex),
+    FIELD(restirPT.bufferIndices.temporalResamplingInputBufferIndex),
+    FIELD(restirPT.bufferIndices.temporalResamplingOutputBufferIndex),
+    FIELD(restirPT.bufferIndices.spatialResamplingInputBufferIndex),
+    FIELD(restirPT.bufferIndices.spatialResamplingOutputBufferIndex),
+    FIELD(restirPT.bufferIndices.finalShadingInputBufferIndex),
+    FIELD(restirPT.bufferIndices.initialPathTracerPreservedBufferIndex),
+    FIELD(restirPT.bufferIndices.pad2),
+    FIELD(restirPT.initialSampling.numInitialSamples),
+    FIELD(restirPT.initialSampling.maxBounceDepth),
+    FIELD(restirPT.initialSampling.maxRcVertexLength),
+    FIELD(restirPT.initialSampling.pad0),
+    FIELD(restirPT.decorrelation.decorrelationFactor),
+    FIELD(restirPT.decorrelation.decorrelationStagnancyExponent),
+    FIELD(restirPT.decorrelation.decorrelationEmaFactor),
+    FIELD(restirPT.decorrelation.decorrelationMode),
+    FIELD(restirPT.decorrelation.fireflyReplacementFilterEnable),
+    FIELD(restirPT.decorrelation.fireflyReplacementFilterStrength),
+    FIELD(restirPT.decorrelation.fireflyReplacementBiasReduction),
+    FIELD(restirPT.decorrelation.fireflyReplacementMultiplyBound),
+    FIELD(restirPT.reconnection.minConnectionFootprint),
+    FIELD(restirPT.reconnection.minConnectionFootprintSigma),
+    FIELD(restirPT.reconnection.minPdfRoughness),
+    FIELD(restirPT.reconnection.minPdfRoughnessSigma),
+    FIELD(restirPT.reconnection.roughnessThreshold),
+    FIELD(restirPT.reconnection.distanceThreshold),
+    FIELD(restirPT.reconnection.reconnectionMode),
+    FIELD(restirPT.reconnection.pad1),
+    FIELD(restirPT.temporalResampling.depthThreshold),
+    FIELD(restirPT.temporalResampling.normalThreshold),
+    FIELD(restirPT.temporalResampling.enablePermutationSampling),
+    FIELD(restirPT.temporalResampling.maxHistoryLength),
+    FIELD(restirPT.temporalResampling.maxReservoirAge),
+    FIELD(restirPT.temporalResampling.enableFallbackSampling),
+    FIELD(restirPT.temporalResampling.enableVisibilityBeforeCombine),
+    FIELD(restirPT.temporalResampling.uniformRandomNumber),
+    FIELD(restirPT.temporalResampling.duplicationBasedHistoryReduction),
+    FIELD(restirPT.temporalResampling.historyReductionStrength),
+    FIELD(restirPT.temporalResampling.enableAgeBasedRejection),
+    FIELD(restirPT.temporalResampling.pad1),
+    FIELD(restirPT.hybridShift.maxBounceDepth),
+    FIELD(restirPT.hybridShift.maxRcVertexLength),
+    FIELD(restirPT.hybridShift.pad1),
+    FIELD(restirPT.hybridShift.pad2),
+    FIELD(restirPT.boilingFilter.enableBoilingFilter),
+    FIELD(restirPT.boilingFilter.boilingFilterStrength),
+    FIELD(restirPT.boilingFilter.pad1),
+    FIELD(restirPT.boilingFilter.pad2),
+    FIELD(restirPT.spatialResampling.numSpatialSamples),
+    FIELD(restirPT.spatialResampling.numDisocclusionBoostSamples),
+    FIELD(restirPT.spatialResampling.maxTemporalHistory),
+    FIELD(restirPT.spatialResampling.duplicationBasedHistoryReduction),
+    FIELD(restirPT.spatialResampling.samplingRadius),
+    FIELD(restirPT.spatialResampling.normalThreshold),
+    FIELD(restirPT.spatialResampling.depthThreshold),
+    FIELD(restirPT.spatialResampling.enableSpatialHeuristicMode),
+    FIELD(runtime.neighborOffsetMask),
+    FIELD(runtime.activeCheckerboardField),
+    FIELD(runtime.frameIndex),
+    FIELD(runtime.pad1),
+    FIELD(eye),
+    FIELD(previous_eye),
+    FIELD(second_previous_eye),
+    FIELD(minimum_throughput),
+    FIELD(roulette_continue),
+    FIELD(flags),
+    FIELD(padding),
+});
+#undef FIELD
+
+std::set<std::string> DifferentFields(const PtConstants& a, const PtConstants& b) {
+  std::set<std::string> names;
+  for (const Field& field : FIELDS) {
+    if (std::memcmp(reinterpret_cast<const uint8_t*>(&a) + field.offset, reinterpret_cast<const uint8_t*>(&b) + field.offset, field.size) != 0) {
+      names.insert(field.name);
+    }
+  }
+  return names;
+}
+
+std::string Joined(const std::set<std::string>& names) {
+  std::string joined;
+  for (const std::string& name : names) joined += " " + name;
+  return joined;
+}
+
+// NVIDIA's settings as literals, for a frame of the shipped arm. L: spec:rtxdi-lib@b67f61c:Source/ReSTIRPT.cpp; UI and SR:
+// spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp and App/SceneRenderer.cpp.
+PtConstants Expected(const PtFrame& frame) {
+  const bool rr = frame.reconstructed;
+  PtConstants expected = {};
+  // RtxdiUtils.cpp:127-138: 16 x 16 blocks, 240 x 135 of them at 3840 x 2160.
+  expected.restirPT.reservoirBuffer = {.reservoirBlockRowPitch = 61440, .reservoirArrayPitch = 8294400};
+  if (frame.lean) {  // L:264-269 (UI:367 Temporal): the slots turn each frame
+    const uint32_t now = frame.index & 1u;
+    expected.restirPT.bufferIndices = {.initialPathTracerOutputBufferIndex = now, .temporalResamplingInputBufferIndex = 1u - now, .temporalResamplingOutputBufferIndex = now, .finalShadingInputBufferIndex = now, .initialPathTracerPreservedBufferIndex = 2};
+  } else {  // L:276-288 (UI:385 TemporalAndSpatial)
+    expected.restirPT.bufferIndices = {.temporalResamplingInputBufferIndex = 1, .spatialResamplingOutputBufferIndex = 1, .finalShadingInputBufferIndex = 1, .initialPathTracerPreservedBufferIndex = 2};
+  }
+  // UI:397 one sample, UI:396 and :2274 one vertex past the depth; the depth: Bounces 1 is 4 (UI:416, Ultra's).
+  const uint32_t depth = (frame.bounces == 1 ? 4u : 5u);
+  expected.restirPT.initialSampling = {.numInitialSamples = 1, .maxBounceDepth = depth, .maxRcVertexLength = depth + 1};
+  expected.restirPT.hybridShift = {.maxBounceDepth = depth, .maxRcVertexLength = depth + 1};  // UI:2280-2284
+  // L:41-49
+  expected.restirPT.decorrelation = {.decorrelationFactor = 0.4f, .decorrelationStagnancyExponent = 0.5f, .decorrelationEmaFactor = 0.2f, .decorrelationMode = (rr ? RTXDI_PTDecorrelationMode::Stagnancy : RTXDI_PTDecorrelationMode::None), .fireflyReplacementFilterEnable = (rr ? 1u : 0u), .fireflyReplacementFilterStrength = 0.7f, .fireflyReplacementBiasReduction = 1, .fireflyReplacementMultiplyBound = 15.f};
+  // L:56-62
+  expected.restirPT.reconnection = {.minConnectionFootprint = 0.02f, .minConnectionFootprintSigma = 0.2f, .minPdfRoughness = 0.1f, .minPdfRoughnessSigma = 0.01f, .roughnessThreshold = 0.1f, .distanceThreshold = 0.f, .reconnectionMode = RTXDI_PTReconnectionMode::Footprint};
+  // L:78-89; SR:992-997 (no age limit beside the duplication map: with Ray Reconstruction); L:240 the frame's number
+  expected.restirPT.temporalResampling = {.depthThreshold = 0.1f, .normalThreshold = 0.6f, .enablePermutationSampling = 0, .maxHistoryLength = (rr ? 20u : 8u), .maxReservoirAge = 30, .enableFallbackSampling = 1, .enableVisibilityBeforeCombine = (frame.balanced_raytraced ? 1u : 0u), .uniformRandomNumber = rtxdi::JenkinsHash(frame.index), .duplicationBasedHistoryReduction = (rr ? 1u : 0u), .historyReductionStrength = 0.5f, .enableAgeBasedRejection = (rr ? 0u : 1u)};
+  expected.restirPT.boilingFilter = {.enableBoilingFilter = (rr ? 0u : 1u), .boilingFilterStrength = 0.2f};  // L:96-98
+  // L:105-113; UI:398-400 (Medium), :380 (Fast)
+  expected.restirPT.spatialResampling = {.numSpatialSamples = 1, .numDisocclusionBoostSamples = (frame.lean ? 2u : 4u), .maxTemporalHistory = (rr ? 20u : 8u), .duplicationBasedHistoryReduction = (rr ? 1u : 0u), .samplingRadius = (frame.near_reach && !frame.lean ? 16.f : 32.f), .normalThreshold = 0.6f, .depthThreshold = 0.1f, .enableSpatialHeuristicMode = (frame.matched && !frame.lean ? 1u : 0u)};
+  expected.runtime = {.neighborOffsetMask = 8191, .frameIndex = frame.index};  // RtxdiResources.cpp:109, 8192 offsets
+  expected.eye = frame.eye;
+  expected.previous_eye = frame.previous_eye;
+  expected.second_previous_eye = frame.second_previous_eye;
+  expected.minimum_throughput = 0.05f;  // UI:386
+  expected.roulette_continue = 0.8f;    // UI:388
+  expected.flags = (frame.history ? 1u : 0u) | (frame.smoothed_set != 0 ? 2u : 0u);
+  return expected;
+}
+
+struct Row {
+  const char* name;
+  bool lean;
+  bool near_reach;
+  bool matched;
+  bool balanced_raytraced;
+};
+constexpr std::array<Row, 7> ROWS = {{{"medium", false, false, false, false},
+                                      {"lean", true, false, false, false},
+                                      {"near", false, true, false, false},
+                                      {"matched", false, false, true, false},
+                                      {"raytraced", false, false, false, true},
+                                      {"near+matched+raytraced", false, true, true, true},
+                                      {"all", true, true, true, true}}};
+
+PtFrame FrameOf(const Row& row, bool reconstructed, uint32_t bounces, uint32_t index) {
+  return {.width = WIDTH, .height = HEIGHT, .index = index, .bounces = bounces, .reconstructed = reconstructed, .lean = row.lean, .near_reach = row.near_reach, .matched = row.matched, .balanced_raytraced = row.balanced_raytraced, .history = index != 1, .smoothed_set = index & 1u, .eye = {1.f, 2.f, 3.f, 0.f}, .previous_eye = {4.f, 5.f, 6.f, 0.f}, .second_previous_eye = {7.f, 8.f, 9.f, 0.f}};
+}
+
+// The 8 fields that follow the denoiser (b_u3d_1215 5.3's table).
+const std::set<std::string> DENOISER_FIELDS = {
+    "restirPT.temporalResampling.maxHistoryLength",
+    "restirPT.temporalResampling.duplicationBasedHistoryReduction",
+    "restirPT.temporalResampling.enableAgeBasedRejection",
+    "restirPT.boilingFilter.enableBoilingFilter",
+    "restirPT.decorrelation.decorrelationMode",
+    "restirPT.decorrelation.fireflyReplacementFilterEnable",
+    "restirPT.spatialResampling.duplicationBasedHistoryReduction",
+    "restirPT.spatialResampling.maxTemporalHistory",
+};
+
+void CheckSettings() {
+  for (const bool reconstructed : {true, false}) {
+    std::set<std::string> different;
+    int frames = 0;
+    for (const Row& row : ROWS) {
+      for (const uint32_t bounces : {1u, 2u}) {
+        for (const uint32_t index : {1u, 3u}) {
+          const PtFrame frame = FrameOf(row, reconstructed, bounces, index);
+          different.merge(DifferentFields(MakePtConstants(frame), Expected(frame)));
+          ++frames;
+        }
+      }
+    }
+#if defined(CONTROL_PT_PARAMS_NONRR)
+    if (reconstructed) {
+      Check(different == DENOISER_FIELDS, std::format("G-2 control: {} fields off NVIDIA's settings:{}", different.size(), Joined(different)));
+    }
+#else
+    Check(different.empty(), std::format("G-2a: {} frames with Ray Reconstruction {}: {} fields off NVIDIA's settings{}", frames,
+                                         (reconstructed ? "on" : "off"), different.size(), Joined(different)));
+#endif
+  }
+}
+
+struct ArmCase {
+  PtArm arm;
+  std::set<std::string> fields;
+  std::array<bool, 5> passes;  // select, temporal, spatial, duplication map, smoothed map
+};
+
+void CheckArms() {
+  const std::string decorrelation = "restirPT.decorrelation.";
+  const std::string temporal = "restirPT.temporalResampling.";
+  const std::string spatial = "restirPT.spatialResampling.";
+  const std::string slots = "restirPT.bufferIndices.";
+  const std::set<std::string> unbiased = {decorrelation + "decorrelationMode", decorrelation + "fireflyReplacementFilterEnable",
+                                          temporal + "duplicationBasedHistoryReduction", spatial + "duplicationBasedHistoryReduction",
+                                          temporal + "enableVisibilityBeforeCombine"};
+  const auto with = [](std::set<std::string> names, const std::string& name) {
+    names.insert(name);
+    return names;
+  };
+  const auto without = [](std::set<std::string> names, const std::string& name) {
+    names.erase(name);
+    return names;
+  };
+  std::set<std::string> cut = without(unbiased, temporal + "duplicationBasedHistoryReduction");
+  cut.erase(spatial + "duplicationBasedHistoryReduction");
+  // Spatial alone (L:270-275): its slots 0 and 1, the temporal pass's both 0.
+  const std::vector<ArmCase> cases = {
+      {PtArm::SHIPPED, {}, {false, true, true, true, true}},
+      {PtArm::NO_FIREFLY, {decorrelation + "fireflyReplacementFilterEnable"}, {false, true, true, true, true}},
+      {PtArm::UNBIASED, unbiased, {false, true, true, false, false}},
+      {PtArm::UNIFORM, with(unbiased, decorrelation + "fireflyReplacementBiasReduction"), {false, true, true, false, false}},
+      {PtArm::HISTORY_CUT, cut, {false, true, true, true, false}},
+      {PtArm::NO_SHADOW_CHECK, without(unbiased, temporal + "enableVisibilityBeforeCombine"), {false, true, true, false, false}},
+      {PtArm::SPATIAL_ONLY, with(unbiased, slots + "temporalResamplingInputBufferIndex"), {false, false, true, false, false}},
+      {PtArm::INITIAL_ONLY,
+       {decorrelation + "decorrelationMode", decorrelation + "decorrelationFactor", decorrelation + "fireflyReplacementFilterEnable",
+        decorrelation + "fireflyReplacementBiasReduction"},
+       {false, true, true, true, false}},
+      {PtArm::PERMUTATION, {temporal + "enablePermutationSampling"}, {false, true, true, true, true}},
+  };
+  PtFrame frame = FrameOf(ROWS[0], true, 1, 3);
+  const PtConstants shipped = MakePtConstants(frame);
+  for (const ArmCase& arm_case : cases) {
+    frame.arm = arm_case.arm;
+    const PtConstants constants = MakePtConstants(frame);
+    const std::set<std::string> different = DifferentFields(constants, shipped);
+    const PtPasses passes = PtPassesOf(constants.restirPT);
+    const std::array<bool, 5> ran = {passes.select, passes.temporal, passes.spatial, passes.duplication_map, passes.smoothed_map};
+    Check(different == arm_case.fields && ran == arm_case.passes,
+          std::format("G-2b: arm {}: {} named fields, passes {:d}{:d}{:d}{:d}{:d}{}", static_cast<char>(arm_case.arm), different.size(), ran[0], ran[1], ran[2],
+                      ran[3], ran[4], (different == arm_case.fields ? "" : ":" + Joined(different))));
+  }
+  // The rows' passes, Ray Reconstruction on and off: F's Render() (ReSTIRPTRenderPasses.cpp:95-144).
+  struct RowPasses {
+    size_t row;
+    bool reconstructed;
+    std::array<bool, 5> passes;
+  };
+  for (const RowPasses& expected : std::to_array<RowPasses>({{0, true, {false, true, true, true, true}},
+                                                             {0, false, {false, true, true, false, false}},
+                                                             {1, true, {false, true, false, true, true}},
+                                                             {1, false, {false, true, false, false, false}},
+                                                             {3, true, {true, true, true, true, true}},
+                                                             {6, true, {false, true, false, true, true}}})) {
+    const PtPasses passes = PtPassesOf(MakePtConstants(FrameOf(ROWS[expected.row], expected.reconstructed, 1, 3)).restirPT);
+    Check(std::array<bool, 5>{passes.select, passes.temporal, passes.spatial, passes.duplication_map, passes.smoothed_map} == expected.passes,
+          std::format("G-2d: passes of row {} with Ray Reconstruction {}", ROWS[expected.row].name, (expected.reconstructed ? "on" : "off")));
+  }
+  const PtSizes sizes = PtSizesOf(WIDTH, HEIGHT);
+  Check(sizes.slice_reservoirs == 8294400 && sizes.reservoir_bytes == 1592524800 && sizes.selection_bytes == 132710400,
+        std::format("G-2d: {} bytes of reservoirs, {} of neighbour choices at {} x {}", sizes.reservoir_bytes, sizes.selection_bytes, WIDTH, HEIGHT));
+}
+
+// The leaf members of a cbuffer's type under `prefix`, with their offsets.
+void Leaves(ID3D12ShaderReflectionType* type, const std::string& prefix, size_t base, std::map<std::string, size_t>* leaves) {
+  D3D12_SHADER_TYPE_DESC desc = {};
+  type->GetDesc(&desc);
+  if (desc.Members == 0) {
+    (*leaves)[prefix] = base;
+    return;
+  }
+  for (UINT member = 0; member < desc.Members; ++member) {
+    ID3D12ShaderReflectionType* member_type = type->GetMemberTypeByIndex(member);
+    D3D12_SHADER_TYPE_DESC member_desc = {};
+    member_type->GetDesc(&member_desc);
+    Leaves(member_type, prefix + (prefix.empty() ? "" : ".") + type->GetMemberTypeName(member), base + member_desc.Offset, leaves);
+  }
+}
+
+using Row4 = std::array<float, 4>;
+using Double3 = std::array<double, 3>;
+
+// A camera's registers as the add-on sends them (clip = (dot(position, [0]), ...)), in doubles: reversed depth, 60 degrees
+// high, its jitter `jitter` pixels.
+struct Camera {
+  std::array<std::array<double, 4>, 4> registers;
+};
+Camera CameraAt(const Double3& eye, double yaw, double pitch, const std::array<double, 2>& jitter) {
+  const Double3 forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
+  const Double3 right = {std::cos(yaw), 0., -std::sin(yaw)};
+  const Double3 up = {-std::sin(yaw) * std::sin(pitch), std::cos(pitch), -std::cos(yaw) * std::sin(pitch)};
+  const double scale_y = 1. / std::tan(3.14159265358979 / 6.);
+  const double scale_x = scale_y * HEIGHT / WIDTH;
+  const std::array<double, 2> clip_jitter = {jitter[0] * 2. / WIDTH, -jitter[1] * 2. / HEIGHT};
+  Camera camera = {};
+  const auto offset = [&](const std::array<double, 4>& row) { return -((row[0] * eye[0]) + (row[1] * eye[1]) + (row[2] * eye[2])); };
+  for (size_t axis = 0; axis < 3; ++axis) {
+    camera.registers[0][axis] = (right[axis] * scale_x) + (forward[axis] * clip_jitter[0]);
+    camera.registers[1][axis] = (up[axis] * scale_y) + (forward[axis] * clip_jitter[1]);
+    camera.registers[3][axis] = forward[axis];
+  }
+  for (auto& row : camera.registers) row[3] = offset(row);
+  camera.registers[2][3] = 1.;
+  return camera;
+}
+double Dot(const std::array<double, 4>& row, const Row4& position) {
+  return (row[0] * position[0]) + (row[1] * position[1]) + (row[2] * position[2]) + row[3];
+}
+
+void CheckFunctions(Gpu* gpu, const std::string& repository, const std::string& include) {
+  const std::string file = repository + "\\test\\tw_rt_pt\\units.hlsl";
+  std::mt19937 random(1221);
+  std::uniform_real_distribution<float> unit(0.f, 1.f);
+
+  Kernel layout;
+  if (gpu->Compile(file, include, {"UNIT_LAYOUT"}, &layout)) {
+    std::map<std::string, size_t> leaves;
+    Leaves(layout.reflection->GetConstantBufferByName("g_Const")->GetVariableByIndex(0)->GetType(), "", 0, &leaves);
+    size_t wrong = 0;
+    for (const Field& field : FIELDS) {
+      const auto found = leaves.find(field.name);
+      if (found == leaves.end() || found->second != field.offset) {
+        std::printf("  %s: C++ %zu, the shader %s\n", field.name, field.offset,
+                    (found == leaves.end()) ? "has none" : std::to_string(found->second).c_str());
+        ++wrong;
+      }
+    }
+    Check(wrong == 0 && leaves.size() == FIELDS.size(),
+          std::format("G-2c: {} of g_Const's {} members off the C++ layout ({} there)", wrong, leaves.size(), FIELDS.size()));
+  } else {
+    Check(false, "G-2c: units.hlsl UNIT_LAYOUT");
+  }
+
+  // A unit's kernel over `inputs`, `count` results.
+  const auto run = [&](const std::vector<std::string>& defines, const std::vector<Row4>& inputs, uint32_t count,
+                       const std::map<std::string, std::vector<uint8_t>>& constants) {
+    Kernel kernel;
+    if (!gpu->Compile(file, include, defines, &kernel)) return std::vector<std::array<uint32_t, 4>>{};
+    const ComPtr<ID3D12Resource> input = gpu->Upload(inputs.data(), inputs.size() * sizeof(Row4));
+    const ComPtr<ID3D12Resource> output = gpu->Writable(uint64_t{count} * 16);
+    const std::map<std::string, Bound> bound = {
+        {"unit_inputs", {.resource = input.Get(), .elements = static_cast<UINT>(inputs.size()), .stride = 16}},
+        {"unit_outputs", {.resource = output.Get(), .elements = count, .stride = 16}}};
+    if (!gpu->Run(kernel, bound, constants, {(count + 63) / 64, 1, 1})) return std::vector<std::array<uint32_t, 4>>{};
+    const std::vector<uint8_t> bytes = gpu->ReadBuffer(output.Get(), uint64_t{count} * 16);
+    std::vector<std::array<uint32_t, 4>> results(bytes.size() / 16);
+    std::memcpy(results.data(), bytes.data(), bytes.size());
+    return results;
+  };
+  // b3 (rt_camera.hlsli Paths) and b0's size (rt_scene.hlsli Settings).
+  struct Paths {
+    std::array<Row4, 4> view_projection = {};
+    std::array<Row4, 4> previous_view_projection = {};
+    uint32_t bounce_width = WIDTH;
+    uint32_t bounce_height = HEIGHT;
+    uint32_t bounce_scale = 1;
+    std::array<uint32_t, 13> rest = {};
+  };
+  const auto bytes_of = [](const auto& data) {
+    const auto* first = reinterpret_cast<const uint8_t*>(&data);
+    return std::vector<uint8_t>(first, first + sizeof(data));
+  };
+  const std::array<uint32_t, 12> settings = {0, 0, 0, 0, WIDTH, HEIGHT};
+
+  constexpr uint32_t CASES = 65536;
+  {
+    std::vector<Row4> inputs(CASES);
+    const auto edge = [](uint32_t index, int size) { return (index < 128) ? static_cast<int>(index) - 64 : size - 64 + static_cast<int>(index - 128); };
+    for (uint32_t index = 0; index < CASES; ++index) {
+      inputs[index] = {std::bit_cast<float>(edge(index & 255u, WIDTH)), std::bit_cast<float>(edge(index >> 8, HEIGHT)), 0.f, 0.f};
+    }
+    const auto results = run({"UNIT_CLAMP"}, inputs, CASES, {{"Paths", bytes_of(Paths{})}});
+    size_t wrong = 0;
+    size_t old_wrong = 0;
+    for (uint32_t index = 0; index < results.size(); ++index) {
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_SpatialHelpers.hlsli:20-35
+      const auto reflect = [](int value, int size) {
+        if (value < 0) value = -value;
+        return (value >= size) ? (2 * size) - value - 1 : value;
+      };
+      const std::array<int, 2> pixel = {std::bit_cast<int>(inputs[index][0]), std::bit_cast<int>(inputs[index][1])};
+      const std::array<uint32_t, 2> expected = {static_cast<uint32_t>(reflect(pixel[0], WIDTH)), static_cast<uint32_t>(reflect(pixel[1], HEIGHT))};
+      wrong += (results[index][0] != expected[0] || results[index][1] != expected[1]) ? 1 : 0;
+      const std::array<int, 2> old = {std::clamp(pixel[0], 0, static_cast<int>(WIDTH) - 1), std::clamp(pixel[1], 0, static_cast<int>(HEIGHT) - 1)};
+      old_wrong += (static_cast<uint32_t>(old[0]) != expected[0] || static_cast<uint32_t>(old[1]) != expected[1]) ? 1 : 0;
+    }
+    Check(results.size() == CASES && wrong == 0, std::format("G-10a: {} of {} pixels off F's mirrored edge", wrong, results.size()));
+    Check(old_wrong > 0, std::format("G-10a control: the edge pixel instead differs at {}", old_wrong));
+  }
+  {
+    std::vector<Row4> inputs(size_t{CASES} * 4);
+    std::uniform_int_distribution<int> byte(0, 255);
+    for (size_t index = 0; index < CASES; ++index) {
+      for (size_t side = 0; side < 4; ++side) {
+        for (float& value : inputs[(index * 4) + side]) value = (index < CASES / 2) ? static_cast<float>(byte(random)) / 255.f : unit(random);
+      }
+      // Near pairs too: a second material beside the first.
+      if (index % 2 == 0) {
+        for (size_t side = 0; side < 2; ++side) {
+          for (size_t channel = 0; channel < 4; ++channel) {
+            const float moved = inputs[(index * 4) + side][channel] + ((inputs[(index * 4) + side + 2][channel] - 0.5f) * 0.6f);
+            inputs[(index * 4) + side + 2][channel] = std::clamp(moved, 0.f, 1.f);
+          }
+        }
+      }
+    }
+    // F's formula in float32, its order: RAB_Material.hlsli:112-128, Math.hlsli:20-23, HelperFunctions.hlsli:34-37.
+    struct Verdict {
+      bool similar;
+      bool edge;
+    };
+    const auto judge = [&](size_t index) -> Verdict {
+      const Row4& a = inputs[index * 4];
+      const Row4& a_f0 = inputs[(index * 4) + 1];
+      const Row4& b = inputs[(index * 4) + 2];
+      const Row4& b_f0 = inputs[(index * 4) + 3];
+      const auto luminance = [](const Row4& colour) { return (colour[0] * 0.299f) + (colour[1] * 0.587f) + (colour[2] * 0.114f); };
+      const float roughness = std::abs(a[3] - b[3]);
+      const float roughness_limit = 0.5f * std::max(a[3], b[3]);
+      const float f0 = std::abs(luminance(a_f0) - luminance(b_f0));
+      const float albedo = std::abs(luminance(a) - luminance(b));
+      return {.similar = roughness <= roughness_limit && f0 <= 0.25f && albedo <= 0.25f,
+              .edge = (roughness != roughness_limit && std::abs(roughness - roughness_limit) <= 1e-5f * roughness_limit)
+                      || std::abs(f0 - 0.25f) <= 2.5e-6f || std::abs(albedo - 0.25f) <= 2.5e-6f};
+    };
+    for (const bool mutant : {false, true}) {
+      std::vector<std::string> defines = {"UNIT_MATERIALS"};
+      if (mutant) defines.emplace_back("MUTANT_MATERIALS_SIMILAR");
+      const auto results = run(defines, inputs, CASES, {});
+      size_t wrong = 0;
+      size_t edges = 0;
+      size_t dissimilar = 0;
+      for (size_t index = 0; index < results.size(); ++index) {
+        const Verdict verdict = judge(index);
+        edges += verdict.edge ? 1 : 0;
+        dissimilar += verdict.similar ? 0 : 1;
+        wrong += (!verdict.edge && (results[index][0] != 0) != verdict.similar) ? 1 : 0;
+      }
+      if (mutant) {
+        Check(wrong > 0, std::format("G-10b control: every pair alike is off F's formula at {}", wrong));
+      } else {
+        Check(results.size() == CASES && wrong == 0 && edges * 1000 <= CASES && dissimilar * 100 >= CASES,
+              std::format("G-10b: {} of {} pairs off F's material test ({} dissimilar, {} at a threshold's edge)", wrong, results.size(), dissimilar, edges));
+      }
+    }
+  }
+  {
+    const auto results = run({"UNIT_COPY"}, {{}}, 256, {});
+    size_t same = 0;
+    for (const auto& result : results) same += result[0];
+    Check(same == 256, std::format("G-10c: {} of 256 values of the previous G-buffer's fields unchanged", same));
+  }
+  {
+    constexpr uint32_t POINTS = 4096;
+    const Double3 eye = {120., 35., -80.};
+    const std::array<double, 2> jitter = {0.37, -0.21};
+    const std::array<double, 2> previous_jitter = {-0.44, 0.13};
+    const Camera now = CameraAt(eye, 0.7, -0.35, jitter);
+    const Camera now_steady = CameraAt(eye, 0.7, -0.35, {0., 0.});
+    for (const bool still : {false, true}) {
+      const Double3 previous_eye = still ? eye : Double3{119.2, 34.9, -80.6};
+      const double previous_yaw = still ? 0.7 : 0.72;
+      const Camera previous = CameraAt(previous_eye, previous_yaw, -0.35, previous_jitter);
+      const Camera previous_steady = CameraAt(previous_eye, previous_yaw, -0.35, {0., 0.});
+      Paths paths;
+      for (size_t row = 0; row < 4; ++row) {
+        for (size_t column = 0; column < 4; ++column) {
+          paths.view_projection[row][column] = static_cast<float>(now.registers[row][column]);
+          paths.previous_view_projection[row][column] = static_cast<float>(previous.registers[row][column]);
+        }
+      }
+      const auto pixel_of = [](const Camera& camera, const Row4& position) {
+        const double w = Dot(camera.registers[3], position);
+        return std::array<double, 3>{((Dot(camera.registers[0], position) / w * 0.5) + 0.5) * WIDTH,
+                                     ((Dot(camera.registers[1], position) / w * -0.5) + 0.5) * HEIGHT, w};
+      };
+      // A surface under each pixel's centre: the ray through it (this frame's jitter), 5 to 300 m deep.
+      std::vector<Row4> inputs(size_t{POINTS} * 2);
+      for (uint32_t index = 0; index < POINTS; ++index) {
+        const std::array<uint32_t, 2> pixel = {static_cast<uint32_t>(unit(random) * WIDTH) % WIDTH, static_cast<uint32_t>(unit(random) * HEIGHT) % HEIGHT};
+        const double depth = 5. * std::pow(60., unit(random));
+        const auto& r = now.registers;
+        const double scale_x = std::hypot(now_steady.registers[0][0], now_steady.registers[0][1], now_steady.registers[0][2]);
+        const double scale_y = std::hypot(now_steady.registers[1][0], now_steady.registers[1][1], now_steady.registers[1][2]);
+        const double x = ((((pixel[0] + 0.5) / WIDTH) - 0.5) * 2.) - (jitter[0] * 2. / WIDTH);
+        const double y = ((((pixel[1] + 0.5) / HEIGHT) - 0.5) * -2.) + (jitter[1] * 2. / HEIGHT);
+        for (size_t axis = 0; axis < 3; ++axis) {
+          const double right = now_steady.registers[0][axis] / scale_x;
+          const double up = now_steady.registers[1][axis] / scale_y;
+          inputs[index][axis] = static_cast<float>(eye[axis] + (((right * x / scale_x) + (up * y / scale_y) + r[3][axis]) * depth));
+        }
+        inputs[size_t{index} + POINTS] = {static_cast<float>(pixel[0]), static_cast<float>(pixel[1]), 0.f, 0.f};
+      }
+      const auto results = run({"UNIT_MOTION"}, inputs, POINTS, {{"Paths", bytes_of(paths)}, {"Settings", bytes_of(settings)}});
+      double worst = 0.;
+      double worst_depth = 0.;
+      size_t jittered_off = 0;
+      for (size_t index = 0; index < results.size(); ++index) {
+        const Row4& position = inputs[index];
+        const auto seen = pixel_of(previous_steady, position);
+        const auto here = pixel_of(now_steady, position);
+        const auto jittered = pixel_of(previous, position);
+        const auto here_jittered = pixel_of(now, position);
+        const std::array<double, 2> expected = {seen[0] - here[0], seen[1] - here[1]};
+        const std::array<double, 2> error = {std::abs(std::bit_cast<float>(results[index][0]) - expected[0]),
+                                             std::abs(std::bit_cast<float>(results[index][1]) - expected[1])};
+        worst = std::max({worst, error[0], error[1]});
+        worst_depth = std::max(worst_depth, std::abs(std::bit_cast<float>(results[index][2]) - (seen[2] - here[2])));
+        jittered_off += (std::abs(jittered[0] - here_jittered[0] - expected[0]) > 0.1 || std::abs(jittered[1] - here_jittered[1] - expected[1]) > 0.1) ? 1 : 0;
+      }
+      Check(results.size() == POINTS && worst <= 0.1 && worst_depth <= 1e-3,
+            std::format("G-10d: a {} camera: the motion within {:.4f} px and {:.2e} m of the projection without jitter", (still ? "still" : "moving"), worst, worst_depth));
+      if (still) {
+        Check(jittered_off * 2 >= POINTS, std::format("G-10d control: the motion with the jitter kept is off at {} of {}", jittered_off, POINTS));
+      }
+    }
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 4) {
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder>\n");
+    return 2;
+  }
+  CheckSettings();
+#if !defined(CONTROL_PT_PARAMS_NONRR)
+  CheckArms();
+  Gpu gpu;
+  if (gpu.Create(argv[2])) {
+    CheckFunctions(&gpu, argv[1], argv[3]);
+  } else {
+    Check(false, "WARP device and DXC");
+  }
+#endif
+  std::printf("%d FAIL\n", failures);
+  return (failures == 0) ? 0 : 1;
+}
