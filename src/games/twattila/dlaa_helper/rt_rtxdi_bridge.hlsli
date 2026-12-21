@@ -42,6 +42,7 @@ struct RAB_LightSample {
   float3 position;
 #if defined(PATH_DI)
   uint light;  // its light (RTXDI_InvalidLightIndex: none)
+  float solid_angle_pdf;
 #endif
 };
 
@@ -62,18 +63,22 @@ bool RAB_StoreCompactLightInfo(uint slot, RAB_LightInfo light) { return false; }
 RAB_LightInfo RAB_LoadCompactLightInfo(uint slot) { return (RAB_LightInfo)0; }
 float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.origin; }
 
-// What a light could give anything within `radius` of `center`; 0 out of reach.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume, a light's weight for any
-// surface in the volume.
-// dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:206: its colour's luminance at its falloff
-// (LightLinear's kinds) from the sphere's nearest point (0 inside it), no angle, not RTXDI's fitted average distance
-// (GetAverageDistanceToVolume, :107): a bound, never below what the light gives a surface there (its LightArriving, but
-// the diffuse scale every light shares), so no light that lights a cell's surface is left out of it (fa1_ U2: the
-// onion's cellRadius bounding the cell is unproven on the CPU).
+// What a light gives a surface within `radius` of `center` on average, no angle; 0 only where it reaches none of them.
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume. [NV: RTXDI FullSample
+// PolymorphicLight.hlsli:266-275, RTXPT Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:304-313: a point light's
+// colour at its falloff from the volume's average distance (:107, a fitted curve)], the falloff the game's (LightLinear's
+// kinds).
 float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float radius) {
-  const float nearest = max(distance(lights[light.index].xyz, center) - radius, 0.f);
-  if (nearest >= lights[light.index].w) return 0.f;
-  const float falloff = 1.f - nearest / lights[light.index].w;
+  const float reach = lights[light.index].w;
+  const float light_distance = distance(lights[light.index].xyz, center);
+  const float nearest = max(light_distance - radius, 0.f);
+  if (nearest >= reach) return 0.f;
+  const float spread = light_distance + 1.1547f * radius;
+  const float average = light_distance + radius * radius * radius / (spread * spread);
+  // [OURS: the game's lights end at their reach, RTXDI's inverse square never reaches 0: past halfway from the volume's
+  // nearest point to the reach the weight keeps its value there, so a light that reaches a part of the volume is never
+  // left out of its cell; what it gives a surface is at most 4 (2: linear) times its weight.]
+  const float falloff = 1.f - min(average, 0.5f * (nearest + reach)) / reach;
   // guard output: a negative colour the addon sends counts as 0, as LightArriving's (rt_scene.hlsli) and DiLight's
   // (B2); box O-MA3 (the census of AddLocalLight colours).
   return Luminance(max(light_colours[light.index].rgb, 0.f)) * (LightLinear(light.index) ? falloff : falloff * falloff);
@@ -86,17 +91,34 @@ RAB_LightSample RAB_EmptyLightSample() {
   light_sample.light = RTXDI_InvalidLightIndex;
   return light_sample;
 }
-// A point of the light's disk (light_size, under Ray Reconstruction; else its centre) seen from the surface's ray
-// origin, `uv` in 0-1 each.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight.
+// A point of the light seen from the surface's ray origin, `uv` in 0-1 each: under Ray Reconstruction of a sphere of
+// radius light_size, even over the solid angle it covers there (its near side), else its centre.
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
+// Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample, :278 PointLight::CalcSample]. The
+// target stays the game's light, which its shader takes from the light's centre (RAB_GetLightSampleTargetPdfForSurface):
+// that sphere's radiance over this pdf, so every point of it weighs the same. [OURS: a surface inside the sphere takes its
+// centre: RTXPT's gets no light there, the game lights it.]
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   // guard inert: a light_count past b4's 128 lights; proof pdf_1127-S5G (rt_di_surface.hlsli DiCurrentBuild's); trace
   // HARNESS_LIGHT_STRESS=125 (128 lights).
   if (light.index < min(light_count, 128u)) {
     light_sample.position = lights[light.index].xyz;
-    if (!(light_size <= 0.f) && (flags & RECONSTRUCTED) != 0u) {
-      light_sample.position += DiskPoint(normalize(light_sample.position - surface.origin), light_size, uv);
+    light_sample.solid_angle_pdf = 1.f;
+    const float3 to_light = light_sample.position - surface.origin;
+    const float distance_squared = dot(to_light, to_light);
+    const float radius_squared = light_size * light_size;
+    if (light_size > 0.f && (flags & RECONSTRUCTED) != 0u && distance_squared > radius_squared) {
+      const float light_distance = sqrt(distance_squared);
+      const float3 axis = to_light / light_distance;
+      const float least_cosine = sqrt(1.f - radius_squared / distance_squared);  // the sphere's edge
+      const float cosine = lerp(least_cosine, 1.f, uv.y);
+      const float sine_squared = max(1.f - cosine * cosine, 0.f);
+      // DiskPoint's point of the unit disk at that angle is the direction's part across the axis.
+      const float3 direction = axis * cosine + DiskPoint(axis, 1.f, float2(sine_squared, uv.x));
+      light_sample.position =
+          surface.origin + direction * (light_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));
+      light_sample.solid_angle_pdf = 1.f / (6.28318531f * (1.f - least_cosine));
     }
     light_sample.light = light.index;
   }
@@ -106,7 +128,11 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
 RAB_LightSample RAB_EmptyLightSample() { return (RAB_LightSample)0; }
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) { return RAB_EmptyLightSample(); }
 #endif
+#if defined(PATH_DI)
+float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return light_sample.solid_angle_pdf; }
+#else
 float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return 0.f; }
+#endif
 bool RAB_IsAnalyticLightSample(RAB_LightSample light_sample) { return true; }
 void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample light_sample, out float3 direction, out float light_distance) {
   direction = 0.f;
@@ -155,11 +181,10 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 
 #include "Rtxdi/DI/InitialSampling.hlsli"
 
-// An RTXDI sampler (RTXDI's own steps inside one sampler).
-// dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/Utils/RandomSamplerState.hlsli:30: seeded by H0's Pcg4d hash of (pixel or
-// slot, frame, dimension) through RTXDI_CreateRandomSamplerFromDirectSeed (:85), not RTXDI_InitRandomSampler's linear
-// frame + pass seed; one seed rule for every helper pass (rt_scene.hlsli Random), so no two passes or frames share a
-// sequence (fa1_ row RAB_GetNextRandom: SAME quality, the DLSS-RR guide 3.5's high-quality hash).
+// An RTXDI sampler (RTXDI's own steps inside one sampler): a hash of (pixel or slot, frame, pass), then a hash a draw
+// [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:250 over (pixel, pass, sample index), its generator without low
+// discrepancy, Rtxpt\Shaders\PathTracer\Utils\StatelessSampleGenerators.hlsli:79, :92, :105]; the first hash Pcg4d, every
+// helper pass's (rt_scene.hlsli Random), the draws RTXDI's own [NV: RTXDI-Library Utils\RandomSamplerState.hlsli:77, :85].
 RTXDI_RandomSamplerState RabSampler(uint4 lanes) {
   return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(lanes).y, 0u);
 }
@@ -229,21 +254,33 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.depth > 0.f; }
 float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return surface.normal; }
 float RAB_GetSurfaceLinearDepth(RAB_Surface surface) { return surface.view_depth; }
 
-// Alike for spatial reuse: the same light model, the gloss within 0.1.
+// Alike for spatial reuse [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:719-739: the roughness within half the
+// larger one, the specular reflectance's and the albedo's luminance within 0.25]. [OURS: the same light model too, the
+// game's two are two BRDFs; RTXPT's own first test is its path's plane (:725), a pixel has one here.]
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:257 RAB_AreMaterialsSimilar.
 struct RAB_Material {
   uint model;
-  float gloss;
+  float roughness;  // 1 - gloss
+  float specular;   // the luminance of its specular reflectance
+  float albedo;     // the luminance of its diffuse albedo
 };
 RAB_Material RAB_GetMaterial(RAB_Surface surface) {
   RAB_Material material;
   material.model = surface.texel.w & 0xFFu;
-  material.gloss = (float)(surface.texel.x >> 24u) / 255.f;
+  material.roughness = 1.f - (float)(surface.texel.x >> 24u) / 255.f;
+  // tw_point_light.hlsli's reads: slm's albedo squared, its reflectance times the specular colour; skin's both as they are.
+  const float4 channel_2 = float4(surface.texel.y & 0xFFu, (surface.texel.y >> 8u) & 0xFFu, (surface.texel.y >> 16u) & 0xFFu, surface.texel.y >> 24u) / 255.f;
+  material.specular = channel_2.w;
+  material.albedo = Luminance(channel_2.rgb);
+  if (material.model == TW_POINT_LIGHT_SLM) {
+    material.specular *= Luminance(float3(surface.texel.z & 0xFFu, (surface.texel.z >> 8u) & 0xFFu, (surface.texel.z >> 16u) & 0xFFu) / 255.f);
+    material.albedo = Luminance(channel_2.rgb * channel_2.rgb);
+  }
   return material;
 }
 bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
-  // ours: a gloss step of 0.1 (26 of 255) or less is alike; picked, not measured.
-  return a.model == b.model && abs(a.gloss - b.gloss) <= 0.1f;
+  return a.model == b.model && RTXDI_CompareRelativeDifference(a.roughness, b.roughness, 0.5f)
+         && abs(a.specular - b.specular) <= 0.25f && abs(a.albedo - b.albedo) <= 0.25f;
 }
 
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:109 RAB_ClampSamplePositionIntoView.
@@ -318,30 +355,42 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters() {
   parameters.enableFallbackSampling = 1u;
   return parameters;
 }
-// The spatial reuse's (the split spatial pass's and the fused pass's): two neighbours within 32 pixels, eight on a
-// history under four, the same light model and gloss, stratified offsets; none with DI_NO_SPATIAL.
-// src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:75 GetDefaultReSTIRDISpatialResamplingParams (2, boost 8, 32 px, 0.1,
-// 0.5, material test, stratified), the bias correction ray traced (DiBiasCorrection).
+// The spatial reuse's (the split spatial pass's and the fused pass's): neighbours within 32 pixels, eight on a history
+// shorter than the temporal reuse's longest, similar materials only, none that never reused (M 2 or less); none at all
+// with DI_NO_SPATIAL.
+// src: RTXPT's settings [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:52-65: one neighbour, boost 8, 32 px, 0.1, 0.5,
+// ray traced, discountNaiveSamples; Rtxpt\RTXDI\SpatialResampling.hlsl:49 the target history, :54 the material test].
 RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
   RTXDI_DISpatialResamplingParameters parameters = (RTXDI_DISpatialResamplingParameters)0;
   const bool spatial = (di_flags & DI_NO_SPATIAL) == 0u;
+  // The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer; build.ps1 sets
+  // DI_OFFSETS_LOW_DISCREPANCY with it): RTXPT's plain sequence and its one neighbour [NV: RtxdiResources.cpp:164], else the
+  // stratified one, which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35].
+#if defined(DI_OFFSETS_LOW_DISCREPANCY)
+  parameters.numSamples = spatial ? 1u : 0u;
+  parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_LOW_DISCREPANCY;
+#else
   parameters.numSamples = spatial ? 2u : 0u;
+  parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_STRATIFIED_LOW_DISCREPANCY;
+#endif
   parameters.numDisocclusionBoostSamples = spatial ? 8u : 0u;
   parameters.samplingRadius = 32.f;
   parameters.biasCorrectionMode = DiBiasCorrection();
   parameters.depthThreshold = 0.1f;
   parameters.normalThreshold = 0.5f;
-  // ours: 4, not RTXDI's 0 (ReSTIRDI.cpp:86: no boost), so a pixel with under four frames of history takes the eight
-  // boost neighbours; no change at a still camera (the 640 harness A/B, lab G-1126-69 / -70), the moving-camera A/B is
-  // box S4 (pdi4cr_).
+  // Tests only: CONTROL_DI_TARGET_HISTORY_0 the library's default (ReSTIRDI.cpp:86, no boost), CONTROL_DI_TARGET_HISTORY_4
+  // the form before R-2379, CONTROL_DI_COUNT_NAIVE neighbours that never reused too.
 #if defined(CONTROL_DI_TARGET_HISTORY_0)
-  // R-957's control (lab only): RTXDI's 0, the moving-camera A/B.
   parameters.targetHistoryLength = 0u;
-#else
+#elif defined(CONTROL_DI_TARGET_HISTORY_4)
   parameters.targetHistoryLength = 4u;
+#else
+  parameters.targetHistoryLength = DiTemporalParameters().maxHistoryLength;
+#endif
+#if !defined(CONTROL_DI_COUNT_NAIVE)
+  parameters.discountNaiveSamples = 1u;
 #endif
   parameters.enableMaterialSimilarityTest = 1u;
-  parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_STRATIFIED_LOW_DISCREPANCY;
   return parameters;
 }
 // The pixel's motion to where the last trace's camera saw its surface (pixel centres), and its depth's change (0:
