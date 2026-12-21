@@ -1119,7 +1119,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   // opaque background]. The other 6 write SV_Depth and read no vertex output (0x16AF9BF7, 0x1CE6FB06, 0x4346006F,
   // 0x43C5AE07, 0x4617BD0E, 0xD35E2888: full-screen depth passes, not expected with a motion vertex shader); drawn with one
   // they would take the camera's motion [OURS: NVIDIA gives every visible object its own (DLSS PG p68 d); a traced frame
-  // marks each refused draw's shaders and depth write: the batch line S06:V32].
+  // marks each refused draw's shaders and its depth state's write: the batch line S06:V32].
   const auto not_in_draw = [&] {
     *draw_again = !has_word;
     if (has_word && traced) {
@@ -1133,8 +1133,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         bound_depth_state->GetDesc(&bound_depth);
       }
       const uint32_t pixel_hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
-      frame_trace::Mark(std::format("object motion: refused with the word, vs 0x{:08X} ps 0x{:08X}, depth {}", shader.hash, pixel_hash,
-                                    ((bound_depth.DepthEnable && bound_depth.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) ? "written" : "not written")));
+      frame_trace::Mark(std::format("object motion: refused with the word, vs 0x{:08X} ps 0x{:08X}, depth state writes: {}", shader.hash, pixel_hash,
+                                    ((bound_depth.DepthEnable && bound_depth.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) ? "yes" : "no")));
     }
     return false;
   };

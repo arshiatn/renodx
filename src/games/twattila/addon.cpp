@@ -4551,7 +4551,7 @@ bool AttachAddon() {
                                                         .wind_pixel_shader = __motion_wind_past,
                                                         .unit_pixel_shader = __motion_unit_recorded_past,
                                                         .unit_records_compute_shader = __motion_unit_records,
-                                                        .capture_pixel_shader = __motion_capture,
+                                                        .capture_pixel_shader = __motion_capture_past,
                                                         .past_compute_shader = __motion_past},
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true, .at_100 = true});

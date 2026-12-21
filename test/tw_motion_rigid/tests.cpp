@@ -1519,7 +1519,10 @@ static void TestWord() {
       om::internal::active.store(true);
       const auto callbacks = om::internal::OnMovingDraw.operator()<void>(*moving);
       om::internal::active.store(false);
-      replays += (callbacks.post_callback != nullptr ? 1u : 0u);
+      // What command_action.hpp replays on.
+      if (callbacks.replay || callbacks.post_callback != nullptr || callbacks.finalize_callback != nullptr) {
+        ++replays;
+      }
       return callbacks;
     };
     const uint64_t noted = noted_cameras;
