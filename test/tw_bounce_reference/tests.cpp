@@ -35,8 +35,11 @@
 // `--dense` with `--shipped <folder>` [`--frame <planes folder>`]: no gate; each reach's 32-step trace against the same
 // integral marched at nearly every texel of the published disk (2048 steps a side; the shipped slab and S's element), which
 // on the rooms of block A is itself held to the exact E_vis (disk) first.
+// `--dense --steps`: the same dense marches, against them today's reach at 32, 64 and 128 steps a side and the published one
+// at 32, 48, 64, 128 and at a count that grows with the reach on screen (R-2516). With `--time N` and a `--frame` instead of
+// the marches: the trace draw's GPU time of each of them, N rounds in turn after 8 warm-up rounds (alone on the card only).
 // tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first]
-//           [--shipped <folder> [--frame <folder>] [--dense]]
+//           [--shipped <folder> [--frame <folder>] [--dense [--steps [--time N]]]]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -1204,7 +1207,7 @@ struct CellResult {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder> [--frame <folder>] [--dense]]\n");
+    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder> [--frame <folder>] [--dense [--steps [--time N]]]]\n");
     return 2;
   }
   shader_folder = argv[1];
@@ -1212,6 +1215,8 @@ int main(int argc, char** argv) {
   std::string shipped;
   std::string recorded;
   bool dense = false;
+  bool step_counts = false;
+  int timed_rounds = 0;
   bool first_only = false;
   int only_scene = -1;  // the block's scene to run (-1: every one)
   for (int i = 2; i < argc; ++i) {
@@ -1222,6 +1227,8 @@ int main(int argc, char** argv) {
     if (arg == "--shipped" && i + 1 < argc) shipped = argv[++i];
     if (arg == "--frame" && i + 1 < argc) recorded = argv[++i];
     if (arg == "--dense") dense = true;
+    if (arg == "--steps") step_counts = true;
+    if (arg == "--time" && i + 1 < argc) timed_rounds = std::atoi(argv[++i]);
     if (arg == "--first") first_only = true;
   }
   // A part (one block, or one scene of it, at 64 frames): its own controls judged here; gate.py joins the parts of one
@@ -1301,7 +1308,13 @@ int main(int argc, char** argv) {
         {.name = "published: F1 + P", .mutations = {F1, reach}, .reach = Reach::P},
         {.name = "O1c + P", .mutations = {F1, R5, GATE, reach}, .reach = Reach::P},
         {.name = "O1x + P", .mutations = {F1, R5, EXACT, reach}, .reach = Reach::P},
-        {.name = "S + P [OURS]", .mutations = OwnForm({F1, reach}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE}};
+        {.name = "S + P [OURS]", .mutations = OwnForm({F1, reach}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE},
+        // The paper raises the sample count with the radius to keep the sampling density (sec. 4.1, no formula). Under the t^2
+        // spacing the density at a distance on screen is N / (2 sqrt(distance x reach)), so N grows with the reach's root;
+        // [OURS] the density kept: today's count at today's cap.
+        {.name = "F1 + P, density", .mutations = {F1, reach, {F1.file, "max((uint)LB.steps, 1u)", "max((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u)"}}, .reach = Reach::P}};
+    std::vector<std::pair<size_t, UINT>> dense_runs = {{0, 32}, {1, 32}, {2, 32}, {3, 32}, {4, 32}, {5, 32}};  // arm, steps a side
+    if (step_counts) dense_runs = {{0, 32}, {0, 64}, {0, 128}, {2, 32}, {2, 48}, {2, 64}, {2, 128}, {6, 32}};
     for (Arm& arm : dense_arms) {
       if (!dense) break;
       bool found = true;
@@ -1309,7 +1322,7 @@ int main(int argc, char** argv) {
       Invalid(arm.shader != nullptr && found, "source text of %s found and compiled (%zu mutations)", arm.name.c_str(), arm.mutations.size());
       if (!arm.shader) return 3;
     }
-    // The dense marches of one prepared scene (frames 0-7), then every 32-step arm (`frames`) against each; `exact`: E_vis
+    // The dense marches of one prepared scene (frames 0-7), then every arm of `dense_runs` (`frames`) against each; `exact`: E_vis
     // (disk) at `texels`, what a dense march must match before it is a reference.
     const auto against_dense = [&](const Prepared& prepared, const char* scene, float radius, const std::vector<size_t>& texels, const std::vector<double>* exact) {
       const std::vector<int> surfaces(texels.size(), 0);
@@ -1317,9 +1330,10 @@ int main(int argc, char** argv) {
       for (const Config& config : {SHIPPED, OFF_OFF}) {
         std::printf("\n== %s, radius %.0f m, %s: %zu texels\n", scene, radius, config.name, texels.size());
         std::vector<std::vector<double>> traced;
-        for (const Arm& arm : dense_arms) {
+        for (const auto& [index, steps] : dense_runs) {
           WaitQuiet();
-          traced.push_back(Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(radius, config.thickness, 32, config.auto_thickness, config.backface), texels).mean));
+          const Arm& arm = dense_arms[index];
+          traced.push_back(Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(radius, config.thickness, steps, config.auto_thickness, config.backface), texels).mean));
         }
         frames = 8;
         for (const size_t base : {size_t{2}, size_t{5}}) {
@@ -1332,9 +1346,9 @@ int main(int argc, char** argv) {
             std::printf(" against E_vis (disk): bias %+.4f L1 %.4f (%s)", self.bias, self.error, (std::abs(self.bias) <= 0.10) ? "a reference here" : "NO reference here");
           }
           std::printf("\n");
-          for (size_t i = 0; i < dense_arms.size(); ++i) {
+          for (size_t i = 0; i < dense_runs.size(); ++i) {
             const Score score = Compare(traced[i], marched, surfaces);
-            std::printf("      %-20s bias %+.4f L1 %.4f over %zu texels", dense_arms[i].name.c_str(), score.bias, score.error, score.texels);
+            std::printf("      %-20s %3u steps bias %+.4f L1 %.4f over %zu texels", dense_arms[dense_runs[i].first].name.c_str(), dense_runs[i].second, score.bias, score.error, score.texels);
             if (exact != nullptr) {
               const Score truth = Compare(traced[i], *exact, surfaces);
               std::printf(" | against E_vis (disk) %+.4f L1 %.4f", truth.bias, truth.error);
@@ -1388,6 +1402,44 @@ int main(int argc, char** argv) {
         sky.push_back(std::bit_cast<float>(texel[0]) == 1.f);
       }
       const auto sky_count = static_cast<size_t>(std::count(sky.begin(), sky.end(), true));
+      if (dense && timed_rounds > 0) {
+        D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+        ComPtr<ID3D11Query> disjoint;
+        ComPtr<ID3D11Query> begin;
+        ComPtr<ID3D11Query> end;
+        if (FAILED(device->CreateQuery(&query_desc, &disjoint))) return 3;
+        query_desc.Query = D3D11_QUERY_TIMESTAMP;
+        if (FAILED(device->CreateQuery(&query_desc, &begin)) || FAILED(device->CreateQuery(&query_desc, &end))) return 3;
+        SetCamera(prepared.near_plane);
+        std::vector<std::vector<double>> milliseconds(dense_runs.size());
+        for (int round = -8; round < timed_rounds; ++round) {
+          for (size_t i = 0; i < dense_runs.size(); ++i) {
+            const Arm& arm = dense_arms[dense_runs[i].first];
+            LightBounceConstants lb = Settings(20, SHIPPED.thickness, dense_runs[i].second, SHIPPED.auto_thickness, SHIPPED.backface);
+            lb.frame = static_cast<float>((round + 8) % 64);
+            SetConstants(12, &lb, sizeof(lb));
+            context->Begin(disjoint.Get());
+            context->End(begin.Get());
+            Draw(arm.shader.Get(), {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, arm.inputs), TRACE_WIDTH, TRACE_HEIGHT);
+            context->End(end.Get());
+            context->End(disjoint.Get());
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+            UINT64 ticks[2] = {};
+            while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) std::this_thread::yield();
+            while (context->GetData(begin.Get(), &ticks[0], sizeof(ticks[0]), 0) == S_FALSE) std::this_thread::yield();
+            while (context->GetData(end.Get(), &ticks[1], sizeof(ticks[1]), 0) == S_FALSE) std::this_thread::yield();
+            if (round >= 0 && !clock.Disjoint) milliseconds[i].push_back(1000.0 * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(clock.Frequency));
+          }
+        }
+        for (size_t i = 0; i < dense_runs.size(); ++i) {
+          auto& times = milliseconds[i];
+          if (times.empty()) return 3;
+          std::sort(times.begin(), times.end());
+          std::printf("%-20s %3u steps: trace draw median %.4f ms, lowest %.4f, highest %.4f over %zu rounds\n", dense_arms[dense_runs[i].first].name.c_str(),
+                      dense_runs[i].second, times[times.size() / 2], times.front(), times.back(), times.size());
+        }
+        return 0;
+      }
       if (dense) {
         std::erase_if(every, [&](size_t i) { return sky[i]; });
         against_dense(prepared, recorded.c_str(), 20.f, every, nullptr);
