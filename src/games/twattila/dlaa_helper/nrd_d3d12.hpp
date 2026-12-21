@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-// NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: its v4.18.0 tag, its DXIL shaders in a static library;
+// NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 5a28bc7, its DXIL shaders in a static library;
 // build.ps1 adds it when build\downloads\nrd holds it, built by its comment there; without it, the built-in denoisers).
 #if __has_include(<NRD.h>)
 #include <NRD.h>
@@ -40,6 +40,74 @@ inline bool RigidView(const float* view_projection) {
 }  // namespace twattila::dlaa_helper
 
 #if defined(RENODX_NRD)
+namespace twattila::dlaa_helper {
+
+// The frame time NRD-Sample counts its history by [NV: NRIFramework Timer.cpp Timer::UpdateFrameTime, main a47ff2ea, its
+// "very smoothed" one; read by NRDSample.cpp:2201]: one a scene, every denoiser's.
+class NrdFrameClock {
+ public:
+  // Once a request at `now_ms` (any steady clock); a game frame's later requests change nothing. [OURS: a time over
+  // frames without a request (ray tracing off, a menu) is no frame's time; the sample draws every frame.]
+  void Tick(uint32_t frame, double now_ms) {
+    if (started_ && frame == last_frame_) return;
+    if (started_ && frame == last_frame_ + 1) {
+      const auto delta = static_cast<float>(now_ms - last_ms_);
+      smoothed_ms_ += (delta - smoothed_ms_) / (1.f + ((1000.f / smoothed_ms_) * SMOOTHED_SECONDS));
+    }
+    started_ = true;
+    last_frame_ = frame;
+    last_ms_ = now_ms;
+  }
+  float SmoothedMs() const { return smoothed_ms_; }
+
+ private:
+  static constexpr float SMOOTHED_SECONDS = 0.2f;
+  float smoothed_ms_ = 1.f;
+  double last_ms_ = 0.0;
+  uint32_t last_frame_ = 0;
+  bool started_ = false;
+};
+
+// NRD-Sample's settings [NV: NRDSample.cpp, sandbox 515d0d5 (unreleased); test/tw_nrd_settings holds each value]: its
+// history in seconds of `fps`, never past the frames since the last reset (Nrd12::FramesSinceReset). `main` (a21da62)
+// takes 0.33 s; 0.5 s is also the library's default (NRDSettings.h:215).
+static constexpr float NRD_ACCUMULATION_SECONDS = 0.5f;  // :29
+static constexpr uint32_t NRD_MAX_FRAMES = 60;           // :38
+static constexpr float NRD_HIT_DISTANCE_METRES = 3.f;    // A; B 0.1 and C 20 stay the library's (:3758-3759)
+
+// REBLUR's for the Light Bounce and the reflections (:605-614, :2200-2221). `units_per_metre`: the campaign's world unit is
+// 25 m; must equal the front's parameters (rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS).
+inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre) {
+  const uint32_t frames = std::min({std::max(nrd::GetMaxAccumulatedFrameNum(NRD_ACCUMULATION_SECONDS, fps), 1u), frames_since_reset, NRD_MAX_FRAMES});
+  return {
+      .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
+      .maxAccumulatedFrameNum = frames,
+      .maxFastAccumulatedFrameNum = frames / 5,
+      .maxStabilizedFrameNum = frames,
+      .fastHistoryClampingSigmaScale = 1.5f,
+  };
+}
+
+// REBLUR's for the occlusion signals (AO, specular occlusion): "cleaner by the definition" (:616-624).
+inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since_reset, float units_per_metre) {
+  nrd::ReblurSettings settings = NrdRadianceSettings(fps, frames_since_reset, units_per_metre);
+  settings.historyFixFrameNum = 2;
+  settings.fastHistoryClampingSigmaScale = 1.1f;
+  settings.minBlurRadius = 5.f;
+  settings.lobeAngleFraction = 0.5f;
+  return settings;
+}
+
+// SIGMA's (:2215-2217, :4204-4206); its history is not held back after a reset. `toward_sun`: world space.
+inline nrd::SigmaSettings NrdShadowSettings(float fps, const std::array<float, 3>& toward_sun) {
+  return {
+      .lightDirection = {toward_sun[0], toward_sun[1], toward_sun[2]},
+      .maxStabilizedFrameNum = std::min(nrd::GetMaxAccumulatedFrameNum(nrd::SIGMA_DEFAULT_ACCUMULATION_TIME, fps), nrd::SIGMA_MAX_HISTORY_FRAME_NUM),
+  };
+}
+
+}  // namespace twattila::dlaa_helper
+
 // One NRD denoiser on the helper's D3D12 device, through NRD's own API (its compute dispatches on the caller's list, no
 // NRI, nothing at run time beyond the helper): its pipelines, its pools, its inputs and output as textures of its own at
 // the shared textures' size, one root signature (NRD's recommended shape: a root CBV, its samplers, a table of its most
@@ -177,7 +245,8 @@ class Nrd12 {
   // its z too (float3, times motionVectorScale.z = 0 here): an RGBA32F one's z must stay finite (the add-on's typed store
   // fills it with a copy of x / y, which aa_dlaa_prepare keeps finite).
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
-  // NRDSample.cpp:3893]).
+  // NRDSample.cpp:3951]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: NRDSample.cpp:3940-3941,
+  // :3951].
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, bool restart, uint32_t width, uint32_t height,
            const void* settings, ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
@@ -215,17 +284,7 @@ class Nrd12 {
                                                 0.f, 0.f, depth_scale, 1.f,  //
                                                 0.f, 0.f, depth_row[3] - depth_scale * forward[3], 0.f};
     const bool first = frame_index_ == 0;
-    // Once a frame [OFFICIAL: NRDSettings.h CommonSettings::frameIndex, "incremented by 1 on each frame, not on each
-    // SetCommonSettings call"]. NRD steps a denoiser's history at every GetComputeDispatches (InstanceImpl.cpp
-    // UpdatePingPong), so a second call in one frame (no host sends one today) restarts it [OURS: RESTART is NRD's
-    // legal history reset, NRDSettings.h frameIndex "may be restarted"; continuing would accumulate the frame twice].
-#if defined(CONTROL_NRD_SAME_FRAME_CONTINUES)
-    // CONTROL (tests only, hn_proof.ps1): the rule before R-126, a second call in one frame continued.
-    const bool continued = !first && (frame == last_frame_ + 1 || frame == last_frame_) && width == last_width_
-                           && height == last_height_;
-#else
-    const bool continued = !first && frame == last_frame_ + 1 && width == last_width_ && height == last_height_;
-#endif
+    const uint32_t frames_since_reset = FramesSinceReset(frame, restart);
     std::memcpy(common.viewToClipMatrix, view_to_clip.data(), sizeof(common.viewToClipMatrix));
     std::memcpy(common.worldToViewMatrix, world_to_view.data(), sizeof(common.worldToViewMatrix));
     std::memcpy(common.viewToClipMatrixPrev, (first ? view_to_clip : last_view_to_clip_).data(), sizeof(common.viewToClipMatrixPrev));
@@ -260,10 +319,9 @@ class Nrd12 {
     common.rectSize[1] = static_cast<uint16_t>(height);
     common.rectSizePrev[0] = static_cast<uint16_t>(first ? width : last_width_);
     common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
-    common.denoisingRange = DENOISING_RANGE;
+    common.denoisingRange = denoising_range;
     common.frameIndex = frame_index_;
-    common.accumulationMode = (first || restart) ? nrd::AccumulationMode::CLEAR_AND_RESTART
-                                                 : (continued ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::RESTART);
+    common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
@@ -279,6 +337,7 @@ class Nrd12 {
       return false;
     }
     ++frame_index_;
+    frames_since_reset_ = frames_since_reset;
     last_frame_ = frame;
     last_width_ = width;
     last_height_ = height;
@@ -333,12 +392,32 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, frame, width, height, settings, screen_motion);
+      const bool again = Run(list, slot, view_projection, frame, restart, width, height, settings, screen_motion);
       second_call_ = false;
       return again;
     }
 #endif
     return true;
+  }
+
+  // The frames since this denoiser's history last began, 0 where Run for `frame` clears it [NV: NRDSample.cpp:1150,
+  // :2192-2198, :3951]: its first, a `restart`, and one that does not follow the last. Once a frame [OFFICIAL:
+  // NRDSettings.h CommonSettings::frameIndex, "incremented by 1 on each frame, not on each SetCommonSettings call"]: NRD
+  // steps a denoiser's history at every GetComputeDispatches (InstanceImpl.cpp UpdatePingPong), so a second call in one
+  // frame (no host sends one today) clears it too [OURS: continuing would accumulate the frame twice].
+  uint32_t FramesSinceReset(uint32_t frame, bool restart) const {
+#if defined(CONTROL_NRD_SAME_FRAME_CONTINUES)
+    // CONTROL (tests only, hn_proof.ps1): the rule before R-126, a second call in one frame continued.
+    const bool follows = (frame == last_frame_ + 1 || frame == last_frame_);
+#else
+    const bool follows = (frame == last_frame_ + 1);
+#endif
+    return (frame_index_ != 0 && !restart && follows) ? frames_since_reset_ + 1 : 0u;
+  }
+
+  // What NRD-Sample caps its settings' frame rate at [NV: NRDSample.cpp:2201-2202], by `clock` or the fixed frame time.
+  float Fps(const NrdFrameClock& clock) const {
+    return std::min(1000.f / ((fixed_frame_ms > 0.f) ? fixed_frame_ms : clock.SmoothedMs()), 121.f);
   }
 
   // The caller's finishing pass after Run, on its root signature: t0 this object's `output`, t1 the caller's `shown` as
@@ -391,6 +470,9 @@ class Nrd12 {
   // (rt_d3d12.hpp EnsureNrd, RENODX_TW_NRD_FIXED_FRAME_TIME).
   static constexpr float STEADY_FRAME_MS = 16.66f;
   float fixed_frame_ms = 0.f;
+  // World units: the view depth from which a pixel is no surface (the sky's, rt_nrd_front.hlsl SKY_VIEW_Z, is past it).
+  // The caller's, 4 x its scene's radius [NV: NRDSample.cpp:402-404, :3943]; until it says one, past every surface.
+  float denoising_range = 1.0000831e6f;
 
 #if __has_include("rt_recorder_build.h")
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
@@ -415,6 +497,9 @@ class Nrd12 {
   }
   void Restore(const Kept& kept) {
     frame_index_ = kept.frame_index;
+    // Its frames so far: at most this many since its last reset (a recording's fields hold no more; they stay as they are
+    // so that the older recordings still fit).
+    frames_since_reset_ = kept.frame_index;
     last_frame_ = kept.last_frame;
     last_width_ = kept.last_width;
     last_height_ = kept.last_height;
@@ -425,7 +510,7 @@ class Nrd12 {
     common.resourceSize[0] = common.resourceSizePrev[0] = common.rectSize[0] = common.rectSizePrev[0] = static_cast<uint16_t>(width_);
     common.resourceSize[1] = common.resourceSizePrev[1] = common.rectSize[1] = common.rectSizePrev[1] = static_cast<uint16_t>(height_);
     common.isMotionVectorInWorldSpace = true;
-    common.denoisingRange = DENOISING_RANGE;
+    common.denoisingRange = denoising_range;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
     common.frameIndex = frame_index_ - 1;
     nrd::SetCommonSettings(*instance_, common);
@@ -441,8 +526,6 @@ class Nrd12 {
   static constexpr nrd::Identifier IDENTIFIER = 1;
   // At most this many dispatches a request (with its clearing frame and the finishing pass).
   static constexpr UINT MAX_TABLES = 96;
-  // Metres: past every surface; the sky's view depth (the caller's) past this.
-  static constexpr float DENOISING_RANGE = 1.0000831e6f;
   // nrd::Format's order.
   static constexpr std::array<DXGI_FORMAT, static_cast<size_t>(nrd::Format::MAX_NUM)> FORMATS = {
       DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_SNORM, DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R8_SINT,
@@ -523,6 +606,7 @@ class Nrd12 {
   uint32_t width_ = 0;
   uint32_t height_ = 0;
   uint32_t frame_index_ = 0;
+  uint32_t frames_since_reset_ = 0;
   uint32_t last_frame_ = 0;
   uint32_t last_width_ = 0;
   uint32_t last_height_ = 0;
