@@ -2202,9 +2202,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         shared->render_sizes_output_width = output_width;
         shared->render_sizes_output_height = output_height;
       }
+      // Ultra Quality's past the first modes', for the add-ons whose block has it.
+      const auto answer_sizes = [&](twattila::dlaa_bridge::RenderSizesFeature feature, const twattila::dlaa_helper::NgxRenderSizes& sizes) {
+        std::copy_n(sizes.begin(), twattila::dlaa_bridge::RENDER_SIZES_V36_MODES, shared->render_sizes[feature]);
+        if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
+      };
       if (constexpr uint32_t DLSS_BIT = 1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS; (shared->render_sizes_request & DLSS_BIT) != 0) {
-        std::ranges::copy(backend.RenderSizes(device, output_width, output_height),
-                          shared->render_sizes[twattila::dlaa_bridge::RENDER_SIZES_DLSS]);
+        answer_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, backend.RenderSizes(device, output_width, output_height));
         // A removed device's empty sizes are no answer: asked again on the new one.
         if (SUCCEEDED(device->GetDeviceRemovedReason())) shared->render_sizes_known |= DLSS_BIT;
       }
@@ -2215,8 +2219,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           reconstruction->Initialize(adapter.Get(), folder);
           rr_used = std::chrono::steady_clock::now();
         }
-        std::ranges::copy(reconstruction->RenderSizes(output_width, output_height),
-                          shared->render_sizes[twattila::dlaa_bridge::RENDER_SIZES_RR]);
+        answer_sizes(twattila::dlaa_bridge::RENDER_SIZES_RR, reconstruction->RenderSizes(output_width, output_height));
         // Nor are a device refused for now (MakeOwnDevice) and a removed one.
         if (replayable || (reconstruction->Settled() && !reconstruction->Lost())) shared->render_sizes_known |= RR_BIT;
       }
