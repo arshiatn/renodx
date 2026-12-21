@@ -111,7 +111,8 @@ int main() {
     constexpr uintptr_t SITE = 0xa5049c;
     std::atomic<uint32_t> gate = 0;
     std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
-    const size_t size = trampoline::BuildMidStub(CODE, SITE, SPRITE_BYTES, &TestHandler, {.word = &gate, .mask = GATE_MASK}, &stub);
+    const size_t size =
+        trampoline::BuildMidStub(CODE, SITE, SPRITE_BYTES, &TestHandler, {.word = &gate, .mask = GATE_MASK}, &stub);
     Expect(size == trampoline::MID_STUB_FIXED_BYTES + SPRITE_BYTES.size(), "stub: its size is the fixed part and the site's bytes");
     const uint8_t* trampoline_code = stub.data() + trampoline::MID_GATE_BYTES;
     int32_t back = 0;

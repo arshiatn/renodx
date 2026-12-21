@@ -7,7 +7,6 @@
 
 #include <windows.h>
 #include <intrin.h>
-#include <winternl.h>
 
 #include <algorithm>
 #include <array>
@@ -20,6 +19,7 @@
 
 #include "plugin_block.h"
 #include "soldier_key.h"
+#include "trampoline.hpp"
 
 // ROW_SOLDIER_ID (d_motion.md 3.2): which soldier a drawn instance is, for the add-on's motion vectors. One game
 // function submits one soldier's drawing (its sprite or its models); its one caller is the body of a parallel loop over
@@ -243,10 +243,11 @@ struct Submit {
   std::array<RowSet, ROW_SETS_MAX> row_sets;  // the first row_set_count; the rest is never set
 };
 // The submit open on this thread (SoldierSubmitEntry sets it with TlsSetValue around the game's call). It lies in one
-// of the TEB's own TLS slots, which the rigid part stubs' gate reads in one instruction (hooks.hpp MID_SITE_GATES);
-// the hooks read it from there too, since TlsGetValue would write the game thread's last error.
+// of the TEB's own TLS slots, which the rigid part stubs' gate reads in one instruction (hooks.hpp MID_SITE_GATES); the
+// hooks read it at the gate's own address too, since TlsGetValue would write the game thread's last error. (clang-cl
+// has no __writegsqword, so the writes stay TlsSetValue's.)
 inline Submit* OpenSubmit() noexcept {
-  return reinterpret_cast<Submit*>(__readgsqword(offsetof(TEB, TlsSlots) + (sizeof(void*) * state.submit_slot)));
+  return reinterpret_cast<Submit*>(__readgsqword(trampoline::ThreadSlotPlace(state.submit_slot)));
 }
 
 // Reads what the game's submit is about to overwrite, and finds the frame of a submit of `display` at its counter's

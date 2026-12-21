@@ -96,6 +96,12 @@ struct MidGate {
   const uint32_t* thread_slot = nullptr;
 };
 
+// Where TLS slot `slot` (below TLS_MINIMUM_AVAILABLE) lies in the calling thread's TEB, from gs: the thread gate's
+// operand, and where the gate's owner reads and writes its value.
+constexpr uint32_t ThreadSlotPlace(uint32_t slot) noexcept {
+  return static_cast<uint32_t>(offsetof(TEB, TlsSlots) + (sizeof(void*) * slot));
+}
+
 // Whether a jmp rel32 at `from` reaches `to`.
 [[nodiscard]] constexpr bool InJumpReach(uintptr_t from, uintptr_t to) {
   const auto distance = static_cast<int64_t>(to - (from + JUMP_BYTES));
@@ -146,7 +152,7 @@ inline size_t BuildMidStub(uintptr_t code, uintptr_t site_address, std::span<con
   if (gate.thread_slot != nullptr) {
     assert(*gate.thread_slot < TLS_MINIMUM_AVAILABLE);
     emit({0x65, 0x48, 0x83, 0x3c, 0x25});  // cmp qword ptr gs:[the slot], 0
-    emit_value(offsetof(TEB, TlsSlots) + (sizeof(void*) * *gate.thread_slot), 4);
+    emit_value(ThreadSlotPlace(*gate.thread_slot), 4);
     emit({0x00});
     emit({0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00});  // nop (8 bytes)
   } else {

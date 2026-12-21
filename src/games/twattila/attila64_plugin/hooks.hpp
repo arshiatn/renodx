@@ -2204,7 +2204,8 @@ inline constexpr uintptr_t RIGID_PART_ROWS = 0x250;
 // gets no key. The two sites are a refusal group of their own (sites.h): with one of them refused the soldiers keep
 // their identity without their rigid parts (soldier_id::state.rigid_parts). It reads the registers and writes none.
 // Their windows were checked offline against PerfFix 7.5's part cull rows; against 7.7.1's (not re-read) they rest on
-// the window check at init and at the game's start, which refuses a site whose window holds a byte not the game's.
+// init's window check, which refuses a site whose window holds a byte not the game's. The game's start only reports a
+// site changed after its write (`changed after we patched it`): the row then leaves the add-on's rows, its bytes stay.
 template <SiteLabel LABEL>
 static ATTILA64_GAME_CALL void RigidPartHandler(trampoline::MidContext* context) noexcept {
   LogFirstCall(LABEL);

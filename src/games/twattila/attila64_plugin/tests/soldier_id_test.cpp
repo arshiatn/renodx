@@ -279,8 +279,9 @@ RigidSiteFn WriteRigidSite(uint8_t* function, uint8_t* stub_at, trampoline::MidH
   at[site.length] = 0xc3;  // ret
   if (stub_at != nullptr) {
     std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
-    const size_t bytes = trampoline::BuildMidStub(reinterpret_cast<uintptr_t>(stub_at), reinterpret_cast<uintptr_t>(at),
-                                                  {site.window.data() + SITE_MARGIN, site.length}, handler, gate, &stub);
+    const size_t bytes =
+        trampoline::BuildMidStub(reinterpret_cast<uintptr_t>(stub_at), reinterpret_cast<uintptr_t>(at),
+                                 {site.window.data() + SITE_MARGIN, site.length}, handler, gate, &stub);
     std::memcpy(stub_at, stub.data(), bytes);
     FlushInstructionCache(GetCurrentProcess(), stub_at, bytes);
     const auto jump = static_cast<int32_t>(stub_at - (at + trampoline::JUMP_BYTES));
@@ -337,7 +338,9 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, 
     if (added == 0 && inside_submit != nullptr) inside_submit(index);
     if (added == 0 && after_first_add != nullptr) after_first_add(index);
   }
-  if (rigid_site != nullptr) rigid_site();
+  if (rigid_site != nullptr) {
+    rigid_site();
+  }
   if (const soldier_id::Submit* open = soldier_id::OpenSubmit(); open != nullptr && drawn_frame != counter) {
     old_moves[open->frame.number % soldier_id::TABLES][index] =
         ((counter > 1 && drawn_frame == counter - 1)
@@ -776,7 +779,9 @@ void RunBench() {
     rows[3] = static_cast<float>(index);
     const SkinnedAddFn called = (hooked ? reinterpret_cast<SkinnedAddFn>(&SkinnedAddEntry) : add);
     for (uint32_t added = 0; added < bench_adds; ++added) {
-      if (rows_each_add) rows[7] = static_cast<float>(added);
+      if (rows_each_add) {
+        rows[7] = static_cast<float>(added);
+      }
       called(&meshes[added % meshes.size()], handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2,
              rows.data(), clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
     }
@@ -801,7 +806,8 @@ void RunBench() {
             bench_submit(game.display.data(), &game.soldiers[soldier], game.Record(soldier), SUBMIT_HANDLE,
                          SUBMIT_FIRST.data(), SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
           });
-          const double time = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+          const double time =
+              std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
           best[with_hooks ? 1 : 0] = std::min(best[with_hooks ? 1 : 0], time);
           game.SetCounter(game.Counter() + 1);
         }
@@ -815,9 +821,10 @@ void RunBench() {
   }
 
   // The rigid part site, one thread: the stand-in without the stub; through the stub as main.cpp writes it with no
-  // submit open on the thread (every rigid part of the scene but a soldier's), and inside one (a key and its insert each
-  // call, as a soldier's part); control: the gate on the row's bit (the form before the gate per thread), open for
-  // every thread while the row is wanted, with a handler that returns at once, as that form's did outside a submit.
+  // submit open on the thread (every rigid part of the scene but a soldier's), and inside one (each call hashes the
+  // part's rows and finds the slot its first call took); control: the gate on the row's bit (the form before the gate
+  // per thread), open for every thread while the row is wanted, with a handler that returns at once, as that form's
+  // did outside a submit.
   auto* code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
   const auto time_calls = [](RigidSiteFn function, soldier_id::Submit* inside) {
     constexpr uint32_t CALLS = 2'000'000;
@@ -825,10 +832,13 @@ void RunBench() {
     for (uint32_t round = 0; round < 7; ++round) {
       const auto start = std::chrono::steady_clock::now();
       for (uint32_t call = 0; call < CALLS; ++call) {
-        if (inside != nullptr) inside->row_set_count = 0;
+        if (inside != nullptr) {
+          inside->row_set_count = 0;
+        }
         function();
       }
-      best = std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / CALLS);
+      const double total = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+      best = std::min(best, total / CALLS);
     }
     return best;
   };
@@ -850,8 +860,8 @@ void RunBench() {
   const double inside = time_calls(patched, &soldier_submit);
   TlsSetValue(soldier_id::state.submit_slot, nullptr);
   std::printf("bench: rigid part site, one thread: %.1f ns a call without the stub; with it, no submit open on the "
-              "thread +%.1f ns, inside a submit (a key and its insert) +%.1f ns; control, the gate on the row's bit while "
-              "the row is wanted +%.1f ns\n",
+              "thread +%.1f ns, inside a submit (the rows' hash and a found slot) +%.1f ns; control, the gate on the "
+              "row's bit while the row is wanted +%.1f ns\n",
               base, closed - base, inside - inside_base, word_open - base);
 
   // An estimate a drawn soldier from the arms above, by the stand-in battle's mix (InstancesOf at this time): the
@@ -890,9 +900,9 @@ void RunBench() {
   const double soldier_ns = ((ns_a_submit[0].front() + ns_a_submit[1].front()) / 2.) + (same_rows * same_add)
                             + (new_rows * new_add) + (rigid_keyed * (slow_path + new_add)) + (rigid_other * slow_path);
   std::printf("bench: a drawn soldier, the stand-in's mix (%.2f adds of the rows before, %.2f of new rows, %.2f keyed "
-              "rigid parts, %.2f other rigid parts; %.1f ns an add of the rows before, %.1f of new rows, %.1f the stub's "
-              "slow path): about %.0f ns on its thread; 10,000 soldiers %.2f ms of thread time a frame, %.3f ms on %u "
-              "threads\n",
+              "rigid parts, %.2f other rigid parts; %.1f ns an add of the rows before, %.1f of new rows, %.1f the "
+              "stub's slow path): about %.0f ns on its thread; 10,000 soldiers %.2f ms of thread time a frame, %.3f ms "
+              "on %u threads\n",
               same_rows, new_rows, rigid_keyed, rigid_other, same_add, new_add, slow_path, soldier_ns,
               soldier_ns * 10000. * 1e-6, soldier_ns * 10000. * 1e-6 / THREADS, THREADS);
 }
@@ -1290,7 +1300,8 @@ int wmain(int argc, wchar_t** argv) {
   // The rigid part sites' gate per thread, through the stub as main.cpp writes it: a frame on 16 threads calls the site
   // once inside each soldier's submit and once outside it. Control: the gate on the row's bit (the form before it).
   {
-    auto* code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    auto* code =
+        static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     std::array<uint32_t, 2> inside_calls = {};
     std::array<uint32_t, 2> outside_calls = {};
     std::array<uint32_t, 2> submits = {};
@@ -1318,8 +1329,8 @@ int wmain(int argc, wchar_t** argv) {
                 inside_calls[0], submits[0], outside_calls[0], SOLDIERS, outside_calls[1]);
     Expect(submits[0] > SOLDIERS * 9u / 10u && inside_calls[0] == submits[0] && outside_calls[0] == 0
                && inside_calls[1] == submits[1] && outside_calls[1] == SOLDIERS,
-           "the rigid part sites' gate opens on a thread inside a soldier's submit only; control: the gate on the row's "
-           "bit opens for every rigid part");
+           "the rigid part sites' gate opens on a thread inside a soldier's submit only; control: the gate on the "
+           "row's bit opens for every rigid part");
   }
 
   // A rigid part in a submit with the parts' group out: no key, the skinned parts keep theirs.

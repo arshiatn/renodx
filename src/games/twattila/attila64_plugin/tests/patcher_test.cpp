@@ -1875,6 +1875,7 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  hooks: the test's copy\n");
   write_game();
   soldier_id::state.submit_slot = TlsAlloc();
+  Expect(soldier_id::state.submit_slot < TLS_MINIMUM_AVAILABLE, "hooks: a TLS slot among the thread's own 64");
   for (const Site& site : SITES) {
     if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA || site.kind == SITE_CALL
         || site.kind == SITE_SLOT_CALL) {
