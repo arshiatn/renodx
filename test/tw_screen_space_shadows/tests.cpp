@@ -2169,6 +2169,9 @@ static std::vector<uint8_t> SoftReach(const Frame& frame, std::span<const uint8_
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, found.GetAddressOf())));
   REQUIRE(SUCCEEDED(device->CreateShaderResourceView(marked.Get(), nullptr, marked_view.GetAddressOf())));
   REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(found.Get(), nullptr, found_view.GetAddressOf())));
+  // A texture made without data holds undefined values; the probe writes only the rendered part (pcss2 N3).
+  constexpr std::array<UINT, 4> ZERO = {};
+  context->ClearUnorderedAccessViewUint(found_view.Get(), ZERO.data());
   sss::internal::ComputeState::Bind(context.Get(), soft_reach.Get(),
                                     {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra_srv.Get(), objects.parameters_srv.Get(),
                                      nullptr, marked_view.Get()},

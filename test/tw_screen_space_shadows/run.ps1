@@ -155,7 +155,7 @@ if (Test-Path -LiteralPath (Join-Path $archBuild 'twattila.include\embed\sss_sof
     -Fo (Join-Path $e2Shaders 'sss_soft_reach.cso') (Join-Path $repairRoot 'test\tw_sss_pcss\sss_soft_reach.cs_5_0.hlsl') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'fxc failed: sss_soft_reach' }
 }
-$sameBytes ={ param($prefix, $name) (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "old_$name.cso")).Hash -eq (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "$prefix$name.cso")).Hash }
+$sameBytes = { param($prefix, $name) (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "old_$name.cso")).Hash -eq (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "$prefix$name.cso")).Hash }
 foreach ($name in @('sss_bend_extended_auto', 'sss_bend_extended_auto_find')) {
   if (-not (& $sameBytes 'unround_' $name)) { throw "Auto Thickness's bytes changed since 50ba8be34: $name" }
 }

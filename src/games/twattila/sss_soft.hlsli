@@ -37,12 +37,14 @@
 // the surfaces facing the eye, so a tap off the receiver's plane is another surface, not the map's texel there.
 // The includer also gives ViewPosition / ViewNormal (sss_view.hlsli), SunDirection (sss_sun.hlsli) and camera_VS_PS's
 // projection, view_projection and inv_projection.
-// [OURS, game-forced: the search reaches the penumbra's most (the march writes none wider), as NVIDIA's PCSS+ stops a
-// penumbra growing (GFSDK_ShadowLib PCSSPenumbraParams fMaxClamp; L8 question 2). A blocker's gap is the march's, to its
-// first shadowing sample: a shadow map holds the surface nearest the light (L8 question 3: the march's last shadowing
-// sample would be the nearer form). A receiver edge-on to the sun (|normal . light| at most 1e-3) keeps the march's value:
-// the move along the light onto its plane divides by normal . light.] A tap whose plane point lies off the screen or
-// behind the camera counts nothing (SssSoftPlaneTap: NRD's IsInScreenNearest).
+// [OURS, game-forced: the search reaches the penumbra's most (the march writes none wider). The clamp's effect is NVIDIA
+// PCSS+'s fMaxClamp's (GFSDK_ShadowLib PCSSPenumbraParams: the penumbra stops growing; L8 K13: the same as clamping it
+// after the blockers' average, at the receiver); its unit is ours: 32 render pixels at the receiver where fMaxClamp is a
+// world-space blocker depth (default 1.0), as the march counts its reach in pixels (L8 question 2). A blocker's gap is
+// the march's, to its first shadowing sample: a shadow map holds the surface nearest the light (L8 question 3: the
+// march's last shadowing sample would be the nearer form). A receiver edge-on to the sun (|normal . light| at most 1e-3)
+// keeps the march's value: the move along the light onto its plane divides by normal . light.] A tap whose plane point
+// lies off the screen or behind the camera counts nothing (SssSoftPlaneTap: NRD's IsInScreenNearest).
 static const int SSS_SOFT_SEARCH_TAPS = 36;
 static const int SSS_SOFT_FILTER_TAPS = 64;
 static const float2 SSS_SOFT_SEARCH_DISK[SSS_SOFT_SEARCH_TAPS] = {

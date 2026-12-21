@@ -1094,6 +1094,8 @@ static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D1
 static json settings_override;
 // --chain 2 (3.5, S10): 1 while the second run of a chain replays (its host inputs alone set again, the frame one on).
 static int chain_run = 0;
+// The self test's CONTROL (pcss2 N2): the PCSS soft pass with its camera (b0: 0) or its sun (b1: 1) left unbound; -1: both bound.
+static int soft_unbound_slot = -1;
 
 // An event's --settings / --case values; null: none.
 static const json* CaseOf(const std::string& event_name) {
@@ -1139,6 +1141,7 @@ struct Replayed {
   float soft_reach_radius = 0.f;
   ComPtr<ID3D11Buffer> soft_camera;
   ComPtr<ID3D11Buffer> soft_lighting;
+  bool soft_read_sun = false;  // the smoothing pass was the PCSS soft form (the camera at b0, the sun at b1)
   std::vector<std::string> mismatches;  // constant bytes
   // Draw-hosted events: a mock call threw (the device's state unknown: the frame's later events not judged); their own
   // passes' names as run and as their branch expects them; their callbacks' CPU state; outputs compared with a host
@@ -1369,12 +1372,13 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
     // out here, 10003 soft pixels apart at 4K); the PCSS form (SOFT_READS_SUN) also the camera at b0 and the sun at b1.
     const auto& smooth = soft ? objects.soft : objects.blur;
     const bool reads_sun = soft && sss::SOFT_READS_SUN;
+    out.soft_read_sun = reads_sun;
     sss::internal::ComputeState::Bind(context.Get(), smooth.Get(),
                                       {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr,
                                        objects.parameters_srv.Get()},
                                       {objects.soft_uav.Get()},
-                                      {reads_sun ? camera : nullptr, reads_sun ? lighting : nullptr, objects.settings.Get(), nullptr,
-                                       objects.extended_settings.Get()});
+                                      {(reads_sun && soft_unbound_slot != 0) ? camera : nullptr, (reads_sun && soft_unbound_slot != 1) ? lighting : nullptr,
+                                       objects.settings.Get(), nullptr, objects.extended_settings.Get()});
     context->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
     sss::internal::ComputeState::Bind(context.Get(), nullptr, {}, {}, {});
     out.injected = true;
@@ -2443,6 +2447,9 @@ static RaceResult SoftReach(const RaceResult& race, const Copy& soft, const Repl
     if (const HRESULT result = device->CreateUnorderedAccessView(found.Get(), nullptr, found_view.GetAddressOf()); FAILED(result)) {
       GpuStop("SoftReach: CreateUnorderedAccessView", result);
     }
+    // A texture made without data holds undefined values; the probe writes only the rendered part (pcss2 N3).
+    constexpr std::array<UINT, 4> ZERO = {};
+    context->ClearUnorderedAccessViewUint(found_view.Get(), ZERO.data());
     sss::internal::ComputeState::Bind(context.Get(), race_map.soft_reach.Get(),
                                       {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra_srv.Get(), objects.parameters_srv.Get(),
                                        nullptr, marked_view.Get()},
@@ -3652,6 +3659,7 @@ static bool SelfTest(const fs::path& folder) {
     }
     return result;
   };
+  size_t soft_unbound_controls = 0;  // frames that ran the soft pass's unbound CONTROL (pcss2 N2)
   for (const auto& path : frames) {
     Frame frame;
     CHECK(LoadFrame(path, &frame));
@@ -3984,9 +3992,32 @@ static bool SelfTest(const fs::path& folder) {
         occlusion->second.subresources[0].data[byte] ^= 1;
         CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == expected);
       }
+      // pcss2 N2: the PCSS soft pass replayed with its camera (b0) or its sun (b1) unbound must differ on sss.soft from the
+      // dump's (outside SoftReach's mask where it read its own penumbra): the pass reads both. A frame whose smoothing is
+      // Softness's blur (no sun disk) reads neither: not run there; some frame must run it.
+      if (const Copy* soft_after = Find(frame, sss_event, "after", "sss.soft"); sss::SOFT_READS_SUN && soft_after != nullptr && !replayed.soft_read_sun) {
+        std::printf("  CONTROL the soft pass with b0 / b1 unbound: not run (this frame's smoothing is Softness's blur)\n");
+      } else if (sss::SOFT_READS_SUN && soft_after != nullptr) {
+        ++soft_unbound_controls;
+        for (const int slot : {0, 1}) {
+          soft_unbound_slot = slot;
+          Kept unbound_kept;
+          const auto unbound = Replay(frame, sss_event, &unbound_kept, false);
+          soft_unbound_slot = -1;
+          const auto output = std::ranges::find(unbound.outputs, std::string("sss.soft"), &Outputs::value_type::first);
+          CHECK(unbound.replayed && output != unbound.outputs.end() && output->second != nullptr);
+          const bool reached = unbound.soft_reach_radius > 0.f;
+          const RaceResult reach = reached ? SoftReach(race, *soft_after, unbound) : RaceResult();
+          const Compared apart = Compare(Read(output->second, *soft_after), *soft_after, reached ? &reach : nullptr);
+          std::printf("  CONTROL the soft pass with b%d unbound: sss.soft %zu bytes apart from the dump's (must differ)\n", slot, apart.bytes);
+          CHECK(apart.bytes != 0);
+        }
+      }
     }
     debug_messages(path.filename().string());
   }
+  std::printf("self test: the soft pass's unbound CONTROL ran on %zu frames (some must, with the PCSS form)\n", soft_unbound_controls);
+  CHECK(!sss::SOFT_READS_SUN || soft_unbound_controls > 0);
 
   // The shader log's control (5.3, S6): each of its 12 hooked calls seen with every bound shader's CRC known (this test
   // issues each draw and dispatch kind itself, each right after a Flush and again after a draw: both body versions,

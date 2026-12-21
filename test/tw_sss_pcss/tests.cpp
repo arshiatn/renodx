@@ -15,7 +15,7 @@
 // E a wall cut by the screen's left edge. Each at a 2.0 and a 0.5 degree sun, Softness 0 and 2 px, under three suns (S40
 // the first round's, 39.5 degrees up from the left; S88 a high sun, the light view's second up axis; S5 a back-lit grazing
 // sun ahead of the camera) and three cameras (C0 yaw 0 pitch 25, the first round's; C1 yaw -15 pitch 25; C2 yaw -10
-// pitch 40).
+// pitch 40); S5's P also from C3 yaw -126 pitch 20 (K10: its plank's shadow lies ~11 m toward the camera, behind C0-C2).
 // Bars (written before any data: S\coord_1218\next_wave_1220\L8\bars.md and fix_round.md):
 // B1 the disks: 36 and 64 points in the unit disk, the first (0, 0), min distance >= 0.25 and >= 0.18.
 // R1 the light view's axes (basis.cso: the shipped pass with an entry that writes them) mapped back to world with each
@@ -28,11 +28,13 @@
 // B4 2.0 degrees, Softness 0: penumbra pixels (0.05 < v < 0.95) of the pass / of the truth in [0.6, 1.6] each scene.
 // B5 Softness 0: the mean |v - truth| over the pixels where the truth, the pass or the form before is in (0.02, 0.98):
 //    below the march's own (hard) and at most 1.10 x the form before's, each scene and disk.
-//    B4 and B5 are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else printed "not judged";
-//    both skip the receivers with |n.L| under sin(half the disk), the count printed (K9: the truth there holds the
-//    attached shadow, the game's n.L, which no shadow-map form computes; the same rule at every sun).
+//    B4 and B5 are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else printed "not judged".
+//    After data (K9, the coordinator's ruling 12-21 05:3x): both skip the receivers with |n.L| under sin(half the disk),
+//    the count printed (the truth there holds the attached shadow, the game's n.L, which no shadow-map form computes; the
+//    same rule at every sun), and the mean |pass - march's own| on them (no bar).
 // K11 / K13 (no bar): Fernando 2005 on a real shadow map (PaperModel) on the same frames, against the same truth, without
-//    and with NVIDIA PCSS+'s clamp (fMaxClamp) at the march's 32 px.
+//    and with NVIDIA PCSS+'s clamp (fMaxClamp) in its place (the penumbra at the receiver after the blockers' average) at
+//    the march's 32 render px (fMaxClamp's own unit is a world-space blocker depth).
 // B6 the same bytes from two dispatches.
 // B8 S40, scene L, 2.0 degrees, Softness 0: more penumbra pixels in the shadow's far half (from the pole's foot) than in
 //    its near half, in the pass and in the truth.
@@ -481,9 +483,10 @@ float ShadowMapAbove(const Scene& scene, const Vector& point, const Vector& sun)
 // lies nearer the light than the receiver (findBlocker :379, K2) and than the receiver's plane there (the whitepaper's
 // "Ideas for Improvement" p.8-9: the per-sample plane depth "to avoid false occluders ... during the blocker search as well
 // as the PCF filtering"; a tilted receiver blocks itself without it); the penumbra (the receiver's depth less the blockers'
-// average) x tan(half the disk), at most `most` render pixels at the receiver (K13: NVIDIA PCSS+'s fMaxClamp,
+// average) x tan(half the disk), at most `most` render pixels at the receiver (K13: NVIDIA PCSS+'s fMaxClamp's place,
 // GFSDK_ShadowLib.h PCSSPenumbraParams, "the blocker depth value at which penumbra size will no longer grow": the
-// penumbra clamped at the receiver after the blockers' average; INF: none); no blocker = lit, no filter (:389-393); the
+// penumbra clamped at the receiver after the blockers' average; its unit there a world-space depth, here the march's
+// render px; INF: none); no blocker = lit, no filter (:389-393); the
 // PCF with equal weights against the plane. Edge-on receivers (|n.L| at most 1e-3) the map's own compare. What the screen
 // pass approximates with the march's inputs.
 std::vector<uint8_t> PaperModel(const Scene& scene, const Pose& pose, const Vector& sun, const std::vector<Point>& search,
@@ -897,7 +900,7 @@ int main(int argc, char** argv) {
       {.name = "E wall at the left edge", .boxes = {{{-7.f, 0.f, 5.f}, {-4.6f, 1.8f, 5.4f}}}},
   };
   const std::vector<Pose> cameras = {MakePose("C0 yaw 0 pitch 25", 0.f, 25.f), MakePose("C1 yaw -15 pitch 25", -15.f, 25.f),
-                                     MakePose("C2 yaw -10 pitch 40", -10.f, 40.f)};
+                                     MakePose("C2 yaw -10 pitch 40", -10.f, 40.f), MakePose("C3 yaw -126 pitch 20", -126.f, 20.f)};
   if (mode == "--time") {
     Time(gpu, pcss, before, scenes, cameras[0], 10, 30);
     return (failures == 0) ? 0 : 1;
@@ -937,6 +940,8 @@ int main(int argc, char** argv) {
   for (const auto& [sun_name, sun] : suns) {
     for (const Pose& pose : cameras) {
       for (const Scene& scene : scenes) {
+        // K10: C3 for S5's plank alone (its shadow lies behind C0-C2).
+        if (&pose == &cameras[3] && !(std::string(sun_name) == "S5" && scene.name[0] == 'P')) continue;
         for (const float disk : {2.f, 0.5f}) {
           const auto traced_at = std::chrono::steady_clock::now();
           const Frame frame = Trace(scene, pose, sun, disk, true);
@@ -1043,6 +1048,13 @@ int main(int argc, char** argv) {
               } else {
                 std::printf("  not judged B5 (under 1000 truth penumbra pixels): %s\n", detail);
               }
+              // K9's skipped receivers (no bar): how far the pass moves them from the march's own.
+              double grazed_moved = 0.0;
+              for (size_t index = 0; index < pass.size(); ++index) {
+                if (frame.surface[index] != 0 && frame.grazed[index] != 0) grazed_moved += std::fabs(pass[index] - hard[index]);
+              }
+              std::printf("  K9 the pass against the march's own on the %zu skipped pixels: mean |difference| %.4f\n", skipped,
+                          grazed_moved / double(std::max<size_t>(skipped, 1)));
               // Diagnostics, no bar: K11's paper form, and the march's pixels at the 32 px cap (Q2).
               size_t shadowed = 0;
               size_t capped = 0;
