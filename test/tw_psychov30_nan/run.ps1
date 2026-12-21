@@ -1,17 +1,19 @@
 # PsychoV30's NaN / infinity guards on the GPU (tests.cpp): twattila/psycho_test30.hlsli compiled with the build's flags as
 # shipped and without its guards (the control). amd64.
+# Then Attila's V30 / V31 / V35 (attila.cpp, on WARP): this tree's shaders beside -Base's (the commit before the guards
+# tested the bits).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Base = '1d231a516')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_psychov30_nan'
-$testBuild = Join-Path $repairRoot 'build\tw_psychov30_nan_test_amd64'
+$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_psychov30_nan'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
 # The build's flags (CMakeLists.txt): fxc, shader model 5.0, NDEBUG, /Gec, /O3, /Qstrip_reflect.
-$fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+$fxc = Join-Path $repairRoot 'bin\fxc.exe'
 $ours = Join-Path $testBuild 'v30.cso'
 $control = Join-Path $testBuild 'v30_no_guards.cso'
 $oursGuards = Join-Path $testBuild 'guards.cso'
@@ -25,11 +27,37 @@ foreach ($build in @(@($ours, 'main', @()), @($control, 'main', @('/D', 'NO_GUAR
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: v30.hlsl ($($build[0]))" }
 }
 
+# Attila's: one source, the headers of this tree or of the base (/I).
+$baseRoot = Join-Path $testBuild 'base_src'
+if (Test-Path -LiteralPath $baseRoot) { Remove-Item -LiteralPath $baseRoot -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $baseRoot | Out-Null
+& git -C $repairRoot archive --format=tar -o "$baseRoot.tar" $Base -- src/shaders src/games/twattila
+if ($LASTEXITCODE -ne 0) { throw "git archive $Base failed" }
+& "$env:SystemRoot\System32\tar.exe" -xf "$baseRoot.tar" -C $baseRoot
+if ($LASTEXITCODE -ne 0) { throw "tar of $baseRoot.tar failed" }
+Remove-Item -LiteralPath "$baseRoot.tar"
+foreach ($side in @(@('tree', $repairRoot), @('base', $baseRoot))) {
+  $folder = Join-Path $testBuild $side[0]
+  New-Item -ItemType Directory -Force -Path $folder | Out-Null
+  foreach ($shader in @(@('curve', 'ps_4_0'), @('curve', 'ps_5_0'), @('screen', 'ps_4_0'), @('screen', 'ps_5_0'), @('triangle_vs', 'vs_5_0'))) {
+    $entry, $target = $shader
+    $out = Join-Path $folder $(if ($entry -eq 'triangle_vs') { 'triangle_vs.cso' } else { "$entry.$target.cso" })
+    $ErrorActionPreference = 'Continue'
+    & $fxc (Join-Path $testRoot 'attila.hlsl') /T $target /I $side[1] /D "__SHADER_TARGET_MAJOR=$($target[3])" /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /Qstrip_reflect /E $entry /Fo $out 2>$null | Out-Null
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: attila.hlsl $entry $target ($($side[0]))" }
+  }
+}
+
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:psychov30_nan.exe /link /OPT:REF /OPT:ICF d3d11.lib
 if ($LASTEXITCODE -ne 0) { throw 'PsychoV30 NaN test compile failed' }
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\attila.cpp" /Fe:attila.exe /link /OPT:REF /OPT:ICF d3d11.lib
+if ($LASTEXITCODE -ne 0) { throw 'Attila NaN test compile failed' }
+& (Join-Path $testBuild 'attila.exe') (Join-Path $testBuild 'tree') (Join-Path $testBuild 'base')
+if ($LASTEXITCODE -ne 0) { throw 'Attila NaN test failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -41,7 +69,7 @@ if ($Warp) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_psychov30_nan (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_psychov30_nan (GPU)' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }

@@ -153,6 +153,18 @@ float3x3 Invert3x3(float3x3 m) {
 }
 
 #if __SHADER_TARGET_MAJOR >= 4 || defined(VULKAN)
+// NaN by its bits. fxc takes a value read from a texture or a buffer for never NaN and drops isnan(x) and x != x there
+// (X3577, without /Gis); it keeps a test of the bits.
+#define IS_NAN_FUNCTION_GENERATOR(BOOL, TYPE)       \
+  BOOL IsNaN(TYPE x) {                              \
+    return (asuint(x) & 0x7fffffffu) > 0x7f800000u; \
+  }
+IS_NAN_FUNCTION_GENERATOR(bool, float)
+IS_NAN_FUNCTION_GENERATOR(bool2, float2)
+IS_NAN_FUNCTION_GENERATOR(bool3, float3)
+IS_NAN_FUNCTION_GENERATOR(bool4, float4)
+#undef IS_NAN_FUNCTION_GENERATOR
+
 float ZeroNaN(float x) {
   return Select(isnan(x), 0.f, x);
 }
