@@ -16,6 +16,7 @@ $Controls = @(
   @{ Name = 'no_camera'; Part = 'camera'; From = 'frame_history::KeepCamera(device, native, camera.Get(), &objects.cameras[frame & 1]);'; To = '' },
   @{ Name = 'no_reread'; Part = 'word'; From = "note_camera(camera.Get());`n        if (!host_view(camera.Get(), &view)) return false;"; To = 'note_camera(camera.Get());' },
   @{ Name = 'half_motion'; Part = 'word'; From = 'make_target(DXGI_FORMAT_R32G32_FLOAT, &objects.drawn_motion'; To = 'make_target(DXGI_FORMAT_R16G16_FLOAT, &objects.drawn_motion' },
+  @{ Name = 'redrawn_with_word'; Part = 'word'; From = 'if (!in_draw && has_word) {'; To = 'if (false) {' },
   @{ Name = 'always_known'; Part = 'kinds'; From = '((has_word ? may_know : objects.previous_placements) ? 1u : 0u)'; To = '1u' },
   @{ Name = 'mixed_textures'; Part = 'kinds'; From = 'history_views = textures_now;'; To = '' },
   @{ Name = 'anchors_bound'; Part = 'kinds'; From = 'native->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(NO_CAPTURE.size()), NO_CAPTURE.data(), nullptr);'; To = '' },

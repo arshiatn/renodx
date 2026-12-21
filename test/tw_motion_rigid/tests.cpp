@@ -38,14 +38,16 @@
 //   T-BAN   a banner at rest, the time advancing: its sway within 1e-3 px of the game's shader at both times.
 //           CONTROL: no past (the camera's motion alone).
 //   T-WORD  the word as the design's table has it, on a first frame, with a past, on a cut and after it: rigid objects in the draw
-//           and drawn again (a refused pixel shader), and in the draw a leaf (wind), a soldier, a cloth (deformed) and the
+//           and with a refused pixel shader (not drawn again with the word: none of their own, ruling V32), a mover in the draw
+//           behind a transparency pass (unordered access views: the pass not drawn again, the mover's word kept; CONTROL: drawn
+//           again with the word, run.ps1 redrawn_with_word), and in the draw a leaf (wind), a soldier, a cloth (deformed) and the
 //           ocean (two textures; also with one of them without a past), with the tables full. The value within 1e-2 px of the
 //           game's shader at last frame's camera: with last frame's time and textures when known, this frame's when not. The
 //           cut is told by note_camera, after the draw's first look at the view. CONTROLS: the word always known; the
 //           view not read again after note_camera; may_know always true (each kind); the ocean without a past with the textures mixed;
 //           the cloth's anchors read while its capture's writes are bound, or their view not set again for a second draw
 //           (both ways no cloth had a past before 12-20).
-//   T-WORD32 (ruling V27) the motion in 32 bits: a flat face at ~500 px a frame within 1e-3 px, in the draw and drawn again.
+//   T-WORD32 (ruling V27) the motion in 32 bits: a flat face at ~500 px a frame within 1e-3 px, in the draw.
 //           CONTROL: the in-draw motion target in 16 bits (object_motion.hpp, run.ps1 half_motion).
 //   T-SLOW (ruling V17) a hull turning 0.3 degrees a second, a moored hull swinging through its turning points, a thing sliding
 //           5 mm a second, at the origin and 1 km from it, a still camera: T-RIG's bar at both (ruling V26). CONTROL: the look-up's
@@ -63,7 +65,8 @@
 //   T-PIC   the in-draw versions' picture and depth byte-equal to the game's shader: moving, still, cut out, and over a
 //           depth pre-pass of the game's with an EQUAL test. CONTROL: one output moved by its last bit.
 //   T-OLD   a host without past_compute_shader: a row without an in-draw version drawn again only while it moves (standing,
-//           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must rise).
+//           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must change: with the
+//           word nothing is drawn again, ruling V32).
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
 #include <windows.h>
@@ -1473,12 +1476,26 @@ static void TestWord() {
   // The first frame: no past. Then the standing one known at once to stand (none: the camera's), the mover (first seen moving)
   // from its fourth frame, which here is a cut: not known, yet recorded: the frame after it is whole.
   const std::vector<Step> steps = {{.rigid = {1, 1}}, {.rigid = {0, 1}}, {.rigid = {0, 1}}, {.cut = true, .rigid = {1, 1}}, {.rigid = {0, 2}}, {.rigid = {0, 2}}};
-  const auto run = [&](Host* host, bool follows, const std::string& name, bool control) {
+  // A draw the in-draw path cannot take keeps no motion of its own with the word (ruling V32: no word, none). `behind`: after
+  // the draw, in front of the mover, a transparency pass of the row that writes no depth with an unordered access view bound
+  // (the vegetation's OIT passes): nothing of it drawn again (no vertex in its redraw's call), the mover's word kept.
+  const D3D11_DEPTH_STENCIL_DESC no_write_desc ={.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS};
+  ComPtr<ID3D11DepthStencilState> depth_no_write;
+  Require(SUCCEEDED(device->CreateDepthStencilState(&no_write_desc, depth_no_write.GetAddressOf())), "a depth state");
+  const auto pass_buffer = MakeBuffer(256, D3D11_BIND_UNORDERED_ACCESS);
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC pass_desc = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 64}};
+  ComPtr<ID3D11UnorderedAccessView> pass_view;
+  Require(SUCCEEDED(device->CreateUnorderedAccessView(pass_buffer.Get(), &pass_desc, pass_view.GetAddressOf())), "a pass's view");
+  constexpr D3D11_QUERY_DESC STATISTICS = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
+  ComPtr<ID3D11Query> statistics;
+  Require(SUCCEEDED(device->CreateQuery(&STATISTICS, statistics.GetAddressOf())), "a statistics query");
+  const auto run = [&](Host* host, bool follows, const std::string& name, bool control, bool behind = false) {
     Start(host, RIGID_SM3, follows);
     const auto quad = Quad(host->vertex_stride, 0.5f);
     const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
     bool good = true;
     std::string words;
+    uint64_t passes_drawn = 0;  // the transparency pass's vertices drawn again
     const uint64_t noted = noted_cameras;
     for (size_t index = 0; index < steps.size(); ++index) {
       const Step& step = steps[index];
@@ -1494,6 +1511,24 @@ static void TestWord() {
       if (!drawn) om::internal::RestoreBindings(context.Get());
       context->DrawInstanced(6, 2, 0, 0);
       if (!drawn && draw_again) om::internal::DrawObjectMotion(command, nullptr);
+      if (behind) {
+        const Rows front = At(3.2, 1.0, -2.0);
+        const auto front_instance = MakeBuffer(sizeof(front), D3D11_BIND_VERTEX_BUFFER, &front);
+        BindGame(*host, vertices.Get(), front_instance.Get(), depth_no_write.Get());
+        context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, 3, 1, pass_view.GetAddressOf(), nullptr);
+        Command pass = MakeCommand(*host, 6, 1, 0);
+        bool pass_again = false;
+        const bool pass_in_draw = om::internal::DrawObjectMotion(pass, &pass_again);
+        good = good && !pass_in_draw && pass_again;
+        om::internal::RestoreBindings(context.Get());
+        context->DrawInstanced(6, 1, 0, 0);
+        context->Begin(statistics.Get());
+        om::internal::DrawObjectMotion(pass, nullptr);
+        context->End(statistics.Get());
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS counted = {};
+        while (context->GetData(statistics.Get(), &counted, sizeof(counted), 0) == S_FALSE) {}
+        passes_drawn += counted.VSInvocations;
+      }
       EndFrame();
       std::vector<std::array<double, 2>> pixels;
       for (const Rows& placed : rows) pixels.push_back(PixelOf(placed[3], placed[7], 0.0, camera_now));
@@ -1501,7 +1536,7 @@ static void TestWord() {
       for (size_t object = 0; object < 2; ++object) {
         const Texel& texel = texels[object];
         words += static_cast<char>('0' + texel.word);
-        good = good && texel.word == step.rigid[object];
+        good = good && texel.word == (follows ? step.rigid[object] : 0);
         if (texel.word == 0) continue;
         // The motion at the middle (z = 0 there but for the quad's slant: the x motion alone, to a half float's step and the
         // slant's 1.5 %).
@@ -1512,15 +1547,16 @@ static void TestWord() {
       }
       words += ' ';
     }
-    good = good && noted_cameras - noted == (host->past_code.empty() ? 0 : steps.size());
-    Check(control ? !good : good, name, "words (0 none, 1 not known, 2 known) " + words + std::format("; the camera noted {} times", noted_cameras - noted));
+    good = good && noted_cameras - noted == (host->past_code.empty() ? 0 : steps.size()) && passes_drawn == 0;
+    Check(control ? !good : good, name,
+          "words (0 none, 1 not known, 2 known) " + words + std::format("; the camera noted {} times; the pass's vertices drawn again {}", noted_cameras - noted, passes_drawn));
   };
   // T-WORD32 (ruling V27: every motion target RG32_FLOAT [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6]): a flat face
   // (one depth, so one motion over it) moving 0.04 m a frame under a camera that swings 5.2 m to and fro, ~500 px a frame,
   // where a 16-bit store's step is 0.25 px. The motion at the face's middle against its own in doubles, within 1e-3 px in
-  // the draw and drawn again (the redraw writes the in-draw targets with the word).
-  const auto run32 = [&](Host* host, bool follows, const std::string& name, bool control) {
-    Start(host, RIGID_SM3, follows);
+  // the draw (with the word nothing is drawn again: ruling V32).
+  const auto run32 = [&](Host* host, const std::string& name, bool control) {
+    Start(host, RIGID_SM3);
     auto quad = Quad(host->vertex_stride, 0.5f);
     quad[(size_t{host->vertex_stride} / 4) + 2] = 0.f;
     quad[(size_t{host->vertex_stride} / 4 * 5) + 2] = 0.f;
@@ -1563,14 +1599,17 @@ static void TestWord() {
     return;
   }
   if (control_header == "half_motion") {
-    run32(&host, true, "CONTROL T-WORD32 the in-draw motion target in 16 bits must fail, in the draw", true);
-    run32(&host, false, "CONTROL T-WORD32 the in-draw motion target in 16 bits must fail, drawn again", true);
+    run32(&host, "CONTROL T-WORD32 the in-draw motion target in 16 bits must fail", true);
+    return;
+  }
+  if (control_header == "redrawn_with_word") {
+    run(&host, true, "CONTROL T-WORD drawn again with the word (a mover behind a transparency pass) must fail", true, true);
     return;
   }
   run(&host, true, "T-WORD a rigid draw, in the draw", false);
-  run(&host, false, "T-WORD a rigid draw whose pixel shader is not known, drawn again", false);
-  run32(&host, true, "T-WORD32 the motion in 32 bits, in the draw", false);
-  run32(&host, false, "T-WORD32 the motion in 32 bits, drawn again", false);
+  run(&host, false, "T-WORD a rigid draw whose pixel shader is not known: not drawn again, none of its own (ruling V32)", false);
+  run(&host, true, "T-WORD a mover in the draw behind a transparency pass (ruling V32): the pass not drawn again, the mover's word kept", false, true);
+  run32(&host, "T-WORD32 the motion in 32 bits, in the draw", false);
   Host changed = MakeHost(RIGID_SM3, true, true, {{"#define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z", "#define MOTION_WORD(clip)"}});
   run(&changed, true, "CONTROL T-WORD always known must fail", true);
 }
@@ -2184,7 +2223,8 @@ static void TestOldHost() {
   Host past = MakeHost(RIGID_SM3, true, false);
   int after_count = 0;
   const std::string after = redraws(&past, &after_count);
-  Check(after_count > before_count, "CONTROL T-OLD past_compute_shader set for it: the count must rise", std::format("{} redraws, words {}", after_count, after));
+  Check(after_count != before_count, "CONTROL T-OLD past_compute_shader set for it: the count must change (with the word nothing is drawn again: ruling V32)",
+        std::format("{} redraws, words {}", after_count, after));
 }
 
 // Another API's command list in the same process (the frame generation's swap chain): nothing read from it, nothing let go.
