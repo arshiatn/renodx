@@ -118,8 +118,8 @@ constexpr std::array FIELDS = std::to_array<Field>({
     FIELD(second_previous_eye),
     FIELD(minimum_throughput),
     FIELD(roulette_continue),
+    FIELD(reach),
     FIELD(flags),
-    FIELD(padding),
 });
 #undef FIELD
 
@@ -171,6 +171,7 @@ PtConstants Expected(const PtFrame& frame) {
   expected.second_previous_eye = frame.second_previous_eye;
   expected.minimum_throughput = 0.05f;  // UI:386
   expected.roulette_continue = 0.8f;    // UI:388
+  expected.reach = 3.402823466e+38f;    // PathTracer\RAB_PathTracer.hlsli:170: no end
   expected.flags = (frame.history ? 1u : 0u) | (frame.smoothed_set != 0 ? 2u : 0u);
   return expected;
 }

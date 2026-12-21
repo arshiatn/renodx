@@ -45,8 +45,11 @@ struct PtConstants {
   RT_PT_FLOAT4 second_previous_eye;
   float minimum_throughput;  // an initial path whose throughput is shorter than this ends (0: none does)
   float roulette_continue;   // an initial path's chance to go on, from its second bounce (1: all go on)
-  uint32_t flags;            // PT_*
-  uint32_t padding;
+  // Where a path's rays end, and past which a pixel takes no other's vertex but the sky's (metres). NVIDIA's rays have no end
+  // (spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:170):
+  // RTXDI_MAX_FLOAT32, unless the player's row shortens them.
+  float reach;
+  uint32_t flags;  // PT_*
 };
 
 #if defined(__cplusplus)

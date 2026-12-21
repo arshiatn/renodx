@@ -59,9 +59,10 @@ struct PtFrame {
   bool near_reach = false;
   bool matched = false;
   bool balanced_raytraced = false;
-  bool history = false;           // PT_HISTORY
-  uint32_t smoothed_set = 0;      // this frame's of the two smoothed duplication maps
-  std::array<float, 4> eye = {};  // PtConstants' three
+  float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
+  bool history = false;             // PT_HISTORY
+  uint32_t smoothed_set = 0;        // this frame's of the two smoothed duplication maps
+  std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
   std::array<float, 4> second_previous_eye = {};
   // Tests: the arm, its chance of the initial sample, and the path tracer's two cuts.
@@ -173,6 +174,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .second_previous_eye = frame.second_previous_eye,
       .minimum_throughput = frame.minimum_throughput,
       .roulette_continue = frame.roulette_continue,
+      .reach = frame.reach,
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u),
   };
 }

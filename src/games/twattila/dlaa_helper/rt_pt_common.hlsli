@@ -46,6 +46,14 @@ RWByteAddressBuffer pt_selection : register(u112);
 
 #include "Rtxdi/Utils/Math.hlsli"
 
+// The path tracer's three values of the constants, each a macro so that the lab's kernels, which no pass of the module
+// feeds (rt_pt_bridge_lab.cs_6_5.hlsl), give theirs.
+#if !defined(PT_REACH)
+#define PT_REACH g_Const.reach
+#define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
+#define PT_ROULETTE_CONTINUE g_Const.roulette_continue
+#endif
+
 // The three eyes the library's footprint rule takes, into a pass's runtime parameters.
 // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/PathReconnectibility.hlsli:29-38;
 // spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:59-61.
@@ -117,6 +125,9 @@ RAB_Material PtUnpackMaterial(uint2 packed) {
   return material;
 }
 
+// PtPackMaterial.x's spare bits: the pixel lay on a plane (rt_scene.hlsli PlanarOf), so its rays left along the normal.
+static const uint PT_PLANAR = 1u << 24;
+
 // The primary surface's base colour in the path's throughput, the target and the final demodulation. NVIDIA's sample takes
 // the G-buffer's unchanged (RtxdiApplicationBridge\RAB_Material.hlsli:79).
 // [OURS] 35: at least 0.04 a channel (RTXPT's floor where it demodulates:
@@ -127,6 +138,17 @@ float3 PtBaseColour(float3 diffuse_albedo) {
   if (all(diffuse_albedo == 0.f)) return 1.0e-4f;
 #endif
   return any(diffuse_albedo > 0.f) ? max(diffuse_albedo, 0.04f) : 0.f;
+}
+
+// The light a pixel shows (its sample's weight x target function) without its base colour: the diffuse half of NVIDIA's
+// split, whose other half has no lobe yet (step P-1), with its guard against what is no light. 0 without a base colour.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:43-50, :71-80.
+float3 PtDemodulate(float3 reflected, float3 base_colour) {
+#if defined(MUTANT_NO_DEMODULATE)
+  base_colour = 1.f;
+#endif
+  const float3 light = reflected / base_colour;
+  return select(and(isfinite(light), light >= 0.f), light, 0.f);
 }
 
 // A neighbour past the screen's edge is the one mirrored at that edge.
