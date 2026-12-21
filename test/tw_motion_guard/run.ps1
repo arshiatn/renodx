@@ -22,7 +22,8 @@
 # changed file in either tree is a unit.
 # The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder). The dxbc byte gate reads every .cso of
 # the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~2 GB: the run stops
-# below 7 GB free RAM (the GPU-job floor). -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
+# below 7 GB free RAM (the GPU-job floor). The past hosts' row (ruling V31) and its control print before the build.
+# -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
 param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)  # git show's bytes as they are
@@ -114,6 +115,30 @@ foreach ($file in $includes.Keys) {
 $addons = @($units | ForEach-Object { ($_.File.Substring($repairRoot.Length + 1) -split '\\')[2] } | Sort-Object -Unique)
 "byte gate H: $($units.Count) shaders in $($addons.Count) add-ons reach the $($changed.Count) changed files ($(@($changed.Values) -join ', ')); $dxcShaders dxc shaders do too, not compiled here; the base side's mirror $($mirrored.Count) files, $(@($mirrored.Keys | Where-Object { $baseTexts.ContainsKey($_) }).Count) of them ${GateBase}'s"
 "  other lanes' HLSL changes, this tree's on both sides: $(if ($others.Count) { $others -join ', ' } else { 'none' })"
+
+# Past hosts (ruling V31): an add-on whose Install sets past_compute_shader names the _past twin of every motion shader that has
+# one, so what ships is what tw_motion_rigid compiles (V22's key, the capture's draw slot, is in motion_capture_past alone).
+# CONTROL: today's capture line (addon.cpp `.capture_pixel_shader = __motion_capture,`) must be found.
+function Get-PastHostSlips([string]$addon, [string]$folder) {
+  $stems = @(Get-ChildItem -LiteralPath $folder -File -Filter '*.hlsl' | ForEach-Object { $_.Name -replace '\.\w+_\d_\w\.hlsl$', '' })
+  return @([regex]::Matches($addon, '\b__(motion_\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique |
+    Where-Object { -not $_.EndsWith('_past') -and $stems -contains "$($_)_past" })
+}
+$pastHosts = 0
+$slips = [Collections.Generic.List[string]]::new()
+foreach ($addon in Get-ChildItem -Path (Join-Path $repairRoot 'src\games\*\addon.cpp') -File) {
+  $addonText = [IO.File]::ReadAllText($addon.FullName)
+  if ($addonText -notmatch '\.past_compute_shader\s*=') { continue }
+  ++$pastHosts
+  Get-PastHostSlips $addonText $addon.DirectoryName | ForEach-Object { $slips.Add("$(Split-Path -Leaf $addon.DirectoryName) __$_") }
+}
+$attilaAddon = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\addon.cpp'))
+$todaysLine = $attilaAddon.Replace('.capture_pixel_shader = __motion_capture_past,', '.capture_pixel_shader = __motion_capture,')
+$hostsRight = $pastHosts -ne 0 -and -not $slips.Count
+$controlFound = (Get-PastHostSlips $todaysLine (Join-Path $repairRoot 'src\games\twattila')) -contains 'motion_capture'
+$pastPassed = $hostsRight -and $controlFound
+"  $(if ($hostsRight) { 'PASS' } else { 'FAIL' }) past hosts: $pastHosts add-on(s) with past_compute_shader, names without their _past twin: $(if ($slips.Count) { $slips -join ', ' } else { 'none' })"
+"  $(if ($controlFound) { 'PASS' } else { 'FAIL' }) CONTROL past hosts: today's capture line (__motion_capture) must be found"
 $fxc = Join-Path $repairRoot 'bin\fxc.exe'
 if (-not (Test-Path -LiteralPath $fxc)) { throw "no $fxc" }
 
@@ -230,5 +255,7 @@ try {
 } finally {
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
-if ($exeExit -ne 0 -or -not $gatePassed) { throw "motion guard test failed (exe exit $exeExit, byte gate H $(if ($gatePassed) { 'PASS' } else { 'FAIL' }))" }
-'MOTION GUARD: byte gate H and every row PASS'
+if ($exeExit -ne 0 -or -not $gatePassed -or -not $pastPassed) {
+  throw "motion guard test failed (exe exit $exeExit, byte gate H $(if ($gatePassed) { 'PASS' } else { 'FAIL' }), past hosts $(if ($pastPassed) { 'PASS' } else { 'FAIL' }))"
+}
+'MOTION GUARD: byte gate H, the past hosts and every row PASS'
