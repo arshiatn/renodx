@@ -199,10 +199,30 @@ struct Test {
   // The pixel shader's unordered access view slots of the feature level.
   UINT unordered_slots = 0u;
   int failures = 0;
+  // --debug-layer: the D3D11 debug layer's queue, and the messages it held so far.
+  ComPtr<ID3D11InfoQueue> info_queue;
+  UINT64 debug_messages = 0u;
 
   void Check(bool holds, const std::string& label) {
     std::printf("%s %s\n", holds ? "PASS" : "FAIL", label.c_str());
     failures += holds ? 0 : 1;
+  }
+
+  // Prints and counts the debug layer's messages since the last call, under the section they came from.
+  void DebugMessages(const char* section) {
+    if (info_queue == nullptr) return;
+    const UINT64 count = info_queue->GetNumStoredMessagesAllowedByRetrievalFilter();
+    for (UINT64 index = 0u; index < count; ++index) {
+      SIZE_T size = 0u;
+      info_queue->GetMessage(index, nullptr, &size);
+      std::vector<uint8_t> bytes(size);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
+      info_queue->GetMessage(index, message, &size);
+      std::printf("DEBUG %s: severity %d, id %d: %s\n", section, static_cast<int>(message->Severity), static_cast<int>(message->ID), message->pDescription);
+    }
+    std::printf("DEBUG COUNT %s: %llu messages, %llu discarded\n", section, count, info_queue->GetNumMessagesDiscardedByMessageCountLimit());
+    info_queue->ClearStoredMessages();
+    debug_messages += count;
   }
 
   static ComPtr<ID3DBlob> Compile(const char* entry, const char* target) {
@@ -213,9 +233,14 @@ struct Test {
     return code;
   }
 
-  explicit Test(D3D_FEATURE_LEVEL feature_level) {
-    Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &feature_level, 1u, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native), "device");
+  Test(D3D_FEATURE_LEVEL feature_level, bool debug_layer) {
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0u);
+    Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, &feature_level, 1u, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native), "device");
     commands.owner = &device;
+    if (debug_layer) {
+      Require(device.native.As(&info_queue), "debug layer queue");
+      info_queue->SetMessageCountLimit(static_cast<UINT64>(-1));
+    }
     if (feature_level >= D3D_FEATURE_LEVEL_11_1) {
       unordered_slots = 64u;
     } else if (feature_level == D3D_FEATURE_LEVEL_11_0) {
@@ -1246,6 +1271,7 @@ void Run(Test* test) {
     test->Check(test->Copy(staging.Get(), own_float.Get()) && test->commands.copy_sources.empty(),
                 "W19 into the application's own float texture: no copy");
   }
+  test->DebugMessages("W1 to W19");
   {
     // W20: an in-place rule leaves the format of a texture the CPU maps as the application asked (the CPU reads texels of
     // the texture's own format: D3D11.3 functional spec 5.6.1); the match still counts, as a clone rule's does. CONTROL: a
@@ -1351,6 +1377,7 @@ void Run(Test* test) {
     data->upgrade_completed.clear();
     data->resource_upgrade_finished = false;
   }
+  test->DebugMessages("W20");
   {
     // W21: the application's resolve of an upgraded multisampled texture into a texture of its own 8-bit (10-bit,
     // R11G11B10) family leaves what its own resolve of its own texture would, edges included: each sample as its render
@@ -1458,20 +1485,23 @@ void Run(Test* test) {
     test->Check(warnings.size() == 1u && warnings[0].find("ResolveToEightBit(") != std::string::npos
                     && warnings[0].find("HDR clamped") != std::string::npos,
                 "W21 one warning: HDR clamped by the resolve" + lines);
-    // A destination whose mip `mip` is WIDTH x HEIGHT, that mip cleared (levels 0: a full chain).
-    const auto mip_dest = [&](UINT levels, UINT mip) {
+    test->DebugMessages("W21 resolves");
+    // A destination whose mip `mip` is WIDTH x HEIGHT, that mip of its last slice cleared (levels 0: a full chain).
+    const auto mip_dest = [&](UINT levels, UINT mip, UINT slices = 1u) {
       const D3D11_TEXTURE2D_DESC desc = {
           .Width = WIDTH << mip,
           .Height = HEIGHT << mip,
           .MipLevels = levels,
-          .ArraySize = 1u,
+          .ArraySize = slices,
           .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
           .SampleDesc = {.Count = 1u},
           .BindFlags = TARGET,
       };
       ComPtr<ID3D11Texture2D> dest;
       Require(device->CreateTexture2D(&desc, nullptr, &dest), "destination");
-      const CD3D11_RENDER_TARGET_VIEW_DESC view_desc(D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM, mip);
+      const CD3D11_RENDER_TARGET_VIEW_DESC view_desc(
+          (slices > 1u ? D3D11_RTV_DIMENSION_TEXTURE2DARRAY : D3D11_RTV_DIMENSION_TEXTURE2D), DXGI_FORMAT_R8G8B8A8_UNORM, mip,
+          slices - 1u, 1u);
       ComPtr<ID3D11RenderTargetView> view;
       Require(device->CreateRenderTargetView(dest.Get(), &view_desc, &view), "destination view");
       context->ClearRenderTargetView(view.Get(), CLEARED.data());
@@ -1482,7 +1512,7 @@ void Run(Test* test) {
       // The resolve as a game makes it: the source still bound as the render target that drew it (from feature level
       // 10_1 copied, below read itself once the draw's own target has unbound it). Into a mip: a resolve's subresources
       // have one size (5.6.6), mip 1 of a destination twice the size, also on record with 0 levels (a full chain's
-      // creation).
+      // creation) and of slice 1 of two.
       const auto own = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 1u, SAMPLES);
       draw_edges(own.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
       const auto own_dest = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
@@ -1532,8 +1562,16 @@ void Run(Test* test) {
                            std::string("W21 into mip 1 (64x48) of a 128x96 destination") + (zero_levels ? ", on record with 0 levels" : "")
                                + kind);
         }
+        {
+          // Slice 1's mip 1: subresource 3 = mip + slice * levels (D3D11CalcSubresource), its mip 3 % 2.
+          const auto dest = mip_dest(2u, 1u, 2u);
+          resolve(dest.Get(), 3u);
+          test->CheckBytes(read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 3u), expected_resolve,
+                           "W21 into slice 1, mip 1 (64x48) of a two-slice 128x96 destination, subresource 3" + kind);
+        }
       }
     }
+    test->DebugMessages("W21 bound, mip, slice");
 #ifdef NDEBUG
     {
       // Resolves the draw refuses: the destination subresource untouched, a warning once a kind (each resolved twice). The
@@ -1604,6 +1642,7 @@ void Run(Test* test) {
       }
     }
 #endif
+    test->DebugMessages("W21 refused");
     {
       // What the draw keeps between resolves, its mark, and the application's state.
       const auto original = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 1u, SAMPLES);
@@ -1679,22 +1718,29 @@ void Run(Test* test) {
                   "W21 let go after a present without a resolve");
     }
   }
+  test->DebugMessages("W21 kept, mark, state");
 }
 
 }  // namespace
 
-int main() {
+// --debug-layer: every device with the D3D11 debug layer, its messages printed by section (DEBUG lines), counted at the end.
+int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const bool debug_layer = argc > 1 && std::string_view(argv[1]) == "--debug-layer";
   try {
     resource::upgrade::Use(DLL_PROCESS_ATTACH);
     int failures = 0;
+    UINT64 debug_messages = 0u;
     for (const auto feature_level : {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0}) {
       std::printf("feature level 0x%x\n", static_cast<unsigned>(feature_level));
-      Test test(feature_level);
+      Test test(feature_level, debug_layer);
       resource::upgrade::OnInitDevice(&test.device);
       Run(&test);
       resource::upgrade::OnDestroyDevice(&test.device);
+      test.DebugMessages("destroy_device");
+      debug_messages += test.debug_messages;
       // W10: utils holds nothing of the device after destroy_device (its objects would keep the device alive).
+      test.info_queue.Reset();
       test.commands.native->ClearState();
       test.commands.native->Flush();
       test.full_screen.Reset();
@@ -1704,6 +1750,9 @@ int main() {
       const ULONG held = test.device.native.Reset();
       test.Check(held == 0u, "W10 device references left after destroy_device: " + std::to_string(held));
       failures += test.failures;
+    }
+    if (debug_layer) {
+      std::printf("DEBUG TOTAL: %llu messages\n", debug_messages);
     }
     std::printf("%s (%d failed)\n", failures == 0 ? "All passed" : "FAILED", failures);
     return failures == 0 ? 0 : 1;
