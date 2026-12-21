@@ -562,8 +562,10 @@ struct Shared {
   // The addon's (v4): ray tracing in the helper (DXR on its own D3D12 device), a request of its own (`rt_request` 1, no
   // DLAA; 2 and 3 below; v35: 4 the DI request: Path-Traced Torch Light's RTXDI passes after the G-buffer's last write, the
   // addon's light-surface pack at the first main-view light draw, its fields `rt_di_flags`, `rt_frame`, `rt_width`,
-  // `rt_height`; between a frame's trace request and its DI request the addon writes none of the textures the trace read,
-  // it packs the light surface only): its shared textures (opened with the others; 0: off), at the textures' size with
+  // `rt_height`; the order in a frame is trace, bounce, DI, reflections. The DI passes read the textures as they are at their
+  // request: between the trace and it the addon may write the motion again (at the first request after the sun's light draws,
+  // the units' motion in it) and the G-buffer guides (at the first of those draws), and packs the light surface; never the
+  // positions, the sun, the vertices or the captures): its shared textures (opened with the others; 0: off), at the textures' size with
   // the active `rt_width` x `rt_height`: world positions (RGBA32F: x, y, z metres, view depth; 0: sky), the sun (RGBA32F
   // 2 x 1: toward the sun, w 1 valid; the camera) in, the sun's visibility and the ambient visibility (R8) out; the vertex
   // texture (RGBA32F, RT_TRANSFER_WIDTH x RT_TRANSFER_HEIGHT). The frame's new captures and the meshes it drew (both by key).
