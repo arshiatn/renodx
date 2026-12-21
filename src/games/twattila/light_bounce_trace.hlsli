@@ -22,8 +22,8 @@
 // (bitmask_sh.hlsli BitmaskShArc), then the texel's stored form at its normal: SV_Target1 (g, w), SV_Target2 the zonal
 // amplitude (Checkerboard texels: the history's, as the bounce).
 // LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first, with BOUNCE_SKY_DEPTH, the depth buffer value where nothing is
-// drawn): the reach as published, the whole radius on screen and no cut by a sample's distance. Without it: at most a
-// quarter of the view's height, nothing farther than the radius.
+// drawn): the reach as published, the whole radius on screen, no cut by a sample's distance, and more steps where the
+// radius is wider on screen. Without it: at most a quarter of the view's height, nothing farther than the radius.
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
@@ -89,7 +89,14 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     const float3 noises = BitmaskNoise(uint2(v0.xy), (uint)LB.frame);
     const float noise = noises.x;
     // At most one step per texel of the radius (more would read the same texels).
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+    // More steps for a wider reach, to keep the samples' density on screen: "it's typical to increase sample count for a
+    // wider radius" (Therrien, Levesque and Gilet 2023, sec. 4.1, no formula). [OURS: the density kept is LB.steps' at a
+    // quarter of the view's height; with the t x t spacing below it goes with steps / sqrt(radius_texels).]
+    const uint steps = min(max((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u), max(4u, (uint)radius_texels));
+#else
     const uint steps = min(max((uint)LB.steps, 1u), max(4u, (uint)radius_texels));
+#endif
     const uint slices = max((uint)LB.slices, 1u);
     const float jitter = noises.z;
     uint2 prepared_size;
