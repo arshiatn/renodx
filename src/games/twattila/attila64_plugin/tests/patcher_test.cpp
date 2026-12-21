@@ -13,6 +13,7 @@
 // patcher_test.exe <renodx_attila64.dll>; exit code = failures.
 
 #include <windows.h>
+#include <crtdbg.h>
 #include <psapi.h>
 
 #include <algorithm>
@@ -508,6 +509,17 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("FAIL: the game range 0x400000..0x527d000 is taken\n");
     return 1;
   }
+  // No dialog in a test run: this exe's CRT writes a failed assert, an error report and abort's message to stderr, and
+  // Windows' fault and critical-error boxes stay off, so a crash ends the run at once. A DLL copy's own static CRT is
+  // not reached from here: a failed assert inside a copy still shows its box (the no-TLS-slot case's mutant control is
+  // therefore built with NDEBUG).
+  _set_error_mode(_OUT_TO_STDERR);
+  _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+  _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
   if (argc < 2) {
     std::printf("FAIL: patcher_test.exe <renodx_attila64.dll>\n");
     return 1;
@@ -2872,6 +2884,30 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("renodx_attila64: soldier id: test arm SoldierIdLog=100: 600 frames of submits from that one on "
                            "are written beside the exe"),
              "soldier id: its test arm says what it writes");
+    }
+    // No TLS slot among the TEB's own 64 left for the init (this process holds them all): its stubs' gate would have no
+    // slot to read, so the row is out with its line and none of its four sites is written.
+    {
+      std::vector<DWORD> held_slots;
+      for (DWORD slot = TlsAlloc(); slot != TLS_OUT_OF_INDEXES; slot = TlsAlloc()) {
+        held_slots.push_back(slot);
+        if (slot >= TLS_MINIMUM_AVAILABLE) break;
+      }
+      const auto [plugin, result] = soldier_case(L"soldier_id_no_tls_slot", nullptr, nullptr, nullptr);
+      for (const DWORD slot : held_slots) {
+        TlsFree(slot);
+      }
+      Expect(!held_slots.empty() && held_slots.back() >= TLS_MINIMUM_AVAILABLE && result == 0
+                 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == OFF_ROWS
+                 && plugin.block->rows_tried == (ALL_ROWS | SOLDIER) && site_untouched(submit_site)
+                 && site_untouched(add_site) && site_untouched(rigid_site_1) && site_untouched(rigid_site_2)
+                 && lines_with("renodx_attila64: soldier id: no TLS slot among the thread's own 64") == 1
+                 && Logged("renodx_attila64: site SOLDIER_SUBMIT_ENTRY 0xa56ad0: skipped (ROW)")
+                 && Logged("renodx_attila64: site SKINNED_ADD_ENTRY 0x34185f0: skipped (ROW)")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_1 0x33f3445: skipped (ROW)")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_2 0x33f3bc2: skipped (ROW)")
+                 && Logged(", soldier id off"),
+             "soldier id: no TLS slot among the thread's own 64: the row out with its line, its four sites skipped");
     }
     // The row's memory not there: a job's commit limit over the case, 16 MiB under what the same case took above (the
     // tables commit 33 MiB at once, nothing behind them more than a few pages), lifted after it. The process stays in
