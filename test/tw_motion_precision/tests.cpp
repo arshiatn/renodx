@@ -26,10 +26,13 @@
 //    run, let go with its feature or its set (Ray Reconstruction's none while DLSS runs). The live switch to 16 bits and
 //    back. Every arm: each request evaluated, the output written, the creation's formats in the helper's log, nothing
 //    refused; no copy where the share is not R32G32B32A32_FLOAT.
-// 4. identity: four fresh helpers run the same requests (DLSS at Ultra Performance, then Ray Reconstruction), the share's
-//    pattern over the whole texture: the whole-texture copy (RENODX_TW_TEST_MOTION_FULL_COPY=1), the render rect, the
-//    render rect again (CONTROL: the output is deterministic) and the render rect with two requests' motion changed
-//    (CONTROL: the output follows the motion). Each request's output the same bit for bit with either copy.
+// 4. identity: five fresh helpers run the same requests (DLSS at Ultra Performance, then Ray Reconstruction), the share's
+//    pattern over the whole texture and, outside the 1280 x 720 rect, a depth nearer than any inside it (DLSS takes no
+//    inverted depth: a dilation that crossed the rect's edge would pick the motion there): the whole-texture copy
+//    (RENODX_TW_TEST_MOTION_FULL_COPY=1), the render rect, the render rect again (CONTROL: the output is deterministic),
+//    the render rect with two requests' motion changed (CONTROL: the output follows the motion) and the render rect with
+//    that depth reaching 10 columns into the rect (CONTROL: the depth is read). Each request's output the same bit for bit
+//    with either copy.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -115,7 +118,7 @@ float DepthAt(uint32_t x, uint32_t y) { return std::bit_cast<float>(0x3E800000u 
 
 // Also a colour that varies over the frame and with the seed (the identity arm's DLSS has something to resolve).
 constexpr char PATTERN_HLSL[] = R"(
-cbuffer frame : register(b0) { uint seed; uint3 unused; };
+cbuffer frame : register(b0) { uint seed; float edge_depth; uint edge_x; uint edge_y; };
 RWTexture2D<float2> motion : register(u0);
 RWTexture2D<float> depth : register(u1);
 RWTexture2D<float4> color : register(u2);
@@ -125,7 +128,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint y = id.y;
   motion[id.xy] = float2(asfloat(0x41200000u + ((x * 2654435761u + y * 40503u + seed * 2246822519u) & 0x7FFFFu)),
                          -asfloat(0x3F000000u + ((y * 97u + x * 13u + seed * 3266489917u) & 0x7FFFFu)));
-  depth[id.xy] = asfloat(0x3E800000u + ((x * 7u + y * 3u) & 0x7FFFFu));
+  depth[id.xy] = (x >= edge_x || y >= edge_y) ? edge_depth : asfloat(0x3E800000u + ((x * 7u + y * 3u) & 0x7FFFFu));
   color[id.xy] = float4(frac(x * 0.0137f + seed * 0.071f), frac(y * 0.0173f + seed * 0.029f), frac((x ^ y) * 0.0019f), 1.f);
 }
 )";
@@ -358,17 +361,24 @@ struct Gpu {
   }
 };
 
+// The depth written from column `x` or row `y` on (the identity arm's edge): `depth` there.
+struct Edge {
+  float depth = 0.f;
+  UINT x = W;
+  UINT y = H;
+};
+
 // `seed`'s pattern written through these UAVs (any may be null) on the game's context; with `passes` above 1, that many
 // less one passes of another seed first on the same textures (what a copy that ran before the add-on's fence would find).
 void WritePattern(Gpu* gpu, ID3D11UnorderedAccessView* motion, ID3D11UnorderedAccessView* depth, ID3D11UnorderedAccessView* color,
-                  uint32_t seed, UINT passes = 1) {
+                  uint32_t seed, UINT passes = 1, const Edge& edge = {}) {
   bridge_api::BeforeSharedWrites(gpu->context.Get());
   const std::array<ID3D11UnorderedAccessView*, 3> views = {motion, depth, color};
   gpu->context->CSSetShader(gpu->pattern.Get(), nullptr, 0);
   gpu->context->CSSetConstantBuffers(0, 1, gpu->frame.GetAddressOf());
   gpu->context->CSSetUnorderedAccessViews(0, 3, views.data(), nullptr);
   for (UINT pass = passes; pass > 0; --pass) {
-    const std::array<uint32_t, 4> constants = {(pass == 1) ? seed : seed + 0x5A5A5A5Au, 0, 0, 0};
+    const std::array<uint32_t, 4> constants = {(pass == 1) ? seed : seed + 0x5A5A5A5Au, std::bit_cast<uint32_t>(edge.depth), edge.x, edge.y};
     gpu->context->UpdateSubresource(gpu->frame.Get(), 0, nullptr, constants.data(), 0, 0);
     gpu->context->Dispatch(W / 8, H / 8, 1);
   }
@@ -511,9 +521,9 @@ const bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0,
 // One request of `size` after `seed`'s pattern (motion, depth, colour) behind 99 passes of another seed on the same
 // textures: evaluated, the game's GPU done with it.
 bool Request(Gpu* gpu, const Size& size, uint32_t seed, bool reset, bool reconstruct, uint32_t frame,
-             const std::array<float, 16>* view_to_clip = nullptr) {
+             const std::array<float, 16>* view_to_clip = nullptr, const Edge& edge = {}) {
   auto& bridge = bridge_api::bridge;
-  WritePattern(gpu, bridge.motion.uav.Get(), bridge.depth.uav.Get(), bridge.color.uav.Get(), seed, 100);
+  WritePattern(gpu, bridge.motion.uav.Get(), bridge.depth.uav.Get(), bridge.color.uav.Get(), seed, 100, edge);
   const std::array<float, 2> jitter = Jitter(frame);
   const bool evaluated = bridge_api::Evaluate(gpu->context.Get(), size.width, size.height, jitter[0], jitter[1], reset, 0,
                                               reconstruct ? &RECONSTRUCTION : nullptr, view_to_clip);
@@ -856,10 +866,13 @@ struct IdentityRun {
 
 constexpr uint32_t IDENTITY_REQUESTS = 10;  // DLSS's 6, then Ray Reconstruction's 4
 constexpr std::array<uint32_t, 2> IDENTITY_CHANGED = {3, 8};
+// Outside the Ultra Performance rect, a depth nearer than any inside it ([0.25, 0.5): DepthAt; no DepthInverted, 0 near).
+constexpr Edge IDENTITY_EDGE = {.depth = 0.0625f, .x = 1280, .y = 720};
 
 // identity: a fresh helper's run of the same requests at Ultra Performance, each one's output hashed. `whole`:
-// RENODX_TW_TEST_MOTION_FULL_COPY=1 (the copies over the whole texture); `changed`: IDENTITY_CHANGED's motion another seed.
-IdentityRun Identity(Gpu* gpu, DXGI_FORMAT motion_share, bool whole, bool changed) {
+// RENODX_TW_TEST_MOTION_FULL_COPY=1 (the copies over the whole texture); `changed`: IDENTITY_CHANGED's motion another seed;
+// `edge`: the depth at the rect's edge.
+IdentityRun Identity(Gpu* gpu, DXGI_FORMAT motion_share, bool whole, bool changed, const Edge& edge) {
   SetEnvironmentVariableW(L"RENODX_TW_TEST_MOTION_FULL_COPY", whole ? L"1" : nullptr);
   const aa::internal::MotionFormats formats = aa::internal::MotionFormatsFor({.method = aa::Method::DLAA, .motion_format = DXGI_FORMAT_R32G32_FLOAT});
   const bridge_api::PrepareOptions options = {.motion_format = formats.upscaler, .depth_format = formats.depth};
@@ -868,7 +881,7 @@ IdentityRun Identity(Gpu* gpu, DXGI_FORMAT motion_share, bool whole, bool change
     const bool reconstruct = frame >= 6;
     if ((frame == 0 || frame == 6) && (!PrepareSet(gpu, options, reconstruct, motion_share, formats.depth) || !HelperReady())) break;
     const bool changes = changed && std::ranges::find(IDENTITY_CHANGED, frame) != IDENTITY_CHANGED.end();
-    run.evaluated += Request(gpu, SIZE_ULTRA, 500 + frame + (changes ? 1000 : 0), frame == 0 || frame == 6, reconstruct, frame) ? 1 : 0;
+    run.evaluated += Request(gpu, SIZE_ULTRA, 500 + frame + (changes ? 1000 : 0), frame == 0 || frame == 6, reconstruct, frame, nullptr, edge) ? 1 : 0;
     run.hashes.push_back(ReadOutput(gpu).hash);
   }
   bridge_api::Shutdown();
@@ -878,8 +891,9 @@ IdentityRun Identity(Gpu* gpu, DXGI_FORMAT motion_share, bool whole, bool change
   for (auto match = std::sregex_iterator(log.begin(), log.end(), PROBE_SIZE); match != std::sregex_iterator(); ++match) {
     run.sizes.push_back(std::format("{} {}", (*match)[1].str(), (*match)[2].str()));
   }
-  std::printf("  run (%s%s): %zu of %u evaluated; output hashes:", whole ? "whole-texture copy" : "render-rect copy",
-              changed ? ", motion changed at requests 3 and 8" : "", run.evaluated, IDENTITY_REQUESTS);
+  std::printf("  run (%s%s, depth %.4f from column %u / row %u): %zu of %u evaluated; output hashes:",
+              whole ? "whole-texture copy" : "render-rect copy", changed ? ", motion changed at requests 3 and 8" : "", edge.depth, edge.x,
+              edge.y, run.evaluated, IDENTITY_REQUESTS);
   for (const uint64_t hash : run.hashes) std::printf(" %016llX", static_cast<unsigned long long>(hash));
   std::printf("\n");
   return run;
@@ -951,12 +965,13 @@ int main(int argc, char** argv) {
       std::printf("arm identity: no R32G32B32A32_FLOAT share on this GPU (%s): no copy to compare\n", FormatName(wide_share));
       return 0;
     }
-    const IdentityRun whole = Identity(&gpu, wide_share, true, false);
-    const IdentityRun rect = Identity(&gpu, wide_share, false, false);
-    const IdentityRun again = Identity(&gpu, wide_share, false, false);
-    const IdentityRun changed = Identity(&gpu, wide_share, false, true);
+    const IdentityRun whole = Identity(&gpu, wide_share, true, false, IDENTITY_EDGE);
+    const IdentityRun rect = Identity(&gpu, wide_share, false, false, IDENTITY_EDGE);
+    const IdentityRun again = Identity(&gpu, wide_share, false, false, IDENTITY_EDGE);
+    const IdentityRun changed = Identity(&gpu, wide_share, false, true, IDENTITY_EDGE);
+    const IdentityRun inside = Identity(&gpu, wide_share, false, false, {.depth = IDENTITY_EDGE.depth, .x = IDENTITY_EDGE.x - 10, .y = IDENTITY_EDGE.y});
     Check(whole.evaluated == IDENTITY_REQUESTS && rect.evaluated == IDENTITY_REQUESTS && again.evaluated == IDENTITY_REQUESTS
-              && changed.evaluated == IDENTITY_REQUESTS,
+              && changed.evaluated == IDENTITY_REQUESTS && inside.evaluated == IDENTITY_REQUESTS,
           "every run: each request evaluated");
     const auto all_sized = [](const IdentityRun& run, std::string_view size) {
       return !run.sizes.empty() && std::ranges::all_of(run.sizes, [size](const std::string& line) { return line.ends_with(size); });
@@ -974,6 +989,11 @@ int main(int argc, char** argv) {
       follows = (!expect_same || changed.hashes[frame] == rect.hashes[frame]) && (!expect_different || changed.hashes[frame] != rect.hashes[frame]);
     }
     Check(follows, "CONTROL: another motion at requests 3 (DLSS) and 8 (Ray Reconstruction) changes their output, not the ones before");
+    bool depth_read = inside.hashes.size() == IDENTITY_REQUESTS && rect.hashes.size() == IDENTITY_REQUESTS;
+    for (uint32_t frame = 0; depth_read && frame < IDENTITY_REQUESTS; ++frame) {
+      depth_read = (frame == 0 || frame == 6) || inside.hashes[frame] != rect.hashes[frame];
+    }
+    Check(depth_read, "CONTROL: the near depth reaching 10 columns into the rect changes every request's output after each reset");
     Check(whole.hashes == rect.hashes && whole.hashes.size() == IDENTITY_REQUESTS,
           "DLSS's and Ray Reconstruction's output the same bit for bit with the whole-texture and the render-rect copy");
     std::printf("%s: arm %s, %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", arm.c_str(), failures);
