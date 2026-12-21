@@ -9,12 +9,14 @@
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder>
 #include <Rtxdi/RtxdiUtils.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <format>
 #include <functional>
 #include <random>
 #include <set>
@@ -23,6 +25,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "./gpu.hpp"
+#include "./picture.hpp"
 
 using namespace twattila::dlaa_helper;
 using namespace tw_rt_pt;
@@ -319,7 +322,6 @@ void Leaves(ID3D12ShaderReflectionType* type, const std::string& prefix, size_t 
   }
 }
 
-using Row4 = std::array<float, 4>;
 using Double3 = std::array<double, 3>;
 
 // A camera's registers as the add-on sends them (clip = (dot(position, [0]), ...)), in doubles: reversed depth, 60 degrees
@@ -559,6 +561,128 @@ void CheckFunctions(Gpu* gpu, const std::string& repository, const std::string& 
   }
 }
 
+// The initial and the final pass over the picture: what they store is what they show, and the G-buffer they keep.
+void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& include) {
+  Picture picture(gpu, repository, include);
+  const PictureCamera first = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
+  const PictureCamera second = PictureCameraAt({-1.4, 3.2, -8.5}, 0.19, -0.13);
+  PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 1, .reconstructed = true, .eye = first.eye, .previous_eye = first.eye, .second_previous_eye = first.eye, .arm = PtArm::INITIAL_ONLY};
+  const PtConstants constants = MakePtConstants(frame);
+  const auto run = [&](const std::string& file, const std::vector<std::string>& defines) { return picture.Run(file, defines, constants, first, first); };
+  if (!picture.Create() || !run("", {"PICTURE_GBUFFER"})) return Check(false, "P-1: the picture's scene");
+  const std::vector<Row4> positions = picture.Positions();
+  const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
+  size_t surfaces = 0;
+  size_t zero_colour = 0;
+  size_t floored = 0;
+  for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+    if (positions[pixel][3] <= 0.f) continue;
+    const uint8_t most = std::max({albedo[pixel][0], albedo[pixel][1], albedo[pixel][2]});
+    ++surfaces;
+    zero_colour += (most == 0) ? 1 : 0;
+    floored += (most > 0 && most <= 10) ? 1 : 0;
+  }
+  const size_t sky = positions.size() - surfaces;
+  const auto share = [](size_t part, size_t whole) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); };
+
+  if (!run("rt_pt_initial.hlsl", {}) || !run("", {"PICTURE_PLANT"})) return Check(false, "P-1: the initial pass");
+  for (const std::string mutant : {"", "MUTANT_KEEP_INVALID", "MUTANT_NO_DEMODULATE"}) {
+    if (!run("", {"PICTURE_PLANT"}) || !run("rt_pt_final.hlsl", (mutant.empty() ? std::vector<std::string>{} : std::vector{mutant})) || !run("", {"PICTURE_STORED"})) {
+      return Check(false, "P-1: the final pass");
+    }
+    const std::vector<Row4> stored = picture.Rows(PICTURE_PIXELS);
+    const std::vector<Row4> shown = picture.Bounce();
+    size_t off = 0;
+    size_t lit = 0;
+    size_t lit_off = 0;
+    size_t live_sky = 0;
+    for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+      const bool surface = positions[pixel][3] > 0.f;
+      const std::array<uint8_t, 4>& colour = albedo[pixel];
+      const bool black = colour[0] == 0 && colour[1] == 0 && colour[2] == 0;
+      live_sky += (!surface && stored[pixel][3] != 0.f) ? 1 : 0;
+      bool same = shown[pixel][3] == ((surface && !black) ? positions[pixel][3] : 0.f);
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const float expected = (surface && !black) ? stored[pixel][channel] / std::max(static_cast<float>(colour[channel]) / 255.f, 0.04f) : 0.f;
+        same = same && std::abs(shown[pixel][channel] - expected) <= (1e-6f * expected) + 1e-7f;
+      }
+      const bool light = surface && !black && stored[pixel][0] + stored[pixel][1] + stored[pixel][2] > 0.f;
+      off += same ? 0 : 1;
+      lit += light ? 1 : 0;
+      lit_off += (light && !same) ? 1 : 0;
+    }
+    if (mutant.empty()) {
+      Check(off == 0 && lit * 10 >= surfaces && sky >= 500 && zero_colour >= 500 && floored >= 500,
+            std::format("P-1: {} pixels show other light than they store ({} surface pixels, {:.1f} % lit, {} without a base colour, {} under its floor)", off, surfaces,
+                        share(lit, surfaces), zero_colour, floored));
+      Check(live_sky == 0, std::format("P-2: {} of {} sky pixels keep a live reservoir", live_sky, sky));
+    } else if (mutant == "MUTANT_KEEP_INVALID") {
+      Check(live_sky == sky, std::format("P-2 control: {} of {} keep it", live_sky, sky));
+    } else {
+      Check(lit_off * 10 >= lit * 9, std::format("P-1 control: {:.1f} % of the lit pixels off with the base colour left in", share(lit_off, lit)));
+    }
+  }
+
+  for (const bool mutant : {false, true}) {
+    if (mutant && !run("rt_pt_initial.hlsl", {"MUTANT_NO_OWN_SKY"})) return Check(false, "P-3: the initial pass");
+    const std::vector<Row4> own_sky = picture.OwnSky();
+    size_t off = 0;
+    size_t kept = 0;
+    size_t black_lit = 0;
+    for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+      const bool surface = positions[pixel][3] > 0.f;
+      off += (own_sky[pixel][3] != (surface ? 1.f : 0.f)) ? 1 : 0;
+      kept += (own_sky[pixel][3] != 0.f) ? 1 : 0;
+      black_lit += (surface && albedo[pixel][0] == 0 && albedo[pixel][1] == 0 && albedo[pixel][2] == 0 && own_sky[pixel][2] > 0.f) ? 1 : 0;
+    }
+    if (mutant) {
+      Check(kept == 0, std::format("P-3 control: {} pixels keep a sky", kept));
+    } else {
+      Check(off == 0 && black_lit * 10 >= zero_colour, std::format("P-3: {} pixels off own_sky's mark; {:.1f} % of those without a base colour have some sky", off, share(black_lit, zero_colour)));
+    }
+  }
+
+  // G-10e: this frame's surfaces, then the same ones read as the last frame's by the next frame, another camera's.
+  if (!run("", {"PICTURE_SURFACE"})) return Check(false, "G-10e: the surfaces");
+  const std::vector<Row4> now = picture.Rows(size_t{PICTURE_PIXELS} * 6);
+  frame.index = 2;
+  frame.history = true;
+  frame.eye = second.eye;
+  const PtConstants next = MakePtConstants(frame);
+  if (!picture.KeepPositions() || !picture.Run("", {"PICTURE_GBUFFER"}, next, second, first)) return Check(false, "G-10e: the next frame's G-buffer");
+  for (const std::string mutant : {"", "MUTANT_PREV_DEPTH_W", "MUTANT_PREV_EYE_NOW", "MUTANT_PREV_MATERIAL_NOW", "MUTANT_PREV_START_0"}) {
+    std::vector<std::string> defines = {"PICTURE_SURFACE"};
+    if (!mutant.empty()) defines.push_back(mutant);
+    if (!picture.Run("", defines, next, second, first)) return Check(false, "G-10e: the last frame's surfaces");
+    const std::vector<Row4> before = picture.Rows(size_t{PICTURE_PIXELS} * 6);
+    size_t off = 0;
+    size_t dropped = 0;
+    std::array<float, 7> worst = {};  // position, view depth (relative), starts, normal, view direction, base colour, roughness
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      const Row4* a = &now[pixel * 6];
+      const Row4* b = &before[pixel * 6];
+      const auto distance = [&](size_t row) { return std::max({std::abs(a[row][0] - b[row][0]), std::abs(a[row][1] - b[row][1]), std::abs(a[row][2] - b[row][2])}); };
+      const std::array<float, 7> error = {distance(0), std::abs(a[0][3] - b[0][3]) / std::max(a[0][3], 1e-6f), std::max(distance(1), distance(2)), distance(3), distance(4), distance(5), std::abs(a[1][3] - b[1][3])};
+      constexpr std::array<float, 7> BARS = {0.f, 1e-6f, 2e-5f, 1e-4f, 1e-5f, 1e-6f, 1e-6f};
+      bool same = true;
+      for (size_t field = 0; field < BARS.size(); ++field) {
+        same = same && error[field] <= BARS[field];
+        worst[field] = std::max(worst[field], error[field]);
+      }
+      off += same ? 0 : 1;
+      // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/Utils/Math.hlsli:20-23, PT/TemporalResampling.hlsli:102-104 at NVIDIA's 0.1.
+      dropped += (std::abs(a[0][3] - b[0][3]) > 0.1f * std::max(a[0][3], b[0][3])) ? 1 : 0;
+    }
+    if (mutant.empty()) {
+      Check(off == 0, std::format("G-10e: {} pixels' surfaces differ read back a frame later (at most: depth {:.1e}, starts {:.1e} m, normal {:.1e}, view {:.1e}, colour {:.1e}, roughness {:.1e})",
+                                  off, worst[1], worst[2], worst[3], worst[4], worst[5], worst[6]));
+    } else {
+      const size_t seen = (mutant == "MUTANT_PREV_DEPTH_W") ? dropped : off;
+      Check(seen * 10 >= surfaces, std::format("G-10e control: {} seen at {:.1f} % of the surface pixels", mutant, share(seen, surfaces)));
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -572,6 +696,7 @@ int main(int argc, char** argv) {
   Gpu gpu;
   if (gpu.Create(argv[2])) {
     CheckFunctions(&gpu, argv[1], argv[3]);
+    CheckPicture(&gpu, argv[1], argv[3]);
   } else {
     Check(false, "WARP device and DXC");
   }

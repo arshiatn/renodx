@@ -1,0 +1,66 @@
+// The ReSTIR PT module's passes over a small picture (picture.hpp), one unit a build: its G-buffer from camera rays, live
+// reservoirs planted where the final pass reads, what the passes stored, and a frame's surfaces.
+#include "../../src/games/twattila/dlaa_helper/rt_rtxdi_pt_bridge.hlsli"
+
+RWTexture2D<float4> picture_positions : register(u200);
+RWTexture2D<float4> picture_normals : register(u201);
+RWTexture2D<unorm float4> picture_albedo : register(u202);
+RWTexture2D<unorm float> picture_roughness : register(u203);
+RWStructuredBuffer<float4> picture_rows : register(u204);
+
+[numthreads(8, 8, 1)]
+void main(uint2 pixel : SV_DispatchThreadID) {
+  if (any(pixel >= uint2(width, height))) return;
+  const uint first = pixel.y * width + pixel.x;
+#if defined(PICTURE_GBUFFER)
+  const float2 clip = ((float2(pixel) + 0.5f) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
+  const float3 right = view_projection[0].xyz;
+  const float3 up = view_projection[1].xyz;
+  RayDesc ray;
+  ray.Origin = Camera();
+  ray.Direction = normalize(view_projection[3].xyz + right * (clip.x / dot(right, right)) + up * (clip.y / dot(up, up)));
+  ray.TMin = 0.f;
+  ray.TMax = 1.0e4f;
+  TRACE_SURFACE(query, ray)
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+    picture_positions[pixel] = 0.f;
+    picture_normals[pixel] = 0.f;
+    picture_albedo[pixel] = 0.f;
+    picture_roughness[pixel] = 0.f;
+    return;
+  }
+  const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+  const float3 position = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
+                                          query.CommittedObjectToWorld3x4(), ray.Direction).position;
+  picture_positions[pixel] = float4(position, distance(position, Camera()));
+  // Tilted like a normal map's, up to ~17 degrees.
+  picture_normals[pixel] = float4(normalize(HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4())
+                                            + 0.2f * sin(position.yzx * float3(7.f, 5.f, 3.f) + position.zxy)), 0.f);
+  // A colour a 2 m tile, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
+  const uint3 tile = uint3(int3(floor(position * 0.5f + 0.01f)) + 1024);
+  const uint number = (tile.x * 73u ^ tile.y * 151u ^ tile.z * 283u) & 15u;
+  const float3 colour = (number == 0u) ? 0.f : (number == 1u) ? 3.f / 255.f : float3((uint3(number, number * 7u, number * 13u) & 15u) * 16u + 15u) / 255.f;
+  picture_albedo[pixel] = float4(colour, 1.f);
+  picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
+#elif defined(PICTURE_PLANT)
+  RTXDI_PTReservoir reservoir = RTXDI_EmptyPTReservoir();
+  reservoir.weightSum = 1.f;
+  reservoir.targetFunction = 1.f;
+  reservoir.M = 1.f;
+  RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex);
+  picture_rows[first] = 0.f;
+#elif defined(PICTURE_STORED)
+  const RTXDI_PTReservoir kept =
+      RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
+  picture_rows[first] = float4(kept.weightSum * kept.targetFunction,
+                               RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex).weightSum);
+#elif defined(PICTURE_SURFACE)
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
+  picture_rows[first * 6u] = float4(surface.position, surface.view_depth);
+  picture_rows[first * 6u + 1u] = float4(surface.origin, surface.roughness);
+  picture_rows[first * 6u + 2u] = float4(surface.behind, 0.f);
+  picture_rows[first * 6u + 3u] = float4(surface.normal, 0.f);
+  picture_rows[first * 6u + 4u] = float4(surface.view_direction, 0.f);
+  picture_rows[first * 6u + 5u] = float4(surface.albedo, 0.f);
+#endif
+}

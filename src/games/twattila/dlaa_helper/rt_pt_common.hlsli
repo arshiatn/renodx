@@ -58,16 +58,16 @@ RWByteAddressBuffer pt_selection : register(u112);
 // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/PathReconnectibility.hlsli:29-38;
 // spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:59-61.
 #if defined(MUTANT_PREV_EYE_NOW)
-#define PT_SET_EYES(parameters)                         \
-  parameters.cameraPos = g_Const.eye.xyz;               \
-  parameters.prevCameraPos = g_Const.eye.xyz;           \
-  parameters.prevPrevCameraPos = g_Const.eye.xyz;
+#define PT_PREVIOUS_EYE        g_Const.eye.xyz
+#define PT_SECOND_PREVIOUS_EYE g_Const.eye.xyz
 #else
-#define PT_SET_EYES(parameters)                         \
-  parameters.cameraPos = g_Const.eye.xyz;               \
-  parameters.prevCameraPos = g_Const.previous_eye.xyz;  \
-  parameters.prevPrevCameraPos = g_Const.second_previous_eye.xyz;
+#define PT_PREVIOUS_EYE        g_Const.previous_eye.xyz
+#define PT_SECOND_PREVIOUS_EYE g_Const.second_previous_eye.xyz
 #endif
+#define PT_SET_EYES(parameters)               \
+  parameters.cameraPos = g_Const.eye.xyz;     \
+  parameters.prevCameraPos = PT_PREVIOUS_EYE; \
+  parameters.prevPrevCameraPos = PT_SECOND_PREVIOUS_EYE;
 
 // The motion of the surface at `position` (metres, view depth `view_depth`) on `pixel`: from this pixel to the last
 // frame's in pixels, without either frame's jitter, and its view depth's change (0 behind the last camera: the temporal
