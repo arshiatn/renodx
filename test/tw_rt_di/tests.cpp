@@ -1715,9 +1715,18 @@ int main(int argc, char** argv) {
       colours[light] = {2.f, 2.f, 2.f, 1.f};
       previous[light >> 2] = (previous[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | (light << ((light & 3) * 8));
     }
-    // The last trace's surfaces this trace's (parts 4 and 6 have them out of the lights' reach).
+    // The last trace's surfaces this trace's (parts 4 and 6 have them out of the lights' reach), and their ray origins,
+    // where the temporal bias ray starts: a run's, moved to the last trace's set (the runs' path_flags 0 write set 1 alone).
     fill(last_positions_texture.Get(), positions.data(), 16);
     CHECK(execute());
+    {
+      std::vector<RTXDI_PackedDIReservoir> initial;
+      std::vector<RTXDI_PackedDIReservoir> shaded;
+      std::vector<uint8_t> slm;
+      std::vector<uint8_t> skin;
+      CHECK(run(false, FRAMES + 9, DI_NO_TEMPORAL | DI_NO_SPATIAL, &initial, &shaded, &slm, &skin));
+      std::swap(origin_textures[0], origin_textures[1]);
+    }
     const std::vector<RTXDI_PackedDIReservoir> kept(size_t{layout.reservoirArrayPitch} * ARRAYS,
                                                     {.lightData = LIGHT_VALID, .mVisibility = 20u << 18, .targetPdf = 1.f, .weight = 1.f});
     struct Weights {
