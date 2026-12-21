@@ -22,6 +22,7 @@
 #include <ctime>
 #include <cwchar>
 #include <iterator>
+#include <span>
 #include <utility>
 
 #include "loader_api.h"
@@ -31,14 +32,13 @@
 // log, a small dump beside it, then the process ends. Never a window: the library's own _wassert opens a task-modal
 // Abort / Retry / Ignore box here (ucrt\startup\assert.cpp: a DLL that links it statically never gets an application
 // type, so the default is the box, whatever the exe is), which behind a fullscreen game looks like a freeze. The form is
-// the DLAA helper's (dlaa_helper/main.cpp StopOnCrtEnd, ClaimDump, WriteDump), with two parts of the plugin's own: the
-// check's text comes straight from _wassert (below), and the dump is not MiniDumpWriteDump's (Stop).
+// the DLAA helper's (dlaa_helper/main.cpp StopOnCrtEnd, ClaimDump, WriteDump): one writer, its line, a dump, the end.
+// main.cpp's _wassert sends a failed check here ([OURS], its reason beside it), Install the library's other ends.
 // The plugin links its C library statically (/MT), so everything set here is this DLL's alone: the abort handler and the
 // invalid parameter handler are variables inside this image. The game's, the loader's and the add-on's libraries keep
 // theirs, nothing of it outlives the DLL (the plugin pins itself) and nothing is taken back at an unload. No exception
 // filter is set: a crash of the game's goes to the loader's and the add-on's reports as before (device_loss.hpp
 // OnUnhandled), and a failed check, no exception, reaches neither.
-// main.cpp alone includes this file: _wassert is one definition for the DLL.
 namespace twattila::attila64_plugin::failed_check {
 
 // The process's exit code, and the dump's exception code. The first two are the DLAA helper's for the same ends
@@ -55,10 +55,10 @@ inline constexpr wchar_t DUMP_FILE[] = L"renodx_attila64.dmp";
 inline constexpr size_t FAILED_STACK_BYTES = 256 * 1024;
 inline constexpr size_t OTHER_STACK_BYTES = 64 * 1024;
 inline constexpr size_t ALL_STACK_BYTES = 8 * 1024 * 1024;
-// The process ends by then, whatever the log or the disk does (a write of the loader's log has stood for 30 s).
+// The process ends by then whatever the log or the disk does: a write to either can stall for longer.
 inline constexpr DWORD END_AFTER_MS = 5000;
-// The loader's log line returns before the line is on the disk: a thread of the loader's own writes it (loader 1.3.28's
-// source), and TerminateProcess takes what still waits. Its own ends give that writer 500 ms too.
+// The loader's log call returns before its line is on the disk (a thread of the loader's own writes it), and
+// TerminateProcess drops what still waits. The loader's own ends give that writer 500 ms too.
 inline constexpr DWORD LOG_WRITE_MS = 500;
 
 static std::atomic<decltype(LoaderApi::log)> loader_log = nullptr;  // null until Install
@@ -72,18 +72,22 @@ struct DumpMemory {
   std::array<MINIDUMP_MEMORY_DESCRIPTOR, 1024> stacks;
   std::array<HMODULE, 1024> handles;
   std::array<MINIDUMP_MODULE, 1024> modules;
+  std::array<IMAGE_DEBUG_DIRECTORY, 16> debug_entries;  // a module's
+  std::array<uint8_t, 1024> codeview;                   // a module's CodeView record
 };
 
 // The end, on any thread, whatever that thread holds: `what`'s line, the dump and its line, then TerminateProcess
-// with `exit_code`. ExitProcess would run every DLL's detach over threads it has just killed. One thread writes; a
-// second one that fails meanwhile waits here for that end.
+// with `exit_code`. One thread writes; a second one that comes here meanwhile waits for that end.
+// [OURS] TerminateProcess, not the library's own end (abort -> __fastfail -> Windows Error Reporting, whose report can
+// show a window and comes before any line of ours) nor ExitProcess (every DLL's detach over threads it has just killed).
 [[noreturn]] static void Stop(ExitCode exit_code, const char* what) {
   static std::atomic<bool> stopping = false;
   if (stopping.exchange(true)) {
     Sleep(INFINITE);
   }
-  // Before anything that can block: the process ends in time even where the log or the disk never answers. (The one
-  // case it does not cover: a new thread starts only once the Windows loader's lock is free.)
+  // Before anything that can block: the process ends in time even where the log or the disk never answers. (Not
+  // covered: a new thread starts only once the Windows loader's lock is free, so a wait in here on a thread that waits
+  // for that lock, while this thread holds it, does not end.)
   DWORD ender = 0;
   CreateThread(
       nullptr, 0,
@@ -107,12 +111,14 @@ struct DumpMemory {
   }
 
   // The dump: every thread's registers and stack (this thread's first, `failed` its registers and the dump's exception),
-  // the modules, and the line as the dump's comment, which a debugger prints as it opens the file. Its size; 0: none
-  // was written. Written by hand like the add-on's stall dump (device_loss.hpp LogStall, whose code is built around the
-  // add-on's log and heap, so this is the plugin's own small one): MiniDumpWriteDump stops every other thread of its own
-  // process and then allocates, and with one of them stopped inside the heap it never returns (measured with 16
-  // allocating threads: 3 of 140 processes hung). Microsoft's page on it asks for another process for the same reason.
-  // Here one thread at a time is stopped, with system calls only until it runs again; the ender is not stopped.
+  // the modules with their CodeView records, and the line as the dump's comment, which a debugger prints as it opens the
+  // file. Its size; 0: none was written.
+  // [OURS] Written by hand like the add-on's stall dump (device_loss.hpp LogStall, whose code is built around the
+  // add-on's log and heap, so this is the plugin's own small one), not by MiniDumpWriteDump. Microsoft's page asks for
+  // that call from another process: the plugin has none of its own, and Windows Error Reporting's LocalDumps needs a
+  // registry key. Inside this process it stops every other thread and then allocates, and with one of them stopped
+  // inside the heap it never returns (measured: result.md). Here one thread at a time is stopped, with system calls only
+  // until it runs again; the ender is not stopped.
   const uint32_t dump_size = [&]() -> uint32_t {
     auto* memory = static_cast<DumpMemory*>(
         VirtualAlloc(nullptr, sizeof(DumpMemory), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -127,6 +133,7 @@ struct DumpMemory {
     if (file == INVALID_HANDLE_VALUE) return 0;
 
     const HANDLE process = GetCurrentProcess();
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     bool saved = true;
     RVA file_end = 0;
     // `data` behind what the file holds; returns its place.
@@ -156,8 +163,8 @@ struct DumpMemory {
     GetNativeSystemInfo(&processor);
     // GetVersionEx answers for the exe's manifest, not for Windows.
     RTL_OSVERSIONINFOW windows = {.dwOSVersionInfoSize = sizeof(windows)};
-    if (const auto get_version = reinterpret_cast<LONG(WINAPI*)(RTL_OSVERSIONINFOW*)>(
-            GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+    if (const auto get_version =
+            reinterpret_cast<LONG(WINAPI*)(RTL_OSVERSIONINFOW*)>(GetProcAddress(ntdll, "RtlGetVersion"));
         get_version != nullptr) {
       get_version(&windows);
     }
@@ -179,16 +186,36 @@ struct DumpMemory {
         .SizeOfInfo = sizeof(ids), .Flags1 = MINIDUMP_MISC1_PROCESS_ID, .ProcessId = GetCurrentProcessId()};
     directory[2] = append_stream(MiscInfoStream, &ids, sizeof(ids));
 
+    // ntdll's THREAD_BASIC_INFORMATION (class 0): a debugger wants each thread's environment block.
+    struct ThreadBasics {
+      LONG exit_status;
+      void* environment;
+      void* process_id;
+      void* thread_id;
+      uintptr_t affinity;
+      LONG priority;
+      LONG base_priority;
+    };
+    const auto query_thread = reinterpret_cast<LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*)>(
+        GetProcAddress(ntdll, "NtQueryInformationThread"));
     // A thread's registers and stack, from the stack pointer to its committed end or `limit`. `stopped`: another
-    // thread, held stopped until its stack is copied; this thread's own goes to the file as it is.
+    // thread, held stopped until its stack is copied; this thread's own goes to the file as it is. A stack that could
+    // not be read is in the thread's entry with no bytes and not in the memory list.
     ULONG32 thread_count = 0;
+    ULONG32 stack_count = 0;
     size_t stack_total = 0;
     const auto append_thread = [&](DWORD id, HANDLE stopped, size_t limit) {
       CONTEXT* const registers = &memory->registers;
       SIZE_T stack_size = 0;
+      auto environment = reinterpret_cast<uintptr_t>(NtCurrentTeb());
       if (stopped == nullptr) {
         *registers = failed;
       } else {
+        ThreadBasics basics = {};
+        environment = 0;
+        if (query_thread != nullptr && query_thread(stopped, 0, &basics, sizeof(basics), nullptr) >= 0) {
+          environment = reinterpret_cast<uintptr_t>(basics.environment);
+        }
         registers->ContextFlags = CONTEXT_FULL;
         if (SuspendThread(stopped) == static_cast<DWORD>(-1)) return;
       }
@@ -210,20 +237,22 @@ struct DumpMemory {
           .StartOfMemoryRange = registers->Rsp,
           .Memory = {.DataSize = static_cast<ULONG32>(stack_size),
                      .Rva = append((stopped != nullptr ? memory->stack.data() : top), stack_size)}};
-      memory->stacks[thread_count] = stack;
-      memory->threads[thread_count] = {
+      if (stack_size != 0) {
+        memory->stacks[stack_count++] = stack;
+      }
+      memory->threads[thread_count++] = {
           .ThreadId = id,
-          .Teb = (stopped == nullptr ? reinterpret_cast<uintptr_t>(NtCurrentTeb()) : 0),
+          .Teb = environment,
           .Stack = stack,
           .ThreadContext = {.DataSize = sizeof(CONTEXT), .Rva = append(registers, sizeof(CONTEXT))}};
       stack_total += stack_size;
-      ++thread_count;
     };
     const DWORD failed_thread = GetCurrentThreadId();
     append_thread(failed_thread, nullptr, FAILED_STACK_BYTES);
-    MINIDUMP_EXCEPTION_STREAM exception = {.ThreadId = failed_thread, .ThreadContext = memory->threads[0].ThreadContext};
-    exception.ExceptionRecord.ExceptionCode = exit_code;
-    exception.ExceptionRecord.ExceptionAddress = failed.Rip;
+    const MINIDUMP_EXCEPTION_STREAM exception = {
+        .ThreadId = failed_thread,
+        .ExceptionRecord = {.ExceptionCode = exit_code, .ExceptionAddress = failed.Rip},
+        .ThreadContext = memory->threads[0].ThreadContext};
     directory[3] = append_stream(ExceptionStream, &exception, sizeof(exception));
     if (const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); snapshot != INVALID_HANDLE_VALUE) {
       THREADENTRY32 entry = {.dwSize = sizeof(entry)};
@@ -233,7 +262,8 @@ struct DumpMemory {
             || entry.th32ThreadID == ender) {
           continue;
         }
-        const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, entry.th32ThreadID);
+        const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE,
+                                        entry.th32ThreadID);
         if (other == nullptr) continue;
         append_thread(entry.th32ThreadID, other, OTHER_STACK_BYTES);
         CloseHandle(other);
@@ -248,7 +278,7 @@ struct DumpMemory {
       return list;
     };
     directory[4] = append_list(ThreadListStream, thread_count, memory->threads.data(), sizeof(MINIDUMP_THREAD));
-    directory[5] = append_list(MemoryListStream, thread_count, memory->stacks.data(), sizeof(MINIDUMP_MEMORY_DESCRIPTOR));
+    directory[5] = append_list(MemoryListStream, stack_count, memory->stacks.data(), sizeof(MINIDUMP_MEMORY_DESCRIPTOR));
 
     // The modules, read as another process would read them: no loader lock.
     ULONG32 module_count = 0;
@@ -266,15 +296,34 @@ struct DumpMemory {
                                   .ModuleNameRva = append(&name_bytes, sizeof(name_bytes))};
         append(memory->path.data(), name_bytes);
         append(L"", sizeof(wchar_t));
-        // What a debugger matches the file on disk by.
+        // What a debugger matches the file on disk by, and the CodeView record (RSDS: the PDB's GUID, age and name) it
+        // finds the symbols by on another PC.
+        const auto* const image = reinterpret_cast<const uint8_t*>(handle);
         IMAGE_DOS_HEADER dos = {};
         IMAGE_NT_HEADERS headers = {};
-        if (ReadProcessMemory(process, handle, &dos, sizeof(dos), nullptr) != FALSE
-            && ReadProcessMemory(process, reinterpret_cast<const uint8_t*>(handle) + dos.e_lfanew, &headers,
-                                 sizeof(headers), nullptr)
-                   != FALSE) {
+        if (ReadProcessMemory(process, image, &dos, sizeof(dos), nullptr) != FALSE
+            && ReadProcessMemory(process, image + dos.e_lfanew, &headers, sizeof(headers), nullptr) != FALSE) {
           module.TimeDateStamp = headers.FileHeader.TimeDateStamp;
           module.CheckSum = headers.OptionalHeader.CheckSum;
+          const IMAGE_DATA_DIRECTORY& debug = headers.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+          const size_t entry_count =
+              std::min<size_t>(debug.Size / sizeof(IMAGE_DEBUG_DIRECTORY), memory->debug_entries.size());
+          const std::span<const IMAGE_DEBUG_DIRECTORY> entries(memory->debug_entries.data(), entry_count);
+          if (entry_count != 0
+              && ReadProcessMemory(process, image + debug.VirtualAddress, memory->debug_entries.data(),
+                                   entries.size_bytes(), nullptr)
+                     != FALSE) {
+            for (const IMAGE_DEBUG_DIRECTORY& entry : entries) {
+              if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.SizeOfData > memory->codeview.size()) continue;
+              if (ReadProcessMemory(process, image + entry.AddressOfRawData, memory->codeview.data(), entry.SizeOfData,
+                                    nullptr)
+                  != FALSE) {
+                module.CvRecord = {.DataSize = entry.SizeOfData,
+                                   .Rva = append(memory->codeview.data(), entry.SizeOfData)};
+              }
+              break;
+            }
+          }
         }
         memory->modules[module_count++] = module;
       }
@@ -302,32 +351,24 @@ struct DumpMemory {
   }
 }
 
-// Once, at the plugin's init. A failed check needs no handler (_wassert, below); it only gets its log here. No pure call
-// handler: the DLL has no abstract class, and without one a pure call ends in abort.
+// The library's raise sets SIGABRT back to its default before it calls this (ucrt misc\signal.cpp), and an abort that
+// finds the default ends in the library's fail-fast. So the handler is set again first: a second abort while the first
+// is in Stop waits there. Failed checks and invalid parameters reach Stop without raise and are strictly one writer; two
+// aborts are not: one that comes between another's raise and this first line (the library's signal lock lines a
+// simultaneous one up right there) still fast-fails.
+static void __cdecl OnAbort(int) {
+  std::signal(SIGABRT, OnAbort);
+  Stop(EXIT_ABORT, "the plugin's code called abort");
+}
+
+// Once, at the plugin's init. A failed check needs no handler (main.cpp's _wassert); it only gets its log here. No pure
+// call handler: the DLL has no virtual function, and a pure call ends in abort anyway.
 static void Install(const LoaderApi& loader) {
   loader_log.store(loader.log, std::memory_order_release);
-  std::signal(SIGABRT, [](int) { Stop(EXIT_ABORT, "the plugin's code called abort"); });
+  std::signal(SIGABRT, OnAbort);
   _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
     Stop(EXIT_INVALID_PARAMETER, "the plugin's code gave its C library an invalid parameter");
   });
 }
 
 }  // namespace twattila::attila64_plugin::failed_check
-
-// What a failed assert calls, in place of the C library's (the linker takes this definition and leaves the library's
-// assert.obj, the one part of it that opens a window, out of the DLL). From the DLL's first instruction on, so a check
-// that fails before the init opens no window either. The helper's way (_set_error_mode, stderr into its log) does not
-// carry over: the plugin has no log file of its own, a windowed game has no stderr, and two threads' texts would meet
-// there. Not inlined: a check's function keeps its own code and stack, a call on the failed side as before.
-extern "C" __declspec(noinline) void __cdecl _wassert(const wchar_t* expression, const wchar_t* file, unsigned int line) {
-  const wchar_t* name = file;
-  for (const wchar_t* letter = file; *letter != L'\0'; ++letter) {
-    if (*letter == L'\\' || *letter == L'/') {
-      name = letter + 1;
-    }
-  }
-  std::array<char, 384> what = {};
-  std::snprintf(what.data(), what.size(), "check failed: %ls, %ls line %u", expression, name, line);
-  using namespace twattila::attila64_plugin::failed_check;
-  Stop(EXIT_FAILED_CHECK, what.data());
-}

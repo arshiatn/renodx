@@ -72,6 +72,29 @@
 #include "tweaks.hpp"
 #include "vegetation_pool.hpp"
 
+#if !defined(CONTROL_CHECK_BOX)
+// What a failed assert calls, in place of the C library's (the linker takes this definition and leaves the library's
+// assert.obj, the one part of it that opens a window, out of the DLL; one that pulled it in would not link): one line
+// with the check's text, file and line, a dump, the end (failed_check.hpp Stop). From the DLL's first instruction on, so
+// a check that fails before the init opens no window either. Not inlined: a check's function keeps its own code and
+// stack, a call on the failed side as before.
+// [OURS] Microsoft's route (_set_error_mode(_OUT_TO_STDERR), then a SIGABRT handler; the DLAA helper's form) writes the
+// text to stderr and hands the handler none of it: a windowed game has no stderr, the plugin has no log file of its own
+// to point stderr at, and the loader's log, where the line has to go, is not reached.
+extern "C" __declspec(noinline) void __cdecl _wassert(const wchar_t* expression, const wchar_t* file, unsigned int line) {
+  const wchar_t* name = file;
+  for (const wchar_t* letter = file; *letter != L'\0'; ++letter) {
+    if (*letter == L'\\' || *letter == L'/') {
+      name = letter + 1;
+    }
+  }
+  std::array<char, 384> what = {};
+  std::snprintf(what.data(), what.size(), "check failed: %ls, %ls line %u", expression, name, line);
+  twattila::attila64_plugin::failed_check::Stop(twattila::attila64_plugin::failed_check::EXIT_FAILED_CHECK,
+                                                what.data());
+}
+#endif
+
 namespace {
 
 using namespace twattila::attila64_plugin;
