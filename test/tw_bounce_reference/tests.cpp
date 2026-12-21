@@ -29,7 +29,14 @@
 // `--shipped <twattila folder>`: no gate; that folder's entries against the snapshot's, bit for bit on the rooms of block A:
 // light_bounce_trace_screen_reach is F1 + P and light_bounce_trace is C0 (exit 0), so the gate's numbers are the shipped
 // shaders'.
-// tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder>]
+// `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
+// files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
+// reach, and what the sky would add as a light (the published reach without its sky test).
+// `--dense` with `--shipped <folder>` [`--frame <planes folder>`]: no gate; each reach's 32-step trace against the same
+// integral marched at nearly every texel of the published disk (2048 steps a side; the shipped slab and S's element), which
+// on the rooms of block A is itself held to the exact E_vis (disk) first.
+// tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first]
+//           [--shipped <folder> [--frame <folder>] [--dense]]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -49,6 +56,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <numbers>
 #include <random>
 #include <string>
@@ -358,7 +366,15 @@ void Draw(ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>&
 constexpr double A = FOV_TAN * WIDTH / HEIGHT;  // tan of half the horizontal field of view
 constexpr double B = FOV_TAN;
 
+// A recorded frame's camera_VS_PS (--frame), in place of the rooms'.
+std::vector<char> recorded_camera;
+
 void SetCamera(double near_plane) {
+  if (!recorded_camera.empty()) {
+    SetConstants(10, recorded_camera.data(), static_cast<UINT>(recorded_camera.size()));
+    SetConstants(11, recorded_camera.data(), static_cast<UINT>(recorded_camera.size()));
+    return;
+  }
   std::array<float, 120> c = {};
   const auto set = [&](int index, double x, double y, double z, double w) {
     c[index * 4] = static_cast<float>(x), c[(index * 4) + 1] = static_cast<float>(y);
@@ -602,8 +618,55 @@ struct Passes {
   ComPtr<ID3D11BlendState> accumulate_blend;
 };
 
+constexpr DXGI_FORMAT RGBA32 = DXGI_FORMAT_R32G32B32A32_FLOAT;
+
+// The prepare and its levels over a G-buffer (t40 the light, t42 normals, t43 colours, t45 depth).
+Prepared PrepareFrom(Views gbuffer, double near_plane, const Passes& passes) {
+  Prepared prepared = {.light = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS),
+                       .geometry = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT, LEVELS),
+                       .history = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT),
+                       .traced = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT),
+                       .sum = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
+                       .peak = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
+                       .low = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
+                       .plane_geometry = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT, LEVELS),
+                       .receiver_normal = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32_UINT),
+                       .near_plane = near_plane};
+  constexpr float ZERO[4] = {};
+  context->ClearRenderTargetView(prepared.history.rtvs[0].Get(), ZERO);
+  SetCamera(near_plane);
+  const LightBounceConstants lb = Settings(3, THICKNESS, 32, false, false);
+  SetConstants(12, &lb, sizeof(lb));
+  gbuffer.emplace_back(41, prepared.history.srv.Get());
+  const auto levels = [&](const Texture& lit, const Texture& geometry) {
+    for (UINT level = 1; level < LEVELS; ++level) {
+      Draw(passes.levels.Get(), {lit.rtvs[level].Get(), geometry.rtvs[level].Get()},
+           {{46, lit.level_srvs[level - 1].Get()}, {47, geometry.level_srvs[level - 1].Get()}},
+           std::max(TRACE_WIDTH >> level, 1u), std::max(TRACE_HEIGHT >> level, 1u));
+    }
+  };
+  Draw(passes.prepare.Get(), {prepared.light.rtvs[0].Get(), prepared.geometry.rtvs[0].Get()}, gbuffer, TRACE_WIDTH, TRACE_HEIGHT);
+  levels(prepared.light, prepared.geometry);
+  {
+    // S's prepare: its light into a texture of its own, not read (every arm reads the one light above).
+    const Texture unread = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
+    Draw(passes.prepare_plane.Get(), {unread.rtvs[0].Get(), prepared.plane_geometry.rtvs[0].Get(), prepared.receiver_normal.rtvs[0].Get()}, gbuffer,
+         TRACE_WIDTH, TRACE_HEIGHT);
+    levels(unread, prepared.plane_geometry);
+  }
+  for (const auto& texel : ReadBack(prepared.plane_geometry)) prepared.cpu_plane.push_back(DecodeNormal(texel[1]));
+  const auto lights_read = ReadBack(prepared.light);
+  const auto geometry = ReadBack(prepared.geometry);
+  for (size_t i = 0; i < lights_read.size(); ++i) {
+    const uint32_t packed = lights_read[i][0];
+    const std::array<float, 3> texel_light = {SmallFloat(packed & 0x7FFu, 6), SmallFloat((packed >> 11) & 0x7FFu, 6), SmallFloat(packed >> 22, 5)};
+    for (int c = 0; c < 3; ++c) prepared.light_max[c] = std::max(prepared.light_max[c], texel_light[c]);
+    prepared.cpu_normal.push_back(DecodeNormal(geometry[i][1]));
+  }
+  return prepared;
+}
+
 Prepared Prepare(const Scene& scene, LightSet set, const Geometry& room, const Passes& passes) {
-  constexpr DXGI_FORMAT RGBA32 = DXGI_FORMAT_R32G32B32A32_FLOAT;
   const size_t count = size_t{WIDTH} * HEIGHT;
   std::vector<std::array<float, 4>> lights(count);
   for (size_t i = 0; i < count; ++i) {
@@ -638,48 +701,7 @@ Prepared Prepare(const Scene& scene, LightSet set, const Geometry& room, const P
     depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1, scene.depth.data());
     depth_view = depth.srv;
   }
-  Prepared prepared = {.light = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS),
-                       .geometry = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT, LEVELS),
-                       .history = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT),
-                       .traced = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT),
-                       .sum = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
-                       .peak = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
-                       .low = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
-                       .plane_geometry = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT, LEVELS),
-                       .receiver_normal = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32_UINT),
-                       .near_plane = room.near_plane};
-  constexpr float ZERO[4] = {};
-  context->ClearRenderTargetView(prepared.history.rtvs[0].Get(), ZERO);
-  SetCamera(room.near_plane);
-  const LightBounceConstants lb = Settings(3, THICKNESS, 32, false, false);
-  SetConstants(12, &lb, sizeof(lb));
-  const Views gbuffer = {{40, light.srv.Get()}, {41, prepared.history.srv.Get()}, {42, normal.srv.Get()}, {43, colour.srv.Get()}, {45, depth_view.Get()}};
-  const auto levels = [&](const Texture& lit, const Texture& geometry) {
-    for (UINT level = 1; level < LEVELS; ++level) {
-      Draw(passes.levels.Get(), {lit.rtvs[level].Get(), geometry.rtvs[level].Get()},
-           {{46, lit.level_srvs[level - 1].Get()}, {47, geometry.level_srvs[level - 1].Get()}},
-           std::max(TRACE_WIDTH >> level, 1u), std::max(TRACE_HEIGHT >> level, 1u));
-    }
-  };
-  Draw(passes.prepare.Get(), {prepared.light.rtvs[0].Get(), prepared.geometry.rtvs[0].Get()}, gbuffer, TRACE_WIDTH, TRACE_HEIGHT);
-  levels(prepared.light, prepared.geometry);
-  {
-    // S's prepare: its light into a texture of its own, not read (every arm reads the one light above).
-    const Texture unread = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
-    Draw(passes.prepare_plane.Get(), {unread.rtvs[0].Get(), prepared.plane_geometry.rtvs[0].Get(), prepared.receiver_normal.rtvs[0].Get()}, gbuffer,
-         TRACE_WIDTH, TRACE_HEIGHT);
-    levels(unread, prepared.plane_geometry);
-  }
-  for (const auto& texel : ReadBack(prepared.plane_geometry)) prepared.cpu_plane.push_back(DecodeNormal(texel[1]));
-  const auto lights_read = ReadBack(prepared.light);
-  const auto geometry = ReadBack(prepared.geometry);
-  for (size_t i = 0; i < lights_read.size(); ++i) {
-    const uint32_t packed = lights_read[i][0];
-    const std::array<float, 3> texel_light = {SmallFloat(packed & 0x7FFu, 6), SmallFloat((packed >> 11) & 0x7FFu, 6), SmallFloat(packed >> 22, 5)};
-    for (int c = 0; c < 3; ++c) prepared.light_max[c] = std::max(prepared.light_max[c], texel_light[c]);
-    prepared.cpu_normal.push_back(DecodeNormal(geometry[i][1]));
-  }
-  return prepared;
+  return PrepareFrom({{40, light.srv.Get()}, {42, normal.srv.Get()}, {43, colour.srv.Get()}, {45, depth_view.Get()}}, room.near_plane, passes);
 }
 
 // The 64-frame cycle of one trace, at the reference texels (sec. 6.1's reference texels: every 16th trace texel).
@@ -1182,12 +1204,14 @@ struct CellResult {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder>]\n");
+    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder> [--frame <folder>] [--dense]]\n");
     return 2;
   }
   shader_folder = argv[1];
   std::string blocks = "ABCDEFGH";
   std::string shipped;
+  std::string recorded;
+  bool dense = false;
   bool first_only = false;
   int only_scene = -1;  // the block's scene to run (-1: every one)
   for (int i = 2; i < argc; ++i) {
@@ -1196,6 +1220,8 @@ int main(int argc, char** argv) {
     if (arg == "--blocks" && i + 1 < argc) blocks = argv[++i];
     if (arg == "--scene" && i + 1 < argc) only_scene = std::atoi(argv[++i]);
     if (arg == "--shipped" && i + 1 < argc) shipped = argv[++i];
+    if (arg == "--frame" && i + 1 < argc) recorded = argv[++i];
+    if (arg == "--dense") dense = true;
     if (arg == "--first") first_only = true;
   }
   // A part (one block, or one scene of it, at 64 frames): its own controls judged here; gate.py joins the parts of one
@@ -1267,6 +1293,69 @@ int main(int argc, char** argv) {
 
   if (!shipped.empty()) {
     constexpr const char* TRACE_ENTRY = "light_bounce_trace.ps_5_0.hlsl";
+    // --dense's arms, from the snapshot: P with the shipped entry's sky test (the rooms have no sky).
+    const Mutation reach = {P.file, P.from, "if (!(delta_length > 1e-4f) || asfloat(t_prepared_geometry.Load(int3(sample_texel, level)).x) == 1.f) continue;"};
+    std::vector<Arm> dense_arms = {
+        {.name = "today", .mutations = {}},
+        {.name = "F1", .mutations = {F1}},
+        {.name = "published: F1 + P", .mutations = {F1, reach}, .reach = Reach::P},
+        {.name = "O1c + P", .mutations = {F1, R5, GATE, reach}, .reach = Reach::P},
+        {.name = "O1x + P", .mutations = {F1, R5, EXACT, reach}, .reach = Reach::P},
+        {.name = "S + P [OURS]", .mutations = OwnForm({F1, reach}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE}};
+    for (Arm& arm : dense_arms) {
+      if (!dense) break;
+      bool found = true;
+      arm.shader = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", arm.mutations, &found));
+      Invalid(arm.shader != nullptr && found, "source text of %s found and compiled (%zu mutations)", arm.name.c_str(), arm.mutations.size());
+      if (!arm.shader) return 3;
+    }
+    // The dense marches of one prepared scene (frames 0-7), then every 32-step arm (`frames`) against each; `exact`: E_vis
+    // (disk) at `texels`, what a dense march must match before it is a reference.
+    const auto against_dense = [&](const Prepared& prepared, const char* scene, float radius, const std::vector<size_t>& texels, const std::vector<double>* exact) {
+      const std::vector<int> surfaces(texels.size(), 0);
+      const UINT arm_frames = frames;
+      for (const Config& config : {SHIPPED, OFF_OFF}) {
+        std::printf("\n== %s, radius %.0f m, %s: %zu texels\n", scene, radius, config.name, texels.size());
+        std::vector<std::vector<double>> traced;
+        for (const Arm& arm : dense_arms) {
+          WaitQuiet();
+          traced.push_back(Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(radius, config.thickness, 32, config.auto_thickness, config.backface), texels).mean));
+        }
+        frames = 8;
+        for (const size_t base : {size_t{2}, size_t{5}}) {
+          WaitQuiet();
+          const Arm& arm = dense_arms[base];
+          const auto marched = Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(radius, config.thickness, 2048, config.auto_thickness, config.backface), texels).mean);
+          std::printf("   dense %s", arm.name.c_str());
+          if (exact != nullptr) {
+            const Score self = Compare(marched, *exact, surfaces);
+            std::printf(" against E_vis (disk): bias %+.4f L1 %.4f (%s)", self.bias, self.error, (std::abs(self.bias) <= 0.10) ? "a reference here" : "NO reference here");
+          }
+          std::printf("\n");
+          for (size_t i = 0; i < dense_arms.size(); ++i) {
+            const Score score = Compare(traced[i], marched, surfaces);
+            std::printf("      %-20s bias %+.4f L1 %.4f over %zu texels", dense_arms[i].name.c_str(), score.bias, score.error, score.texels);
+            if (exact != nullptr) {
+              const Score truth = Compare(traced[i], *exact, surfaces);
+              std::printf(" | against E_vis (disk) %+.4f L1 %.4f", truth.bias, truth.error);
+            }
+            std::printf("\n");
+          }
+        }
+        frames = arm_frames;
+        std::printf("   [%.0f s]\n", elapsed());
+      }
+    };
+    if (dense && recorded.empty()) {
+      for (const Geometry& room : four) {
+        const Scene scene = Build(room);
+        const Prepared prepared = Prepare(scene, LightSet::NORMAL, room, passes);
+        const Reference reference = MakeReference(room, scene, prepared, 7);
+        const auto exact = Values(reference, DISK_VIS, false, NORMAL_LUMINANCE);
+        against_dense(prepared, room.name.c_str(), static_cast<float>(room.radius), reference.texels, &exact);
+      }
+      return 0;
+    }
     const auto today = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
     const auto published = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P}));
     shader_folder = shipped;
@@ -1274,6 +1363,72 @@ int main(int argc, char** argv) {
     const auto shipped_published = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0"));
     const auto shipped_directional = PixelShader(Compile("light_bounce_trace_screen_reach_sh.ps_5_0.hlsl", "ps_5_0"));
     if (!today || !published || !shipped_today || !shipped_published || !shipped_directional) return 3;
+    if (!recorded.empty()) {
+      bool found = true;
+      const auto with_sky = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0",
+                                                {{"light_bounce_trace.hlsli", " || asfloat(t_prepared_geometry.Load(int3(sample_texel, level)).x) == BOUNCE_SKY_DEPTH) continue;",
+                                                  ") continue;"}}, &found));
+      recorded_camera = ReadFile(recorded + "\\camera.bin");
+      const auto light_file = ReadFile(recorded + "\\light.bin");
+      const auto normal_file = ReadFile(recorded + "\\normal.bin");
+      const auto depth_file = ReadFile(recorded + "\\depth.bin");
+      const size_t count = size_t{WIDTH} * HEIGHT;
+      if (!with_sky || !found || recorded_camera.size() != 480 || light_file.size() != count * 4 || normal_file.size() != count * 16 || depth_file.size() != count * 4) {
+        std::printf("the frame's files are not whole\n");
+        return 3;
+      }
+      const Texture light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, 1, light_file.data());
+      const Texture normal = Make(WIDTH, HEIGHT, RGBA32, 1, normal_file.data());
+      const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1, depth_file.data());
+      const Prepared prepared = PrepareFrom({{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 0, passes);
+      std::vector<size_t> every;  // every trace texel
+      std::vector<bool> sky;
+      for (const auto& texel : ReadBack(prepared.geometry)) {
+        every.push_back(sky.size());
+        sky.push_back(std::bit_cast<float>(texel[0]) == 1.f);
+      }
+      const auto sky_count = static_cast<size_t>(std::count(sky.begin(), sky.end(), true));
+      if (dense) {
+        std::erase_if(every, [&](size_t i) { return sky[i]; });
+        against_dense(prepared, recorded.c_str(), 20.f, every, nullptr);
+        return 0;
+      }
+      for (const Config& config : {SHIPPED, OFF_OFF}) {
+        const LightBounceConstants lb = Settings(20, config.thickness, 32, config.auto_thickness, config.backface);
+        std::printf("%s, radius 20 m, %s, frames 0-%u: %zu of %zu texels sky\n", recorded.c_str(), config.name, frames - 1, sky_count, sky.size());
+        const Traced before = Trace(prepared, passes, shipped_today.Get(), Inputs::TODAY, lb, every);
+        double before_mean = 0;
+        for (const auto& [name, shader] : {std::pair{"today's reach", shipped_today.Get()}, std::pair{"the published reach", shipped_published.Get()},
+                                           std::pair{"  (information) with the sky as a light", with_sky.Get()}}) {
+          const Traced traced = Trace(prepared, passes, shader, Inputs::TODAY, lb, every);
+          if (config.name == SHIPPED.name) {
+            // The frames' mean bounce (rgb doubles a trace texel) beside the planes, to look at.
+            const std::string file = (shader == shipped_today.Get()) ? "today" : ((shader == shipped_published.Get()) ? "published" : "with_sky");
+            std::ofstream(recorded + "\\bounce_" + file + ".bin", std::ios::binary)
+                .write(reinterpret_cast<const char*>(traced.mean.data()), static_cast<std::streamsize>(traced.mean.size() * sizeof(traced.mean[0])));
+          }
+          size_t sky_differs = 0;
+          std::vector<double> luminance;
+          for (size_t i = 0; i < every.size(); ++i) {
+            if (sky[i]) {
+              sky_differs += (traced.mean[i] != before.mean[i]) ? 1 : 0;
+            } else {
+              luminance.push_back(Luminance(traced.mean[i][0], traced.mean[i][1], traced.mean[i][2]));
+            }
+          }
+          std::sort(luminance.begin(), luminance.end());
+          const double mean = std::accumulate(luminance.begin(), luminance.end(), 0.0) / static_cast<double>(luminance.size());
+          if (shader == shipped_today.Get()) before_mean = mean;
+          std::printf("   %-40s surfaces' mean bounce %.4f (x %.3f of today's), median %.4f, p99 %.3f, largest %.3f\n", name, mean, mean / before_mean,
+                      luminance[luminance.size() / 2], luminance[luminance.size() * 99 / 100], luminance.back());
+          if (shader == with_sky.Get()) continue;
+          Invalid(traced.finite, "   [S-1] every texel of every frame finite");
+          Invalid(sky_count > 0 && sky_differs == 0, "   [S-1] the sky's texels as with today's reach: %zu differ", sky_differs);
+        }
+      }
+      std::printf("\nFRAME %s: %d INVALID  [%.0f s]\n", (invalid == 0) ? "VALID" : "NOT VALID", invalid, elapsed());
+      return (invalid == 0) ? 0 : 1;
+    }
     for (const Geometry& room : four) {
       const Prepared prepared = Prepare(Build(room), LightSet::NORMAL, room, passes);
       for (const Config& config : {SHIPPED, SHIPPED_BACKFACE, OFF_OFF}) {
