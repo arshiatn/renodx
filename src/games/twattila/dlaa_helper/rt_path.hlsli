@@ -4344,7 +4344,11 @@ void ReflectPixel(uint2 id) {
   // such a pixel past the denoising range and its signal 0 [NV: NRD README.md:874, :432, :506]; the front read the
   // reflection's share (u20) at every pixel for it before, +63 to +78 us at 4K (R-2322 Y14, d7hb b).
   if ((path_flags & PATH_NRD) != 0u) {
+#if defined(MUTANT_REFLECT_NO_LEFT_OUT_MARK)
+    nrd_reflection[id] = float4(current.rgb * current.a, nearest);  // MUTANT (tw_rt_open_sky part 11's control): no -1 mark
+#else
     nrd_reflection[id] = float4(current.rgb * current.a, (whole && current.a <= 0.f) ? -1.f : nearest);
+#endif
   }
   // Ray Reconstruction is the one denoiser (PATH_REFLECT_WHOLE): this frame's samples, stored here, no history before it
   // and no filter after [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757]. Its shares are over the draws x

@@ -49,9 +49,11 @@
 //    open ground under a cube of 1 every traced cell's light and every occlusion cell's open share is 1; under a two-tone
 //    cube (+y 2, the rest 1) the light is the lobe's weighted mean of the cube (G2 / G1 over the whole cap's draws, a grid);
 //    with REBLUR's occlusion (PATH_NRD) the open share is the draws' mean normalized hit distance, a draw below the horizon
-//    0: the bounded cap's share above; under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells' light 1,
-//    the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean weight) fails
-//    the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the two-tone one.
+//    0: the bounded cap's share above, and its input's hit distance (nrd_reflection .w) -1 exactly at the untraced cells,
+//    >= 0 at the traced (R-2322 Y14's mark); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
+//    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
+//    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
+//    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1) the mark.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -1165,10 +1167,14 @@ int main(int argc, char** argv) {
       fill(seen_roof_texture.Get(), seen_roof.data(), 16);
       CHECK(execute());
       const std::array<std::array<float, 4>, 4> to_centre = {{{}, {}, {}, {0.f, 0.f, 0.f, 1.f}}};  // every point at the centre texel
+      // REBLUR's input (nrd_reflection): its .w, the hit distance, -1 where no ray was traced (R-2322 Y14's mark).
+      ComPtr<ID3D12Resource> nrd_reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       Pass reflect_no_mean;
       Pass reflect_mirror;
+      Pass reflect_no_mark;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_MEAN_WEIGHT"}, &reflect_no_mean));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_MIRROR_ENVIRONMENT"}, &reflect_mirror));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_no_mark));
       // The two-tone cube along a world direction: 2 where +y is its largest axis.
       const auto two_tone = [](const Vec3& world) { return (world.y >= std::abs(world.x) && world.y >= std::abs(world.z)) ? 2.0 : 1.0; };
       // Its means: a lobe's (the whole cap's draws above the horizon, weighed by G2 / G1: what sum(weight x light) / (draws
@@ -1204,7 +1210,7 @@ int main(int argc, char** argv) {
         bool nrd;
         bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0
       };
-      const std::array<FurnaceRun, 10> furnace_runs = {{
+      const std::array<FurnaceRun, 11> furnace_runs = {{
           {false, 0, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, false, false},
           {false, 1, &reflect_whole, nullptr, false, false},
@@ -1215,6 +1221,7 @@ int main(int argc, char** argv) {
           {true, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
           {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
           {true, 1, &reflect_mirror, "MUTANT_REFLECT_MIRROR_ENVIRONMENT", false, false},
+          {true, 0, &reflect_no_mark, "MUTANT_REFLECT_NO_LEFT_OUT_MARK", true, false},
       }};
       for (const FurnaceRun& furnace : furnace_runs) {
         const Scene& scene = furnace.roof ? roofed_scene : open_scene;
@@ -1227,7 +1234,8 @@ int main(int argc, char** argv) {
                                                         {"environment", cubes[furnace.tone].Get()},
                                                         {"reflect_lobe_weight", table_texture.Get()},
                                                         {"reflection", reflection_texture.Get()},
-                                                        {"specular_open", open_texture.Get()}};
+                                                        {"specular_open", open_texture.Get()},
+                                                        {"nrd_reflection", nrd_reflection_texture.Get()}};
         if (furnace.pass == &reflect_no_mean) bound.erase("reflect_lobe_weight");  // its mutant reads no table
         if (furnace.roof) {
           bound["previous_color"] = white_texture.Get();
@@ -1246,17 +1254,30 @@ int main(int argc, char** argv) {
         if (furnace.roof) set_constant(furnace.pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
         // Traced cells (roughness <= 0.75): the light; the rest: the open share.
         std::array<std::array<Stats, 7>, 6> cells = {};
+        // REBLUR's occlusion: its input's .w -1 exactly at the untraced cells, >= 0 at the traced (R-2322 Y14, d7hc S5).
+        size_t marks_wrong = 0;
+        float mark_wrong_seen = 0.f;
         for (uint32_t frame = 1; frame <= FURNACE_FRAMES; ++frame) {
           set_uint(furnace.pass, "Settings", "frame", frame);
           CHECK(dispatch(furnace.pass, WIDTH, HEIGHT));
           const std::vector<uint8_t> light = read(reflection_texture.Get(), 8);
           const std::vector<uint8_t> open = read(open_texture.Get(), 2);
+          const std::vector<uint8_t> nrd = furnace.nrd ? read(nrd_reflection_texture.Get(), 16) : std::vector<uint8_t>{};
           for (uint32_t y = 0; y < HEIGHT; ++y) {
             for (uint32_t x = 0; x < WIDTH; ++x) {
               if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
               if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
               const size_t index = size_t{y} * WIDTH + x;
-              cells[x / cell_width][y / cell_height].Add((roughnesses[x / cell_width] <= 0.75) ? half_at(light, index * 4) : half_at(open, index));
+              const bool traced = roughnesses[x / cell_width] <= 0.75;
+              cells[x / cell_width][y / cell_height].Add(traced ? half_at(light, index * 4) : half_at(open, index));
+              if (furnace.nrd) {
+                float distance = 0.f;
+                std::memcpy(&distance, nrd.data() + (index * 16) + 12, 4);
+                if (traced ? !(distance >= 0.f) : (distance != -1.f)) {
+                  ++marks_wrong;
+                  mark_wrong_seen = distance;
+                }
+              }
             }
           }
         }
@@ -1287,12 +1308,17 @@ int main(int argc, char** argv) {
             }
           }
         }
-        const bool passed = (furnace.control == nullptr) ? holds : !holds;
+        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0) : !(holds && marks_wrong == 0);
         std::printf("%s 11 %s lobe, %s%s%s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)\n", passed ? "PASS" : "FAIL",
                     furnace.squared ? "squared" : "default", (furnace.tone == 0) ? "a cube of 1" : "the two-tone cube",
                     furnace.roof ? ", under a roof of light 1" : "", furnace.nrd ? ", REBLUR's occlusion" : "", (furnace.control != nullptr) ? " CONTROL " : "",
                     (furnace.control != nullptr) ? furnace.control : "", holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002",
                     worst, roughnesses[worst_column], view_cosines[worst_row], cells[worst_column][worst_row].Mean(), worst_expected);
+        if (furnace.nrd && marks_wrong == 0) {
+          std::printf("   its input's hit distance: every texel-frame on the mark (-1 untraced, >= 0 traced)\n");
+        } else if (furnace.nrd) {
+          std::printf("   its input's hit distance: %zu texel-frames OFF the mark (-1 untraced, >= 0 traced), one read %.1f\n", marks_wrong, mark_wrong_seen);
+        }
         if (!passed) ++failures;
       }
     }
