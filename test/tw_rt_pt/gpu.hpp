@@ -47,7 +47,7 @@ struct Kernel {
 
 class Gpu {
  public:
-  bool Create(const std::string& dxc_folder) {
+  bool Create(const std::string& dxc_folder, bool warp) {
     if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) return false;
     const HMODULE dxc = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
     if (dxc == nullptr) return false;
@@ -56,8 +56,9 @@ class Gpu {
         || FAILED(utils_->CreateDefaultIncludeHandler(&includes_))) {
       return false;
     }
-    // WARP: formulas and stored bits, no picture and no time; the GPU stays free for the jobs that need it.
-    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(true);
+    // WARP: formulas and stored bits, no picture and no time; the GPU stays free for the jobs that need it (run.ps1 -Gpu:
+    // the far corners' rays, whose rounding is the card's own).
+    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(warp);
     if (adapter == nullptr || FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_)))) return false;
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5));

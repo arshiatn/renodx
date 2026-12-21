@@ -5,7 +5,8 @@
 
 // The ReSTIR PT module's kernels on a small picture (WARP): a ground, a wall and a box under open sky with three lamps, its
 // G-buffer from camera rays (picture.hlsl), then the module's own passes as the host will bind them. Behind the camera a wall
-// 200 m away, a plate 5 cm before its left half.
+// 200 m away, a plate 5 cm before its left half. Its second scene (CreateFarCorners): two planes 3 m apart, their corners 3 km
+// away, level or tilted (level, a point's height takes no rounding from its triangle's size).
 
 #pragma once
 
@@ -88,7 +89,14 @@ inline PictureCamera PictureCameraAt(const std::array<double, 3>& eye, double ya
 
 // The picture's scene and its buffers under the shaders' names.
 class Picture {
+  using Vector = std::array<float, 3>;
+
  public:
+  // The player's frame: Path-Traced Ambient with the game's sun light, whose rule in the helper's older light bounce leaves
+  // the lamps out of the paths unless Torch Light in Path-Traced GI (the row, off by default) is on.
+  bool game_sun_given = false;
+  bool torch_light_in_paths = false;
+
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
 
@@ -100,28 +108,18 @@ class Picture {
     Quad({2.f, 2.5f, 2.f}, {0.f, 0.f, 3.f}, {3.f, 0.f, 0.f});
     Quad({-4.f, 0.f, -209.f}, {0.f, 8.f, 0.f}, {8.f, 0.f, 0.f});
     Quad({-4.f, 0.f, -208.95f}, {0.f, 8.f, 0.f}, {4.f, 0.f, 0.f});
-    vertices_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
-    normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
-    const std::array<uint32_t, 4> record = {};
-    records_ = gpu_->Upload(record.data(), sizeof(record));
-    // light_kept: the light in shade, the sun's (known), and the mean base colour.
-    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
-    kept_light_ = gpu_->Writable(sizeof(kept));
-    const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
-    gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
-    sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    slice_ = twattila::dlaa_helper::PtSizesOf(PICTURE_WIDTH, PICTURE_HEIGHT).slice_reservoirs;
-    reservoirs_ = gpu_->Writable(uint64_t{slice_} * 3 * 64);
-    rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 6 * 16);
-    positions_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    previous_positions_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    guide_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    guide_albedo_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
-    guide_roughness_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8_UNORM);
-    bounce_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    own_sky_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    for (ComPtr<ID3D12Resource>& texture : previous_) texture = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
-    return gpu_->Execute() && BuildScene();
+    return Fill();
+  }
+
+  bool CreateFarCorners(bool tilted) {
+    constexpr Vector FAR_ACROSS = {0.36f, 0.8f, 0.48f};
+    const Vector across = tilted ? FAR_ACROSS : Vector{0.f, 1.f, 0.f};
+    const float length = std::hypot(across[1], across[0]);
+    const Vector along = {across[1] / length, -across[0] / length, 0.f};
+    const Vector side = {along[1] * across[2] - along[2] * across[1], along[2] * across[0] - along[0] * across[2], along[0] * across[1] - along[1] * across[0]};
+    const auto scaled = [](const Vector& a, float x, const Vector& b, float y, const Vector& c, float z) { return Vector{a[0] * x + b[0] * y + c[0] * z, a[1] * x + b[1] * y + c[1] * z, a[2] * x + b[2] * y + c[2] * z}; };
+    for (const float height : {0.f, 3.f}) Quad(scaled(across, height, along, -3000.f, side, -3000.f), scaled(along, 6000.f, side, 0.f, across, 0.f), scaled(side, 6000.f, along, 0.f, across, 0.f));
+    return Fill();
   }
 
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
@@ -132,16 +130,20 @@ class Picture {
     std::array<Row4, 16> sun = {};
     sun[0] = {0.36f, 0.8f, 0.48f, 1.f};
     sun[1] = now.eye;
+    if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
+    constexpr uint32_t PATH_LIGHT = 256;
     constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
     constexpr uint32_t PATH_AMBIENT = 262144;
     constexpr uint32_t PATH_KEEP_LIGHT = 524288;
     constexpr uint32_t PATH_SUN_LIGHT = 2097152;
+    constexpr uint32_t LIGHTS_IN_PATHS = 128;
     const PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT};
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
+                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u};
     LightConstants lights;
     lights.light_count = 3;
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
@@ -188,8 +190,6 @@ class Picture {
   std::vector<std::array<uint8_t, 4>> Albedo() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(guide_albedo_.Get(), 4)); }
 
  private:
-  using Vector = std::array<float, 3>;
-
   template <typename T>
   static std::vector<T> As(const std::vector<uint8_t>& bytes) {
     std::vector<T> values(bytes.size() / sizeof(T));
@@ -202,11 +202,38 @@ class Picture {
     const auto add = [](const Vector& a, const Vector& b) { return Vector{a[0] + b[0], a[1] + b[1], a[2] + b[2]}; };
     const Vector far_corner = add(add(corner, along), across);
     for (const Vector& vertex : {corner, add(corner, along), far_corner, corner, far_corner, add(corner, across)}) corners_.insert(corners_.end(), vertex.begin(), vertex.end());
-    // Axis-aligned: the normal's axis is the one neither side runs along; the shaders turn it toward the ray.
+    // Axis-aligned: the normal's axis is the one neither side runs along; the shaders turn it toward the ray. (The tilted far
+    // corners' normal pool is not read.)
     size_t axis = 0;
-    while (along[axis] != 0.f || across[axis] != 0.f) ++axis;
+    while (axis < 2 && (along[axis] != 0.f || across[axis] != 0.f)) ++axis;
     constexpr std::array<uint32_t, 3> PLUS = {32767u, 32767u << 16, 0u};
     packed_normals_.insert(packed_normals_.end(), 2, PLUS[axis]);
+  }
+
+  // The scene's buffers and the picture's.
+  bool Fill() {
+    vertices_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
+    normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
+    const std::array<uint32_t, 4> record = {};
+    records_ = gpu_->Upload(record.data(), sizeof(record));
+    // light_kept: the light in shade, the sun's (known), and the mean base colour.
+    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
+    kept_light_ = gpu_->Writable(sizeof(kept));
+    const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
+    gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
+    sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    slice_ = twattila::dlaa_helper::PtSizesOf(PICTURE_WIDTH, PICTURE_HEIGHT).slice_reservoirs;
+    reservoirs_ = gpu_->Writable(uint64_t{slice_} * 3 * 64);
+    rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 6 * 16);
+    positions_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    previous_positions_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    guide_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    guide_albedo_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+    guide_roughness_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8_UNORM);
+    bounce_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    own_sky_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    for (ComPtr<ID3D12Resource>& texture : previous_) texture = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
+    return gpu_->Execute() && BuildScene();
   }
 
   bool BuildScene() {
