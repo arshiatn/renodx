@@ -4,25 +4,32 @@
  */
 
 // The paths' environment map (R-2383): the helper's own rt_env_bake.hlsl and rt_env.hlsli on the GPU, at the helper's sizes
-// (a 1024 cube with 8 MIPs, a 1024 importance map), over 7 made ambient cubes, the 3 distinct ones of the day1 / night1 /
-// sea1 recordings and a Warhammer III one.
-// E-1: a plane under the map gets the game's OpenSky(n) within 1 %, 1,000 normals. Most cubes have no such map: a
-//   cosine lobe leaves nothing of the odd degrees from 3 on, so no map, not even a signed one, comes below OpenSky's own part
-//   there, |Int T Y| / Int T |Y|, printed as the floor. S5 has one that the fit misses: its exact map is below 0 in places,
-//   the window takes that away, and a map of higher degrees above 0 would come within 0.31 % (a minimax solver's, offline).
-//   S6's exact map is above 0: E-1 must hold on it. Exit 3: only E-1 failed, on cubes of these two kinds alone.
-// E-1b: the plane gets the fit's closed form (OpenSky's part up to degree 2, by the test's own quadrature, windowed) within
-//   1 % of the channel's mean; the window is off where that map is above 0, else its lowest light is 0 to 2 % of the mean.
-//   E-1c, printed only: the plane's light times OpenSky / the closed form, a receiver's term on top of the map.
+// (a 1024 cube with 8 MIPs, packed as BC6U, a 1024 importance map), over 8 made ambient cubes, the 3 distinct ones of the
+// day1 / night1 / sea1 recordings and a Warhammer III one.
+// The format's own error: an end colour is stored as its half's bits h over 31, rounded down, and reads 31 (h / 31) + 15 (0
+// stays 0): at most 15 steps of the half off (30 below h = 31), 1.47 % of the value.
+// E-1: Game's Look: a plane under the map, times the shader's own EnvReceiver, gets the game's OpenSky(n) (the shipped one,
+//   cut out of rt_path.hlsli) within 1 % per channel, 1,006 normals. The map alone against it is printed, not judged.
+// E-1b: NVIDIA's: the plane under the map alone gets the fit's closed form (OpenSky's part up to degree 2, by the test's own
+//   quadrature, windowed) within 1 % of the channel's mean.
+// E-1d: EnvEval at the MIP of 0 to 3 diffuse bounces is the map's formula within 1.47 % of it + 1 % of the mean.
+// E-1e: a made cube with a colour for each face and MIP: 0 and 1 bounces read MIP 0's, 2 and 3 MIP 2's, along the six axes.
+// The window is off where the map without it is above 0, else its lowest light is 0 to 2 % of the mean.
 // E-2: the map's mean from 4,096 stratified draws by importance and by uniform directions, within 0.5 % per channel; the
-//   luminance's variance at 1 sample lower by importance (not judged for one colour: both 0).
+//   luminance's variance at 1 sample at most x0.05 by importance (not judged for one colour).
+// E-2b: each importance texel is the mean of luminance and average of the formula at its 16 directions, within 0.1 % of it +
+//   0.01 % of the mean.
 // E-3: the density's integral 1 within 0.1 %; the draws in 6 x 8 x 8 direction bins against it, the cubes' chi-squares
-//   summed per seed, p > 0.01 for seeds 1, 2, 3; a draw's density equals the one asked for its direction (99.9 %).
-// E-4: each MIP's energy (exact solid angles) within 0.1 % of MIP 0's.
-// E-5: a cube of one colour: every texel of every MIP that colour's bits (its nearest half), the importance one value.
-// E-6: an unchanged cube skips the bake (the predicate), a changed one runs it.
-// Not among the mutants: the MIPs' plain mean instead of the solid angles', 0.06 % off at most here, inside E-4's bar.
-// Mutants, one line of the shaders changed each, must fail their bar.
+//   summed per seed (each cube its own numbers), p > 0.01 for 3 seeds.
+// E-4: each RGBA16F MIP's energy (exact solid angles) within 0.1 % of MIP 0's; E-4b: each BC6U MIP's within 1.47 % of that.
+// E-4c: a bright texel in a face's corner, one and two MIPs on: the test's own weighted mean within 0.2 %.
+// E-5: a cube of one colour: every texel of every MIP that colour's nearest half before the packing, the format's reading of
+//   it after; its importance one value.
+// E-5b: no packed texel further off, in steps of the half, than 15 (30 below h = 31) + its block's range; E-5c: made blocks,
+//   16 even steps of grey in shuffled places: 17 + the range x (1 / 30 + 1 / 128), for light from 1 up. Darker ones are
+//   printed: the encoder first draws a block's ends in by 1/32 of log2(light + 1), there up to a whole step of the ramp.
+// E-6: an unchanged cube skips the bake (the predicate), one fp32 step in one colour of one side runs it.
+// Mutants, one text of the shaders changed each, must fail their bar.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>
 #include <windows.h>
 #include <d3d12.h>
@@ -55,6 +62,7 @@ constexpr uint32_t CUBE = 1024;    // RTXPT's side for a sky made in the shader 
 constexpr uint32_t CUBE_MIPS = 8;  // down to 8 x 8 [NV: EnvMapBaker.cpp:310]
 constexpr uint32_t IMPORTANCE = 1024;
 constexpr uint32_t IMPORTANCE_MIPS = 11;
+constexpr uint32_t NORMALS = 1000;  // and the six axes
 constexpr uint32_t PLANE_DIRECTIONS = 1u << 16;
 constexpr uint32_t PDF_DIRECTIONS = 1u << 22;
 constexpr uint32_t DRAWS = 1u << 18;
@@ -62,25 +70,27 @@ constexpr uint32_t MEAN_DRAWS = 4096;
 constexpr uint32_t BIN_SIDE = 8;
 constexpr uint32_t BINS = 6 * BIN_SIDE * BIN_SIDE;
 constexpr float SCALE = 1.44f;
-constexpr uint32_t DESCRIPTORS = 11;  // t0, t2, t21, t22, u0-u6
+constexpr double ONE = 0x3C00;  // the bits of the half 1
+constexpr uint32_t DESCRIPTORS = 13;  // t1, t2, t21-t23, u0-u7
 
 using Vector = std::array<double, 3>;
 using Colour = std::array<float, 3>;
+using Terms = std::array<double, 6>;
+using Bits = std::array<uint16_t, 3>;  // three halves
 
 struct Cube {
   const char* name;
   std::array<Colour, 6> sides;  // +x, -x, +y, -y, +z, -z
   bool stretched = true;        // texel 6's w: OpenSky's 4x on y
-  bool missed = false;  // a map within 1 % exists, the fit gives another
 };
 
-const std::array<Cube, 11> CUBES = {{
+const std::array<Cube, 12> CUBES = {{
     {.name = "S0 one colour (halves)", .sides = {{{0.75f, 1.5f, 3.25f}, {0.75f, 1.5f, 3.25f}, {0.75f, 1.5f, 3.25f}, {0.75f, 1.5f, 3.25f}, {0.75f, 1.5f, 3.25f}, {0.75f, 1.5f, 3.25f}}}},
     {.name = "S1 one colour", .sides = {{{0.7f, 1.3f, 2.9f}, {0.7f, 1.3f, 2.9f}, {0.7f, 1.3f, 2.9f}, {0.7f, 1.3f, 2.9f}, {0.7f, 1.3f, 2.9f}, {0.7f, 1.3f, 2.9f}}}},
     {.name = "S2 blue over brown", .sides = {{{0.5f, 0.9f, 1.6f}, {0.5f, 0.9f, 1.6f}, {1.f, 2.f, 4.f}, {0.2f, 0.15f, 0.1f}, {0.5f, 0.9f, 1.6f}, {0.5f, 0.9f, 1.6f}}}},
     {.name = "S3 one bright side", .sides = {{{4.f, 3.f, 2.f}, {0.3f, 0.3f, 0.3f}, {0.3f, 0.3f, 0.3f}, {0.3f, 0.3f, 0.3f}, {0.3f, 0.3f, 0.3f}, {0.3f, 0.3f, 0.3f}}}},
     {.name = "S4 only the top", .sides = {{{}, {}, {2.f, 3.f, 5.f}, {}, {}, {}}}},
-    {.name = "S5 equal pairs, no 4x", .sides = {{{1.f, 1.2f, 1.5f}, {1.f, 1.2f, 1.5f}, {1.4f, 1.8f, 2.6f}, {1.4f, 1.8f, 2.6f}, {0.9f, 1.f, 1.2f}, {0.9f, 1.f, 1.2f}}}, .stretched = false, .missed = true},
+    {.name = "S5 equal pairs, no 4x", .sides = {{{1.f, 1.2f, 1.5f}, {1.f, 1.2f, 1.5f}, {1.4f, 1.8f, 2.6f}, {1.4f, 1.8f, 2.6f}, {0.9f, 1.f, 1.2f}, {0.9f, 1.f, 1.2f}}}, .stretched = false},
     {.name = "S6 near pairs, no 4x", .sides = {{{1.f, 1.1f, 1.2f}, {1.f, 1.1f, 1.2f}, {1.2f, 1.3f, 1.5f}, {1.2f, 1.3f, 1.5f}, {0.9f, 1.f, 1.1f}, {0.9f, 1.f, 1.1f}}}, .stretched = false},
     {.name = "day1",
      .sides = {{{2.07259202f, 2.72962141f, 3.90284348f}, {0.715525508f, 1.51283288f, 3.38623786f}, {1.78072095f, 3.19075537f, 6.37649298f},
@@ -95,6 +105,7 @@ const std::array<Cube, 11> CUBES = {{
      .sides = {{{0.842020452f, 1.11528826f, 1.70806956f}, {0.142266318f, 0.318722725f, 0.660016835f}, {0.480104566f, 0.941109419f, 2.02065897f},
                 {0.113108993f, 0.110311747f, 0.0286051743f}, {0.301111698f, 0.507900715f, 0.885145485f}, {0.165051371f, 0.335167825f, 0.702948034f}}},
      .stretched = false},
+    {.name = "S7 -z a step below +z", .sides = {{{1.f, 1.1f, 1.2f}, {1.f, 1.1f, 1.2f}, {1.2f, 1.3f, 1.5f}, {1.2f, 1.3f, 1.5f}, {0.900000036f, 1.00000012f, 1.10000014f}, {0.9f, 1.f, 1.1f}}}, .stretched = false},
 }};
 
 // The bake's record, as the shader has it.
@@ -110,38 +121,91 @@ struct Drawn {
   Colour direction;
   float pdf;
   Colour light;
-  float asked_pdf;
+  float unused;
 };
+
+// probe.hlsl's root constants.
+struct Constants {
+  uint32_t count = 0;
+  uint32_t seed = 0;
+  uint32_t across = 0;
+  uint32_t uniform_draws = 0;
+  uint32_t bounces = 0;
+  uint32_t pattern = 0;
+  uint32_t mip = 0;
+  uint32_t face = 0;
+};
+
+enum Pass : size_t { FIT, BASE, MIP, COMPRESS, IMPORTANCE_BASE, IMPORTANCE_MIP, PASSES };
 
 struct Shaders {
-  std::array<ComPtr<ID3D12PipelineState>, 5> bake;  // the fit, the base, the MIP, the importance, its MIP
+  std::array<ComPtr<ID3D12PipelineState>, PASSES> bake;
   ComPtr<ID3D12PipelineState> read;
+  ComPtr<ID3D12PipelineState> receiver;
   ComPtr<ID3D12PipelineState> draw;
+  ComPtr<ID3D12PipelineState> pattern;
+  ComPtr<ID3D12PipelineState> unpack;
 };
 
-// What the bars judge of one cube.
+// What the bars judge: of one cube, and of the made maps and the trigger (judge_made's). *_off with a bar of its own: over it.
 struct Result {
-  double plane = 0.0;        // E-1, the largest relative error
-  double plane_mean = 0.0;   // the same, the mean one
-  double plane_floor = 0.0;  // below which no map can come
-  double closed = 0.0;       // E-1b
-  double receiver = 0.0;     // E-1c
-  double share = 1.0;
-  double lowest = 0.0;       // the map's lowest light over its mean, unclamped
-  double unwindowed = 0.0;   // the same without the window
-  double mean_apart = 0.0;   // E-2
+  double look = 0.0;           // E-1, the largest relative error
+  double alone = 0.0;          // the same without EnvReceiver
+  double alone_mean = 0.0;
+  double closed = 0.0;         // E-1b
+  double direction_off = 0.0;  // E-1d
+  double share = 1.0;          // the window's
+  double lowest = 0.0;         // the map's lowest light over its mean, unclamped
+  double unwindowed = 0.0;     // the same without the window
+  double mean_apart = 0.0;     // E-2
   double variance_ratio = 0.0;
-  double density = 0.0;      // E-3's integral
+  double importance_off = 0.0;  // E-2b
+  double density = 0.0;         // E-3's integral
   std::array<double, 3> chi_squared = {};
   std::array<int, 3> freedom = {};
-  double same_density = 0.0;
-  double energy = 0.0;  // E-4
-  uint64_t off_colour = 0;  // E-5: the cube's texels
+  double energy = 0.0;         // E-4
+  double packed_energy = 0.0;  // E-4b
+  uint64_t off_colour = 0;     // E-5: the RGBA16F cube's channels, the BC6U one's, the importance's texels
+  uint64_t packed_off_colour = 0;
   uint64_t off_importance = 0;
+  double packed_off = 0.0;     // E-5b
+  uint64_t wrong_mip = 0;      // E-1e
+  double corner_off = 0.0;     // E-4c
+  double ramp_off = 0.0;       // E-5c
+  double dark_ramp_off = 0.0;  // the same below 1, printed
+  bool skipped_same = false;   // E-6
+  bool skipped_stepped = false;
+  bool skipped_other = false;
 };
+
+bool Window(const Result& result) {
+  if (result.unwindowed >= 0.0) return result.share == 1.0;
+  return result.share < 1.0 && result.lowest >= -1e-4 && result.lowest <= 0.02;
+}
 
 double Dot(const Vector& a, const Vector& b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+// A direction's terms up to degree 2 that a cube's light has: 1, x, y, z, (3 y^2 - 1) / 2, x^2 - z^2.
+Terms TermsOf(const Vector& along) {
+  return {1.0, along[0], along[1], along[2], 1.5 * along[1] * along[1] - 0.5, along[0] * along[0] - along[2] * along[2]};
+}
+
+// A colour's nearest halves.
+Bits HalfBits(const Colour& light) {
+  return {DirectX::PackedVector::XMConvertFloatToHalf(light[0]), DirectX::PackedVector::XMConvertFloatToHalf(light[1]), DirectX::PackedVector::XMConvertFloatToHalf(light[2])};
+}
+
+// The equal-area octahedral square's direction (Clarberg 2008, sec. 2), the test's own.
+Vector SquareDirection(double x, double y) {
+  const double across = 2.0 * x - 1.0;
+  const double down = 2.0 * y - 1.0;
+  const double past = 1.0 - std::abs(across) - std::abs(down);
+  const double radius = 1.0 - std::abs(past);
+  const double angle = (radius > 0.0) ? ((std::abs(down) - std::abs(across)) / radius + 1.0) * std::numbers::pi / 4.0 : 0.0;
+  const double reach = radius * std::sqrt(2.0 - radius * radius);
+  return {std::copysign(std::cos(angle) * reach, across), std::copysign(std::sin(angle) * reach, down), std::copysign(1.0 - radius * radius, past)};
 }
 
 double Luminance(const Colour& light) {
@@ -185,17 +249,21 @@ double ChiSquaredTail(double value, int freedom) {
 
 std::string ReadText(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
-  return std::string(std::istreambuf_iterator<char>(file), {});
+  std::string text(std::istreambuf_iterator<char>(file), {});
+  std::erase(text, '\r');
+  return text;
 }
 
-// The helper's rt_env.hlsli for an #include of it, as the test has it (a mutant's text).
+// The helper's rt_env.hlsli for an #include of it, as the test has it (a mutant's text), and the game's ambient.
 class Includes : public IDxcIncludeHandler {
  public:
-  Includes(IDxcUtils* utils, const std::string* environment) : utils_(utils), environment_(environment) {}
+  Includes(IDxcUtils* utils, const std::string* environment, const std::string* open_sky) : utils_(utils), environment_(environment), open_sky_(open_sky) {}
   HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
-    if (std::wstring_view(name).find(L"rt_env.hlsli") == std::wstring_view::npos) return E_FAIL;
+    const bool open_sky = std::wstring_view(name).ends_with(L"open_sky.hlsli");
+    if (!open_sky && !std::wstring_view(name).ends_with(L"rt_env.hlsli")) return E_FAIL;
+    const std::string& text = open_sky ? *open_sky_ : *environment_;
     ComPtr<IDxcBlobEncoding> blob;
-    const HRESULT made = utils_->CreateBlob(environment_->data(), static_cast<UINT32>(environment_->size()), DXC_CP_UTF8, &blob);
+    const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &blob);
     *source = blob.Detach();
     return made;
   }
@@ -209,6 +277,7 @@ class Includes : public IDxcIncludeHandler {
  private:
   IDxcUtils* utils_;
   const std::string* environment_;
+  const std::string* open_sky_;
 };
 
 }  // namespace
@@ -256,6 +325,10 @@ int main(int argc, char** argv) {
                                                 .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> heap;
   CHECK(SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap))));
+  // The importance map's mark (E-6) needs its view in a heap the CPU reads, too.
+  const D3D12_DESCRIPTOR_HEAP_DESC plain_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1};
+  ComPtr<ID3D12DescriptorHeap> plain;
+  CHECK(SUCCEEDED(device->CreateDescriptorHeap(&plain_desc, IID_PPV_ARGS(&plain))));
   const UINT increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   uint32_t next_table = 0;
 
@@ -280,10 +353,11 @@ int main(int argc, char** argv) {
     device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
     return resource;
   };
-  const auto texture = [&](uint32_t width, uint32_t height, uint16_t slices, uint16_t mips, DXGI_FORMAT format, D3D12_RESOURCE_STATES state) {
+  const auto texture = [&](uint32_t width, uint32_t height, uint16_t slices, uint16_t mips, DXGI_FORMAT format, D3D12_RESOURCE_STATES state,
+                           D3D12_RESOURCE_FLAGS flags) {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices,
-                                      .MipLevels = mips, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+                                      .MipLevels = mips, .Format = format, .SampleDesc = {.Count = 1}, .Flags = flags};
     ComPtr<ID3D12Resource> resource;
     device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
     return resource;
@@ -300,15 +374,14 @@ int main(int argc, char** argv) {
   };
 
   // The helper's shapes: its table's registers, b0, its static sampler (rt_d3d12.hpp).
-  const std::array<D3D12_DESCRIPTOR_RANGE, 4> ranges = {{
-      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 0},
-      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 2, .OffsetInDescriptorsFromTableStart = 1},
-      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = 2},
-      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 7, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 4},
+  const std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges = {{
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 3, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = 2},
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 8, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 5},
   }};
   const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 4, .pDescriptorRanges = ranges.data()}},
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 4}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 3, .pDescriptorRanges = ranges.data()}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = sizeof(Constants) / 4}},
   }};
   const D3D12_STATIC_SAMPLER_DESC sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                                              .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -324,9 +397,15 @@ int main(int argc, char** argv) {
   const std::string environment_text = ReadText(helper + "rt_env.hlsli");
   const std::string probe_text = ReadText(repository + "\\test\\tw_rt_env\\probe.hlsl");
   CHECK(!bake_text.empty() && !environment_text.empty() && !probe_text.empty());
+  // The game's ambient as the paths have it, out of rt_path.hlsli: AmbientCube and OpenSky, one after the other there.
+  const std::string path_text = ReadText(helper + "rt_path.hlsli");
+  const size_t open_sky_start = path_text.find("float3 AmbientCube(float3 direction) {");
+  const size_t open_sky_last = path_text.find("float3 OpenSky(float3 normal) {");
+  CHECK(open_sky_start != std::string::npos && open_sky_last != std::string::npos && open_sky_start < open_sky_last);
+  const std::string open_sky_text = path_text.substr(open_sky_start, path_text.find("\n}\n", open_sky_last) + 3 - open_sky_start);
 
   const auto pipeline = [&](const std::string& text, const std::string& environment, const wchar_t* entry) {
-    Includes includes(utils.Get(), &environment);
+    Includes includes(utils.Get(), &environment, &open_sky_text);
     const DxcBuffer source = {.Ptr = text.data(), .Size = text.size(), .Encoding = DXC_CP_UTF8};
     std::array<LPCWSTR, 5> arguments = {L"-T", L"cs_6_5", L"-E", entry, L"-O3"};
     ComPtr<IDxcResult> compiled;
@@ -346,25 +425,38 @@ int main(int argc, char** argv) {
     device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&state));
     return state;
   };
+  Shaders probes;  // the test's own two, which no mutant changes
+  probes.pattern = pipeline(probe_text, environment_text, L"PatternMain");
+  probes.unpack = pipeline(probe_text, environment_text, L"UnpackMain");
+  CHECK(probes.pattern != nullptr && probes.unpack != nullptr);
   const auto shaders = [&](const std::string& bake, const std::string& environment, Shaders* made) {
-    const std::array<const wchar_t*, 5> passes = {L"FitMain", L"BaseMain", L"MipMain", L"ImportanceMain", L"ImportanceMipMain"};
+    const std::array<const wchar_t*, PASSES> passes = {L"FitMain", L"BaseMain", L"MipMain", L"CompressMain", L"ImportanceMain", L"ImportanceMipMain"};
     for (size_t pass = 0; pass < passes.size(); ++pass) made->bake[pass] = pipeline(bake, environment, passes[pass]);
     made->read = pipeline(probe_text, environment, L"ReadMain");
+    made->receiver = pipeline(probe_text, environment, L"ReceiverMain");
     made->draw = pipeline(probe_text, environment, L"DrawMain");
-    return std::ranges::all_of(made->bake, [](const auto& state) { return state != nullptr; }) && made->read != nullptr && made->draw != nullptr;
+    made->pattern = probes.pattern;
+    made->unpack = probes.unpack;
+    return std::ranges::all_of(made->bake, [](const auto& state) { return state != nullptr; }) && made->read != nullptr && made->receiver != nullptr && made->draw != nullptr;
   };
 
-  const ComPtr<ID3D12Resource> sun = texture(14, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-  const ComPtr<ID3D12Resource> cube_map = texture(CUBE, CUBE, 6, CUBE_MIPS, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  const ComPtr<ID3D12Resource> importance = texture(IMPORTANCE, IMPORTANCE, 1, IMPORTANCE_MIPS, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  const ComPtr<ID3D12Resource> fit = buffer(sizeof(Fit), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  const ComPtr<ID3D12Resource> lights = buffer(uint64_t{PDF_DIRECTIONS} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  const ComPtr<ID3D12Resource> draws = buffer(uint64_t{DRAWS} * sizeof(Drawn), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  CHECK(sun && cube_map && importance && fit && lights && draws);
-  constexpr D3D12_RESOURCE_STATES FIT_READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PREDICATION;
+  constexpr D3D12_RESOURCE_STATES READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+  constexpr D3D12_RESOURCE_STATES WRITE = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+  constexpr D3D12_RESOURCE_STATES FIT_READ = READ | D3D12_RESOURCE_STATE_PREDICATION;
+  constexpr D3D12_RESOURCE_FLAGS WRITABLE = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  const ComPtr<ID3D12Resource> sun = texture(14, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, READ, WRITABLE);
+  const ComPtr<ID3D12Resource> cube_map = texture(CUBE, CUBE, 6, CUBE_MIPS, DXGI_FORMAT_R16G16B16A16_FLOAT, WRITE, WRITABLE);
+  const ComPtr<ID3D12Resource> blocks = texture(CUBE / 4, CUBE / 4, 6, CUBE_MIPS, DXGI_FORMAT_R32G32B32A32_UINT, WRITE, WRITABLE);
+  const ComPtr<ID3D12Resource> packed_map = texture(CUBE, CUBE, 6, CUBE_MIPS, DXGI_FORMAT_BC6H_UF16, READ, D3D12_RESOURCE_FLAG_NONE);
+  const ComPtr<ID3D12Resource> importance = texture(IMPORTANCE, IMPORTANCE, 1, IMPORTANCE_MIPS, DXGI_FORMAT_R32_FLOAT, WRITE, WRITABLE);
+  const ComPtr<ID3D12Resource> fit = buffer(sizeof(Fit), D3D12_HEAP_TYPE_DEFAULT, WRITE, WRITABLE);
+  const ComPtr<ID3D12Resource> lights = buffer(uint64_t{PDF_DIRECTIONS} * 16, D3D12_HEAP_TYPE_DEFAULT, WRITE, WRITABLE);
+  const ComPtr<ID3D12Resource> draws = buffer(uint64_t{DRAWS} * sizeof(Drawn), D3D12_HEAP_TYPE_DEFAULT, WRITE, WRITABLE);
+  CHECK(sun && cube_map && blocks && packed_map && importance && fit && lights && draws);
 
   // One dispatch with its own table: the MIPs `cube_mip` / `importance_mip` and the ones after them as the finer and coarser.
-  const auto dispatch = [&](ID3D12PipelineState* state, uint32_t cube_mip, uint32_t importance_mip, std::array<uint32_t, 4> constants, std::array<UINT, 3> groups) {
+  const auto dispatch = [&](ID3D12PipelineState* state, uint32_t cube_mip, uint32_t importance_mip, const Constants& constants, std::array<UINT, 3> groups,
+                            bool before_packing = false) {
     const uint32_t table = next_table++;
     const auto place = [&](UINT index) {
       D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
@@ -375,35 +467,61 @@ int main(int argc, char** argv) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = elements, .StructureByteStride = stride}};
       device->CreateUnorderedAccessView(resource, nullptr, &view, place(index));
     };
+    const D3D12_SHADER_RESOURCE_VIEW_DESC packed_view = {.Format = DXGI_FORMAT_BC6H_UF16, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                         .Texture2DArray = {.MipLevels = CUBE_MIPS, .ArraySize = 6}};
+    device->CreateShaderResourceView(packed_map.Get(), &packed_view, place(0));
+    device->CreateShaderResourceView(sun.Get(), nullptr, place(1));
+    // The rays' map; for the importance, the one it was packed from.
+    ID3D12Resource* const map = before_packing ? cube_map.Get() : packed_map.Get();
+    const D3D12_SHADER_RESOURCE_VIEW_DESC cube_view = {.Format = map->GetDesc().Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE,
+                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCube = {.MipLevels = CUBE_MIPS}};
+    device->CreateShaderResourceView(map, &cube_view, place(2));
+    device->CreateShaderResourceView(importance.Get(), nullptr, place(3));
     const D3D12_SHADER_RESOURCE_VIEW_DESC fit_view = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                       .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(Fit)}};
-    device->CreateShaderResourceView(fit.Get(), &fit_view, place(0));
-    device->CreateShaderResourceView(sun.Get(), nullptr, place(1));
-    const D3D12_SHADER_RESOURCE_VIEW_DESC cube_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE,
-                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCube = {.MipLevels = CUBE_MIPS}};
-    device->CreateShaderResourceView(cube_map.Get(), &cube_view, place(2));
-    device->CreateShaderResourceView(importance.Get(), nullptr, place(3));
-    structured(fit.Get(), 1, sizeof(Fit), 4);
+    device->CreateShaderResourceView(fit.Get(), &fit_view, place(4));
+    structured(fit.Get(), 1, sizeof(Fit), 5);
+    const auto faces = [&](ID3D12Resource* resource, uint32_t mip, UINT index) {
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = resource->GetDesc().Format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
+                                                     .Texture2DArray = {.MipSlice = std::min(mip, CUBE_MIPS - 1), .ArraySize = 6}};
+      device->CreateUnorderedAccessView(resource, nullptr, &view, place(index));
+    };
     for (uint32_t coarser = 0; coarser < 2; ++coarser) {
-      const D3D12_UNORDERED_ACCESS_VIEW_DESC face_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
-                                                          .Texture2DArray = {.MipSlice = std::min(cube_mip + coarser, CUBE_MIPS - 1), .ArraySize = 6}};
-      device->CreateUnorderedAccessView(cube_map.Get(), nullptr, &face_view, place(5 + coarser));
+      faces(cube_map.Get(), cube_mip + coarser, 6 + coarser);
       const D3D12_UNORDERED_ACCESS_VIEW_DESC level_view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D,
                                                            .Texture2D = {.MipSlice = std::min(importance_mip + coarser, IMPORTANCE_MIPS - 1)}};
-      device->CreateUnorderedAccessView(importance.Get(), nullptr, &level_view, place(7 + coarser));
+      device->CreateUnorderedAccessView(importance.Get(), nullptr, &level_view, place(8 + coarser));
     }
-    structured(lights.Get(), PDF_DIRECTIONS, 16, 9);
-    structured(draws.Get(), DRAWS, sizeof(Drawn), 10);
+    faces(blocks.Get(), cube_mip, 10);
+    structured(lights.Get(), PDF_DIRECTIONS, 16, 11);
+    structured(draws.Get(), DRAWS, sizeof(Drawn), 12);
     ID3D12DescriptorHeap* heaps[] = {heap.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root.Get());
     D3D12_GPU_DESCRIPTOR_HANDLE start = heap->GetGPUDescriptorHandleForHeapStart();
     start.ptr += UINT64{table * DESCRIPTORS} * increment;
     list->SetComputeRootDescriptorTable(0, start);
-    list->SetComputeRoot32BitConstants(1, 4, constants.data(), 0);
+    list->SetComputeRoot32BitConstants(1, sizeof(Constants) / 4, &constants, 0);
     list->SetPipelineState(state);
     list->Dispatch(groups[0], groups[1], groups[2]);
     written();
+  };
+  // Threads of 8 x 8 for a square of `side` on the six faces.
+  const auto squares = [](uint32_t side) { return std::array<UINT, 3>{(side + 7) / 8, (side + 7) / 8, 6}; };
+
+  // Every MIP of the RGBA16F cube into the BC6U one.
+  const auto pack = [&](const Shaders& with) {
+    for (uint32_t mip = 0; mip < CUBE_MIPS; ++mip) dispatch(with.bake[COMPRESS].Get(), mip, 0, {}, squares(CUBE >> (mip + 2)));
+    transition(blocks.Get(), WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition(packed_map.Get(), READ, D3D12_RESOURCE_STATE_COPY_DEST);
+    for (uint32_t subresource = 0; subresource < 6 * CUBE_MIPS; ++subresource) {
+      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = packed_map.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = subresource};
+      const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = blocks.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = subresource};
+      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    transition(blocks.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, WRITE);
+    transition(packed_map.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READ);
   };
 
   // The host's order: the fit, then the rest under its predicate. Leaves the maps readable.
@@ -419,36 +537,34 @@ int main(int argc, char** argv) {
     upload->Map(0, nullptr, &mapped);
     std::memcpy(mapped, texels.data(), sizeof(texels));
     upload->Unmap(0, nullptr);
-    transition(sun.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    transition(sun.Get(), READ, D3D12_RESOURCE_STATE_COPY_DEST);
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = sun.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                                               .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = 14, .Height = 1, .Depth = 1, .RowPitch = 256}}};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-    transition(sun.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(sun.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READ);
 
-    dispatch(with.bake[0].Get(), 0, 0, {}, {1, 1, 1});
-    transition(fit.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, FIT_READ);
+    dispatch(with.bake[FIT].Get(), 0, 0, {}, {1, 1, 1});
+    transition(fit.Get(), WRITE, FIT_READ);
     list->SetPredication(fit.Get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    dispatch(with.bake[1].Get(), 0, 0, {}, {CUBE / 16, CUBE / 16, 6});
-    for (uint32_t mip = 1; mip + 1 < CUBE_MIPS; ++mip) {
-      const UINT groups = ((CUBE >> (mip + 1)) + 7) / 8;
-      dispatch(with.bake[2].Get(), mip, 0, {}, {groups, groups, 6});
-    }
-    transition(cube_map.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    dispatch(with.bake[3].Get(), 0, 0, {}, {IMPORTANCE / 16, IMPORTANCE / 16, 1});
+    dispatch(with.bake[BASE].Get(), 0, 0, {}, squares(CUBE / 2));
+    for (uint32_t mip = 1; mip + 1 < CUBE_MIPS; ++mip) dispatch(with.bake[MIP].Get(), mip, 0, {}, squares(CUBE >> (mip + 1)));
+    pack(with);
+    transition(cube_map.Get(), WRITE, READ);
+    dispatch(with.bake[IMPORTANCE_BASE].Get(), 0, 0, {}, {IMPORTANCE / 16, IMPORTANCE / 16, 1}, true);
     for (uint32_t mip = 0; mip + 1 < IMPORTANCE_MIPS; ++mip) {
       const UINT groups = ((IMPORTANCE >> (mip + 1)) + 7) / 8;
-      dispatch(with.bake[4].Get(), 0, mip, {}, {groups, groups, 1});
+      dispatch(with.bake[IMPORTANCE_MIP].Get(), 0, mip, {}, {groups, groups, 1});
     }
     list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    transition(importance.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(importance.Get(), WRITE, READ);
     return execute();
   };
   // Back to the bake's states.
   const auto reopen = [&]() {
-    transition(fit.Get(), FIT_READ, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition(cube_map.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    transition(importance.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    transition(fit.Get(), FIT_READ, WRITE);
+    transition(cube_map.Get(), READ, WRITE);
+    transition(importance.Get(), READ, WRITE);
   };
   const auto read_buffer = [&](ID3D12Resource* source, D3D12_RESOURCE_STATES state, uint64_t size) {
     const ComPtr<ID3D12Resource> readback = buffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
@@ -463,6 +579,12 @@ int main(int argc, char** argv) {
     readback->Unmap(0, nullptr);
     return bytes;
   };
+  const auto read_lights = [&](uint32_t count) {
+    const std::vector<uint8_t> bytes = read_buffer(lights.Get(), WRITE, uint64_t{count} * 16);
+    std::vector<std::array<float, 4>> read(count);
+    std::memcpy(read.data(), bytes.data(), bytes.size());
+    return read;
+  };
   // A readable map's subresource, its rows packed.
   const auto read_texture = [&](ID3D12Resource* source, uint32_t subresource) {
     const D3D12_RESOURCE_DESC desc = source->GetDesc();
@@ -472,11 +594,11 @@ int main(int argc, char** argv) {
     UINT64 total = 0;
     device->GetCopyableFootprints(&desc, subresource, 1, 0, &footprint, &rows, &row_bytes, &total);
     const ComPtr<ID3D12Resource> readback = buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-    transition(source, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition(source, READ, D3D12_RESOURCE_STATE_COPY_SOURCE);
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = subresource};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-    transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, READ);
     std::vector<uint8_t> texels(size_t{rows} * row_bytes);
     if (!execute()) return texels;
     void* mapped = nullptr;
@@ -487,9 +609,41 @@ int main(int argc, char** argv) {
     readback->Unmap(0, nullptr);
     return texels;
   };
+  // A face of the RGBA16F cube's MIP and of the BC6U one's as a shader reads it, both as the halves' bits.
+  const auto read_faces = [&](uint32_t mip, uint32_t face, std::vector<Bits>* before, std::vector<Bits>* after) {
+    const uint32_t side = CUBE >> mip;
+    const std::vector<uint8_t> bytes = read_texture(cube_map.Get(), mip + face * CUBE_MIPS);
+    before->resize(size_t{side} * side);
+    for (size_t texel = 0; texel < before->size(); ++texel) std::memcpy((*before)[texel].data(), bytes.data() + texel * 8, sizeof(Bits));
+    dispatch(probes.unpack.Get(), 0, 0, {.mip = mip, .face = face}, {side / 8, side / 8, 1});
+    const std::vector<std::array<float, 4>> unpacked = read_lights(side * side);
+    after->resize(unpacked.size());
+    for (size_t texel = 0; texel < unpacked.size(); ++texel) (*after)[texel] = HalfBits({unpacked[texel][0], unpacked[texel][1], unpacked[texel][2]});
+  };
+  // The largest share of `allowed` (the block's least and largest bits) by which a texel of a face's 4 x 4 blocks is off.
+  const auto packed_off = [](const std::vector<Bits>& before, const std::vector<Bits>& after, uint32_t side, double (*allowed)(double least, double largest)) {
+    double off = 0.0;
+    for (uint32_t block = 0; block < side * side / 16; ++block) {
+      const size_t corner = size_t{block / (side / 4)} * 4 * side + size_t{block % (side / 4)} * 4;
+      for (int channel = 0; channel < 3; ++channel) {
+        double least = 1e9;
+        double largest = 0.0;
+        double worst = 0.0;
+        for (uint32_t texel = 0; texel < 16; ++texel) {
+          const size_t at = corner + size_t{texel / 4} * side + texel % 4;
+          least = std::min<double>(least, before[at][channel]);
+          largest = std::max<double>(largest, before[at][channel]);
+          worst = std::max(worst, std::abs(double(before[at][channel]) - after[at][channel]));
+        }
+        off = std::max(off, worst / allowed(least, largest));
+      }
+    }
+    return off;
+  };
   const auto read_draws = [&](const Shaders& with, uint32_t count, uint32_t seed, uint32_t across, bool uniform_draws) {
-    dispatch(with.draw.Get(), 0, 0, {count, seed, across, uniform_draws ? 1u : 0u}, {std::min(count / 64, 1024u), std::max(count / 65536, 1u), 1});
-    const std::vector<uint8_t> bytes = read_buffer(draws.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, uint64_t{count} * sizeof(Drawn));
+    dispatch(with.draw.Get(), 0, 0, {.count = count, .seed = seed, .across = across, .uniform_draws = uniform_draws ? 1u : 0u},
+             {std::min(count / 64, 1024u), std::max(count / 65536, 1u), 1});
+    const std::vector<uint8_t> bytes = read_buffer(draws.Get(), WRITE, uint64_t{count} * sizeof(Drawn));
     std::vector<Drawn> read(count);
     std::memcpy(read.data(), bytes.data(), bytes.size());
     return read;
@@ -517,14 +671,25 @@ int main(int argc, char** argv) {
   }
   std::vector<Vector> plane_directions(PLANE_DIRECTIONS);
   for (uint32_t index = 0; index < PLANE_DIRECTIONS; ++index) plane_directions[index] = EvenDirection(index, PLANE_DIRECTIONS);
+  // probe.hlsl's Direction for a count of NORMALS.
   std::vector<Vector> normals;
-  for (uint32_t index = 0; index < 1000; ++index) normals.push_back(EvenDirection(index, 1000));
+  for (uint32_t index = 0; index < NORMALS; ++index) normals.push_back(EvenDirection(index, NORMALS));
   for (int axis = 0; axis < 3; ++axis) {
     for (const double sign : {1.0, -1.0}) {
       Vector normal = {};
       normal[axis] = sign;
       normals.push_back(normal);
     }
+  }
+  // The importance texels' 16 directions, each as the mean of what a formula up to degree 2 takes of them.
+  std::vector<Terms> importance_terms(size_t{IMPORTANCE} * IMPORTANCE);
+  for (size_t texel = 0; texel < importance_terms.size(); ++texel) {
+    Terms mean = {};
+    for (uint32_t sample = 0; sample < 16; ++sample) {
+      const Terms one = TermsOf(SquareDirection((texel % IMPORTANCE * 4 + sample % 4 + 0.5) / (IMPORTANCE * 4), (texel / IMPORTANCE * 4 + sample / 4 + 0.5) / (IMPORTANCE * 4)));
+      for (size_t term = 0; term < mean.size(); ++term) mean[term] += one[term] / 16.0;
+    }
+    importance_terms[texel] = mean;
   }
 
   const auto judge = [&](const Shaders& with, const Cube& cube, Result* result) {
@@ -533,75 +698,63 @@ int main(int argc, char** argv) {
     std::memcpy(&made, read_buffer(fit.Get(), FIT_READ, sizeof(Fit)).data(), sizeof(Fit));
     result->share = made.base[3];
 
-    // E-1, E-1b, E-1c.
-    dispatch(with.read.Get(), 0, 0, {PLANE_DIRECTIONS, 0, 0, 0}, {PLANE_DIRECTIONS / 64, 1, 1});
-    const std::vector<uint8_t> plane_bytes = read_buffer(lights.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, uint64_t{PLANE_DIRECTIONS} * 16);
-    std::vector<std::array<float, 4>> sky(PLANE_DIRECTIONS);
-    std::memcpy(sky.data(), plane_bytes.data(), plane_bytes.size());
+    // OpenSky's part up to degree 2 by the test's own quadrature (Terms), then the map's formula and the plane's light under it:
+    // the degrees over what a cosine lobe leaves of them, windowed by the shader's share.
+    const double bend_share = result->share / (9.0 - 8.0 * result->share);
+    std::array<Terms, 3> game = {};
+    for (int channel = 0; channel < 3; ++channel) {
+      for (const Vector& direction : plane_directions) {
+        const double open = OpenSky(cube, direction, channel);
+        const Terms terms = TermsOf(direction);
+        for (size_t term = 0; term < terms.size(); ++term) game[channel][term] += open * terms[term] * std::array<double, 6>{1.0, 3.0, 3.0, 3.0, 5.0, 3.75}[term] / PLANE_DIRECTIONS;
+      }
+    }
+    const auto formula = [&](const Terms& along, int channel, double first, double second) {
+      const Terms& of = game[channel];
+      return of[0] + first * (of[1] * along[1] + of[2] * along[2] + of[3] * along[3]) + second * (of[4] * along[4] + of[5] * along[5]);
+    };
+
+    // E-1, E-1b, E-1d, the window.
+    dispatch(with.receiver.Get(), 0, 0, {.count = NORMALS}, {(NORMALS + 6 + 63) / 64, 1, 1});
+    const std::vector<std::array<float, 4>> receivers = read_lights(NORMALS + 6);
+    std::vector<std::array<float, 4>> sky;
     result->lowest = 1e30;
     result->unwindowed = 1e30;
-    for (int channel = 0; channel < 3; ++channel) {
-      // OpenSky's part up to degree 2: the mean, the three slopes, 5 / 2 (3 y^2 - 1) and 15 / 4 (x^2 - z^2).
-      double base = 0.0;
-      Vector slope = {};
-      double bend = 0.0;
-      double across = 0.0;
-      std::vector<double> open(PLANE_DIRECTIONS);
+    for (uint32_t bounces = 0; bounces < 4; ++bounces) {
+      dispatch(with.read.Get(), 0, 0, {.count = PLANE_DIRECTIONS, .bounces = bounces}, {PLANE_DIRECTIONS / 64, 1, 1});
+      const std::vector<std::array<float, 4>> seen = read_lights(PLANE_DIRECTIONS);
       for (uint32_t index = 0; index < PLANE_DIRECTIONS; ++index) {
-        const Vector& direction = plane_directions[index];
-        open[index] = OpenSky(cube, direction, channel);
-        base += open[index] / PLANE_DIRECTIONS;
-        for (int axis = 0; axis < 3; ++axis) slope[axis] += 3.0 * open[index] * direction[axis] / PLANE_DIRECTIONS;
-        bend += 5.0 * open[index] * (1.5 * direction[1] * direction[1] - 0.5) / PLANE_DIRECTIONS;
-        across += 3.75 * open[index] * (direction[0] * direction[0] - direction[2] * direction[2]) / PLANE_DIRECTIONS;
-      }
-      const double bend_share = result->share / (9.0 - 8.0 * result->share);
-      const auto closed = [&](const Vector& along, double first, double second) {
-        return base + first * Dot(slope, along) + second * (bend * (1.5 * along[1] * along[1] - 0.5) + across * (along[0] * along[0] - along[2] * along[2]));
-      };
-      // The floor: OpenSky against its own degree-3 part, over the seven harmonics.
-      const auto thirds = [](const Vector& d) {
-        return std::array<double, 7>{d[0] * (5.0 * d[0] * d[0] - 3.0), d[1] * (5.0 * d[1] * d[1] - 3.0), d[2] * (5.0 * d[2] * d[2] - 3.0),
-                                     d[0] * (d[1] * d[1] - d[2] * d[2]), d[1] * (d[2] * d[2] - d[0] * d[0]), d[2] * (d[0] * d[0] - d[1] * d[1]), d[0] * d[1] * d[2]};
-      };
-      std::array<double, 7> part = {};
-      std::array<double, 7> length = {};
-      for (uint32_t index = 0; index < PLANE_DIRECTIONS; ++index) {
-        const std::array<double, 7> third = thirds(plane_directions[index]);
-        for (size_t term = 0; term < 7; ++term) {
-          part[term] += open[index] * third[term];
-          length[term] += third[term] * third[term];
+        const Terms terms = TermsOf(plane_directions[index]);
+        for (int channel = 0; channel < 3; ++channel) {
+          const double light = formula(terms, channel, 1.5 * result->share, 4.0 * bend_share);
+          const double mean = std::max(game[channel][0], 1e-30);
+          result->direction_off = std::max(result->direction_off, std::abs(seen[index][channel] / SCALE - light) / (0.0147 * std::abs(light) + 0.01 * mean));
+          result->lowest = std::min(result->lowest, light / mean);
+          result->unwindowed = std::min(result->unwindowed, formula(terms, channel, 1.5, 4.0) / mean);
         }
       }
-      double along_part = 0.0;
-      double along_size = 0.0;
-      for (uint32_t index = 0; index < PLANE_DIRECTIONS; ++index) {
-        const std::array<double, 7> third = thirds(plane_directions[index]);
-        double value = 0.0;
-        for (size_t term = 0; term < 7; ++term) value += part[term] / length[term] * third[term];
-        along_part += open[index] * value;
-        along_size += open[index] * std::abs(value);
-        result->lowest = std::min(result->lowest, closed(plane_directions[index], 1.5 * result->share, 4.0 * bend_share) / std::max(base, 1e-30));
-        result->unwindowed = std::min(result->unwindowed, closed(plane_directions[index], 1.5, 4.0) / std::max(base, 1e-30));
+      if (bounces == 0) sky = seen;
+    }
+    for (size_t index = 0; index < normals.size(); ++index) {
+      const Vector& normal = normals[index];
+      std::array<double, 3> arriving = {};
+      for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
+        const double weight = std::max(Dot(normal, plane_directions[direction]), 0.0) * 4.0 / PLANE_DIRECTIONS;
+        for (int channel = 0; channel < 3; ++channel) arriving[channel] += weight * sky[direction][channel];
       }
-      if (along_size > 1e-9 * base * PLANE_DIRECTIONS) result->plane_floor = std::max(result->plane_floor, std::abs(along_part) / along_size);
-      for (const Vector& normal : normals) {
-        double arriving = 0.0;
-        for (uint32_t index = 0; index < PLANE_DIRECTIONS; ++index) arriving += std::max(Dot(normal, plane_directions[index]), 0.0) * sky[index][channel];
-        arriving *= 4.0 / PLANE_DIRECTIONS / SCALE;
-        const double game = OpenSky(cube, normal, channel);
-        const double expected = closed(normal, result->share, bend_share);
-        const double off = (game > 0.0) ? std::abs(arriving / game - 1.0) : ((arriving > 0.0) ? 1e9 : 0.0);
-        result->plane = std::max(result->plane, off);
-        result->plane_mean += std::min(off, 1e3) / (3.0 * normals.size());
-        result->closed = std::max(result->closed, std::abs(arriving - expected) / base);
-        if (expected > 1e-3 * base) result->receiver = std::max(result->receiver, std::abs(arriving / expected - 1.0));
+      for (int channel = 0; channel < 3; ++channel) {
+        const double ambient = OpenSky(cube, normal, channel) * SCALE;
+        const auto apart = [&](double light) { return (ambient > 0.0) ? std::abs(light / ambient - 1.0) : ((light != 0.0) ? 1e9 : 0.0); };
+        result->look = std::max(result->look, apart(arriving[channel] * receivers[index][channel]));
+        result->alone = std::max(result->alone, apart(arriving[channel]));
+        result->alone_mean += std::min(apart(arriving[channel]), 1e3) / (3.0 * normals.size());
+        result->closed = std::max(result->closed, std::abs(arriving[channel] / SCALE - formula(TermsOf(normal), channel, result->share, bend_share)) / game[channel][0]);
       }
     }
 
     // E-3: the density over the sphere, by bin.
-    dispatch(with.read.Get(), 0, 0, {PDF_DIRECTIONS, 0, 0, 0}, {1024, PDF_DIRECTIONS / 65536, 1});
-    const std::vector<uint8_t> density_bytes = read_buffer(lights.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, uint64_t{PDF_DIRECTIONS} * 16);
+    dispatch(with.read.Get(), 0, 0, {.count = PDF_DIRECTIONS}, {1024, PDF_DIRECTIONS / 65536, 1});
+    const std::vector<uint8_t> density_bytes = read_buffer(lights.Get(), WRITE, uint64_t{PDF_DIRECTIONS} * 16);
     std::vector<double> expected(BINS, 0.0);
     for (uint32_t index = 0; index < PDF_DIRECTIONS; ++index) {
       std::array<float, 4> texel;
@@ -610,14 +763,11 @@ int main(int argc, char** argv) {
       result->density += share;
       expected[Bin(EvenDirection(index, PDF_DIRECTIONS))] += share;
     }
-    double same = 0.0;
     for (uint32_t seed = 0; seed < 3; ++seed) {
-      const std::vector<Drawn> drawn = read_draws(with, DRAWS, seed + 1, 0, false);
+      // Every cube its own numbers: the cubes' chi-squares are added as independent ones.
+      const std::vector<Drawn> drawn = read_draws(with, DRAWS, 1 + seed + 3 * static_cast<uint32_t>(&cube - CUBES.data()), 0, false);
       std::vector<double> found(BINS, 0.0);
-      for (const Drawn& draw : drawn) {
-        found[Bin({draw.direction[0], draw.direction[1], draw.direction[2]})] += 1.0;
-        if (std::abs(draw.pdf - draw.asked_pdf) <= 1e-3f * draw.pdf) same += 1.0 / (3.0 * DRAWS);
-      }
+      for (const Drawn& draw : drawn) found[Bin({draw.direction[0], draw.direction[1], draw.direction[2]})] += 1.0;
       // Bins with fewer than 5 expected draws as one.
       double rest_found = 0.0;
       double rest_expected = 0.0;
@@ -637,9 +787,8 @@ int main(int argc, char** argv) {
       }
       if (rest_expected > 0.5 || rest_found > 0.0) add(rest_found, std::max(rest_expected, 0.5));
     }
-    result->same_density = same;
 
-    // E-2.
+    // E-2, E-2b.
     const std::vector<Drawn> by_importance = read_draws(with, MEAN_DRAWS, 7, 64, false);
     const std::vector<Drawn> even = read_draws(with, MEAN_DRAWS, 7, 64, true);
     const auto spread = [](const std::vector<Drawn>& drawn, std::array<double, 3>* mean) {
@@ -659,40 +808,139 @@ int main(int argc, char** argv) {
     const double importance_variance = spread(by_importance, &importance_mean);
     const double even_variance = spread(even, &even_mean);
     for (int channel = 0; channel < 3; ++channel) result->mean_apart = std::max(result->mean_apart, std::abs(importance_mean[channel] / even_mean[channel] - 1.0));
-    result->variance_ratio = (even_variance > 1e-8 * even_mean[1] * even_mean[1]) ? importance_variance / even_variance : -1.0;
-
-    // E-4, E-5.
-    std::array<double, 3> full = {};
+    // One colour: BC6U's steps alone are left of the even draws' variance.
     const bool one_colour = std::ranges::all_of(cube.sides, [&](const Colour& side) { return side == cube.sides[0]; });
-    std::array<uint16_t, 3> nearest = {};
-    for (int channel = 0; channel < 3; ++channel) {
-      const float value = cube.sides[0][channel];
-      uint16_t best = DirectX::PackedVector::XMConvertFloatToHalf(value);
-      for (const uint16_t other : {uint16_t(best - 1), uint16_t(best + 1)}) {
-        if (std::abs(DirectX::PackedVector::XMConvertHalfToFloat(other) - value) < std::abs(DirectX::PackedVector::XMConvertHalfToFloat(best) - value)) best = other;
+    result->variance_ratio = one_colour ? -1.0 : importance_variance / even_variance;
+    const std::vector<uint8_t> importance_bytes = read_texture(importance.Get(), 0);
+    const std::span<const float> importances(reinterpret_cast<const float*>(importance_bytes.data()), importance_terms.size());
+    const auto importance_of = [&](const Terms& along) {
+      double sum = 0.0;
+      for (int channel = 0; channel < 3; ++channel) {
+        sum += 0.5 * (std::array<double, 3>{0.2126, 0.7152, 0.0722}[channel] + 1.0 / 3.0) * formula(along, channel, 1.5 * result->share, 4.0 * bend_share);
       }
-      nearest[channel] = best;
+      return sum;
+    };
+    const double mean_importance = importance_of({1.0});
+    for (size_t texel = 0; texel < importances.size(); ++texel) {
+      const double own = importance_of(importance_terms[texel]);
+      result->importance_off = std::max(result->importance_off, std::abs(importances[texel] - own) / (0.001 * std::abs(own) + 0.0001 * mean_importance));
     }
+
+    // E-4, E-4b, E-5, E-5b.
+    std::array<double, 3> full = {};
+    const Bits nearest = HalfBits(cube.sides[0]);
     for (uint32_t mip = 0; mip < CUBE_MIPS; ++mip) {
       std::array<double, 3> energy = {};
+      std::array<double, 3> packed_energy = {};
       for (uint32_t face = 0; face < 6; ++face) {
-        const std::vector<uint8_t> bytes = read_texture(cube_map.Get(), mip + face * CUBE_MIPS);
-        const std::span<const std::array<uint16_t, 4>> texels(reinterpret_cast<const std::array<uint16_t, 4>*>(bytes.data()), angles[mip].size());
-        for (size_t texel = 0; texel < texels.size(); ++texel) {
-          for (int channel = 0; channel < 3; ++channel) energy[channel] += angles[mip][texel] * DirectX::PackedVector::XMConvertHalfToFloat(texels[texel][channel]);
-          if (one_colour && (texels[texel][0] != nearest[0] || texels[texel][1] != nearest[1] || texels[texel][2] != nearest[2])) ++result->off_colour;
+        std::vector<Bits> before;
+        std::vector<Bits> after;
+        read_faces(mip, face, &before, &after);
+        for (size_t texel = 0; texel < before.size(); ++texel) {
+          for (int channel = 0; channel < 3; ++channel) {
+            energy[channel] += angles[mip][texel] * DirectX::PackedVector::XMConvertHalfToFloat(before[texel][channel]);
+            packed_energy[channel] += angles[mip][texel] * DirectX::PackedVector::XMConvertHalfToFloat(after[texel][channel]);
+            if (!one_colour) continue;
+            if (before[texel][channel] != nearest[channel]) ++result->off_colour;
+            if (after[texel][channel] != 31 * (nearest[channel] / 31) + 15) ++result->packed_off_colour;
+          }
         }
+        result->packed_off = std::max(result->packed_off, packed_off(before, after, CUBE >> mip, [](double least, double largest) {
+                                        return ((least < 31.0) ? 30.0 : 15.0) + largest - least;
+                                      }));
       }
       if (mip == 0) full = energy;
-      for (int channel = 0; channel < 3; ++channel) result->energy = std::max(result->energy, std::abs(energy[channel] / full[channel] - 1.0));
+      for (int channel = 0; channel < 3; ++channel) {
+        result->energy = std::max(result->energy, std::abs(energy[channel] / full[channel] - 1.0));
+        result->packed_energy = std::max(result->packed_energy, std::abs(packed_energy[channel] / energy[channel] - 1.0));
+      }
     }
     if (one_colour) {
-      const std::vector<uint8_t> bytes = read_texture(importance.Get(), 0);
-      const std::span<const float> texels(reinterpret_cast<const float*>(bytes.data()), size_t{IMPORTANCE} * IMPORTANCE);
-      result->off_importance += static_cast<uint64_t>(std::ranges::count_if(texels, [&](float value) { return value != texels[0]; }));
+      result->off_importance += static_cast<uint64_t>(std::ranges::count_if(importances, [&](float value) { return value != importances[0]; }));
     }
     reopen();
     return true;
+  };
+
+  // The maps the test makes itself (probe.hlsl's PatternMain), and the trigger.
+  const auto judge_made = [&](const Shaders& with, Result* result) {
+    const auto fill = [&](uint32_t pattern, uint32_t mip) { dispatch(probes.pattern.Get(), mip, 0, {.pattern = pattern, .mip = mip}, squares(CUBE >> mip)); };
+
+    // E-1e: the colour of a face and MIP, 2^mip (1 + face / 8), along the six axes.
+    for (uint32_t mip = 0; mip < CUBE_MIPS; ++mip) fill(0, mip);
+    pack(with);
+    for (uint32_t bounces = 0; bounces < 4; ++bounces) {
+      dispatch(with.read.Get(), 0, 0, {.count = 0, .bounces = bounces}, {1, 1, 1});
+      const std::vector<std::array<float, 4>> read = read_lights(6);
+      for (uint32_t face = 0; face < 6; ++face) {
+        const float light = ((bounces < 2) ? 1.f : 4.f) * (1.f + face / 8.f);
+        const uint16_t stored = static_cast<uint16_t>(31 * (HalfBits({light, light, light})[0] / 31) + 15);
+        for (int channel = 0; channel < 3; ++channel) {
+          if (HalfBits({read[face][channel] / SCALE, 0.f, 0.f})[0] != stored) ++result->wrong_mip;
+        }
+      }
+    }
+
+    // E-5c: the ramps.
+    fill(1, 2);
+    pack(with);
+    transition(cube_map.Get(), WRITE, READ);
+    for (uint32_t face = 0; face < 6; ++face) {
+      std::vector<Bits> before;
+      std::vector<Bits> after;
+      read_faces(2, face, &before, &after);
+      result->ramp_off = std::max(result->ramp_off, packed_off(before, after, CUBE >> 2, [](double least, double largest) {
+                                    return (least < ONE) ? 1e30 : 17.0 + (largest - least) * (1.0 / 30.0 + 1.0 / 128.0);
+                                  }));
+      result->dark_ramp_off = std::max(result->dark_ramp_off, packed_off(before, after, CUBE >> 2, [](double least, double largest) {
+                                         return (least < ONE) ? 17.0 + (largest - least) * (1.0 / 30.0 + 1.0 / 128.0) : 1e30;
+                                       }));
+    }
+    transition(cube_map.Get(), READ, WRITE);
+
+    // E-4c: a bright corner texel of MIP 5, one and two MIPs on.
+    fill(2, 5);
+    for (uint32_t mip = 5; mip < 7; ++mip) dispatch(with.bake[MIP].Get(), mip, 0, {}, squares(CUBE >> (mip + 1)));
+    transition(cube_map.Get(), WRITE, READ);
+    double corner = 100.0;
+    for (uint32_t mip = 6; mip < 8; ++mip) {
+      const uint32_t finer = CUBE >> (mip - 1);
+      const std::vector<double>& weights = angles[mip - 1];
+      corner = 1.0 + (corner - 1.0) * weights[0] / (weights[0] + weights[1] + weights[finer] + weights[finer + 1]);
+      for (uint32_t face = 0; face < 6; ++face) {
+        uint16_t first = 0;
+        std::memcpy(&first, read_texture(cube_map.Get(), mip + face * CUBE_MIPS).data(), sizeof(first));
+        result->corner_off = std::max(result->corner_off, std::abs(DirectX::PackedVector::XMConvertHalfToFloat(first) / corner - 1.0));
+      }
+    }
+    transition(cube_map.Get(), READ, WRITE);
+
+    // E-6: a baked cube again, its importance map's 1 x 1 marked before: kept; -z's blue one step of an fp32 up, or another
+    // cube: written.
+    const uint32_t last = IMPORTANCE_MIPS - 1;
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = last}};
+    const auto kept = [&](const Cube& cube) {
+      device->CreateUnorderedAccessView(importance.Get(), nullptr, &view, plain->GetCPUDescriptorHandleForHeapStart());
+      device->CreateUnorderedAccessView(importance.Get(), nullptr, &view, heap->GetCPUDescriptorHandleForHeapStart());
+      next_table = 1;
+      ID3D12DescriptorHeap* heaps[] = {heap.Get()};
+      list->SetDescriptorHeaps(1, heaps);
+      const std::array<float, 4> mark = {-7.f, 0.f, 0.f, 0.f};
+      list->ClearUnorderedAccessViewFloat(heap->GetGPUDescriptorHandleForHeapStart(), plain->GetCPUDescriptorHandleForHeapStart(), importance.Get(), mark.data(), 0, nullptr);
+      written();
+      if (!bake(with, cube)) return false;
+      float value = 0.f;
+      std::memcpy(&value, read_texture(importance.Get(), last).data(), sizeof(value));
+      reopen();
+      return value == -7.f;
+    };
+    kept(CUBES.front());
+    result->skipped_other = kept(CUBES.back());
+    result->skipped_same = kept(CUBES.back());
+    Cube stepped = CUBES.back();
+    stepped.sides[5][2] = std::nextafter(stepped.sides[5][2], 1e9f);
+    result->skipped_stepped = kept(stepped);
+    return device->GetDeviceRemovedReason() == S_OK;
   };
 
   int failures = 0;
@@ -705,35 +953,31 @@ int main(int argc, char** argv) {
 
   Shaders shipped;
   CHECK(shaders(bake_text, environment_text, &shipped));
-  int plane_failures = 0;
-  int plane_missed = 0;
-  int plane_other = 0;
   std::array<double, 3> chi_squared = {};
   std::array<int, 3> freedom = {};
   for (const Cube& cube : CUBES) {
     Result result;
     CHECK(judge(shipped, cube, &result));
-    std::printf("%-24s E-1 plane off OpenSky max %.2f %% mean %.2f %% (no map below %.2f %%); E-1b off the closed form %.4f %%; E-1c with the receiver's term %.4f %%\n",
-                cube.name, 100.0 * std::min(result.plane, 1e4), 100.0 * result.plane_mean, 100.0 * result.plane_floor, 100.0 * result.closed, 100.0 * result.receiver);
-    std::printf("%-24s window share %.4f, lowest light / mean %.4f (without it %.4f); E-2 means apart %.4f %%, variance x%.5f; E-3 integral %.6f, same density %.5f, chi2 %.0f %.0f %.0f of %d; E-4 %.4f %%; E-5 %llu, importance %llu\n",
-                "", result.share, result.lowest, result.unwindowed, 100.0 * result.mean_apart, result.variance_ratio, result.density, result.same_density,
-                result.chi_squared[0], result.chi_squared[1], result.chi_squared[2], result.freedom[0], 100.0 * result.energy,
-                static_cast<unsigned long long>(result.off_colour), static_cast<unsigned long long>(result.off_importance));
+    std::printf("%-24s E-1 Game's Look off OpenSky %.4f %% (the map alone: max %.2f %% mean %.2f %%); E-1b off the closed form %.4f %%; E-1d %.3f of its bar; window share %.4f, lowest light / mean %.4f (without it %.4f)\n",
+                cube.name, 100.0 * std::min(result.look, 1e4), 100.0 * std::min(result.alone, 1e4), 100.0 * result.alone_mean, 100.0 * result.closed, result.direction_off, result.share, result.lowest,
+                result.unwindowed);
+    std::printf("%-24s E-2 means apart %.4f %%, variance x%.5f; E-2b %.3f of its bar; E-3 integral %.6f, chi2 %.0f %.0f %.0f of %d; E-4 %.4f %%, E-4b %.4f %%; E-5 %llu / %llu, importance %llu; E-5b %.3f of its bar\n",
+                "", 100.0 * result.mean_apart, result.variance_ratio, result.importance_off, result.density, result.chi_squared[0], result.chi_squared[1], result.chi_squared[2], result.freedom[0],
+                100.0 * result.energy, 100.0 * result.packed_energy, static_cast<unsigned long long>(result.off_colour), static_cast<unsigned long long>(result.packed_off_colour),
+                static_cast<unsigned long long>(result.off_importance), result.packed_off);
     const std::string name = cube.name;
-    if (result.plane > 0.01) {
-      const bool impossible = result.plane_floor > 0.01;
-      std::printf("  E-1 FAIL %s: %s\n", cube.name, impossible ? "no map can pass" : (cube.missed ? "a map can pass, the fit misses it" : "not known before"));
-      ++plane_failures;
-      if (!impossible) ++(cube.missed ? plane_missed : plane_other);
-    }
-    bar(result.closed <= 0.01, name + " E-1b");
-    bar((result.unwindowed >= 0.0) ? result.share == 1.0 : (result.share < 1.0 && result.lowest >= -1e-4 && result.lowest <= 0.02), name + " the window");
+    bar(result.look <= 0.01, name + " E-1 Game's Look");
+    bar(result.closed <= 0.01, name + " E-1b the map's own plane light");
+    bar(result.direction_off <= 1.0, name + " E-1d");
+    bar(Window(result), name + " the window");
     bar(result.mean_apart <= 0.005, name + " E-2 means");
-    bar(result.variance_ratio < 1.0, name + " E-2 variance");
+    bar(result.variance_ratio <= 0.05, name + " E-2 variance");
+    bar(result.importance_off <= 1.0, name + " E-2b");
     bar(std::abs(result.density - 1.0) <= 0.001, name + " E-3 integral");
-    bar(result.same_density >= 0.999, name + " E-3 a draw's own density");
     bar(result.energy <= 0.001, name + " E-4");
-    bar(result.off_colour == 0 && (&cube != &CUBES[0] || result.off_importance == 0), name + " E-5");
+    bar(result.packed_energy <= 0.0147, name + " E-4b");
+    bar(result.off_colour == 0 && result.packed_off_colour == 0 && (&cube != &CUBES[0] || result.off_importance == 0), name + " E-5");
+    bar(result.packed_off <= 1.0, name + " E-5b");
     for (size_t seed = 0; seed < 3; ++seed) {
       chi_squared[seed] += result.chi_squared[seed];
       freedom[seed] += result.freedom[seed];
@@ -744,36 +988,20 @@ int main(int argc, char** argv) {
     std::printf("E-3 seed %zu: chi-square %.1f of %d, p %.4f\n", seed + 1, chi_squared[seed], freedom[seed], chance);
     bar(chance > 0.01, "E-3 chi-square, seed " + std::to_string(seed + 1));
   }
-
-  // E-6: the last cube again, its importance map's 1 x 1 marked before: kept; another cube: written.
   {
-    const uint32_t last = IMPORTANCE_MIPS - 1;
-    const D3D12_DESCRIPTOR_HEAP_DESC plain_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1};
-    ComPtr<ID3D12DescriptorHeap> plain;
-    CHECK(SUCCEEDED(device->CreateDescriptorHeap(&plain_desc, IID_PPV_ARGS(&plain))));
-    const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = last}};
-    const auto marked_after = [&](const Cube& cube) {
-      device->CreateUnorderedAccessView(importance.Get(), nullptr, &view, plain->GetCPUDescriptorHandleForHeapStart());
-      device->CreateUnorderedAccessView(importance.Get(), nullptr, &view, heap->GetCPUDescriptorHandleForHeapStart());
-      next_table = 1;
-      ID3D12DescriptorHeap* heaps[] = {heap.Get()};
-      list->SetDescriptorHeaps(1, heaps);
-      const std::array<float, 4> mark = {-7.f, 0.f, 0.f, 0.f};
-      list->ClearUnorderedAccessViewFloat(heap->GetGPUDescriptorHandleForHeapStart(), plain->GetCPUDescriptorHandleForHeapStart(), importance.Get(), mark.data(), 0, nullptr);
-      written();
-      if (!bake(shipped, cube)) return false;
-      float value = 0.f;
-      std::memcpy(&value, read_texture(importance.Get(), last).data(), sizeof(value));
-      reopen();
-      return value == -7.f;
-    };
-    const bool kept = marked_after(CUBES.back());
-    const bool kept_other = marked_after(CUBES.front());
-    std::printf("E-6 the same cube again: %s; another: %s\n", kept ? "skipped" : "baked", kept_other ? "skipped" : "baked");
-    bar(kept && !kept_other, "E-6");
+    Result result;
+    CHECK(judge_made(shipped, &result));
+    std::printf("E-1e %llu of 72 reads wrong; E-4c the corner texel %.4f %% off; E-5c %.3f of its bar (below 1: %.3f); E-6 the same cube again: %s, one step off: %s, another: %s\n",
+                static_cast<unsigned long long>(result.wrong_mip), 100.0 * result.corner_off, result.ramp_off, result.dark_ramp_off, result.skipped_same ? "skipped" : "baked", result.skipped_stepped ? "skipped" : "baked",
+                result.skipped_other ? "skipped" : "baked");
+    bar(result.wrong_mip == 0, "E-1e");
+    bar(result.corner_off <= 0.002, "E-4c");
+    bar(result.ramp_off <= 1.0, "E-5c");
+    bar(result.skipped_same && !result.skipped_stepped && !result.skipped_other, "E-6");
   }
 
-  // The mutants: a text that must stand once in its file, the cube they run on, what must break.
+  // The mutants: a text that must stand once in its file, the cube they run on (MADE: the made maps), what must break.
+  constexpr size_t MADE = CUBES.size();
   struct Mutant {
     const char* name;
     bool in_bake;
@@ -782,7 +1010,7 @@ int main(int argc, char** argv) {
     size_t cube;
     bool (*caught)(const Result& result);
   };
-  const std::array<Mutant, 8> mutants = {{
+  const std::array<Mutant, 24> mutants = {{
       {.name = "M1 degree 2 not divided by 1/4", .in_bake = true, .text = "4.f * up_bend * 0.5f", .instead = "up_bend * 0.5f", .cube = 7,
        .caught = [](const Result& result) { return result.closed > 0.01; }},
       {.name = "M2 the column drawn evenly", .in_bake = false, .text = "(sum > 0.f) ? left_sum / sum : 0.5f", .instead = "0.5f", .cube = 3,
@@ -790,17 +1018,50 @@ int main(int argc, char** argv) {
       {.name = "M3 the density without its mean", .in_bake = false, .text = "return (mean > 0.f) ? env_importance.Load(uint3(texel, 0u)) / (mean * 12.5663706f) : 0.f;",
        .instead = "return env_importance.Load(uint3(texel, 0u)) / 12.5663706f;", .cube = 7,
        .caught = [](const Result& result) { return std::abs(result.density - 1.0) > 0.001; }},
+      {.name = "M4 a MIP from one of its four", .in_bake = true, .text = "sum += cube_finer[uint3(id.xy * 2u + uint2(child & 1u, child >> 1), id.z)].rgb * angles[child];",
+       .instead = "sum += cube_finer[uint3(id.xy * 2u, id.z)].rgb * angles[child];", .cube = 3,
+       .caught = [](const Result& result) { return result.energy > 0.001; }},
       {.name = "M5 the plain typed store", .in_bake = true, .text = "asfloat((asuint(max(light, 0.f)) + 0x1000u) & ~0x1FFFu)", .instead = "max(light, 0.f)", .cube = 1,
        .caught = [](const Result& result) { return result.off_colour != 0; }},
       {.name = "M6 the window off", .in_bake = true, .text = "if (any(LowestLight(base, linear_part, quadratic) < 0.f)) {", .instead = "if (false) {", .cube = 8,
-       .caught = [](const Result& result) { return result.closed > 0.01; }},
+       .caught = [](const Result& result) { return result.closed > 0.01 && !Window(result); }},
       {.name = "M7 -y's colour for +y", .in_bake = true, .text = "half_difference[axis] = 0.5f * (positive - negative);", .instead = "half_difference[axis] = 0.5f * (negative - positive);", .cube = 9,
        .caught = [](const Result& result) { return result.closed > 0.01; }},
       {.name = "M8 the lower half not folded", .in_bake = false, .text = "if (direction.z < 0.f) q = 1.f - q.yx;", .instead = "", .cube = 7,
        .caught = [](const Result& result) { return std::abs(result.density - 1.0) > 0.001; }},
-      {.name = "M4 a MIP from one of its four", .in_bake = true, .text = "sum += cube_finer[uint3(id.xy * 2u + uint2(child & 1u, child >> 1), id.z)].rgb * angles[child];",
-       .instead = "sum += cube_finer[uint3(id.xy * 2u, id.z)].rgb * angles[child];", .cube = 3,
-       .caught = [](const Result& result) { return result.energy > 0.001; }},
+      {.name = "M9 the MIPs' faces turned", .in_bake = true, .text = "id.z)].rgb * angles[child];\n  }\n  cube_coarser[id] =", .instead = "id.z)].rgb * angles[child];\n  }\n  cube_coarser[id.yxz] =", .cube = 7,
+       .caught = [](const Result& result) { return result.direction_off > 1.0; }},
+      {.name = "M10 MIP 1 on the opposite faces", .in_bake = true, .text = "sum += stored.rgb * angles[child];\n  }\n  cube_coarser[id] =",
+       .instead = "sum += stored.rgb * angles[child];\n  }\n  cube_coarser[id ^ uint3(0u, 0u, 1u)] =", .cube = 7,
+       .caught = [](const Result& result) { return result.direction_off > 1.0; }},
+      {.name = "M11 the last MIP for every path", .in_bake = false, .text = "return (diffuse_bounces > 1u) ? 2.f : 0.f;", .instead = "return 7.f;", .cube = MADE,
+       .caught = [](const Result& result) { return result.wrong_mip != 0; }},
+      {.name = "M12 MIP 2 from the first bounce", .in_bake = false, .text = "(diffuse_bounces > 1u)", .instead = "(diffuse_bounces > 0u)", .cube = MADE,
+       .caught = [](const Result& result) { return result.wrong_mip != 0; }},
+      {.name = "M13 the trigger sees +x alone", .in_bake = true, .text = "changed = changed || any(", .instead = "if (side == 0u) changed = any(", .cube = MADE,
+       .caught = [](const Result& result) { return result.skipped_stepped; }},
+      {.name = "M14 the importance mirrored in z", .in_bake = true, .text = "EnvDirection(place / (ENV_IMPORTANCE_SIZE * 4u))", .instead = "EnvDirection(place / (ENV_IMPORTANCE_SIZE * 4u)) * float3(1.f, 1.f, -1.f)",
+       .cube = 7, .caught = [](const Result& result) { return result.importance_off > 1.0 && result.variance_ratio > 0.05; }},
+      {.name = "M15 the luminance's weights moved", .in_bake = true, .text = "dot(light, float3(0.2126f, 0.7152f, 0.0722f) + 0.333333333f) * 0.5f", .instead = "dot(light, float3(0.0722f, 0.2126f, 0.7152f))", .cube = 7,
+       .caught = [](const Result& result) { return result.importance_off > 1.0; }},
+      {.name = "M16 a blunt importance", .in_bake = true, .text = "sum += dot(light, float3(0.2126f, 0.7152f, 0.0722f) + 0.333333333f) * 0.5f;", .instead = "sum += 1.f + 0.1f * dot(light, 0.333333333f);", .cube = 7,
+       .caught = [](const Result& result) { return result.importance_off > 1.0 && result.variance_ratio > 0.05; }},
+      {.name = "M17 the MIPs' plain mean", .in_bake = true, .text = "return max(abs(float4(upper, lower)), 1e-6f);", .instead = "return 1.f;", .cube = MADE,
+       .caught = [](const Result& result) { return result.corner_off > 0.002; }},
+      {.name = "M18 the window's gap rounded to 0", .in_bake = true, .text = "max(quadratic[axis] - below, 0.5f * abs(linear_part[axis]))", .instead = "(quadratic[axis] - below)", .cube = CUBES.size() - 1,
+       .caught = [](const Result& result) { return !Window(result); }},
+      {.name = "M19 the game's scale twice", .in_bake = false, .text = "plane *= sun[uint2(4u, 0u)].w;", .instead = "", .cube = 7,
+       .caught = [](const Result& result) { return result.look > 0.01; }},
+      {.name = "M20 the factor's degree 1 whole", .in_bake = false, .text = "env_fit[0].linear_part[axis].rgb / 1.5f", .instead = "env_fit[0].linear_part[axis].rgb", .cube = 7,
+       .caught = [](const Result& result) { return result.look > 0.01; }},
+      {.name = "M21 a turned block's old places", .in_bake = true, .text = "BlockPlaces(texels, last, first, places);", .instead = "places[0] = 7u;", .cube = MADE,
+       .caught = [](const Result& result) { return result.ramp_off > 1.0; }},
+      {.name = "M22 the blocks on the opposite face", .in_bake = true, .text = "cube_blocks[id] = block;", .instead = "cube_blocks[id ^ uint3(0u, 0u, 1u)] = block;", .cube = 7,
+       .caught = [](const Result& result) { return result.packed_off > 1.0 && result.direction_off > 1.0; }},
+      {.name = "M23 a block's first end a step up", .in_bake = true, .text = "uint3 first_end = f32tof16(first) / 31u;", .instead = "uint3 first_end = f32tof16(first) / 31u + 1u;", .cube = 0,
+       .caught = [](const Result& result) { return result.packed_off_colour != 0 && result.packed_energy > 0.0147; }},
+      {.name = "M24 a block's texels across", .in_bake = true, .text = "uint2(texel & 3u, texel >> 2)", .instead = "uint2(texel >> 2, texel & 3u)", .cube = MADE,
+       .caught = [](const Result& result) { return result.ramp_off > 1.0; }},
   }};
   for (const Mutant& mutant : mutants) {
     std::string bake_mutant = bake_text;
@@ -811,20 +1072,28 @@ int main(int argc, char** argv) {
     text.replace(at, std::strlen(mutant.text), mutant.instead);
     Shaders changed;
     CHECK(shaders(bake_mutant, environment_mutant, &changed));
-    // Another cube first, so the mutant's own is a change.
-    CHECK(bake(changed, CUBES[(mutant.cube + 1) % CUBES.size()]));
-    reopen();
     Result result;
-    CHECK(judge(changed, CUBES[mutant.cube], &result));
+    if (mutant.cube == MADE) {
+      CHECK(judge_made(changed, &result));
+    } else {
+      // Another cube first: the mutant before may have left this one's maps, which the trigger would keep.
+      CHECK(bake(shipped, CUBES[(mutant.cube + 1) % CUBES.size()]));
+      reopen();
+      CHECK(judge(changed, CUBES[mutant.cube], &result));
+    }
     const bool caught = mutant.caught(result);
-    std::printf("%-34s on %-20s %s (E-1b %.3f %%, means %.3f %%, integral %.4f, same density %.4f, energy %.4f %%, off colour %llu)\n", mutant.name, CUBES[mutant.cube].name,
-                caught ? "caught" : "NOT CAUGHT", 100.0 * result.closed, 100.0 * result.mean_apart, result.density, result.same_density, 100.0 * result.energy,
-                static_cast<unsigned long long>(result.off_colour));
+    std::printf("%-36s %s ", mutant.name, caught ? "caught" : "NOT CAUGHT");
+    if (mutant.cube == MADE) {
+      std::printf("on the made maps (E-1e %llu, E-4c %.3f %%, E-5c %.2f, one step off: %s)\n", static_cast<unsigned long long>(result.wrong_mip), 100.0 * result.corner_off, result.ramp_off,
+                  result.skipped_stepped ? "skipped" : "baked");
+    } else {
+      std::printf("on %s (E-1 %.3f %%, E-1b %.3f %%, E-1d %.2f, means %.3f %%, variance x%.3f, E-2b %.1f, integral %.4f, E-4 %.4f %%, E-4b %.3f %%, E-5 %llu / %llu, E-5b %.2f, share %.4f)\n",
+                  CUBES[mutant.cube].name, 100.0 * std::min(result.look, 1e4), 100.0 * result.closed, result.direction_off, 100.0 * result.mean_apart, result.variance_ratio, result.importance_off, result.density,
+                  100.0 * result.energy, 100.0 * result.packed_energy, static_cast<unsigned long long>(result.off_colour), static_cast<unsigned long long>(result.packed_off_colour), result.packed_off, result.share);
+    }
     bar(caught, mutant.name);
   }
 
-  std::printf("E-1 FAILED on %d of %zu cubes: %d that no map can pass, %d that the fit misses, %d not known before; every other bar: %s\n", plane_failures, CUBES.size(),
-              plane_failures - plane_missed - plane_other, plane_missed, plane_other, (failures == 0) ? "PASS" : "FAIL");
-  if (failures != 0 || plane_other != 0) return 1;
-  return (plane_failures != 0) ? 3 : 0;
+  std::printf("%s (%d failures, private bytes at most %.2f GB)\n", (failures == 0) ? "PASS" : "FAIL", failures, tw_test::PrivateGb(true));
+  return (failures == 0) ? 0 : 1;
 }

@@ -3,30 +3,45 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's reads of the helper's own rt_env.hlsli: the sky, the density and the draws, into a buffer.
+// tests.cpp's reads of the helper's own rt_env.hlsli, the sky, the density, the draws and a receiver's factor, into a buffer;
+// and the maps the test makes itself. open_sky.hlsli: rt_path.hlsli's AmbientCube and OpenSky, cut out of it by the test.
+Texture2DArray<float4> packed : register(t1);  // env_map's faces, texel by texel
 Texture2D<float4> sun : register(t2);
 SamplerState alpha_sampler : register(s0);
 #include "./rt_env.hlsli"
+#include "./open_sky.hlsli"
 
 cbuffer Probe : register(b0) {
   uint count;
   uint seed;
   uint across;  // the draws' numbers stratified in across x across cells (0: white)
   uint uniform_draws;
+  uint bounces;  // ReadMain: the diffuse bounces behind the path
+  uint pattern;  // PatternMain: tests.cpp's Pattern
+  uint mip;      // PatternMain's, UnpackMain's
+  uint face;     // UnpackMain's
 };
 
 struct Drawn {
   float3 direction;
-  float pdf;  // as the draw gives it
+  float pdf;
   float3 light;
-  float asked_pdf;  // EnvPdf of its direction
+  float unused;
 };
 
-RWStructuredBuffer<float4> lights : register(u5);
-RWStructuredBuffer<Drawn> draws : register(u6);
+RWTexture2DArray<float4> made : register(u1);
+RWStructuredBuffer<float4> lights : register(u6);
+RWStructuredBuffer<Drawn> draws : register(u7);
 
-// The even directions tests.cpp makes in doubles (EvenDirection there): a spiral, exact in its height and turn.
-float3 EvenDirection(uint index) {
+// The even directions tests.cpp makes in doubles (EvenDirection there), a spiral, exact in its height and turn; from `count`
+// on the six axes, +x, -x, +y, -y, +z, -z.
+float3 Direction(uint index) {
+  if (index >= count) {
+    const uint side = (index - count) % 6u;
+    float3 axis = 0.f;
+    axis[side >> 1] = ((side & 1u) != 0u) ? -1.f : 1.f;
+    return axis;
+  }
   const float height = 1.f - (float)(index * 2u + 1u) / count;
   float2 turn;
   sincos((float)(index * 2654435769u) * (6.28318531f / 4294967296.f), turn.y, turn.x);
@@ -37,8 +52,15 @@ float3 EvenDirection(uint index) {
 [numthreads(64, 1, 1)]
 void ReadMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   const uint index = (group.y * 1024u + group.x) * 64u + thread;
-  const float3 direction = EvenDirection(index);
-  lights[index] = float4(EnvEval(direction, 0.f), EnvPdf(direction));
+  const float3 direction = Direction(index);
+  lights[index] = float4(EnvEval(direction, EnvMip(bounces)), EnvPdf(direction));
+}
+
+[numthreads(64, 1, 1)]
+void ReceiverMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
+  const uint index = group.x * 64u + thread;
+  const float3 normal = Direction(index);
+  lights[index] = float4(EnvReceiver(normal, OpenSky(normal)), 0.f);
 }
 
 [numthreads(64, 1, 1)]
@@ -68,6 +90,33 @@ void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     drawn.pdf = toward_sky.pdf;
     drawn.light = toward_sky.light;
   }
-  drawn.asked_pdf = EnvPdf(drawn.direction);
+  drawn.unused = 0.f;
   draws[index] = drawn;
+}
+
+// A texel of the RGBA16F cube at `mip`, by the pattern: 0: a colour for each face and MIP; 1: blocks of 4 x 4, each a grey
+// ramp of 16 even steps of the half in shuffled places; 2: 1, the face's first texel 100.
+[numthreads(8, 8, 1)]
+void PatternMain(uint3 id : SV_DispatchThreadID) {
+  float light = 1.f;
+  if (pattern == 0u) {
+    light = (1u << mip) * (1.f + id.z / 8.f);
+  } else if (pattern == 1u) {
+    const uint block = (id.x >> 2) * 73u + (id.y >> 2) * 4801u + id.z * 1000003u;
+    const uint place = (((id.y & 3u) * 4u + (id.x & 3u)) * 7u + block % 16u) & 15u;
+    light = f16tof32(4096u + block * 1031u % 20000u + (block * 787u % 3000u * place + 7u) / 15u);
+  } else if (all(id.xy == 0u)) {
+    light = 100.f;
+  }
+  made[id] = float4(light.xxx, 1.f);
+}
+
+[numthreads(8, 8, 1)]
+void UnpackMain(uint3 id : SV_DispatchThreadID) {
+  uint side;
+  uint height;
+  uint faces;
+  uint mips;
+  packed.GetDimensions(mip, side, height, faces, mips);
+  lights[id.y * side + id.x] = packed.Load(int4(id.xy, face, mip));
 }

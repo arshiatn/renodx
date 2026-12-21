@@ -6,13 +6,28 @@
 // The paths' sky as one environment map (R-2383): the radiance a ray that meets nothing brings, by its direction alone,
 // and its importance map for drawing directions toward it. rt_env_bake.hlsl makes both from the game's ambient cube.
 // The method is RTXPT 1.9.0's, written new here (its files' licence does not allow a copy) [NV: RTXPT
-// Rtxpt\Shaders\PathTracer\Lighting\EnvMap.hlsli:84-87 EvalLocal, :172-249 MIPDescentSample, :254-261 MIPDescentEvalPdf].
+// Rtxpt\Shaders\PathTracer\Lighting\EnvMap.hlsli:84-87 EvalLocal, :172-253 MIPDescentSample, :258-264 MIPDescentEvalPdf].
 // The including file has rt_scene.hlsli's `sun` and `alpha_sampler` (linear, wrapping, as RTXPT's environment sampler).
+//
+// Sky Light has two forms, the same one in the hybrid, the unified paths, SHaRC and the reference:
+//   NVIDIA's     every escaped ray brings EnvEval, the map as it is [NV: EnvMap.hlsli:84-87].
+//   Game's Look  the same map; a surface multiplies what its cosine rays bring by EnvReceiver, its own (default).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 
-TextureCube<float4> env_map : register(t21);
+// The map along w: base + linear_part . w + quadratic . (w x w), a row each per colour.
+struct EnvFit {
+  uint2 changed;  // the bake's predicate, 64 bits: 0: the map stands
+  uint2 unused;
+  float4 base;
+  float4 linear_part[3];
+  float4 quadratic[3];
+  float4 cube[6];  // the game's texels it was made from
+};
+
+TextureCube<float4> env_map : register(t21);      // BC6U, as RTXPT's [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.h:201]
 Texture2D<float> env_importance : register(t22);  // equal-area octahedral, every MIP down to 1 x 1
+StructuredBuffer<EnvFit> env_fit : register(t23);
 
 // [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapImportanceSamplingBaker.hlsl:15 EMISB_IMPORTANCE_MAP_DIM]. rt_d3d12.hpp makes it.
 static const uint ENV_IMPORTANCE_MIPS = 10u;  // below MIP 0
@@ -30,8 +45,24 @@ float3 EnvEval(float3 direction, float mip) {
   return env_map.SampleLevel(alpha_sampler, direction, mip).rgb * sun[uint2(4u, 0u)].w;
 }
 
+// Game's Look: what a surface facing `normal` multiplies its cosine rays' sky by, so that with all of it open it gets the
+// game's ambient there, `open_sky` (rt_path.hlsli's OpenSky(normal)): that over what the map alone brings it, both with the
+// game's scale. A cosine lobe keeps 1, 2/3 and 1/4 of the map's degrees (rt_env_bake.hlsl). `normal` is the one the rays
+// were drawn around. Never stored with a sample's light: another surface that takes the sample over has its own.
+// [OURS: RTXPT has no such factor. No map alone gives the game's ambient (its squared blend has odd degrees, which a cosine
+// lobe leaves nothing of), and ATN wants the look kept.]
+float3 EnvReceiver(float3 normal, float3 open_sky) {
+  float3 plane = env_fit[0].base.rgb;
+  [unroll]
+  for (uint axis = 0u; axis < 3u; ++axis) {
+    plane += (env_fit[0].linear_part[axis].rgb / 1.5f + env_fit[0].quadratic[axis].rgb * (0.25f * normal[axis])) * normal[axis];
+  }
+  plane *= sun[uint2(4u, 0u)].w;
+  return select(plane > 0.f, open_sky / plane, 1.f);
+}
+
 // The equal-area octahedral square ([0, 1]^2, +z at its centre, -z at its corners) and the sphere (Clarberg 2008, "Fast
-// Equal-Area Mapping of the (Hemi)Sphere using SIMD", sec. 2; NVIDIA's importance map uses it: EnvMap.hlsli:233, :256).
+// Equal-Area Mapping of the (Hemi)Sphere using SIMD", sec. 2; NVIDIA's importance map uses it: EnvMap.hlsli:241, :260).
 float3 EnvDirection(float2 square) {
   const float2 p = square * 2.f - 1.f;
   const float2 q = abs(p);
@@ -92,9 +123,9 @@ EnvLightSample EnvSample(float2 random) {
   }
   EnvLightSample drawn;
   drawn.direction = EnvDirection((float2(texel) + place) / ENV_IMPORTANCE_SIZE);
-  // Asked for the direction, not taken from the texel drawn: on a texel's border fp32 puts one draw in 500 into the next
-  // texel, and a ray that escapes there is weighed with this density [NV: RTXPT
-  // Rtxpt\Shaders\IntroSample\IntroReSTIRDICommon.hlsli:216-218: the target and the shading divide by the asked one].
+  // [OURS: asked for the direction; RTXPT's sampler gives the drawn texel's own and accepts the difference on a texel's border
+  // (EnvMap.hlsli:234-237, :243-250). fp32 puts one draw in 500 into the next texel there, and a ray that escapes along it is
+  // weighed with EnvPdf, as RTXPT's own ReSTIR DI asks it (Rtxpt\Shaders\IntroSample\IntroReSTIRDICommon.hlsli:216-218).]
   drawn.pdf = EnvPdf(drawn.direction);
   drawn.light = EnvEval(drawn.direction, 0.f);
   return drawn;
