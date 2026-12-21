@@ -16,6 +16,9 @@
 // B3 the game's march: >= 99 % of its finite distances within its own acceptance (1 m) + 2 %; misses as B1; B4 too.
 // B4 the half-weight rule at every drawn pixel (the weight from the hit target and the depth, in double).
 // B5 the reduced-size pass (ssr00, 0.5): as B1, >= 97 %, against the rays of the 4 texels around the pixel.
+//    A texel's centre is on a corner of 4 pixels: which one its point samples read is the device's (ReadPixels asks it).
+//    B5b our shader alone: at every pixel the distance of the texel nearest in depth, finite where that has half the
+//    weight, its length less the bias (0.009 m + 0.1 %).
 // B6 the guides Ray Reconstruction is given: at every water pixel the water's normal, roughness and albedos, at every other
 //    pixel the sun light draw's bytes; the same without a reflection pass (Screen Space Reflections off); not written again
 //    after RewriteGuides; Ray Reconstruction off: untouched. The request says a hit distance was written.
@@ -24,7 +27,7 @@
 //    marches; "off" mode's digests (the denoiser over 4 frames) the base tree's (run.ps1 compares).
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off, today's guides (B6), M5 keep_rays ignored (B7), M6 the
-// pass's scale ignored (B5), M7 a colour line changed in ssr01 (B8).
+// pass's scale ignored (B5, B5b), M7 a colour line changed in ssr01 (B8).
 // tests.exe <repo root> <base csos' folder>   |   tests.exe off
 #include <windows.h>
 
@@ -455,10 +458,13 @@ void MakeShared() {
   }
 }
 
-ComPtr<ID3D11Buffer> Settings(bool hierarchical) {
+// `traced`: Reflection Rays (1 half: the pixels take turns, by `frame`).
+ComPtr<ID3D11Buffer> Settings(bool hierarchical, float traced = 0.f, int frame = 0) {
   ShaderInjectData data = {};
   data.ssr_hierarchical = hierarchical ? 1.f : 0.f;
   data.ssr_quality = 1.f;
+  data.ssr_traced = traced;
+  data.ssr_frame = static_cast<float>(frame);
   data.effects_share = 1.f;
   data.reflection_occlusion = 1.f;
   std::vector<uint8_t> bytes((sizeof(data) + 15) / 16 * 16);
@@ -501,15 +507,16 @@ ComPtr<ID3D11PixelShader> PixelShader(const void* code, size_t bytes) {
   return shader;
 }
 
-// Denoiser frames through the hooks both trees have ("off" mode): one line of digests a frame.
+// Denoiser frames through the hooks both trees have ("off" mode; half the rays, so each frame leans on the last one's
+// history): one line of digests a frame.
 void OffDigests() {
   const Scene scene = MakeScene(W / 2, H / 2);
   const Pass pass = MakePass(scene, 1.f);
   const auto shader = PixelShader(__0x47D75349.data(), __0x47D75349.size());
   for (const bool hierarchical : {true, false}) {
-    const auto settings = Settings(hierarchical);
     for (int frame = 0; frame < 4; ++frame) {
-      ssr::Update(hierarchical, true, 0);
+      const auto settings = Settings(hierarchical, 1.f, frame);
+      ssr::Update(hierarchical, true, 1);
       DrawPass(pass, shader.Get(), settings.Get(), [] { ssr::OnReflectionDraw(&commands); }, [] { ssr::OnReflectionDrawn(&commands); });
       std::printf("OFF march %d frame %d: %016llx %016llx\n", hierarchical ? 1 : 0, frame, Digest(Read<uint32_t>(pass.reflection.Get())),
                   Digest(Read<uint16_t>(pass.blur.Get())));
@@ -598,6 +605,49 @@ Hits HitDistance(const Pass& pass, ID3D11PixelShader* shader, bool hierarchical,
   return hits;
 }
 
+// What the pass reads at each of its texels, by ssr00's own arithmetic on this device: the full-size pixel of its point
+// samples and its jitter texel.
+struct TexelRead {
+  float x = 0.f, y = 0.f, jitter_x = 0.f, jitter_y = 0.f;
+};
+
+std::vector<TexelRead> ReadPixels(const Pass& pass, UINT* row_texels) {
+  constexpr char SOURCE[] = R"(
+cbuffer camera : register(b0) { float4 g_screen_size : packoffset(c27); float g_vpos_texel_offset : packoffset(c28); }
+cbuffer parameters : register(b2) { float g_buffers_scale : packoffset(c5); }
+SamplerState s_point : register(s2);
+Texture2D<float2> t_numbers : register(t0);
+float4 main(float4 v0 : SV_Position) : SV_Target0 {
+  float2 at = g_vpos_texel_offset + v0.xy;
+  float2 uv = g_screen_size.zw * at;
+  uv = uv / g_buffers_scale;
+  float2 j = g_screen_size.xy * uv;
+  j = float2(0.015625,0.015625) * j;
+  j = frac(abs(j));
+  j = float2(64,64) * j;
+  return float4(t_numbers.SampleLevel(s_point, uv, 0), (int2)j);
+})";
+  ComPtr<ID3DBlob> code;
+  Must(D3DCompile(SOURCE, sizeof(SOURCE) - 1, nullptr, nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), nullptr), "the probe");
+  const auto shader = PixelShader(code->GetBufferPointer(), code->GetBufferSize());
+  std::vector<std::array<float, 2>> numbers(size_t{W} * H);
+  for (UINT y = 0; y < H; ++y) {
+    for (UINT x = 0; x < W; ++x) numbers[size_t{y} * W + x] = {static_cast<float>(x), static_cast<float>(y)};
+  }
+  const auto view = ViewOf(Texture(W, H, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_SHADER_RESOURCE, numbers.data(), 8).Get());
+  D3D11_TEXTURE2D_DESC desc = {};
+  pass.reflection->GetDesc(&desc);
+  *row_texels = desc.Width;
+  const auto target = Texture(desc.Width, desc.Height, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11RenderTargetView> rtv;
+  Must(device->CreateRenderTargetView(target.Get(), nullptr, rtv.GetAddressOf()), "the probe's target");
+  const auto settings = Settings(true);
+  DrawPass(pass, shader.Get(), settings.Get(), [&] {
+    context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    context->PSSetShaderResources(0, 1, view.GetAddressOf()); }, [] {});
+  return Read<TexelRead>(target.Get());
+}
+
 struct Judged {
   size_t water = 0, down = 0, finite = 0, finite_true = 0, right = 0, misses = 0, misses_far = 0, seen = 0, seen_finite = 0, near_hits = 0;
   size_t term_wrong = 0;     // B2b
@@ -609,14 +659,13 @@ struct Judged {
 
 // The ray of the pass at one of its texels (`x`, `y`: the full-size pixel its surface is read at, `at_x`, `at_y` where on
 // the view it stands): the surface, the direction with the shader's jitter; false: down into the sea, or no water.
-bool PassRay(const Scene& scene, UINT x, UINT y, double at_x, double at_y, Vec* point, Vec* direction) {
+bool PassRay(const Scene& scene, UINT x, UINT y, double at_x, double at_y, uint32_t jitter, Vec* point, Vec* direction) {
   const size_t at = size_t{y} * W + x;
   if (scene.kind[at] != WATER) return false;
   *point = Add(EYE, PixelRay(at_x, at_y, scene.width, scene.height), scene.view_depth[at]);
   const uint32_t packed = scene.normal[at];
   const Vec normal = Normal({(packed & 255u) / 255. * 2. - 1., ((packed >> 8) & 255u) / 255. * 2. - 1., ((packed >> 16) & 255u) / 255. * 2. - 1.});
   const Vec incoming = Normal(Add(*point, EYE, -1.));
-  const uint32_t jitter = JitterTexel(x % 64, y % 64);
   const Vec noise = {(jitter & 255u) / 255. * 2. - 1., ((jitter >> 8) & 255u) / 255. * 2. - 1., ((jitter >> 16) & 255u) / 255. * 2. - 1.};
   *direction = Normal(Add(Add(incoming, normal, -2. * Dot(incoming, normal)), noise, (1. - 31. / 255.) * 0.05));
   return (*direction)[1] > 0.002;
@@ -629,6 +678,22 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
   const bool reduced = pass.scale != 1.f;
   const int texels_x = static_cast<int>(std::ceil(scene.width * pass.scale));
   const int texels_y = static_cast<int>(std::ceil(scene.height * pass.scale));
+  UINT row_texels = 0;
+  const std::vector<TexelRead> reads = reduced ? ReadPixels(pass, &row_texels) : std::vector<TexelRead>();
+  if (reduced) {
+    std::array<size_t, 3> odd = {};
+    for (int y = 0; y < texels_y; ++y) {
+      for (int x = 0; x < texels_x; ++x) {
+        const TexelRead& read = reads[size_t(y) * row_texels + x];
+        odd[0] += static_cast<int>(read.x) == 2 * x + 1 ? 1 : 0;
+        odd[1] += static_cast<int>(read.y) == 2 * y + 1 ? 1 : 0;
+        odd[2] += static_cast<int>(read.jitter_x) == static_cast<int>(read.x) % 64 && static_cast<int>(read.jitter_y) == static_cast<int>(read.y) % 64 ? 1 : 0;
+      }
+    }
+    const double all = static_cast<double>(texels_x) * texels_y / 100.;
+    std::printf("  the pass reads pixel 2t + 1 across at %.2f %%, down at %.2f %% of its texels; the jitter of the same pixel at %.2f %%\n", odd[0] / all, odd[1] / all,
+                odd[2] / all);
+  }
   std::vector<Judged> rows(scene.height);
   Parallel(scene.height, [&](UINT y) {
     Judged& row = rows[y];
@@ -639,7 +704,7 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
       Vec point = {};
       Vec direction = {};
       // Down into the sea: the ray has no start above the surface.
-      if (!PassRay(scene, x, y, x + 0.5, y + 0.5, &point, &direction)) {
+      if (!PassRay(scene, x, y, x + 0.5, y + 0.5, JitterTexel(x % 64, y % 64), &point, &direction)) {
         ++row.down;
         continue;
       }
@@ -656,12 +721,15 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
         for (int index = 0; index < 4; ++index) {
           const int texel_x = std::clamp(first_x + (index & 1), 0, texels_x - 1);
           const int texel_y = std::clamp(first_y + (index >> 1), 0, texels_y - 1);
-          const double at_x = (texel_x + 0.5) / pass.scale;
-          const double at_y = (texel_y + 0.5) / pass.scale;
+          const TexelRead& read = reads[size_t(texel_y) * row_texels + texel_x];
           Vec from = {};
           Vec along = {};
           double one = 0.;
-          if (!PassRay(scene, static_cast<UINT>(at_x), static_cast<UINT>(at_y), at_x, at_y, &from, &along) || !Trace(from, along, &one, &axis)) continue;
+          if (!PassRay(scene, static_cast<UINT>(read.x), static_cast<UINT>(read.y), (texel_x + 0.5) / pass.scale, (texel_y + 0.5) / pass.scale,
+                       JitterTexel(static_cast<uint32_t>(read.jitter_x), static_cast<uint32_t>(read.jitter_y)), &from, &along)
+              || !Trace(from, along, &one, &axis)) {
+            continue;
+          }
           met = true;
           if (std::abs(distance - one) < best) {
             best = std::abs(distance - one);
@@ -769,6 +837,55 @@ size_t RuleBreaks(const Pass& pass, const Hits& hits, size_t* finite, size_t* fa
   return breaks;
 }
 
+// B5b: the reduced-size pass's output against the distances, every water pixel.
+size_t ReducedBreaks(const Pass& pass, const Hits& hits, size_t* finite) {
+  const Scene& scene = *pass.scene;
+  const int texels_x = static_cast<int>(std::ceil(scene.width * pass.scale));
+  const int texels_y = static_cast<int>(std::ceil(scene.height * pass.scale));
+  const auto depth_at = [&](size_t at) { return (scene.depth_stencil[at] & 0xFFFFFFu) / 16777215.; };
+  std::atomic<size_t> breaks = 0;
+  std::atomic<size_t> given = 0;
+  Parallel(scene.height, [&](UINT y) {
+    for (UINT x = 0; x < scene.width; ++x) {
+      const size_t at = size_t{y} * W + x;
+      if (scene.kind[at] != WATER) continue;
+      const double z = 1. / (1. - depth_at(at));
+      const int first_x = static_cast<int>(std::floor((x + 0.5) * pass.scale - 0.5));
+      const int first_y = static_cast<int>(std::floor((y + 0.5) * pass.scale - 0.5));
+      std::array<double, 4> apart = {1e30, 1e30, 1e30, 1e30};
+      std::array<uint32_t, 4> texels = {};
+      for (int index = 0; index < 4; ++index) {
+        const int texel_x = std::clamp(first_x + (index & 1), 0, texels_x - 1);
+        const int texel_y = std::clamp(first_y + (index >> 1), 0, texels_y - 1);
+        texels[index] = hits.hit[size_t(texel_y) * hits.hit_width + texel_x];
+        if (Half(static_cast<uint16_t>(texels[index] >> 16)) <= -1.5f) continue;
+        const size_t texel_at = static_cast<size_t>((texel_y + 0.5) / pass.scale) * W + static_cast<size_t>((texel_x + 0.5) / pass.scale);
+        apart[index] = std::abs(1. / (1. - depth_at(texel_at)) - z);
+      }
+      const double nearest = *std::ranges::min_element(apart);
+      const float distance = Half(hits.distance[at]);
+      const bool is_finite = distance != SKY_DISTANCE;
+      given += is_finite ? 1 : 0;
+      bool right = nearest == 1e30 && !is_finite;
+      Vec point = {};
+      Vec direction = {};
+      PassRay(scene, x, y, x + 0.5, y + 0.5, JitterTexel(x % 64, y % 64), &point, &direction);
+      for (int index = 0; index < 4 && !right; ++index) {
+        if (apart[index] == 1e30 || apart[index] > nearest + z * 0.001) continue;
+        const double fade = std::clamp((0.99 - depth_at(at)) / (0.99 - 0.996), 0., 1.);
+        const double weight = std::min<double>(Half(static_cast<uint16_t>(texels[index] >> 16)), 1. - fade);
+        const Vec found = Add(Add({}, FORWARD, -0.1 * depth_at(at)), direction, Half(static_cast<uint16_t>(texels[index])));
+        const double expected = std::sqrt(Dot(found, found));
+        const bool on_edge = std::abs(weight - 0.5) < 1e-3;
+        right = is_finite ? ((weight > 0.5 || on_edge) && std::abs(distance - expected) <= 0.009 + expected * 0.001) : (weight < 0.5 || on_edge);
+      }
+      breaks += right ? 0 : 1;
+    }
+  });
+  *finite = given;
+  return breaks;
+}
+
 void HitDistanceTests(const std::string& base_folder) {
   const auto ssr01 = PixelShader(__0x47D75349.data(), __0x47D75349.size());
   const auto ssr00 = PixelShader(__0x66006BEA.data(), __0x66006BEA.size());
@@ -846,8 +963,14 @@ void HitDistanceTests(const std::string& base_folder) {
     }
     // B5: the reduced-size pass.
     const Pass reduced = MakePass(scene, 0.5f);
-    JudgeBars("B5", name + ", the pass at half size", Judge(reduced, HitDistance(reduced, ssr00.Get(), true, real, false, 7.f), 0.05), 97., 50., false);
-    JudgeBars("M6", name + ", the scale ignored (B5)", Judge(reduced, HitDistance(reduced, ssr00.Get(), true, no_scale, false, 7.f), 0.05), 97., 50., true);
+    for (const bool mutant : {false, true}) {
+      const Hits hits = HitDistance(reduced, ssr00.Get(), true, mutant ? std::span<const uint8_t>(no_scale) : real, false, 7.f);
+      JudgeBars(mutant ? "M6" : "B5", name + (mutant ? ", the scale ignored (B5)" : ", the pass at half size"), Judge(reduced, hits, 0.05), 97., 0., mutant);
+      size_t finite = 0;
+      const size_t breaks = ReducedBreaks(reduced, hits, &finite);
+      Bar(breaks == 0 && finite > 10000, mutant,
+          std::format("{} {}: {} pixels off the pass's own texel nearest in depth (finite {})", mutant ? "M6 the scale ignored (B5b)" : "B5b", name, breaks, finite));
+    }
 
     // B8: the colour outputs, no hit target.
     if (divide == 2) {

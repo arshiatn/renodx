@@ -62,7 +62,7 @@ try {
   $same = @(0..7 | Where-Object { $new[$_] -and $new[$_] -eq $old[$_] }).Count
   $distinct = @($new | ForEach-Object { ($_ -split ': ')[1] } | Sort-Object -Unique).Count
   "B8 off mode: $same of 8 digests equal to the base's ($($new.Count) and $($old.Count) lines, $distinct different ones)"
-  if ($same -ne 8 -or $new.Count -ne 8 -or $old.Count -ne 8 -or $distinct -lt 2) { $failed += 'B8 off mode differs from the base' }
+  if ($same -ne 8 -or $new.Count -ne 8 -or $old.Count -ne 8 -or $distinct -lt 4) { $failed += 'B8 off mode differs from the base' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
   $env:RENODX_TW_TEST_WARP = $callerWarp
