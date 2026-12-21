@@ -13,23 +13,22 @@
 
 static const float GI_MIS_ROUGHNESS = 0.2f;     // [REF RTXPT GIFinalShading.hlsl kMISRoughness]
 static const float GI_MAX_BRDF_VALUE = 1e4f;    // [REF there, kMaxBrdfValue]
+// How far before its sample the visibility ray ends, in metres [REF RTXDI Samples\FullSample\Shaders\LightingPasses\
+// RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:19-31 and :82-84, GetFinalVisibility: twice its offset of 0.01]. RTXPT's 1e-4 m
+// (RtxdiPass.h:77) is under the hit distance's own error on a large triangle: such a ray meets the sample's own surface
+// (test/tw_rt_gi part 2: 6 % of the light lost under a 3 km ceiling).
+static const float GI_VISIBILITY_END = 0.02f;
 
 // Whether the light of a reservoir's sample reaches a surface.
 bool GiSampleVisible(RAB_Surface surface, RTXDI_GIReservoir reservoir) {
   const float3 to_sample = reservoir.position - surface.position;
   const float sample_distance = length(to_sample);
+  const float3 direction = to_sample / sample_distance;
   if (GiSampleIsSky(sample_distance)) {
     // As the path that found it: past every surface within reach, no grass beside its start.
-    const float3 direction = to_sample / sample_distance;
     return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
   }
-  // The ray ends where a ray would leave the sample's surface [OURS: RTXPT stops rayEpsilon, 1e-4 m, short
-  // (RtxdiPass.h:77, RtxdiApplicationBridge.hlsli:572-591): under one step of a coordinate past 1024 m, where the ray met
-  // the sample's own triangle. The end is RTXPT's own start function there, PathTracerHelpers.hlsli:34-38].
-  const float3 extent = abs(reservoir.position);
-  const float3 to_end = LeavingOrigin(reservoir.position, reservoir.normal, max(extent.x, max(extent.y, extent.z))) - surface.position;
-  const float end_distance = length(to_end);
-  return !SURFACE_OCCLUDED(surface.position, to_end / end_distance, end_distance);
+  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
 }
 
 // The initial sample's share of the light from one direction, the lobe's against a rougher one's [REF GetMISWeight].

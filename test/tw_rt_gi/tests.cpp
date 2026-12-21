@@ -10,7 +10,8 @@
 //    parts below run with the values read there.
 // 1. The paths' stored sample under an open sky: 50 km along its ray, facing back, W one over its cosine density.
 // 2. The furnace: light 1 from every direction is a bounce of 1 (64 frames, the last 32 judged), from the sky, and from a
-//    ceiling of the scene 2 m up, 1400 m from the origin (each merge with its Jacobian, each visibility ray ending on it).
+//    ceiling of the scene 2 m up (each merge with its Jacobian, each visibility ray ending on it), 3 km wide: over texels 1400 m
+//    from the origin, and over texels at the origin, whose samples lie far nearer to it than the ceiling's corners.
 // 3. A camera that moved by 8 texels: a texel without a sample of its own takes last frame's of the same place, a
 //    permutation's 3 texels off at most; the history's M stops at 10 + this frame's 1.
 // 4. Which sample a merge keeps: by its light x the surface's albedo x the cosine toward it.
@@ -615,6 +616,7 @@ int main(int argc, char** argv) {
 
   const Scene far_below = level_plane(0.f, -100.f, 0.f, 1.f);  // nothing over the ground
   const Scene ceiling = level_plane(1400.f, 2.f, 10.f, 1500.f);
+  const Scene near_ceiling = level_plane(0.f, 2.f, 10.f, 1500.f);
   const Scene card = level_plane(0.f, 1.f, 10.f, 1500.f);
 
   // One run of frames. The camera stands over the ground's middle, its left edge at `left` (metres, in x); a frame's scene,
@@ -758,8 +760,9 @@ int main(int argc, char** argv) {
     const double sky = furnace(far_below, {.sample = Sample::Sky});
     constexpr float FAR_LEFT = 1400.f - 0.5f * BOUNCE_WIDTH * TEXEL;
     const double under = furnace(ceiling, {.sample = Sample::Ceiling, .left = FAR_LEFT, .previous_left = FAR_LEFT});
-    std::printf("   the sky %.5f, the ceiling %.5f (1 +- %.3f)\n", sky, under, FURNACE_TOLERANCE);
-    return std::abs(sky - 1.0) <= FURNACE_TOLERANCE && std::abs(under - 1.0) <= FURNACE_TOLERANCE;
+    const double under_near = furnace(near_ceiling, {.sample = Sample::Ceiling});
+    std::printf("   the sky %.5f, the ceiling %.5f, at the origin %.5f (1 +- %.3f)\n", sky, under, under_near, FURNACE_TOLERANCE);
+    return std::abs(sky - 1.0) <= FURNACE_TOLERANCE && std::abs(under - 1.0) <= FURNACE_TOLERANCE && std::abs(under_near - 1.0) <= FURNACE_TOLERANCE;
   };
   const auto part_motion = [&]() {
     constexpr int MOVED = 8;
@@ -955,7 +958,7 @@ int main(int argc, char** argv) {
   }
 
   // One a part of the design (brief R-2377 2a-2f).
-  const std::array<Mutant, 8> mutants = {{
+  const std::array<Mutant, 9> mutants = {{
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
       {"2a the sky at 500 m", "rt_path.hlsli", "GI_SKY_DISTANCE = 50000.f;", "GI_SKY_DISTANCE = 500.f;", 1},
       {"2b the motion turned round", "rt_gi_bridge.hlsli", "(before.xy / before.w - now.xy / now.w)", "(now.xy / now.w - before.xy / before.w)", 3},
@@ -966,6 +969,7 @@ int main(int argc, char** argv) {
       {"2e the target without the cosine", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * sample_radiance)", "Luminance(surface.albedo * sample_radiance)", 4},
       {"2e the target without the albedo", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * sample_radiance)",
        "Luminance(saturate(dot(surface.normal, to_sample / sample_distance)) * sample_radiance)", 4},
+      {"2f RTXPT's end of the visibility ray", "rt_gi_final.hlsl", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "* GiInitialShare(surface, initial_direction);",
        "* pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
