@@ -83,6 +83,7 @@ std::string last_rescue_line;
 std::string last_no_answer_line;
 std::atomic<unsigned> still_waits_lines = 0;
 std::atomic<unsigned> outside_job_lines = 0;
+std::atomic<unsigned> still_ending_lines = 0;  // StopSession's "the helper is still ending": its 5 s wait ran out (R-2322 Y29)
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
   const std::unique_lock lock(exit_line_mutex);
   if (std::strstr(message, "the helper ended (") != nullptr || std::strstr(message, "the helper did not end within 5 s") != nullptr) {
@@ -101,6 +102,9 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   }
   if (std::strstr(message, "the rescue is not in the helper's job (error 5)") != nullptr) {
     ++outside_job_lines;
+  }
+  if (std::strstr(message, "the helper is still ending") != nullptr) {
+    ++still_ending_lines;
   }
   if (level <= 2) ++warnings;
 }
@@ -283,7 +287,15 @@ void CheckClosed() {
             && bridge.watchdog.retired.empty() && bridge.watchdog.waited.load() == 0 && !bridge.fence,
         "all IPC, process, thread and fence ownership released");
   if (child_witness != nullptr) {
-    Check(WaitForSingleObject(child_witness, 0) == WAIT_OBJECT_0, "child process has actually terminated");
+    // StopSession waits 5 s for the helper's end, else says it still ends (dlaa_bridge.hpp); under load (a WARP test
+    // beside it) the end can come later than that, so the end itself gets 60 s (R-2322 Y29, d7he S2: a 0 ms wait here
+    // failed a delayed-warm start).
+    const bool ended = WaitForSingleObject(child_witness, 0) == WAIT_OBJECT_0;
+    const unsigned said_still_ending = still_ending_lines.exchange(0);
+    Check(ended || said_still_ending != 0, "StopSession waited for the helper (or said it still ends)");
+    const ULONGLONG waited_from = GetTickCount64();
+    Check(WaitForSingleObject(child_witness, 60000) == WAIT_OBJECT_0, "child process has actually terminated");
+    if (!ended) std::printf("  the helper ended %llu ms after StopSession's 5 s wait ran out (it said it still ends)\n", GetTickCount64() - waited_from);
     CloseHandle(child_witness);
     child_witness = nullptr;
   }
@@ -759,21 +771,23 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
             "the cube's size and count taken, a cube larger than the add-on's slices refused once");
     }
     if (start.cube || start.r8_whole) {
-      // R-2322 Y19 / Y24 (the coordinator's ruling (a)): RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion, said
-      // once, and its form never ran (the split did); on the environment's R16_FLOAT one honoured: not said, its form ran.
-      // CONTROL: a helper built with CONTROL_WHOLE_ON_R8 keeps the form on R8_UNORM (run.ps1 -ControlWholeHelper: this check
-      // must fail).
-      const char* whole_refusal = "[TW ray tracing] Reflections: RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion";
-      const char* whole_ran = "[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's form runs (";
-      const size_t first = log.find(whole_refusal);
-      const bool once = first != std::string::npos && log.find(whole_refusal, first + 1) == std::string::npos;
-      const size_t ran = log.find(whole_ran);
-      const std::string ran_line = (ran == std::string::npos) ? std::string("its form never ran") : log.substr(ran, log.find('\n', ran) - ran);
-      std::printf("  %s: %s; %s\n", start.name,
-                  (first == std::string::npos) ? "RT_REFLECTION_WHOLE not refused" : (once ? "RT_REFLECTION_WHOLE refused, said once" : "RT_REFLECTION_WHOLE refused, said again"),
-                  ran_line.c_str());
-      Check(start.r8_whole ? (once && ran == std::string::npos) : (first == std::string::npos && ran != std::string::npos),
-            "RT_REFLECTION_WHOLE refused on R8_UNORM (said once, the split ran), honoured on R16_FLOAT (its form ran)");
+      // R-2322 Y19 / Y24 / Y28 (the coordinator's ruling (a)): on an R8_UNORM specular occlusion RT_REFLECTION_WHOLE refused
+      // (said once), its twins never made, the split ran (said once: not "nothing ran"); on the environment's R16_FLOAT one
+      // not refused, the twins made once, its form ran (said once). CONTROL: a helper built with CONTROL_WHOLE_ON_R8 keeps
+      // the form on R8_UNORM (run.ps1 -ControlWholeHelper: this check must fail).
+      const auto count = [&](const char* text) {
+        size_t lines = 0;
+        for (size_t found = log.find(text); found != std::string::npos; found = log.find(text, found + 1)) ++lines;
+        return lines;
+      };
+      const size_t refused = count("[TW ray tracing] Reflections: RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion");
+      const size_t made = count("[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's builds made");
+      const size_t whole_ran = count("[TW ray tracing] Reflections: RT_REFLECTION_WHOLE asked: its form runs (");
+      const size_t split_ran = count("[TW ray tracing] Reflections: RT_REFLECTION_WHOLE asked: the split runs");
+      std::printf("  %s: RT_REFLECTION_WHOLE refused %zu, its twins made %zu, its form ran %zu, the split ran %zu (lines)\n", start.name, refused,
+                  made, whole_ran, split_ran);
+      Check(start.r8_whole ? (refused == 1 && made == 0 && whole_ran == 0 && split_ran == 1) : (refused == 0 && made == 1 && whole_ran == 1 && split_ran == 0),
+            "RT_REFLECTION_WHOLE refused on R8_UNORM (said once, no twins, the split ran), honoured on R16_FLOAT (its twins made, its form ran)");
     }
     const long ready_ms = number_after(log, "Ready after ");
     Check(ready_ms >= 0, "the ready line");

@@ -5795,11 +5795,14 @@ class RtScene12 {
           (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE));
       const bool made = MakePso(whole_code.data(), whole_code.size(), &reflect_whole_pipeline_)
                         && MakePso(one_whole_code.data(), one_whole_code.size(), &reflect_one_whole_pipeline_);
+      // Either way said once (R-2322 Y28: tw_helper_lifetime asks it absent on an R8_UNORM occlusion, there once on R16_FLOAT).
       if (!made) {
         reflect_whole_pipeline_.Reset();
         reflect_one_whole_pipeline_.Reset();
         slow_report_ += std::format("{}[TW ray tracing] Reflections: their builds for RT_REFLECTION_WHOLE failed: the split with its history and filter.",
                                     (slow_report_.empty() ? "" : "\n"));
+      } else {
+        slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's builds made (its own twins).", (slow_report_.empty() ? "" : "\n"));
       }
     }
     const bool whole_form = whole_wanted && reflect_whole_pipeline_;
@@ -7616,13 +7619,16 @@ class RtScene12 {
         }
         if (reflections) {
           Mark(list, L"reflections");
-          // The first request that runs RT_REFLECTION_WHOLE's form says so, and why (R-2322 Y24: tw_helper_lifetime tells a
-          // refused request, the split, from a kept one by it).
-          if (whole_pass && !whole_ran_said_) {
+          // The first request that asks RT_REFLECTION_WHOLE says which form it ran, and why (R-2322 Y24 / Y28: tw_helper_lifetime
+          // tells a refused request, the split, from a kept one and from one that ran nothing by it).
+          if (whole_asked && !whole_ran_said_) {
             whole_ran_said_ = true;
-            slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's form runs ({}).", (slow_report_.empty() ? "" : "\n"),
-                                        (rr_sole_denoiser ? "Ray Reconstruction the one denoiser"
-                                                          : (environment ? "the game's environment in the rays" : "raw samples, no memory for the history")));
+            slow_report_ += std::format(
+                "{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE asked: {}.", (slow_report_.empty() ? "" : "\n"),
+                (whole_pass ? std::format("its form runs ({})", (rr_sole_denoiser ? "Ray Reconstruction the one denoiser"
+                                                                                  : (environment ? "the game's environment in the rays"
+                                                                                                 : "raw samples, no memory for the history")))
+                            : std::string("the split runs (its history and filter)")));
           }
           // One sample a pixel: its own build (the same picture; the general one spilled registers at 4K). Not reordered
           // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup). Grazing-Angle Reflections: their twins.
@@ -17610,7 +17616,7 @@ class RtScene12 {
   bool graze_whole_tried_ = false;
   bool whole_r8_said_ = false;       // RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion said (Y19)
   bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
-  bool whole_ran_said_ = false;      // the first request that ran RT_REFLECTION_WHOLE's form said (R-2322 Y24)
+  bool whole_ran_said_ = false;      // the form the first request that asked RT_REFLECTION_WHOLE ran, said (R-2322 Y24 / Y28)
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
   ComPtr<ID3D12StateObject> path_ser_;
