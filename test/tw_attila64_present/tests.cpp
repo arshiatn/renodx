@@ -840,6 +840,7 @@ constexpr uint32_t LOADER_SHOT_PRESENT = 3;
 constexpr uint32_t COMPARED = 5;
 constexpr uint64_t PART_MS = 1700;    // two questions 500 ms apart, then
 constexpr uint64_t SETTLED_MS = 700;  // none for more than another 500 ms: the answers have settled
+constexpr uint64_t LIMIT_MS = 10000;  // later on a busy PC, whose slow frames move the questions; never is a failure
 
 void RunHdrSwitch(D3D11Game* game, const ProxySettings& chosen) {
   // reshade::api::color_space by the output, and what the output must be.
@@ -859,7 +860,11 @@ void RunHdrSwitch(D3D11Game* game, const ProxySettings& chosen) {
     uint32_t frames = 0;
     const uint32_t asked_before = HdrScript::descriptions;
     const uint64_t started_ms = GetTickCount64();
-    while (frames < COMPARED || (settles && GetTickCount64() - started_ms < PART_MS)) {
+    const auto settling = [started_ms] {
+      const uint64_t now_ms = GetTickCount64();
+      return now_ms - started_ms < PART_MS || (now_ms - HdrScript::asked_ms < SETTLED_MS && now_ms - started_ms < LIMIT_MS);
+    };
+    while (frames < COMPARED || (settles && settling())) {
       const int output = (frames == 0 ? first : rest);
       shown.encoding = output;
       const size_t space = (output == 2 && shown.float_chain) ? 1 : static_cast<size_t>(output);
