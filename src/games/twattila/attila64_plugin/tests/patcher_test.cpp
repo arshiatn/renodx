@@ -13,7 +13,6 @@
 // patcher_test.exe <renodx_attila64.dll>; exit code = failures.
 
 #include <windows.h>
-#include <crtdbg.h>
 #include <psapi.h>
 
 #include <algorithm>
@@ -509,15 +508,11 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("FAIL: the game range 0x400000..0x527d000 is taken\n");
     return 1;
   }
-  // No dialog in a test run: this exe's CRT writes a failed assert, an error report and abort's message to stderr, and
+  // No dialog in a test run: this exe's CRT writes a failed assert to stderr; abort: no message, no fault report; and
   // Windows' fault and critical-error boxes stay off, so a crash ends the run at once. A DLL copy's own static CRT is
   // not reached from here: a failed assert inside a copy still shows its box (the no-TLS-slot case's mutant control is
   // therefore built with NDEBUG).
   _set_error_mode(_OUT_TO_STDERR);
-  _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
-  _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
-  _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
-  _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
   if (argc < 2) {

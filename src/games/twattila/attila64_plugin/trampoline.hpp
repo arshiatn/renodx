@@ -97,7 +97,7 @@ struct MidGate {
 };
 
 // Where TLS slot `slot` (below TLS_MINIMUM_AVAILABLE) lies in the calling thread's TEB, from gs: the thread gate's
-// operand, and where the gate's owner reads and writes its value.
+// operand, where the gate's owner reads its value, and where TlsSetValue stores it (slot < 64).
 constexpr uint32_t ThreadSlotPlace(uint32_t slot) noexcept {
   return static_cast<uint32_t>(offsetof(TEB, TlsSlots) + (sizeof(void*) * slot));
 }

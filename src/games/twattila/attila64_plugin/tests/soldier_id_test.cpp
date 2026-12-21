@@ -185,7 +185,9 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
       add(2, first_horse, 0);
     }
     add(1, second_horse, 1);
-    if (detail != 0) add(2, second_horse, 1);
+    if (detail != 0) {
+      add(2, second_horse, 1);
+    }
     add(3, RowsOf(place, turn, 0.f), 0);
     add(4, RowsOf(place, turn, 0.3f), 0);
     add(4, RowsOf(place, turn, -0.3f), 1);
@@ -202,8 +204,12 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
     instances.list[instances.count++] = {.mesh = &meshes[mesh], .rows = rows, .part = part, .rigid_class = rigid_class,
                                          .keyed = (rigid_class != RIGID_REARRANGES)};
   };
-  if (soldier % 9u == 4u) add_rigid(40, RowsOf(place, turn, 0.2f), 0, RIGID_KEEPS);
-  if (soldier % 17u == 3u) add_rigid(41, RowsOf(place, turn, 0.7f), 0, RIGID_REARRANGES);
+  if (soldier % 9u == 4u) {
+    add_rigid(40, RowsOf(place, turn, 0.2f), 0, RIGID_KEEPS);
+  }
+  if (soldier % 17u == 3u) {
+    add_rigid(41, RowsOf(place, turn, 0.7f), 0, RIGID_REARRANGES);
+  }
   if (soldier % 100u == 23u) {
     add_rigid(42, RowsOf(place, turn, 1.5f), 0, RIGID_PART_ADDS[5]);
     add_rigid(42, RowsOf(place, turn + 0.5f, 1.5f), 1, RIGID_PART_ADDS[5]);
@@ -330,13 +336,19 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, 
   const Instances instances = InstancesOf(index, place, game.time);
   for (uint32_t added = 0; added < instances.count; ++added) {
     if (instances.list[added].rigid_class != 0) {
-      if (!AddRigid(instances.list[added], added)) arguments_ok.store(false);
+      if (!AddRigid(instances.list[added], added)) {
+        arguments_ok.store(false);
+      }
       continue;
     }
     add_hook(instances.list[added].mesh, handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2,
              instances.list[added].rows.data(), clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
-    if (added == 0 && inside_submit != nullptr) inside_submit(index);
-    if (added == 0 && after_first_add != nullptr) after_first_add(index);
+    if (added == 0 && inside_submit != nullptr) {
+      inside_submit(index);
+    }
+    if (added == 0 && after_first_add != nullptr) {
+      after_first_add(index);
+    }
   }
   if (rigid_site != nullptr) {
     rigid_site();
@@ -408,7 +420,9 @@ class ParallelLoop {
 };
 
 void SubmitIfDrawn(uint32_t soldier) {
-  if (DrawnAt(soldier, game.time)) Submit(soldier);
+  if (DrawnAt(soldier, game.time)) {
+    Submit(soldier);
+  }
 }
 // The frame's views: two main ones, or with `shadow_first` in every third frame a shadow map's before the main one.
 bool shadow_first = false;
@@ -622,7 +636,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       {{"ROWS", "100000"}, {"KEY_SLOTS", "262144"}, {"FRAME", "70001"}, {nullptr, nullptr}}};
   const HRESULT compiled = D3DCompile(shader.data(), shader.size(), "soldier_key", macros.data(), nullptr, "main",
                                       "cs_5_0", D3DCOMPILE_WARNINGS_ARE_ERRORS, 0, &code, &errors);
-  if (errors != nullptr) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+  if (errors != nullptr) {
+    std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+  }
   Expect(stream.good() || stream.eof(), "soldier_key.h is read beside the test's source");
   Expect(SUCCEEDED(compiled), "soldier_key.h compiles as a shader without a warning");
   // The vertex shaders that will use it are 4.0 and 5.0.
@@ -1226,7 +1242,9 @@ int wmain(int argc, wchar_t** argv) {
         game.ForcePose(FORCED_BEFORE, Walk(FORCED_BEFORE, time));
         game.ForcePose(FORCED_BOTH, Walk(FORCED_BOTH, time));
       }
-      if (step == 20) game.Construct(RECYCLED);
+      if (step == 20) {
+        game.Construct(RECYCLED);
+      }
       for (uint32_t soldier = FORCED_BEFORE; soldier <= RECYCLED; ++soldier) {
         Submit(soldier, ((soldier == RECYCLED && step >= 20) ? &recycled_object : nullptr));
       }
@@ -1270,7 +1288,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     seen = {.last_frame = seen.last_frame};
     loop.Run(SOLDIERS, [](uint32_t soldier) {
-      if (soldier != late) SubmitIfDrawn(soldier);
+      if (soldier != late) {
+        SubmitIfDrawn(soldier);
+      }
     });
     DrawViews();
     const soldier_id::Frame frame = soldier_id::Unpack(soldier_id::state.frame.load());
@@ -1414,7 +1434,9 @@ int wmain(int argc, wchar_t** argv) {
     for (uint32_t frame = 0; frame < 4; ++frame) {
       soldier_id::Submit submit;
       const uint8_t* drawn = ((frame % 2u == 0) ? second_display.data() : display);
-      if (soldier_id::Begin(drawn, nullptr, game.Record(0), &submit)) soldier_id::End(&submit);
+      if (soldier_id::Begin(drawn, nullptr, game.Record(0), &submit)) {
+        soldier_id::End(&submit);
+      }
       DrawView();
     }
     Expect(seen.calls == 1, "two displays in turn: no frame follows the one before, none is handed over");
@@ -1447,7 +1469,9 @@ int wmain(int argc, wchar_t** argv) {
     SoldierLogHeader header = {};
     std::memcpy(&header, bytes.data(), std::min(bytes.size(), sizeof(header)));
     std::vector<SoldierLogRow> rows((bytes.size() >= sizeof(header)) ? (bytes.size() - sizeof(header)) / sizeof(SoldierLogRow) : 0);
-    if (!rows.empty()) std::memcpy(rows.data(), bytes.data() + sizeof(header), rows.size() * sizeof(SoldierLogRow));
+    if (!rows.empty()) {
+      std::memcpy(rows.data(), bytes.data() + sizeof(header), rows.size() * sizeof(SoldierLogRow));
+    }
     uint32_t hand_overs = 0;
     uint32_t right = 0;
     bool in_order = true;
@@ -1483,7 +1507,9 @@ int wmain(int argc, wchar_t** argv) {
     Expect(submit_threads.size() > 1 && submit_threads.size() <= THREADS
                && !submit_threads.contains(GetCurrentThreadId()) && !submit_threads.contains(0u),
            "test arm: each submit's row names its thread, one of the loop's");
-    if (!keep_log) DeleteFileW(path.c_str());
+    if (!keep_log) {
+      DeleteFileW(path.c_str());
+    }
     const uint64_t state_before = soldier_id::state.frame.load();
     RunFrame(&loop, 1000);
     Expect(soldier_id::state.frame.load() == state_before, "test arm: after its file the hooks pass every call on again");
