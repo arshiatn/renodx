@@ -1218,6 +1218,21 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
+  // R32G32_FLOAT motion only where D3D11 shares that format by NT handle (FORMAT_SUPPORT2_SHAREABLE; an RTX 5090 refused
+  // it 12-21, CreateTexture2D E_INVALIDARG): else R16G16_FLOAT, said once a device (R-2396).
+  if (static ID3D11Device* checked = nullptr; options.motion_format == DXGI_FORMAT_R32G32_FLOAT) {
+    static bool shareable = false;
+    if (std::exchange(checked, native_device) != native_device) {
+      D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support = {.InFormat = DXGI_FORMAT_R32G32_FLOAT};
+      shareable = SUCCEEDED(native_device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &support, sizeof(support)))
+                  && (support.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_SHAREABLE) != 0;
+      if (!shareable) {
+        renodx::utils::log::i("[Total War] DLAA: this GPU's D3D11 does not share R32G32_FLOAT textures: the upscaler's motion "
+                              "stays R16G16_FLOAT.");
+      }
+    }
+    if (!shareable) options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
+  }
   if (!guides) {
     rr_extra &= (upscaler == UPSCALER_FSR) ? (1u << RR_EXTRA_COLOR_BEFORE) : 0u;
   }
