@@ -1535,6 +1535,9 @@ float engine_code_row = 1.f;
 // Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
 // Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED).
 float water_guide_row = 0.f;
+// Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
+// 1: R16G16_FLOAT.
+float motion_precision_row = 0.f;
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
 // Faster Job Wake-Ups (Experimental, off; graphics_page-style row below): engine_code.hpp's job system sites.
@@ -2155,6 +2158,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
+  aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
                                        twattila::anti_aliasing::WATER_GUIDE_FADED);
@@ -3483,6 +3487,7 @@ void ConfigureAddon() {
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row, .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
+                                             .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
                                              .light_ratio = &rt_sliders.light_ratio});
   if constexpr (ATTILA64) {

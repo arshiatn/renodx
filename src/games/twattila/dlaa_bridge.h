@@ -513,8 +513,8 @@ struct Shared {
   // The addon's.
   uint32_t generation = 0;  // a new set of textures to open (size changed)
   uint64_t color = 0;       // RGBA16F: this frame, linear (in)
-  uint64_t depth = 0;       // R32F: the scene's depth, 0 near (in)
-  uint64_t motion = 0;      // RG16F: pixels to where each pixel was last frame (in)
+  uint64_t depth = 0;       // R32F (a test switch's R16F): the scene's depth, 0 near (in)
+  uint64_t motion = 0;      // RG16F or RG32F (the resource's): pixels to where each pixel was last frame (in)
   uint64_t output = 0;      // RGBA16F (out)
   uint64_t fence = 0;       // the inputs are written at `value`; the helper signals `value` + 1
   uint64_t value = 0;
@@ -785,7 +785,7 @@ struct Shared {
   // and K only; 3.10 p27 "the preferred method"], made and opened with the others (0: none), and whether it holds this
   // evaluation's exposure (else `dlss_exposure`, else AutoExposure). XeSS takes it too.
   uint64_t dlss_exposure_texture = 0;
-  // The addon's: frame generation's own motion vectors (RG16F at the textures' size, units as `motion`'s; 0: none, it
+  // The addon's: frame generation's own motion vectors (at the textures' size, format and units as `motion`'s; 0: none, it
   // takes `motion`) where `motion` holds vectors meant for the upscaler alone [NV: SL ProgrammingGuideDLSS_G.md 5.1 :267
   // "Dense motion vector field"], and whether they are this frame's.
   uint64_t fg_motion = 0;

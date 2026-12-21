@@ -179,6 +179,11 @@ struct Settings {
   // DLAA / DLSS (Object Motion Vectors), TAA (TAA Motion Vectors): the units', props' and cloth's own motion
   // (object_motion.hpp redraws them); off, the camera's alone.
   bool object_motion = true;
+  // Motion Vector Precision (R-2396; the host's row): every motion texture from the in-draw targets to what the upscalers
+  // get, R32G32_FLOAT or R16G16_FLOAT [NV: DLSS Programming Guide 310.9.16 3.6.1; DLSS-RR Integration Guide 3.4.6; NRD
+  // NRDDescs.h IN_MV "RG16f+"] (MotionFormat). A host without the row: R16G16_FLOAT, its bridge's before (none of them has
+  // in-draw targets).
+  DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
   // DLAA / DLSS's Debug View: 0 off, 1 the motion NVIDIA gets, 2 the objects' own (aa_dlaa_finish), 3 no camera motion
   // (the objects' alone: aa_dlaa_prepare), 4 the warp error (last frame's input moved along the motion, minus this one's).
   uint32_t debug_view = 0;
@@ -398,6 +403,7 @@ struct UpscalerInput {
   bool square_root = false;
   bool exposure = false;
   uint32_t preset = 0;
+  DXGI_FORMAT motion_format = DXGI_FORMAT_UNKNOWN;  // the bridge's (Settings::motion_format)
 
   bool operator==(const UpscalerInput&) const = default;
 };
@@ -1682,6 +1688,14 @@ inline bool WantsExposure(const Settings& settings) {
              || (settings.method == Method::DLAA && settings.dlaa_preset == upscaler_feed::PRESET_K && !reconstruct));
 }
 
+// The motion textures' format, the in-draw targets', the bridge's and the water's: Settings::motion_format; R16G16_FLOAT
+// under XeSS [Intel: xess_sr_developer_guide_english.md:372, "XeSS-SR accepts motion vectors in the format R16G16_FLOAT"]
+// and with dlaa_bridge::Inputs16Bit.
+inline DXGI_FORMAT MotionFormat(const Settings& settings) {
+  if (settings.method == Method::XESS || dlaa_bridge::Inputs16Bit()) return DXGI_FORMAT_R16G16_FLOAT;
+  return settings.motion_format;
+}
+
 // The set shared with the helper for the frame's settings; false: not available (yet).
 inline bool PrepareBridge(ID3D11Device* device) {
   const auto& settings = runtime.settings;
@@ -1690,7 +1704,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
       settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
       frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend, 0u,
       settings.ray_reconstruction && settings.reflection_distance_hint,
-      {.exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
+      {.motion_format = MotionFormat(settings), .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = 0;
@@ -1786,6 +1800,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       .square_root = upscaler_feed::SquareRootFeed(stage, runtime.settings.dlaa_preset, reconstruct, method == Method::DLAA),
       .exposure = scene_linear && dlaa_bridge::bridge.options.exposure_texture && FramePoints().Known(),
       .preset = runtime.settings.dlaa_preset,
+      .motion_format = dlaa_bridge::bridge.options.motion_format,
   };
   dlaa_bridge::bridge.color_square_root = input.square_root;
   static const bool smaa_reference_corners = [] {
@@ -2570,6 +2585,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   // helper runs (the menus before a battle draw none of it for nothing).
   const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.started));
   object_motion::SetActive(object_motion_on);
+  object_motion::SetDrawnFormat(internal::MotionFormat(settings));
   // Its anti-aliasing gone, nothing bound in the game's draws: its memory back (made again with its next draw; the views'
   // zeros as before its first). Not in SetActive: Shogun 2's DLSS calls that each present.
   if (!object_motion_on && !object_motion::internal::targets_kept.load(std::memory_order_relaxed)
@@ -2953,13 +2969,14 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
       D3D11_TEXTURE2D_DESC desc = {};
       if (target.texture) target.texture->GetDesc(&desc);
       const std::array<uint32_t, 2> size = {bridge.width, bridge.height};
-      if (desc.Width != size[0] || desc.Height != size[1]) {
+      const DXGI_FORMAT format = internal::MotionFormat(runtime.settings);
+      if (desc.Width != size[0] || desc.Height != size[1] || desc.Format != format) {
         target = {};
         if (objects.water_motion_refused != size) {
           ComPtr<ID3D11Device> device;
           native->GetDevice(device.GetAddressOf());
           const D3D11_TEXTURE2D_DESC motion_desc = {.Width = size[0], .Height = size[1], .MipLevels = 1, .ArraySize = 1,
-                                                    .Format = DXGI_FORMAT_R16G16_FLOAT, .SampleDesc = {.Count = 1},
+                                                    .Format = format, .SampleDesc = {.Count = 1},
                                                     .Usage = D3D11_USAGE_DEFAULT,
                                                     .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
           if (FAILED(device->CreateTexture2D(&motion_desc, nullptr, target.texture.GetAddressOf()))

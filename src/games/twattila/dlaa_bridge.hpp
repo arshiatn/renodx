@@ -179,6 +179,9 @@ struct FrameRequest {
 
 // A set's optional textures (Prepare; each made only when asked for).
 struct PrepareOptions {
+  // `bridge.motion`'s and `bridge.fg_motion`'s format: R16G16_FLOAT or R32G32_FLOAT [NV: DLSS Programming Guide 310.9.16
+  // 3.3 and 3.6.1, "RG32_FLOAT or RG16_FLOAT"; DLSS-RR Integration Guide 3.4.6], the helper taking either from the resource.
+  DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
 
@@ -402,6 +405,8 @@ struct Bridge {
   uint32_t texture_failures = 0;
   uint64_t texture_retry_ms = 0;
   std::array<UINT, 2> texture_failed_size = {};
+  // The upscalers' inputs as last logged (Prepare): the motion's and the depth's DXGI_FORMAT, the textures' size.
+  std::array<uint32_t, 4> logged_inputs = {};
 };
 
 static Bridge bridge;
@@ -412,6 +417,22 @@ static Bridge bridge;
 // (RT_SCENE_TRACE_MOTION). None: nothing written, no flag.
 using BeforeTrace = bool (*)(ID3D11DeviceContext* context);
 static std::atomic<BeforeTrace> before_trace = nullptr;
+
+// RENODX_TW_DLSS_INPUTS_16BIT=1 (a test switch for the timing runs, R-2396; unset as players get it): every upscaler input
+// that is 32-bit otherwise at 16 bits: the depth R16_FLOAT (Prepare) and the motion R16G16_FLOAT (the host's
+// PrepareOptions::motion_format: anti_aliasing.hpp MotionFormat). One log line when it is on.
+inline bool Inputs16Bit() {
+  static const bool on = [] {
+    std::array<char, 4> value = {};
+    const DWORD length = GetEnvironmentVariableA("RENODX_TW_DLSS_INPUTS_16BIT", value.data(), static_cast<DWORD>(value.size()));
+    const bool set = std::string_view(value.data(), (length < value.size() ? length : 0)) == "1";
+    if (set) {
+      renodx::utils::log::i("[Total War] Test: RENODX_TW_DLSS_INPUTS_16BIT=1: the upscalers' depth R16_FLOAT, their motion R16G16_FLOAT.");
+    }
+    return set;
+  }();
+  return on;
+}
 
 // The game's GPU's PCI vendor (ReadGpuVendor at the add-on's first present; 0: not known, no DXGI adapter found yet).
 inline std::atomic<uint32_t> gpu_vendor = 0;
@@ -1377,9 +1398,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // [OFFICIAL: sdk-api nf-d3d11-id3d11device-createtexture2d.md:70: no initial data, undefined contents].
   static constexpr std::array<float, 16 * 4> SUN_ZEROS = {};
   const D3D11_SUBRESOURCE_DATA sun_zeros = {.pSysMem = SUN_ZEROS.data(), .SysMemPitch = sizeof(SUN_ZEROS)};
+  assert(options.motion_format == DXGI_FORMAT_R16G16_FLOAT || options.motion_format == DXGI_FORMAT_R32G32_FLOAT);
   const bool made = make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
-                    && make(DXGI_FORMAT_R32_FLOAT, &bridge.depth, &shared.depth)
-                    && make(DXGI_FORMAT_R16G16_FLOAT, &bridge.motion, &shared.motion)
+                    && make((Inputs16Bit() ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT), &bridge.depth, &shared.depth)
+                    && make(options.motion_format, &bridge.motion, &shared.motion)
                     && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output)
                     && (!guides
                         || (make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.diffuse_albedo, &shared.diffuse_albedo)
@@ -1407,7 +1429,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && make_extra()
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
-                    && (!options.fg_motion || make(DXGI_FORMAT_R16G16_FLOAT, &bridge.fg_motion, &shared.fg_motion))
+                    && (!options.fg_motion || make(options.motion_format, &bridge.fg_motion, &shared.fg_motion))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
                             && SUCCEEDED(device->CreateRenderTargetView(bridge.fg_frame.Get(), nullptr, bridge.fg_frame_rtv.GetAddressOf()))
@@ -1474,6 +1496,25 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.rr_extra = rr_extra;
   bridge.options = options;
   bridge.fg_backend = fg_backend;
+  // The upscalers' inputs as made, once a change (R-2396: a run's log says its arm).
+  D3D11_TEXTURE2D_DESC motion_desc = {};
+  D3D11_TEXTURE2D_DESC depth_desc = {};
+  bridge.motion.texture->GetDesc(&motion_desc);
+  bridge.depth.texture->GetDesc(&depth_desc);
+  if (const std::array<uint32_t, 4> inputs = {static_cast<uint32_t>(motion_desc.Format), static_cast<uint32_t>(depth_desc.Format), width, height};
+      std::exchange(bridge.logged_inputs, inputs) != inputs) {
+    const auto name = [](DXGI_FORMAT format) {
+      switch (format) {
+        case DXGI_FORMAT_R32G32_FLOAT: return std::string("R32G32_FLOAT");
+        case DXGI_FORMAT_R16G16_FLOAT: return std::string("R16G16_FLOAT");
+        case DXGI_FORMAT_R32_FLOAT:    return std::string("R32_FLOAT");
+        case DXGI_FORMAT_R16_FLOAT:    return std::string("R16_FLOAT");
+        default:                       return std::format("DXGI format {}", static_cast<int>(format));
+      }
+    };
+    renodx::utils::log::i(std::format("[Total War] Upscaler inputs: motion {}, depth {}, {} x {}.", name(motion_desc.Format),
+                                      name(depth_desc.Format), width, height));
+  }
   return true;
 }
 

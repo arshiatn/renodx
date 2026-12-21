@@ -184,6 +184,7 @@ struct Bindings {
   // Object motion written by the game's own draws and the units' records (object_motion.hpp: the addon reads it at start);
   // null: no such row (Attila: always).
   float* motion_in_draw = nullptr;
+  float* motion_precision = nullptr;  // The motion textures' format (anti_aliasing.hpp Settings::motion_format); null: no such row
   // With path-traced Light Bounce (rt_scene::Sliders::lights_in_bounce, light_ratio: rt_core.hpp Settings'): torch and fire
   // light, or their shadows, from the paths' samples; null: no such rows. A game with Path-Traced GI and the rays' torch
   // shadows binds both to its rt_scene::Sliders.
@@ -761,6 +762,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "Faster with many soldiers. Applies after a restart.",
           .is_global = true,
           .is_visible = more(&more_aa, upscaling),
+      });
+    }
+    if (b.motion_precision != nullptr) {
+      page.Add(new Setting{
+          .key = "AntiAliasingMotionPrecision",
+          .binding = b.motion_precision,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Motion Vector Precision",
+          .section = section,
+          .tooltip = "32-bit: the upscaler gets exact motion, so distant moving detail stays steady.\n"
+                     "16-bit: half the memory for it; distant moving detail can shake slightly.",
+          .labels = {"32-bit", "16-bit"},
+          // XeSS takes 16-bit motion alone (anti_aliasing.hpp MotionFormat).
+          .is_visible = more(&more_aa, [b] { return b.aa->method == 5.f || b.aa->method == 6.f; }),
       });
     }
     if (b.scale_fix_gi_shadow != nullptr) {
