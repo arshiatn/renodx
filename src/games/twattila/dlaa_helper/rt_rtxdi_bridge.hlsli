@@ -300,16 +300,17 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   return (translated < 128u) ? (int)translated : -1;
 }
 
-// The temporal pass's bias ray: from the history's surface, its own stored ray origin (di_origin of the last trace),
-// toward the sample.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility (the previous surface
-// against the previous scene).
-// dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174: this trace's TLAS, not the last's (none is kept): exact
-// for still shapes; a shape that moved since is tested where it is now, RTXDI's "current scene" fallback for that part
-// (review pdi4cr_ S1: from the current surface instead, a permuted history pixel shadowed for the canonical light
-// darkened W by up to 1 / (1 + M) that frame).
+// The temporal pass's bias ray: from the current surface toward the sample in this trace's scene, RTXDI's form where the
+// last trace's scene is not kept [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712; its "transient bias": a
+// history pixel's own shadow is not asked for].
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
+#if defined(CONTROL_DI_BIAS_RAY_PREVIOUS)
+  // Tests only: from the history's surface (its own stored ray origin), the form before R-2379.
   return DiVisible(previous.origin, light_sample.position);
+#else
+  return DiVisible(current.origin, light_sample.position);
+#endif
 }
 
 #include "Rtxdi/DI/ReservoirStorage.hlsli"
