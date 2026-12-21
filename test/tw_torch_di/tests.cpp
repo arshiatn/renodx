@@ -61,6 +61,7 @@
 #include <functional>
 #include <iterator>
 #include <random>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <string>
@@ -184,7 +185,7 @@ ComPtr<ID3D11ShaderResourceView> MakeView(ID3D11Texture2D* texture, DXGI_FORMAT 
   return view;
 }
 
-// A texture's texels as 32-bit words (rows packed; 4 or 16 bytes a texel).
+// A texture's texels as 32-bit words (rows packed; 4, 8 or 16 bytes a texel).
 std::vector<uint32_t> ReadBack(ID3D11Texture2D* texture) {
   D3D11_TEXTURE2D_DESC desc = {};
   texture->GetDesc(&desc);
@@ -192,7 +193,7 @@ std::vector<uint32_t> ReadBack(ID3D11Texture2D* texture) {
   desc.BindFlags = 0;
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   desc.MiscFlags = 0;
-  const UINT texel_bytes = (desc.Format == DXGI_FORMAT_R32G32B32A32_UINT) ? 16 : 4;
+  const UINT texel_bytes = (desc.Format == DXGI_FORMAT_R32G32B32A32_UINT) ? 16 : ((desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 8 : 4);
   ComPtr<ID3D11Texture2D> staging;
   if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return {};
   context->CopyResource(staging.Get(), texture);
@@ -222,6 +223,15 @@ float SmallFloat(uint32_t texel, int channel) {
 float SmallUlp(float value, int channel) {
   const int binade = (value > 0.f) ? std::max(int(std::floor(std::log2(value))), -14) : -14;
   return std::ldexp(1.f, binade - MANTISSA_BITS[channel]);
+}
+
+// A half float's value.
+float HalfFloat(uint16_t bits) {
+  const int exponent = (bits >> 10) & 31;
+  const int mantissa = bits & 1023;
+  const float sign = ((bits & 0x8000u) != 0u) ? -1.f : 1.f;
+  if (exponent == 31) return (mantissa != 0) ? NAN : sign * INFINITY;
+  return sign * ((exponent == 0) ? std::ldexp(float(mantissa), -24) : std::ldexp(float(1024 + mantissa), exponent - 25));
 }
 
 // One frame's inputs: the G-buffer channels 1-3 (BGRA8, typeless so an sRGB view exists for M2), the depth-stencil (the
@@ -681,6 +691,167 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
   return frames;
 }
 
+// B-4, the real-frame gate (run.ps1 -Frame, frame_inputs.py's folder): a recorded night frame's light draw (its channels,
+// depth-stencil, SSAO and constants; the game's own depth copy offered as the host offers it) through the pack, the DI
+// textures the helper itself wrote (its play of a recorded night battle) as the request's result, and the composite into
+// a cleared RGBA16F target. Bar: at every pixel the light added = DI[0] x the game's SSAO sample + DI[1], the planes
+// being the light times the game's surface already (dlaa_bridge.h RT_DI_LIGHTS), within 1 half-float ulp of the exact sum.
+struct FrameCheck {
+  size_t torch_pixels = 0;  // the exact sum not 0
+  size_t slm_pixels = 0;    // DI[0] / DI[1] not 0
+  size_t skin_pixels = 0;
+  size_t over_bar = 0;      // pixels past 1 half ulp (any channel)
+  double max_ulp = 0.;
+  PackCheck pack;
+  bool own_copy = false;
+  uint32_t requested_flags = UINT32_MAX;
+};
+struct RealFrame {
+  Scene scene;
+  std::vector<uint8_t> camera;
+  std::vector<uint16_t> ssao;  // half floats
+  UINT ssao_width = 0;
+  UINT ssao_height = 0;
+  ComPtr<ID3D11Texture2D> depth_copy;
+  std::array<std::vector<uint32_t>, 2> planes;
+};
+
+bool LoadFrame(const std::filesystem::path& folder, RealFrame* frame) {
+  std::ifstream list(folder / "inputs.txt");
+  std::vector<uint32_t> copy_words;
+  int loaded = 0;
+  for (std::string line; std::getline(list, line);) {
+    std::istringstream cells(line);
+    std::string name;
+    UINT width = 0;
+    UINT height = 0;
+    cells >> name >> width >> height;
+    std::ifstream file(folder / (name + ".bin"), std::ios::binary);
+    const std::vector<char> bytes = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const auto words = [&](std::vector<uint32_t>* to) {
+      if (width != W || height != H || bytes.size() != size_t(W) * H * 4) return;
+      to->resize(size_t(W) * H);
+      std::memcpy(to->data(), bytes.data(), bytes.size());
+      ++loaded;
+    };
+    if (name.starts_with("channel_")) words(&frame->scene.channel_words.at(name.back() - '0'));
+    if (name.starts_with("di_light_")) words(&frame->planes.at(name.back() - '0'));
+    if (name == "depth_stencil") words(&frame->scene.depth_words);
+    if (name == "depth_copy") words(&copy_words);
+    if (name == "camera") {
+      frame->camera.assign(bytes.begin(), bytes.end());
+      ++loaded;
+    }
+    if (name == "ssao" && bytes.size() == size_t(width) * height * 2) {
+      frame->ssao_width = width;
+      frame->ssao_height = height;
+      frame->ssao.resize(size_t(width) * height);
+      std::memcpy(frame->ssao.data(), bytes.data(), bytes.size());
+      ++loaded;
+    }
+  }
+  if (loaded != 9 || frame->camera.size() < 29 * 16) return false;  // the camera up to c28
+  Scene& scene = frame->scene;
+  for (size_t channel = 0; channel < scene.channel_views.size(); ++channel) {
+    scene.channel_views[channel] = MakeView(
+        MakeTexture(W, H, DXGI_FORMAT_B8G8R8A8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, scene.channel_words[channel].data(), W * 4).Get(),
+        DXGI_FORMAT_B8G8R8A8_UNORM);
+    if (scene.channel_views[channel] == nullptr) return false;
+  }
+  scene.depth_stencil = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE,
+                                    scene.depth_words.data(), W * 4);
+  const D3D11_DEPTH_STENCIL_VIEW_DESC dsv_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
+                                                  .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D,
+                                                  .Flags = D3D11_DSV_READ_ONLY_DEPTH};
+  if (scene.depth_stencil == nullptr
+      || FAILED(device->CreateDepthStencilView(scene.depth_stencil.Get(), &dsv_desc, scene.depth_stencil_view.GetAddressOf()))) {
+    return false;
+  }
+  scene.depth_view = MakeView(scene.depth_stencil.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+  frame->depth_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, copy_words.data(), W * 4);
+  scene.ssao_view = MakeView(MakeTexture(frame->ssao_width, frame->ssao_height, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE,
+                                         frame->ssao.data(), frame->ssao_width * 2).Get(),
+                             DXGI_FORMAT_R16_FLOAT);
+  return scene.depth_view != nullptr && frame->depth_copy != nullptr && scene.ssao_view != nullptr;
+}
+
+// `shift`: the planes land that many pixels to the right; `swap`: each in the other's texture (the two controls).
+FrameCheck RunFrame(const RealFrame& frame, UINT shift, bool swap) {
+  FrameCheck check;
+  const auto target = MakeTexture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11RenderTargetView> target_view;
+  if (target == nullptr || FAILED(device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf()))) return check;
+  std::array<uint8_t, 64 * 16> camera = {};
+  std::ranges::copy(frame.camera | std::views::take(camera.size()), camera.begin());
+  context->UpdateSubresource(pipeline.camera.Get(), 0, nullptr, camera.data(), 0, 0);
+  context->UpdateSubresource(pipeline.render_scale.Get(), 0, nullptr, std::array<float, 4>{}.data(), 0, 0);
+  std::array<std::vector<uint32_t>, 2> landed;
+  for (size_t plane = 0; plane < landed.size(); ++plane) {
+    landed[plane] = frame.planes[swap ? 1 - plane : plane];
+    std::shift_right(landed[plane].begin(), landed[plane].end(), shift);
+  }
+  Real::State state;
+  BindLightDraw(frame.scene, false, false, W, H);
+  context->OMSetRenderTargets(1, target_view.GetAddressOf(), frame.scene.depth_stencil_view.Get());
+  ClearTarget(target_view.Get());
+  ClearSurface();
+  marks.clear();
+  Real::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H,
+                      .stencil_copy = frame.depth_copy.Get(), .stencil_copy_of = frame.scene.depth_stencil.Get()},
+             Views<Real>(), [&](uint32_t di_flags) {
+               check.requested_flags = di_flags;
+               for (size_t plane = 0; plane < landed.size(); ++plane) {
+                 context->UpdateSubresource(pipeline.di[plane].Get(), 0, nullptr, landed[plane].data(), W * 4, 0);
+               }
+               return true;
+             });
+  check.own_copy = marks.find("rt_di_depth_copy") != std::string::npos;
+  check.pack = CheckPack(frame.scene, ReadBack(pipeline.surface.Get()), W, H);
+  const std::vector<uint32_t> light = ReadBack(target.Get());
+  // The SSAO's bilinear sample at the pixel's centre (s0 linear, clamped), its place from the game's own constants.
+  const auto constant = [&](size_t index) {
+    float value = 0.f;
+    std::memcpy(&value, frame.camera.data() + index * 4, sizeof(value));
+    return double(value);
+  };
+  const auto place = [&](size_t pixel, size_t axis, UINT size) {
+    const double at = (constant(28 * 4) + double(pixel) + 0.5) * constant(27 * 4 + 2 + axis) * size - 0.5;
+    const double steps = std::round(at * 256.);  // D3D11.3 7.18.8: 8 bits of fraction
+    return std::pair{std::floor(steps / 256.), steps / 256. - std::floor(steps / 256.)};
+  };
+  for (size_t y = 0; y < H; ++y) {
+    const auto [row, row_part] = place(y, 1, frame.ssao_height);
+    for (size_t x = 0; x < W; ++x) {
+      const size_t pixel = y * W + x;
+      const uint32_t slm = frame.planes[0][pixel];
+      const uint32_t skin = frame.planes[1][pixel];
+      const auto [column, column_part] = place(x, 0, frame.ssao_width);
+      const auto texel = [&](double at_x, double at_y) {
+        const auto tx = static_cast<size_t>(std::clamp(at_x, 0., frame.ssao_width - 1.));
+        const auto ty = static_cast<size_t>(std::clamp(at_y, 0., frame.ssao_height - 1.));
+        return double(HalfFloat(frame.ssao[ty * frame.ssao_width + tx]));
+      };
+      const double ssao = (texel(column, row) * (1. - column_part) + texel(column + 1., row) * column_part) * (1. - row_part)
+                          + (texel(column, row + 1.) * (1. - column_part) + texel(column + 1., row + 1.) * column_part) * row_part;
+      bool lit = false;
+      double worst = 0.;
+      for (int channel = 0; channel < 3; ++channel) {
+        const double exact = double(SmallFloat(slm, channel)) * ssao + double(SmallFloat(skin, channel));
+        const auto got = HalfFloat(static_cast<uint16_t>(light[pixel * 2 + channel / 2] >> ((channel % 2) * 16)));
+        const int binade = (exact > 0.) ? std::max(int(std::floor(std::log2(exact))), -14) : -14;
+        lit = lit || exact > 0.;
+        worst = std::max(worst, std::abs(double(got) - exact) / std::ldexp(1., binade - 10));
+      }
+      check.torch_pixels += lit ? 1 : 0;
+      check.slm_pixels += (slm != 0u) ? 1 : 0;
+      check.skin_pixels += (skin != 0u) ? 1 : 0;
+      check.over_bar += (worst > 1.) ? 1 : 0;
+      check.max_ulp = std::max(check.max_ulp, worst);
+    }
+  }
+  return check;
+}
+
 std::vector<uint32_t> ParseHashes(const std::filesystem::path& readme, bool want_lowdef, bool want_slm_highdef) {
   std::ifstream file(readme);
   std::vector<uint32_t> hashes;
@@ -705,7 +876,7 @@ std::vector<uint32_t> ParseHashes(const std::filesystem::path& readme, bool want
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <the dump's cso folder>\n");
+    std::printf("usage: tests.exe <repository> <the dump's cso folder> [<frame_inputs.py's folder>]\n");
     return 2;
   }
   const std::filesystem::path repository = argv[1];
@@ -844,6 +1015,26 @@ int main(int argc, char** argv) {
       }
     };
   };
+
+  // B-4: a real frame (run.ps1 -Frame); its controls.
+  if (argc > 3) {
+    RealFrame frame;
+    if (!LoadFrame(argv[3], &frame)) return setup_failed("the real frame's inputs");
+    const auto text = [](const FrameCheck& check) {
+      return Format("%zu of %zu torch pixels past 1 half ulp, max %.3f ulp; DI[0] %zu pixels, DI[1] %zu; pack: %zu wrong words, stencil & 3 = 0 / 1 / 2 / 3: %zu / %zu / %zu / %zu, own depth copy %d, request 0x%X",
+                    check.over_bar, check.torch_pixels, check.max_ulp, check.slm_pixels, check.skin_pixels, check.pack.wrong, check.pack.models[0],
+                    check.pack.models[1], check.pack.models[2], check.pack.models[3], check.own_copy ? 1 : 0, check.requested_flags);
+    };
+    const FrameCheck real = RunFrame(frame, 0, false);
+    gate("B-4 a real night frame: the light added = DI[0] x SSAO + DI[1]",
+         real.over_bar == 0 && real.torch_pixels >= 10000 && real.slm_pixels > 0 && real.skin_pixels > 0 && real.pack.wrong == 0 && !real.own_copy
+             && real.requested_flags == twattila::dlaa_bridge::RT_DI_LIGHTS,
+         text(real));
+    const FrameCheck shifted = RunFrame(frame, 1, false);
+    control("the DI planes one pixel to the right (B-4)", shifted.over_bar * 100 >= shifted.torch_pixels && shifted.torch_pixels > 0, text(shifted));
+    const FrameCheck swapped = RunFrame(frame, 0, true);
+    control("the DI planes swapped (B-4)", swapped.over_bar * 100 >= swapped.torch_pixels && swapped.torch_pixels > 0, text(swapped));
+  }
 
   // W-S1: the pack, at the two render rects; its controls at 3840 x 2160.
   {
