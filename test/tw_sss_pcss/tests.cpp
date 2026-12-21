@@ -5,25 +5,32 @@
 
 // Softer Away from the Caster in Fernando 2005's whole form (twattila/sss_soft_pcss.cs_5_0.hlsl: sss_soft.hlsli under
 // SSS_SOFT_PCSS) on WARP at 3840 x 2160, with the build's bytes (run.ps1's fxc csos), against the paper's three steps written
-// here on the CPU (in the light's space on the receiver's plane, as the shader) and against a supersampled truth: 256 rays
+// here on the CPU (in the light's view on the receiver's plane, as the shader) and against a supersampled truth: 256 rays
 // over the sun's disk a pixel. The camera (b0, Attila's camera_VS_PS) and the sun (b1, lighting_VS_PS) as the game's.
-// tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <sss_soft.hlsli> <out folder>
-// The scenes, ray-traced on the CPU: a ground plane, a camera 2 m above it looking 25 degrees down (60 degrees high), boxes;
-// the pass's inputs as an ideal march gives them (sss_bend.cs_5_0.hlsl:163-175): the occlusion 0 / 1 (the ray to the sun's
-// centre blocked), the penumbra radius = the first blocker's distance x tan(half the disk) x 0.5 H P11 / z, the cap 32 px.
+// tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder>
+// The scenes, ray-traced on the CPU: a ground plane, a camera 2 m above it (60 degrees high), boxes; the pass's inputs as
+// an ideal march gives them (sss_bend.cs_5_0.hlsl:163-175): the occlusion 0 / 1 (the ray to the sun's centre blocked), the
+// penumbra radius = the first blocker's distance x tan(half the disk) x 0.5 H P11 / z, the cap 32 px.
 // P a plank 1 m above the ground (one gap), L a 2.5 m pole (contact hardening), B a box, a pole and a step (surfaces apart),
-// E a wall cut by the screen's left edge. Each at a 2.0 and a 0.5 degree sun, Softness 0 and 2 px.
-// Bars (written before any data: S\coord_1218\next_wave_1220\L8\bars.md):
+// E a wall cut by the screen's left edge. Each at a 2.0 and a 0.5 degree sun, Softness 0 and 2 px, under three suns (S40
+// the first round's, 39.5 degrees up from the left; S88 a high sun, the light view's second up axis; S5 a back-lit grazing
+// sun ahead of the camera) and three cameras (C0 yaw 0 pitch 25, the first round's; C1 yaw -15 pitch 25; C2 yaw -10
+// pitch 40).
+// Bars (written before any data: S\coord_1218\next_wave_1220\L8\bars.md and fix_round.md):
 // B1 the disks: 36 and 64 points in the unit disk, the first (0, 0), min distance >= 0.25 and >= 0.18.
+// R1 the light view's axes (basis.cso: the shipped pass with an entry that writes them) mapped back to world with each
+//    pose's view = the CPU's lookAt axes within 1e-5, suns 40 / 60 / 70 / 88 degrees x 8 yaws x pitch 25 / 45;
+//    R1c CONTROL (must fail R1): basis_control.cso, the same entry on 50a59ee90's files.
 // B2 the GPU's output = the CPU's three steps within 1 code on >= 99.9 % of the pixels and <= 16 codes everywhere;
 //    B2c CONTROL (must fail B2): sss_soft.cs_5_0.hlsl (the form before) against the same steps.
 // B3 Softness 0, no same-surface tap with a caster: the march's own code, bit for bit.
 // B4 2.0 degrees, Softness 0: penumbra pixels (0.05 < v < 0.95) of the pass / of the truth in [0.6, 1.6] each scene.
 // B5 Softness 0: the mean |v - truth| over the pixels where the truth, the pass or the form before is in (0.02, 0.98):
 //    below the march's own (hard) and at most 1.10 x the form before's, each scene and disk.
+//    B4 and B5 are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else printed "not judged".
 // B6 the same bytes from two dispatches.
-// B8 scene L, 2.0 degrees, Softness 0: more penumbra pixels in the shadow's far half (from the pole's foot) than in its near
-//    half, in the pass and in the truth.
+// B8 S40, scene L, 2.0 degrees, Softness 0: more penumbra pixels in the shadow's far half (from the pole's foot) than in
+//    its near half, in the pass and in the truth.
 // (B7, the other add-ons' bytes, is run.ps1's byte gate.)
 // --time (run.ps1 -Step time, the quiet window's job): both passes' GPU time on the hardware GPU at 4K, reported, no bar;
 // --time-dry: its dry run on WARP.
@@ -82,6 +89,7 @@ void Check(bool passed, const char* bar, const std::string& detail) {
 }
 
 Vector Add(const Vector& a, const Vector& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
+Vector Sub(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 Vector Scale(const Vector& a, float s) { return {a[0] * s, a[1] * s, a[2] * s}; }
 float Dot(const Vector& a, const Vector& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 Vector Normalize(const Vector& a) { return Scale(a, 1.f / std::sqrt(Dot(a, a))); }
@@ -99,15 +107,70 @@ struct Scene {
   std::vector<Box> boxes;
 };
 
-// The camera: 2 m above the ground, 25 degrees down; view space x right, y up, z forward (the depth).
-const Vector EYE = {0.f, 2.f, 0.f};
-const Vector FORWARD = {0.f, -std::sin(25.f * PI / 180.f), std::cos(25.f * PI / 180.f)};
-const Vector UP = {0.f, std::cos(25.f * PI / 180.f), std::sin(25.f * PI / 180.f)};
-const Vector RIGHT = {1.f, 0.f, 0.f};
+// HLSL's mul(row vector, matrix); a matrix [row][column].
+using Matrix = std::array<std::array<float, 4>, 4>;
+
+std::array<float, 4> Mul(const std::array<float, 4>& vector, const Matrix& matrix) {
+  std::array<float, 4> out = {};
+  for (int column = 0; column < 4; ++column) {
+    out[column] = vector[0] * matrix[0][column] + vector[1] * matrix[1][column] + vector[2] * matrix[2][column] + vector[3] * matrix[3][column];
+  }
+  return out;
+}
+
 const float P11 = 1.f / std::tan(30.f * PI / 180.f);
 const float P00 = P11 * float(HEIGHT) / float(WIDTH);
-// Toward the sun: 40 degrees up, the shadows to the right and a little away.
+// The camera in Attila's camera_VS_PS (projection c5, view_projection c9, inv_projection c17): left-handed, the depth
+// A + DEPTH_SLOPE / z = A - NEAR x FAR / ((FAR - NEAR) z) as Trace writes it.
+constexpr float DEPTH_SLOPE = -NEAR_PLANE * FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+const Matrix PROJECTION = {{{P00, 0.f, 0.f, 0.f}, {0.f, P11, 0.f, 0.f}, {0.f, 0.f, DEPTH_AT_INFINITY, 1.f}, {0.f, 0.f, DEPTH_SLOPE, 0.f}}};
+const Matrix INVERSE_PROJECTION = {
+    {{1.f / P00, 0.f, 0.f, 0.f}, {0.f, 1.f / P11, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f / DEPTH_SLOPE}, {0.f, 0.f, 1.f, -DEPTH_AT_INFINITY / DEPTH_SLOPE}}};
+
+// A camera 2 m above the ground, turned `yaw` degrees right and `pitch` down; view space x right, y up, z forward (the
+// depth); its view x projection.
+struct Pose {
+  const char* name;
+  Vector eye;
+  Vector right;
+  Vector up;
+  Vector forward;
+  Matrix view_projection;
+};
+
+Pose MakePose(const char* name, float yaw, float pitch) {
+  Pose pose = {.name = name, .eye = {0.f, 2.f, 0.f}};
+  const float yaw_radians = yaw * PI / 180.f;
+  const float pitch_radians = pitch * PI / 180.f;
+  pose.forward = {std::sin(yaw_radians) * std::cos(pitch_radians), -std::sin(pitch_radians), std::cos(yaw_radians) * std::cos(pitch_radians)};
+  pose.right = {std::cos(yaw_radians), 0.f, -std::sin(yaw_radians)};
+  pose.up = Cross(pose.forward, pose.right);
+  const Matrix view = {{{pose.right[0], pose.up[0], pose.forward[0], 0.f},
+                        {pose.right[1], pose.up[1], pose.forward[1], 0.f},
+                        {pose.right[2], pose.up[2], pose.forward[2], 0.f},
+                        {-Dot(pose.eye, pose.right), -Dot(pose.eye, pose.up), -Dot(pose.eye, pose.forward), 1.f}}};
+  for (int row = 0; row < 4; ++row) pose.view_projection[row] = Mul(view[row], PROJECTION);
+  return pose;
+}
+
+// Toward the sun. S40: 39.5 degrees up, the shadows to the right and a little away (the first round's).
 const Vector SUN = Normalize({-0.766f, 0.643f, -0.15f});
+
+// A sun `elevation` degrees up at S40's azimuth.
+Vector SunAt(float elevation) {
+  const float length = std::hypot(SUN[0], SUN[2]);
+  const float radians = elevation * PI / 180.f;
+  return {std::cos(radians) * SUN[0] / length, std::sin(radians), std::cos(radians) * SUN[2] / length};
+}
+
+// The light's view as the shader builds it (sss_soft.hlsli SssSoftReceiverAt): a left-handed lookAt of the travel (-sun),
+// up = world y, world z within 2.6 degrees of the zenith; world space.
+std::array<Vector, 2> LightAxes(const Vector& sun) {
+  const Vector travel = {-sun[0], -sun[1], -sun[2]};
+  const Vector across = Normalize(Cross((std::fabs(travel[1]) < 0.999f) ? Vector{0.f, 1.f, 0.f} : Vector{0.f, 0.f, 1.f}, travel));
+  return {across, Cross(travel, across)};
+}
+
 // The pole of scene L: its foot's centre and its height (B8).
 constexpr float POLE_X = 0.f;
 constexpr float POLE_Z = 7.f;
@@ -178,19 +241,19 @@ void ParallelRows(const Work& work) {
 }
 
 // `truth`: the supersampled truth too (the timing needs only the pass's inputs).
-Frame Trace(const Scene& scene, float disk_degrees, bool truth) {
+Frame Trace(const Scene& scene, const Pose& pose, const Vector& sun, float disk_degrees, bool truth) {
   const size_t pixels = size_t(WIDTH) * HEIGHT;
   Frame frame = {.depth = std::vector<float>(pixels, 1.f), .occlusion = std::vector<uint8_t>(pixels, 0),
                  .penumbra = std::vector<uint16_t>(pixels, 0), .truth = std::vector<float>(pixels, 0.f),
                  .surface = std::vector<uint8_t>(pixels, 0), .ground = std::vector<Point>(pixels, Point{0.f, 0.f})};
   const float tan_half = std::tan(0.5f * disk_degrees * PI / 180.f);
-  const Vector across = Normalize(Cross(SUN, {0.f, 0.f, 1.f}));
-  const Vector along = Cross(SUN, across);
+  const Vector across = Normalize(Cross(sun, (std::fabs(sun[2]) < 0.9f) ? Vector{0.f, 0.f, 1.f} : Vector{1.f, 0.f, 0.f}));
+  const Vector along = Cross(sun, across);
   std::vector<Vector> rays;
   for (int j = 0; j < TRUTH_SIDE; ++j) {
     for (int i = 0; i < TRUTH_SIDE; ++i) {
       const Point disk = Concentric((i + 0.5f) / TRUTH_SIDE, (j + 0.5f) / TRUTH_SIDE);
-      rays.push_back(Normalize(Add(SUN, Add(Scale(across, tan_half * disk[0]), Scale(along, tan_half * disk[1])))));
+      rays.push_back(Normalize(Add(sun, Add(Scale(across, tan_half * disk[0]), Scale(along, tan_half * disk[1])))));
     }
   }
   ParallelRows([&](int y) {
@@ -198,14 +261,14 @@ Frame Trace(const Scene& scene, float disk_degrees, bool truth) {
       const size_t index = size_t(y) * WIDTH + x;
       const float ndc_x = (x + 0.5f) / WIDTH * 2.f - 1.f;
       const float ndc_y = 1.f - (y + 0.5f) / HEIGHT * 2.f;
-      // Its view depth is the ray's parameter (FORWARD's part 1).
-      const Vector direction = Add(Add(Scale(RIGHT, ndc_x / P00), Scale(UP, ndc_y / P11)), FORWARD);
+      // Its view depth is the ray's parameter (the forward axis' part 1).
+      const Vector direction = Add(Add(Scale(pose.right, ndc_x / P00), Scale(pose.up, ndc_y / P11)), pose.forward);
       const Vector inverse = {1.f / direction[0], 1.f / direction[1], 1.f / direction[2]};
-      float view_z = (direction[1] < 0.f) ? (-EYE[1] / direction[1]) : INF;
+      float view_z = (direction[1] < 0.f) ? (-pose.eye[1] / direction[1]) : INF;
       Vector normal = {0.f, 1.f, 0.f};
       for (const Box& box : scene.boxes) {
         int face = 0;
-        const float t = HitBox(box, EYE, inverse, 0.f, &face);
+        const float t = HitBox(box, pose.eye, inverse, 0.f, &face);
         if (t < view_z) {
           view_z = t;
           normal = {0.f, 0.f, 0.f};
@@ -213,12 +276,12 @@ Frame Trace(const Scene& scene, float disk_degrees, bool truth) {
         }
       }
       if (view_z == INF || view_z > 0.9f * FAR_PLANE) continue;
-      const Vector position = Add(EYE, Scale(direction, view_z));
+      const Vector position = Add(pose.eye, Scale(direction, view_z));
       const Vector origin = Add(position, Scale(normal, 1e-3f));
       frame.depth[index] = DEPTH_AT_INFINITY - NEAR_PLANE * FAR_PLANE / ((FAR_PLANE - NEAR_PLANE) * view_z);
       frame.surface[index] = 1;
       frame.ground[index] = {position[0], position[2]};
-      const float blocker = FirstBlocker(scene, origin, SUN);
+      const float blocker = FirstBlocker(scene, origin, sun);
       if (blocker != INF) {
         frame.occlusion[index] = 255;
         const float radius = blocker * tan_half * 0.5f * HEIGHT * P11 / view_z;
@@ -248,40 +311,15 @@ std::vector<Point> ReadDisk(const std::string& text, const char* name) {
   return points;
 }
 
-float SurfaceDistance(float depth) { return 1.f / std::max(std::fabs(DEPTH_AT_INFINITY - std::fabs(depth)), 9.999091e-8f); }
-
 uint8_t Unorm8(float value) { return uint8_t(std::nearbyint(std::clamp(value, 0.f, 1.f) * 255.f)); }
 
-// HLSL's mul(row vector, matrix); a matrix [row][column].
-using Matrix = std::array<std::array<float, 4>, 4>;
-
-std::array<float, 4> Mul(const std::array<float, 4>& vector, const Matrix& matrix) {
-  std::array<float, 4> out = {};
-  for (int column = 0; column < 4; ++column) {
-    out[column] = vector[0] * matrix[0][column] + vector[1] * matrix[1][column] + vector[2] * matrix[2][column] + vector[3] * matrix[3][column];
-  }
-  return out;
+// A world direction in view space as the shader maps it (w 0 through view_projection, then inv_projection), normalized.
+Vector ToView(const Vector& direction, const Pose& pose) {
+  const std::array<float, 4> view = Mul(Mul({direction[0], direction[1], direction[2], 0.f}, pose.view_projection), INVERSE_PROJECTION);
+  return Normalize({view[0], view[1], view[2]});
 }
 
-// The camera in Attila's camera_VS_PS (projection c5, view_projection c9, inv_projection c17): left-handed, the depth
-// A + DEPTH_SLOPE / z = A - NEAR x FAR / ((FAR - NEAR) z) as Trace writes it.
-constexpr float DEPTH_SLOPE = -NEAR_PLANE * FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
-const Matrix PROJECTION = {{{P00, 0.f, 0.f, 0.f}, {0.f, P11, 0.f, 0.f}, {0.f, 0.f, DEPTH_AT_INFINITY, 1.f}, {0.f, 0.f, DEPTH_SLOPE, 0.f}}};
-const Matrix INVERSE_PROJECTION = {
-    {{1.f / P00, 0.f, 0.f, 0.f}, {0.f, 1.f / P11, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f / DEPTH_SLOPE}, {0.f, 0.f, 1.f, -DEPTH_AT_INFINITY / DEPTH_SLOPE}}};
-const Matrix VIEW_PROJECTION = [] {
-  const Matrix view = {{{RIGHT[0], UP[0], FORWARD[0], 0.f},
-                        {RIGHT[1], UP[1], FORWARD[1], 0.f},
-                        {RIGHT[2], UP[2], FORWARD[2], 0.f},
-                        {-Dot(EYE, RIGHT), -Dot(EYE, UP), -Dot(EYE, FORWARD), 1.f}}};
-  Matrix product = {};
-  for (int row = 0; row < 4; ++row) product[row] = Mul(view[row], PROJECTION);
-  return product;
-}();
-
-Vector Sub(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
-
-// sss_view.hlsli's ViewPosition and ViewNormal, sss_soft.hlsli's SssSoftScreen.
+// sss_view.hlsli's ViewPosition and ViewNormal, sss_soft.hlsli's SssSoftScreen and SssSoftUnit.
 Vector ViewPosition(const Frame& frame, int x, int y) {
   const float u = (float(x) + 0.5f) / float(WIDTH);
   const float v = (float(y) + 0.5f) / float(HEIGHT);
@@ -307,77 +345,98 @@ Point Screen(const Vector& position) {
   return {clip[0] / clip[3] * 0.5f * float(WIDTH), clip[1] / clip[3] * -0.5f * float(HEIGHT)};
 }
 
-// Fernando 2005 section 3 as the paper's shader and NVIDIA's whitepaper write it, in the light's space on the receiver's
-// plane (sss_soft.hlsli's steps, in its order): step 1 the blockers (disk points across the light, moved along it onto the
-// receiver's plane; a tap on that plane with a caster) within the search disk and their average (the receiver's depth less
-// the blocker's), step 2 the penumbra it gives at the receiver (at least Softness), step 3 the PCF over the filter disk
-// the same way, taps weighed the same; no blocker: no filter. `no_blocker` marks the pixels with none.
-std::vector<uint8_t> Model(const Frame& frame, const std::vector<Point>& search, const std::vector<Point>& filter,
-                           float softness, float disk_degrees, std::vector<uint8_t>* no_blocker) {
+float Unit(const Vector& position) { return std::fabs(position[2]) / (0.5f * float(HEIGHT) * P11); }
+
+// NRD's ComputeNonExponentialWeight: SmoothStep(1, 0, x).
+float SmoothStepDown(float x) {
+  const float t = std::clamp(1.f - x, 0.f, 1.f);
+  return t * t * (3.f - 2.f * t);
+}
+
+// Fernando 2005 section 3 as the paper's shader and NVIDIA's whitepaper write it, in the light's view on the receiver's
+// plane (sss_soft.hlsli's steps, in its order): step 1 the blockers (disk points across the light, moved along it onto
+// the receiver's plane; a tap whose caster lies nearer the light than the receiver) within the search disk and their
+// average (the receiver's depth less the blocker's), step 2 the penumbra it gives at the receiver (at least Softness),
+// step 3 the PCF over the filter disk the same way; each tap weighted by NRD's geometry weight against the receiver's
+// plane (0 behind the camera); no blocker: no filter. `no_blocker` marks the pixels with none, `behind` counts the taps
+// whose plane point lies behind the camera.
+std::vector<uint8_t> Model(const Frame& frame, const Pose& pose, const Vector& sun, const std::vector<Point>& search, const std::vector<Point>& filter,
+                           float softness, float disk_degrees, std::vector<uint8_t>* no_blocker, std::vector<uint8_t>* grazed, size_t* behind) {
   std::vector<uint8_t> out(frame.depth.size());
   no_blocker->assign(frame.depth.size(), 0);
+  grazed->assign(frame.depth.size(), 0);
+  const float sine = std::sin(0.5f * disk_degrees * PI / 180.f);
+  std::atomic<size_t> behind_taps = 0;
   const float tangent = std::tan(0.5f * disk_degrees * PI / 180.f);
-  const std::array<float, 4> light_clip = Mul({SUN[0], SUN[1], SUN[2], 0.f}, VIEW_PROJECTION);
-  const std::array<float, 4> light_view = Mul(light_clip, INVERSE_PROJECTION);
-  const Vector light = Normalize({light_view[0], light_view[1], light_view[2]});
-  const Vector across = Normalize(Cross(light, (std::fabs(light[1]) < 0.9f) ? Vector{0.f, 1.f, 0.f} : Vector{1.f, 0.f, 0.f}));
-  const Vector along = Cross(light, across);
+  const std::array<Vector, 2> axes = LightAxes(sun);
+  const Vector light = ToView(sun, pose);
+  const Vector across = ToView(axes[0], pose);
+  const Vector along = ToView(axes[1], pose);
   ParallelRows([&](int y) {
+    size_t row_behind = 0;
     for (int x = 0; x < WIDTH; ++x) {
       const size_t index = size_t(y) * WIDTH + x;
       const Vector position = ViewPosition(frame, x, y);
-      const float distance = SurfaceDistance(frame.depth[index]);
       const Vector normal = ViewNormal(frame, x, y, position);
       const float facing = Dot(normal, light);
-      const float unit = std::fabs(position[2]) / (0.5f * float(HEIGHT) * P11);
+      (*grazed)[index] = (std::fabs(facing) < sine) ? 1 : 0;
+      const float unit = Unit(position);
+      const float plane_scale = 1.f / (0.02f * float(std::min(WIDTH, HEIGHT)) * unit);
+      const float plane_offset = -(Dot(normal, position) * plane_scale);
       const Point screen = Screen(position);
-      // A disk point of `radius` view units: its pixel's index, the plane's distance there and how much farther from the
-      // light the plane lies there.
-      const auto plane_tap = [&](const Point& disk, float radius, float* plane_distance, float* farther) {
+      // A disk point of `radius` view units: its pixel's index, the view position of the surface there and its weight.
+      const auto plane_tap = [&](const Point& disk, float radius, Vector* surface, float* weight) {
         const Vector offset = Scale(Add(Scale(across, disk[0]), Scale(along, disk[1])), radius);
-        *farther = Dot(normal, offset) / facing;
-        const Vector on_plane = Sub(Add(position, offset), Scale(light, *farther));
-        *plane_distance = distance * std::fabs(on_plane[2]) / std::fabs(position[2]);
-        const Point at = Screen(on_plane);
-        const int tap_x = std::clamp(x + int(std::nearbyint(at[0] - screen[0])), 0, WIDTH - 1);
-        const int tap_y = std::clamp(y + int(std::nearbyint(at[1] - screen[1])), 0, HEIGHT - 1);
+        const Vector on_plane = Sub(Add(position, offset), Scale(light, Dot(normal, offset) / facing));
+        int tap_x = x;
+        int tap_y = y;
+        const bool ahead = on_plane[2] * position[2] > 0.f;
+        if (ahead) {
+          const Point at = Screen(on_plane);
+          tap_x = std::clamp(x + int(std::nearbyint(std::clamp(at[0] - screen[0], -float(WIDTH), float(WIDTH)))), 0, WIDTH - 1);
+          tap_y = std::clamp(y + int(std::nearbyint(std::clamp(at[1] - screen[1], -float(HEIGHT), float(HEIGHT)))), 0, HEIGHT - 1);
+        } else {
+          ++row_behind;
+        }
+        *surface = ViewPosition(frame, tap_x, tap_y);
+        *weight = ahead ? SmoothStepDown(std::fabs(Dot(normal, *surface) * plane_scale + plane_offset)) : 0.f;
         return size_t(tap_y) * WIDTH + tap_x;
       };
       float sum = 0.f;
-      float blockers = 0.f;
-      if (facing > 1e-3f) {
+      float weights = 0.f;
+      if (std::fabs(facing) > 1e-3f) {
         for (const Point& disk : search) {
-          float plane_distance = 0.f;
-          float farther = 0.f;
-          const size_t tap = plane_tap(disk, SOFT_RADIUS * unit, &plane_distance, &farther);
+          Vector surface = {};
+          float weight = 0.f;
+          const size_t tap = plane_tap(disk, SOFT_RADIUS * unit, &surface, &weight);
           const float tap_radius = DirectX::PackedVector::XMConvertHalfToFloat(frame.penumbra[tap]);
-          const float tap_distance = SurfaceDistance(frame.depth[tap]);
-          if (tap_radius > 0.f && std::fabs(tap_distance - plane_distance) <= 0.02f * plane_distance) {
-            sum += tap_radius * unit * tap_distance / distance - farther * tangent;
-            blockers += 1.f;
+          const float blocker = tap_radius * Unit(surface) - Dot(Sub(position, surface), light) * tangent;
+          if (tap_radius > 0.f && blocker > 0.f) {
+            sum += weight * blocker;
+            weights += weight;
           }
         }
       }
-      (*no_blocker)[index] = (blockers == 0.f) ? 1 : 0;
-      const float radius = std::max((blockers > 0.f) ? std::max(sum / blockers, 0.f) / unit : 0.f, softness);
-      if (!(radius > 0.f && facing > 1e-3f)) {
+      (*no_blocker)[index] = (weights > 0.f) ? 0 : 1;
+      const float radius = std::max((weights > 0.f) ? sum / weights / unit : 0.f, softness);
+      if (!(radius > 0.f && std::fabs(facing) > 1e-3f)) {
         out[index] = frame.occlusion[index];
         continue;
       }
       float occlusion = 0.f;
-      float taps = 0.f;
+      float filter_weights = 0.f;
       for (const Point& disk : filter) {
-        float plane_distance = 0.f;
-        float farther = 0.f;
-        const size_t tap = plane_tap(disk, radius * unit, &plane_distance, &farther);
-        if (std::fabs(SurfaceDistance(frame.depth[tap]) - plane_distance) <= 0.02f * plane_distance) {
-          occlusion += frame.occlusion[tap] / 255.f;
-          taps += 1.f;
-        }
+        Vector surface = {};
+        float weight = 0.f;
+        const size_t tap = plane_tap(disk, radius * unit, &surface, &weight);
+        occlusion += weight * (frame.occlusion[tap] / 255.f);
+        filter_weights += weight;
       }
-      out[index] = Unorm8(occlusion / taps);
+      out[index] = Unorm8(occlusion / filter_weights);
     }
+    behind_taps += row_behind;
   });
+  *behind = behind_taps;
   return out;
 }
 
@@ -416,6 +475,27 @@ ComPtr<ID3D11Buffer> Constants(const Gpu& gpu, const void* data, UINT size) {
   return buffer;
 }
 
+// camera_VS_PS (HLSL's column-major matrices: register c + k holds column k): projection c5, view_projection c9,
+// inv_projection c17.
+ComPtr<ID3D11Buffer> CameraConstants(const Gpu& gpu, const Pose& pose) {
+  std::array<float, 21 * 4> camera = {};
+  for (const auto& [first, matrix] : {std::pair{5, &PROJECTION}, std::pair{9, &pose.view_projection}, std::pair{17, &INVERSE_PROJECTION}}) {
+    for (int column = 0; column < 4; ++column) {
+      for (int row = 0; row < 4; ++row) camera[size_t(first + column) * 4 + row] = (*matrix)[row][column];
+    }
+  }
+  return Constants(gpu, camera.data(), sizeof(camera));
+}
+
+// lighting_VS_PS: the sun's travel direction at its float 1 (Attila's c0.y; sss_settings' sun_direction 1).
+ComPtr<ID3D11Buffer> LightingConstants(const Gpu& gpu, const Vector& sun) {
+  std::array<float, 16> lighting = {};
+  lighting[1] = -sun[0];
+  lighting[2] = -sun[1];
+  lighting[3] = -sun[2];
+  return Constants(gpu, lighting.data(), sizeof(lighting));
+}
+
 // A frame's inputs on the GPU with sss_soft.cs_5_0.hlsl's bindings (t0 depth, t1 occlusion, t2 penumbra, t3 sss_setup's
 // parameters, u0 the output, b0 camera_VS_PS, b1 lighting_VS_PS, b2 sss_settings, b4 sss_extended) and the output's
 // read-back copy.
@@ -430,7 +510,7 @@ struct Inputs {
   ComPtr<ID3D11UnorderedAccessView> out_view;
 };
 
-Inputs Upload(const Gpu& gpu, const Frame& frame, float disk_degrees, float softness) {
+Inputs Upload(const Gpu& gpu, const Frame& frame, const Pose& pose, const Vector& sun, float disk_degrees, float softness) {
   Inputs inputs;
   inputs.views[0] = Texture(gpu, DXGI_FORMAT_R32_FLOAT, frame.depth.data(), WIDTH * 4);
   inputs.views[1] = Texture(gpu, DXGI_FORMAT_R8_UNORM, frame.occlusion.data(), WIDTH);
@@ -440,21 +520,8 @@ Inputs Upload(const Gpu& gpu, const Frame& frame, float disk_degrees, float soft
                                              .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16};
   const D3D11_SUBRESOURCE_DATA parameters_data = {.pSysMem = parameters.data()};
   ComPtr<ID3D11Buffer> parameters_buffer;
-  // camera_VS_PS (HLSL's column-major matrices: register c + k holds column k): projection c5, view_projection c9,
-  // inv_projection c17.
-  std::array<float, 21 * 4> camera = {};
-  for (const auto& [first, matrix] : {std::pair{5, &PROJECTION}, std::pair{9, &VIEW_PROJECTION}, std::pair{17, &INVERSE_PROJECTION}}) {
-    for (int column = 0; column < 4; ++column) {
-      for (int row = 0; row < 4; ++row) camera[size_t(first + column) * 4 + row] = (*matrix)[row][column];
-    }
-  }
-  // lighting_VS_PS: the sun's travel direction at its float 1 (Attila's c0.y; sss_settings' sun_direction 1).
-  std::array<float, 16> lighting = {};
-  lighting[1] = -SUN[0];
-  lighting[2] = -SUN[1];
-  lighting[3] = -SUN[2];
-  inputs.camera = Constants(gpu, camera.data(), sizeof(camera));
-  inputs.lighting = Constants(gpu, lighting.data(), sizeof(lighting));
+  inputs.camera = CameraConstants(gpu, pose);
+  inputs.lighting = LightingConstants(gpu, sun);
   // sss.hlsli's sss_settings (screen_space_shadows.hpp ShaderSettings): the size, Softness (13), the sun's float in
   // lighting_VS_PS (16), the render size (17, 18).
   std::array<float, 24> settings = {};
@@ -490,14 +557,20 @@ Inputs Upload(const Gpu& gpu, const Frame& frame, float disk_degrees, float soft
   return inputs;
 }
 
-void Dispatch(const Gpu& gpu, ID3D11ComputeShader* shader, const Inputs& inputs) {
+// The pass over the frame; `basis` (R1's probe at u1): one thread instead, at pixel (0, 0).
+void Dispatch(const Gpu& gpu, ID3D11ComputeShader* shader, const Inputs& inputs, ID3D11UnorderedAccessView* basis = nullptr) {
   ID3D11ShaderResourceView* views[] = {inputs.views[0].Get(), inputs.views[1].Get(), inputs.views[2].Get(), inputs.views[3].Get()};
   ID3D11Buffer* constants[] = {inputs.camera.Get(), inputs.lighting.Get(), inputs.settings.Get(), nullptr, inputs.extended.Get()};
+  ID3D11UnorderedAccessView* outputs[] = {inputs.out_view.Get(), basis};
   gpu.context->CSSetShader(shader, nullptr, 0);
   gpu.context->CSSetShaderResources(0, 4, views);
-  gpu.context->CSSetUnorderedAccessViews(0, 1, inputs.out_view.GetAddressOf(), nullptr);
+  gpu.context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
   gpu.context->CSSetConstantBuffers(0, 5, constants);
-  gpu.context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+  if (basis != nullptr) {
+    gpu.context->Dispatch(1, 1, 1);
+  } else {
+    gpu.context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+  }
 }
 
 std::vector<uint8_t> ReadBack(const Gpu& gpu, const Inputs& inputs) {
@@ -514,6 +587,49 @@ std::vector<uint8_t> ReadBack(const Gpu& gpu, const Inputs& inputs) {
   }
   gpu.context->Unmap(inputs.staging.Get(), 0);
   return result;
+}
+
+// R1: the probe's two axes (view space) of every pose under every sun, mapped back to world with the pose's view; the
+// largest component apart from the CPU's lookAt axes.
+float BasisApart(const Gpu& gpu, ID3D11ComputeShader* probe, Inputs* inputs, const std::vector<Pose>& poses, const Vector& sun) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 2, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                     .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  D3D11_TEXTURE2D_DESC staging_desc = desc;
+  staging_desc.Usage = D3D11_USAGE_STAGING;
+  staging_desc.BindFlags = 0;
+  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11UnorderedAccessView> view;
+  if (FAILED(gpu.device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf())) || FAILED(gpu.device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()))
+      || FAILED(gpu.device->CreateUnorderedAccessView(texture.Get(), nullptr, view.GetAddressOf()))) {
+    std::printf("  setup FAIL: R1's texture\n");
+    ++failures;
+    return INF;
+  }
+  const std::array<Vector, 2> want = LightAxes(sun);
+  inputs->lighting = LightingConstants(gpu, sun);
+  float apart = 0.f;
+  for (const Pose& pose : poses) {
+    inputs->camera = CameraConstants(gpu, pose);
+    Dispatch(gpu, probe, *inputs, view.Get());
+    gpu.context->CopyResource(staging.Get(), texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(gpu.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      std::printf("  setup FAIL: R1's read back\n");
+      ++failures;
+      return INF;
+    }
+    std::array<float, 8> texels = {};
+    std::memcpy(texels.data(), mapped.pData, sizeof(texels));
+    gpu.context->Unmap(staging.Get(), 0);
+    for (int axis = 0; axis < 2; ++axis) {
+      const float* v = texels.data() + axis * 4;
+      const Vector world = Add(Add(Scale(pose.right, v[0]), Scale(pose.up, v[1])), Scale(pose.forward, v[2]));
+      for (int component = 0; component < 3; ++component) apart = std::max(apart, std::fabs(world[component] - want[axis][component]));
+    }
+  }
+  return apart;
 }
 
 struct Agreement {
@@ -557,10 +673,13 @@ std::vector<float> Values(const std::vector<uint8_t>& codes) {
   return values;
 }
 
-// --time: each scene at 2.0 degrees, Softness 0: the pass and the form before in turns (the order swapped every round),
-// `warm` rounds unmeasured, then `rounds` measured, each dispatch between two timestamps in a disjoint query; the median ms
-// of each, the ratio, and each form's two halves' medians (A / A). No bar: the cost is reported.
-void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before, const std::vector<Scene>& scenes, int warm, int rounds) {
+// --time: each scene at 2.0 degrees, Softness 0 (S40, C0): the pass and the form before in turns (the order swapped every
+// round), `warm` rounds unmeasured, then `rounds` measured, each a block of 16 back-to-back dispatches between two
+// timestamps in a disjoint query (the GPU never idles inside it); the median ms a dispatch of each, the ratio, and each
+// form's two halves' medians (A / A). No bar: the cost is reported.
+void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before, const std::vector<Scene>& scenes, const Pose& pose, int warm,
+          int rounds) {
+  constexpr int BLOCK = 16;
   const D3D11_QUERY_DESC disjoint_desc = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
   const D3D11_QUERY_DESC stamp_desc = {.Query = D3D11_QUERY_TIMESTAMP};
   ComPtr<ID3D11Query> disjoint;
@@ -575,7 +694,7 @@ void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before
   const auto measure = [&](ID3D11ComputeShader* shader, const Inputs& inputs) {
     gpu.context->Begin(disjoint.Get());
     gpu.context->End(start.Get());
-    Dispatch(gpu, shader, inputs);
+    for (int dispatch = 0; dispatch < BLOCK; ++dispatch) Dispatch(gpu, shader, inputs);
     gpu.context->End(end.Get());
     gpu.context->End(disjoint.Get());
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
@@ -584,7 +703,7 @@ void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before
     while (gpu.context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) != S_OK) std::this_thread::yield();
     while (gpu.context->GetData(start.Get(), &first, sizeof(first), 0) != S_OK) std::this_thread::yield();
     while (gpu.context->GetData(end.Get(), &last, sizeof(last), 0) != S_OK) std::this_thread::yield();
-    return clock.Disjoint ? std::numeric_limits<double>::quiet_NaN() : double(last - first) * 1000.0 / double(clock.Frequency);
+    return clock.Disjoint ? std::numeric_limits<double>::quiet_NaN() : double(last - first) * 1000.0 / double(clock.Frequency) / BLOCK;
   };
   const auto median = [](std::vector<double> values) {
     std::erase_if(values, [](double value) { return std::isnan(value); });
@@ -593,8 +712,8 @@ void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before
     return values[values.size() / 2];
   };
   for (const Scene& scene : scenes) {
-    const Frame frame = Trace(scene, 2.f, false);
-    const Inputs inputs = Upload(gpu, frame, 2.f, 0.f);
+    const Frame frame = Trace(scene, pose, SUN, 2.f, false);
+    const Inputs inputs = Upload(gpu, frame, pose, SUN, 2.f, 0.f);
     for (int round = 0; round < warm; ++round) {
       measure(pcss, inputs);
       measure(before, inputs);
@@ -614,28 +733,28 @@ void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before
       const auto middle = values.begin() + values.size() / 2;
       return median(second ? std::vector<double>(middle, values.end()) : std::vector<double>(values.begin(), middle));
     };
-    std::printf("TIME %s (2.0 degrees, Softness 0, 3840 x 2160): sss_soft_pcss %.4f ms (halves %.4f / %.4f), sss_soft %.4f ms (halves %.4f / %.4f), ratio %.3f\n",
-                scene.name, median(pcss_ms), half(pcss_ms, false), half(pcss_ms, true), median(before_ms), half(before_ms, false),
+    std::printf("TIME %s (2.0 degrees, Softness 0, 3840 x 2160, blocks of %d): sss_soft_pcss %.4f ms (halves %.4f / %.4f), sss_soft %.4f ms (halves %.4f / %.4f), ratio %.3f\n",
+                scene.name, BLOCK, median(pcss_ms), half(pcss_ms, false), half(pcss_ms, true), median(before_ms), half(before_ms, false),
                 half(before_ms, true), median(pcss_ms) / median(before_ms));
   }
 }
 
 }  // namespace
 
-// tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry]
+// tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry]
 // --time: Time on the hardware GPU (run.ps1 -Step time, under an exclusive GPU lock ticket); --time-dry: its dry run on
-// WARP (scene B, 1 + 2 rounds, no lock, the numbers meaningless).
+// WARP (scene B, 1 + 2 rounds, the numbers meaningless).
 int main(int argc, char** argv) {
-  const std::string mode = (argc == 6) ? argv[5] : "";
-  if ((argc != 5 && argc != 6) || (argc == 6 && mode != "--time" && mode != "--time-dry")) {
-    std::printf("tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry]\n");
+  const std::string mode = (argc == 8) ? argv[7] : "";
+  if ((argc != 7 && argc != 8) || (argc == 8 && mode != "--time" && mode != "--time-dry")) {
+    std::printf("tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry]\n");
     return 2;
   }
-  const std::filesystem::path out_folder = argv[4];
+  const std::filesystem::path out_folder = argv[6];
   std::filesystem::create_directories(out_folder);
 
   std::printf("B1 the disks (sss_soft.hlsli)\n");
-  std::ifstream header(argv[3]);
+  std::ifstream header(argv[5]);
   const std::string text((std::istreambuf_iterator<char>(header)), std::istreambuf_iterator<char>());
   const std::vector<Point> search = ReadDisk(text, "SSS_SOFT_SEARCH_DISK");
   const std::vector<Point> filter = ReadDisk(text, "SSS_SOFT_FILTER_DISK");
@@ -664,15 +783,16 @@ int main(int argc, char** argv) {
     std::printf("setup FAIL: no device\n");
     return 1;
   }
-  ComPtr<ID3D11ComputeShader> pcss;
-  ComPtr<ID3D11ComputeShader> before;
-  const std::vector<char> pcss_bytes = ReadFile(argv[1]);
-  const std::vector<char> before_bytes = ReadFile(argv[2]);
-  if (FAILED(gpu.device->CreateComputeShader(pcss_bytes.data(), pcss_bytes.size(), nullptr, pcss.GetAddressOf()))
-      || FAILED(gpu.device->CreateComputeShader(before_bytes.data(), before_bytes.size(), nullptr, before.GetAddressOf()))) {
-    std::printf("setup FAIL: the csos\n");
-    return 1;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> shaders;  // the pass, the form before, R1's probe, its CONTROL
+  for (size_t index = 0; index < shaders.size(); ++index) {
+    const std::vector<char> bytes = ReadFile(argv[index + 1]);
+    if (FAILED(gpu.device->CreateComputeShader(bytes.data(), bytes.size(), nullptr, shaders[index].GetAddressOf()))) {
+      std::printf("setup FAIL: the cso %s\n", argv[index + 1]);
+      return 1;
+    }
   }
+  ID3D11ComputeShader* pcss = shaders[0].Get();
+  ID3D11ComputeShader* before = shaders[1].Get();
 
   const std::vector<Scene> scenes = {
       {.name = "P plank", .boxes = {{{-1.f, 1.f, 6.f}, {0.f, 1.05f, 9.f}}}},
@@ -681,120 +801,190 @@ int main(int argc, char** argv) {
        .boxes = {{{-1.5f, 0.f, 5.f}, {-0.5f, 0.6f, 6.f}}, {{-0.2f, 0.f, 8.4f}, {0.f, 3.f, 8.6f}}, {{0.3f, 0.f, 8.f}, {2.5f, 0.3f, 10.f}}}},
       {.name = "E wall at the left edge", .boxes = {{{-7.f, 0.f, 5.f}, {-4.6f, 1.8f, 5.4f}}}},
   };
+  const std::vector<Pose> cameras = {MakePose("C0 yaw 0 pitch 25", 0.f, 25.f), MakePose("C1 yaw -15 pitch 25", -15.f, 25.f),
+                                     MakePose("C2 yaw -10 pitch 40", -10.f, 40.f)};
   if (mode == "--time") {
-    Time(gpu, pcss.Get(), before.Get(), scenes, 10, 30);
+    Time(gpu, pcss, before, scenes, cameras[0], 10, 30);
     return (failures == 0) ? 0 : 1;
   }
   if (mode == "--time-dry") {
-    Time(gpu, pcss.Get(), before.Get(), {scenes[2]}, 1, 2);
+    Time(gpu, pcss, before, {scenes[2]}, cameras[0], 1, 2);
     std::printf("TIME DRY RUN done (WARP: the numbers mean nothing)\n");
     return (failures == 0) ? 0 : 1;
   }
+
+  std::printf("R1 the light view's axes against the camera (basis.cso; R1c: 50a59ee90's files)\n");
+  {
+    std::vector<Pose> poses;
+    for (const float pitch : {25.f, 45.f}) {
+      for (const float yaw : {0.f, 10.f, 12.f, 45.f, 90.f, 180.f, 300.f, 350.f}) poses.push_back(MakePose("", yaw, pitch));
+    }
+    const Frame frame = Trace(scenes[0], cameras[0], SUN, 2.f, false);
+    Inputs inputs = Upload(gpu, frame, cameras[0], SUN, 2.f, 0.f);
+    bool control_failed = false;
+    for (const auto& [label, sun] : {std::pair{"S40 (39.5 degrees)", SUN}, std::pair{"60 degrees", SunAt(60.f)}, std::pair{"70 degrees", SunAt(70.f)},
+                                     std::pair{"88 degrees (the second up axis)", SunAt(88.f)}}) {
+      const float apart = BasisApart(gpu, shaders[2].Get(), &inputs, poses, sun);
+      const float control = BasisApart(gpu, shaders[3].Get(), &inputs, poses, sun);
+      control_failed = control_failed || !(control <= 1e-5f);
+      char detail[200];
+      std::snprintf(detail, sizeof(detail), "sun %s, %zu poses: the GPU's axes in world at most %.3g from the lookAt's (<= 1e-5); 50a59ee90's %.3g",
+                    label, poses.size(), apart, control);
+      Check(apart <= 1e-5f, "R1", detail);
+    }
+    Check(control_failed, "R1c", "CONTROL 50a59ee90's axes (must fail R1 under some sun)");
+  }
+
   bool control_failed_everywhere = true;
-  for (const Scene& scene : scenes) {
-    for (const float disk : {2.f, 0.5f}) {
-      const auto traced_at = std::chrono::steady_clock::now();
-      const Frame frame = Trace(scene, disk, true);
-      const double trace_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - traced_at).count();
-      const std::vector<float> hard = Values(frame.occlusion);
-      for (const float softness : {0.f, 2.f}) {
-        std::printf("%s, %.1f degrees, Softness %.0f (traced in %.1f s)\n", scene.name, disk, softness, trace_seconds);
-        std::vector<uint8_t> no_blocker;
-        const std::vector<uint8_t> model = Model(frame, search, filter, softness, disk, &no_blocker);
-        const Inputs inputs = Upload(gpu, frame, disk, softness);
-        const auto ran_at = std::chrono::steady_clock::now();
-        Dispatch(gpu, pcss.Get(), inputs);
-        const std::vector<uint8_t> ours = ReadBack(gpu, inputs);
-        const double run_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - ran_at).count();
-        Dispatch(gpu, before.Get(), inputs);
-        const std::vector<uint8_t> old = ReadBack(gpu, inputs);
+  const std::array<std::pair<const char*, Vector>, 3> suns = {
+      std::pair{"S40", SUN}, std::pair{"S88", SunAt(88.f)},
+      std::pair{"S5", Normalize({std::sin(20.f * PI / 180.f) * std::cos(5.f * PI / 180.f), std::sin(5.f * PI / 180.f), std::cos(20.f * PI / 180.f) * std::cos(5.f * PI / 180.f)})}};
+  for (const auto& [sun_name, sun] : suns) {
+    for (const Pose& pose : cameras) {
+      for (const Scene& scene : scenes) {
+        for (const float disk : {2.f, 0.5f}) {
+          const auto traced_at = std::chrono::steady_clock::now();
+          const Frame frame = Trace(scene, pose, sun, disk, true);
+          const double trace_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - traced_at).count();
+          const std::vector<float> hard = Values(frame.occlusion);
+          for (const float softness : {0.f, 2.f}) {
+            std::printf("%s, %s, %s, %.1f degrees, Softness %.0f (traced in %.1f s)\n", sun_name, pose.name, scene.name, disk, softness, trace_seconds);
+            std::vector<uint8_t> no_blocker;
+            std::vector<uint8_t> grazed;
+            size_t behind = 0;
+            const std::vector<uint8_t> model = Model(frame, pose, sun, search, filter, softness, disk, &no_blocker, &grazed, &behind);
+            const Inputs inputs = Upload(gpu, frame, pose, sun, disk, softness);
+            const auto ran_at = std::chrono::steady_clock::now();
+            Dispatch(gpu, pcss, inputs);
+            const std::vector<uint8_t> ours = ReadBack(gpu, inputs);
+            const double run_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - ran_at).count();
+            Dispatch(gpu, before, inputs);
+            const std::vector<uint8_t> old = ReadBack(gpu, inputs);
 
-        const Agreement agreement = Compare(ours, model);
-        char detail[200];
-        std::snprintf(detail, sizeof(detail), "the pass against the CPU's steps: %.5f %% within 1 code, %.5f %% exact, largest %d codes (WARP %.1f s)",
-                      100.0 * agreement.within_one, 100.0 * double(agreement.exact) / double(ours.size()), agreement.largest, run_seconds);
-        Check(agreement.within_one >= 0.999 && agreement.largest <= 16, "B2", detail);
-        const Agreement control = Compare(old, model);
-        const bool control_fails = !(control.within_one >= 0.999 && control.largest <= 16);
-        control_failed_everywhere = control_failed_everywhere && control_fails;
-        std::snprintf(detail, sizeof(detail), "CONTROL the form before against them: %.5f %% within 1 code, largest %d codes (must fail B2)",
-                      100.0 * control.within_one, control.largest);
-        Check(control_fails, "B2c", detail);
+            const Agreement agreement = Compare(ours, model);
+            char detail[240];
+            std::snprintf(detail, sizeof(detail),
+                          "the pass against the CPU's steps: %.5f %% within 1 code, %.5f %% exact, largest %d codes (WARP %.1f s; %zu taps behind the camera)",
+                          100.0 * agreement.within_one, 100.0 * double(agreement.exact) / double(ours.size()), agreement.largest, run_seconds, behind);
+            Check(agreement.within_one >= 0.999 && agreement.largest <= 16, "B2", detail);
+            const Agreement control = Compare(old, model);
+            const bool control_fails = !(control.within_one >= 0.999 && control.largest <= 16);
+            control_failed_everywhere = control_failed_everywhere && control_fails;
+            std::snprintf(detail, sizeof(detail), "CONTROL the form before against them: %.5f %% within 1 code, largest %d codes (must fail B2)",
+                          100.0 * control.within_one, control.largest);
+            Check(control_fails, "B2c", detail);
 
-        if (softness == 0.f) {
-          size_t lone = 0;
-          size_t changed = 0;
-          for (size_t index = 0; index < ours.size(); ++index) {
-            if (no_blocker[index] == 0) continue;
-            ++lone;
-            changed += (ours[index] != frame.occlusion[index]) ? 1 : 0;
-          }
-          std::snprintf(detail, sizeof(detail), "%zu pixels without a blocker, %zu not the march's own code", lone, changed);
-          Check(changed == 0, "B3", detail);
+            if (softness == 0.f) {
+              size_t lone = 0;
+              size_t changed = 0;
+              for (size_t index = 0; index < ours.size(); ++index) {
+                if (no_blocker[index] == 0) continue;
+                ++lone;
+                changed += (ours[index] != frame.occlusion[index]) ? 1 : 0;
+              }
+              std::snprintf(detail, sizeof(detail), "%zu pixels without a blocker, %zu not the march's own code", lone, changed);
+              Check(changed == 0, "B3", detail);
 
-          const std::vector<float> pass = Values(ours);
-          const std::vector<float> before_values = Values(old);
-          size_t pass_penumbra = 0;
-          size_t truth_penumbra = 0;
-          double pass_error = 0.0;
-          double before_error = 0.0;
-          double hard_error = 0.0;
-          size_t counted = 0;
-          for (size_t index = 0; index < pass.size(); ++index) {
-            if (frame.surface[index] == 0) continue;
-            pass_penumbra += InPenumbra(pass[index]) ? 1 : 0;
-            truth_penumbra += InPenumbra(frame.truth[index]) ? 1 : 0;
-            if (!Between(frame.truth[index]) && !Between(pass[index]) && !Between(before_values[index]) && !Between(hard[index])) continue;
-            ++counted;
-            pass_error += std::fabs(pass[index] - frame.truth[index]);
-            before_error += std::fabs(before_values[index] - frame.truth[index]);
-            hard_error += std::fabs(hard[index] - frame.truth[index]);
-          }
-          const double ratio = double(pass_penumbra) / double(std::max<size_t>(truth_penumbra, 1));
-          if (disk == 2.f) {
-            std::snprintf(detail, sizeof(detail), "penumbra pixels %zu, the truth's %zu: ratio %.3f (0.6-1.6)", pass_penumbra, truth_penumbra, ratio);
-            Check(ratio >= 0.6 && ratio <= 1.6, "B4", detail);
-          }
-          const double mean = 1.0 / double(std::max<size_t>(counted, 1));
-          std::snprintf(detail, sizeof(detail), "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f, the march's own %.4f",
-                        counted, pass_error * mean, before_error * mean, hard_error * mean);
-          Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail);
+              const std::vector<float> pass = Values(ours);
+              const std::vector<float> before_values = Values(old);
+              size_t pass_penumbra = 0;
+              size_t truth_penumbra = 0;
+              double pass_error = 0.0;
+              double before_error = 0.0;
+              double hard_error = 0.0;
+              size_t counted = 0;
+              for (size_t index = 0; index < pass.size(); ++index) {
+                if (frame.surface[index] == 0) continue;
+                pass_penumbra += InPenumbra(pass[index]) ? 1 : 0;
+                truth_penumbra += InPenumbra(frame.truth[index]) ? 1 : 0;
+                if (!Between(frame.truth[index]) && !Between(pass[index]) && !Between(before_values[index]) && !Between(hard[index])) continue;
+                ++counted;
+                pass_error += std::fabs(pass[index] - frame.truth[index]);
+                before_error += std::fabs(before_values[index] - frame.truth[index]);
+                hard_error += std::fabs(hard[index] - frame.truth[index]);
+              }
+              const bool judged = truth_penumbra >= 1000;
+              const double ratio = double(pass_penumbra) / double(std::max<size_t>(truth_penumbra, 1));
+              if (disk == 2.f) {
+                std::snprintf(detail, sizeof(detail), "penumbra pixels %zu, the truth's %zu: ratio %.3f (0.6-1.6)", pass_penumbra, truth_penumbra, ratio);
+                if (judged) {
+                  Check(ratio >= 0.6 && ratio <= 1.6, "B4", detail);
+                } else {
+                  std::printf("  not judged B4 (under 1000 truth penumbra pixels): %s\n", detail);
+                }
+              }
+              // Diagnostics, no bar (added after the fix round's first WARP run, 05:1x): the counts without the receivers
+              // grazed by the sun (|n.L| under sin(half the disk): their own plane cuts the sun's disk, a shadow the
+              // truth holds and no map or march does: N.L's in the shading), and the march's pixels at the 32 px cap.
+              size_t open_pass = 0;
+              size_t open_truth = 0;
+              size_t open_both = 0;
+              double open_pass_error = 0.0;
+              double open_before_error = 0.0;
+              size_t shadowed = 0;
+              size_t capped = 0;
+              const uint16_t cap = DirectX::PackedVector::XMConvertFloatToHalf(SOFT_RADIUS);
+              for (size_t index = 0; index < pass.size(); ++index) {
+                shadowed += (frame.occlusion[index] != 0) ? 1 : 0;
+                capped += (frame.occlusion[index] != 0 && frame.penumbra[index] == cap) ? 1 : 0;
+                if (frame.surface[index] == 0 || grazed[index] != 0) continue;
+                open_pass += InPenumbra(pass[index]) ? 1 : 0;
+                open_truth += InPenumbra(frame.truth[index]) ? 1 : 0;
+                if (!Between(frame.truth[index]) && !Between(pass[index]) && !Between(before_values[index]) && !Between(hard[index])) continue;
+                ++open_both;
+                open_pass_error += std::fabs(pass[index] - frame.truth[index]);
+                open_before_error += std::fabs(before_values[index] - frame.truth[index]);
+              }
+              std::printf("  diag: off the grazed receivers: penumbra pixels %zu, the truth's %zu (ratio %.3f); mean |v - truth| over %zu: the pass %.4f, the form before %.4f; march pixels at the cap %zu of %zu shadowed\n",
+                          open_pass, open_truth, double(open_pass) / double(std::max<size_t>(open_truth, 1)), open_both,
+                          open_pass_error / double(std::max<size_t>(open_both, 1)), open_before_error / double(std::max<size_t>(open_both, 1)), capped,
+                          shadowed);
+              const double mean = 1.0 / double(std::max<size_t>(counted, 1));
+              std::snprintf(detail, sizeof(detail), "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f, the march's own %.4f",
+                            counted, pass_error * mean, before_error * mean, hard_error * mean);
+              if (judged) {
+                Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail);
+              } else {
+                std::printf("  not judged B5 (under 1000 truth penumbra pixels): %s\n", detail);
+              }
 
-          if (scene.name[0] == 'L' && disk == 2.f) {
-            // Along the shadow from the pole's foot (the sun's direction on the ground) and across it.
-            const float along_x = -SUN[0];
-            const float along_z = -SUN[2];
-            const float length = std::hypot(along_x, along_z);
-            const float shadow = POLE_HEIGHT * length / SUN[1];
-            std::array<size_t, 2> pass_halves = {};
-            std::array<size_t, 2> truth_halves = {};
-            for (size_t index = 0; index < pass.size(); ++index) {
-              if (frame.surface[index] == 0) continue;
-              const float dx = frame.ground[index][0] - POLE_X;
-              const float dz = frame.ground[index][1] - POLE_Z;
-              const float along = (dx * along_x + dz * along_z) / length;
-              const float across = (-dx * along_z + dz * along_x) / length;
-              if (along < 0.f || along > shadow + 0.5f || std::fabs(across) > 0.6f) continue;
-              const size_t half = (along < 0.5f * shadow) ? 0 : 1;
-              pass_halves[half] += InPenumbra(pass[index]) ? 1 : 0;
-              truth_halves[half] += InPenumbra(frame.truth[index]) ? 1 : 0;
+              if (scene.name[0] == 'L' && disk == 2.f && std::string(sun_name) == "S40") {
+                // Along the shadow from the pole's foot (the sun's direction on the ground) and across it.
+                const float along_x = -sun[0];
+                const float along_z = -sun[2];
+                const float length = std::hypot(along_x, along_z);
+                const float shadow = POLE_HEIGHT * length / sun[1];
+                std::array<size_t, 2> pass_halves = {};
+                std::array<size_t, 2> truth_halves = {};
+                for (size_t index = 0; index < pass.size(); ++index) {
+                  if (frame.surface[index] == 0) continue;
+                  const float dx = frame.ground[index][0] - POLE_X;
+                  const float dz = frame.ground[index][1] - POLE_Z;
+                  const float along = (dx * along_x + dz * along_z) / length;
+                  const float across = (-dx * along_z + dz * along_x) / length;
+                  if (along < 0.f || along > shadow + 0.5f || std::fabs(across) > 0.6f) continue;
+                  const size_t half = (along < 0.5f * shadow) ? 0 : 1;
+                  pass_halves[half] += InPenumbra(pass[index]) ? 1 : 0;
+                  truth_halves[half] += InPenumbra(frame.truth[index]) ? 1 : 0;
+                }
+                std::snprintf(detail, sizeof(detail), "penumbra pixels near / far half: the pass %zu / %zu, the truth %zu / %zu",
+                              pass_halves[0], pass_halves[1], truth_halves[0], truth_halves[1]);
+                Check(pass_halves[1] > pass_halves[0] && truth_halves[1] > truth_halves[0], "B8", detail);
+              }
+              if (disk == 2.f && &pose == &cameras[0]) {
+                const std::string stem = std::string(1, scene.name[0]) + "_" + sun_name;
+                WriteCrop(out_folder / (stem + "_pcss.pgm"), pass);
+                WriteCrop(out_folder / (stem + "_before.pgm"), before_values);
+                WriteCrop(out_folder / (stem + "_truth.pgm"), frame.truth);
+                WriteCrop(out_folder / (stem + "_hard.pgm"), hard);
+              }
             }
-            std::snprintf(detail, sizeof(detail), "penumbra pixels near / far half: the pass %zu / %zu, the truth %zu / %zu",
-                          pass_halves[0], pass_halves[1], truth_halves[0], truth_halves[1]);
-            Check(pass_halves[1] > pass_halves[0] && truth_halves[1] > truth_halves[0], "B8", detail);
+            if (scene.name[0] == 'L' && disk == 2.f && softness == 0.f) {
+              Dispatch(gpu, pcss, inputs);
+              const std::vector<uint8_t> again = ReadBack(gpu, inputs);
+              Check(again == ours, "B6", "a second dispatch's bytes the first's");
+            }
           }
-          if (disk == 2.f) {
-            const std::string stem = std::string(1, scene.name[0]);
-            WriteCrop(out_folder / (stem + "_pcss.pgm"), pass);
-            WriteCrop(out_folder / (stem + "_before.pgm"), before_values);
-            WriteCrop(out_folder / (stem + "_truth.pgm"), frame.truth);
-            WriteCrop(out_folder / (stem + "_hard.pgm"), hard);
-          }
-        }
-        if (scene.name[0] == 'L' && disk == 2.f && softness == 0.f) {
-          Dispatch(gpu, pcss.Get(), inputs);
-          const std::vector<uint8_t> again = ReadBack(gpu, inputs);
-          Check(again == ours, "B6", "a second dispatch's bytes the first's");
         }
       }
     }

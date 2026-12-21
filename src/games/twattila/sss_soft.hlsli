@@ -10,30 +10,39 @@
 // The includer defines first, each at an int2 pixel: SSS_SOFT_DISTANCE(pixel) the surface's distance (X30's
 // 1 / (A - depth), A the depth at infinity: in proportion to the view depth), SSS_SOFT_PENUMBRA(pixel) its penumbra radius in
 // render pixels (the march's: its caster's distance x tan(half the sun's disk), 0 without a caster) and
-// SSS_SOFT_OCCLUSION(pixel) the occlusion. Only the same surface counts (distance within 2%). The pattern stays the same
-// every frame.
+// SSS_SOFT_OCCLUSION(pixel) the occlusion. The pattern stays the same every frame.
 #ifdef SSS_SOFT_PCSS
 // Attila's (sss_soft_pcss.cs_5_0.hlsl): percentage-closer soft shadows in the paper's whole form [REF: R. Fernando,
 // "Percentage-Closer Soft Shadows", NVIDIA 2005, section 3: a blocker search averaging the blockers, the penumbra from
 // the receiver's depth less that average, a filter that wide, all in the shadow map (the light's space); section 4: 36
-// samples for the search, 64 for the filter; the paper's shader (shadow_PCSS.fx): no blocker = lit, no filter; equal
-// weights. NVIDIA's PCSS whitepaper (K. Myers, R. Fernando, L. Bavoil 2008) p.7-9: the samples on Poisson disks, no
-// rotation, each compared with the receiver's plane there (its depth along the local gradient, Schuler 2006)]. The disks:
-// test/tw_sss_pcss/poisson_disks.py (the first point (0, 0), as the paper's shader's grids hold offset 0).
-// On the screen after Bend's march, which has no shadow map: a disk point is an offset across the light (a shadow-map
-// texel's), moved along the light onto the receiver's plane (from the depth, sss_view.hlsli) and drawn on the screen; the
-// march there (t1 the occlusion, t2 its caster's gap as a penumbra) is the map's compare at the plane's depth, and that gap
-// less how much farther from the light the plane lies there is the receiver's depth less the blocker's.
-// The includer also gives ViewPosition / ViewNormal (sss_view.hlsli), SunDirection (sss_setup's sun read) and camera_VS_PS's
+// samples for the search, 64 for the filter; the paper's shader (shadow_PCSS.fx): the map in the light's view
+// (ShadowViewProjXf, :300-314), a blocker only nearer the light than the receiver (findBlocker :379), no blocker = lit, no
+// filter; equal weights; off the map clamped to its edge (its sampler, :250-251). NVIDIA's PCSS whitepaper (K. Myers,
+// R. Fernando, L. Bavoil 2008) p.7-10: the samples on Poisson disks, no rotation; its listed shader compares each sample
+// with the receiver's own depth (p.10), and its "Ideas for Improvement" (p.8-9) each filter sample with the receiver's
+// plane there (its depth along the local gradient, Schuler 2006)]. The disks: test/tw_sss_pcss/poisson_disks.py (the first
+// point (0, 0), as the paper's shader's grids hold offset 0).
+// On the screen after Bend's march, which has no shadow map: a disk point is an offset across the light in the light's
+// view (the map's texel), moved along the light onto the receiver's plane (from the depth, sss_view.hlsli) and drawn on
+// the screen; the march at the surface there (t1 the occlusion, t2 its caster's gap as a penumbra) is the map's texel:
+// its compare at that surface's own depth (step 3: the whitepaper's plane form, which the march forces), and its caster's
+// depth (step 1, compared with the receiver's as the paper's shader does).
+// The light's view: a left-handed lookAt (D3DX's: z the light's travel, x = cross(up, z), y = cross(z, x)) of the world
+// sun, mapped to view space. [OURS, forced: a sun has no lamp object to give the view its up: world y (Attila's up), world
+// z within 2.6 degrees of the zenith, where lookAt is singular.]
+// Same surface = NVIDIA's screen-space test: NRD's geometry weight [REF: NVIDIA NRD, Common.hlsli
+// GetGeometryWeightParams / ApplyGeometryWeightLast, ComputeNonExponentialWeight: SmoothStep(1, 0, |N.(Xs - X)| / (0.02 x
+// the frustum's size at X)), planeDistanceSensitivity 0.02 (NRDSettings.h), frustum size min(W, H) / (0.5 H P11) x z
+// (Sigma.cpp)], each tap weighted by it in both steps and the centre's weight 1, as NRD's filters: the screen holds only
+// the surfaces facing the eye, so a tap off the receiver's plane is another surface, not the map's texel there.
+// The includer also gives ViewPosition / ViewNormal (sss_view.hlsli), SunDirection (sss_sun.hlsli) and camera_VS_PS's
 // projection, view_projection and inv_projection.
-// [OURS, game-forced: a tap counts only on the receiver's plane (its distance within 2% of the plane's there): the screen
-// holds only the surfaces facing the eye, so a tap off the plane is another surface, not the map's texel at the receiver
-// (L8 question 1); 2% is sss_blur.cs_5_0.hlsl's, so Softness and this stop at the same edges. The search reaches the
-// penumbra's most (the march writes none wider), as NVIDIA's PCSS+ stops a penumbra growing (GFSDK_ShadowLib
-// PCSSPenumbraParams fMaxClamp; L8 question 2). A blocker's gap is the march's, to its first shadowing sample: a shadow map
-// holds the surface nearest the light (L8 question 3: the march's last shadowing sample would be the nearer form). A
-// receiver edge-on to the sun or turned from it (normal . light at most 1e-3) keeps the march's value: its plane meets the
-// light nowhere, and the shading's N.L darkens it anyway.]
+// [OURS, game-forced: the search reaches the penumbra's most (the march writes none wider), as NVIDIA's PCSS+ stops a
+// penumbra growing (GFSDK_ShadowLib PCSSPenumbraParams fMaxClamp; L8 question 2). A blocker's gap is the march's, to its
+// first shadowing sample: a shadow map holds the surface nearest the light (L8 question 3: the march's last shadowing
+// sample would be the nearer form). A receiver edge-on to the sun (|normal . light| at most 1e-3) keeps the march's value:
+// the move along the light onto its plane divides by normal . light. A tap whose plane point lies behind the camera
+// counts nothing (the screen holds no texel there).]
 static const int SSS_SOFT_SEARCH_TAPS = 36;
 static const int SSS_SOFT_FILTER_TAPS = 64;
 static const float2 SSS_SOFT_SEARCH_DISK[SSS_SOFT_SEARCH_TAPS] = {
@@ -66,20 +75,21 @@ static const float2 SSS_SOFT_FILTER_DISK[SSS_SOFT_FILTER_TAPS] = {
   float2(0.14542686f, -0.59078329f), float2(-0.15888246f, -0.46168991f), float2(0.52751708f, 0.49019391f), float2(-0.91553683f, 0.32042248f),
 };
 
-// The receiver at a pixel: its view position, distance (SSS_SOFT_DISTANCE) and plane (its normal facing the eye), the light
-// (towards the sun, view space) and two directions across it (the shadow map's plane), how it faces the light, the view
-// units a render pixel spans there as the march counts its radius (the same at every angle) and its place on the screen.
+// The receiver at a pixel: its view position and plane (its normal facing the eye), the light (towards the sun) and the
+// light view's two axes across it (the shadow map's plane), all in view space, how it faces the light, the view units a
+// render pixel spans there as the march counts its radius (the same at every angle), NRD's geometry weight's parameters
+// for its plane and its place on the screen.
 struct SssSoftReceiver
 {
   int2 pixel;
   float3 position;
-  float surface_distance;
   float3 normal;
   float3 light;
   float3 across;
   float3 along;
   float facing;
   float unit;
+  float2 plane;
   float2 screen;
 };
 
@@ -90,88 +100,107 @@ float2 SssSoftScreen(float3 position)
   return clip.xy / clip.w * float2(0.5f, -0.5f) * g_sss_render_size;
 }
 
+// The view units a render pixel spans at a view position (the march's radius over its depth).
+float SssSoftUnit(float3 position)
+{
+  return abs(position.z) / (0.5f * g_sss_render_size.y * projection._m11);
+}
+
+// A world direction in view space: sss_setup's light projection taken back (w 0: the inverse projection undoes the
+// projection alone).
+float3 SssSoftToView(float3 direction)
+{
+  return normalize(mul(mul(float4(direction, 0.f), view_projection), inv_projection).xyz);
+}
+
 SssSoftReceiver SssSoftReceiverAt(int2 pixel)
 {
   SssSoftReceiver receiver;
   receiver.pixel = pixel;
   receiver.position = ViewPosition(pixel);
-  receiver.surface_distance = SSS_SOFT_DISTANCE(pixel);
   receiver.normal = ViewNormal(pixel, receiver.position);
-  // sss_setup's light projection taken back to view space (w 0: the inverse projection undoes the projection alone).
-  receiver.light = normalize(mul(mul(float4(-SunDirection(), 0.f), view_projection), inv_projection).xyz);
-  receiver.across = normalize(cross(receiver.light, (abs(receiver.light.y) < 0.9f) ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f)));
-  receiver.along = cross(receiver.light, receiver.across);
+  // The light's view in world space (lookAt's axes), then in view space.
+  const float3 travel = SunDirection();
+  const float3 across = normalize(cross((abs(travel.y) < 0.999f) ? float3(0.f, 1.f, 0.f) : float3(0.f, 0.f, 1.f), travel));
+  receiver.light = SssSoftToView(-travel);
+  receiver.across = SssSoftToView(across);
+  receiver.along = SssSoftToView(cross(travel, across));
   receiver.facing = dot(receiver.normal, receiver.light);
-  receiver.unit = abs(receiver.position.z) / (0.5f * g_sss_render_size.y * projection._m11);
+  receiver.unit = SssSoftUnit(receiver.position);
+  // GetGeometryWeightParams(0.02, frustum size, X, N): 1 / (0.02 x the frustum's size), less N.X x that.
+  receiver.plane.x = 1.f / (0.02f * min(g_sss_render_size.x, g_sss_render_size.y) * receiver.unit);
+  receiver.plane.y = -(dot(receiver.normal, receiver.position) * receiver.plane.x);
   receiver.screen = SssSoftScreen(receiver.position);
   return receiver;
 }
 
 // A disk point of `radius` view units across the light from the receiver, moved along the light onto its plane: the pixel
-// there (on the screen), the plane's distance there (as SSS_SOFT_DISTANCE counts) and how much farther from the light the
-// plane lies there than the receiver (view units).
-int2 SssSoftPlaneTap(SssSoftReceiver receiver, int2 size, float2 disk, float radius, out float plane_distance, out float farther)
+// there (on the screen, clamped to its edge), the view position of the surface it holds and that surface's NRD weight
+// against the receiver's plane (0 where the plane point lies behind the camera).
+int2 SssSoftPlaneTap(SssSoftReceiver receiver, int2 size, float2 disk, float radius, out float3 surface, out float weight)
 {
   const float3 offset = radius * (disk.x * receiver.across + disk.y * receiver.along);
-  farther = dot(receiver.normal, offset) / receiver.facing;
-  const float3 on_plane = receiver.position + offset - receiver.light * farther;
-  plane_distance = receiver.surface_distance * abs(on_plane.z) / abs(receiver.position.z);
-  return clamp(receiver.pixel + int2(round(SssSoftScreen(on_plane) - receiver.screen)), 0, size - 1);
+  const float3 on_plane = receiver.position + offset - receiver.light * (dot(receiver.normal, offset) / receiver.facing);
+  const bool ahead = on_plane.z * receiver.position.z > 0.f;
+  // The offset clamped as floats first: no int conversion saturates or wraps past the other edge.
+  const float2 moved = clamp(SssSoftScreen(on_plane) - receiver.screen, -float2(size), float2(size));
+  const int2 tap = ahead ? clamp(receiver.pixel + int2(round(moved)), 0, size - 1) : receiver.pixel;
+  surface = ViewPosition(tap);
+  weight = ahead ? smoothstep(1.f, 0.f, abs(dot(receiver.normal, surface) * receiver.plane.x + receiver.plane.y)) : 0.f;
+  return tap;
 }
 
 // Steps 1 and 2: the blockers within the search disk (`most` render pixels at the receiver, across the light) and the
-// penumbra their average gives at the receiver, in render pixels there; 0 without a blocker. A blocker's half-width in view
-// units is its march radius x the units a pixel spans at its depth (its gap x tan(half the disk)); less the plane's
-// `farther` x that tangent, it is (the receiver's depth - the blocker's) x the tangent: the paper's penumbra, the sun at
-// infinity.
+// penumbra their weighted average gives at the receiver, in render pixels there; 0 without a blocker. A tap's caster
+// half-width in view units is its march radius x the units a pixel spans at its surface (its gap x tan(half the disk));
+// less how much farther from the light that surface lies than the receiver x the tangent, it is (the receiver's depth -
+// the blocker's) x the tangent: the paper's penumbra, the sun at infinity. A blocker only where that is above 0 (nearer
+// the light than the receiver).
 float SssSoftRadius(SssSoftReceiver receiver, int2 size, float most)
 {
   float sum = 0.f;
-  float blockers = 0.f;
-  [branch] if (receiver.facing > 1e-3f)
+  float weights = 0.f;
+  [branch] if (abs(receiver.facing) > 1e-3f)
   {
     [unroll]
     for (int search = 0; search < SSS_SOFT_SEARCH_TAPS; ++search)
     {
-      float plane_distance;
-      float farther;
-      const int2 tap = SssSoftPlaneTap(receiver, size, SSS_SOFT_SEARCH_DISK[search], most * receiver.unit, plane_distance, farther);
+      float3 surface;
+      float weight;
+      const int2 tap = SssSoftPlaneTap(receiver, size, SSS_SOFT_SEARCH_DISK[search], most * receiver.unit, surface, weight);
       const float tap_radius = SSS_SOFT_PENUMBRA(tap);
-      const float tap_distance = SSS_SOFT_DISTANCE(tap);
-      if (tap_radius > 0.f && abs(tap_distance - plane_distance) <= 0.02f * plane_distance)
+      const float blocker = tap_radius * SssSoftUnit(surface) - dot(receiver.position - surface, receiver.light) * g_sss_sun_tangent;
+      if (tap_radius > 0.f && blocker > 0.f)
       {
-        sum += tap_radius * receiver.unit * tap_distance / receiver.surface_distance - farther * g_sss_sun_tangent;
-        blockers += 1.f;
+        sum += weight * blocker;
+        weights += weight;
       }
     }
   }
-  return (blockers > 0.f) ? max(sum / blockers, 0.f) / receiver.unit : 0.f;
+  return (weights > 0.f) ? sum / weights / receiver.unit : 0.f;
 }
 
 // Step 3: the occlusion over the filter disk of `radius` render pixels at the receiver (across the light, on its plane),
-// each tap on the plane weighed the same; radius 0 (no blocker, Softness 0) or edge-on: the march's own (lit without a
-// caster, as the paper's early out).
+// each tap NRD-weighted; radius 0 (no blocker, Softness 0) or edge-on: the march's own (lit without a caster, as the
+// paper's early out).
 float SssSoftOcclusion(SssSoftReceiver receiver, int2 size, float radius)
 {
   float occlusion = SSS_SOFT_OCCLUSION(receiver.pixel);
-  [branch] if (radius > 0.f && receiver.facing > 1e-3f)
+  [branch] if (radius > 0.f && abs(receiver.facing) > 1e-3f)
   {
     float sum = 0.f;
-    float taps = 0.f;
+    float weights = 0.f;
     [unroll]
     for (int filter = 0; filter < SSS_SOFT_FILTER_TAPS; ++filter)
     {
-      float plane_distance;
-      float farther;
-      const int2 tap = SssSoftPlaneTap(receiver, size, SSS_SOFT_FILTER_DISK[filter], radius * receiver.unit, plane_distance, farther);
-      if (abs(SSS_SOFT_DISTANCE(tap) - plane_distance) <= 0.02f * plane_distance)
-      {
-        sum += SSS_SOFT_OCCLUSION(tap);
-        taps += 1.f;
-      }
+      float3 surface;
+      float weight;
+      const int2 tap = SssSoftPlaneTap(receiver, size, SSS_SOFT_FILTER_DISK[filter], radius * receiver.unit, surface, weight);
+      sum += weight * SSS_SOFT_OCCLUSION(tap);
+      weights += weight;
     }
-    // The first tap, the pixel itself, always counts.
-    occlusion = sum / taps;
+    // The first tap, the pixel itself, weighs 1.
+    occlusion = sum / weights;
   }
   return occlusion;
 }

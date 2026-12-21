@@ -36,31 +36,19 @@ cbuffer camera_VS_PS : register(b0)
   float4x4 inv_projection : packoffset(c17);
 }
 
-// sss_setup.cs_5_0.hlsl's sun (a copy: moved into a shared include it changed sss_setup's bytes in the 14 add-ons that
-// carry it, byte gate 12-20 20:35).
-cbuffer lighting_VS_PS : register(b1)
-{
-  float4 lighting_registers[4];
-}
-
-float LightingFloat(uint index)
-{
-  return lighting_registers[index / 4u][index % 4u];
-}
-
-// The sun's travel direction in world space (towards the light is its negative): g_sss_sun_direction's float on.
-float3 SunDirection()
-{
-  const uint sun_index = (uint)g_sss_sun_direction;
-  return float3(LightingFloat(sun_index), LightingFloat(sun_index + 1u), LightingFloat(sun_index + 2u));
-}
-
+#include "./sss_sun.hlsli"
 #include "./sss_view.hlsli"
 #endif
 
 #define SSS_SOFT_DISTANCE(pixel) SurfaceDistance(pixel)
+// A test's probe may read them its own way (test/tw_sss_pcss/sss_soft_reach.cs_5_0.hlsl: the pixels whose taps read a
+// marked one).
+#ifndef SSS_SOFT_PENUMBRA
 #define SSS_SOFT_PENUMBRA(pixel) t_sss_penumbra[pixel]
+#endif
+#ifndef SSS_SOFT_OCCLUSION
 #define SSS_SOFT_OCCLUSION(pixel) t_sss_occlusion[pixel]
+#endif
 #include "./sss_soft.hlsli"
 
 [numthreads(8, 8, 1)]

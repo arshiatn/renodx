@@ -19,8 +19,10 @@ float3 ViewPosition(int2 pixel)
 }
 
 // Its surface's normal from the depth, facing the camera: across and down, the step to the neighbour nearer in depth (not
-// over an edge; as NVIDIA's HBAO sample's MinDiff [REF: L. Bavoil, M. Sainz, "Image-Space Horizon-Based Ambient
-// Occlusion", NVIDIA 2008, ReconstructNormal]); 0 where there is none (the sky on both sides).
+// over an edge; adapted from NVIDIA's HBAO sample's MinDiff [REF: L. Bavoil, M. Sainz, "Image-Space Horizon-Based Ambient
+// Occlusion", NVIDIA 2008, ReconstructNormal] [OURS: the smaller |dz| where MinDiff, as both L8 reviews recall it (the
+// sample is not in the local refs), takes the shorter 3D step (dot(V, V)); the code sss_upsample had, its bytes kept]); 0
+// where there is none (the sky on both sides).
 float3 ViewNormal(int2 pixel, float3 position)
 {
   const int2 last = int2(g_sss_render_size) - 1;

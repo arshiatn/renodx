@@ -2,13 +2,17 @@
 # -Step build (through tools\tw\lab\build_lock.py): the disks as poisson_disks.py makes them (B1's text), byte gate H
 # (tw_motion_guard's: every add-on shader whose includes reach an HLSL file changed since $GateBase compiles to the same
 # bytes from this tree and from $GateBase's files; none is meant to change; sss_soft_pcss.cs_5_0.hlsl is new: it must compile),
-# the two passes' csos with the build's fxc flags and the test exe (clang-cl, amd64) in tools\tw\testbin\tw_sss_pcss (the
-# maintainer's excluded folder). -Step run (outside the build lock; WARP, no GPU lock): the exe, its log run.log there.
-# -Step all: both. -DryRun: the build step, then the plan, no run.
+# the two passes' csos with the build's fxc flags, R1's probe (basis.cs_5_0.hlsl, entry basis) on this tree's
+# sss_soft_pcss and on $ControlBase's five files (its CONTROL), the reach probe (sss_soft_reach.cs_5_0.hlsl: compiled
+# here as a check; tw_d3d11_replay's run.ps1 builds its own) and the test exe (clang-cl, amd64) in
+# tools\tw\testbin\tw_sss_pcss (the maintainer's excluded folder). -Step run (outside the build lock; WARP under a shared
+# ticket of tools\tw's GPU lock): the exe, its log run.log there. -Step all: both. -DryRun: the build step, then the plan,
+# no run.
 # -Step time (the quiet window's job, after -Step build; no agent beside it): both passes' GPU time on the hardware GPU at
 # 4K (tests.exe --time, no bar: the cost reported) under an exclusive ticket of tools\tw's GPU lock, log time.log there.
-# -Step time -DryRun: tests.exe --time-dry on WARP (no lock, numbers meaningless), log time_dry.log.
-param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = '51e0417d7', [switch]$DryRun)
+# -Step time -DryRun: tests.exe --time-dry on WARP (a shared ticket, numbers meaningless), log time_dry.log.
+param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = '51e0417d7', [string]$ControlBase = '50a59ee90',
+      [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sss_pcss'
@@ -17,12 +21,14 @@ $fxc = Join-Path $repairRoot 'bin\fxc.exe'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
 # CMakeLists.txt's fxc flags (/D __SHADER_TARGET_MAJOR / MINOR, /DNDEBUG, /Gec below 5_1); its warnings on stderr are no error.
-function Invoke-Fxc([string]$Source, [string]$Target, [string]$Out) {
+# -Entry / -Include: a test probe's entry and the folder its include resolves in.
+function Invoke-Fxc([string]$Source, [string]$Target, [string]$Out, [string]$Entry = 'main', [string]$Include = '') {
   $major, $minor = $Target.Substring(3, 1), $Target.Substring(5, 1)
   $flags = @('/D', "__SHADER_TARGET_MAJOR=$major", '/D', "__SHADER_TARGET_MINOR=$minor", '/DNDEBUG')
   if ([int]$major -lt 5 -or $minor -eq '0') { $flags += '/Gec' }
+  if ($Include) { $flags += @('/I', $Include) }
   $ErrorActionPreference = 'Continue'
-  $output = & $fxc $Source -T $Target @flags /nologo /O3 /Qstrip_reflect -E main -Fo $Out 2>&1
+  $output = & $fxc $Source -T $Target @flags /nologo /O3 /Qstrip_reflect -E $Entry -Fo $Out 2>&1
   if ($LASTEXITCODE -ne 0) { throw "fxc $Source failed: $($output -join ' ')" }
 }
 
@@ -117,9 +123,23 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   if ($differ.Count -or -not $old) { throw "byte gate H FAIL: $($differ.Count) of $old shaders differ from ${GateBase}'s" }
   "PASS byte gate H (B7): $old shaders byte-equal to ${GateBase}'s, $(@($units | Where-Object { $_.New }).Count) new; changed: $(@($changed.Values) -join ', ')"
 
-  # The two passes as the add-on embeds them, and the test exe.
-  Invoke-Fxc (Join-Path $repairRoot 'src\games\twattila\sss_soft_pcss.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'sss_soft_pcss.cso')
-  Invoke-Fxc (Join-Path $repairRoot 'src\games\twattila\sss_soft.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'sss_soft.cso')
+  # The two passes as the add-on embeds them, R1's probe on this tree and on $ControlBase's files, the reach probe, and
+  # the test exe.
+  $shaders = Join-Path $repairRoot 'src\games\twattila'
+  Invoke-Fxc (Join-Path $shaders 'sss_soft_pcss.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'sss_soft_pcss.cso')
+  Invoke-Fxc (Join-Path $shaders 'sss_soft.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'sss_soft.cso')
+  Invoke-Fxc (Join-Path $PSScriptRoot 'basis.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'basis.cso') 'basis' $shaders
+  $control = Join-Path $testBuild 'control_src'
+  if (Test-Path -LiteralPath $control) { Remove-Item -LiteralPath $control -Recurse -Force }
+  New-Item -ItemType Directory -Force -Path $control | Out-Null
+  foreach ($name in @('sss_soft_pcss.cs_5_0.hlsl', 'sss_soft.cs_5_0.hlsl', 'sss_soft.hlsli', 'sss_view.hlsli', 'sss.hlsli')) {
+    $text = (& git -C $repairRoot show "${ControlBase}:src/games/twattila/$name") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "git show ${ControlBase}:src/games/twattila/$name failed" }
+    [IO.File]::WriteAllText((Join-Path $control $name), $text + "`n")
+  }
+  Invoke-Fxc (Join-Path $PSScriptRoot 'basis.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'basis_control.cso') 'basis' $control
+  Invoke-Fxc (Join-Path $PSScriptRoot 'sss_soft_reach.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'sss_soft_reach.cso') 'reach' $shaders
+  "the probes: basis.cso, basis_control.cso (${ControlBase}'s files), sss_soft_reach.cso"
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Push-Location -LiteralPath $testBuild
@@ -131,20 +151,25 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   }
   "built: $testBuild\tests.exe"
   if ($DryRun) {
-    "DRY RUN: tests.exe on WARP at 3840 x 2160: 4 scenes x 2 suns traced (256 rays a pixel), 16 settings x 2 passes + 1 repeat dispatch (~5-15 CPU min, ~1 GB RAM, ~15 MB of crops)"
+    "DRY RUN: tests.exe on WARP at 3840 x 2160: R1 (4 suns x 16 poses, two probes), 3 suns x 3 cameras x 4 scenes x 2 disks traced (256 rays a pixel), 144 settings x 2 passes + 9 repeat dispatches (~10-30 CPU min, ~1 GB RAM, ~45 MB of crops)"
     return
   }
 }
 
 $exe = Join-Path $testBuild 'tests.exe'
-$csos = @((Join-Path $testBuild 'sss_soft_pcss.cso'), (Join-Path $testBuild 'sss_soft.cso'), $header, (Join-Path $testBuild 'out'))
+$csos = @((Join-Path $testBuild 'sss_soft_pcss.cso'), (Join-Path $testBuild 'sss_soft.cso'), (Join-Path $testBuild 'basis.cso'),
+          (Join-Path $testBuild 'basis_control.cso'), $header, (Join-Path $testBuild 'out'))
 if ($Step -eq 'run' -or $Step -eq 'all') {
   $ErrorActionPreference = 'Continue'  # the exe's stderr lines are its own report, its exit code the verdict
   $callerWarp = $env:RENODX_TW_TEST_WARP
   $env:RENODX_TW_TEST_WARP = '1'
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+  # WARP tests take a shared ticket too (12-21 rule).
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sss_pcss (WARP)' -Kind shared -SettleS 0
   try {
     $code = Invoke-Logged (Join-Path $testBuild 'run.log') $csos
   } finally {
+    Exit-GpuLock -Record $record
     $env:RENODX_TW_TEST_WARP = $callerWarp
   }
   if ($code -ne 0) { throw "tw_sss_pcss failed (exit $code)" }
@@ -153,12 +178,17 @@ if ($Step -eq 'run' -or $Step -eq 'all') {
 
 if ($Step -eq 'time') {
   $ErrorActionPreference = 'Continue'
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   if ($DryRun) {
-    $code = Invoke-Logged (Join-Path $testBuild 'time_dry.log') ($csos + '--time-dry')
+    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sss_pcss --time-dry (WARP)' -Kind shared -SettleS 0
+    try {
+      $code = Invoke-Logged (Join-Path $testBuild 'time_dry.log') ($csos + '--time-dry')
+    } finally {
+      Exit-GpuLock -Record $record
+    }
     if ($code -ne 0) { throw "tw_sss_pcss --time-dry failed (exit $code)" }
     return
   }
-  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   # GPU timing runs alone.
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sss_pcss --time (GPU, 4K)' -Kind exclusive
   try {
