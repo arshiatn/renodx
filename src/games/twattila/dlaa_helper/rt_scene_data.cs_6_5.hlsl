@@ -62,13 +62,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           && !InViewRange(asfloat(vertices_written.Load3(vertex.x * 16u)), view_row3, grass_range)) {
         left_out_triangle = true;
       } else {
-        // Grass (static: Mesh::grass; as drawn: `drawn_grass`) and the units' sun-alone captures (`sun_alone`), as
-        // rt_d3d12.hpp sorts them into the grass's and the smoke's instances: no positions (WriteTriangle).
-        const bool grass = masked && (placement.w & CAPTURE_GRASS) != 0u;
+        // The units' sun-alone captures (smoke, sprite soldiers, far trees), as rt_d3d12.hpp's `sun_alone` sorts them into
+        // SMOKE_INSTANCE: no positions (WriteTriangle).
         const bool sun_alone = (placement.w & CAPTURE_DYNAMIC) != 0u
                                && (((placement.y >> 16) & RECORD_SMOKE) != 0u || (placement.w & CAPTURE_SUN_ONLY) != 0u);
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
-                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, !grass && !sun_alone);
+                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, !sun_alone);
       }
       if (local == 0u) {
         const float cutoff = ((placement.w & CAPTURE_OWN_CUTOFF) != 0u) ? own_cutoff : LEAF_ALPHA_CUTOFF;

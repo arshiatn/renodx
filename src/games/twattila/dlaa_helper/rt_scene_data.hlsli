@@ -50,9 +50,9 @@ groupshared uint staged_slots[SCENE_GROUP];
 
 // The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: StoreEmpty leaves it out); its normal
 // at `normal` and, with `positions`, its three vertices staged for 36 x `normal` (as loaded: a left-out triangle is never
-// hit), a leaf's UVs from `uv` (NO_UVS: none). `positions` false: a triangle only the sun's or grass's rays meet
-// (rt_d3d12.hpp SMOKE_INSTANCE, GRASS_INSTANCE, GRASS_SWAY_INSTANCE); every ray that reads position_pool at its hit
-// (rt_scene.hlsli HitSurfacePoint) passes those instances (NO_GRASS_SMOKE).
+// hit), a leaf's UVs from `uv` (NO_UVS: none). `positions` false: a triangle in SMOKE_INSTANCE (rt_d3d12.hpp), which only the
+// sun's rays meet: no ray that reads position_pool at its hit (rt_scene.hlsli HitSurfacePoint) has it in its mask. Grass
+// keeps its positions: every ray may meet it (R-2400).
 bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint normal, uint uv, bool positions) {
   const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
   const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));

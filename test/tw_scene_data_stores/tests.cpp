@@ -3,7 +3,7 @@
 // records, cluster arguments, the vertices with the left-out triangles emptied, the garbage counts. Every output starts as
 // 0xCD bytes, so a store too many shows as much as one missing.
 // 1. The position pool is the model's byte for byte: a triangle's three vertices as loaded at 36 x its normal's slot, none
-//    for the triangles no position reader's ray meets (grass, the sun-alone captures: R-2363).
+//    for the triangles no position reader's ray meets (the sun-alone captures: R-2363).
 // 2. The counts of left-out triangles are exact, their example is one of them; the vertices after the pass, UVs, records
 //    and cluster arguments are the model's byte for byte, the normals within NORMAL_ANGLE.
 // 3. The stores as whole lines (R-2364) write what a thread's own three stores do (CONTROL_LANE_POSITION_STORES).
@@ -190,9 +190,9 @@ constexpr std::array KINDS = {
     Kind{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED | 16u},
     Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED | 16u},
     // Grass: placed or static, as drawn, without its opacity mask (opaque: among the solids).
-    Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u, .positions = false},
-    Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_INSTANCED, .record_flags = RECORD_MASKED | 8u, .positions = false},
-    Kind{.flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u, .positions = false},
+    Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u},
+    Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_INSTANCED, .record_flags = RECORD_MASKED | 8u},
+    Kind{.flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u},
     Kind{.flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS},
     // The sun's rays alone: smoke, sprite soldiers (with and without their mask).
     Kind{.flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_SMOKE, .record_flags = RECORD_MASKED | RECORD_SMOKE, .positions = false},
@@ -305,8 +305,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
       Draw{.flags = dlaa_bridge::RT_TERRAIN},
       Draw{.flags = dlaa_bridge::RT_UNIT},
       Draw{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED, .rows = true},
-      Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u, .positions = false, .rows = true},
-      Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED | 8u, .positions = false},
+      Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u, .rows = true},
+      Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED | 8u},
       Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .rows = true},  // no mask: opaque, among the solids
       Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED},
   };
