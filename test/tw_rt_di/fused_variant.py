@@ -27,10 +27,13 @@ def patch(name, pairs):
 
 
 patch('build.ps1', [
-    ("@('rt_di_initial', 'PATH_DI', 'rt_di_initial', 'RT_DI_INITIAL'),", "@('rt_di_initial', 'PATH_DI DI_FUSED', 'rt_di_initial', 'RT_DI_INITIAL'),"),
-    ("""               @('rt_di_temporal', 'PATH_DI', 'rt_di_temporal', 'RT_DI_TEMPORAL'), @('rt_di_spatial', 'PATH_DI', 'rt_di_spatial', 'RT_DI_SPATIAL'),
-""", """               @('rt_di_spatiotemporal', 'PATH_DI DI_FUSED', 'rt_di_spatiotemporal', 'RT_DI_SPATIOTEMPORAL'),
+    ("@('rt_di_initial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_initial', 'RT_DI_INITIAL'),",
+     "@('rt_di_initial', 'PATH_DI DI_CONSERVATIVE DI_FUSED', 'rt_di_initial', 'RT_DI_INITIAL'),"),
+    ("""               @('rt_di_temporal', 'PATH_DI DI_CONSERVATIVE', 'rt_di_temporal', 'RT_DI_TEMPORAL'),
+               @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE DI_OFFSETS_LOW_DISCREPANCY', 'rt_di_spatial', 'RT_DI_SPATIAL'),
+""", """               @('rt_di_spatiotemporal', 'PATH_DI DI_CONSERVATIVE DI_OFFSETS_LOW_DISCREPANCY DI_FUSED', 'rt_di_spatiotemporal', 'RT_DI_SPATIOTEMPORAL'),
 """),
+    ("'PT_DI_FUSED PATH_DI DI_CONSERVATIVE'", "'PT_DI_FUSED PATH_DI DI_CONSERVATIVE DI_FUSED'"),
     ("@('rt_di_shade', 'PATH_DI', 'rt_di_shade', 'RT_DI_SHADE'))", "@('rt_di_shade', 'PATH_DI DI_FUSED', 'rt_di_shade', 'RT_DI_SHADE'))"),
 ])
 patch('rt_d3d12.hpp', [
@@ -46,7 +49,8 @@ patch('rt_d3d12.hpp', [
         {.code = RT_DI_SPATIAL, .code_omm = RT_DI_SPATIAL_OMM, .state = &di_spatial_pipeline_},
 """, """        {.code = RT_DI_SPATIOTEMPORAL, .code_omm = RT_DI_SPATIOTEMPORAL_OMM, .state = &di_temporal_pipeline_},
 """),
-    ("{di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(), di_shade_pipeline_.Get()}",
-     "{di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_shade_pipeline_.Get()}"),
+    ("""const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(),
+                                                               di_shade_pipeline_.Get()};""",
+     "const std::array<ID3D12PipelineState*, 3> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_shade_pipeline_.Get()};"),
 ])
 print('fused variant: ok')

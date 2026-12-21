@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 11-16: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result where
-// tests.cpp reads it.
+// tests.cpp's parts 12-17 and 19: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// where tests.cpp reads it.
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
 #else
@@ -80,6 +80,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   light_sample.position = lights[0].xyz;
   light_sample.light = 0u;
   probe_out[id.x] = RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f;
+#elif defined(PROBE_LAST_LIGHT)
+  // A light of the last trace's: its place and reach, or its colour and falloff.
+  const DiLocalLight last = DiLightOf((uint)first.x, true);
+  probe_out[id.x] = (first.y == 0.f) ? last.place : float4(last.colour, last.linear_falloff ? 1.f : 0.f);
 #elif defined(PROBE_PARAMETERS)
   const RTXDI_DISpatialResamplingParameters parameters = DiSpatialParameters();
   const float4 values[3] = {
