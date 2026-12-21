@@ -473,7 +473,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
                                       query.CommittedObjectToWorld3x4(), ray.Direction);
       payload.hit_distance = distance(surface_point.position, from.position);
-      payload.normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4());
+      payload.normal = surface_point.face_normal;
       payload.record_flags = records[record_index].z >> 16;
       segment.Direction = (surface_point.position - from.position) / max(payload.hit_distance, 1e-6f);
       ray_sample.outDirection = segment.Direction;

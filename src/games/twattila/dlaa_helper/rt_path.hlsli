@@ -766,7 +766,7 @@ struct NeeCensusVertex {
   float3 ray_point;      // o + t d
   float3 origin;
   float ray_t;
-  float3 normal;  // HitNormal's
+  float3 normal;  // the surface's face normal
   uint record_index;
   float2 barycentrics;
   float3 object_origin;
@@ -996,8 +996,9 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
     if (d1) crossed = f_from_p;
     other = crossed.instance_id != vertex.instance_id || any(crossed.object_to_world[0] != vertex.object_to_world[0])
             || any(crossed.object_to_world[1] != vertex.object_to_world[1]) || any(crossed.object_to_world[2] != vertex.object_to_world[2]);
-    const float3 crossed_normal = HitNormal(crossed.instance_id + crossed.geometry_index, crossed.primitive_index, direction, crossed.object_to_world);
-    coplanar = abs(dot(crossed_normal, vertex.surface.face_normal)) >= 0.9999f;
+    const SurfacePoint crossed_point = HitSurfacePoint(crossed.instance_id + crossed.geometry_index, crossed.primitive_index, 0.f,  // any point of it: the normal alone
+                                                       crossed.object_to_world, direction);
+    coplanar = abs(dot(crossed_point.face_normal, vertex.surface.face_normal)) >= 0.9999f;
   }
   const bool d1_far = d1 && f_from_p.t > hab_reach;
   const CensusCrossing fr_from_q = CensusSegment(vertex.ray_point, starts.fr);
@@ -1758,12 +1759,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (vertex == 0u) first_distance = query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     // RTXPT's one point at the vertex (R-1974): posW from the triangle's vertices for everything here, its error scale and
-    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal` stays the pool's
-    // ([OURS, existing: no vertex normals at path hits; R-1974c moves its source to the vertices]): shading and the sides.
+    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal`, for the shading, the sides
+    // and the stored hit, is that face normal too (R-2365; RTXPT's faceNCorrected, PathTracerNEE.hlsli:180,
+    // PathTracerHandleHit.hlsli:223), not the pool's rounded one ([OURS, existing: no vertex normals at path hits]).
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
-    const float3 normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
+    const float3 normal = surface_point.face_normal;
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
@@ -2336,7 +2338,7 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
 
 // A neighbour's sample moved to this receiver: the Jacobian of its surface's solid angles from here over from there (the
 // sky's samples, no surface, as far as the sky: the same solid angle from either). The cosines saturated (X06): the hit's
-// normal faces the ray that made it (rt_scene.hlsli HitNormal), so a receiver behind its surface (a thin two-sided card)
+// normal faces the ray that made it (rt_scene.hlsli HitSurfacePoint), so a receiver behind its surface (a thin two-sided card)
 // gets 0, cut, not the front's light. src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
 // saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_ABS's bit
 // selects it (RENODX_TW_REUSE_JACOBIAN_ABS, rt_d3d12.hpp).
