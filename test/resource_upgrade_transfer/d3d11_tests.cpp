@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -111,6 +112,16 @@ reshade::api::memory_heap Heap(const D3D11_TEXTURE2D_DESC& desc) {
   return (desc.CPUAccessFlags != 0u) ? reshade::api::memory_heap::custom : reshade::api::memory_heap::gpu_only;
 }
 
+// A texture's description as ReShade's D3D11 device reads it (its own levels: never the 0 of a full chain's creation).
+reshade::api::resource_desc Desc(ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  return {
+      desc.Width, desc.Height, static_cast<uint16_t>(desc.ArraySize), static_cast<uint16_t>(desc.MipLevels),
+      static_cast<reshade::api::format>(desc.Format), static_cast<uint16_t>(desc.SampleDesc.Count),
+      Heap(desc), reshade::api::resource_usage::copy_source | reshade::api::resource_usage::copy_dest};
+}
+
 struct Device : mock::Device {
   std::map<std::array<uint8_t, 16>, uint64_t> private_data;
   // What create_resource made: the clones.
@@ -126,6 +137,9 @@ struct Device : mock::Device {
     *data = (it == private_data.end() ? 0u : it->second);
   }
   void set_private_data(const uint8_t guid[16], const uint64_t data) override { private_data[Key(guid)] = data; }
+  reshade::api::resource_desc get_resource_desc(reshade::api::resource resource) const override {
+    return Desc(reinterpret_cast<ID3D11Texture2D*>(resource.handle));
+  }
   bool create_resource(
       const reshade::api::resource_desc& desc, const reshade::api::subresource_data*, reshade::api::resource_usage,
       reshade::api::resource* out_resource, void**) override {
@@ -312,15 +326,6 @@ struct Test {
 
   static reshade::api::resource Handle(ID3D11Texture2D* texture) { return {reinterpret_cast<uintptr_t>(texture)}; }
 
-  static reshade::api::resource_desc Desc(ID3D11Texture2D* texture) {
-    D3D11_TEXTURE2D_DESC desc = {};
-    texture->GetDesc(&desc);
-    return {
-        desc.Width, desc.Height, static_cast<uint16_t>(desc.ArraySize), static_cast<uint16_t>(desc.MipLevels),
-        static_cast<reshade::api::format>(desc.Format), static_cast<uint16_t>(desc.SampleDesc.Count),
-        Heap(desc), reshade::api::resource_usage::copy_source | reshade::api::resource_usage::copy_dest};
-  }
-
   // utils' record of a texture: plain, with an enabled clone, or upgraded in place from original_format. A back buffer
   // (is_swap_chain) has no original format on record.
   void Track(
@@ -473,8 +478,15 @@ struct State {
     context->PSGetShaderResources(0u, static_cast<UINT>(views.size()), views.data());
     for (auto* view : views) object(view);
     ID3D11Buffer* constants = nullptr;
-    context->PSGetConstantBuffers(0u, 1u, &constants);
+    // With its D3D11.1 range: first constant and count.
+    std::array<UINT, 2> constants_range = {};
+    if (ComPtr<ID3D11DeviceContext1> context1; SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context1)))) {
+      context1->PSGetConstantBuffers1(0u, 1u, &constants, &constants_range[0], &constants_range[1]);
+    } else {
+      context->PSGetConstantBuffers(0u, 1u, &constants);
+    }
     object(constants);
+    value(constants_range);
     ID3D11RasterizerState* rasterizer = nullptr;
     context->RSGetState(&rasterizer);
     object(rasterizer);
@@ -819,10 +831,10 @@ void Run(Test* test) {
                     + std::to_string(references) + " before, " + std::to_string(references_after) + " after");
   }
   {
-    // W16: each refused kind and a failed step, once a device (the flag reset between them).
+    // W16: each refused kind and a failed step, once a kind a device (the flags reset between them).
     auto* data = renodx::utils::data::Get<resource::upgrade::EightBitCopyData>(&test->device);
     const auto check_warning = [&](ID3D11Texture2D* source, ID3D11Texture2D* refused_dest, const std::vector<std::string_view>& reasons) {
-      data->to_eight_bit.logged_failure = false;
+      data->to_eight_bit.logged_refusals = 0u;
       warnings.clear();
       test->Copy(source, refused_dest);
       test->Copy(source, refused_dest);
@@ -849,7 +861,18 @@ void Run(Test* test) {
     test->Track(chain.Get(), chain_clone.Get());
     warnings.clear();
     test->Copy(chain.Get(), dest.Get());
-    test->Check(warnings.empty(), "W16 no second warning on the device");
+    test->Check(warnings.empty(), "W16 no second warning on the device for the same kind");
+    // Another kind after it: its own warning, once.
+    const auto array = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 2u);
+    const auto array_clone = test->Texture(FLOAT16, TARGET, 1u, 2u);
+    test->Track(array.Get(), array_clone.Get());
+    const auto array_dest = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 2u);
+    test->Track(array_dest.Get());
+    test->Copy(array.Get(), array_dest.Get());
+    test->Copy(array.Get(), array_dest.Get());
+    test->Check(warnings.size() == 1u && warnings[0].find("DrawToEightBit(failed: a texture array") != std::string::npos,
+                "W16 another kind after it: " + std::to_string(warnings.size()) + " warnings for two copies"
+                    + (warnings.empty() ? "" : ": " + warnings[0]));
     const auto without_size = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
     test->Track(without_size.Get(), clone.Get());
     resource::UpdateResourceInfo(Test::Handle(without_size.Get()), [](resource::ResourceInfo* info) { info->clone_desc.texture.width = 0u; });
@@ -1019,7 +1042,7 @@ void Run(Test* test) {
         std::printf("SKIP %s: not supported at this level\n", label.c_str());
         continue;
       }
-      test->Check(resource::upgrade::IsCpuReadableTexture(&test->device, Test::Handle(mapped.Get()), Test::Desc(mapped.Get()))
+      test->Check(resource::upgrade::IsCpuReadableTexture(&test->device, Test::Handle(mapped.Get()), Desc(mapped.Get()))
                       == (access == D3D11_CPU_ACCESS_READ),
                   label);
     }
@@ -1205,7 +1228,7 @@ void Run(Test* test) {
     const auto chain_dest = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 2u);
     const auto chain_clone = test->Texture(FLOAT16, TARGET, 2u);
     test->Track(chain_dest.Get(), chain_clone.Get());
-    data->from_eight_bit.logged_failure = false;
+    data->from_eight_bit.logged_refusals = 0u;
     warnings.clear();
     const bool copied = test->Copy(chain.Get(), chain_dest.Get());
     test->Copy(chain.Get(), chain_dest.Get());
@@ -1306,11 +1329,12 @@ void Run(Test* test) {
                 "W20 CONTROL a GPU texture: upgraded in place, " + std::to_string(static_cast<int>(gpu_format)) + ", tagged");
     std::string lines;
     for (const auto& warning : warnings) lines += " | " + warning;
-    // The guard warns once a process: at the first feature level, then never.
+    // The guard warns once a process: at the first feature level, then never. The first texture's heap, by name.
     static size_t creation_warnings = 0u;
     creation_warnings += warnings.size();
     test->Check(creation_warnings == 1u && std::ranges::all_of(warnings, [](const std::string& warning) {
-                  return warning.find("OnCreateResource(not upgraded in place, CPU-readable") != std::string::npos;
+                  return warning.find("OnCreateResource(not upgraded in place, CPU-readable") != std::string::npos
+                         && warning.find(", heap: gpu_to_cpu") != std::string::npos;
                 }),
                 "W20 one warning a process, " + std::to_string(creation_warnings) + " so far" + lines);
     // An indexed rule: its first match is the staging texture, so the GPU texture after it is not the indexed one.
@@ -1360,9 +1384,10 @@ void Run(Test* test) {
       context->Draw(3u, 0u);
       context->ClearState();
     };
-    const auto read_back = [&](ID3D11Texture2D* texture, DXGI_FORMAT format) {
+    // A subresource of WIDTH x HEIGHT.
+    const auto read_back = [&](ID3D11Texture2D* texture, DXGI_FORMAT format, UINT subresource = 0u) {
       const auto staging = test->Staging(format);
-      context->CopyResource(staging.Get(), texture);
+      context->CopySubresourceRegion(staging.Get(), 0u, 0u, 0u, 0u, texture, subresource, nullptr);
       return test->Read(staging.Get());
     };
     struct ResolveCase {
@@ -1433,41 +1458,149 @@ void Run(Test* test) {
     test->Check(warnings.size() == 1u && warnings[0].find("ResolveToEightBit(") != std::string::npos
                     && warnings[0].find("HDR clamped") != std::string::npos,
                 "W21 one warning: HDR clamped by the resolve" + lines);
+    // A destination whose mip `mip` is WIDTH x HEIGHT, that mip cleared (levels 0: a full chain).
+    const auto mip_dest = [&](UINT levels, UINT mip) {
+      const D3D11_TEXTURE2D_DESC desc = {
+          .Width = WIDTH << mip,
+          .Height = HEIGHT << mip,
+          .MipLevels = levels,
+          .ArraySize = 1u,
+          .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+          .SampleDesc = {.Count = 1u},
+          .BindFlags = TARGET,
+      };
+      ComPtr<ID3D11Texture2D> dest;
+      Require(device->CreateTexture2D(&desc, nullptr, &dest), "destination");
+      const CD3D11_RENDER_TARGET_VIEW_DESC view_desc(D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM, mip);
+      ComPtr<ID3D11RenderTargetView> view;
+      Require(device->CreateRenderTargetView(dest.Get(), &view_desc, &view), "destination view");
+      context->ClearRenderTargetView(view.Get(), CLEARED.data());
+      test->Track(dest.Get());
+      return dest;
+    };
+    {
+      // The resolve as a game makes it: the source still bound as the render target that drew it (from feature level
+      // 10_1 copied, below read itself once the draw's own target has unbound it). Into a mip: a resolve's subresources
+      // have one size (5.6.6), mip 1 of a destination twice the size, also on record with 0 levels (a full chain's
+      // creation).
+      const auto own = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 1u, SAMPLES);
+      draw_edges(own.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+      const auto own_dest = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+      context->ResolveSubresource(own_dest.Get(), 0u, own.Get(), 0u, DXGI_FORMAT_R8G8B8A8_UNORM);
+      const auto expected_resolve = read_back(own_dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+      const auto upgraded = test->Texture(FLOAT16, upgraded_bind, 1u, 1u, SAMPLES);
+      draw_edges(upgraded.Get(), FLOAT16);
+      const CD3D11_RENDER_TARGET_VIEW_DESC bound_desc(D3D11_RTV_DIMENSION_TEXTURE2DMS, FLOAT16);
+      ComPtr<ID3D11RenderTargetView> bound;
+      Require(device->CreateRenderTargetView(upgraded.Get(), &bound_desc, &bound), "bound source view");
+      for (const bool is_clone : {true, false}) {
+        const auto original = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 1u, SAMPLES);
+        auto* source = (is_clone ? original : upgraded).Get();
+        if (is_clone) {
+          test->Track(source, upgraded.Get());
+        } else {
+          test->Track(source, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+        }
+        test->TrackView(source, DXGI_FORMAT_R8G8B8A8_UNORM);
+        const std::string kind = (is_clone ? ", clone" : ", in place");
+        const auto resolve = [&](ID3D11Texture2D* dest, UINT dest_subresource) {
+          if (!resource::upgrade::OnResolveTextureRegion(
+                  &test->commands, Test::Handle(source), 0u, nullptr, Test::Handle(dest), dest_subresource, 0u, 0u, 0u,
+                  reshade::api::format::r8g8b8a8_unorm)) {
+            context->ResolveSubresource(dest, dest_subresource, source, 0u, DXGI_FORMAT_R8G8B8A8_UNORM);
+          }
+        };
+        {
+          const auto dest = mip_dest(1u, 0u);
+          context->OMSetRenderTargets(1u, bound.GetAddressOf(), nullptr);
+          const State before(context, test->unordered_slots);
+          resolve(dest.Get(), 0u);
+          const State after(context, test->unordered_slots);
+          context->ClearState();
+          test->CheckBytes(read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM), expected_resolve,
+                           "W21 the source still bound as the render target" + kind);
+          test->Check(before.objects == after.objects && before.values == after.values,
+                      "W21 the source still bound: state kept" + kind);
+        }
+        for (const bool zero_levels : {false, true}) {
+          const auto dest = mip_dest(zero_levels ? 0u : 2u, 1u);
+          if (zero_levels) {
+            resource::UpdateResourceInfo(Test::Handle(dest.Get()), [](resource::ResourceInfo* info) { info->desc.texture.levels = 0u; });
+          }
+          resolve(dest.Get(), 1u);
+          test->CheckBytes(read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 1u), expected_resolve,
+                           std::string("W21 into mip 1 (64x48) of a 128x96 destination") + (zero_levels ? ", on record with 0 levels" : "")
+                               + kind);
+        }
+      }
+    }
 #ifdef NDEBUG
     {
-      // Resolves the draw refuses: the destination untouched, one warning. The handler asserts when it drops a resolve.
-      const auto refused = [&](UINT upgraded_width, UINT bind_flags, const std::string& label, const std::string& warning) {
+      // Resolves the draw refuses: the destination subresource untouched, a warning once a kind (each resolved twice). The
+      // handler asserts when it drops a resolve.
+      auto* data = renodx::utils::data::Get<resource::upgrade::EightBitCopyData>(&test->device);
+      struct RefusedCase {
+        const char* label;
+        // The upgraded source.
+        UINT width = WIDTH;
+        UINT height = HEIGHT;
+        UINT layers = 1u;
+        UINT bind_flags = 0u;
+        // The destination: mip_dest's, the resolve into its last level.
+        UINT dest_levels = 1u;
+        // The kinds logged by the case before stay logged.
+        bool keeps_logged = false;
+        // Empty: no warning.
+        const char* warning = "";
+      };
+      const auto refused = [&](const RefusedCase& refused_case) {
         const D3D11_TEXTURE2D_DESC upgraded_desc = {
-            .Width = upgraded_width,
-            .Height = HEIGHT,
+            .Width = refused_case.width,
+            .Height = refused_case.height,
             .MipLevels = 1u,
-            .ArraySize = 1u,
+            .ArraySize = refused_case.layers,
             .Format = FLOAT16,
             .SampleDesc = {.Count = SAMPLES},
-            .BindFlags = bind_flags,
+            .BindFlags = refused_case.bind_flags,
         };
         ComPtr<ID3D11Texture2D> upgraded;
         Require(device->CreateTexture2D(&upgraded_desc, nullptr, &upgraded), "refused source");
         const auto original = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET, 1u, 1u, SAMPLES);
         test->Track(original.Get(), upgraded.Get());
         test->TrackView(original.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
-        const auto dest = cleared(test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET), DXGI_FORMAT_R8G8B8A8_UNORM);
-        test->Track(dest.Get());
-        const auto untouched_dest = read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
-        renodx::utils::data::Get<resource::upgrade::EightBitCopyData>(&test->device)->resolve_to_eight_bit.logged_failure = false;
+        const UINT dest_subresource = refused_case.dest_levels - 1u;
+        const auto dest = mip_dest(refused_case.dest_levels, dest_subresource);
+        const auto untouched_dest = read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, dest_subresource);
+        if (!refused_case.keeps_logged) {
+          data->resolve_to_eight_bit.logged_refusals = 0u;
+        }
         warnings.clear();
-        resource::upgrade::OnResolveTextureRegion(
-            &test->commands, Test::Handle(original.Get()), 0u, nullptr, Test::Handle(dest.Get()), 0u, 0u, 0u, 0u,
-            reshade::api::format::r8g8b8a8_unorm);
-        test->Check(read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM) == untouched_dest && warnings.size() == 1u
-                        && warnings[0].find("ResolveToEightBit(failed: " + warning) != std::string::npos,
-                    "W21 " + label + ": untouched, one warning" + (warnings.empty() ? std::string() : " | " + warnings[0]));
+        for (int resolve = 0; resolve < 2; ++resolve) {
+          resource::upgrade::OnResolveTextureRegion(
+              &test->commands, Test::Handle(original.Get()), 0u, nullptr, Test::Handle(dest.Get()), dest_subresource, 0u, 0u, 0u,
+              reshade::api::format::r8g8b8a8_unorm);
+        }
+        const std::string_view warning = refused_case.warning;
+        test->Check(read_back(dest.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, dest_subresource) == untouched_dest
+                        && (warning.empty() ? warnings.empty()
+                                            : warnings.size() == 1u
+                                                  && warnings[0].find("ResolveToEightBit(failed: " + std::string(warning)) != std::string::npos),
+                    "W21 " + std::string(refused_case.label) + ": untouched, " + std::to_string(warnings.size()) + " warnings"
+                        + (warnings.empty() ? std::string() : " | " + warnings[0]));
       };
-      // A rule's new size: the application's resolve takes one size.
-      refused(WIDTH * 2u, upgraded_bind, "a rule's new size", "a resolve between sizes, 128x48 into 64x48");
+      // A rule's new size: the application's resolve takes one size, the destination subresource's.
+      refused({.label = "a rule's new size", .width = WIDTH * 2u, .bind_flags = upgraded_bind,
+               .warning = "a resolve between sizes, 128x48 into 64x48"});
+      refused({.label = "the size of the destination's mip 0 into its mip 1", .width = WIDTH * 2u, .height = HEIGHT * 2u,
+               .bind_flags = upgraded_bind, .dest_levels = 2u, .warning = "a resolve between sizes, 128x96 into 64x48"});
+      // Once a kind: another kind after it logs, the same kind again does not.
+      refused({.label = "an array after a size refusal", .layers = 2u, .bind_flags = upgraded_bind, .keeps_logged = true,
+               .warning = "a texture array or volume"});
+      refused({.label = "a size refusal again, its kind logged", .width = WIDTH * 2u, .bind_flags = upgraded_bind, .keeps_logged = true});
       if (reads_source) {
-        refused(WIDTH, D3D11_BIND_RENDER_TARGET, "below feature level 10_1, no shader resource binding",
-                "a multisampled texture without a shader resource binding below feature level 10_1");
+        refused({.label = "below feature level 10_1, no shader resource binding", .bind_flags = D3D11_BIND_RENDER_TARGET,
+                 .warning = "a multisampled texture without a shader resource binding below feature level 10_1 (no copy of one "
+                            "there; the rule's usage_set can add shader_resource)"});
       }
     }
 #endif
@@ -1519,6 +1652,25 @@ void Run(Test* test) {
         resolve();
         const State after(context, test->unordered_slots);
         test->Check(before.objects == after.objects && before.values == after.values, "W21 state kept");
+        // A D3D11.1 range at slot 0, constants 16 to 31 of 32, where the device takes ranges.
+        D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
+        ComPtr<ID3D11DeviceContext1> context1;
+        if (SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ConstantBufferOffsetting != FALSE
+            && SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context1)))) {
+          const D3D11_BUFFER_DESC ranged_desc = {.ByteWidth = 512u, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+          ComPtr<ID3D11Buffer> ranged;
+          Require(device->CreateBuffer(&ranged_desc, nullptr, &ranged), "ranged constant buffer");
+          const UINT first_constant = 16u;
+          const UINT constant_count = 16u;
+          context1->PSSetConstantBuffers1(0u, 1u, ranged.GetAddressOf(), &first_constant, &constant_count);
+          const State ranged_before(context, test->unordered_slots);
+          resolve();
+          const State ranged_after(context, test->unordered_slots);
+          test->Check(ranged_before.objects == ranged_after.objects && ranged_before.values == ranged_after.values,
+                      "W21 state kept, a constant buffer range at slot 0");
+        } else {
+          std::printf("SKIP W21 a constant buffer range: no constant buffer offsetting\n");
+        }
         context->ClearState();
       }
       test->Present();

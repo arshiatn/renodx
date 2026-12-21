@@ -90,11 +90,11 @@ inline constexpr std::array<uint8_t, 368> SAMPLE_PIXEL_SHADER = {
     0x46, 0x0E, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x7E, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x10, 0x10, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x3E, 0x00, 0x00, 0x01};
 
-// Below feature level 10_1 (no sample-frequency execution) the same, a draw a sample: the blend state's sample mask
-// lets draw i write sample i alone (D3D11.3 functional spec 3.5.4), and the shader reads sample i. Shader model 4.0's
-// ld2dms takes a literal sample index and the texture's sample count declared (22.4.7), so one shader a count, for D3D's
-// standard sample counts (19.2.4), and a case an index. fxc /T ps_4_0 /D SAMPLES=<2, 4, 8 or 16>, the other options as
-// above, of:
+// Below feature level 10_1 (no sample-frequency execution) the same, a draw a sample: the shader reads sample i, and the
+// blend state's sample mask, bit i alone, lets the draw write one sample, the one the hardware maps bit i to (D3D11.3
+// functional spec 17.17: some 1:1 mapping, not queryable; see DrawConvertedCopy's tag). Shader model 4.0's ld2dms takes
+// a literal sample index and the texture's sample count declared (22.4.7), so one shader a count (2, 4, 8 and 16) and a
+// case an index. fxc /T ps_4_0 /D SAMPLES=<2, 4, 8 or 16>, the other options as above, of:
 //
 //   Texture2DMS<float4, SAMPLES> t0 : register(t0);
 //   cbuffer b0 : register(b0) {
