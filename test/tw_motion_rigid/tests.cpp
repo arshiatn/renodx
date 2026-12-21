@@ -14,7 +14,9 @@
 //           spot, four blades on one pivot (standing, stood first, carried at 2 m/s). A record asked for twice goes to one
 //           object, the other is counted, and the next frame has both right. Three in a row whose nearest old place is another's
 //           (the first guess false): 0 false. Twins (equal rows, a thing drawn twice) with a pause: 0 false, their frames "not
-//           known" printed.
+//           known" printed. The 1e-3 px on the draws on the screen now and last frame (ruling V30): off it no pixel reads the
+//           motion, and float32's floor, k x 2^-24 x |screen position| (k <= 4.6 measured, s06d), passes 1e-3 px beyond ~2.3
+//           half-widths; those draws print their largest k apart. The known shares count every draw, as before.
 //           CONTROLS: the gate put back (the host without past_compute_shader); velocity per frame; a guess let through
 //           (the arrows; the false first guess: wrong > 0);
 //           no 1 mm tie and a claim's winner not settled; the claim of step 1 left out.
@@ -604,16 +606,19 @@ struct Result {
   size_t flagged = 0;       // draws' flags that say "moved" while nothing moved
   size_t lost = 0;          // objects whose record went to another
   size_t meshes_moving = 0; // meshes MovingMesh answers for
+  size_t off_screen = 0;    // with `screen_only`: drawn off the screen now or last frame (their error in none of the above)
+  double off_screen_k = 0.0; // of them, the largest error / (2^-24 x |screen position|) of a known mover
   // By object: '-' not drawn, '?' not known, 'K' known, 'S' it stands (depth 0: no motion of its own), 'X' known or standing, and wrong.
   std::map<int, std::vector<char>> words;
 };
 
 // The world drawn through the add-on: one draw of all its objects a frame. The truth: each object's own rows of the last
 // frame (an object without a last frame stands where it is). `tolerance`: px. `nearest`: only objects on the screen and at
-// least this far from the eye, now and last frame, from the fourth frame on (0: all).
+// least this far from the eye, now and last frame, from the fourth frame on (0: all). `screen_only` (T-RIG, ruling V30): the
+// error barred only on the screen now and last frame (the others in `off_screen`); every draw's word counted.
 // `local`: the vertex, off the object's middle, so its turn shows.
 static Result Run(Host* host, const Row& row, const World& world, float tolerance, const std::function<Matrix(int)>& camera, bool standing = false,
-                  double nearest = 0.0, const std::array<float, 4>& local = {0.3f, 0.2f, 0.1f, 1.f}) {
+                  double nearest = 0.0, bool screen_only = false, const std::array<float, 4>& local = {0.3f, 0.2f, 0.1f, 1.f}) {
   Start(host, row);
   std::vector<float> vertex(size_t{host->vertex_stride} / 4 * 3, 0.f);
   for (size_t index = 0; index < 3; ++index) std::ranges::copy(local, vertex.begin() + static_cast<std::ptrdiff_t>(index * host->vertex_stride / 4));
@@ -667,7 +672,9 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
         return std::array<double, 3>{clip(0) / clip(3) * 0.5 * WIDTH, clip(1) / clip(3) * -0.5 * HEIGHT, clip(3)};
       };
       const auto seen = [&](const std::array<double, 3>& at) { return at[2] >= nearest && std::abs(at[0]) <= 0.5 * WIDTH && std::abs(at[1]) <= 0.5 * HEIGHT; };
-      if (nearest != 0.0 && (index < 3 || !seen(pixels(rows, camera_now)) || !seen(pixels(past, camera_before)))) continue;
+      const auto here = pixels(rows, camera_now);
+      const bool on_screen = seen(here) && seen(pixels(past, camera_before));
+      if (nearest != 0.0 && (index < 3 || !on_screen)) continue;
       ++result.draws;
       result.moving += (moves ? 1u : 0u);
       char word = '-';
@@ -675,17 +682,28 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
         const float* motion = &read[size_t{object} * 8];
         const bool stands = motion[2] == 0.f;
         const bool known = motion[2] >= 0.f;
-        const auto here = pixels(rows, camera_now);
         const auto there = pixels((known ? past : rows), camera_before);
         // A standing one takes the camera's motion where it is.
         const auto camera_there = pixels(rows, camera_before);
         const float off = (stands ? static_cast<float>(std::max(std::abs(camera_there[0] - there[0]), std::abs(camera_there[1] - there[1])))
                                   : static_cast<float>(std::max(std::abs((motion[4] / motion[7]) - (motion[0] / motion[3]) - (there[0] - here[0])),
                                                                 std::abs((motion[5] / motion[7]) - (motion[1] / motion[3]) - (there[1] - here[1])))));
-        const bool right = off <= tolerance;
+        // With `screen_only`, off the screen no pixel reads the motion, and float32's floor there, k x 2^-24 x |screen position|
+        // (the sum and the pixel's two divides: k <= 4.6, s06d), passes 1e-3 px beyond ~2.3 half-widths: its error is not
+        // barred, its k printed; its word counts as on the screen.
+        const bool barred = !screen_only || on_screen;
+        if (!barred) {
+          ++result.off_screen;
+          if (known && !stands) {
+            result.off_screen_k = std::max(result.off_screen_k, off / (0x1p-24 * std::max({std::abs(here[0]), std::abs(here[1]), std::abs(there[0]), std::abs(there[1]), 1.0})));
+          }
+        }
+        const bool right = !barred || off <= tolerance;
         if (known) {
-          result.largest = std::max(result.largest, off);
-          result.over_hundredth += (off > 1e-2f ? 1u : 0u);
+          if (barred) {
+            result.largest = std::max(result.largest, off);
+            result.over_hundredth += (off > 1e-2f ? 1u : 0u);
+          }
           result.wrong += (right ? 0u : 1u);
           result.own += (stands ? 0u : 1u);
           result.moving_known += (moves && right ? 1u : 0u);
@@ -721,6 +739,10 @@ static void Report(bool good, const std::string& name, const Result& result) {
               (good ? "PASS" : "FAIL"), name.c_str(), result.draws, result.moving,
               (result.moving != 0 ? 100.0 * static_cast<double>(result.moving_known) / static_cast<double>(result.moving) : 100.0), result.wrong,
               result.largest, result.unknown_value, result.none, result.flagged, result.lost);
+  if (result.off_screen != 0) {
+    std::printf("     off the screen now or last frame: %zu draws, their error not barred; largest k = %.1f (error / (2^-24 x |screen position|), s06d <= 4.6)\n",
+                result.off_screen, result.off_screen_k);
+  }
   failures += (good ? 0 : 1);
 }
 static void Check(bool good, const std::string& name, const std::string& what = "") {
@@ -730,6 +752,9 @@ static void Check(bool good, const std::string& name, const std::string& what = 
 
 // A slowly moving camera 20 m before the objects.
 static Matrix NearCamera(int frame) { return Camera(0.02f * static_cast<float>(frame), 1.5f, -20.f); }
+
+// T-RIG's run: 1e-3 px, the draws on the screen now and last frame (ruling V30).
+static Result RunRig(Host* host, const World& world) { return Run(host, RIGID_SM3, world, 1e-3f, NearCamera, false, 0.0, true); }
 
 static bool IsKnown(char word) { return word == 'K' || word == 'S'; }
 
@@ -852,7 +877,7 @@ static void TestRig() {
   Host host = MakeHost(RIGID_SM3, true, true);
   const auto cases = RigCases();
   for (const Case& test : cases) {
-    const Result result = Run(&host, RIGID_SM3, test.world, 1e-3f, NearCamera);
+    const Result result = RunRig(&host, test.world);
     // Every case moves, so its mesh is one the ray tracing scene hears of.
     Report(Passes(test, result) && result.meshes_moving == 1, "T-RIG " + test.name, result);
     if (test.number >= 0) std::printf("     object %d known from frame %d (bar %d)\n", test.number, KnownFrom(result, test.number), test.from);
@@ -860,7 +885,7 @@ static void TestRig() {
   {
     // Twins: a thing drawn twice with equal rows (two passes), moving, a pause of 15 frames, moving on.
     const World world = Movers([](double time, int) { return std::vector{At((12 * time) - 18.0, 1.0, 0.0), At((12 * time) - 18.0, 1.0, 0.0)}; }, 90, true, TwinSteps());
-    const Result result = Run(&host, RIGID_SM3, world, 1e-3f, NearCamera);
+    const Result result = RunRig(&host, world);
     Report(result.wrong == 0 && result.unknown_value == 0 && result.none == 0, "T-RIG twins at 12 m/s with a pause of 15 frames", result);
     for (const int number : {0, 1}) {
       const auto& words = result.words.at(number);
@@ -870,7 +895,7 @@ static void TestRig() {
   }
   {
     const World world = Landing();
-    const Result result = Run(&host, RIGID_SM3, world, 1e-3f, NearCamera);
+    const Result result = RunRig(&host, world);
     // The flying one's past is its own until it lands within the reach of its prediction; what the bar asks: each record one
     // object's, the loser counted, and from the next frame both known and right.
     const auto right_after = [&](int number) { return std::ranges::all_of(result.words.at(number) | std::views::drop(13), IsKnown); };
@@ -880,7 +905,7 @@ static void TestRig() {
     Host changed = MakeHost(RIGID_SM3, true, true, changes);
     for (const Case& test : cases) {
       if (std::ranges::none_of(names, [&](const std::string& of) { return test.name.find(of) != std::string::npos; })) continue;
-      const Result result = Run(&changed, RIGID_SM3, test.world, 1e-3f, NearCamera);
+      const Result result = RunRig(&changed, test.world);
       Report(!Passes(test, result), "CONTROL T-RIG " + name + " (" + test.name + ") must fail", result);
     }
   };
@@ -889,7 +914,7 @@ static void TestRig() {
   {
     Host changed = MakeHost(RIGID_SM3, true, true, {{"KeepRecord(id.x, rows, mesh, slot, 0u, 0.f);", "KeepRecord(id.x, rows, mesh, slot, MOTION_TRUSTED, guesses[0].xyz);"}});
     const auto guessed = std::ranges::find(cases, "three in a row whose first guess is false", &Case::name);
-    const Result result = Run(&changed, RIGID_SM3, guessed->world, 1e-3f, NearCamera);
+    const Result result = RunRig(&changed, guessed->world);
     Report(result.wrong != 0, "CONTROL T-RIG a guess let through (three in a row whose first guess is false) must be wrong", result);
   }
   control("no tie, a claim's winner not settled",
@@ -900,7 +925,7 @@ static void TestRig() {
   Host today = MakeHost(RIGID_SM3, false, true);
   for (const Case& test : cases) {
     if (test.name.find("a start at 0.5") == std::string::npos && test.name.find("200 arrows") == std::string::npos) continue;
-    const Result result = Run(&today, RIGID_SM3, test.world, 1e-3f, NearCamera);
+    const Result result = RunRig(&today, test.world);
     Report(!Passes(test, result), "CONTROL T-RIG the 32-frame gate (" + test.name + ") must fail", result);
   }
 }
@@ -922,10 +947,10 @@ static void TestTwice() {
            && std::ranges::all_of(stuck | std::views::drop(12), IsKnown) && std::ranges::all_of(other | std::views::drop(1), IsKnown);
   };
   Host host = MakeHost(RIGID_SM3, true, true);
-  const Result result = Run(&host, RIGID_SM3, world, 1e-3f, NearCamera);
+  const Result result = RunRig(&host, world);
   Report(good(result), "T-RIG one record asked for twice: one gets it, the other is counted, both right a frame later", result);
   Host changed = MakeHost(RIGID_SM3, true, true, {{"motion_claims[pick - 1u] == claim", "true"}});
-  const Result without = Run(&changed, RIGID_SM3, world, 1e-3f, NearCamera);
+  const Result without = RunRig(&changed, world);
   Report(!good(without), "CONTROL T-RIG the claim of step 1 left out must fail", without);
 }
 
@@ -1139,7 +1164,7 @@ static void TestSlow() {
                && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
                && static_cast<double>(result.moving_known) >= 0.95 * static_cast<double>(result.moving);
       };
-      const auto run = [&](Host* of) { return Run(of, RIGID_SM3, world, BAR, [&](int) { return camera; }, false, 0.0, test.local); };
+      const auto run = [&](Host* of) { return Run(of, RIGID_SM3, world, BAR, [&](int) { return camera; }, false, 0.0, false, test.local); };
       const std::string name = std::format("{}, {} m from the origin", test.name, metres);
       const Result result = run(&host);
       Report(good(result), "T-SLOW " + name, result);
@@ -1163,7 +1188,7 @@ static void TestSlow() {
     return made;
   }, 60, false, steps);
   const Matrix near_camera = Camera(Eye{.at = {0.05, 1.5, -3.0}});
-  const auto slide = [&](Host* of) { return Run(of, RIGID_SM3, sliders, BAR, [&](int) { return near_camera; }, false, 0.0, {0.f, 1.f, 0.f, 1.f}); };
+  const auto slide = [&](Host* of) { return Run(of, RIGID_SM3, sliders, BAR, [&](int) { return near_camera; }, false, 0.0, false, {0.f, 1.f, 0.f, 1.f}); };
   const Result slid = slide(&host);
   Report(slid.wrong == 0 && slid.unknown_value == 0 && slid.none == 0 && static_cast<double>(slid.moving_known) >= 0.95 * static_cast<double>(slid.moving),
          "T-SLOW eight equal things 12 mm apart that slide 5 mm a second, one frame of 2 s", slid);
