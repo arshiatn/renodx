@@ -6888,11 +6888,22 @@ class RtScene12 {
         const bool gi_rtxdi = reuse && path_gi_pipeline_ && version >= 31 && (requested & (GI_ROWS | dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED)) == GI_ROWS
                               && !compatible && !history_kajiya && carried_mode == 0 && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
                               && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, frame);
+        // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
+        // 2 the boiling filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        static const uint32_t gi_off = [] {
+          std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_GI_OFF", value.data(), static_cast<DWORD>(value.size()));
+          return static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10));
+        }();
+#else
+        constexpr uint32_t gi_off = 0;
+#endif
         if (gi_rtxdi) {
           constants.flags &= ~PATH_SKY_APART;  // the sky's samples are in the reservoirs [REF RTXPT PathTracer.hlsli:256-266]
         }
         // The two forms keep different histories: none after a frame of the other.
-        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame)) {
+        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && (gi_off & 1u) != 0)) {
           constants.flags &= ~PATH_REUSE_HISTORY;
         }
         if (path_traced && gi_rtxdi != gi_logged_) {
@@ -7444,14 +7455,14 @@ class RtScene12 {
                                               .enableFallbackSampling = 1,
                                               .biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Basic,
                                               .maxReservoirAge = 50,
-                                              .enablePermutationSampling = 1});
+                                              .enablePermutationSampling = ((gi_off & 32u) == 0) ? 1u : 0u});
           gi.SetSpatialResamplingParameters({.depthThreshold = 0.1f,
                                              .normalThreshold = 0.5f,
-                                             .numSamples = 2,
+                                             .numSamples = ((gi_off & 4u) == 0) ? 2u : 0u,
                                              .samplingRadius = 32.f / static_cast<float>(constants.bounce_scale),
                                              .biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Basic});
           const RTXDI_GIBufferIndices indices = gi.GetBufferIndices();
-          uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | GI_FINAL_VISIBILITY | GI_FINAL_MIS;
+          uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u);
           for (const auto& [index, role] : {std::pair{indices.temporalResamplingInputBufferIndex, GI_TEMPORAL_INPUT},
                                             std::pair{indices.temporalResamplingOutputBufferIndex, GI_TEMPORAL_OUTPUT},
                                             std::pair{indices.spatialResamplingInputBufferIndex, GI_SPATIAL_INPUT},
@@ -7463,7 +7474,7 @@ class RtScene12 {
                                   .spatial = gi.GetSpatialResamplingParameters(),
                                   .block_row_pitch = gi_layout.reservoirBlockRowPitch,
                                   .array_pitch = gi_layout.reservoirArrayPitch,
-                                  .boil_strength = 0.35f,
+                                  .boil_strength = ((gi_off & 2u) == 0) ? 0.35f : 0.f,
                                   .roles = roles};
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, sizeof(gi_pass) / sizeof(uint32_t), &gi_pass, 0);
           for (const auto& [name, pipeline] : {std::pair{L"reuse temporal", gi_temporal_pipeline_.Get()}, std::pair{L"reuse spatial", gi_spatial_pipeline_.Get()},
