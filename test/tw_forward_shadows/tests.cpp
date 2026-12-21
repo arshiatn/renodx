@@ -18,7 +18,9 @@
 //   with a slope: the shaders' discard tests, the sun's side of the normal and the water's depth gate met apart, some
 //   pixels all at once; its constants from another seed, a partial fog) and VARIED LDR (the same, g_hdr_on = 0); on a row
 //   whose controls the three leave blind GLINT (flat textures, the camera on the sun's mirror) and RESEED (VARIED LDR on
-//   a third seed) too. Each with an atlas of +1e30 (lit) / -1e30 (shadowed) / both in a checker (half; the fetch4
+//   a third seed) too; then on every row CAPTURED (a battle frame's own camera, shadow map and lighting constants) and,
+//   where that leaves a control blind, CAPTURED GLINT: the same bars, W3 and its controls relative to the value past 1 (the
+//   captured sun is 12500), their must-fails counted apart ("Captured constants"). Each with an atlas of +1e30 (lit) / -1e30 (shadowed) / both in a checker (half; the fetch4
 //   build's in all four channels), t49 = 1 - v, the camera's clip rectangle open, the screen size the target's, the sun
 //   shining down (unit length). The OIT rows (no render target) by their node words: each pixel's list (its fragments'
 //   colour and depth words as a set; or its head: empty, past the budget) or, AOIT, its per-pixel words and the counter
@@ -75,6 +77,7 @@
 
 #include "../../src/games/twattila/forward_census_rows.h"
 #include "ambient_patch.h"
+#include "captured_constants.h"
 
 namespace {
 
@@ -393,9 +396,12 @@ struct Buffer {
 // is the sun's 0.5 degree disc in a lobe of a few degrees (0D72F8E1 L353-479): on random normals no pixel meets it.
 // RESEED [OURS], with GLINT: VARIED_LDR with constants from a third seed (a row whose random constants close its
 // discard tests or its sun's share on the other seeds).
-enum class FrameKind : uint8_t { SMOOTH, VARIED, VARIED_LDR, GLINT, RESEED };
+// CAPTURED: VARIED with the constants of captured_constants.h (a battle frame's; every reader has these three buffers) but
+// the camera's position, VARIED's own (the inputs lie around the origin). CAPTURED_GLINT: GLINT's camera, depth and
+// textures on them.
+enum class FrameKind : uint8_t { SMOOTH, VARIED, VARIED_LDR, GLINT, RESEED, CAPTURED, CAPTURED_GLINT };
 constexpr std::array<FrameKind, 3> FRAME_KINDS = {FrameKind::SMOOTH, FrameKind::VARIED, FrameKind::VARIED_LDR};
-constexpr std::array<const char*, 5> FRAME_NAMES = {"smooth", "varied", "varied LDR", "glint", "reseed"};
+constexpr std::array<const char*, 7> FRAME_NAMES = {"smooth", "varied", "varied LDR", "glint", "reseed", "captured", "captured glint"};
 // The sun's direction in every frame, unit length (the glint's lobe reads its angle to the reflection: round 1's
 // (0.3, -0.85, 0.4) had length 0.986, 9.6 degrees off at best); it shines down: an up-facing surface is sun-lit.
 constexpr std::array<float, 3> SUN = {0.36f, -0.8f, 0.48f};
@@ -422,6 +428,8 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
   const bool varied = kind != FrameKind::SMOOTH;
+  const bool captured = kind == FrameKind::CAPTURED || kind == FrameKind::CAPTURED_GLINT;
+  const bool glint = kind == FrameKind::GLINT || kind == FrameKind::CAPTURED_GLINT;
   std::string vs = "struct Out {\n  float4 position : SV_Position;\n";
   std::string body;
   for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
@@ -518,7 +526,13 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
       }
     }
     if (kind == FrameKind::VARIED_LDR || kind == FrameKind::RESEED) buffer.Put("g_hdr_on", 0, 0.f);
-    if (kind == FrameKind::GLINT) {
+    if (captured) {
+      for (const auto& constant : CAPTURED_CONSTANTS) {
+        if (frame->names.back() != constant.buffer || std::string_view(constant.variable) == "camera_position") continue;
+        for (UINT word = 0; word < constant.words.size(); ++word) buffer.Put(constant.variable, 4 * word, std::bit_cast<float>(constant.words[word]));
+      }
+    }
+    if (glint) {
       // The view direction whose mirror in the up plane is the way to the sun: (sun.x, -sun.y, sun.z).
       for (UINT component = 0; component < 3; ++component) {
         buffer.Put("camera_position", 4 * component, 1000.f * (component == 1 ? -SUN[component] : SUN[component]));
@@ -527,7 +541,7 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
     }
     frame->buffers.push_back(std::move(buffer));
   }
-  frame->flat_textures = kind == FrameKind::GLINT;
+  frame->flat_textures = glint;
   return true;
 }
 
@@ -860,23 +874,26 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
 struct Apart {
   uint64_t values = 0;
   double largest = 0.0;
+  double relative = 0.0;  // the largest difference over the second's value, or over 1 where that is under 1
 };
 
 Apart Compare(const Values& a, const Values& b) {
   Apart apart;
   if (a.floats.size() != b.floats.size() || a.words.size() != b.words.size() || (a.floats.empty() && a.words.empty())) {
-    return {.values = UINT64_MAX, .largest = INFINITY};
+    return {.values = UINT64_MAX, .largest = INFINITY, .relative = INFINITY};
   }
   for (size_t at = 0; at < a.floats.size(); ++at) {
     if (std::memcmp(&a.floats[at], &b.floats[at], 4) == 0) continue;
     ++apart.values;
     const double difference = (std::isnan(a.floats[at]) || std::isnan(b.floats[at])) ? INFINITY : std::fabs(static_cast<double>(a.floats[at]) - b.floats[at]);
     apart.largest = std::max(apart.largest, difference);
+    apart.relative = std::max(apart.relative, std::isinf(difference) ? difference : difference / std::max(1.0, std::fabs(static_cast<double>(b.floats[at]))));
   }
   for (size_t at = 0; at < a.words.size(); ++at) {
     if (a.words[at] == b.words[at]) continue;
     ++apart.values;
     apart.largest = INFINITY;
+    apart.relative = INFINITY;
   }
   return apart;
 }
@@ -926,6 +943,7 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
     bool w8 = false;
   };
   std::vector<Result> results(readers.size());
+  std::vector<Result> captured_results(readers.size());  // on the captured frames alone
   std::set<std::string> classes;  // one row a class, set and build
   for (size_t reader_index = 0; reader_index < readers.size(); ++reader_index) {
     const Reader& reader = readers[reader_index];
@@ -982,10 +1000,11 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       continue;
     }
     std::vector<std::string> notes;
+    bool captured = false;  // the frame at hand is a captured one
     const auto fail = [&](const std::string& note) {
       notes.push_back(note);
       ++failures;
-      result.bar_failed = true;
+      (captured ? captured_results[reader_index] : result).bar_failed = true;
     };
     ComPtr<ID3D11PixelShader> today_scale;
     if (reader.m) {
@@ -994,6 +1013,7 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       if (!today_scale) {
         notes.push_back("W4: today's scale refused at create (counts as its failure)");
         result.w4 = true;
+        captured_results[reader_index].w4 = true;
       }
     }
     // W8: the reference at t50 = 0.25 and at 0 (its control), the fog's reads it kept.
@@ -1014,13 +1034,17 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
     for (size_t frame_index = 0; frame_index < frame_kinds.size(); ++frame_index) {
       const FrameKind frame_kind = frame_kinds[frame_index];
       const char* tag = FRAME_NAMES[static_cast<size_t>(frame_kind)];
+      captured = frame_kind == FrameKind::CAPTURED || frame_kind == FrameKind::CAPTURED_GLINT;
+      // The frame's own result, and its measure of a difference.
+      Result& hit = captured ? captured_results[reader_index] : result;
+      const auto size = [captured](const Apart& apart) { return captured ? apart.relative : apart.largest; };
       Frame frame;
       if (!MakeFrame(code, frame_kind, &frame)) {
         fail(std::format("{}: no frame", tag));
         break;
       }
       frame.replicate_atlas = kind.find("fetch4/") != std::string::npos;
-      result.compared = true;
+      hit.compared = true;
       // W1: unbound, three atlases; must fail: visibility 0.
       std::array<Values, 3> game_at;  // LIT, SHADOWED, HALF
       for (const Atlas atlas : {Atlas::LIT, Atlas::SHADOWED, Atlas::HALF}) {
@@ -1031,10 +1055,10 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       const Values& game_lit = game_at[static_cast<size_t>(Atlas::LIT)];
       const Values& game_shadowed = game_at[static_cast<size_t>(Atlas::SHADOWED)];
       const auto ours_zero = Run(frame, ours.Get(), Atlas::LIT, 1.f, true);
-      result.w1 = result.w1 || Compare(ours_zero, game_lit).values != 0;
+      hit.w1 = hit.w1 || Compare(ours_zero, game_lit).values != 0;
       // W2: in range, v = 0 on a lit atlas against the shadowed atlas; control: the inputs reach the shadow.
       if (Compare(game_lit, game_shadowed).values != 0) {
-        result.w2 = true;
+        hit.w2 = true;
         if (const Apart apart = Compare(ours_zero, game_shadowed); apart.values != 0) fail(std::format("W2 {}: {} values differ", tag, apart.values));
       }
       // W2b: no split, v = 0 on a lit atlas against the site set to 0; must fail: today's form (comparisons or empty).
@@ -1043,24 +1067,24 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
         fail(std::format("W2b {}: {} values differ", tag, apart.values));
       }
       const auto todays_out = Run(frame, todays_shader ? todays_shader.Get() : game.Get(), Atlas::LIT, todays_shader ? 1.f : -1.f, false);
-      result.w2b = result.w2b || Compare(todays_out, forced_zero).values != 0;
+      hit.w2b = hit.w2b || Compare(todays_out, forced_zero).values != 0;
       // W3: v = 0.25, 0.5, 0.75 against the site set to v.
       std::array<Values, 4> forced_out;
       for (size_t index = 1; index < forced.size(); ++index) {
         const float v = 0.25f * static_cast<float>(index);
         forced_out[index] = Run(frame, forced[index].Get(), Atlas::LIT, -1.f, true);
         const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f - v, true), forced_out[index]);
-        if (apart.largest > 1e-6) fail(std::format("W3 {} v {}: {} values differ, at most {:.3g}", tag, v, apart.values, apart.largest));
+        if (size(apart) > 1e-6) fail(std::format("W3 {} v {}: {} values differ, at most {:.3g}", tag, v, apart.values, size(apart)));
       }
       // Control: the reference moves by more than ten times W3's tolerance at v = 0.5 (W3's pass is not within its noise).
       const Apart move = Compare(forced_out[2], game_lit);
-      w3_moves += std::format(" {} {:.3g} ({} values)", tag, move.largest, move.values);
-      result.w3 = result.w3 || move.largest > 1e-5;
+      w3_moves += std::format(" {} {:.3g} ({} values)", tag, size(move), move.values);
+      hit.w3 = hit.w3 || size(move) > 1e-5;
       // W4 (the M rows): today's scale fails W3 (and W1, noted).
       if (today_scale) {
         for (size_t index = 1; index < forced.size(); ++index) {
           const float v = 0.25f * static_cast<float>(index);
-          result.w4 = result.w4 || Compare(Run(frame, today_scale.Get(), Atlas::LIT, 1.f - v, true), forced_out[index]).largest > 1e-6;
+          hit.w4 = hit.w4 || size(Compare(Run(frame, today_scale.Get(), Atlas::LIT, 1.f - v, true), forced_out[index])) > 1e-6;
         }
         w4_w1 = w4_w1 || Compare(Run(frame, today_scale.Get(), Atlas::LIT, -1.f, true), game_lit).values != 0;
       }
@@ -1071,15 +1095,22 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
         }
         const auto reference = Run(frame, w8_reference.Get(), Atlas::LIT, -1.f, true);
         sun_terms_reach = sun_terms_reach || Compare(reference, game_lit).values != 0;
-        result.w8 = result.w8 || Compare(Run(frame, ours.Get(), Atlas::LIT, 0.f, true, W8_TINT), reference).largest > 1e-3;
+        hit.w8 = hit.w8 || size(Compare(Run(frame, ours.Get(), Atlas::LIT, 0.f, true, W8_TINT), reference)) > 1e-3;
       }
-      // GLINT and RESEED after the three on a row whose controls they left blind.
-      const bool fired = result.w1 && result.w2 && result.w2b && result.w3 && (!w8_row || result.w8) && (!reader.m || result.w4);
-      if (frame_index + 1 == FRAME_KINDS.size() && !fired) {
-        frame_kinds.insert(frame_kinds.end(), {FrameKind::GLINT, FrameKind::RESEED});
-        ++glint_rows;
+      // GLINT and RESEED after the three on a row whose controls they left blind, then CAPTURED, and CAPTURED GLINT where that
+      // leaves one blind.
+      const bool fired = hit.w1 && hit.w2 && hit.w2b && hit.w3 && (!w8_row || hit.w8) && (!today_scale || hit.w4);
+      if (frame_index + 1 == FRAME_KINDS.size()) {
+        if (!fired) {
+          frame_kinds.insert(frame_kinds.end(), {FrameKind::GLINT, FrameKind::RESEED});
+          ++glint_rows;
+        }
+        frame_kinds.push_back(FrameKind::CAPTURED);
+      } else if (frame_kind == FrameKind::CAPTURED && !fired) {
+        frame_kinds.push_back(FrameKind::CAPTURED_GLINT);
       }
     }
+    captured = false;
     if (!result.compared) continue;
     ++warp_rows;
     // The controls and must-fails on no frame: named (each a failure).
@@ -1176,8 +1207,8 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
         {"W2b must-fail (today's empty patch)", fired.others, rows.others, design.others},
         {"W4 must-fail (today's scale fails W3)", fired.m, rows.m, design.m},
         {"W8 must-fail (today's every-read tint)", fired.w8, rows.w8, design.w8},
-        // Section 8 asks it "with its captured constants": none exist yet, so the row fires on the synthetic frames.
-        {"W8 extra 2E9F5935 (synthetic GLINT / RESEED frames; captured constants pending)", fired.w8_extra, rows.w8_extra, design.w8_extra},
+        // Section 8 asks it "with its captured constants": its line under "Captured constants".
+        {"W8 extra 2E9F5935 (the synthetic frames)", fired.w8_extra, rows.w8_extra, design.w8_extra},
     }};
     for (size_t line = 0; line < lines.size(); ++line) {
       const auto& [name, fires, set_rows, count] = lines[line];
@@ -1188,6 +1219,39 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
                   short_of ? std::format(": FAIL, missed:{}", misses[line]).c_str() : "");
       failures += (rows_differ || short_of) ? 1 : 0;
     }
+  }
+  // The captured frames: their bars count above (a failure each); their controls and must-fails on the rows each asks for: a
+  // miss fails, but on an HDR-off build (gamma_correct_ldr: its frame is not this HDR one, whose sun saturates it) it is named.
+  std::array<uint32_t, 7> captured_fires = {};
+  std::array<uint32_t, 7> captured_rows = {};
+  std::array<std::string, 7> captured_misses;
+  uint32_t captured_failed = 0;
+  std::array<uint32_t, 7> hdr_misses = {};
+  for (size_t index = 0; index < readers.size(); ++index) {
+    const Result& result = captured_results[index];
+    if (!result.compared) continue;
+    captured_failed += result.bar_failed ? 1 : 0;
+    const Reader& reader = readers[index];
+    const std::array<std::pair<bool, bool>, 7> asked = {{{true, result.w1}, {true, result.w2}, {true, result.w2b}, {true, result.w3}, {reader.m, result.w4},
+                                                         {std::ranges::find(W8_ROWS, reader.hash) != W8_ROWS.end(), result.w8}, {reader.hash == W8_EXTRA, result.w8}}};
+    for (size_t line = 0; line < asked.size(); ++line) {
+      if (!asked[line].first) continue;
+      ++captured_rows[line];
+      captured_fires[line] += asked[line].second ? 1 : 0;
+      if (asked[line].second) continue;
+      const auto row = std::ranges::lower_bound(twattila::forward_census::FORWARD_ROWS, reader.hash, {}, &twattila::forward_census::ForwardRow::hash);
+      const bool hdr_off = row != twattila::forward_census::FORWARD_ROWS.end() && row->hash == reader.hash && row->ldr;
+      captured_misses[line] += std::format(" {:08X}{}", reader.hash, hdr_off ? "" : "!");
+      hdr_misses[line] += hdr_off ? 0 : 1;
+    }
+  }
+  std::printf("Captured constants (camera, shadow map, lighting of a day battle frame): %u rows, %u with a bar failure\n", captured_rows[0], captured_failed);
+  constexpr std::array<const char*, 7> CAPTURED_NAMES = {"W1 must-fail", "W2 control", "W2b must-fail", "W3 control", "W4 must-fail", "W8 must-fail", "W8 extra 2E9F5935"};
+  for (size_t line = 0; line < CAPTURED_NAMES.size(); ++line) {
+    std::printf("  %s: fires on %u of %u rows%s%s%s\n", CAPTURED_NAMES[line], captured_fires[line], captured_rows[line],
+                captured_misses[line].empty() ? "" : ", not on (HDR-off builds; ! another's):", captured_misses[line].c_str(),
+                hdr_misses[line] != 0 ? ": FAIL" : "");
+    failures += hdr_misses[line] != 0 ? 1 : 0;
   }
   std::printf("Site: %u of %u census readers at site_flow.py's site (%zu site rows)\n", sites, census_readers, readers.size());
   std::printf("WARP: %u rows on %zu frames each, the glint and reseed frames on %u of them\n", warp_rows, FRAME_KINDS.size(), glint_rows);
