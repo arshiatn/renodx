@@ -323,6 +323,8 @@ class RayReconstruction12 {
       // DLAA needs no answer of NVIDIA's: its size is the output's.
       if (!choice.known && (request.width != request.output_width || request.height != request.output_height)) {
         list->Close();
+        // No feature, so no copy either (the GPU was waited for above, before the feature before went).
+        motion_xy_.Release();
         Refuse(key, std::format("Ray Reconstruction gave no render sizes for an output of {} x {}", request.output_width, request.output_height));
         return false;
       }
@@ -361,6 +363,7 @@ class RayReconstruction12 {
           NVSDK_NGX_FAILED(created) || feature_ == nullptr) {
         list->Close();
         feature_ = nullptr;
+        motion_xy_.Release();
         Refuse(key, std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(created), described));
         return false;
       }

@@ -32,7 +32,8 @@
 // wait for the add-on's fence, so no device waits for another.] DLSS and Ray Reconstruction get the render rect alone, the
 // area they read [NV: DLSS PG 310.9.16 :925-930, InRenderSubrectDimensions "the area of the input buffer to use for the
 // current frame", its base 0 here]; frame generation gets the whole texture (WHOLE: not run by a test here). The copy is
-// made at its consumer's first run and let go with its feature. Any other format passes as it is.
+// made at its consumer's first run (R16G16_FLOAT when R32G32_FLOAT cannot be made) and let go with its feature. Any other
+// format passes as it is.
 namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
@@ -134,24 +135,34 @@ class MotionXy {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.CS = {.pShaderBytecode = MOTION_XY, .BytecodeLength = sizeof(MOTION_XY)}};
       const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 2,
                                                     .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-      if (FAILED(device_->CreateRootSignature(0, MOTION_XY, sizeof(MOTION_XY), IID_PPV_ARGS(root_.GetAddressOf())))
-          || FAILED(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipeline_.GetAddressOf())))
-          || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(heap_.GetAddressOf())))
-          || FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                     IID_PPV_ARGS(xy_.GetAddressOf())))) {
+      const bool made = SUCCEEDED(device_->CreateRootSignature(0, MOTION_XY, sizeof(MOTION_XY), IID_PPV_ARGS(root_.GetAddressOf())))
+                        && SUCCEEDED(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipeline_.GetAddressOf())))
+                        && SUCCEEDED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(heap_.GetAddressOf())));
+      // R32G32_FLOAT, else R16G16_FLOAT (short of memory): the consumer keeps this set's motion, at 16 bits, instead of
+      // none (NVIDIA takes no R32G32B32A32_FLOAT motion).
+      for (const DXGI_FORMAT format : {DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R16G16_FLOAT}) {
+        desc.Format = format;
+        if (!made || SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                                IID_PPV_ARGS(xy_.GetAddressOf())))) {
+          break;
+        }
+      }
+      if (!xy_) {
         Release();
         refused_ = true;
         reshade::log::message(reshade::log::level::warning,
-                              "[TW DLAA helper] The D3D12 motion copy could not be made: the shared R32G32B32A32_FLOAT goes as it is.");
+                              "[TW DLAA helper] The D3D12 motion copy could not be made: the shared R32G32B32A32_FLOAT goes as it is "
+                              "(NVIDIA takes R32G32_FLOAT or R16G16_FLOAT motion).");
         return shared_;
       }
       D3D12_CPU_DESCRIPTOR_HANDLE place = heap_->GetCPUDescriptorHandleForHeapStart();
       device_->CreateShaderResourceView(shared_, nullptr, place);
       place.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       device_->CreateUnorderedAccessView(xy_.Get(), nullptr, nullptr, place);
-      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] The D3D12 motion copy made: R32G32_FLOAT {} x {}.",
-                                                                   desc.Width, desc.Height)
-                                                           .c_str());
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[TW DLAA helper] The D3D12 motion copy made: {} {} x {}.",
+                                        (desc.Format == DXGI_FORMAT_R32G32_FLOAT ? "R32G32_FLOAT" : "R16G16_FLOAT"), desc.Width, desc.Height)
+                                .c_str());
     }
     constexpr UINT PROBE_PITCH = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
     if (std::exchange(probe_pending_, false)) {
@@ -182,7 +193,7 @@ class MotionXy {
     barriers = {transition(shared_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
                 transition(xy_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)};
     list->ResourceBarrier(2, barriers.data());
-    if (internal::MotionProbe()) {
+    if (internal::MotionProbe() && xy_->GetDesc().Format == DXGI_FORMAT_R32G32_FLOAT) {
       const D3D12_HEAP_PROPERTIES readback = {.Type = D3D12_HEAP_TYPE_READBACK};
       const D3D12_RESOURCE_DESC buffer = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = 4 * PROBE_PITCH, .Height = 1,
                                           .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1},
@@ -276,21 +287,32 @@ class MotionXy11 {
     if (!xy_) {
       D3D11_TEXTURE2D_DESC desc = {};
       shared_->GetDesc(&desc);
-      desc.Format = DXGI_FORMAT_R32G32_FLOAT;
       desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
       desc.MiscFlags = 0;
-      if (FAILED(device_->CreateComputeShader(MOTION_XY_11, sizeof(MOTION_XY_11), nullptr, shader_.GetAddressOf()))
-          || FAILED(device_->CreateTexture2D(&desc, nullptr, xy_.GetAddressOf()))
-          || FAILED(device_->CreateShaderResourceView(shared_, nullptr, source_.GetAddressOf()))
-          || FAILED(device_->CreateUnorderedAccessView(xy_.Get(), nullptr, target_.GetAddressOf()))) {
+      const bool made = SUCCEEDED(device_->CreateComputeShader(MOTION_XY_11, sizeof(MOTION_XY_11), nullptr, shader_.GetAddressOf()))
+                        && SUCCEEDED(device_->CreateShaderResourceView(shared_, nullptr, source_.GetAddressOf()));
+      // As MotionXy's: R32G32_FLOAT, else R16G16_FLOAT (DLSS refuses the R32G32B32A32_FLOAT share: none would leave it off).
+      for (const DXGI_FORMAT format : {DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R16G16_FLOAT}) {
+        desc.Format = format;
+        if (!made
+            || (SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, xy_.ReleaseAndGetAddressOf()))
+                && SUCCEEDED(device_->CreateUnorderedAccessView(xy_.Get(), nullptr, target_.ReleaseAndGetAddressOf())))) {
+          break;
+        }
+        xy_.Reset();
+      }
+      if (!xy_) {
         Release();
         refused_ = true;
         reshade::log::message(reshade::log::level::warning,
-                              "[TW DLAA helper] The D3D11 motion copy could not be made: the shared R32G32B32A32_FLOAT goes as it is.");
+                              "[TW DLAA helper] The D3D11 motion copy could not be made: the shared R32G32B32A32_FLOAT goes as it is, "
+                              "which DLSS refuses (DLSS off until the next set).");
         return shared_;
       }
       reshade::log::message(reshade::log::level::info,
-                            std::format("[TW DLAA helper] The D3D11 motion copy made: R32G32_FLOAT {} x {}.", desc.Width, desc.Height).c_str());
+                            std::format("[TW DLAA helper] The D3D11 motion copy made: {} {} x {}.",
+                                        (desc.Format == DXGI_FORMAT_R32G32_FLOAT ? "R32G32_FLOAT" : "R16G16_FLOAT"), desc.Width, desc.Height)
+                                .c_str());
     }
     if (std::exchange(probe_pending_, false)) {
       std::array<uint32_t, 8> words = {};
@@ -310,10 +332,12 @@ class MotionXy11 {
     context->CSSetUnorderedAccessViews(0, 1, &no_target, nullptr);
     context->CSSetShader(nullptr, nullptr, 0);
     if (internal::MotionProbe()) {
+      D3D11_TEXTURE2D_DESC made = {};
+      xy_->GetDesc(&made);
       const D3D11_TEXTURE2D_DESC probe_desc = {.Width = 4, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32_FLOAT,
                                                .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING,
                                                .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-      if (probe_ || SUCCEEDED(device_->CreateTexture2D(&probe_desc, nullptr, probe_.GetAddressOf()))) {
+      if (made.Format == DXGI_FORMAT_R32G32_FLOAT && (probe_ || SUCCEEDED(device_->CreateTexture2D(&probe_desc, nullptr, probe_.GetAddressOf())))) {
         const auto corners = internal::Corners(width, height);
         for (UINT corner = 0; corner < 4; ++corner) {
           const auto& [x, y] = corners[corner];
