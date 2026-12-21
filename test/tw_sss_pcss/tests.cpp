@@ -31,7 +31,8 @@
 //    B4 and B5 are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else printed "not judged";
 //    both skip the receivers with |n.L| under sin(half the disk), the count printed (K9: the truth there holds the
 //    attached shadow, the game's n.L, which no shadow-map form computes; the same rule at every sun).
-// K11 (no bar): Fernando 2005 on a real shadow map (PaperModel) on the same frames, against the same truth.
+// K11 / K13 (no bar): Fernando 2005 on a real shadow map (PaperModel) on the same frames, against the same truth, without
+//    and with NVIDIA PCSS+'s clamp (fMaxClamp) at the march's 32 px.
 // B6 the same bytes from two dispatches.
 // B8 S40, scene L, 2.0 degrees, Softness 0: more penumbra pixels in the shadow's far half (from the pole's foot) than in
 //    its near half, in the pass and in the truth.
@@ -480,10 +481,13 @@ float ShadowMapAbove(const Scene& scene, const Vector& point, const Vector& sun)
 // lies nearer the light than the receiver (findBlocker :379, K2) and than the receiver's plane there (the whitepaper's
 // "Ideas for Improvement" p.8-9: the per-sample plane depth "to avoid false occluders ... during the blocker search as well
 // as the PCF filtering"; a tilted receiver blocks itself without it); the penumbra (the receiver's depth less the blockers'
-// average) x tan(half the disk); no blocker = lit, no filter (:389-393); the PCF with equal weights against the plane.
-// Edge-on receivers (|n.L| at most 1e-3) the map's own compare. What the screen pass approximates with the march's inputs.
+// average) x tan(half the disk), at most `most` render pixels at the receiver (K13: NVIDIA PCSS+'s fMaxClamp,
+// GFSDK_ShadowLib.h PCSSPenumbraParams, "the blocker depth value at which penumbra size will no longer grow": the
+// penumbra clamped at the receiver after the blockers' average; INF: none); no blocker = lit, no filter (:389-393); the
+// PCF with equal weights against the plane. Edge-on receivers (|n.L| at most 1e-3) the map's own compare. What the screen
+// pass approximates with the march's inputs.
 std::vector<uint8_t> PaperModel(const Scene& scene, const Pose& pose, const Vector& sun, const std::vector<Point>& search,
-                                const std::vector<Point>& filter, float disk_degrees) {
+                                const std::vector<Point>& filter, float disk_degrees, float most) {
   constexpr float BIAS = 2e-3f;  // metres along the light (the trace's start lies 1e-3 off its surface)
   std::vector<uint8_t> out(size_t(WIDTH) * HEIGHT, 0);
   const float tangent = std::tan(0.5f * disk_degrees * PI / 180.f);
@@ -519,7 +523,7 @@ std::vector<uint8_t> PaperModel(const Scene& scene, const Pose& pose, const Vect
         }
       }
       if (blockers == 0) continue;
-      const float radius = sum / float(blockers) * tangent;
+      const float radius = std::min(sum / float(blockers) * tangent, most * view_z / (0.5f * float(HEIGHT) * P11));
       int occluded = 0;
       for (const Point& disk : filter) {
         float lift = 0.f;
@@ -990,25 +994,27 @@ int main(int argc, char** argv) {
 
               const std::vector<float> pass = Values(ours);
               const std::vector<float> before_values = Values(old);
-              const std::vector<float> paper = Values(PaperModel(scene, pose, sun, search, filter, disk));
+              // K11 / K13 (no bar): the paper's PCSS on a real map without and with PCSS+'s clamp at the march's 32 px, against
+              // the truth over B5's pixels with their own in (0.02, 0.98).
+              const std::array<std::vector<float>, 2> papers = {Values(PaperModel(scene, pose, sun, search, filter, disk, INF)),
+                                                                Values(PaperModel(scene, pose, sun, search, filter, disk, SOFT_RADIUS))};
               size_t pass_penumbra = 0;
-              size_t paper_penumbra = 0;
               double pass_error = 0.0;
               double before_error = 0.0;
               double hard_error = 0.0;
               size_t counted = 0;
-              // K11 (no bar): the paper's PCSS on a real map against the truth over B5's pixels with its own in (0.02, 0.98).
-              double paper_error = 0.0;
+              std::array<size_t, 2> paper_penumbra = {};
+              std::array<double, 2> paper_error = {};
               double paper_pass_error = 0.0;
               size_t paper_counted = 0;
               for (size_t index = 0; index < pass.size(); ++index) {
                 if (frame.surface[index] == 0 || frame.grazed[index] != 0) continue;
                 pass_penumbra += InPenumbra(pass[index]) ? 1 : 0;
-                paper_penumbra += InPenumbra(paper[index]) ? 1 : 0;
                 const bool between = Between(frame.truth[index]) || Between(pass[index]) || Between(before_values[index]) || Between(hard[index]);
-                if (between || Between(paper[index])) {
+                for (size_t form = 0; form < papers.size(); ++form) paper_penumbra[form] += InPenumbra(papers[form][index]) ? 1 : 0;
+                if (between || Between(papers[0][index]) || Between(papers[1][index])) {
                   ++paper_counted;
-                  paper_error += std::fabs(paper[index] - frame.truth[index]);
+                  for (size_t form = 0; form < papers.size(); ++form) paper_error[form] += std::fabs(papers[form][index] - frame.truth[index]);
                   paper_pass_error += std::fabs(pass[index] - frame.truth[index]);
                 }
                 if (!between) continue;
@@ -1046,9 +1052,10 @@ int main(int argc, char** argv) {
                 capped += (frame.occlusion[index] != 0 && frame.penumbra[index] == cap) ? 1 : 0;
               }
               const double paper_mean = 1.0 / double(std::max<size_t>(paper_counted, 1));
-              std::printf("  K11 the paper's PCSS on a real map: penumbra pixels %zu, the truth's %zu (ratio %.3f; the pass %.3f); mean |v - truth| over %zu: the paper %.4f, the pass %.4f; march pixels at the cap %zu of %zu shadowed\n",
-                          paper_penumbra, truth_in_view, double(paper_penumbra) / double(std::max<size_t>(truth_in_view, 1)), ratio, paper_counted,
-                          paper_error * paper_mean, paper_pass_error * paper_mean, capped, shadowed);
+              const double truth_count = double(std::max<size_t>(truth_in_view, 1));
+              std::printf("  K11 / K13 the paper's PCSS on a real map without / with PCSS+'s clamp (32 px): penumbra pixels %zu / %zu, the truth's %zu (ratio %.3f / %.3f; the pass %.3f); mean |v - truth| over %zu: the paper %.4f / %.4f, the pass %.4f; march pixels at the cap %zu of %zu shadowed\n",
+                          paper_penumbra[0], paper_penumbra[1], truth_in_view, double(paper_penumbra[0]) / truth_count, double(paper_penumbra[1]) / truth_count,
+                          ratio, paper_counted, paper_error[0] * paper_mean, paper_error[1] * paper_mean, paper_pass_error * paper_mean, capped, shadowed);
 
               if (scene.name[0] == 'L' && disk == 2.f && std::string(sun_name) == "S40") {
                 // Along the shadow from the pole's foot (the sun's direction on the ground) and across it.
@@ -1075,7 +1082,8 @@ int main(int argc, char** argv) {
               }
               if (&pose == &cameras[0] && (disk == 2.f || std::string(sun_name) == "S5")) {
                 const std::string stem = std::string(1, scene.name[0]) + "_" + sun_name + ((disk == 2.f) ? "" : "_05");
-                WriteCrop(out_folder / (stem + "_paper.pgm"), paper);
+                WriteCrop(out_folder / (stem + "_paper.pgm"), papers[0]);
+                WriteCrop(out_folder / (stem + "_paper_clamp.pgm"), papers[1]);
                 WriteCrop(out_folder / (stem + "_pcss.pgm"), pass);
                 WriteCrop(out_folder / (stem + "_before.pgm"), before_values);
                 WriteCrop(out_folder / (stem + "_truth.pgm"), frame.truth);
