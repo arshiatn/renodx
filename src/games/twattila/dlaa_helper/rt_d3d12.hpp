@@ -5796,13 +5796,13 @@ class RtScene12 {
       const bool made = MakePso(whole_code.data(), whole_code.size(), &reflect_whole_pipeline_)
                         && MakePso(one_whole_code.data(), one_whole_code.size(), &reflect_one_whole_pipeline_);
       // Either way said once (R-2322 Y28: tw_helper_lifetime asks it absent on an R8_UNORM occlusion, there once on R16_FLOAT).
-      if (!made) {
+      if (made) {
+        slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's builds made (its own twins).", (slow_report_.empty() ? "" : "\n"));
+      } else {
         reflect_whole_pipeline_.Reset();
         reflect_one_whole_pipeline_.Reset();
         slow_report_ += std::format("{}[TW ray tracing] Reflections: their builds for RT_REFLECTION_WHOLE failed: the split with its history and filter.",
                                     (slow_report_.empty() ? "" : "\n"));
-      } else {
-        slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's builds made (its own twins).", (slow_report_.empty() ? "" : "\n"));
       }
     }
     const bool whole_form = whole_wanted && reflect_whole_pipeline_;
