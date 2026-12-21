@@ -31,6 +31,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/float16.hpp"
+#include "../../utils/format.hpp"
 #include "../twattila/dlaa_helper/gpu_completion.hpp"
 #include "../twattila/dlaa_helper/ngx_mode.hpp"
 
@@ -542,6 +543,7 @@ class Backend {
         {DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32G32_FLOAT},
         {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 4> textures;
+    std::array<DXGI_FORMAT, 4> formats = {};  // the creation's line
     for (uint32_t index = 0; index < resources.size(); ++index) {
       if (FAILED(resources[index]->QueryInterface(IID_PPV_ARGS(textures[index].GetAddressOf())))) {
         status_.store("Texture2D temporal inputs required; game TAA", std::memory_order_relaxed);
@@ -549,6 +551,7 @@ class Backend {
       }
       D3D11_TEXTURE2D_DESC desc = {};
       textures[index]->GetDesc(&desc);
+      formats[index] = desc.Format;
       const bool output = index == 3;
       if ((desc.Format != FORMATS[index][0] && desc.Format != FORMATS[index][1]) || desc.MipLevels != 1 || desc.ArraySize != 1
           || desc.SampleDesc.Count != 1 || (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0
@@ -701,10 +704,12 @@ class Backend {
       preset_ = evaluation.preset;
       create_flags_ = evaluation.create_flags;
       first_frame_ = true;
+      std::ostringstream inputs;
+      inputs << "motion " << formats[2] << ", depth " << formats[1];
       reshade::log::message(reshade::log::level::info,
-                            std::format("[Tales DLSS] {}; created at {}x{}",
+                            std::format("[Tales DLSS] {}; created at {}x{}; inputs: {}",
                                         twattila::dlaa_helper::DescribeNgxMode(sizes, choice, preset_, width_, height_, output_width_, output_height_),
-                                        create.Feature.InWidth, create.Feature.InHeight)
+                                        create.Feature.InWidth, create.Feature.InHeight, inputs.str())
                                 .c_str());
       // The library NGX loaded, which an override (the NVIDIA app's) can swap for another file or name.
       std::string loaded_line = "[Tales DLSS] Loaded module nvngx_dlss.dll: none under that name";

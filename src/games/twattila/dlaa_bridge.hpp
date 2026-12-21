@@ -410,8 +410,8 @@ struct Bridge {
   uint32_t texture_failures = 0;
   uint64_t texture_retry_ms = 0;
   std::array<UINT, 2> texture_failed_size = {};
-  // The upscalers' inputs as last logged (Prepare): the motion's and the depth's DXGI_FORMAT, the textures' size.
-  std::array<uint32_t, 4> logged_inputs = {};
+  // The upscaler's inputs as last logged (Prepare): UPSCALER_*, the motion's and the depth's DXGI_FORMAT, the size.
+  std::array<uint32_t, 5> logged_inputs = {};
 };
 
 static Bridge bridge;
@@ -1509,12 +1509,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.rr_extra = rr_extra;
   bridge.options = options;
   bridge.fg_backend = fg_backend;
-  // The upscalers' inputs as made, once a change (R-2396: a run's log says its arm).
+  // The upscaler's inputs as made (the helper hands these textures to it), once a change (R-2396: a run's log says its
+  // arm; the batch reads "motion format X, depth format Y").
   D3D11_TEXTURE2D_DESC motion_desc = {};
   D3D11_TEXTURE2D_DESC depth_desc = {};
   bridge.motion.texture->GetDesc(&motion_desc);
   bridge.depth.texture->GetDesc(&depth_desc);
-  if (const std::array<uint32_t, 4> inputs = {static_cast<uint32_t>(motion_desc.Format), static_cast<uint32_t>(depth_desc.Format), width, height};
+  if (const std::array<uint32_t, 5> inputs = {upscaler, static_cast<uint32_t>(motion_desc.Format), static_cast<uint32_t>(depth_desc.Format), width, height};
       std::exchange(bridge.logged_inputs, inputs) != inputs) {
     const auto name = [](DXGI_FORMAT format) {
       switch (format) {
@@ -1525,7 +1526,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
         default:                       return std::format("DXGI format {}", static_cast<int>(format));
       }
     };
-    renodx::utils::log::i(std::format("[Total War] Upscaler inputs: motion {}, depth {}, {} x {}.", name(motion_desc.Format),
+    // FG_BACKEND_NAMES: the same names in UPSCALER_*'s order.
+    renodx::utils::log::i(std::format("[Total War] {} inputs: motion format {}, depth format {}, {} x {}.",
+                                      FG_BACKEND_NAMES[std::min<uint32_t>(upscaler, 2u)], name(motion_desc.Format),
                                       name(depth_desc.Format), width, height));
   }
   return true;
