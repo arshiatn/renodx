@@ -29,7 +29,32 @@
 // 8. A light at a pixel's ray origin (d = 0 for DiVisible, review pdr_ S1), its tile listing that light alone: the pixel
 //    picks it and its slm light is > 0 (DiVisible reads a light within LIGHT_RAY_FLOOR visible, as rt_lights keeps its
 //    bit). CONTROL: 6c81d89c5's rt_di_surface.hlsli (read it shadowed) gives 0 there and fails.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder>
+// Parts 9-17 (R-2379), each with mutants: builds of the shaders with one text changed, which must fail the part's check.
+// 9. Stratified picks (I2): eight listed lights, one of them lit: each candidate has its own light, so W is 1 at every
+//    pixel. Mutant: independent picks.
+// 10. Always eight candidates (I3): five listed lights, one lit: its W is 5 / 8 or 10 / 8 (the second in 0.6 of the
+//    pixels, mean 1). Mutant: as many candidates as lights.
+// 11. Empty reservoirs (I9): the initial, temporal, spatial and fused passes each over reservoirs full of an old pick, the
+//    screen's left half no DI pixels: their reservoirs come out empty. Mutants: a pass that leaves them.
+// 12. A cell's light weights (B2): 0 only where the light reaches no surface that reads the cell (within 4.3 radii); the
+//    falloff at the volume's average distance (a Monte Carlo mean) where all of it is well in reach; what the light gives
+//    any part of the volume at most 4 (linear: 2) times the weight. Mutants: the volume's nearest point; no weight where the
+//    volume's centre, or all of it, is out of reach.
+// 13. The lights' spheres (B3): under Ray Reconstruction the points lie on the sphere's near side, even over its solid
+//    angle, the pdf one over it; the centre from inside it, or without Ray Reconstruction. Mutants: a disk's points; points
+//    not even.
+// 14. Similar materials (B9): RTXPT's three tests and the light model, over random light surfaces, against the CPU's.
+//    Mutants: each test left out.
+// 15. The temporal bias ray (B6) starts at the current surface: the floor between either surface and the light. Mutant:
+//    CONTROL_DI_BIAS_RAY_PREVIOUS.
+// 16. The spatial reuse's settings (B15-B17) are RTXPT's but for its discount of naive samples (part 4), one neighbour with
+//    DI_OFFSETS_LOW_DISCREPANCY, else two (the stratified offsets take even counts alone). Mutants: the controls.
+// 17. The paths' torch light (B2, G2; the G5 cell size too): rt_path's TorchLight over rt_regir_presample's cells, over 1024
+//    frames and a cloud of surfaces among walls, against the sum over all lights: the mean within 3 standard errors (of 16
+//    blocks of frames; at most 0.5 %) at 29 and 128 lights, cells of 2 m and 0.5 m, the cells' centre 1.7 m and (128) 40 m
+//    up; a surface's noise is told, with another repository's beside it. Mutants: lights that reach a part of the volume
+//    alone, or none of it, left out.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -38,6 +63,9 @@
 #include <wrl/client.h>
 #include <DirectXPackedVector.h>
 
+#include <Rtxdi/DI/ReSTIRDIParameters.h>
+#include <Rtxdi/LightSampling/RISBufferSegmentAllocator.h>
+#include <Rtxdi/ReGIR/ReGIR.h>
 #include <Rtxdi/RtxdiUtils.h>
 
 #include <algorithm>
@@ -50,8 +78,11 @@
 #include <cstring>
 #include <format>
 #include <map>
+#include <numbers>
 #include <random>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -87,11 +118,67 @@ struct Bound {
   UINT stride = 0;
 };
 
+// A shader's build: its file in the helper's folder, more defines and a mutant's change (`from`, once, to `to` in the
+// file named `file`).
+struct Shader {
+  std::wstring file;
+  std::vector<std::wstring> defines = {L"PATH_DI"};
+  struct {
+    std::wstring file;
+    std::string from;
+    std::string to;
+  } mutant = {};
+  std::string repository = {};  // empty: the repository under test
+};
+
+// DXC's own include handler, the mutant's file changed.
+class Includes final : public IDxcIncludeHandler {
+ public:
+  Includes(IDxcUtils* utils, IDxcIncludeHandler* files, const Shader& shader) : utils_(utils), files_(files), shader_(shader) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    const HRESULT loaded = files_->LoadSource(name, source);
+    return SUCCEEDED(loaded) ? Change(name, source) : loaded;
+  }
+  // `source` (the file `name`) with the mutant's change if it is that file.
+  HRESULT Change(std::wstring_view name, IDxcBlob** source) {
+    if (shader_.mutant.file.empty() || !name.ends_with(shader_.mutant.file)) return S_OK;
+    std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
+    std::erase(text, '\r');
+    const size_t at = text.find(shader_.mutant.from);
+    if (at == std::string::npos || text.find(shader_.mutant.from, at + 1) != std::string::npos) {
+      std::printf("mutant: its text is not once in %ls\n", shader_.mutant.file.c_str());
+      return E_FAIL;
+    }
+    text.replace(at, shader_.mutant.from.size(), shader_.mutant.to);
+    ComPtr<IDxcBlobEncoding> changed;
+    const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed);
+    if (FAILED(made)) return made;
+    (*source)->Release();
+    *source = changed.Detach();
+    applied_ = true;
+    return S_OK;
+  }
+  [[nodiscard]] bool Applied() const { return applied_ || shader_.mutant.file.empty(); }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** object) override {
+    if (id != __uuidof(IDxcIncludeHandler) && id != __uuidof(IUnknown)) return E_NOINTERFACE;
+    *object = this;
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }  // on the stack of the build that uses it
+  ULONG STDMETHODCALLTYPE Release() override { return 1; }
+
+ private:
+  IDxcUtils* utils_;
+  IDxcIncludeHandler* files_;
+  const Shader& shader_;
+  bool applied_ = false;
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder>\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [<another repository>]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -219,41 +306,54 @@ int main(int argc, char** argv) {
     return bytes;
   };
 
-  // The scene: the floor (y = 0, opaque, the solids' mask).
-  const std::array<std::array<float, 3>, 6> floor_vertices = {{{-100.f, 0.f, -100.f}, {100.f, 0.f, -100.f}, {100.f, 0.f, 100.f},
-                                                               {-100.f, 0.f, -100.f}, {100.f, 0.f, 100.f}, {-100.f, 0.f, 100.f}}};
-  ComPtr<ID3D12Resource> vertices = upload(floor_vertices.data(), sizeof(floor_vertices));
-  const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
-      .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-      .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6,
-                    .VertexBuffer = {.StartAddress = vertices->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
-  const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1,
-                                                                       .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry};
-  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottom_sizes = {};
-  device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom, &bottom_sizes);
-  ComPtr<ID3D12Resource> blas = buffer(bottom_sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-                                       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = 0, .InstanceMask = 0x01, .AccelerationStructure = blas->GetGPUVirtualAddress()};
-  instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
-  ComPtr<ID3D12Resource> instances = upload(&instance, sizeof(instance));
-  const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1,
-                                                                    .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-                                                                    .InstanceDescs = instances->GetGPUVirtualAddress()};
-  D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO top_sizes = {};
-  device->GetRaytracingAccelerationStructurePrebuildInfo(&top, &top_sizes);
-  ComPtr<ID3D12Resource> tlas = buffer(top_sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                                       D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  ComPtr<ID3D12Resource> scratch = buffer(std::max(bottom_sizes.ScratchDataSizeInBytes, top_sizes.ScratchDataSizeInBytes), D3D12_HEAP_TYPE_DEFAULT,
-                                          D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom_build = {.DestAccelerationStructureData = blas->GetGPUVirtualAddress(), .Inputs = bottom,
-                                                                           .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
-  list->BuildRaytracingAccelerationStructure(&bottom_build, 0, nullptr);
-  const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = blas.Get()}};
-  list->ResourceBarrier(1, &built);
-  const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top_build = {.DestAccelerationStructureData = tlas->GetGPUVirtualAddress(), .Inputs = top,
-                                                                        .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
-  list->BuildRaytracingAccelerationStructure(&top_build, 0, nullptr);
-  CHECK(execute());
+  // A scene of triangles (opaque, the solids' mask), three vertices each.
+  struct Scene {
+    ComPtr<ID3D12Resource> vertices;
+    ComPtr<ID3D12Resource> blas;
+    ComPtr<ID3D12Resource> instances;
+    ComPtr<ID3D12Resource> tlas;
+  };
+  const auto make_scene = [&](std::span<const std::array<float, 3>> triangles, Scene* scene) {
+    scene->vertices = upload(triangles.data(), triangles.size_bytes());
+    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = static_cast<UINT>(triangles.size()),
+                      .VertexBuffer = {.StartAddress = scene->vertices->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1,
+                                                                         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry};
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottom_sizes = {};
+    device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom, &bottom_sizes);
+    scene->blas = buffer(bottom_sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = 0, .InstanceMask = 0x01, .AccelerationStructure = scene->blas->GetGPUVirtualAddress()};
+    instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
+    scene->instances = upload(&instance, sizeof(instance));
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1,
+                                                                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                                      .InstanceDescs = scene->instances->GetGPUVirtualAddress()};
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO top_sizes = {};
+    device->GetRaytracingAccelerationStructurePrebuildInfo(&top, &top_sizes);
+    scene->tlas = buffer(top_sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const ComPtr<ID3D12Resource> scratch = buffer(std::max(bottom_sizes.ScratchDataSizeInBytes, top_sizes.ScratchDataSizeInBytes), D3D12_HEAP_TYPE_DEFAULT,
+                                                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom_build = {.DestAccelerationStructureData = scene->blas->GetGPUVirtualAddress(),
+                                                                             .Inputs = bottom,
+                                                                             .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
+    list->BuildRaytracingAccelerationStructure(&bottom_build, 0, nullptr);
+    const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = scene->blas.Get()}};
+    list->ResourceBarrier(1, &built);
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top_build = {.DestAccelerationStructureData = scene->tlas->GetGPUVirtualAddress(), .Inputs = top,
+                                                                          .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
+    list->BuildRaytracingAccelerationStructure(&top_build, 0, nullptr);
+    return execute();
+  };
+  // Every part's scene but 17's: the floor (y = 0).
+  std::vector<std::array<float, 3>> triangles = {{-100.f, 0.f, -100.f}, {100.f, 0.f, -100.f}, {100.f, 0.f, 100.f},
+                                                 {-100.f, 0.f, -100.f}, {100.f, 0.f, 100.f}, {-100.f, 0.f, 100.f}};
+  Scene floor_scene;
+  CHECK(make_scene(triangles, &floor_scene));
+  ID3D12Resource* scene_tlas = floor_scene.tlas.Get();
 
   // The floor's pixels: SPACING (3.2 m / 3840, 0.83 mm) apart, the camera 6 m over its middle; the light surface slm
   // everywhere (normal up, gloss 0.5, a grey albedo, reflectance 0.04, white specular).
@@ -356,20 +456,29 @@ int main(int argc, char** argv) {
     std::string disassembly;
   };
   const std::wstring rtxdi_wide(rtxdi.begin(), rtxdi.end());
-  const auto make_pass = [&](const wchar_t* file, Pass* pass) {
-    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
-    ComPtr<IDxcBlobEncoding> source;
-    if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
-    const std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-D", L"PATH_DI", L"-D", L"PATH_REGIR", L"-I", rtxdi_wide.c_str()};
+  const auto make_pass = [&](const Shader& shader, Pass* pass) {
+    const std::string& root = shader.repository.empty() ? repository : shader.repository;
+    const std::wstring path = std::wstring(root.begin(), root.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + shader.file;
+    ComPtr<IDxcBlobEncoding> file;
+    if (FAILED(utils->LoadFile(path.c_str(), nullptr, &file))) return false;
+    ComPtr<IDxcBlob> source = file;
+    Includes handler(utils.Get(), includes.Get(), shader);
+    if (FAILED(handler.Change(shader.file, source.GetAddressOf()))) return false;
+    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-D", L"PATH_REGIR", L"-I", rtxdi_wide.c_str()};
+    for (const std::wstring& define : shader.defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler->Compile(&source_buffer, const_cast<LPCWSTR*>(arguments.data()), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), &handler, IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
       ComPtr<IDxcBlobUtf8> errors;
       result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
       std::printf("compile failed: %s\n", (errors != nullptr) ? errors->GetStringPointer() : "");
+      return false;
+    }
+    if (!handler.Applied()) {
+      std::printf("mutant: %ls was not read\n", shader.mutant.file.c_str());
       return false;
     }
     ComPtr<IDxcBlob> object;
@@ -449,7 +558,7 @@ int main(int argc, char** argv) {
         } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
           const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                        .RaytracingAccelerationStructure = {.Location = tlas->GetGPUVirtualAddress()}};
+                                                        .RaytracingAccelerationStructure = {.Location = scene_tlas->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWSTRUCTURED) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -494,19 +603,19 @@ int main(int argc, char** argv) {
     std::memcpy(pass->mapped[cbuffer] + variable.StartOffset + offset, value, std::min<size_t>(size, variable.Size - offset));
   };
   const auto set_uint = [&](Pass* pass, const char* cbuffer, const char* name, uint32_t value) { set_bytes(pass, cbuffer, name, &value, 4); };
-  const auto dispatch = [&](Pass* pass) {
+  const auto dispatch = [&](Pass* pass, UINT groups_x = WIDTH / 8, UINT groups_y = HEIGHT / 8) {
     ID3D12DescriptorHeap* heaps[] = {pass->heap.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(pass->root.Get());
     list->SetPipelineState(pass->pipeline.Get());
     list->SetComputeRootDescriptorTable(0, pass->heap->GetGPUDescriptorHandleForHeapStart());
-    list->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
+    list->Dispatch(groups_x, groups_y, 1);
     return execute();
   };
 
   std::array<Pass, 4> passes;
   const std::array<const wchar_t*, 4> files = {L"rt_di_initial.hlsl", L"rt_di_temporal.hlsl", L"rt_di_spatial.hlsl", L"rt_di_shade.hlsl"};
-  for (size_t pass = 0; pass < passes.size(); ++pass) CHECK(make_pass(files[pass], &passes[pass]));
+  for (size_t pass = 0; pass < passes.size(); ++pass) CHECK(make_pass({.file = files[pass]}, &passes[pass]));
   std::printf("compiled: rt_di_initial, rt_di_temporal, rt_di_spatial, rt_di_shade (PATH_DI, PATH_REGIR)\n");
   uint32_t bias_rays = 0;
   for (size_t at = passes[1].disassembly.find("call void @dx.op.rayQuery_TraceRayInline"); at != std::string::npos;
@@ -528,8 +637,30 @@ int main(int argc, char** argv) {
   }
   std::array<uint32_t, 32> previous = {};
   std::fill(previous.begin(), previous.end(), 0xFFFFFFFFu);
-  const auto run = [&](bool members_off, uint32_t frame, uint32_t di_flags, std::vector<RTXDI_PackedDIReservoir>* initial,
-                       std::vector<RTXDI_PackedDIReservoir>* shaded, std::vector<uint8_t>* slm, std::vector<uint8_t>* skin) {
+  std::array<uint32_t, 32> kinds = {};  // a byte a light: every one smooth
+  uint32_t light_total = LIGHTS;
+  float light_size = 0.1f;
+  // The constants a pass reads (set_bytes leaves out a cbuffer it does not).
+  const auto set_constants = [&](Pass* pass, uint32_t frame, uint32_t di_flags, uint32_t flags) {
+    set_uint(pass, "Settings", "frame", frame);
+    set_uint(pass, "Settings", "flags", flags);
+    set_uint(pass, "Settings", "width", WIDTH);
+    set_uint(pass, "Settings", "height", HEIGHT);
+    set_bytes(pass, "Settings", "light_size", &light_size, 4);
+    set_uint(pass, "Settings", "light_tile_row", HEIGHT);
+    set_bytes(pass, "Lights", "lights", lights.data(), sizeof(lights));
+    set_uint(pass, "Lights", "light_count", light_total);
+    set_bytes(pass, "Lights", "light_colours", colours.data(), sizeof(colours));
+    set_bytes(pass, "Lights", "light_previous", previous.data(), sizeof(previous));
+    set_bytes(pass, "Lights", "light_kinds", kinds.data(), sizeof(kinds));
+    set_uint(pass, "DiPass", "di_block_row_pitch", layout.reservoirBlockRowPitch);
+    set_uint(pass, "DiPass", "di_array_pitch", layout.reservoirArrayPitch);
+    set_uint(pass, "DiPass", "di_flags", di_flags);
+    set_uint(pass, "DiPass", "di_uniform_random", frame * 2654435761u);
+    set_uint(pass, "DiPass", "di_offset_mask", OFFSETS - 1);
+  };
+  // The tiles' lists to the GPU, and `targets` bound and with their constants.
+  const auto prepare = [&](std::span<Pass> targets, bool members_off, uint32_t frame, uint32_t di_flags) {
     std::vector<uint32_t> mask;
     std::vector<std::array<uint32_t, 4>> members;
     mask_and_members(members_off, &mask, &members);
@@ -554,25 +685,16 @@ int main(int argc, char** argv) {
         {"di_origin[0]", {origin_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
         {"di_origin[1]", {origin_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
     };
-    for (Pass& pass : passes) {
+    for (Pass& pass : targets) {
       bind_pass(&pass, bound);
-      set_uint(&pass, "Settings", "frame", frame);
-      set_uint(&pass, "Settings", "flags", RECONSTRUCTED);
-      set_uint(&pass, "Settings", "width", WIDTH);
-      set_uint(&pass, "Settings", "height", HEIGHT);
-      const float light_size = 0.1f;
-      set_bytes(&pass, "Settings", "light_size", &light_size, 4);
-      set_uint(&pass, "Settings", "light_tile_row", HEIGHT);
-      set_bytes(&pass, "Lights", "lights", lights.data(), sizeof(lights));
-      set_uint(&pass, "Lights", "light_count", LIGHTS);
-      set_bytes(&pass, "Lights", "light_colours", colours.data(), sizeof(colours));
-      set_bytes(&pass, "Lights", "light_previous", previous.data(), sizeof(previous));
-      set_uint(&pass, "DiPass", "di_block_row_pitch", layout.reservoirBlockRowPitch);
-      set_uint(&pass, "DiPass", "di_array_pitch", layout.reservoirArrayPitch);
-      set_uint(&pass, "DiPass", "di_flags", di_flags);
-      set_uint(&pass, "DiPass", "di_uniform_random", frame * 2654435761u);
-      set_uint(&pass, "DiPass", "di_offset_mask", OFFSETS - 1);
+      set_constants(&pass, frame, di_flags, RECONSTRUCTED);
     }
+    return true;
+  };
+  // The four passes in order: the reservoirs after the first (`initial`) and the third (`shaded`), and the two lights.
+  const auto run = [&](bool members_off, uint32_t frame, uint32_t di_flags, std::vector<RTXDI_PackedDIReservoir>* initial,
+                       std::vector<RTXDI_PackedDIReservoir>* shaded, std::vector<uint8_t>* slm, std::vector<uint8_t>* skin) {
+    if (!prepare(passes, members_off, frame, di_flags)) return false;
     for (size_t pass = 0; pass < passes.size(); ++pass) {
       if (!dispatch(&passes[pass])) return false;
       if (pass == 0) {
@@ -695,15 +817,15 @@ int main(int argc, char** argv) {
     list->ResourceBarrier(1, &states[1]);
     return execute();
   };
+  std::vector<RTXDI_PackedDIReservoir> empty_history(size_t{layout.reservoirArrayPitch} * 2, RTXDI_PackedDIReservoir{});
+  for (RTXDI_PackedDIReservoir& reservoir : empty_history) reservoir.mVisibility = 20u << 18;
   const auto mean_slm = [&](uint32_t di_flags, double* mean) {
-    std::vector<RTXDI_PackedDIReservoir> history(size_t{layout.reservoirArrayPitch} * 2, RTXDI_PackedDIReservoir{});
-    for (RTXDI_PackedDIReservoir& reservoir : history) reservoir.mVisibility = 20u << 18;
-    if (!load_history(history)) return false;
+    if (!load_history(empty_history)) return false;
     std::vector<RTXDI_PackedDIReservoir> initial;
     std::vector<RTXDI_PackedDIReservoir> shaded;
     std::vector<uint8_t> slm;
     std::vector<uint8_t> skin;
-    if (!run(false, FRAMES + 1, di_flags | DI_NO_SPATIAL, &initial, &shaded, &slm, &skin)) return false;
+    if (!run(false, FRAMES + 1, di_flags, &initial, &shaded, &slm, &skin)) return false;
     double sum = 0.0;
     for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) sum += half(slm, pixel * 4);
     *mean = sum / (double{WIDTH} * HEIGHT);
@@ -713,16 +835,32 @@ int main(int argc, char** argv) {
   double ray_traced = 0.0;
   double basic = 0.0;
   double off = 0.0;
-  CHECK(mean_slm(DI_NO_TEMPORAL, &reference));
-  CHECK(mean_slm(DI_HISTORY | (0u << DI_BIAS_SHIFT), &ray_traced));
-  CHECK(mean_slm(DI_HISTORY | (1u << DI_BIAS_SHIFT), &basic));
-  CHECK(mean_slm(DI_HISTORY | (3u << DI_BIAS_SHIFT), &off));
+  CHECK(mean_slm(DI_NO_TEMPORAL | DI_NO_SPATIAL, &reference));
+  CHECK(mean_slm(DI_HISTORY | DI_NO_SPATIAL | (0u << DI_BIAS_SHIFT), &ray_traced));
+  CHECK(mean_slm(DI_HISTORY | DI_NO_SPATIAL | (1u << DI_BIAS_SHIFT), &basic));
+  CHECK(mean_slm(DI_HISTORY | DI_NO_SPATIAL | (3u << DI_BIAS_SHIFT), &off));
+  // The first frame without a history: the spatial reuse alone, every reservoir's M 1.
+  double spatial_alone = 0.0;
+  double naive_discounted = 0.0;
+  CHECK(mean_slm(DI_NO_TEMPORAL, &spatial_alone));
+  {
+    Pass discounting;
+    CHECK(make_pass({.file = L"rt_di_spatial.hlsl", .defines = {L"PATH_DI", L"CONTROL_DI_DISCOUNT_NAIVE"}}, &discounting));
+    std::swap(passes[2], discounting);
+    CHECK(mean_slm(DI_NO_TEMPORAL, &naive_discounted));
+    std::swap(passes[2], discounting);
+  }
   const auto ratio = [&](double value) { return (reference > 0.0) ? value / reference : 0.0; };
   const bool part4 = reference > 0.0 && std::abs(ratio(ray_traced) - 1.0) <= 0.01 && std::abs(ratio(basic) - 1.0) <= 0.01 && ratio(off) < 0.1;
   std::printf("%s 4 temporal bias correction: the light over the one-frame reference: ray traced %.4f, basic %.4f (each within 1 %%); CONTROL off %.4f "
               "(1/21 = 0.0476, must be < 0.1)\n",
               part4 ? "PASS" : "FAIL", ratio(ray_traced), ratio(basic), ratio(off));
+  const bool part4_spatial = std::abs(ratio(spatial_alone) - 1.0) <= 0.01 && ratio(naive_discounted) < 0.5;
+  std::printf("%s 4 the first frame without a history: the spatial reuse's light %.4f of the reference (within 1 %%); CONTROL naive samples discounted %.4f "
+              "(must be < 0.5)\n",
+              part4_spatial ? "PASS" : "FAIL", ratio(spatial_alone), ratio(naive_discounted));
   failures += part4 ? 0 : 1;
+  failures += part4_spatial ? 0 : 1;
 
   // 5. Every light's colour (2, -0.5, 1): its luminance > 0 (picked), its green negative.
   for (uint32_t light = 0; light < LIGHTS; ++light) colours[light] = {2.f, -0.5f, 1.f, 1.f};
@@ -849,9 +987,9 @@ int main(int argc, char** argv) {
   failures += part7 ? 0 : 1;
 
   // 8. Light 0 at pixel AT's ray origin: its position plus the half-float offset rt_di_initial stored (di_origin at
-  // DiParity 1, the run's path_flags 0), added in f32 as rt_di_initial.hlsl adds it, so DiVisible's distance is 0 (under
-  // Ray Reconstruction the disk point is NaN there: normalize(0)); its target is DiLight's at the point, SurfaceOffset
-  // below (> 0). The others 2 m up again (part 7 moved light 0), that pixel's tile listing light 0 alone.
+  // DiParity 1, the run's path_flags 0), added in f32 as rt_di_initial.hlsl adds it, so DiVisible's distance is 0 (inside
+  // the light's sphere: its centre); its target is DiLight's at the point, SurfaceOffset below (> 0). The others 2 m up
+  // again (part 7 moved light 0), that pixel's tile listing light 0 alone.
   for (uint32_t light = 0; light < LIGHTS; ++light) lights[light] = {1.6f, 2.f, 0.9f, 20.f};
   uint32_t origin_bad = 0;
   double origin_light = 0.0;
@@ -876,6 +1014,619 @@ int main(int argc, char** argv) {
               "light %.4f (must be finite and > 0; CONTROL 6c81d89c5's rt_di_surface.hlsli: 0)\n",
               part8 ? "PASS" : "FAIL", origin_bad, origin_light);
   failures += part8 ? 0 : 1;
+
+  // Parts 9-17: a mutant's build must fail its part's check. The lights as in parts 1-3 again.
+  const auto place_lights = [&] {
+    for (uint32_t light = 0; light < LIGHTS; ++light) {
+      lights[light] = {1.6f, 2.f, 0.9f, 20.f};
+      colours[light] = {1.f, 1.f, 1.f, 1.f};
+    }
+  };
+  place_lights();
+  // 9 / 10. Every tile lists the lights 0 to `count` - 1, light 0 alone lit. The initial pass's (`shader`'s) reservoirs: how
+  // many are not light 0's with W one of `weights`, and how many have the last of them.
+  const auto initial_weights = [&](const Shader& shader, uint32_t count, std::span<const double> weights, uint32_t* wrong, uint32_t* last) {
+    std::array<Pass, 1> pass;
+    if (!make_pass(shader, &pass[0])) return false;
+    for (auto& tile_list : tile_lists) {
+      tile_list.resize(count);
+      for (uint32_t light = 0; light < count; ++light) tile_list[light] = light;
+    }
+    for (uint32_t light = 1; light < count; ++light) colours[light] = {0.f, 0.f, 0.f, 1.f};
+    if (!prepare(pass, false, FRAMES + 7, DI_NO_TEMPORAL) || !dispatch(&pass[0])) return false;
+    place_lights();
+    const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), 0, array_bytes);
+    *wrong = 0;
+    *last = 0;
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        RTXDI_PackedDIReservoir reservoir;
+        std::memcpy(&reservoir, bytes.data() + (size_t{place(x, y)} * sizeof(reservoir)), sizeof(reservoir));
+        const auto is = [&](double weight) { return std::abs(reservoir.weight - weight) <= 1e-4 * weight; };
+        if (reservoir.lightData != LIGHT_VALID || std::ranges::none_of(weights, is)) ++*wrong;
+        if (is(weights.back())) ++*last;
+      }
+    }
+    return true;
+  };
+  constexpr double PIXELS = double{WIDTH} * HEIGHT;
+  const Shader initial_shader = {.file = L"rt_di_initial.hlsl"};
+  uint32_t wrong_weights = 0;
+  uint32_t last_weights = 0;
+  uint32_t wrong_mutant = 0;
+  uint32_t last_mutant = 0;
+  Shader mutant = initial_shader;
+  mutant.mutant = {L"rt_di_initial.hlsli", "(RTXDI_GetNextRandom(rng) + (float)candidate) / (float)DI_CANDIDATES", "RTXDI_GetNextRandom(rng)"};
+  const std::array<double, 1> eight_weights = {1.0};
+  CHECK(initial_weights(initial_shader, 8, eight_weights, &wrong_weights, &last_weights));
+  CHECK(initial_weights(mutant, 8, eight_weights, &wrong_mutant, &last_mutant));
+  const bool part9 = wrong_weights == 0 && wrong_mutant > 0;
+  std::printf("%s 9 stratified picks: %u pixels whose W is not 1 with one lit light of eight; mutant (independent picks): %u (must be > 0)\n",
+              part9 ? "PASS" : "FAIL", wrong_weights, wrong_mutant);
+  failures += part9 ? 0 : 1;
+
+  mutant.mutant = {L"rt_di_initial.hlsli", "static const uint DI_CANDIDATES = 8u;", "static const uint DI_CANDIDATES = 5u;"};
+  const std::array<double, 2> five_weights = {0.625, 1.25};
+  CHECK(initial_weights(initial_shader, 5, five_weights, &wrong_weights, &last_weights));
+  CHECK(initial_weights(mutant, 5, five_weights, &wrong_mutant, &last_mutant));
+  const double twice = last_weights / PIXELS;
+  const bool part10 = wrong_weights == 0 && std::abs(twice - 0.6) <= 4.0 * std::sqrt(0.24 / PIXELS) && wrong_mutant > 0;
+  std::printf("%s 10 eight candidates: %u pixels whose W is not 5 / 8 or 10 / 8 with one lit light of five, 10 / 8 at %.5f of them (0.6 within 4 "
+              "standard errors); mutant (five candidates): %u (must be > 0)\n",
+              part10 ? "PASS" : "FAIL", wrong_weights, twice, wrong_mutant);
+  failures += part10 ? 0 : 1;
+
+  // 11. Reservoirs full of an old pick (light 3, M 20, W 1000), the left half's light history another word than a DI
+  // pixel's. Each pass alone, then its array's left half; a mutant leaves a pixel without a surface.
+  {
+    std::vector<uint32_t> no_di(size_t{WIDTH} * MASK_ROWS, 0u);
+    for (uint32_t y = 0; y < HEIGHT; ++y) std::fill_n(no_di.begin() + (size_t{y} * WIDTH), WIDTH / 2, 1u);
+    fill(history_textures[1].Get(), no_di.data(), 4);
+    CHECK(execute());
+    std::vector<RTXDI_PackedDIReservoir> old_picks(size_t{layout.reservoirArrayPitch} * 2,
+                                                   {.lightData = LIGHT_VALID | 3u, .mVisibility = 20u << 18, .targetPdf = 1.f, .weight = 1000.f});
+    struct Store {
+      Shader shader;
+      uint32_t array;
+      const char* from;
+      const char* to;
+    };
+    const std::array<Store, 4> stores = {{
+        {{.file = L"rt_di_initial.hlsl"}, 0, "RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);", ""},
+        {{.file = L"rt_di_temporal.hlsl"}, 0, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
+        {{.file = L"rt_di_spatial.hlsl"}, 1, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
+        {{.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_FUSED"}}, 1, "  RTXDI_StoreDIReservoir(",
+         "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
+    }};
+    // The left half's reservoirs that are not empty, and the right half's that are.
+    const auto kept_picks = [&](const Shader& shader, uint32_t array, uint32_t* kept, uint32_t* emptied) {
+      std::array<Pass, 1> pass;
+      if (!make_pass(shader, &pass[0]) || !load_history(old_picks) || !prepare(pass, false, FRAMES + 8, DI_HISTORY) || !dispatch(&pass[0])) return false;
+      const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), array * array_bytes, array_bytes);
+      *kept = 0;
+      *emptied = 0;
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          RTXDI_PackedDIReservoir reservoir;
+          std::memcpy(&reservoir, bytes.data() + (size_t{place(x, y)} * sizeof(reservoir)), sizeof(reservoir));
+          const bool empty = reservoir.lightData == 0 && reservoir.weight == 0.f && reservoir.mVisibility == 0;
+          if (x < WIDTH / 2 && !empty) ++*kept;
+          if (x >= WIDTH / 2 && empty) ++*emptied;
+        }
+      }
+      return true;
+    };
+    bool part11 = true;
+    std::string found;
+    for (const Store& store : stores) {
+      uint32_t kept = 0;
+      uint32_t emptied = 0;
+      uint32_t kept_mutant = 0;
+      uint32_t emptied_mutant = 0;
+      Shader changed = store.shader;
+      changed.mutant = {store.shader.file, store.from, store.to};
+      CHECK(kept_picks(store.shader, store.array, &kept, &emptied));
+      CHECK(kept_picks(changed, store.array, &kept_mutant, &emptied_mutant));
+      part11 = part11 && kept == 0 && emptied == 0 && kept_mutant > 0;
+      found += std::format("{} {} old picks, {} DI pixels empty (mutant {});", std::string(store.shader.file.begin(), store.shader.file.end()), kept, emptied,
+                           kept_mutant);
+    }
+    std::printf("%s 11 pixels without a DI surface: %s each must be 0 and 0 (mutant > 0)\n", part11 ? "PASS" : "FAIL", found.c_str());
+    failures += part11 ? 0 : 1;
+    fill(history_textures[1].Get(), zero_history.data(), 4);
+    CHECK(execute());
+  }
+
+  // Parts 12-16's probes (di_probe.hlsl): `inputs`, two a thread, to one output a thread.
+  using Float4 = std::array<float, 4>;
+  const auto default_buffer = [&](const void* data, size_t size) {
+    ComPtr<ID3D12Resource> resource = buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    if (data != nullptr) {
+      const ComPtr<ID3D12Resource> source = upload(data, size);
+      list->CopyBufferRegion(resource.Get(), 0, source.Get(), 0, size);
+      if (!execute()) resource.Reset();
+    }
+    return resource;
+  };
+  const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs) {
+    Pass pass;
+    if (!make_pass(shader, &pass)) return false;
+    const size_t size = inputs.size() / 2 * sizeof(Float4);
+    const ComPtr<ID3D12Resource> input = default_buffer(inputs.data(), inputs.size() * sizeof(Float4));
+    const ComPtr<ID3D12Resource> output = default_buffer(nullptr, size);
+    bind_pass(&pass, {{"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
+                      {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}});
+    set_constants(&pass, 1, 0, flags);
+    if (!dispatch(&pass, static_cast<UINT>((inputs.size() / 2 + 63) / 64), 1)) return false;
+    const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, size);
+    outputs->resize(inputs.size() / 2);
+    std::memcpy(outputs->data(), bytes.data(), size);
+    return true;
+  };
+  const auto probe_shader = [](std::vector<std::wstring> defines) {
+    defines.emplace_back(L"PATH_DI");
+    return Shader{.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl", .defines = std::move(defines)};
+  };
+  const auto with_mutant = [](Shader shader, const wchar_t* file, const char* from, const char* to) {
+    shader.mutant = {file, from, to};
+    return shader;
+  };
+  constexpr const wchar_t* BRIDGE = L"rt_rtxdi_bridge.hlsli";
+  constexpr const char* REACH_TEST = "if (outside >= reach) return 0.f;";
+
+  // 12. Two lights of reach 10 (0 smooth, 1 linear) against volumes of five radii at 0 to 25 m.
+  {
+    constexpr double REACH = 10.0;
+    lights[0] = lights[1] = {3.f, 2.f, 1.f, static_cast<float>(REACH)};
+    colours[0] = colours[1] = {1.f, 1.f, 1.f, 1.f};
+    kinds[0] = 1u << 8;
+    std::vector<Float4> volumes;
+    std::vector<double> means;  // the volume's points' mean distance from the light, sampled
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    for (const float radius : {0.5f, 1.f, 2.f, 4.f, 8.f}) {
+      std::vector<std::array<double, 3>> ball;
+      while (ball.size() < 40000) {
+        const std::array<double, 3> at = {unit(random), unit(random), unit(random)};
+        if ((at[0] * at[0]) + (at[1] * at[1]) + (at[2] * at[2]) <= 1.0) ball.push_back(at);
+      }
+      for (uint32_t step = 0; step <= 100; ++step) {
+        const float distance = 0.25f * static_cast<float>(step);
+        double sum = 0.0;
+        for (const auto& at : ball) sum += std::hypot(distance + (at[0] * radius), at[1] * radius, at[2] * radius);
+        for (const float light : {0.f, 1.f}) {
+          volumes.push_back({3.f + distance, 2.f, 1.f, radius});
+          volumes.push_back({light, 0.f, 0.f, 0.f});
+          means.push_back(sum / static_cast<double>(ball.size()));
+        }
+      }
+    }
+    struct Weights {
+      uint32_t left_out = 0;   // volumes with a reached reader of weight 0
+      uint32_t beyond = 0;     // unreached ones of another
+      uint32_t off_mean = 0;   // a weight not the falloff at the mean distance (within 3 % of the radius)
+      uint32_t over = 0;       // the light's most in the volume over 4 (2) times the weight
+      uint32_t compared = 0;
+    };
+    const auto weigh = [&](const Shader& shader, Weights* found) {
+      std::vector<Float4> weights;
+      if (!probe(shader, volumes, RECONSTRUCTED, &weights)) return false;
+      *found = {};
+      for (size_t at = 0; at < weights.size(); ++at) {
+        const double distance = volumes[at * 2][0] - 3.0;
+        const double radius = volumes[at * 2][3];
+        const bool linear = volumes[(at * 2) + 1][0] != 0.f;
+        const double weight = weights[at][0];
+        const double inside = std::max(distance - radius, 0.0);
+        const double outside = std::max(distance - (4.3 * radius), 0.0);
+        if (outside >= REACH) {
+          found->beyond += (weight != 0.0) ? 1 : 0;
+          continue;
+        }
+        found->left_out += (weight > 0.0) ? 0 : 1;
+        if (inside >= REACH) continue;
+        const double most = 1.0 - (inside / REACH);
+        found->over += ((linear ? most : most * most) > (linear ? 2.0 : 4.0) * weight * 1.0001) ? 1 : 0;
+        if (means[at] + (0.05 * radius) > std::min(0.5 * (inside + REACH), std::lerp(REACH, outside, 0.0625))) continue;
+        ++found->compared;
+        const double at_distance = REACH * (1.0 - (linear ? weight : std::sqrt(weight)));
+        found->off_mean += (std::abs(at_distance - means[at]) <= 0.03 * radius) ? 0 : 1;
+      }
+      return true;
+    };
+    Weights weights;
+    Weights nearest_point;
+    Weights centre_reach;
+    Weights volume_reach;
+    const Shader volume = probe_shader({L"PROBE_VOLUME"});
+    CHECK(weigh(volume, &weights));
+    CHECK(weigh(with_mutant(volume, BRIDGE, "const float average = light_distance + radius * radius * radius / (spread * spread);", "const float average = inside;"),
+                &nearest_point));
+    CHECK(weigh(with_mutant(volume, BRIDGE, REACH_TEST, "if (light_distance >= reach) return 0.f;"), &centre_reach));
+    CHECK(weigh(with_mutant(volume, BRIDGE, REACH_TEST, "if (inside >= reach) return 0.f;"), &volume_reach));
+    const bool part12 = weights.left_out == 0 && weights.beyond == 0 && weights.off_mean == 0 && weights.over == 0 && weights.compared > 0
+                        && nearest_point.off_mean > 0 && centre_reach.left_out > volume_reach.left_out && volume_reach.left_out > 0;
+    std::printf("%s 12 a cell's light weights: %u of %zu volumes left out, %u weighed out of reach, %u of %u off the falloff at their mean distance, %u "
+                "whose light passes the bound; mutants: the nearest point %u off, the centre's reach %u left out, the volume's %u (each must be > 0)\n",
+                part12 ? "PASS" : "FAIL", weights.left_out, means.size(), weights.beyond, weights.off_mean, weights.compared, weights.over,
+                nearest_point.off_mean, centre_reach.left_out, volume_reach.left_out);
+    failures += part12 ? 0 : 1;
+    kinds[0] = 0u;
+  }
+
+  // 13. Light 0's sphere (0.1 m) seen from five distances, 2^16 points each.
+  {
+    constexpr size_t POINTS = 65536;
+    constexpr double RADIUS = 0.1;
+    constexpr std::array<float, 5> DISTANCES = {0.05f, 0.15f, 0.5f, 2.f, 8.f};
+    lights[0] = {1.f, 10.f, -2.f, 20.f};
+    std::vector<Float4> points;
+    std::uniform_real_distribution<float> unit(0.f, 1.f);
+    const std::array<double, 3> toward = {0.6, -0.64, 0.48};
+    for (const float distance : DISTANCES) {
+      for (size_t point = 0; point < POINTS; ++point) {
+        points.push_back({static_cast<float>(1.0 + (toward[0] * distance)), static_cast<float>(10.0 + (toward[1] * distance)),
+                          static_cast<float>(-2.0 + (toward[2] * distance)), unit(random)});
+        points.push_back({0.f, unit(random), 0.f, 0.f});
+      }
+    }
+    // Points not where they belong, sets not even over the solid angle, and pdfs not one over it.
+    const auto place_points = [&](const Shader& shader, uint32_t flags, uint32_t* misplaced, uint32_t* uneven, uint32_t* wrong_pdf) {
+      std::vector<Float4> samples;
+      if (!probe(shader, points, flags, &samples)) return false;
+      *misplaced = 0;
+      *uneven = 0;
+      *wrong_pdf = 0;
+      for (size_t set = 0; set < DISTANCES.size(); ++set) {
+        const double distance = DISTANCES[set];
+        const bool sphere = distance > RADIUS && flags != 0;
+        const double least = sphere ? std::sqrt(1.0 - (RADIUS * RADIUS / (distance * distance))) : 0.0;
+        const double from_axis = RADIUS * RADIUS / (distance * distance) / (1.0 + least);  // 1 - least, without cancellation
+        std::array<double, 4> sums = {};
+        for (size_t point = set * POINTS; point < (set + 1) * POINTS; ++point) {
+          const Float4& sample = samples[point];
+          const std::array<double, 3> offset = {sample[0] - 1.0, sample[1] - 10.0, sample[2] + 2.0};
+          const double from_centre = std::hypot(offset[0], offset[1], offset[2]);
+          if (!sphere) {
+            *misplaced += (from_centre == 0.0) ? 0 : 1;
+            *wrong_pdf += (sample[3] == 1.f) ? 0 : 1;
+            continue;
+          }
+          std::array<double, 3> direction = {};
+          for (size_t axis = 0; axis < 3; ++axis) direction[axis] = sample[axis] - points[point * 2][axis];
+          const double length = std::hypot(direction[0], direction[1], direction[2]);
+          const bool on_near_side = std::abs(from_centre - RADIUS) <= 2e-4 && length <= std::sqrt((distance * distance) - (RADIUS * RADIUS)) + 0.005;
+          *misplaced += on_near_side ? 0 : 1;
+          *wrong_pdf += (std::abs((sample[3] * 2.0 * std::numbers::pi * from_axis) - 1.0) <= 0.01) ? 0 : 1;
+          // The direction's part across the axis (toward the centre: -toward), its angle there.
+          const double along = -((direction[0] * toward[0]) + (direction[1] * toward[1]) + (direction[2] * toward[2])) / length;
+          std::array<double, 3> across = {};
+          for (size_t axis = 0; axis < 3; ++axis) across[axis] = (direction[axis] / length) + (along * toward[axis]);
+          const double sine = std::hypot(across[0], across[1], across[2]);
+          const double share = 1.0 - (sine * sine / (1.0 + along) / from_axis);  // (cosine - least) / (1 - least): even in 0-1
+          // The axis's two sides, of unit length: (0.8, 0.48, -0.36) and (0, -0.6, -0.8) with toward (0.6, -0.64, 0.48).
+          sums[0] += share;
+          sums[1] += share * share;
+          sums[2] += ((across[0] * 0.8) + (across[1] * 0.48) - (across[2] * 0.36)) / std::max(sine, 1e-12);
+          sums[3] += ((across[1] * -0.6) + (across[2] * -0.8)) / std::max(sine, 1e-12);
+        }
+        if (!sphere) continue;
+        const double error = 5.0 / std::sqrt(static_cast<double>(POINTS));  // 5 standard errors by each quantity's deviation
+        const bool even = std::abs((sums[0] / POINTS) - 0.5) <= error * std::sqrt(1.0 / 12.0) + 1e-3
+                          && std::abs((sums[1] / POINTS) - (1.0 / 3.0)) <= error * std::sqrt(4.0 / 45.0) + 1e-3
+                          && std::abs(sums[2] / POINTS) <= error * std::sqrt(0.5) && std::abs(sums[3] / POINTS) <= error * std::sqrt(0.5);
+        *uneven += even ? 0 : 1;
+      }
+      return true;
+    };
+    const Shader sphere = probe_shader({L"PROBE_SPHERE"});
+    std::array<uint32_t, 3> lit = {};
+    std::array<uint32_t, 3> centre = {};
+    std::array<uint32_t, 3> disk = {};
+    std::array<uint32_t, 3> uneven = {};
+    CHECK(place_points(sphere, RECONSTRUCTED, &lit[0], &lit[1], &lit[2]));
+    CHECK(place_points(sphere, 0, &centre[0], &centre[1], &centre[2]));
+    CHECK(place_points(with_mutant(sphere, BRIDGE,
+                                   "surface.origin + direction * (light_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));",
+                                   "light_sample.position + DiskPoint(axis, light_size, uv);"),
+                       RECONSTRUCTED, &disk[0], &disk[1], &disk[2]));
+    CHECK(place_points(with_mutant(sphere, BRIDGE, "lerp(least_cosine, 1.f, uv.y)", "lerp(least_cosine, 1.f, uv.y * uv.y)"), RECONSTRUCTED, &uneven[0], &uneven[1],
+                       &uneven[2]));
+    const bool part13 = lit == std::array<uint32_t, 3>{} && centre == std::array<uint32_t, 3>{} && disk[0] > 0 && uneven[1] > 0;
+    std::printf("%s 13 the lights' spheres: %u points off their near side, %u of 4 distances uneven, %u pdfs wrong; without Ray Reconstruction %u off "
+                "the centre, %u pdfs wrong; mutants: a disk %u off, an uneven draw %u distances (each must be > 0)\n",
+                part13 ? "PASS" : "FAIL", lit[0], lit[1], lit[2], centre[0], centre[2], disk[0], uneven[1]);
+    failures += part13 ? 0 : 1;
+  }
+
+  // 14. Random pairs of light surfaces, near one another half of the time.
+  {
+    std::vector<Float4> pairs;
+    std::uniform_int_distribution<int> byte(0, 255);
+    std::uniform_int_distribution<int> near_byte(-90, 90);
+    for (uint32_t pair = 0; pair < 65536; ++pair) {
+      std::array<std::array<uint32_t, 4>, 2> texels = {};
+      const bool alike = (pair & 1) != 0;
+      for (uint32_t word = 0; word < 3; ++word) {
+        for (uint32_t lane = 0; lane < 4; ++lane) {
+          const int first = byte(random);
+          const int second = alike ? std::clamp(first + near_byte(random), 0, 255) : byte(random);
+          texels[0][word] |= static_cast<uint32_t>(first) << (lane * 8);
+          texels[1][word] |= static_cast<uint32_t>(second) << (lane * 8);
+        }
+      }
+      texels[0][3] = ((pair & 2) != 0) ? 1u : 3u;
+      texels[1][3] = (pair % 8 < 6) ? texels[0][3] : 4u - texels[0][3];
+      for (const auto& texel : texels) pairs.push_back(std::bit_cast<Float4>(texel));
+    }
+    const auto channel = [](uint32_t word, uint32_t lane) { return ((word >> (lane * 8)) & 0xFFu) / 255.0; };
+    const auto luminance = [](double red, double green, double blue) { return (0.2126 * red) + (0.7152 * green) + (0.0722 * blue); };
+    // Pairs told otherwise than RTXPT's tests on the light shaders' own reads (none within 1e-5 of a limit), and the alike.
+    const auto compare = [&](const Shader& shader, uint32_t* differ, uint32_t* similar) {
+      std::vector<Float4> results;
+      if (!probe(shader, pairs, RECONSTRUCTED, &results)) return false;
+      *differ = 0;
+      *similar = 0;
+      for (size_t pair = 0; pair < results.size(); ++pair) {
+        std::array<double, 2> roughness = {};
+        std::array<double, 2> specular = {};
+        std::array<double, 2> albedo = {};
+        std::array<uint32_t, 2> model = {};
+        for (size_t side = 0; side < 2; ++side) {
+          const auto texel = std::bit_cast<std::array<uint32_t, 4>>(pairs[(pair * 2) + side]);
+          const std::array<double, 3> base = {channel(texel[1], 0), channel(texel[1], 1), channel(texel[1], 2)};
+          model[side] = texel[3];
+          roughness[side] = 1.0 - channel(texel[0], 3);
+          const bool slm = model[side] == 1u;
+          specular[side] = channel(texel[1], 3) * (slm ? luminance(channel(texel[2], 0), channel(texel[2], 1), channel(texel[2], 2)) : 1.0);
+          albedo[side] = slm ? luminance(base[0] * base[0], base[1] * base[1], base[2] * base[2]) : luminance(base[0], base[1], base[2]);
+        }
+        const std::array<double, 3> margins = {(0.5 * std::max(roughness[0], roughness[1])) - std::abs(roughness[0] - roughness[1]),
+                                               0.25 - std::abs(specular[0] - specular[1]), 0.25 - std::abs(albedo[0] - albedo[1])};
+        if (std::ranges::any_of(margins, [](double margin) { return std::abs(margin) < 1e-5; })) continue;
+        const bool alike = model[0] == model[1] && std::ranges::all_of(margins, [](double margin) { return margin > 0.0; });
+        *similar += alike ? 1 : 0;
+        *differ += (alike == (results[pair][0] != 0.f)) ? 0 : 1;
+      }
+      return true;
+    };
+    const Shader materials = probe_shader({L"PROBE_MATERIALS"});
+    uint32_t differ = 0;
+    uint32_t similar = 0;
+    CHECK(compare(materials, &differ, &similar));
+    std::array<uint32_t, 4> mutants = {};
+    const std::array<std::pair<const char*, const char*>, 4> left_out = {{{"a.model == b.model", "true"},
+                                                                         {"RTXDI_CompareRelativeDifference(a.roughness, b.roughness, 0.5f)", "true"},
+                                                                         {"abs(a.specular - b.specular) <= 0.25f", "true"},
+                                                                         {"abs(a.albedo - b.albedo) <= 0.25f", "true"}}};
+    for (size_t at = 0; at < left_out.size(); ++at) {
+      uint32_t ignored = 0;
+      CHECK(compare(with_mutant(materials, BRIDGE, left_out[at].first, left_out[at].second), &mutants[at], &ignored));
+    }
+    const bool part14 = differ == 0 && similar > 3000 && std::ranges::all_of(mutants, [](uint32_t count) { return count > 0; });
+    std::printf("%s 14 similar materials: %u of 65536 pairs told otherwise than RTXPT's tests (%u alike); mutants without the model's, the roughness's, the "
+                "specular's, the albedo's test: %u, %u, %u, %u (each must be > 0)\n",
+                part14 ? "PASS" : "FAIL", differ, similar, mutants[0], mutants[1], mutants[2], mutants[3]);
+    failures += part14 ? 0 : 1;
+  }
+
+  // 15. Light 0 two metres over the floor; the current / previous surface a metre over it or under it (its rays blocked).
+  {
+    lights[0] = {0.f, 2.f, 0.f, 20.f};
+    std::vector<Float4> surfaces;
+    for (const float current : {1.f, -1.f}) {
+      for (const float before : {1.f, -1.f}) {
+        surfaces.push_back({0.3f, current, 0.2f, 0.f});
+        surfaces.push_back({0.5f, before, 0.1f, 0.f});
+      }
+    }
+    std::vector<Float4> seen;
+    std::vector<Float4> seen_mutant;
+    CHECK(probe(probe_shader({L"PROBE_BIAS_RAY"}), surfaces, RECONSTRUCTED, &seen));
+    CHECK(probe(probe_shader({L"PROBE_BIAS_RAY", L"CONTROL_DI_BIAS_RAY_PREVIOUS"}), surfaces, RECONSTRUCTED, &seen_mutant));
+    const auto by = [](const std::vector<Float4>& results, std::array<float, 4> expected) {
+      return results[0][0] == expected[0] && results[1][0] == expected[1] && results[2][0] == expected[2] && results[3][0] == expected[3];
+    };
+    const bool part15 = by(seen, {1.f, 1.f, 0.f, 0.f}) && by(seen_mutant, {1.f, 0.f, 1.f, 0.f});
+    std::printf("%s 15 the temporal bias ray: over / over %g, over / under %g, under / over %g, under / under %g (current / previous surface: 1, 1, 0, 0); "
+                "mutant (the previous surface's) %g, %g, %g, %g (1, 0, 1, 0)\n",
+                part15 ? "PASS" : "FAIL", seen[0][0], seen[1][0], seen[2][0], seen[3][0], seen_mutant[0][0], seen_mutant[1][0], seen_mutant[2][0], seen_mutant[3][0]);
+    failures += part15 ? 0 : 1;
+  }
+
+  // 16. DiSpatialParameters against RTXPT's settings (RtxdiApplicationSettings.cpp:13-76, SpatialResampling.hlsl:46-55),
+  // discountNaiveSamples the library's default (ReSTIRDI.cpp:85).
+  {
+    const auto settings = [&](std::vector<std::wstring> defines, float neighbours, ReSTIRDI_SpatialSamplingMode mode, bool* same, std::string* found) {
+      defines.emplace_back(L"PROBE_PARAMETERS");
+      std::vector<Float4> values;
+      if (!probe(probe_shader(std::move(defines)), std::vector<Float4>(6), RECONSTRUCTED, &values)) return false;
+      const std::array<Float4, 3> expected = {{{neighbours, 8.f, 20.f, 0.f},
+                                               {static_cast<float>(mode), static_cast<float>(ReSTIRDI_SpatialBiasCorrectionMode::Raytraced), 1.f, 20.f},
+                                               {32.f, 0.1f, 0.5f, 0.f}}};
+      *same = std::equal(expected.begin(), expected.end(), values.begin());
+      *found = std::format("{} neighbours (boost {} to M {}), naive ones discounted {}, mode {}", values[0][0], values[0][1], values[0][2], values[0][3], values[1][0]);
+      return true;
+    };
+    bool plain = false;
+    bool stratified = false;
+    std::string plain_values;
+    std::string stratified_values;
+    CHECK(settings({L"DI_OFFSETS_LOW_DISCREPANCY"}, 1.f, ReSTIRDI_SpatialSamplingMode::LowDiscrepancy, &plain, &plain_values));
+    CHECK(settings({}, 2.f, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy, &stratified, &stratified_values));
+    uint32_t passing_mutants = 0;
+    for (const wchar_t* control : {L"CONTROL_DI_TARGET_HISTORY_0", L"CONTROL_DI_TARGET_HISTORY_4", L"CONTROL_DI_DISCOUNT_NAIVE"}) {
+      bool same = false;
+      std::string ignored;
+      CHECK(settings({control, L"DI_OFFSETS_LOW_DISCREPANCY"}, 1.f, ReSTIRDI_SpatialSamplingMode::LowDiscrepancy, &same, &ignored));
+      passing_mutants += same ? 1 : 0;
+    }
+    const bool part16 = plain && stratified && passing_mutants == 0;
+    std::printf("%s 16 the spatial reuse's settings: with DI_OFFSETS_LOW_DISCREPANCY %s; without %s; mutants that pass: %u of 3 (must be 0)\n",
+                part16 ? "PASS" : "FAIL", plain_values.c_str(), stratified_values.c_str(), passing_mutants);
+    failures += part16 ? 0 : 1;
+  }
+
+  // 17. 129600 surfaces within 90 m of the cells' centre, at any height to 3 m and facing anywhere, among 60 walls.
+  {
+    constexpr uint32_t SURFACES = 129600;
+    constexpr uint32_t BLOCKS = 16;
+    constexpr uint32_t BLOCK_FRAMES = 64;
+    constexpr float EXTENT = 90.f;
+    std::mt19937 scene_random(2379);
+    std::uniform_real_distribution<float> unit(0.f, 1.f);
+    const auto within = [&](float low, float high) { return low + ((high - low) * unit(scene_random)); };
+    for (uint32_t wall = 0; wall < 60; ++wall) {
+      const float x = within(-EXTENT, EXTENT);
+      const float z = within(-EXTENT, EXTENT);
+      const float angle = within(0.f, 6.2831853f);
+      const float along = within(2.f, 8.f);
+      const float height = within(1.f, 5.f);
+      const std::array<std::array<float, 3>, 4> corners = {{{x, 0.f, z}, {x + (along * std::cos(angle)), 0.f, z + (along * std::sin(angle))},
+                                                            {x + (along * std::cos(angle)), height, z + (along * std::sin(angle))}, {x, height, z}}};
+      for (const size_t corner : {0, 1, 2, 0, 2, 3}) triangles.push_back(corners[corner]);
+    }
+    Scene walls;
+    CHECK(make_scene(triangles, &walls));
+    scene_tlas = walls.tlas.Get();
+    for (size_t light = 0; light < lights.size(); ++light) {
+      lights[light] = {within(-85.f, 85.f), within(1.f, 5.f), within(-85.f, 85.f), within(8.f, 25.f)};
+      colours[light] = {within(0.2f, 3.f), within(0.2f, 3.f), within(0.2f, 3.f), 1.f};
+      kinds[light >> 2] = (kinds[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | ((scene_random() & 1u) << ((light & 3) * 8));
+    }
+    std::vector<Float4> surfaces;
+    for (uint32_t index = 0; index < SURFACES; ++index) {
+      const float up = within(-0.3f, 1.f);
+      const float angle = within(0.f, 6.2831853f);
+      const float side = std::sqrt(std::max(1.f - (up * up), 0.f));
+      surfaces.push_back({within(-EXTENT, EXTENT), within(0.01f, 3.f), within(-EXTENT, EXTENT), 0.f});
+      surfaces.push_back({side * std::cos(angle), up, side * std::sin(angle), 0.f});
+    }
+    const ComPtr<ID3D12Resource> input = default_buffer(surfaces.data(), surfaces.size() * sizeof(Float4));
+    struct Torch {
+      double mean = 0.0;    // the frames' light over the exact sum
+      double floor = 0.0;   // 3 standard errors of it, by the blocks
+      double noise_50 = 0.0;  // a frame's deviation over the exact light, by surface: the middle one and the 75th in 100
+      double noise_75 = 0.0;
+      size_t lit = 0;
+    };
+    struct Cells {
+      float size;
+      float centre;  // their centre's height
+      uint32_t lights;
+    };
+    const auto torch = [&](const std::string& root, const std::array<std::string, 2>& change, const Cells& scene, Torch* found) {
+      Shader build = {.file = L"rt_regir_presample.hlsl", .defines = {}, .repository = root};
+      Shader paths = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
+                      .defines = {L"PROBE_TORCH", L"BLOCK_FRAMES=" + std::to_wstring(BLOCK_FRAMES)}, .repository = root};
+      if (!change[0].empty()) build.mutant = {BRIDGE, change[0], change[1]};
+      Pass cells_pass;
+      Pass torch_pass;
+      if (!make_pass(build, &cells_pass) || !make_pass(paths, &torch_pass)) return false;
+      // rt_d3d12.hpp's onion (its defaults, REGIR_LIGHTS_PER_CELL, REGIR_BUILD_SAMPLES, REGIR_SAMPLING_JITTER).
+      constexpr uint32_t LIGHTS_PER_CELL = 512;
+      rtxdi::RISBufferSegmentAllocator segments;
+      const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = LIGHTS_PER_CELL}, segments);
+      const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
+      ReGIR_Parameters regir = {.commonParams = {.localLightSamplingFallbackMode = REGIR_LOCAL_LIGHT_FALLBACK_MODE_UNIFORM,
+                                                 .centerY = scene.centre,
+                                                 .risBufferOffset = context.GetReGIRCellOffset(),
+                                                 .lightsPerCell = LIGHTS_PER_CELL,
+                                                 .cellSize = scene.size,
+                                                 .samplingJitter = 2.f,
+                                                 .localLightPresamplingMode = REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM,
+                                                 .numRegirBuildSamples = 8}};
+      for (size_t index = 0; index < calculated.regirOnionLayers.size(); ++index) {
+        regir.onionParams.layers[index] = calculated.regirOnionLayers[index];
+        regir.onionParams.layers[index].innerRadius *= scene.size;
+        regir.onionParams.layers[index].outerRadius *= scene.size;
+      }
+      std::ranges::copy(calculated.regirOnionRings, regir.onionParams.rings);
+      regir.onionParams.numLayerGroups = static_cast<uint32_t>(calculated.regirOnionLayers.size());
+      regir.onionParams.cubicRootFactor = calculated.regirOnionCubicRootFactor;
+      regir.onionParams.linearFactor = calculated.regirOnionLinearFactor;
+      const uint32_t slots = context.GetReGIRLightSlotCount();
+      const ComPtr<ID3D12Resource> cells = default_buffer(nullptr, size_t{slots} * 8);
+      const std::vector<Float4> zeros(size_t{SURFACES} * BLOCKS);
+      const ComPtr<ID3D12Resource> output = default_buffer(zeros.data(), zeros.size() * sizeof(Float4));
+      const std::map<std::string, Bound> bound = {
+          {"sun", {sun_texture.Get()}},
+          {"regir_cells", {cells.Get(), DXGI_FORMAT_R32G32_UINT, slots}},
+          {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, SURFACES * 2, sizeof(Float4)}},
+          {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, SURFACES * BLOCKS, sizeof(Float4)}},
+      };
+      light_total = scene.lights;
+      for (Pass* pass : {&cells_pass, &torch_pass}) bind_pass(pass, bound);
+      for (uint32_t frame = 1; frame <= BLOCKS * BLOCK_FRAMES; ++frame) {
+        for (Pass* pass : {&cells_pass, &torch_pass}) {
+          set_constants(pass, frame, 0, RECONSTRUCTED);
+          set_bytes(pass, "Lights", "regir", &regir, sizeof(regir));
+          set_uint(pass, "Paths", "lights_in_bounce", 128u | 512u);  // LIGHTS_IN_PATHS, LIGHTS_REGIR
+        }
+        if (!dispatch(&cells_pass, (slots + 63) / 64, 1) || !dispatch(&torch_pass, (SURFACES + 63) / 64, 1)) return false;
+      }
+      light_total = LIGHTS;
+      const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, zeros.size() * sizeof(Float4));
+      std::vector<Float4> sums(zeros.size());
+      std::memcpy(sums.data(), bytes.data(), bytes.size());
+      double exact = 0.0;
+      std::array<double, BLOCKS> blocks = {};
+      std::vector<double> noise;
+      for (uint32_t index = 0; index < SURFACES; ++index) {
+        double sum = 0.0;
+        double squares = 0.0;
+        for (uint32_t block = 0; block < BLOCKS; ++block) {
+          const Float4& part = sums[(size_t{block} * SURFACES) + index];
+          blocks[block] += part[0] / double{BLOCK_FRAMES};
+          sum += part[0];
+          squares += part[1];
+        }
+        const double light = sums[index][2];
+        exact += light;
+        constexpr double RUN = double{BLOCKS} * BLOCK_FRAMES;
+        if (light > 0.0) noise.push_back(std::sqrt(std::max((squares / RUN) - ((sum / RUN) * (sum / RUN)), 0.0)) / light);
+      }
+      double deviation = 0.0;
+      for (double& block : blocks) {
+        block /= exact;
+        found->mean += block / BLOCKS;
+      }
+      for (const double block : blocks) deviation += (block - found->mean) * (block - found->mean) / (BLOCKS - 1);
+      found->floor = 3.0 * std::sqrt(deviation / BLOCKS);
+      std::ranges::sort(noise);
+      found->lit = noise.size();
+      found->noise_50 = noise[noise.size() / 2];
+      found->noise_75 = noise[noise.size() * 3 / 4];
+      return true;
+    };
+    bool part17 = true;
+    for (const Cells& scene : {Cells{2.f, 1.7f, 29}, Cells{2.f, 1.7f, 128}, Cells{0.5f, 1.7f, 29}, Cells{0.5f, 1.7f, 128}, Cells{2.f, 40.f, 128},
+                               Cells{0.5f, 40.f, 128}}) {
+      Torch now;
+      CHECK(torch({}, {}, scene, &now));
+      const bool passed = std::abs(now.mean - 1.0) <= now.floor && now.floor <= 0.005;
+      part17 = part17 && passed;
+      std::string beside;
+      if (argc > 4) {
+        Torch other;
+        CHECK(torch(argv[4], {}, scene, &other));
+        beside = std::format("; the other repository's {:.5f} (3 errors {:.5f}), noise {:.3f} / {:.3f}", other.mean, other.floor, other.noise_50, other.noise_75);
+      }
+      std::printf("%s 17 the paths' torch light, %u lights, cells of %g m, their centre %g m up: %.5f of the exact sum (3 standard errors %.5f), noise %.3f / %.3f "
+                  "(median / p75 of %zu lit surfaces)%s\n",
+                  passed ? "PASS" : "FAIL", scene.lights, scene.size, scene.centre, now.mean, now.floor, now.noise_50, now.noise_75, now.lit, beside.c_str());
+    }
+    const std::array<std::pair<const char*, const char*>, 2> mutants = {{{"a part of the volume alone", "if (light_distance + radius >= reach) return 0.f;"},
+                                                                        {"none of the volume", "if (inside >= reach) return 0.f;"}}};
+    for (const auto& [lights_left_out, reach_test] : mutants) {
+      Torch left_out;
+      CHECK(torch({}, {REACH_TEST, reach_test}, {0.5f, 40.f, 128}, &left_out));
+      const bool caught = left_out.mean < 1.0 - left_out.floor;
+      part17 = part17 && caught;
+      std::printf("%s 17 mutant (lights that reach %s left out): %.5f (3 standard errors %.5f; must be under 1 by more)\n", caught ? "PASS" : "FAIL",
+                  lights_left_out, left_out.mean, left_out.floor);
+    }
+    failures += part17 ? 0 : 1;
+  }
   std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
   return failures == 0 ? 0 : 1;
 }

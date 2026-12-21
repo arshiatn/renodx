@@ -53,6 +53,8 @@ struct RAB_LightSample {
 // The last trace's light as this trace's (rt_di_surface.hlsli DiCurrentLight: the temporal pass; the same position and
 // reach, this trace's colour).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:117 RAB_LoadLightInfo (prevFrame: the last frame's light).
+// Only the DI passes' (PATH_DI): RTXDI's ReSTIR PT asks for the previous frame's light by this frame's index, so its
+// module must not take this one.
 RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) { return (RAB_LightInfo)(previous ? DiCurrentLight(index) : index); }
 #else
 RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) { return (RAB_LightInfo)index; }
@@ -63,7 +65,8 @@ bool RAB_StoreCompactLightInfo(uint slot, RAB_LightInfo light) { return false; }
 RAB_LightInfo RAB_LoadCompactLightInfo(uint slot) { return (RAB_LightInfo)0; }
 float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.origin; }
 
-// What a light gives a surface within `radius` of `center` on average, no angle; 0 only where it reaches none of them.
+// What a light gives a surface within `radius` of `center` on average, no angle; 0 only where it reaches no surface that
+// takes the cell's lights.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume. [NV: RTXDI FullSample
 // PolymorphicLight.hlsli:266-275, RTXPT Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:304-313: a point light's
 // colour at its falloff from the volume's average distance (:107, a fitted curve)], the falloff the game's (LightLinear's
@@ -71,14 +74,18 @@ float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.origin; }
 float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float radius) {
   const float reach = lights[light.index].w;
   const float light_distance = distance(lights[light.index].xyz, center);
-  const float nearest = max(light_distance - radius, 0.f);
-  if (nearest >= reach) return 0.f;
+  const float inside = max(light_distance - radius, 0.f);
+  const float outside = max(light_distance - 4.3f * radius, 0.f);
+  if (outside >= reach) return 0.f;
   const float spread = light_distance + 1.1547f * radius;
   const float average = light_distance + radius * radius * radius / (spread * spread);
-  // [OURS: the game's lights end at their reach, RTXDI's inverse square never reaches 0: past halfway from the volume's
-  // nearest point to the reach the weight keeps its value there, so a light that reaches a part of the volume is never
-  // left out of its cell; what it gives a surface is at most 4 (2: linear) times its weight.]
-  const float falloff = 1.f - min(average, 0.5f * (nearest + reach)) / reach;
+  // [OURS: the game's lights end at their reach, RTXDI's inverse square never reaches 0, so the weight keeps a least value
+  // where a surface could still take the light. Halfway from the volume's nearest point to the reach: a light gives a
+  // surface of the volume at most 4 (2: linear) times its weight. And a 16th for a light that reaches none of the volume but
+  // a surface that reads the cell from outside it: RTXDI's jittered reads come from up to 4.3 radii away (the most over the
+  // onion's cells, below the camera and above it; near the ground 1 to 7 % of the reads from past 1), and without it the
+  // paths' torch light was 0.2 to 0.4 % too dark (tw_rt_di 17; a 4th or an 8th was noisier).]
+  const float falloff = 1.f - min(average, min(0.5f * (inside + reach), lerp(reach, outside, 0.0625f))) / reach;
   // guard output: a negative colour the addon sends counts as 0, as LightArriving's (rt_scene.hlsli) and DiLight's
   // (B2); box O-MA3 (the census of AddLocalLight colours).
   return Luminance(max(light_colours[light.index].rgb, 0.f)) * (LightLinear(light.index) ? falloff : falloff * falloff);
@@ -357,10 +364,13 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters() {
   return parameters;
 }
 // The spatial reuse's (the split spatial pass's and the fused pass's): neighbours within 32 pixels, eight on a history
-// shorter than the temporal reuse's longest, similar materials only, none that never reused (M 2 or less); none at all
-// with DI_NO_SPATIAL.
+// shorter than the temporal reuse's longest, similar materials only; none at all with DI_NO_SPATIAL.
 // src: RTXPT's settings [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:52-65: one neighbour, boost 8, 32 px, 0.1, 0.5,
-// ray traced, discountNaiveSamples; Rtxpt\RTXDI\SpatialResampling.hlsl:49 the target history, :54 the material test].
+// ray traced; Rtxpt\RTXDI\SpatialResampling.hlsl:49 the target history, :54 the material test]. discountNaiveSamples the
+// library's default, 0 [NV: RTXDI-Library Source\ReSTIRDI.cpp:85; RTXDI FullSample LightingPasses.cpp:116], not RTXPT's 1
+// (:61): with the ray-traced bias correction the library leaves a naive neighbour's light out but counts its M
+// (DI\SpatialResampling.hlsli:249, :258, :290, :326), so the first two frames without a history come out at 1 / 9 to 1 / 4 of
+// their light and the history carries that on for some 20 frames (R-2379: the first 56 frames 23 % too dark).
 RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
   RTXDI_DISpatialResamplingParameters parameters = (RTXDI_DISpatialResamplingParameters)0;
   const bool spatial = (di_flags & DI_NO_SPATIAL) == 0u;
@@ -380,7 +390,7 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
   parameters.depthThreshold = 0.1f;
   parameters.normalThreshold = 0.5f;
   // Tests only: CONTROL_DI_TARGET_HISTORY_0 the library's default (ReSTIRDI.cpp:86, no boost), CONTROL_DI_TARGET_HISTORY_4
-  // the form before R-2379, CONTROL_DI_COUNT_NAIVE neighbours that never reused too.
+  // the form before R-2379, CONTROL_DI_DISCOUNT_NAIVE RTXPT's discountNaiveSamples.
 #if defined(CONTROL_DI_TARGET_HISTORY_0)
   parameters.targetHistoryLength = 0u;
 #elif defined(CONTROL_DI_TARGET_HISTORY_4)
@@ -388,7 +398,7 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
 #else
   parameters.targetHistoryLength = DiTemporalParameters().maxHistoryLength;
 #endif
-#if !defined(CONTROL_DI_COUNT_NAIVE)
+#if defined(CONTROL_DI_DISCOUNT_NAIVE)
   parameters.discountNaiveSamples = 1u;
 #endif
   parameters.enableMaterialSimilarityTest = 1u;
