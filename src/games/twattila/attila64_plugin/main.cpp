@@ -858,12 +858,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     } else if (avx2_wanted && isa.avx2 == cpu_isa::ISA_USABLE) {
       form = game_code::STUB_FORM_AVX2;
     }
+    // The stubs this start writes: the form's, each with its own key on.
+    const std::array<bool, game_code::STUB_KEY_COUNT> stub_keys = {true, ini_int(INI_HAS_ITEMS, HAS_ITEMS_DEFAULT) != 0};
+    const auto stub_wanted = [form, &stub_keys](const Site& site) {
+      const game_code::Stub& stub = game_code::STUBS[form][site.label];
+      return !stub.code.empty() && stub_keys[stub.key];
+    };
     // The stubs' one piece of code memory failed: each hand-made stub's site says so, and its group is out.
     Refusal stubs_refusal = REFUSAL_NONE;
     uintptr_t stubs_address = 0;
     // With no stub to place (every stub's group out by now) no code memory is taken.
-    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out, form](const Site& site) {
-          return site.row == ROW_GAME_CODE && !game_code::STUBS[form][site.label].code.empty() && !group_out(site);
+    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out, &stub_wanted](const Site& site) {
+          return site.row == ROW_GAME_CODE && stub_wanted(site) && !group_out(site);
         })) {
       // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
       // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
@@ -883,7 +889,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       for (const Site& site : SITES) {
         const game_code::Stub& stub = game_code::STUBS[form][site.label];
         // A stub whose group is out is not jumped to: where it would reach is nothing to the groups that are in.
-        if (stub.code.empty() || group_out(site)) continue;
+        if (!stub_wanted(site) || group_out(site)) continue;
         const size_t offset = game_code::LAYOUT.offsets[site.label];
         in_reach = in_reach && trampoline::InJumpReach(site.address, stubs_address + offset);
         for (const game_code::StubExit& stub_exit : stub.exits) {
@@ -901,7 +907,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: game code stubs: their code near the game stays writable (error %lu)", close_error);
       }
     }
-    char stub_words[128] = {};
+    char stub_words[320] = {};
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
@@ -910,8 +916,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (site.row != ROW_GAME_CODE || site.kind != SITE_RAW_STUB || group_skipped(site)) continue;
       const game_code::Stub& stub = game_code::STUBS[form][site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
-      const bool written = (game_code_wanted && !stub.code.empty() && stubs_refusal == REFUSAL_NONE);
-      Refusal refusal = stubs_refusal;
+      const bool written = (game_code_wanted && stub_wanted(site) && stubs_refusal == REFUSAL_NONE);
+      // A stub that this start does not want is not missed when the code memory failed: its site is checked only.
+      Refusal refusal = ((stub.code.empty() || stub_wanted(site)) ? stubs_refusal : REFUSAL_NONE);
       if (written) {
         refusal = ApplyJump(*api, site, stub_address, &applied_sites[index]);
       }

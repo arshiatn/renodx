@@ -690,9 +690,69 @@ static_assert(std::ranges::all_of(SPRITE_ROWS_AVX512_EXITS, [](const StubExit& s
   return SPRITE_ROWS_AVX512[stub_exit.rel32_offset - 1] == 0xe9;
 }));
 
+// The soldier lists' has-items stubs. A view list of a mesh (node_clears.hpp LIST_DIRTY) has one byte that every append
+// sets to 1, on the cache line that every append of every thread reads first (the pointer to the list's parts). The game
+// stores it each time, so each store takes the line away from the other threads. The stubs store it only when it is not
+// 1 already: after either form the byte is 1. That is the usual cure for a flag many threads set (Intel's Optimization
+// Reference Manual on false sharing: do not write shared data that does not change).
+// Why the check may miss nothing: the byte goes to 0 only in a list's merge and clear, which run after the wait for the
+// task group that appends (a merge beside an append would lose the append itself in the game's own code too), so a
+// thread that reads 1 here reads what stays until the merge that also takes its append.
+// The four sites are the stores behind the appends, never the append function: another party checks that one's first
+// bytes. The flags the compare changes are read by nobody: only mov and lea follow up to the game's next cmp, the end of
+// each site's held range.
+inline constexpr std::array<SiteLabel, 4> HAS_ITEMS_LABELS = {LABEL_HAS_ITEMS_3418C2C, LABEL_HAS_ITEMS_3418CF9,
+                                                              LABEL_HAS_ITEMS_3418DBB, LABEL_HAS_ITEMS_3418E62};
+inline constexpr std::array<uint8_t, 28> HAS_ITEMS_RBP = {
+    /* +0x0 cmp byte ptr [rbx + rbp + 0x3d0], 1 */ 0x80, 0xbc, 0x2b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x8 jne +0xf */ 0x75, 0x05,
+    /* +0xa jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+    /* +0xf mov byte ptr [rbx + rbp + 0x3d0], 1 (the game's) */ 0xc6, 0x84, 0x2b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x17 jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<uint8_t, 30> HAS_ITEMS_R15 = {
+    /* +0x0 cmp byte ptr [rbx + r15 + 0x3d0], 1 */ 0x42, 0x80, 0xbc, 0x3b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x9 jne +0x10 */ 0x75, 0x05,
+    /* +0xb jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+    /* +0x10 mov byte ptr [rbx + r15 + 0x3d0], 1 (the game's) */ 0x42, 0xc6, 0x84, 0x3b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x19 jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+// By HAS_ITEMS_LABELS' order: each site's stub is the one whose store is the site's own bytes, and both its jumps go to
+// the game's code right after the site.
+inline constexpr std::array<std::span<const uint8_t>, HAS_ITEMS_LABELS.size()> HAS_ITEMS_CODE = {
+    HAS_ITEMS_RBP, HAS_ITEMS_R15, HAS_ITEMS_RBP, HAS_ITEMS_RBP};
+inline constexpr auto HAS_ITEMS_EXITS = [] {
+  std::array<std::array<StubExit, 2>, HAS_ITEMS_LABELS.size()> exits = {};
+  for (size_t index = 0; index < HAS_ITEMS_LABELS.size(); ++index) {
+    const Site& site = SITES[HAS_ITEMS_LABELS[index]];
+    const uint32_t back = site.address + site.length;
+    exits[index] = {{{.rel32_offset = static_cast<uint16_t>(site.length + 3), .target = back},
+                     {.rel32_offset = static_cast<uint16_t>(HAS_ITEMS_CODE[index].size() - 4), .target = back}}};
+  }
+  return exits;
+}();
+static_assert([] {
+  for (size_t index = 0; index < HAS_ITEMS_LABELS.size(); ++index) {
+    const Site& site = SITES[HAS_ITEMS_LABELS[index]];
+    const std::span<const uint8_t> code = HAS_ITEMS_CODE[index];
+    if (!std::ranges::equal(code.subspan(size_t{site.length} + 7, site.length),
+                            std::span(site.window).subspan(SITE_MARGIN, site.length))
+        || std::ranges::any_of(HAS_ITEMS_EXITS[index], [code](const StubExit& stub_exit) {
+             return code[stub_exit.rel32_offset - 1] != 0xe9;
+           })) {
+      return false;
+    }
+  }
+  return true;
+}(), "each has-items stub holds its site's own store, and each exit's rel32 follows a jmp rel32 opcode");
+
+// The key a stub is written behind, on top of the row's own (main.cpp reads each; a site whose stub is not wanted is
+// checked only).
+enum StubKey : uint8_t { STUB_KEY_NONE, STUB_KEY_HAS_ITEMS, STUB_KEY_COUNT };
 // A site's stub: its bytes and its jumps back into the game. No bytes: none is placed, the site is only checked.
 struct Stub {
   const char* word = nullptr;  // in the log's stub line
+  StubKey key = STUB_KEY_NONE;
   std::span<const uint8_t> code;
   std::span<const StubExit> exits;
 };
@@ -704,6 +764,12 @@ enum StubForm : uint8_t { STUB_FORM_SSE2, STUB_FORM_AVX2, STUB_FORM_AVX512, STUB
 inline constexpr std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> STUBS = [] {
   std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> stubs = {};
   stubs[STUB_FORM_SSE2][LABEL_SPRITE_ROWS] = {.word = "sprite rows", .code = SPRITE_ROWS, .exits = SPRITE_ROWS_EXITS};
+  for (size_t index = 0; index < HAS_ITEMS_LABELS.size(); ++index) {
+    stubs[STUB_FORM_SSE2][HAS_ITEMS_LABELS[index]] = {.word = "has items",
+                                                      .key = STUB_KEY_HAS_ITEMS,
+                                                      .code = HAS_ITEMS_CODE[index],
+                                                      .exits = HAS_ITEMS_EXITS[index]};
+  }
   stubs[STUB_FORM_AVX2] = stubs[STUB_FORM_SSE2];
   stubs[STUB_FORM_AVX2][LABEL_SPRITE_ROWS] = {.word = "sprite rows avx2",
                                               .code = SPRITE_ROWS_AVX2,
