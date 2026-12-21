@@ -645,14 +645,6 @@ inline bool OnDrawOrDispatchIndirect(reshade::api::command_list* cmd_list, resha
   return false;
 }
 
-inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::resource_view view, const float color[4],
-                                    uint32_t, const reshade::api::rect*) {
-  if (!state.tracing.load(std::memory_order_relaxed)) return false;
-  Append(std::format("clear {} to ({}, {}, {}, {})", DescribeView(reinterpret_cast<ID3D11RenderTargetView*>(view.handle)),
-                     color[0], color[1], color[2], color[3]));
-  return false;
-}
-
 // ours (S8-0b): the depth-stencil, UAV and texture writes the census needs ('-': that plane not cleared).
 inline bool OnClearDepthStencilView(reshade::api::command_list*, reshade::api::resource_view view, const float* depth,
                                     const uint8_t* stencil, uint32_t, const reshade::api::rect*) {
@@ -676,6 +668,14 @@ inline bool OnUpdateTextureRegion(reshade::api::device*, const reshade::api::sub
                                   uint32_t dest_subresource, const reshade::api::subresource_box*) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
   Append(std::format("update {} sub {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle)), dest_subresource));
+  return false;
+}
+
+inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::resource_view view, const float color[4],
+                                    uint32_t, const reshade::api::rect*) {
+  if (!state.tracing.load(std::memory_order_relaxed)) return false;
+  Append(std::format("clear {} to ({}, {}, {}, {})", DescribeView(reinterpret_cast<ID3D11RenderTargetView*>(view.handle)),
+                     color[0], color[1], color[2], color[3]));
   return false;
 }
 

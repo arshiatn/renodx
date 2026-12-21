@@ -3,47 +3,14 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Path-Traced Torch Light's add-on half, part 1 (designs d_s8_1205.md Rev 3, 5.3 / 5.4 / 5.9): src/games/twattila/
-// torch_di.hpp's own code (its light-draw core: the checks, the own depth-stencil copy, the DI clears, the pack, the DI
-// request's flags, the composite) with the add-on's two new shaders (rt_light_surface, rt_di_composite: their embedded
-// bytes, built by run.ps1 as CMake builds them), at 3840 x 2160. WARP (run.ps1 -Warp) is the gate; the GPU run is
-// information (design 5.3: W3 once on the 5090).
-//   table   torch_di's slm-highdef and lowdef hash lists = test\tw_point_light's 40-variant README table.
-//   lowdef  a lowdef light draw (any view) at frame m: no ask at m+1 .. m+5, an ask at m+6 (AskRefusal).
-//   W-S1    the pack: random BGRA8 channels 1-3 (0 and 255 included) and a random 8-bit stencil in an R24G8 depth-stencil
-//           bound as the game's (read-only depth DSV, its depth plane at t3); every packed word = the CPU's, outside the
-//           render rect untouched; render rects 3840 x 2160 and 2560 x 1440.
-//   game copy  the game's own copy of the bound depth-stencil offered: its stencil packed, no copy of our own; a copy of
-//           another resource or of another size: the own copy.
-//   W3      pack -> a stand-in for the helper's DI (di_probe.hlsl: TwPointLight per light, V 1, the light's centre, SSAO 1,
-//           DiStore's rounding) -> the composite, against the game's slm and skinlm shaders (the dump's 0x6426B042 /
-//           0x90981DA1) drawn with the same stencil, instanced, added: |S8 - game| <= (n + 2) ulp of R11G11B10 at the
-//           game value's binade; one light, 8 lights; and at a 50 % render against the add-on's builds of the two
-//           (shaders/pointlight00 / 01: view_share's render share, which the dump lacks). Per pixel:
-//           n = the lights with a non-zero term at that pixel (di_probe counts them); g_vpos_texel_offset 0.25; b12
-//           bound with the frame's render share before the callback, as view_share's command-wide callback binds it
-//           before the host's shader-hash one.
-//   W3b     the clears: a frame whose DI request lights nothing adds exactly nothing; a frame that did not ask, none.
-//   checks  one bad input each (an sRGB, a missing, a 2-mip channel view; a 2-slice, a 4x MSAA, a D32 depth-stencil;
-//           render size 0): no pack, the request with flags 0, one failure, the log naming that check.
-//   state   every slot the pack and the composite change holds the game's sentinel again after an asked frame.
-//   size    one State packing 2560 x 1440, 3840 x 2160, 2560 x 1440: each rect right, nothing outside it.
-//   guards  a frame drawing {another view's slm, skinlm, slm, a shadowed slm}: one request (at the skinlm), one
-//           composite (at the first main-view slm).
-//   C1      frames 0-7 through the core with a fake helper (writes known light only with RT_DI_LIGHTS): the ask, the
-//           pack, the request's flags, the composite and the check failures of each frame (design 5.3 [D1] table).
+// Path-Traced Torch Light's add-on half (design d_s8_1205.md 5.3 / 5.4 / 5.9; the gates, their bars and controls: README.md):
+// src/games/twattila/torch_di.hpp's own code with the add-on's two new shaders (rt_light_surface, rt_di_composite: their
+// embedded bytes, built by run.ps1 as CMake builds them) and its point-light shaders' match of a light against the traced
+// ones, at 3840 x 2160. WARP (run.ps1 -Warp) is the gate; the GPU run is information.
+// The mutants (each must FAIL its gate; CONTROL lines) are run.ps1's: torch_di.hpp or a shader with one line edited, the
+// C++ ones one copy each in its own namespace, all in this one program.
 // W3b, guards, state and C1 draw over a base light of 0.25 (the game's lights before the composite): the composite
 // must add to it.
-// Mutants (each must FAIL its gate; CONTROL lines): M1 the stencil view on the depth plane, M3 the channels packed BGRA
-// (W-S1); M4 no SSAO, M5 the DI textures swapped, M9 no g_vpos_texel_offset (W3 one light); M7 no render share, M20 the
-// host's b12 not bound (W3 50 %); M6 no clear, M13 no request check (W3b); M2 no 8-bit UNORM test (checks: sRGB), M28 no ArraySize
-// test (checks: 2 slices); M21 the compute UAV not put back (state); M22 the rect uploaded once (size); M23 no main-view
-// test, M24 no once-a-frame composite, M25 no once-a-frame pack, M26 no slm test (guards); M8 no lowdef rule (lowdef);
-// M17 no own copy, M18 the failure branch with RT_DI_LIGHTS, M19 the composite replaces (DestBlend ZERO), and frame 4
-// left valid (C1). M1, M2, M6, M8, M13, M17-M19, M21-M26 and M28 are torch_di.hpp with that line edited (run.ps1: one copy
-// each in its own namespace, all in this one program); M3, M4, M5, M7, M9 the shader with that line edited (embedded
-// beside the add-on's); M20 this test's host: it fails exactly as M7, so the composite takes its share from b12 (in the
-// game b12 holds the slm draw's share by command_action's order, command-wide callbacks first).
 // tests.exe <repository> <the dump's cso folder> [<frame_inputs.py's folder> [<runs>]]; exit 0 when every gate passes and
 // every control fails; with <runs> the own passes of that frame are timed instead (TimeFrame), no gate runs.
 #include <windows.h>
@@ -1078,8 +1045,8 @@ bool TwinLights(const Gate& gate, const Control& control) {
   const std::array<float, 4> first = light(0.f, 1.f);
   const std::array<float, 4> second = light(0.f, 0.6f);
   const std::array<float, 4> decoy = light(90.f, 1.f);
-  constexpr std::array<uint32_t, 4> WORDS = {0u, ~(1u << 1), ~(1u << 2), ~0u};
-  constexpr std::array<uint32_t, 4> RATIO_WORDS = {0u, std::bit_cast<uint32_t>(1.f), ~(1u << 1), ~0u};
+  static constexpr std::array<uint32_t, 4> WORDS = {0u, ~(1u << 1), ~(1u << 2), ~0u};
+  static constexpr std::array<uint32_t, 4> RATIO_WORDS = {0u, std::bit_cast<uint32_t>(1.f), ~(1u << 1), ~0u};
   struct Case {
     const char* name;
     std::vector<std::array<float, 4>> listed;
