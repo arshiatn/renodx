@@ -94,6 +94,7 @@ $mutantList = @(
   @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
   @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);'; New = '  const bool later = (runtime.applied_frame == runtime.frame);' },
   # The inverse without the jitter the depth was drawn with; last frame's rows from its own eye.
+  @{ Name = 'M23'; Kills = 'B19'; Old = '      sharpen != nullptr && !later && runtime'; New = '      sharpen != nullptr && runtime' },
   @{ Name = 'M21'; Kills = 'B18'; Old = '  const auto inverse = Inverse(std::span<const double, 16>(jittered));'; New = '  const auto inverse = Inverse(std::span<const double, 16>(rows));' },
   @{ Name = 'M22'; Kills = 'B18'; Old = 'uploaded(frame_history::RowsFromEye(previous.view_projection, camera.position))'; New = 'uploaded(frame_history::RowsFromEye(previous.view_projection, previous.position))' },
   @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' }

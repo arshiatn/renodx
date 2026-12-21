@@ -49,6 +49,8 @@
 //     worst by 1e-3. Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km. A cut and the
 //     first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
 //     An eye that is not a number: the game's matrices as they are.
+// B19 (R-2382, 12-21) DLSS Sharpness: the host's sharpener gets the tone mapper's own output, once a frame DLSS ran in, before
+//     and after the tone mapper, never the output pass after it; never at 0, under XeSS, with a Debug View or without a result.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -1217,6 +1219,46 @@ int main() {
     std::printf("  B17: 2227 x 1253: the worst motion of a still camera %.6f px (bar 0), of a moved one %.3f px\n", still, moved);
     CHECK("B17", still == 0.f && moved > 0.05f);
     odd_sizes = false;
+    cold();
+  }
+
+  // B19.
+  {
+    static std::vector<std::pair<ID3D11Texture2D*, float>> sharpened;
+    aa::InstallSharpener([](ID3D11DeviceContext*, ID3D11Texture2D* target, float sharpness) { sharpened.emplace_back(target, sharpness); });
+    const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    // The frames DLSS ran in, and whether the sharpener ran in those alone, once, on the tone mapper's output.
+    const auto run = [&](const aa::Settings& settings) {
+      cold();
+      sharpened.clear();
+      size_t ran = 0;
+      bool right = true;
+      for (int index = 0; index < 6; ++index) {
+        const size_t before = sharpened.size();
+        frame(settings, scene);
+        context->OMSetRenderTargets(1, screen.rtv.GetAddressOf(), nullptr);  // hdr_to_screen, as in B16
+        aa::OnTonemapDrawn(&commands);
+        const bool resolved = runtime.upscaled_frame == runtime.frame;
+        ran += resolved ? 1 : 0;
+        right = right && sharpened.size() == before + (resolved ? 1 : 0)
+                && (!resolved || sharpened.back() == std::pair{output.texture.Get(), settings.dlss_sharpness});
+      }
+      return std::pair{ran, right};
+    };
+    aa::Settings sharp = half;
+    sharp.dlss_sharpness = 0.5f;
+    const auto before_tone_map = run(sharp);
+    aa::Settings after = sharp;
+    after.before_tone_map = false;
+    const auto after_tone_map = run(after);
+    CHECK("B19", before_tone_map.first != 0 && before_tone_map.second && after_tone_map.first != 0 && after_tone_map.second);
+    aa::Settings xess = sharp;
+    xess.method = aa::Method::XESS;
+    xess.dlss_mode = std::nullopt;
+    aa::Settings viewed = sharp;
+    viewed.debug_view = 1;
+    for (const aa::Settings& settings : {half, xess, viewed}) CHECK("B19", run(settings).first != 0 && sharpened.empty());
+    aa::InstallSharpener(nullptr);
     cold();
   }
 
