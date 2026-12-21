@@ -22,7 +22,11 @@
 //    no sun shadow). The sun draws' combine with the default settings: the rays' AO, not the product.
 // 9. A sun shader whose constant buffer has 104 registers (N5: the size token reads as dcl_temps) patches to a shader
 //    that is made, its registers in its dcl_temps.
-// tests.exe
+// 10. Dynamic draws past a full share (R-2372 M2): a host with a main_view test takes them out before their camera and depth are
+//    read, and leaves the scene, step for step, as one without it (every draw goes the whole way): the frame's first draw marks
+//    the main view, a new address space's chain goes on, a draw that fits is captured after them, and where cascades are
+//    captured the last draw's camera is theirs. CONTROLS (run.ps1): each condition of the early return left out.
+// tests.exe [left_out: part 10 alone] [control: its difference must be found]; or cpu (R-2372: the left-out draws' CPU time, a number)
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -50,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/graphics_page.hpp"
@@ -199,10 +204,219 @@ static HRESULT STDMETHODCALLTYPE CreatePixelShaderOrRefuse(ID3D11Device* device,
   return device_create_pixel_shader(device, code, size, linkage, shader);
 }
 
-int main() {
+// What part 10's draws left, step for step.
+struct LeftOutRun {
+  std::vector<std::array<uint64_t, 9>> steps;
+  uint32_t cameras = 0;  // the host's camera asked for
+};
+static uint32_t cameras_asked = 0;
+static float camera_shown = 0.f;
+static bool main_view_shown = true;
+
+static LeftOutRun RunLeftOut(ID3D11Device* device, ID3D11DeviceContext* immediate, mock::CommandList* cmd_list, bool main_view_test) {
+  auto& runtime = core::internal::runtime;
+  LeftOutRun run;
+  cameras_asked = 0;
+  core::internal::host = {.camera = [](ID3D11Buffer*, core::Camera* camera) {
+                            ++cameras_asked;
+                            camera->view_projection[0] = camera_shown;
+                            return main_view_shown;
+                          },
+                          .render_size = [] { return std::array<UINT, 2>{SIDE, SIDE}; }};
+  if (main_view_test) {
+    core::internal::host.main_view = [](ID3D11DeviceContext*) { return main_view_shown; };
+  }
+  constexpr char VERTEX_SHADER[] = "float4 main(float4 position : POSITION) : SV_Position { return position; }";
+  const auto code = Compile(VERTEX_SHADER, "vs_5_0");
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11InputLayout> layout;
+  constexpr D3D11_INPUT_ELEMENT_DESC ELEMENT = {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+  device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vertex_shader);
+  device->CreateInputLayout(&ELEMENT, 1, code->GetBufferPointer(), code->GetBufferSize(), &layout);
+  const D3D11_BUFFER_DESC vertices_desc = {.ByteWidth = 65536, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+  const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  ComPtr<ID3D11Buffer> vertices;
+  ComPtr<ID3D11Buffer> camera;
+  device->CreateBuffer(&vertices_desc, nullptr, &vertices);
+  device->CreateBuffer(&camera_desc, nullptr, &camera);
+  const D3D11_TEXTURE2D_DESC depth_desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
+  ComPtr<ID3D11Texture2D> depth;
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  device->CreateTexture2D(&depth_desc, nullptr, &depth);
+  device->CreateDepthStencilView(depth.Get(), nullptr, &depth_view);
+  constexpr UINT STRIDE = 16;
+  constexpr UINT OFFSET = 0;
+  immediate->ClearState();
+  immediate->IASetInputLayout(layout.Get());
+  immediate->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
+  immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  immediate->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  immediate->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
+  immediate->OMSetRenderTargets(0, nullptr, depth_view.Get());
+  constexpr core::SceneShader SOLDIERS = {.hash = 0x5EED0010, .dynamic = true};
+  {
+    const std::unique_lock lock(runtime.mutex);
+    const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+    core::internal::game_code[SOLDIERS.hash].assign(bytes, bytes + code->GetBufferSize());
+    core::internal::clip_captures = true;
+    core::internal::cascade_captures = false;
+    runtime.settings = {.sun_shadows = true};
+    runtime.frame = 9000;
+    runtime.main_view_frame = 0;
+    runtime.captures.clear();
+    runtime.captured_keys.clear();
+    runtime.captured_vertices = 0;
+    runtime.address_space_capture = true;
+    runtime.address_space_trace = false;
+    runtime.costs.left_out = 0;
+  }
+  // The room a frame has left: a draw of 3000 vertices is past it, one of 36 fits.
+  const auto room = [&](UINT left) {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.dynamic_vertices = core::internal::MAX_DYNAMIC_VERTICES - left;
+  };
+  float shown = 1.f;
+  const auto draw = [&](UINT count, UINT first) {
+    camera_shown = shown;
+    shown += 1.f;
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = count, .instance_count = 1, .first_vertex = first}};
+    core::internal::Capture(command, SOLDIERS);
+    const std::unique_lock lock(runtime.mutex);
+    run.steps.push_back({runtime.main_view_frame, runtime.captures.size(), runtime.captured_vertices, runtime.dynamic_vertices, runtime.captured_keys.size(),
+                         uint64_t{runtime.address_space_capture}, uint64_t{runtime.address_space_trace}, runtime.costs.left_out,
+                         // The camera is the cascades' alone.
+                         (core::internal::cascade_captures ? static_cast<uint64_t>(runtime.main_view_projection[0]) : 0u)});
+  };
+  const auto next_frame = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    ++runtime.frame;
+    runtime.captures.clear();
+    runtime.captured_keys.clear();
+    runtime.captured_vertices = 0;
+  };
+  for (int frame = 0; frame < 2; ++frame) {
+    room(100);
+    draw(3000, 0);  // the frame's first: past the room, it still marks the main view (and carries the first frame's chain on)
+    draw(3000, 3);
+    draw(3000, 6);
+    main_view_shown = false;
+    draw(3000, 9);  // a small 3D view of the UI: neither captured nor counted
+    main_view_shown = true;
+    draw(36, 12);   // fits
+    room(20);
+    draw(3000, 15);
+    {
+      // A chain begun within the frame.
+      const std::unique_lock lock(runtime.mutex);
+      runtime.address_space_capture = true;
+      runtime.address_space_trace = false;
+    }
+    draw(3000, 18);
+    draw(3000, 21);
+    next_frame();
+  }
+  core::internal::cascade_captures = true;
+  room(100);
+  draw(36, 24);
+  room(20);
+  draw(3000, 27);  // a cascade's draw after it takes this one's camera
+  run.cameras = cameras_asked;
+  core::internal::cascade_captures = false;
+  next_frame();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.dynamic_vertices = 0;
+    runtime.dynamic_triangles = 0;
+    runtime.dynamic_clusters = 0;
+    runtime.unit_vertices = 0;
+    runtime.unit_triangles = 0;
+    runtime.unit_clusters = 0;
+    runtime.address_space_trace = false;
+    runtime.settings = {};
+    core::internal::game_code.erase(SOLDIERS.hash);
+  }
+  immediate->ClearState();
+  return run;
+}
+
+// CPU (R-2372 M2; "cpu" alone, no bar): Capture's CPU time over 646 soldiers' draws a frame past the budget (the 12-20 stress
+// replay's), with the TW host's own view and camera, in this header and (another exe) in the one before.
+static void TimeLeftOut(ID3D11Device* device, ID3D11DeviceContext* immediate, mock::CommandList* cmd_list) {
+  constexpr size_t DRAWS = 646;
+  auto& runtime = core::internal::runtime;
+  auto& aa = twattila::anti_aliasing::internal::runtime;
+  const auto buffer = [device](UINT bytes, UINT bind) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+    ComPtr<ID3D11Buffer> made;
+    device->CreateBuffer(&desc, nullptr, &made);
+    return made;
+  };
+  const auto vertices = buffer(65536, D3D11_BIND_VERTEX_BUFFER);
+  const auto indices = buffer(65536, D3D11_BIND_INDEX_BUFFER);
+  const std::array cameras = {buffer(1024, D3D11_BIND_CONSTANT_BUFFER), buffer(1024, D3D11_BIND_CONSTANT_BUFFER)};
+  const D3D11_TEXTURE2D_DESC depth_desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
+  ComPtr<ID3D11Texture2D> depth;
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  device->CreateTexture2D(&depth_desc, nullptr, &depth);
+  device->CreateDepthStencilView(depth.Get(), nullptr, &depth_view);
+  constexpr UINT STRIDE = 28;
+  constexpr UINT OFFSET = 0;
+  constexpr D3D11_VIEWPORT VIEWPORT = {0.f, 0.f, SIDE, SIDE, 0.f, 1.f};
+  immediate->ClearState();
+  immediate->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
+  immediate->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+  immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  immediate->VSSetConstantBuffers(0, 1, cameras[0].GetAddressOf());
+  immediate->OMSetRenderTargets(0, nullptr, depth_view.Get());
+  immediate->RSSetViewports(1, &VIEWPORT);
+  twattila::frame_history::render_width.store(SIDE);
+  twattila::frame_history::render_height.store(SIDE);
+  {
+    const std::unique_lock lock(aa.mutex);
+    aa.uploads.clear();
+    for (const auto& camera : cameras) {
+      auto& upload = aa.uploads.emplace_back();
+      upload.buffer = camera.Get();
+      upload.camera.valid = true;
+    }
+  }
+  core::internal::host = core::TW_HOST;
+  constexpr core::SceneShader SOLDIERS = {.hash = 0x5EED0010, .dynamic = true};
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.settings = {.sun_shadows = true};
+    runtime.dynamic_vertices = core::internal::MAX_DYNAMIC_VERTICES;
+    runtime.address_space_capture = false;
+  }
+  const double ticks = tw_test::StartCpuClock();
+  std::vector<double> times;
+  for (int frame = 0; frame < 1200; ++frame) {
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.frame = 20000 + static_cast<uint64_t>(frame);
+    }
+    const uint64_t start = __rdtsc();
+    for (size_t index = 0; index < DRAWS; ++index) {
+      action::CommandContext<action::DrawIndexedArguments> command = {
+          .cmd_list = cmd_list, .arguments = {.index_count = 3000, .instance_count = 40, .first_index = static_cast<uint32_t>(index)}};
+      core::internal::Capture(command, SOLDIERS);
+    }
+    if (frame >= 200) times.push_back(static_cast<double>(__rdtsc() - start) / ticks);
+  }
+  const auto found = tw_test::Times(times);
+  const std::unique_lock lock(runtime.mutex);
+  std::printf("CPU (not a gate) %zu left-out draws a frame: Capture %.4f ms a frame median, %.4f least of %zu (counted %d, main view %d)\n", DRAWS, found.median, found.least,
+              times.size(), runtime.costs.left_out != 0 ? 1 : 0, runtime.main_view_frame == runtime.frame ? 1 : 0);
+}
+
+int main(int argc, char** argv) {
+  const bool left_out_alone = argc > 1 && std::strcmp(argv[1], "left_out") == 0;
+  const bool control = argc > 2 && std::strcmp(argv[2], "control") == 0;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
+  const bool cpu_alone = argc > 1 && std::strcmp(argv[1], "cpu") == 0;
+  CHECK(SUCCEEDED(cpu_alone ? tw_test::CreateNullDevice(&device, &immediate)
+                            : D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
   mock::Device game_device;
   game_device.native = device;
   mock::CommandList cmd_list;
@@ -223,6 +437,43 @@ int main() {
   core::internal::active.store(true);
   bridge.width = SIDE;
   bridge.height = SIDE;
+
+  if (cpu_alone) {
+    bridge.ray_tracing = true;
+    TimeLeftOut(device.Get(), immediate.Get(), &cmd_list);
+    std::fflush(stdout);
+    std::_Exit(0);
+  }
+
+  // 10. Draws past a full share.
+  {
+    const auto host = core::internal::host;
+    const bool clip_captures = core::internal::clip_captures;
+    const bool ray_tracing = std::exchange(bridge.ray_tracing, true);
+    const LeftOutRun whole = RunLeftOut(device.Get(), immediate.Get(), &cmd_list, false);
+    const LeftOutRun early = RunLeftOut(device.Get(), immediate.Get(), &cmd_list, true);
+    core::internal::host = host;
+    core::internal::clip_captures = clip_captures;
+    bridge.ray_tracing = ray_tracing;
+    size_t differ = 0;
+    uint64_t digest = 14695981039346656037ull;
+    for (size_t step = 0; step < whole.steps.size(); ++step) {
+      differ += (whole.steps[step] != early.steps[step] ? 1u : 0u);
+      for (const uint64_t value : early.steps[step]) digest = (digest ^ value) * 1099511628211ull;
+    }
+    const auto& after_first = early.steps.front();
+    const auto& after_fitting = early.steps[4];
+    const bool good = differ == 0 && after_first[0] == 9000 && after_first[1] == 0 && after_first[5] == 0 && after_first[7] == 3000 && after_fitting[1] == 1;
+    std::printf("10 %zu draws round a full share: %zu steps leave another scene than with every draw's camera and depth read (digest 0x%016llX); cameras read %u against "
+                "%u\n",
+                early.steps.size(), differ, static_cast<unsigned long long>(digest), early.cameras, whole.cameras);
+    if (control) {
+      CHECK(!good);
+      return 0;
+    }
+    CHECK(good && early.cameras + 6 <= whole.cameras);
+    if (left_out_alone) return 0;
+  }
 
   // 1. The game's compute bindings round Reflections.
   {

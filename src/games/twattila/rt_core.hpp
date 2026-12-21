@@ -1285,6 +1285,7 @@ static std::shared_mutex pixel_coverage_mutex;
 static std::unordered_map<uint64_t, PixelCoverage> pixel_coverage;
 static bool clip_captures = false;  // the scene shaders stream out their SV_Position
 static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world): those in world space (WORLD_BASE)
+static bool cascade_captures = false;  // some capture the cascades' draws, with the camera of the last main-view draw before them
 // The bridge's rt_leaf_cutoff: Host::leaf_cutoff or the scene shaders' largest SceneShader::alpha_cutoff (0: the helper's).
 static float leaf_cutoff = 0.f;
 // Either effect on (else every callback returns at once).
@@ -2601,6 +2602,23 @@ void Capture(Context& command, const SceneShader& shader) {
   // The main view (not the UI's small 3D views, whose models stand elsewhere in the world): its camera and its depth at
   // the display's size, single-sampled.
   if (!cascade_draw && host.main_view != nullptr && !host.main_view(native)) return;
+  // A dynamic draw past a full share: only counted.
+  const auto leave_out = [&] {
+    if (traced) {
+      Count(CENSUS_LEFT_OUT);
+    }
+    runtime.costs.left_out += texels;
+    runtime.costs.left_out_shaders[shader.hash][full_share] += texels;
+  };
+  // Left out here where the tests below could change nothing more: a draw before it told this frame's main view (and carried
+  // the address space's chain on), and no cascade's draw takes this one's camera, so its camera and depth would only be read to
+  // be dropped [OURS: the same scene; NVIDIA has no form of an add-on's own capture path]. The count may take in a draw those
+  // tests would refuse (the log's alone).
+  if (full_share < SHARE_NAMES.size() && !cascade_draw && !cascade_captures && host.main_view != nullptr
+      && runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {
+    leave_out();
+    return;
+  }
   ComPtr<ID3D11DepthStencilView> depth_view;
   native->OMGetRenderTargets(0, nullptr, depth_view.GetAddressOf());
   Camera camera;
@@ -2656,11 +2674,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   if (full_share < SHARE_NAMES.size()) {
-    if (traced) {
-      Count(CENSUS_LEFT_OUT);
-    }
-    runtime.costs.left_out += texels;
-    runtime.costs.left_out_shaders[shader.hash][full_share] += texels;
+    leave_out();
     return;
   }
   // The device: the objects' while they were prepared for this context (their device reference keeps it this context's).
@@ -5754,6 +5768,8 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
   internal::world_captures = internal::clip_captures && std::ranges::any_of(shaders, [](const SceneShader& shader) {
                                return !shader.rows_shader.empty() || shader.cascade_world;
                              });
+  internal::cascade_captures =
+      host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });
   internal::leaf_cutoff = std::max(host.leaf_cutoff, shaders.empty() ? 0.f : std::ranges::max(shaders, {}, &SceneShader::alpha_cutoff).alpha_cutoff);
   if (internal::clip_captures) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   if (host.scene_draw != nullptr) reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
