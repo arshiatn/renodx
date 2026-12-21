@@ -122,6 +122,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint shift = (address & 3u) * 8u;
   const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
   const uint triangle_index = first_triangle + thread.x;
+  // The grass's clusters (rt_d3d12.hpp's `grass_run`: alpha-tested grass) in their own cluster BLAS: no positions.
   WriteTriangle(first_vertex + uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu), (kind.z & CAPTURE_TERRAIN) == 0u, kind.y,
-                block.z + triangle_index, masked ? block.w + triangle_index * 3u : NO_UVS);
+                block.z + triangle_index, masked ? block.w + triangle_index * 3u : NO_UVS, !masked || (kind.z & DRAW_GRASS) == 0u);
 }

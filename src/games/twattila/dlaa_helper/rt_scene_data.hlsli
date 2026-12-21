@@ -34,9 +34,12 @@ static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's tri
 static const float MAX_EDGE = 5000.f;
 static const uint NO_UVS = 0xFFFFFFFFu;
 
-// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source`; its normal at `normal` and its three
-// vertices at 36 x `normal` (as loaded: a left-out triangle is never hit), a leaf's UVs from `uv` (NO_UVS: none).
-void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv) {
+// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source`; its normal at `normal` and, with
+// `positions`, its three vertices at 36 x `normal` (as loaded: a left-out triangle is never hit), a leaf's UVs from `uv`
+// (NO_UVS: none). `positions` false: a triangle only the sun's or grass's rays meet (rt_d3d12.hpp SMOKE_INSTANCE,
+// GRASS_INSTANCE, GRASS_SWAY_INSTANCE); every ray that reads position_pool at its hit (rt_scene.hlsli HitSurfacePoint)
+// passes those instances (NO_GRASS_SMOKE).
+void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv, bool positions) {
   const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
   const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));
   const float4 c = asfloat(vertices_written.Load4(vertex.z * 16u));
@@ -59,9 +62,14 @@ void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv) {
   const float3 face = cross(b.xyz - a.xyz, c.xyz - a.xyz);
   const float face_length = length(face);
   normal_pool_written[normal] = (face_length > 0.f) ? OctahedralEncode(face / face_length) : OctahedralEncode(float3(0.f, 1.f, 0.f));
-  position_pool_written.Store3(normal * 36u, asuint(a.xyz));
-  position_pool_written.Store3(normal * 36u + 12u, asuint(b.xyz));
-  position_pool_written.Store3(normal * 36u + 24u, asuint(c.xyz));
+#if defined(CONTROL_POSITIONS_ALWAYS)
+  positions = true;  // tests only: the pool as before R-2363
+#endif
+  if (positions) {
+    position_pool_written.Store3(normal * 36u, asuint(a.xyz));
+    position_pool_written.Store3(normal * 36u + 12u, asuint(b.xyz));
+    position_pool_written.Store3(normal * 36u + 24u, asuint(c.xyz));
+  }
   if (uv != NO_UVS) {
     uv_pool_written[uv] = asuint(a.w);
     uv_pool_written[uv + 1u] = asuint(b.w);

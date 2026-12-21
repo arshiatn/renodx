@@ -59,8 +59,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       vertices_written.Store3(vertex[corner] * 16u, uint3(empty, empty, empty));
     }
   } else {
+    // Grass (static: Mesh::grass; as drawn: `drawn_grass`) and the units' sun-alone captures (`sun_alone`), as
+    // rt_d3d12.hpp sorts them into the grass's and the smoke's instances: no positions (WriteTriangle).
+    const bool grass = masked && (placement.w & CAPTURE_GRASS) != 0u;
+    const bool sun_alone = (placement.w & CAPTURE_DYNAMIC) != 0u
+                           && (((placement.y >> 16) & RECORD_SMOKE) != 0u || (placement.w & CAPTURE_SUN_ONLY) != 0u);
     WriteTriangle(vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low, capture.z + local,
-                  masked ? capture.w + local * 3u : NO_UVS);
+                  masked ? capture.w + local * 3u : NO_UVS, !grass && !sun_alone);
   }
   if (local == 0u) {
     const float cutoff = ((placement.w & CAPTURE_OWN_CUTOFF) != 0u) ? own_cutoff : LEAF_ALPHA_CUTOFF;
