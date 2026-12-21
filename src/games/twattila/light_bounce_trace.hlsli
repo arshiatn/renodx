@@ -21,8 +21,9 @@
 // Directional Light Bounce (LB.directional): beside the bounce each fresh arc's L1 moments in luminance
 // (bitmask_sh.hlsli BitmaskShArc), then the texel's stored form at its normal: SV_Target1 (g, w), SV_Target2 the zonal
 // amplitude (Checkerboard texels: the history's, as the bounce).
-// LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first): the reach as published, the whole radius on screen and no
-// cut by a sample's distance. Without it: at most a quarter of the view's height, nothing farther than the radius.
+// LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first, with BOUNCE_SKY_DEPTH, the depth buffer value where nothing is
+// drawn): the reach as published, the whole radius on screen and no cut by a sample's distance. Without it: at most a
+// quarter of the view's height, nothing farther than the radius.
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
@@ -145,9 +146,11 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           const float3 delta = source.position - center.position;
           const float delta_length = length(delta);
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
-          // Every sample in the radius on screen counts, however far behind or before the texel (the paper's hemisphere
-          // aligned to the screen; SSRT3's SSRTCS.compute tests no distance either); a sky at infinity is no sample.
-          if (!(delta_length > 1e-4f && delta_length < 1e5f)) continue;
+          // Every surface in the radius on screen counts, however far behind or before the texel (the paper's hemisphere
+          // aligned to the screen; SSRT3's SSRTCS.compute tests no distance either). Not the sky, which the light buffer
+          // holds too: the paper's samples are the G-buffer's direct light (Algorithm 1 lines 20-23), its ambient light
+          // comes through the sectors left open (3.2), as the game's own ambient does.
+          if (!(delta_length > 1e-4f) || asfloat(t_prepared_geometry.Load(int3(sample_texel, level)).x) == BOUNCE_SKY_DEPTH) continue;
 #else
           if (!(delta_length > 1e-4f) || delta_length > LB.radius) continue;
 #endif
