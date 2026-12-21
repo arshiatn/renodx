@@ -5,7 +5,15 @@
 //    IN_VIEWZ), not the camera distance positions.w holds (rt_positions.cs_5_0.hlsl). Sky texels: SKY_VIEW_Z.
 // 2. NRD_FRONT_BOUNCE (b2's camera): the same view z, and REBLUR's normalised hit distance on it,
 //    saturate(hit / (3 + 0.1 |viewZ|)) (NRD.hlsli _REBLUR_GetHitDistanceNormalization, HIT_DISTANCE_PARAMETERS, roughness 1).
-// 3. NRD_FRONT_SUN and NRD_FRONT_REFLECT compile.
+// 3. NRD_FRONT_SUN compiles.
+// 4. The reflections' two signals with the game's environment (PATH_REFLECT_ENVIRONMENT): a pixel whose rays brought light
+//    (share 1) is NRD_FRONT_REFLECT's alone, one whose rays measured the occlusion (share 0) NRD_FRONT_REFLECT_OCCLUSION's:
+//    the view's z in its own signal, SKY_VIEW_Z (beyond NRD's range) in the other, the sky in neither; the occlusion as the
+//    trace left it. NRD_FRONT_REFLECT knows them by its own input's hit distance (-1: no traced rays, R-2322 Y14) and binds
+//    no `reflection`. Without the flag (no -1 in the input) NRD_FRONT_REFLECT holds every surface, as before.
+//    CONTROL: the flag left out must fail the check with it.
+// 5. NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl, R-2322 Y5) over 4's occlusion front: REBLUR's x where the front held
+//    the pixel, 1 where it left it out. CONTROL: REBLUR's x everywhere must fail.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder>
@@ -15,6 +23,7 @@
 #include <dxcapi.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include <DirectXPackedVector.h>
 
 #include <algorithm>
 #include <array>
@@ -37,6 +46,8 @@ constexpr uint32_t HEIGHT = 2160;
 constexpr uint32_t BLOCK = WIDTH / 16;  // the 16 x 9 view's texel (240 = HEIGHT / 9)
 constexpr float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
+constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
+enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R8_UNORM, R16_UNORM
 
 struct Vec3 {
   float x = 0.f;
@@ -218,16 +229,19 @@ int main(int argc, char** argv) {
   CHECK(copy(bounce_texture.Get(), bounce.data(), 16, true));
   CHECK(execute());
 
-  // One front pass: compiled with `defines`, every binding from its reflection bound by name to `bound` (none may be
-  // missing), the cbuffers filled by name; it runs over the view, then its view_z and signal come back.
+  // One front pass (or `file`, another of the helper's NRD passes): compiled with `defines`, every binding from its
+  // reflection bound by name to `bound` (none may be missing), the cbuffers filled by name; it runs over the view, then its
+  // view_z and signal come back.
   struct Result {
     bool ran = false;
     std::vector<float> view_z;
     std::vector<std::array<float, 4>> signal;
+    std::vector<uint16_t> occlusion;
   };
-  const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, bool ambient_pass, bool dispatch) {
+  const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
+                       uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl") {
     Result out;
-    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\rt_nrd_front.hlsl";
+    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return out;
     std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", nrd_shaders.c_str()};
@@ -282,8 +296,8 @@ int main(int argc, char** argv) {
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(shader_desc.BoundResources, 1u),
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)))) return out;
-    // Outputs: view_z (R32F) and signal (RGBA32F, or R8 for the ambient's) and the normals (R10G10B10A2), written by the
-    // pass; the ambient's input (R8, zeros).
+    // Outputs: view_z (R32F) and signal (Signal's format) and the normals (R10G10B10A2), written by the pass; the ambient's
+    // input (R8, zeros).
     ComPtr<ID3D12Resource> view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
     ComPtr<ID3D12Resource> signal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM);
@@ -291,7 +305,9 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> ambient_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
     std::map<std::string, ID3D12Resource*> all = bound;
     all.insert({{"view_z", view_z_texture.Get()}, {"normal_roughness", normal_texture.Get()}, {"ambient", ambient_texture.Get()}});
-    all["signal"] = ambient_pass ? ambient_signal.Get() : signal_texture.Get();
+    ComPtr<ID3D12Resource> occlusion_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
+    // A caller's own `signal` (part 4: the reflections' input as ReflectPixel writes it) stays.
+    all.insert({"signal", (kind == Signal::AMBIENT) ? ambient_signal.Get() : ((kind == Signal::OCCLUSION) ? occlusion_signal.Get() : signal_texture.Get())});
     std::vector<ComPtr<ID3D12Resource>> constants;
     const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
@@ -317,6 +333,7 @@ int main(int argc, char** argv) {
         set("bounce_width", &sizes[0], 4);
         set("bounce_height", &sizes[1], 4);
         set("bounce_scale", &sizes[2], 4);
+        set("path_flags", &path_flags, 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -345,7 +362,9 @@ int main(int argc, char** argv) {
     if (!execute()) return out;
     out.view_z.resize(WIDTH * HEIGHT);
     out.signal.resize(WIDTH * HEIGHT);
-    out.ran = copy(view_z_texture.Get(), out.view_z.data(), 4, false) && copy(signal_texture.Get(), out.signal.data(), 16, false);
+    out.occlusion.resize(WIDTH * HEIGHT);
+    out.ran = copy(view_z_texture.Get(), out.view_z.data(), 4, false) && copy(signal_texture.Get(), out.signal.data(), 16, false)
+              && copy(occlusion_signal.Get(), out.occlusion.data(), 2, false);
     return out;
   };
 
@@ -375,8 +394,8 @@ int main(int argc, char** argv) {
       if (control) defines.emplace_back(L"NRD_FRONT_DISTANCE_Z");
       return defines;
     };
-    const Result ambient = run(with(L"NRD_FRONT_AMBIENT"), ambient_inputs, true, true);
-    const Result bounce_result = run(with(L"NRD_FRONT_BOUNCE"), bounce_inputs, false, true);
+    const Result ambient = run(with(L"NRD_FRONT_AMBIENT"), ambient_inputs, Signal::AMBIENT, true);
+    const Result bounce_result = run(with(L"NRD_FRONT_BOUNCE"), bounce_inputs, Signal::COLOUR, true);
     CHECK(ambient.ran && bounce_result.ran);
     const uint32_t ambient_wrong = wrong_texels(ambient, false);
     const uint32_t bounce_wrong = wrong_texels(bounce_result, true);
@@ -393,11 +412,107 @@ int main(int argc, char** argv) {
       ++failures;
     }
   }
-  for (const wchar_t* signal : {L"NRD_FRONT_SUN", L"NRD_FRONT_REFLECT"}) {
-    if (!run({signal}, {}, false, false).ran) {
-      std::printf("FAIL: %ls does not compile\n", signal);
+  if (!run({L"NRD_FRONT_SUN"}, {}, Signal::COLOUR, false).ran) {
+    std::printf("FAIL: NRD_FRONT_SUN does not compile\n");
+    ++failures;
+  }
+
+  // 4: share 1 and share 0 in blocks of 8 x 8, an occlusion of its own at every pixel.
+  std::vector<std::array<float, 4>> reflected(WIDTH * HEIGHT);
+  std::vector<float> open(WIDTH * HEIGHT);
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+      const size_t index = (size_t{y} * WIDTH) + x;
+      reflected[index] = {0.5f, 0.5f, 0.5f, (((x / 8) + (y / 8)) % 2 == 0) ? 1.f : 0.f};
+      open[index] = static_cast<float>((index * 7919u) % 65536u) / 65535.f;
+    }
+  }
+  std::vector<std::array<float, 4>> guide_normal(WIDTH * HEIGHT, {0.f, 1.f, 0.f, 0.f});
+  std::vector<float> guide_rough(WIDTH * HEIGHT, 0.5f);
+  ComPtr<ID3D12Resource> reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  ComPtr<ID3D12Resource> open_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+  ComPtr<ID3D12Resource> guide_normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  ComPtr<ID3D12Resource> guide_rough_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+  CHECK(copy(reflection_texture.Get(), reflected.data(), 16, true) && copy(open_texture.Get(), open.data(), 4, true)
+        && copy(guide_normal_texture.Get(), guide_normal.data(), 16, true) && copy(guide_rough_texture.Get(), guide_rough.data(), 4, true));
+  CHECK(execute());
+  const std::map<std::string, ID3D12Resource*> reflect_inputs = {
+      {"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"reflection", reflection_texture.Get()}, {"specular_open", open_texture.Get()},
+      {"guide_normals", guide_normal_texture.Get()}, {"guide_roughness", guide_rough_texture.Get()}};
+  std::vector<float> occlusion_view_z;  // the environment's REFLECT_OCCLUSION front: part 5's input
+  // R-2322 Y14: NRD_FRONT_REFLECT's own input says which pixels it leaves out: ReflectPixel's hit distance -1 where no rays
+  // were traced (with the environment alone; else a distance, 10 m here). It reads no `reflection` (u20): its inputs leave
+  // that out, and a pass that bound it would not run.
+  ComPtr<ID3D12Resource> signal_input_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  std::map<std::string, ID3D12Resource*> light_inputs = reflect_inputs;
+  light_inputs.erase("reflection");
+  light_inputs["signal"] = signal_input_texture.Get();
+  for (const uint32_t path_flags : {PATH_REFLECT_ENVIRONMENT, 0u}) {
+    std::vector<std::array<float, 4>> signal_input(WIDTH * HEIGHT);
+    for (size_t index = 0; index < signal_input.size(); ++index) {
+      const float share = reflected[index][3];
+      signal_input[index] = {0.5f * share, 0.5f * share, 0.5f * share, (path_flags != 0u && share <= 0.f) ? -1.f : 10.f};
+    }
+    CHECK(copy(signal_input_texture.Get(), signal_input.data(), 16, true));
+    CHECK(execute());
+    const Result light = run({L"NRD_FRONT_REFLECT"}, light_inputs, Signal::COLOUR, true, path_flags);
+    const Result occlusion = run({L"NRD_FRONT_REFLECT_OCCLUSION"}, reflect_inputs, Signal::OCCLUSION, true, path_flags);
+    CHECK(light.ran && occlusion.ran);
+    if (path_flags != 0u) occlusion_view_z = occlusion.view_z;
+    uint32_t light_wrong = 0;
+    uint32_t light_before = 0;
+    uint32_t occlusion_wrong = 0;
+    for (size_t index = 0; index < positions.size(); ++index) {
+      const bool surface = positions[index][3] > 0.f;
+      const bool whole = reflected[index][3] > 0.f;
+      const auto off = [&](float found, bool held) { return std::abs(found - (held ? view_z[index] : SKY_VIEW_Z)) > 2e-5f * (held ? view_z[index] : SKY_VIEW_Z); };
+      light_wrong += off(light.view_z[index], surface && whole) ? 1u : 0u;
+      light_before += off(light.view_z[index], surface) ? 1u : 0u;
+      const bool held = surface && !whole;
+      occlusion_wrong += (off(occlusion.view_z[index], held) || std::abs((occlusion.occlusion[index] / 65535.f) - (held ? open[index] : 0.f)) > 1e-5f) ? 1u : 0u;
+    }
+    std::printf("%s: REFLECT wrong at %u texels (every surface its own: %u), REFLECT_OCCLUSION wrong at %u\n",
+                (path_flags != 0u) ? "the game's environment" : "CONTROL (no environment)", light_wrong, light_before, occlusion_wrong);
+    if ((path_flags != 0u) ? (light_wrong != 0 || occlusion_wrong != 0) : (light_wrong == 0 || light_before != 0)) {
+      std::printf("FAIL: %s\n", (path_flags != 0u) ? "a pixel is not in its own signal alone" : "the control passed, or the pass without the environment changed");
       ++failures;
     }
+  }
+
+  // 5: NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl) over part 4's occlusion front: REBLUR's x (a value of its own at
+  // every pixel) where the front held the pixel, 1 where it left it out (the rays' light, the sky); every pixel written over
+  // what stood there (0.25). CONTROL: REBLUR's x everywhere must fail (the left-out pixels told apart).
+  std::vector<uint16_t> denoised(WIDTH * HEIGHT);
+  for (size_t index = 0; index < denoised.size(); ++index) denoised[index] = static_cast<uint16_t>((index * 104729u) % 65536u);
+  std::vector<uint16_t> before(WIDTH * HEIGHT, 0x3400);  // halves of 0.25
+  ComPtr<ID3D12Resource> finish_view_z = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+  ComPtr<ID3D12Resource> denoised_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
+  ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+  CHECK(copy(finish_view_z.Get(), occlusion_view_z.data(), 4, true) && copy(denoised_texture.Get(), denoised.data(), 2, true)
+        && copy(written_texture.Get(), before.data(), 2, true));
+  CHECK(execute());
+  CHECK(run({L"NRD_FINISH_REFLECT_OCCLUSION"},
+            {{"denoised", denoised_texture.Get()}, {"view_z", finish_view_z.Get()}, {"written", written_texture.Get()}}, Signal::OCCLUSION, true, 0u,
+            L"rt_nrd_finish.hlsl")
+            .ran);
+  std::vector<uint16_t> written(WIDTH * HEIGHT);
+  CHECK(copy(written_texture.Get(), written.data(), 2, false));
+  uint32_t left_out = 0;
+  uint32_t finish_wrong = 0;
+  uint32_t control_wrong = 0;  // against REBLUR's x everywhere
+  for (size_t index = 0; index < written.size(); ++index) {
+    const float found = DirectX::PackedVector::XMConvertHalfToFloat(written[index]);
+    const float reblur = denoised[index] / 65535.f;
+    const bool out = occlusion_view_z[index] >= SKY_VIEW_Z;
+    left_out += out ? 1u : 0u;
+    finish_wrong += (std::abs(found - (out ? 1.f : reblur)) > 1e-3f) ? 1u : 0u;
+    control_wrong += (std::abs(found - reblur) > 1e-3f) ? 1u : 0u;
+  }
+  std::printf("NRD_FINISH_REFLECT_OCCLUSION: wrong at %u of %u texels (%u left out by the front: 1 there); CONTROL REBLUR's x everywhere: wrong at %u\n",
+              finish_wrong, WIDTH * HEIGHT, left_out, control_wrong);
+  if (finish_wrong != 0 || left_out == 0 || left_out == WIDTH * HEIGHT || control_wrong == 0) {
+    std::printf("FAIL: the finish's two cases\n");
+    ++failures;
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return (failures == 0) ? 0 : 1;

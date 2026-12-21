@@ -9,7 +9,13 @@ param(
   # request that waits a short normal warm; about 27 s more).
   [switch]$DelayedWarm,
   # Each of the remake arms (1534.2) this often; 0: one per 20 cold or warm starts, at least one.
-  [int]$Remakes = 0
+  [int]$Remakes = 0,
+  # R-2322 Y16: a folder with a helper built with CONTROL_ENVIRONMENT_UNGATED: `--real old` there must FAIL (its v36 block's
+  # cube fields read and refused), after this one's pass.
+  [string]$ControlHelper = '',
+  # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
+  # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
+  [string]$ControlWholeHelper = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -39,6 +45,31 @@ if ($RealHelper -ne '') {
   }
   & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm delayed
   if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
+  # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
+  # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
+  & (Join-Path $realRoot 'helper_lifetime.exe') --real old
+  if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+  # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
+  # earlier on something else proved nothing (NOT PROVEN, thrown).
+  $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
+                @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
+  foreach ($control in $controls) {
+    if ($control.Folder -eq '') { continue }
+    $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
+    Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
+    Set-Location -LiteralPath $controlRoot
+    # Its FAIL line is on stderr: read both streams as text (Continue: a native stderr line is not a terminating error).
+    $ErrorActionPreference = 'Continue'
+    $output = @(& (Join-Path $controlRoot 'helper_lifetime.exe') --real old 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $output
+    if ($code -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
+    if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {
+      throw "CONTROL $($control.Define): NOT PROVEN, the regression failed before its own check ('$($control.Line)' missing)"
+    }
+    "CONTROL $($control.Define): the older-addon regression failed on its own check, as it must"
+  }
   return
 }
 $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
