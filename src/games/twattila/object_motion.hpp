@@ -463,7 +463,7 @@ struct DeviceObjects {
   uint32_t rings_retaken = 0;  // the trace's: rings taken again within MOTION_RING_FRAMES frames (at the cap)
   ComPtr<ID3D11Texture2D> motion;
   std::array<UINT, 2> motion_size = {};  // the targets' width and height, kept at their creation (no GetDesc per moving draw)
-  DXGI_FORMAT drawn_motion_format = DXGI_FORMAT_UNKNOWN;  // the in-draw motion target's, likewise (SetDrawnFormat)
+  DXGI_FORMAT drawn_motion_format = DXGI_FORMAT_UNKNOWN;  // the in-draw motion target's, likewise (internal::drawn_motion_format)
   ComPtr<ID3D11RenderTargetView> motion_rtv;
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
@@ -543,7 +543,7 @@ struct DeviceObjects {
   size_t unit_record_draws_recorded = 0;
   std::thread::id unit_record_thread;
   // In-draw: the vertex shaders (as Shaders::shaders; null: none), the targets (the motion in render pixels in
-  // SetDrawnFormat's format, R32G32_FLOAT by default [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6: RG32_FLOAT or
+  // drawn_motion_format's format, R32G32_FLOAT by default [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6: RG32_FLOAT or
   // RG16_FLOAT]; R32_FLOAT: the depth, 0 not written; the main depth's size, cleared each frame) and the blend states
   // (the game's, targets 6 and 7 without blending: by the game's state, kept so no other takes its address).
   std::vector<ComPtr<ID3D11VertexShader>> draw_shaders;
@@ -648,7 +648,8 @@ static PixelShaders pixel_shaders;
 
 // The host draws motion this frame (else the moving draws return at once).
 static std::atomic_bool active = false;
-// The in-draw motion target's format (SetDrawnFormat).
+// The in-draw motion target's format from the next moving draw on (a change makes the targets again): R32G32_FLOAT (the
+// default) or R16G16_FLOAT (anti_aliasing.hpp's Update: MotionFormatsFor).
 static std::atomic<DXGI_FORMAT> drawn_motion_format = DXGI_FORMAT_R32G32_FLOAT;
 // The host's shaders have past_compute_shader (Install), and the last frame it was told its camera in (note_camera).
 static std::atomic_bool by_past = false;
@@ -2440,10 +2441,6 @@ inline void SetActive(bool active) {
   objects.last_depth_texture = nullptr;
   objects.last_depth_texture_desc = {};
 }
-
-// The in-draw motion target's format from the next moving draw on (a change makes the targets again): R32G32_FLOAT
-// (the default) or R16G16_FLOAT, the bridge's motion's (anti_aliasing's MotionFormat).
-inline void SetDrawnFormat(DXGI_FORMAT format) { internal::drawn_motion_format.store(format, std::memory_order_relaxed); }
 
 // The frame's end, after its last motion draw: the rigid objects' flags of a few frames back read (which meshes move),
 // the units' streamed records not yet recorded into this frame's table (motion_unit_records.cs; FlushUnitRecords recorded

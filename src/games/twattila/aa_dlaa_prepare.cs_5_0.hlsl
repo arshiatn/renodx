@@ -98,5 +98,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     motion = object_motion;
   }
   [branch] if (census && !all(isfinite(motion))) t_rw_motion_census.InterlockedAdd(16, 1u);
+  // u2 may be the share's R32G32B32A32_FLOAT (32-bit motion): the typed store pads z and w with y, and the helper's NRD
+  // reads z (times 0, nrd_d3d12.hpp), so what is stored stays finite.
   t_rw_motion[pixel] = (g_taa_reset == 0.f && all(isfinite(motion))) ? motion : 0.f;
 }

@@ -179,11 +179,11 @@ struct Settings {
   // DLAA / DLSS (Object Motion Vectors), TAA (TAA Motion Vectors): the units', props' and cloth's own motion
   // (object_motion.hpp redraws them); off, the camera's alone.
   bool object_motion = true;
-  // Motion Vector Precision (R-2396; the host's row): every motion texture from the in-draw targets to what the upscalers
-  // get, R32G32_FLOAT or R16G16_FLOAT [NV: DLSS Programming Guide 310.9.16 3.6.1; DLSS-RR Integration Guide 3.4.6; NRD
-  // NRDDescs.h IN_MV "RG16f+"] (MotionFormat). A host without the row: R16G16_FLOAT, its bridge's before (none of them has
-  // in-draw targets).
-  DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
+  // Motion Vector Precision (R-2396; the host's row, DLSS alone): R32G32_FLOAT or R16G16_FLOAT from the in-draw targets
+  // to what DLSS gets [NV: DLSS Programming Guide 310.9.16 3.6.1; DLSS-RR Integration Guide 3.4.6] (MotionFormatsFor).
+  // UNKNOWN, a host without the row (Thrones' in-draw targets too): the formats before the row, the in-draw targets
+  // R32G32_FLOAT, the upscalers R16G16_FLOAT.
+  DXGI_FORMAT motion_format = DXGI_FORMAT_UNKNOWN;
   // DLAA / DLSS's Debug View: 0 off, 1 the motion NVIDIA gets, 2 the objects' own (aa_dlaa_finish), 3 no camera motion
   // (the objects' alone: aa_dlaa_prepare), 4 the warp error (last frame's input moved along the motion, minus this one's).
   uint32_t debug_view = 0;
@@ -336,7 +336,7 @@ struct DeviceObjects {
   // size; the bridge's own motion is not written there: the helper's traces read it). Freed under the other guides.
   dlaa_bridge::Texture water_motion;
   // The bridge's size its making failed at: tried once a device and size, not each frame.
-  std::array<uint32_t, 2> water_motion_refused = {};
+  std::array<uint32_t, 3> water_motion_refused = {};  // the size and format that failed
   uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
   bool trace_motion_early = false;  // that one before the frame's sun light draws: written again after them
   bool motion_joined = false;  // WriteMotion's last: made against last frame's camera (else every motion is 0)
@@ -1688,23 +1688,53 @@ inline bool WantsExposure(const Settings& settings) {
              || (settings.method == Method::DLAA && settings.dlaa_preset == upscaler_feed::PRESET_K && !reconstruct));
 }
 
-// The motion textures' format, the in-draw targets', the bridge's and the water's: Settings::motion_format; R16G16_FLOAT
-// under XeSS [Intel: xess_sr_developer_guide_english.md:372, "XeSS-SR accepts motion vectors in the format R16G16_FLOAT"]
-// and with dlaa_bridge::Inputs16Bit.
-inline DXGI_FORMAT MotionFormat(const Settings& settings) {
-  if (settings.method == Method::XESS || dlaa_bridge::Inputs16Bit()) return DXGI_FORMAT_R16G16_FLOAT;
-  return settings.motion_format;
+// RENODX_TW_DLSS_INPUTS_16BIT=1 (a test switch for the timing runs, R-2396; unset as players get it): the upscalers' depth
+// R16_FLOAT and motion R16G16_FLOAT (MotionFormatsFor). One log line when it is on.
+inline bool Inputs16Bit() {
+  static const bool on = [] {
+    std::array<char, 4> value = {};
+    const DWORD length = GetEnvironmentVariableA("RENODX_TW_DLSS_INPUTS_16BIT", value.data(), static_cast<DWORD>(value.size()));
+    const bool set = std::string_view(value.data(), (length < value.size() ? length : 0)) == "1";
+    if (set) {
+      renodx::utils::log::i("[Total War] Test: RENODX_TW_DLSS_INPUTS_16BIT=1: the upscalers' depth R16_FLOAT, their motion R16G16_FLOAT.");
+    }
+    return set;
+  }();
+  return on;
+}
+
+// The motion textures' formats for the frame's settings.
+struct MotionFormats {
+  DXGI_FORMAT drawn = DXGI_FORMAT_R32G32_FLOAT;     // the in-draw targets' (object_motion.hpp)
+  DXGI_FORMAT upscaler = DXGI_FORMAT_R16G16_FLOAT;  // the bridge's motion (PrepareOptions::motion_format) and the water's
+  DXGI_FORMAT depth = DXGI_FORMAT_R32_FLOAT;        // the bridge's depth (PrepareOptions::depth_format)
+};
+
+// Settings::motion_format under DLSS, where its row shows; elsewhere, and for a host without the row, the formats before
+// it (MotionFormats' defaults). FSR and XeSS take R16G16_FLOAT motion [AMD: FidelityFX SDK 2.4.0 super-resolution-
+// upscaler.md:152, "will not currently benefit from the increased precision"; Intel: xess_sr_developer_guide_english.md:372,
+// "XeSS-SR accepts motion vectors in the format R16G16_FLOAT"]. The test switch: the upscalers' inputs 16-bit, the in-draw
+// targets as the row says.
+inline MotionFormats MotionFormatsFor(const Settings& settings) {
+  const bool row = settings.method == Method::DLAA && settings.motion_format != DXGI_FORMAT_UNKNOWN;
+  const DXGI_FORMAT drawn = (row ? settings.motion_format : DXGI_FORMAT_R32G32_FLOAT);
+  if (Inputs16Bit()) return {.drawn = drawn, .upscaler = DXGI_FORMAT_R16G16_FLOAT, .depth = DXGI_FORMAT_R16_FLOAT};
+  if (!row) return {};
+  return {.drawn = drawn, .upscaler = settings.motion_format};
 }
 
 // The set shared with the helper for the frame's settings; false: not available (yet).
 inline bool PrepareBridge(ID3D11Device* device) {
   const auto& settings = runtime.settings;
+  const MotionFormats formats = MotionFormatsFor(settings);
   const bool prepared = dlaa_bridge::Prepare(
       device, runtime.objects.width, runtime.objects.height,
       settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
       frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend, 0u,
       settings.ray_reconstruction && settings.reflection_distance_hint,
-      {.motion_format = MotionFormat(settings), .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
+      {.motion_format = formats.upscaler,
+       .depth_format = formats.depth,
+       .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = 0;
@@ -2585,7 +2615,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   // helper runs (the menus before a battle draw none of it for nothing).
   const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.started));
   object_motion::SetActive(object_motion_on);
-  object_motion::SetDrawnFormat(internal::MotionFormat(settings));
+  // The in-draw targets' format from the next moving draw on (a change makes them again).
+  object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
   // Its anti-aliasing gone, nothing bound in the game's draws: its memory back (made again with its next draw; the views'
   // zeros as before its first). Not in SetActive: Shogun 2's DLSS calls that each present.
   if (!object_motion_on && !object_motion::internal::targets_kept.load(std::memory_order_relaxed)
@@ -2968,8 +2999,8 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
       auto& target = objects.water_motion;
       D3D11_TEXTURE2D_DESC desc = {};
       if (target.texture) target.texture->GetDesc(&desc);
-      const std::array<uint32_t, 2> size = {bridge.width, bridge.height};
-      const DXGI_FORMAT format = internal::MotionFormat(runtime.settings);
+      const DXGI_FORMAT format = internal::MotionFormatsFor(runtime.settings).upscaler;
+      const std::array<uint32_t, 3> size = {bridge.width, bridge.height, static_cast<uint32_t>(format)};
       if (desc.Width != size[0] || desc.Height != size[1] || desc.Format != format) {
         target = {};
         if (objects.water_motion_refused != size) {

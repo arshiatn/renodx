@@ -772,11 +772,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Motion Vector Precision",
           .section = section,
-          .tooltip = "32-bit: the upscaler gets exact motion, so distant moving detail stays steady.\n"
-                     "16-bit: half the memory for it; distant moving detail can shake slightly.",
+          .tooltip = "32-bit: more precise for fast motion; uses more video memory at 4K.\n"
+                     "16-bit: less video memory; fast motion is a little less precise.",
           .labels = {"32-bit", "16-bit"},
-          // XeSS takes 16-bit motion alone (anti_aliasing.hpp MotionFormat).
-          .is_visible = more(&more_aa, [b] { return b.aa->method == 5.f || b.aa->method == 6.f; }),
+          // DLSS alone: FSR and XeSS take 16-bit motion (anti_aliasing.hpp MotionFormatsFor).
+          .is_visible = more(&more_aa, [b] { return b.aa->method == 5.f; }),
       });
     }
     if (b.scale_fix_gi_shadow != nullptr) {
