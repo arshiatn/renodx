@@ -4,8 +4,10 @@
 # header, and a copy of it for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock; -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old"). Below 7 GB of free RAM it stops.
-# -Step build: the exes alone (through the build queue), run: what is built.
-param([switch]$Warp, [switch]$NoLock, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# -Step build: the exes alone (through the build queue), run: what is built. -Cost (ruling V34): only V27's cost arm, the part
+# "cost" in this exe (the in-draw motion in R32G32_FLOAT) and in half_motion's (R16G16_FLOAT): untimed numbers, not a gate;
+# for numbers to keep, run it in a quiet window (no agents).
+param([switch]$Warp, [switch]$NoLock, [switch]$Cost, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
@@ -55,12 +57,19 @@ if ($Warp) {
 }
 try {
   $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
-  & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts
-  $exits = @($LASTEXITCODE)
-  foreach ($control in $Controls) {
-    if ($Parts -ne 'all' -and $Parts.Split(',') -notcontains $control.Part) { continue }
-    & (Join-Path $testBuild "motion_rigid_$($control.Name).exe") $twattila $dump $control.Part $control.Name
+  if ($Cost) {
+    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cost
+    $exits = @($LASTEXITCODE)
+    & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost half_motion
     $exits += $LASTEXITCODE
+  } else {
+    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts
+    $exits = @($LASTEXITCODE)
+    foreach ($control in $Controls) {
+      if ($Parts -ne 'all' -and $Parts.Split(',') -notcontains $control.Part) { continue }
+      & (Join-Path $testBuild "motion_rigid_$($control.Name).exe") $twattila $dump $control.Part $control.Name
+      $exits += $LASTEXITCODE
+    }
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

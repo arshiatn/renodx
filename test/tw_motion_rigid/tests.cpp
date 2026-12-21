@@ -67,6 +67,8 @@
 //   T-OLD   a host without past_compute_shader: a row without an in-draw version drawn again only while it moves (standing,
 //           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must change: with the
 //           word nothing is drawn again, ruling V32).
+//   COST    (ruling V34; part "cost", only when named: run.ps1 -Cost) V27's cost: 64 full-screen layers in the draw, the
+//           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
 #include <windows.h>
@@ -1614,6 +1616,60 @@ static void TestWord() {
   run(&changed, true, "CONTROL T-WORD always known must fail", true);
 }
 
+// Ruling V34 (s06d M3): V27's cost on the add-on's side, untimed (not a gate; the in-game number comes through R-2393's
+// D3D11 pass timing). T-WORD32's flat face over the whole 3840 x 2160 screen, 64 layers drawn back to front in the draw
+// (each passes the depth test: 64 full-screen writes of the in-draw targets with the game's); the game's draw timed by D3D11
+// timestamps, the median of 41 frames after 8. Only when named (part "cost"): run.ps1 -Cost runs it in this exe (the motion
+// in R32G32_FLOAT) and in half_motion's (R16G16_FLOAT).
+static void TestCost() {
+  constexpr UINT LAYERS = 64;
+  Host host = MakeHost(RIGID_SM3, true, true);
+  Start(&host, RIGID_SM3);
+  auto quad = Quad(host.vertex_stride, 40.f);
+  quad[(size_t{host.vertex_stride} / 4) + 2] = 0.f;
+  quad[(size_t{host.vertex_stride} / 4 * 5) + 2] = 0.f;
+  const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
+  std::vector<Rows> layers;
+  for (UINT layer = 0; layer < LAYERS; ++layer) layers.push_back(At(0.0, 1.5, 9.0 - (0.3 * layer)));
+  const auto instances = MakeBuffer(static_cast<UINT>(layers.size() * sizeof(Rows)), D3D11_BIND_VERTEX_BUFFER, layers.data());
+  constexpr D3D11_QUERY_DESC DISJOINT = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+  constexpr D3D11_QUERY_DESC STAMP = {.Query = D3D11_QUERY_TIMESTAMP};
+  ComPtr<ID3D11Query> disjoint;
+  ComPtr<ID3D11Query> start;
+  ComPtr<ID3D11Query> end;
+  Require(SUCCEEDED(device->CreateQuery(&DISJOINT, disjoint.GetAddressOf())) && SUCCEEDED(device->CreateQuery(&STAMP, start.GetAddressOf()))
+              && SUCCEEDED(device->CreateQuery(&STAMP, end.GetAddressOf())),
+          "timestamp queries");
+  std::vector<double> times;
+  for (int frame = 0; frame < 8 + 41; ++frame) {
+    BeginFrame(Camera(0.f, 1.5f, -20.f), FRAME);
+    BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+    Command command = MakeCommand(host, 6, LAYERS, 0);
+    bool draw_again = false;
+    Require(om::internal::DrawObjectMotion(command, &draw_again), "the layers in the draw");
+    context->Begin(disjoint.Get());
+    context->End(start.Get());
+    context->DrawInstanced(6, LAYERS, 0, 0);
+    context->End(end.Get());
+    context->End(disjoint.Get());
+    EndFrame();
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+    UINT64 started = 0;
+    UINT64 ended = 0;
+    while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) {}
+    while (context->GetData(start.Get(), &started, sizeof(started), 0) == S_FALSE) {}
+    while (context->GetData(end.Get(), &ended, sizeof(ended), 0) == S_FALSE) {}
+    if (frame >= 8 && !clock.Disjoint && clock.Frequency != 0) times.push_back(1e3 * static_cast<double>(ended - started) / static_cast<double>(clock.Frequency));
+  }
+  std::ranges::sort(times);
+  D3D11_TEXTURE2D_DESC target = {};
+  om::internal::state.objects.drawn_motion->GetDesc(&target);
+  Check(!times.empty(), "COST (ruling V34) the in-draw targets' writes, untimed (not a gate)",
+        std::format("motion target {}: the game's draw of {} full-screen layers at 3840 x 2160 in the draw, median {:.4f} ms, min {:.4f}, max {:.4f} over {} frames",
+                    (target.Format == DXGI_FORMAT_R32G32_FLOAT ? "R32G32_FLOAT" : "R16G16_FLOAT"), LAYERS, (times.empty() ? 0.0 : times[times.size() / 2]),
+                    (times.empty() ? 0.0 : times.front()), (times.empty() ? 0.0 : times.back()), times.size()));
+}
+
 // The other kinds in the draw: the word, and the value against the game's shader.
 static void TestKinds() {
   struct Step {
@@ -2294,12 +2350,13 @@ int main(int argc, char** argv) try {
       {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
-      {"slow", TestSlow},
+      {"slow", TestSlow},   {"cost", TestCost},
   };
   size_t ran = 0;
   for (const auto& [name, part] : parts) {
-    // Several: "word,old".
-    if (only != "all" && ("," + only + ",").find("," + name + ",") == std::string::npos) continue;
+    // Several: "word,old". "cost" only when named (a timing arm: ruling V34).
+    const bool wanted = (only == "all" ? name != "cost" : ("," + only + ",").find("," + name + ",") != std::string::npos);
+    if (!wanted) continue;
     part();
     ++ran;
   }
