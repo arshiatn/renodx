@@ -1439,6 +1439,7 @@ int main() {
           const auto timed_trace = [&](const std::vector<core::LocalLight>& last) {
             {
               const std::unique_lock lock(runtime.mutex);
+              ++runtime.frame;  // a frame each: a second trace in one the helper refused stops before the pick
               runtime.settings = settings;
               runtime.lights_last = last;
             }
@@ -1447,6 +1448,7 @@ int main() {
             return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
           };
           new_ms.push_back(timed_trace(lights));
+          CHECK(runtime.light_ranks.size() == lights.size());  // the pick ran (one light's ranks before it)
           // The not-taken trace's part (all of them here): lights_last put in the pick's order, as Trace does it.
           {
             const std::unique_lock lock(runtime.mutex);
