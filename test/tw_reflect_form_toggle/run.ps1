@@ -1,11 +1,13 @@
 # The reflections' form toggle (R-2322 Y3, made a committed test in Y16): a request that turns RT_REFLECTION_WHOLE's
-# environment on restarts REBLUR's history of both its signals, the light's and the occlusion's (rt_d3d12.hpp `form_reset`
-# to both Run calls). A recording played by a recorder build of the helper under REBLUR (RT_PATH_NRD) with the game's
-# environment planted (RENODX_TW_PLAY_ENVIRONMENT) and Specular Occlusion asked (RT_SPECULAR_OCCLUSION: pixels rougher than
-# the traced ones are the occlusion's), the cube taken out in frames 0-9 (T) or 5-9 (U) and back from 10, each play held at
-# frame 13 (RENODX_TW_PLAY_HOLD) with its pictures dumped. read.py: at frame 13 T and U alike in both signals (a restart at
-# 10 leaves only what both frames 10-13 made), the occlusion not uniform; CONTROL: a helper built with
-# CONTROL_REFLECT_FORM_NO_RESET (no restart) must show U's five frames of the whole light (U / T away from 1).
+# environment on restarts REBLUR's history of the light (rt_d3d12.hpp `form_reset`, given to both Run calls). A recording
+# played by a recorder build of the helper under REBLUR (RT_PATH_NRD) with the game's environment planted
+# (RENODX_TW_PLAY_ENVIRONMENT) and Specular Occlusion asked (RT_SPECULAR_OCCLUSION: pixels rougher than the traced ones are
+# the occlusion's), the cube taken out in frames 0-9 (T) or 5-9 (U) and back from 10, each play held at frame 13
+# (RENODX_TW_PLAY_HOLD) with its pictures dumped. read.py: at frame 13 T and U alike in both signals (a restart at 10 leaves
+# only what both frames 10-13 made), the occlusion not uniform; CONTROL: a helper built with CONTROL_REFLECT_FORM_NO_RESET
+# (no restart) must show U's five frames of the whole light (U / T away from 1). The occlusion's REBLUR runs only with the
+# cube, so it skipped frames 0-9 or 5-9, and NRD's gap rule restarts it at 10 in both builds (nrd_d3d12.hpp:224, :262-263):
+# the test proves the light's restart; the occlusion's own (a history kept across a gap) is a later row after W5.
 # -Helper / -Control: folders of a recorder build's renodx-tw-dlaa64.exe (build.ps1 with RENODX_TW_RECORDER_BUILD=1; the
 # control's also with RENODX_TW_CONTROL_DEFINES=CONTROL_REFLECT_FORM_NO_RESET) and its runtime DLLs. -Take: a recording
 # (complete.txt in it) whose add-on asks reflections and whose roughness guide has pixels past the traced ones (the

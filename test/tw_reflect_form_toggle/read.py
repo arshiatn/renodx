@@ -3,10 +3,14 @@ U of the helper (test) and of its CONTROL_REFLECT_FORM_NO_RESET build (control):
 mean T of the light's luminance (reflection) and of the occlusion (specular), and the occlusion's share of pixels below
 0.99. PASS: the test's T and U within 1e-3 in both, its occlusion below 0.99 at 0.5 % of the pixels or more (not the
 uniform 1 of a take whose every pixel is traced: night1s0's roughness guide tops out at 0.32, sea1_low's reaches 1); the
-control's light U / T at least 10 % away from 1 (its history kept across the toggle). The control's occlusion is printed,
-not judged: the split runs no REBLUR occlusion (rt_path.hlsli `nrd_occlusion` needs the cube), so a history kept across
-the toggle holds the same quantity, the whole form's, a few frames old; on a still take it cannot show (sea1_low: |T - U|
-0.044 % with the restart and without it, 12-20). python -I -B read.py <the plays' folder>"""
+control's light U / T at least 10 % away from 1 (its history kept across the toggle). What it proves is the light's
+restart (rt_d3d12.hpp `form_reset`). The occlusion's REBLUR runs only with the cube (rt_d3d12.hpp `occlusion_asked`), so
+it skipped the frames without it, and NRD restarts any REBLUR that skipped a frame (nrd_d3d12.hpp `continued` needs
+frame == last + 1, else RESTART, :224 and :262-263 [NV: NRD Include/NRDSettings.h:61-69, :193]): in the test and the
+control alike, so the control's occlusion is printed, not judged (sea1_low: |T - U| 0.044 % in both, 12-20; that rest is
+probably REBLUR's own frameIndex, nrd_d3d12.hpp:261, not proven). A check that the occlusion's history itself is
+restarted by `form_reset` (|T - U| -> 0 with a history kept across a gap) waits for W5: d7h result.md's later rows.
+python -I -B read.py <the plays' folder>"""
 import pathlib
 import struct
 import sys
