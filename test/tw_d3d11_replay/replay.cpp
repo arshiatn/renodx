@@ -1864,7 +1864,8 @@ static bool RunDraw(const auto& callback, const Data& data, const json& draw, bo
 // Attila's AO pass as addon.cpp's AO_DRAWS has it (addon.cpp is the CPU builders' file: the table stays there); the self
 // test sets its synthetic pixel shader's CRC (N5, the pre-check's one exemption).
 static ao::AmbientOcclusionDraw ao_draw = {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .upsample = __ao_upsample,
-                                           .resolve = __ao_resolve, .denoise = __ao_denoise};
+                                           .resolve = __ao_resolve, .denoise = __ao_denoise,
+                                           .frame_offset = offsetof(ShaderInjectData, ssao_frame)};
 
 // ao.draw (3.3): the runtime from the event's values, its injection from its ao.settings bytes; its targets at the
 // callback's own size (ao_pass.hpp:200-209: kept, not made again) on this device (else it drops them), kept across runs
@@ -1928,11 +1929,14 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   if (const auto value = case_value("ssao_denoise")) {
     runtime.denoise = *value != 0.f;
   }
-  // Update's rule from the rows (the shader's own, bitmask_ssao.hlsli), not from the two passes: Ray Reconstruction leaves
-  // those out with the rows on.
+  // Update's rule from the rows and the noise's code (the shader's own, bitmask_ssao.hlsli), not from the two passes: white
+  // noise (a code below 0: Ray Reconstruction at Full) goes straight into the game's target with the rows on.
   ShaderInjectData rows = {};
   std::memcpy(&rows, settings.data(), sizeof(rows));
-  runtime.own_targets = runtime.scale > 1.f || rows.ssao_temporal != 0.f || rows.ssao_denoise != 0.f;
+  runtime.temporal_row = rows.ssao_temporal != 0.f;
+  runtime.denoise_row = rows.ssao_denoise != 0.f;
+  runtime.noise = rows.ssao_frame;
+  runtime.own_targets = rows.ssao_frame >= 0.f && (runtime.scale > 1.f || runtime.temporal_row || runtime.denoise_row);
   // Another scale's targets are new ones (cleared): the dump's befores of them unused.
   const bool new_targets = runtime.scale != static_cast<float>(Value(event, "ao.scale", 1.0));
   // A chain's second run: the frame one on, the objects and counters as the first run left them (3.5).
@@ -1944,6 +1948,9 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
     // Nor its 3D size: this frame's.
     const auto render_size = twattila::frame_history::RenderSize(target_desc.Width, target_desc.Height);
     runtime.resolved_size = {event["values"].value("ao.resolved_width", render_size[0]), event["values"].value("ao.resolved_height", render_size[1])};
+    // Older dumps: this scale, no known cameras (the history's kind then from b0 / b10, as they had it).
+    runtime.resolved_scale = event["values"].value("ao.resolved_scale", runtime.scale);
+    runtime.known_frame = event["values"].value("ao.known_frame", UINT64_MAX);
   }
   runtime.settings = settings.data();
   runtime.settings_size = static_cast<UINT>(settings.size());
@@ -2031,11 +2038,11 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   out.expected_passes = {"depth_levels"};
   if (runtime.own_targets) {
     out.expected_passes.push_back("ao_bitmask");
-    if (resolved) {
-      out.expected_passes.push_back("ao_resolve");
-    }
     if (runtime.denoise) {
       out.expected_passes.push_back("ao_denoise");
+    }
+    if (resolved) {
+      out.expected_passes.push_back("ao_resolve");
     }
   }
   return out;
@@ -3442,12 +3449,13 @@ static void RunSynthetic(const Synthetic& s, int frame) {
   injection.ssao_scale = 4.f / 3.f;
   injection.ssao_resolution = 1.f;
   injection.ssao_temporal = 1.f;
-  injection.ssao_frame = static_cast<float>(frame % 64);
-  injection.ssao_edge_fix = 1.f;
+  // The tile's turn under Temporal Smoothing (ao_pass.hpp Update's code: 1 + frame % 24).
+  injection.ssao_frame = static_cast<float>(1 + frame % 24);
   auto& ao_draw_runtime = ao::internal::runtime;
   ao_draw_runtime.bitmask = true;
-  ao_draw_runtime.temporal = true;
-  ao_draw_runtime.denoise = true;
+  ao_draw_runtime.temporal = ao_draw_runtime.temporal_row = true;
+  ao_draw_runtime.denoise = ao_draw_runtime.denoise_row = true;
+  ao_draw_runtime.noise = injection.ssao_frame;
   ao_draw_runtime.scale = 4.f / 3.f;
   ao_draw_runtime.own_targets = true;
   ao_draw_runtime.settings = &injection;
