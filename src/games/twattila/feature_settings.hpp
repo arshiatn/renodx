@@ -235,7 +235,11 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .default_value = 0.f,
                                             .label = "Softness",
                                             .section = SSS_SECTION,
-                                            .tooltip = "Smooths the shadows' edges along surfaces, never across objects. Almost free.",
+                                            // Softer's PCSS form (Attila's) takes it as its least penumbra, across the light.
+                                            .tooltip = std::string("Smooths the shadows' edges along surfaces, never across objects. Almost free.")
+                                                       + (screen_space_shadows::SOFT_READS_SUN
+                                                              ? "\nWith Softer Away from the Caster on: its least softness, measured across the sun's light."
+                                                              : ""),
                                             .labels = {"Off", "1 px", "2 px", "3 px"},
                                             .is_enabled = sss_enabled,
                                         },

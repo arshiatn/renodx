@@ -1,10 +1,15 @@
 # Copyright (C) 2026 ArshiaTN
 # SPDX-License-Identifier: MIT
-"""NR11's arms (design D4 ao_noise, section 5.3): each arm of its table built as its own set of .cso files from this tree's
-Attila AO shaders, and the list arms.tsv that the harness (tools\\tw\\rt_harness ao_mode.hpp) reads. Test builds only: no
-add-on build ever sets AO_TEST_ARM.
+"""NR11's arms (design D4 ao_noise, section 5.3): each arm of its table built as its own set of .cso files from the Attila AO
+shaders of ARMS_COMMIT, the last commit whose sources carry them (AO_TEST_ARM; the shipped files keep the winners alone,
+ruling_nr11.md: N* and, under Ray Reconstruction at Full, W), and the list arms.tsv that the harness (tools\\tw\\rt_harness
+ao_mode.hpp) reads. The row "shipped" is this tree's own files.
 
-  python -I -B arms.py --out <folder> [--fxc <fxc.exe>] [--list] [--only O,N] [--controls] [--extra Nstar:new:AO_ARM_STEP_OFFSET=1,AO_ARM_CLAMP=1]
+  python -I -B arms.py --out <folder> --tree <folder> [--fxc <fxc.exe>] [--list] [--only O,N] [--controls]
+      [--extra Nstar:new:AO_ARM_STEP_OFFSET=1,AO_ARM_CLAMP=1]
+
+--tree: ARMS_COMMIT's src/games/twattila, src/shaders and test/tw_ao_denoise, which this makes there by git archive where its
+commit.txt does not name that commit and this tree's AoPixelOf, which replaces ARMS_COMMIT's there (ruling_ao2.md Z13).
 
 --list writes arms.tsv alone, with "-" for every hash that no build has made yet. Without it every arm is compiled with the
 add-on build's Release flags (CMakeLists.txt build_shader_target). An arm's passes, history, clamp, upsample and cycle all
@@ -12,20 +17,30 @@ come from its defines (arm()). --extra <name>:<form>:<defines>[:<scales>]: one m
 new = NVIDIA's, shipped = the add-on's own files. --controls: the arms that test/tw_ao_denoise/tests.cpp has beside the table's."""
 import argparse
 import hashlib
+import io
+import re
+import shutil
 import subprocess
 import sys
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GAME = ROOT / "src" / "games" / "twattila"
+ARMS_COMMIT = "8c30efa8e"
 FLAGS = ["-T", "ps_5_0", "/D", "__SHADER_TARGET_MAJOR=5", "/D", "__SHADER_TARGET_MINOR=0", "/DNDEBUG", "/Gec", "/nologo", "/O3",
          "/Qstrip_reflect", "-E", "main"]
-RAW = GAME / "ao_bitmask.ps_5_0.hlsl"
-DENOISE = GAME / "ao_denoise.ps_5_0.hlsl"
-RESOLVE = GAME / "ao_resolve.ps_5_0.hlsl"
-UPSAMPLE = GAME / "ao_upsample.ps_5_0.hlsl"
-XEGTAO = Path(__file__).resolve().parent / "ao_xegtao.ps_5_0.hlsl"
+# Under a tree's root (this one for "shipped", --tree for the arms).
+RAW = Path("src/games/twattila/ao_bitmask.ps_5_0.hlsl")
+DENOISE = Path("src/games/twattila/ao_denoise.ps_5_0.hlsl")
+RESOLVE = Path("src/games/twattila/ao_resolve.ps_5_0.hlsl")
+UPSAMPLE = Path("src/games/twattila/ao_upsample.ps_5_0.hlsl")
+XEGTAO = Path("test/tw_ao_denoise/ao_xegtao.ps_5_0.hlsl")
+SHIPPED = "shipped"
+# AoPixelOf: this tree's (with its unit) in place of ARMS_COMMIT's (make_tree).
+PIXEL_OF_FILE = Path("src/games/twattila/ao_denoise.hlsli")
+PIXEL_OF = re.compile(r"static const uint AO_SCALE_UNITS[^\n]*\n\nint2 AoPixelOf\(.*?\n\}\n", re.DOTALL)
+ARMS_PIXEL_OF = re.compile(r"int2 AoPixelOf\(.*?\n\}\n", re.DOTALL)
 
 COLUMNS = ["arm", "scales", "passes", "raw_cso", "denoise_cso", "resolve_cso", "upsample_cso", "raw_sha256", "denoise_sha256",
            "resolve_sha256", "upsample_sha256", "defines", "ssao_frame", "ssao_temporal", "ssao_denoise", "history_format",
@@ -53,9 +68,10 @@ NUMBERS = ("AO_FILTER_DEPTH", "AO_HISTORY_DEPTH", "AO_HISTORY_SHARE", "AO_HISTOR
 
 def arm(name, note, defines, scales="4/3", still=False, rr=False, blur=0):
     """One row, all of it from the defines and from how the arm runs. still: no turns, no history (Temporal Smoothing off).
-    rr: under Ray Reconstruction: the noise for it, no filter, no history."""
+    rr: under Ray Reconstruction: the noise for it, no filter, no history. The shipped files run as N* (N-L's steps, N-C's
+    clamp), W under rr."""
     switches = dict(define.split("=", 1) for define in defines)
-    new = "AO_TEST_ARM" in switches
+    new = "AO_TEST_ARM" in switches or name == SHIPPED
     for key, value in switches.items():
         if key not in ("AO_TEST_ARM", "AO_TEST_NOISE_OFFSET") and not (new and (key in NUMBERS or value in SWITCHES.get(key, ()))):
             raise ValueError(f"arm {name}: no shader of this form reads {key}={value}")
@@ -98,7 +114,8 @@ def arm(name, note, defines, scales="4/3", still=False, rr=False, blur=0):
         "ssao_denoise": int(not rr), "history_format": ("R16G16F" if new else "R16G16B16A16F") if history else "-",
         "history_size": ("full" if full_history else "ao") if history else "none",
         "history_share": (switches.get("AO_HISTORY_SHARE", "0.9f").rstrip("f") if new else "n/(n+1) up to 0.95") if history else "-",
-        "clamp": ({None: "none", "1": "filtered", "2": "unfiltered"}[switches.get("AO_ARM_CLAMP")] if new else "today's") if history else "none",
+        "clamp": ({None: "none", "1": "filtered", "2": "unfiltered"}[switches.get("AO_ARM_CLAMP", "1" if name == SHIPPED else None)] if new else "today's")
+                 if history else "none",
         "ao_upsample": int(not straight and (todays_place or not new)), "game_blur": blur, "cycle": cycle, "note": note,
         "sources": {"raw": RAW, "denoise": (XEGTAO if hilbert else DENOISE) if "denoise" in used else None,
                     "resolve": RESOLVE if "resolve" in used else None, "upsample": UPSAMPLE if "upsample" in used else None},
@@ -135,16 +152,21 @@ ARMS = [
 
 # tests.cpp's own, never NR11's.
 CONTROLS = [
-    arm("shipped", "the add-on's own files", ()),
+    arm(SHIPPED, "the add-on's own files (this tree): N* (ruling_nr11.md), W under Ray Reconstruction at Full", ()),
+    arm("Nstar", "NR11's N* as the arms built it: N-L's steps and N-C's clamp at NRD's 1.1 sigma (ruling_ao2.md Z5; the shipped files' "
+        "bytes and pictures)", NEW + ("AO_ARM_LINEAR_STEPS=1", "AO_ARM_CLAMP=1", "AO_CLAMP_SIGMAS=1.1f"), scales=EVERY_SCALE),
     arm("C-depth", "must fail: the filter without its distance test", NEW + ("AO_FILTER_DEPTH=1e9f",)),
     arm("C-sigma", "must fail: the clamp at one sigma of the filtered AO", NEW + ("AO_ARM_CLAMP=1", "AO_CLAMP_SIGMAS=1.f", "AO_CLAMP_FLOOR=0.f")),
     arm("C-weight", "must fail: N-U with any weight of the history", NEW + ("AO_ARM_TODAYS_PLACE=1", "AO_HISTORY_WEIGHT=0.f")),
     arm("C-open", "must fail: X's 3x3 closing at no edge", NEW + ("AO_ARM_HILBERT=1", "AO_ARM_OPEN_EDGES=1")),
     arm("T-white", "the tile's directions and sector numbers with white noise's step offsets", NEW + ("AO_ARM_STEP_OFFSET=3",)),
+    arm("C-floor", "must fail: Nstar's clamp (NRD's 1.1 sigma) without its floor",
+        NEW + ("AO_ARM_CLAMP=1", "AO_CLAMP_SIGMAS=1.1f", "AO_CLAMP_FLOOR=0.f"), scales=EVERY_SCALE),
 ]
 
 HEADER = """\
-# NR11's arms: one row an arm, tab-separated, the column names in the first line without '#'. Written by test\\tw_ao_denoise\\arms.py.
+# NR11's arms: one row an arm, tab-separated, the column names in the first line without '#'. Written by test\\tw_ao_denoise\\arms.py,
+# the arms from the sources of commit ARMS_COMMIT, "shipped" from the tree that wrote this list.
 # Files: <this folder>\\<arm>\\<x>_cso. '-': the arm has no such pass. A hash '-' beside a file name: not built yet.
 # scales: the game's size over the AO's (ssao_scale) the arm runs at in NR11's cells (1 Full, 4/3 3/4, 2 Half).
 # passes, in order: <shader>:<inputs>><target>@<size>. ao: width = ceil(full / scale); full: the game's size. old / new: the last frame's
@@ -172,16 +194,45 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "-"
 
 
-def build(out, fxc, arms, jobs):
+def make_tree(tree):
+    # The arms' AoPixelOf is this tree's (ruling_ao2.md Z13: whole numbers, no `precise`): the same pixels in every arm, and
+    # the math the shipped files compile to, so that "shipped" stays N* / W bit for bit (tests.cpp R).
+    shipped = (ROOT / PIXEL_OF_FILE).read_text(encoding="utf-8").replace("\r\n", "\n")
+    pixel_of = PIXEL_OF.search(shipped).group(0)
+    commit = f"{ARMS_COMMIT} AoPixelOf {hashlib.sha256(pixel_of.encode()).hexdigest()[:16]}"
+    stamp = tree / "commit.txt"
+    if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == commit:
+        return True
+    archive = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=zip", ARMS_COMMIT, "src/games/twattila", "src/shaders", "test/tw_ao_denoise"],
+                             capture_output=True)
+    if archive.returncode != 0:
+        print(f"no commit {ARMS_COMMIT} here: {archive.stderr.decode(errors='replace').strip()}")
+        return False
+    if tree.exists():
+        shutil.rmtree(tree)
+    zipfile.ZipFile(io.BytesIO(archive.stdout)).extractall(tree)
+    old = (tree / PIXEL_OF_FILE).read_text(encoding="utf-8").replace("\r\n", "\n")
+    new, count = ARMS_PIXEL_OF.subn(lambda match: pixel_of, old, count=1)
+    if count != 1:
+        print(f"{ARMS_COMMIT}'s {PIXEL_OF_FILE.as_posix()} has no AoPixelOf to replace")
+        return False
+    (tree / PIXEL_OF_FILE).write_text(new, encoding="utf-8", newline="\n")
+    stamp.write_text(commit + "\n", encoding="utf-8")
+    print(f"{tree}: the arms' sources of {commit}")
+    return True
+
+
+def build(out, fxc, arms, jobs, tree):
     compiled = {}
     wanted = []
     warnings = {}
     for row in arms:
         folder = out / row["arm"]
         folder.mkdir(parents=True, exist_ok=True)
+        root = ROOT if row["arm"] == SHIPPED else tree
         for source in row["sources"].values():
             if source:
-                wanted.append((source, row["defines"], folder / (source.name.split(".")[0] + ".cso")))
+                wanted.append((root / source, row["defines"], folder / (source.name.split(".")[0] + ".cso")))
 
     def compile_one(key):
         source, defines = key
@@ -224,6 +275,7 @@ def write_list(out, arms):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--tree", type=Path, help=f"the sources of commit {ARMS_COMMIT} (git archive: src/games/twattila, src/shaders, test/tw_ao_denoise)")
     parser.add_argument("--fxc", type=Path, default=Path(r"D:\Dev\renodx\bin\fxc.exe"))
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--only", default="")
@@ -245,8 +297,11 @@ def main():
     if only - {row["arm"] for row in arms}:
         print(f"no arm {only - {row['arm'] for row in arms}}")
         return 1
-    if not arguments.list and not build(arguments.out, arguments.fxc, [row for row in arms if not only or row["arm"] in only],
-                                        arguments.jobs):
+    built = [row for row in arms if not only or row["arm"] in only]
+    if not arguments.list and any(row["arm"] != SHIPPED for row in built) and (arguments.tree is None or not make_tree(arguments.tree)):
+        print(f"the arms build from --tree: commit {ARMS_COMMIT}'s sources")
+        return 1
+    if not arguments.list and not build(arguments.out, arguments.fxc, built, arguments.jobs, arguments.tree):
         return 1
     write_list(arguments.out, arms)
     return 0
