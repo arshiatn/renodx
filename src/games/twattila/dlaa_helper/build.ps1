@@ -58,9 +58,9 @@ $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
 $regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp") } else { @() }
 # The 32-bit motion's copy into R32G32_FLOAT (motion_xy.hpp): DXIL for the D3D12 consumers, DXBC (bin\fxc.exe) for DLSS's
 # D3D11 device.
-Dxc -nologo -T cs_6_0 -E main -O3 -D MOTION_XY_ROOT -Fh "$out\motion_xy.h" -Vn MOTION_XY "$PSScriptRoot\motion_xy.cs_5_0.hlsl"
-& "$root\bin\fxc.exe" /nologo /T cs_5_0 /E main /O3 /Fh "$out\motion_xy_11.h" /Vn MOTION_XY_11 "$PSScriptRoot\motion_xy.cs_5_0.hlsl" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "fxc failed (exit $LASTEXITCODE): motion_xy.cs_5_0.hlsl" }
+Dxc -nologo -T cs_6_0 -E main -O3 -D MOTION_XY_ROOT -Fh "$out\motion_xy.h" -Vn MOTION_XY "$PSScriptRoot\motion_xy.hlsl"
+& "$root\bin\fxc.exe" /nologo /T cs_5_0 /E main /O3 /Fh "$out\motion_xy_11.h" /Vn MOTION_XY_11 "$PSScriptRoot\motion_xy.hlsl"
+if ($LASTEXITCODE -ne 0) { throw "fxc failed (exit $LASTEXITCODE): motion_xy.hlsl" }
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_trace.h" -Vn RT_TRACE "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_trace_omm.h" -Vn RT_TRACE_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 # NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, the add-on's default): rt_trace's NRD hit-distance route in builds of their

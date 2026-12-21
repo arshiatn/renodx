@@ -173,7 +173,9 @@ class Nrd12 {
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
   // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, RG32F or RGBA32F with xy [NV: NRDDescs.h
   // IN_MV "RG16f+"], viewed in its own format; the rect's pixels to where each pixel
-  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's.
+  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's. NRD reads
+  // its z too (float3, times motionVectorScale.z = 0 here): an RGBA32F one's z must stay finite (the add-on's typed store
+  // pads it with y, which aa_dlaa_prepare keeps finite).
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
   // NRDSample.cpp:3893]).
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, bool restart, uint32_t width, uint32_t height,

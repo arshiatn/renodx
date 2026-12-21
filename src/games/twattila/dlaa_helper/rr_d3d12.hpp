@@ -25,6 +25,7 @@
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
+#include "../../../utils/format.hpp"
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./ngx_mode.hpp"
@@ -176,7 +177,7 @@ class RayReconstruction12 {
         return not_opened();
       }
     }
-    if (!motion_xy_.Open(device_.Get(), inputs_[MOTION].Get())) return not_opened();
+    motion_xy_.Open(device_.Get(), inputs_[MOTION].Get());
     if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) return not_opened();
     if (hit_distance != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(hit_distance), IID_PPV_ARGS(hit_distance_.GetAddressOf()));
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
@@ -227,6 +228,7 @@ class RayReconstruction12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
     NVSDK_NGX_D3D12_ReleaseFeature(feature_);
     feature_ = nullptr;
+    motion_xy_.Release();
   }
 
   // What a feature is created for: the render size, the output size, the preset.
@@ -306,6 +308,7 @@ class RayReconstruction12 {
     if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot->allocator.Get(), nullptr);
     if (FAILED(list_reset)) return Fail(std::format("Ray Reconstruction: D3D12 stopped (its list's reset 0x{:08X})", static_cast<uint32_t>(list_reset)));
     const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
+    std::string created;  // the creation's line (logged with the motion NVIDIA gets, below)
     if (feature_ == nullptr || created_ != key) {
       if (feature_ != nullptr) {
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) {
@@ -363,11 +366,7 @@ class RayReconstruction12 {
       }
       created_ = key;
       first_frame_ = true;
-      // The motion as NVIDIA gets it (R-2396: the Motion Vector Precision test reads it).
-      std::ostringstream inputs;
-      inputs << "motion " << motion_xy_.Motion()->GetDesc().Format << ", depth " << inputs_[DEPTH]->GetDesc().Format;
-      reshade::log::message(reshade::log::level::info,
-                            std::format("[TW DLAA helper] Ray Reconstruction created: {}; inputs: {}.", described, inputs.str()).c_str());
+      created = described;
     }
     // D-17 F0 (R-684, tests only, no row): RENODX_TW_TEST_RR_NO_HIT_DISTANCE passes no specular hit distance (RR
     // without a reflection input on any build); RENODX_TW_TEST_RR_SPECULAR_MV passes the colour-before input (RGBA16F)
@@ -392,10 +391,19 @@ class RayReconstruction12 {
     constexpr size_t MAX_BARRIERS = size_t{INPUT_COUNT} + 1 + EXTRA_INPUTS;
     std::array<D3D12_RESOURCE_BARRIER, MAX_BARRIERS> barriers;
     UINT barrier_count = 0;
+    // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
+    ID3D12Resource* motion = motion_xy_.Record(list, request.width, request.height);
+    if (!created.empty()) {
+      // R-2396: the Motion Vector Precision test reads the formats.
+      std::ostringstream inputs;
+      inputs << "motion " << motion->GetDesc().Format << ", depth " << inputs_[DEPTH]->GetDesc().Format;
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[TW DLAA helper] Ray Reconstruction created: {}; inputs: {}.", created, inputs.str()).c_str());
+    }
     for (size_t index = 0; index < MAX_BARRIERS; ++index) {
       ID3D12Resource* resource = hit_distance;
       if (index < INPUT_COUNT) {
-        resource = (index == MOTION) ? motion_xy_.Motion() : inputs_[index].Get();
+        resource = ((index == MOTION) ? motion : inputs_[index].Get());
       } else if (index > INPUT_COUNT) {
         resource = extra[index - INPUT_COUNT - 1];
       }
@@ -410,7 +418,6 @@ class RayReconstruction12 {
           },
       };
     }
-    motion_xy_.Record(list);
     list->ResourceBarrier(barrier_count, barriers.data());
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;
@@ -426,7 +433,7 @@ class RayReconstruction12 {
         .pInColor = inputs_[COLOR].Get(),
         .pInOutput = inputs_[OUTPUT].Get(),
         .pInDepth = inputs_[DEPTH].Get(),
-        .pInMotionVectors = motion_xy_.Motion(),
+        .pInMotionVectors = motion,
         .InJitterOffsetX = request.jitter_x,
         .InJitterOffsetY = request.jitter_y,
         .InRenderSubrectDimensions = {.Width = request.width, .Height = request.height},

@@ -961,7 +961,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11Texture2D> motion;
-  twattila::dlaa_helper::MotionXy11 motion_xy;  // `motion` as DLSS takes it: its R32G32_FLOAT copy where it is shared as R32G32B32A32_FLOAT
+  twattila::dlaa_helper::MotionXy11 motion_xy;  // `motion` as DLSS takes it: an R32G32_FLOAT copy of a shared R32G32B32A32_FLOAT
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11Texture2D> exposure;  // Shared::dlss_exposure_texture (null: none)
   ComPtr<ID3D11Fence> fence;
@@ -1605,6 +1605,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (release_feature) {
       backend.Reset();
       super_resolution_ran = false;
+      motion_xy.Release();
       feature_released = std::format(", {} / {} after NGX's release", video_memory_mb(), private_mb());
     }
     context->ClearState();
@@ -2390,10 +2391,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return SUCCEEDED(device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(texture->GetAddressOf())));
       };
       if (!std::exchange(super_resolution_opened, true)) {
-        if (!(open(shared->color, &color) && open(shared->depth, &depth) && open(shared->motion, &motion)
-              && motion_xy.Open(device1.Get(), motion.Get()) && open(shared->output, &output))) {
+        if (!(open(shared->color, &color) && open(shared->depth, &depth) && open(shared->motion, &motion) && open(shared->output, &output))) {
           output.Reset();
         }
+        motion_xy.Open(device1.Get(), motion.Get());
         if (version >= 36 && shared->dlss_exposure_texture != 0) {
           open(shared->dlss_exposure_texture, &exposure);
         }
@@ -2414,11 +2415,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
       context4->Wait(fence.Get(), shared->value);
       if (output) {
-        motion_xy.Record(context.Get());
+        // After the wait (the add-on's motion written): the copy's render rect (motion_xy.hpp), then DLSS.
+        ID3D11Texture2D* motion_vectors = motion_xy.Record(context.Get(), shared->width, shared->height);
         evaluated = backend.Evaluate(context.Get(), {
                                                         .color = color.Get(),
                                                         .depth = depth.Get(),
-                                                        .motion_vectors = motion_xy.Motion(),
+                                                        .motion_vectors = motion_vectors,
                                                         .output = output.Get(),
                                                         .width = shared->width,
                                                         .height = shared->height,

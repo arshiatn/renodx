@@ -370,13 +370,14 @@ class FrameGeneration12 {
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
         || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
-        || !motion_xy_.Open(device_.Get(), motion_.Get()) || !own_motion_xy_.Open(device_.Get(), own_motion_.Get())
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
       window_.Hide();
       return false;
     }
+    motion_xy_.Open(device_.Get(), motion_.Get());
+    own_motion_xy_.Open(device_.Get(), own_motion_.Get());
     const D3D12_RESOURCE_DESC frame_desc = frame_->GetDesc();
     width_ = static_cast<UINT>(frame_desc.Width);
     height_ = frame_desc.Height;
@@ -591,10 +592,12 @@ class FrameGeneration12 {
     };
     slot.list->ResourceBarrier((tinted ? 4u : 3u), barriers.data());
     if (inputs) {
-      const MotionXy& motion_xy = (own_motion ? own_motion_xy_ : motion_xy_);
-      motion_xy.Record(slot.list.Get());
+      // The whole motion copied (motion_xy.hpp): DLSS-G reads the tagged extent [NV: ProgrammingGuideDLSS_G.md :710], but
+      // Streamline's copy of an eOnlyValidNow input is not documented to stay inside it, and no test here runs it (a window).
+      MotionXy& motion_xy = (own_motion ? own_motion_xy_ : motion_xy_);
       sl::Resource depth = {sl::ResourceType::eTex2d, depth_.Get(), D3D12_RESOURCE_STATE_COMMON};
-      sl::Resource motion = {sl::ResourceType::eTex2d, motion_xy.Motion(), D3D12_RESOURCE_STATE_COMMON};
+      sl::Resource motion = {sl::ResourceType::eTex2d, motion_xy.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE),
+                             D3D12_RESOURCE_STATE_COMMON};
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
@@ -676,6 +679,8 @@ class FrameGeneration12 {
   // left the helper silent at the first Ray Reconstruction + ray tracing start after it (ATN's log, 2026-11-01).
   void FreeResources() {
     StopGenerating();
+    motion_xy_.Release();
+    own_motion_xy_.Release();
     if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
     chain_.Reset();
     // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
