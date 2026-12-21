@@ -9,7 +9,8 @@
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test, node_clears_test and soldier_pool_test with the DLL, battle_core_test, model_lods_test,
 # trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test
-# and soldier_id_test on their own;
+# and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
+# (-TestOut's control folder);
 # elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
 # node_clears_test and soldier_pool_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
@@ -181,7 +182,7 @@ foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_cor
                         'list_warm_test', 'unit_copy_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
                         'battle_step_test',
                         'node_clears_test',
-                        'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test')) {
+                        'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
   $test_flags = if ($name -eq 'tweaks_test') { $flags -replace '^/MT$', '/MD' } else { $flags }
@@ -199,6 +200,11 @@ foreach ($name in @('list_warm_test', 'unit_copy_test')) {
   & $clang @flags "$PSScriptRoot\tests\$name.cpp" "/Fe$TestOut\${name}_o2.exe" /link kernel32.lib
   if ($LASTEXITCODE -ne 0) { throw "${name}_o2.exe failed to build (clang-cl exit $LASTEXITCODE)" }
 }
+# failed_check_test's control: the DLL with the C library's own assert and ends (CONTROL_CHECK_BOX), its PDB beside it.
+New-Item -ItemType Directory -Force "$TestOut\control" | Out-Null
+& $clang @flags /LD /Z7 '-DCONTROL_CHECK_BOX' "$PSScriptRoot\main.cpp" "/Fo$TestOut\control\renodx_attila64.obj" `
+  "/Fe$TestOut\control\renodx_attila64.dll" /link kernel32.lib /DEBUG /OPT:REF /OPT:ICF
+if ($LASTEXITCODE -ne 0) { throw "failed_check_test's control DLL failed to build (clang-cl exit $LASTEXITCODE)" }
 # -Bench: the contact bench's exes too (battle_step_test.cpp built with CONTACT_BENCH), with the DLL's flags: the screen
 # pass's (distances and parts at run time), then one per confirm cell (the shipped distances; the cell's parts, C3 the
 # parts that ship). None is run here: the bench's runner times them alone on a quiet PC.
@@ -253,6 +259,10 @@ $failures += $LASTEXITCODE
 # soldiers, 16 threads, 600 frames), its key on the CPU against its key in a shader (WARP), and its test arm's file in
 # -TestOut.
 & "$TestOut\soldier_id_test.exe"
+$failures += $LASTEXITCODE
+# A failed check of the DLL's and its C library's ends: the log line, the dump, the exit code, the end in time and no
+# window, in child processes on a desktop of the test's own; the control's box is seen there, never on the screen.
+& "$TestOut\failed_check_test.exe" "$Out\renodx_attila64.dll" "$TestOut\control\renodx_attila64.dll"
 $failures += $LASTEXITCODE
 # The square root step is the game code row's last write and nothing is put back after it (main.cpp): no line behind
 # it may refuse that row, or its sites would stay written with the row out.
