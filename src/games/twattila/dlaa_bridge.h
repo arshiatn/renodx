@@ -522,7 +522,7 @@ struct Shared {
   uint32_t generation = 0;  // a new set of textures to open (size changed)
   uint64_t color = 0;       // RGBA16F: this frame, linear (in)
   uint64_t depth = 0;       // R32F (a test switch's R16F): the scene's depth, 0 near (in)
-  uint64_t motion = 0;      // RG16F or RG32F (the resource's): pixels to where each pixel was last frame (in)
+  uint64_t motion = 0;      // RG16F, RG32F or RGBA32F with xy (the resource's): pixels to where each pixel was last frame (in)
   uint64_t output = 0;      // RGBA16F (out)
   uint64_t fence = 0;       // the inputs are written at `value`; the helper signals `value` + 1
   uint64_t value = 0;
