@@ -1244,6 +1244,7 @@
 - [x] 12-21 23:4x: R-1864: Disk D: done: 215.7 GB of identical copies are now links to one read-only original each, nothing lost, checked by hash. The older recordings on the delete list stay for now: the space is enough and two of them are in use. Disk C: still running. Owner: coord.
 - [x] 12-21 23:4x: R-1551: The 64 bytes a thread design: only after the shared byte step is merged and only while our own clear runs; then its bench decides. Waking fewer workers is dropped: by its own estimate it can not reach its bar. Owner: coord.
 - [x] 12-21 23:5x: R-2228: The blind judge kept version b; good parts of the other one are being carried over, then it is ready to merge.; R-2211: Fold table: same power and floor in both versions on 761 of 764 rows; the three ocean rows take the game's own 0.15 like its other sea shaders. Owner: coord.
+- [x] 12-21 23:5x: R-1678: Fixed in code (torch_cut_1221, 36bf0725a): the list holds 32,768 lights instead of 8,192; on eight logs of real battles 0 torches are missing, the old limit fails the test with exactly the 1,384 lost ones; about 0.015 ms more processor time. Two small leftovers, then one review. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
