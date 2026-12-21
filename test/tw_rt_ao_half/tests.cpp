@@ -4,22 +4,38 @@
 // (rtxpt_ao.hpp).
 // Bar: every texel of the filtered, history and final image equals the reference, or is one 8-bit step apart where the
 // reference's value before rounding lies within 1e-4 of the half step. 0 exceptions. The set of the history a run only
-// reads must stay as it was.
-// Plays, 13 frames each, 3840 x 2160 then 2227 x 1253 (half 1114 x 627):
+// reads must stay as it was. On the graphics card (T-1 and T-2 in one run) the half step is 0.1 step wide on each side:
+// Direct3D lets a float become a UNORM with 0.6 ULP (D3D11.3 functional spec 3.2.3.6), and `camera` takes `turned`'s range
+// too: a division may be off by an ULP there (3.1.3.1). Both named before any run on a card.
+// The log counts the texels that needed more than the brief's 1e-4. With 1e-4 and no range in `camera`, the software
+// device (used until 12-22) had 0 texels past the bar in all three plays.
+// Not RTXPT's own, so not shown by a difference here:
+//   [OURS-9a] the depth expected at the last place is the static world's: RTXPT's motion.z holds the object's own motion
+//             (IntroPathTracer.hlsl:412-414), in `motion` the reference gets ours.
+//   [OURS-9b] the camera-only motion of `camera` and `turned`: RTXPT always reads its motion texture.
+//   [OURS-10] every frame without history but a play's first: RTXPT's AO has no such rule (its depth test alone decides).
+//   Left out: RTXPT's min with the material's AO (AOTemporalUpscale.hlsl:166-172), which the game does not have.
+// Not covered: the trace pass (it writes ao_view_z), the barriers, the registers of the textures (bound by name; the
+// constants stand in the helper's own order), the rule's UINT32_MAX term (a restored scene's frame 0).
+// Plays, 15 frames each, 3840 x 2160 then 2227 x 1253 (half 1114 x 627):
 //   camera  no motion texture: a camera stepping sideways and up with a new jitter each frame, at 2227 x 1253 turned by 90
 //           degrees. Exact in float32: places on a grid of 1/2048 of the screen, depths and steps that divide without a rest.
 //   motion  the motion texture (1/16 pixel steps, some off the screen or on its very edge), a turned camera that rolls and
 //           moves forward.
 //   turned  no motion texture, the same camera: its last places are not exact in float32, so the bar takes
-//           the reference's range over a last place moved by up to 1/512 pixel [OURS: the brief's bar names no such play].
+//           the reference's range over a last place moved by up to 1/256 pixel [OURS: the brief's bar names no such play]. A float32 copy of
+//           the formula was off by 1/467 pixel at worst over these frames (a2_tests_check, 12-22).
 // Each scene: a ragged sky, a floor in terraces, a step edge, posts 1 to 3 pixels wide, a patch whose depth
 // changes from pixel to pixel, one whose depth changes from frame to frame (some within 10%, some not); 1-ray AO (0 or 1)
-// and any 8-bit AO in turn. No history on: the first frame, Ray Reconstruction turned on, a gap in the frames, a new size, a
-// camera that is not rigid and the frame after it.
-// Setup check: no depth test within 1e-5 (relative) of its threshold, or the scene is void.
+// and any 8-bit AO in turn. No history on: the first frame, Ray Reconstruction turned on or off, a gap in the frames, a new
+// size, a camera that is not rigid and the frame after it.
+// Two of the patch's depths lie 1.0513 apart: within 5% of the farther one (RTXPT's device-depth test seen in view z), past
+// 5% of the nearer one.
+// Setup checks: no depth test within 1e-5 (relative) of its threshold; values at 1/10, 1/6, 3/10, 1/2, 7/10, 5/6 and 9/10 of
+// a step (T-2's list) in the final images; else the scene is void.
 // CONTROLS, each must fail the bar somewhere, or the test is void: MUTANTS below, the history taken on each frame that must
 // have none, the two sets never swapped.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>
+// rt_ao_half.exe <repository> <folder of dxcompiler.dll and dxil.dll>
 #include <d3d12.h>
 #include <d3d12shader.h>
 #include <dxcapi.h>
@@ -37,7 +53,9 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -88,9 +106,11 @@ using rtxpt_ao::Size;
 
 constexpr Size SCREEN = {.width = 3840, .height = 2160};
 constexpr Size ODD = {.width = 2227, .height = 1253};
-constexpr double TIE = 1e-4;           // 8-bit steps from the half step
+constexpr double TIE = 0.1;  // 8-bit steps from the half step
+constexpr double TIE_BRIEF = 1e-4;
 constexpr double LEAST_MARGIN = 1e-5;  // relative
-constexpr double PLACE_ERROR = 1.0 / 512.0;
+constexpr double PLACE_ERROR = 1.0 / 256.0;
+constexpr std::array<double, 7> STEP_PARTS = {1.0 / 10.0, 1.0 / 6.0, 3.0 / 10.0, 1.0 / 2.0, 7.0 / 10.0, 5.0 / 6.0, 9.0 / 10.0};
 constexpr float NOT_RIGID_SCALE = 2.f;  // a camera's depth row that is not of unit length
 
 enum class Play {
@@ -105,10 +125,10 @@ struct Frame {
   Size size;
   bool reconstructed = false;
   bool rigid = true;
-  bool history = false;  // RTXPT's and the design's 4.5, by hand
+  bool history = false;  // the design's 4.5 by hand: NRD-Sample's reset on a switch, not RTXPT's [OURS-10]
   const char* what = "";
 };
-constexpr std::array<Frame, 13> FRAMES = {{
+constexpr std::array<Frame, 15> FRAMES = {{
     {.number = 100, .size = SCREEN, .history = false, .what = "the first frame"},
     {.number = 101, .size = SCREEN, .history = true, .what = "the next"},
     {.number = 102, .size = SCREEN, .history = true, .what = "the next"},
@@ -122,7 +142,11 @@ constexpr std::array<Frame, 13> FRAMES = {{
     {.number = 111, .size = ODD, .reconstructed = true, .rigid = false, .history = false, .what = "a camera not rigid"},
     {.number = 112, .size = ODD, .reconstructed = true, .history = false, .what = "after a camera not rigid"},
     {.number = 113, .size = ODD, .reconstructed = true, .history = true, .what = "the next"},
+    {.number = 114, .size = ODD, .history = false, .what = "Ray Reconstruction turned off"},
+    {.number = 115, .size = ODD, .history = true, .what = "the next"},
 }};
+
+constexpr size_t FIRST_ODD = 7;  // where the controls start (the smaller size; its last half texels stand past the edge)
 
 struct Edit {
   const char* file;
@@ -133,7 +157,6 @@ struct Mutant {
   const char* name;
   std::vector<Edit> edits;
   Play first_play = Play::CAMERA;  // the plays before it are left out: they do not reach what it breaks
-  size_t first_frame = 0;          // FRAMES' first one for it, one without history
 };
 const std::vector<Edit> JITTER_KEPT = {
     {"rt_ao_filter.hlsl", "registers[0] - (dot(registers[0].xyz, forward) / dot(forward, forward)) * registers[3]", "registers[0]"},
@@ -150,12 +173,18 @@ const std::vector<Mutant> MUTANTS = {
     {"the jitter kept in the motion", JITTER_KEPT},
     {"the jitter kept in the motion, `turned` alone (its range must not hide it)", JITTER_KEPT, Play::TURNED},
     {"P(h) not clamped",
-     {{"rt_ao_half.hlsli", "min(texel * 2u + uint2(texel.y & 1u, texel.x & 1u), uint2(width, height) - 1u)", "(texel * 2u + uint2(texel.y & 1u, texel.x & 1u))"}},
-     Play::CAMERA,
-     7},  // the odd size: its last half texels stand past the edge
+     {{"rt_ao_half.hlsli", "min(texel * 2u + uint2(texel.y & 1u, texel.x & 1u), uint2(width, height) - 1u)", "(texel * 2u + uint2(texel.y & 1u, texel.x & 1u))"}}},
     {"the history written by the wrong pixel", {{"rt_ao_filter.hlsl", "all(id.xy == HalfToFull(id.xy / 2u))", "all((id.xy & 1u) == 0u)"}}},
     {"the 10% test left out", {{"rt_ao_filter.hlsl", "abs(expected - last_z) / max(abs(expected), 1e-4f) < 0.1f", "true"}}},
-    // Beyond the brief's eight: the branches the scenes must reach.
+    // Beyond the brief's eight: the 5% as a share of the wrong depth, a little too wide; the helper's constants in another
+    // order; the branches the scenes must reach.
+    {"the 4 x 4 filter's 5% of the centre's z", {{"rt_ao_filter.hlsl", "abs(z - centre) < 0.05f * z", "abs(z - centre) < 0.05f * centre"}}, Play::MOTION},
+    {"the upscale's 5% of the pixel's z", {{"rt_ao_filter.hlsl", "abs(sample_z - z) < 0.05f * sample_z", "abs(sample_z - z) < 0.05f * z"}}, Play::MOTION},
+    {"the 4 x 4 filter's depth test 0.052", {{"rt_ao_filter.hlsl", "abs(z - centre) < 0.05f * z", "abs(z - centre) < 0.052f * z"}}, Play::MOTION},
+    {"the 4 x 4 filter's depth test 0.06", {{"rt_ao_filter.hlsl", "abs(z - centre) < 0.05f * z", "abs(z - centre) < 0.06f * z"}}, Play::MOTION},
+    {"the upscale's depth test 0.052", {{"rt_ao_filter.hlsl", "abs(sample_z - z) < 0.05f * sample_z", "abs(sample_z - z) < 0.052f * sample_z"}}, Play::MOTION},
+    {"the upscale's depth test 0.06", {{"rt_ao_filter.hlsl", "abs(sample_z - z) < 0.05f * sample_z", "abs(sample_z - z) < 0.06f * sample_z"}}, Play::MOTION},
+    {"half_width and half_height swapped", {{"rt_ao_half.hlsli", "  uint half_width;\n  uint half_height;\n", "  uint half_height;\n  uint half_width;\n"}}},
     {"no texel within 5%: 0", {{"rt_ao_filter.hlsl", ": ao_filtered[uint2(clamp(base, 0, half_last))]", ": 0.f"}}},
     {"the history taken off the screen", {{"rt_ao_filter.hlsl", " && all(last_pixel >= 0.f) && all(last_pixel < float2(width, height))", ""}}},
     {"the expected depth by this frame's camera", {{"rt_ao_filter.hlsl", "ClipOf(position.xyz, ao_previous_view_projection).w", "ClipOf(position.xyz, view_projection).w"}}, Play::MOTION},
@@ -260,7 +289,7 @@ Scene SceneOf(Play play, const Frame& frame, const std::array<float, 16>& last_r
                            .depth = std::vector<double>(pixels),
                            .motion = std::vector<rtxpt_ao::Motion>(pixels),
                            .history = frame.history,
-                           .place_error = ((play == Play::TURNED) ? PLACE_ERROR : 0.0)},
+                           .place_error = ((play != Play::MOTION) ? PLACE_ERROR : 0.0)},
                  .positions = std::vector<std::array<float, 4>>(pixels),
                  .motion = std::vector<std::array<float, 2>>(pixels),
                  .registers = camera.Registers()};
@@ -325,7 +354,7 @@ Scene SceneOf(Play play, const Frame& frame, const std::array<float, 16>& last_r
         if (post) {
           z = 3.17;
         } else if (patch) {
-          z = 4.13 * (1.0 + ((Hash(x, y, 1) % 5) * 0.0367));
+          z = 4.13 * std::pow(1.0513, Hash(x, y, 1) % 5);
         } else if (changing) {
           z = 7.29 * (1.0 + (((x / 40) % 3) * 0.171)) * (1.0 + ((frame.number & 1) * (0.0713 + (((y / 40) % 2) * 0.0531))));
         } else if (u > 0.7 && v > 0.3 && v < 0.8) {
@@ -422,6 +451,7 @@ class Files : public IDxcIncludeHandler {
     std::ifstream file(name, std::ios::binary);
     if (!file) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::erase(text, '\r');  // an edit may span lines
     const std::wstring path = name;
     for (size_t index = 0; index < edits_.size(); ++index) {
       const Edit& edit = edits_[index];
@@ -465,16 +495,18 @@ struct Pass {
 
 struct Verdict {
   bool ran = false;
-  uint64_t bad = 0;   // texels past the bar
-  uint64_t ties = 0;  // texels a step apart at a half step (or within the last place's range)
-  std::string first;  // the first texel past the bar
+  uint64_t bad = 0;                                       // texels past the bar
+  uint64_t ties = 0;                                      // texels a step apart at a half step (or within the last place's range)
+  uint64_t loose = 0;                                     // those that need more than TIE_BRIEF
+  std::string first;                                      // the first texel past the bar
+  std::array<uint64_t, STEP_PARTS.size()> at_parts = {};  // texels whose value stands at STEP_PARTS
 };
 
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <dxc folder>\n");
+    std::printf("usage: rt_ao_half.exe <repository> <dxc folder>\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -631,7 +663,8 @@ int main(int argc, char** argv) {
     return pass;
   };
 
-  // One dispatch over `size`: every binding of the pass by its name (an array's textures in order), the constants by theirs.
+  // One dispatch over `size`: every binding of the pass by its name (an array's textures in order); a constant buffer whole
+  // where `constants` has its name, as the helper writes it, else its variables by theirs.
   const auto dispatch = [&](const Pass& pass, const Size& size, const std::map<std::string, std::vector<ID3D12Resource*>>& bound,
                             const std::map<std::string, std::pair<const void*, size_t>>& constants) {
     ComPtr<ID3D12DescriptorHeap> heap;
@@ -649,6 +682,13 @@ int main(int argc, char** argv) {
         uint8_t* mapped = nullptr;
         values->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
         std::memset(mapped, 0, bytes);
+        if (const auto whole = constants.find(bind.Name); whole != constants.end()) {
+          if (whole->second.second != cbuffer_desc.Size) {
+            std::printf("%s: %u bytes in the shader, %zu in the helper\n", bind.Name, cbuffer_desc.Size, whole->second.second);
+            return false;
+          }
+          std::memcpy(mapped, whole->second.first, whole->second.second);
+        }
         for (const auto& [name, value] : constants) {
           D3D12_SHADER_VARIABLE_DESC variable = {};
           if (SUCCEEDED(cbuffer->GetVariableByName(name.c_str())->GetDesc(&variable))) {
@@ -686,12 +726,13 @@ int main(int argc, char** argv) {
   };
 
   // A tested image against the reference's.
-  const auto judge = [](const std::vector<uint8_t>& tested, const rtxpt_ao::Image& image, int width, Verdict* verdict) {
+  const auto judge = [&](const std::vector<uint8_t>& tested, const rtxpt_ao::Image& image, int width, Verdict* verdict) {
     for (size_t texel = 0; texel < tested.size(); ++texel) {
       if (tested[texel] == image.texels[texel]) continue;
       if (image.least[texel] <= image.most[texel] && tested[texel] >= rtxpt_ao::Unorm8(image.least[texel] - TIE)
           && tested[texel] <= rtxpt_ao::Unorm8(image.most[texel] + TIE)) {
         ++verdict->ties;
+        verdict->loose += (tested[texel] < rtxpt_ao::Unorm8(image.least[texel] - TIE_BRIEF) || tested[texel] > rtxpt_ao::Unorm8(image.most[texel] + TIE_BRIEF)) ? 1 : 0;
       } else {
         if (verdict->bad == 0) {
           verdict->first = std::format("({}, {}): {}, the reference {} to {}", texel % width, texel / width, tested[texel], image.least[texel], image.most[texel]);
@@ -744,7 +785,8 @@ int main(int argc, char** argv) {
         }
         state.last_depth = half_depth;
       }
-      bridge::Shared shared = {};
+      const auto shared_block = std::make_unique<bridge::Shared>();  // near 1 MB: on the stack no room is left for the driver
+      bridge::Shared& shared = *shared_block;
       shared.rt_width = size.width;
       shared.rt_height = size.height;
       shared.rt_flags = bridge::RT_AMBIENT_OCCLUSION | (frame.reconstructed ? bridge::RT_RECONSTRUCTED : 0u);
@@ -775,10 +817,7 @@ int main(int argc, char** argv) {
           {"width", {&size.width, 4}},
           {"height", {&size.height, 4}},
           {"view_projection", {scene.registers.data(), 64}},
-          {"ao_previous_view_projection", {words.data(), 64}},
-          {"half_width", {&words[16], 4}},
-          {"half_height", {&words[17], 4}},
-          {"ao_form", {&words[18], 4}},
+          {"AoHalf", {words.data(), sizeof(words)}},
       };
       ok = ok && dispatch(passes[0], half, bound, constants) && dispatch(passes[1], size, bound, constants);
       std::vector<uint8_t> filtered_texels(half_texels);
@@ -793,6 +832,11 @@ int main(int argc, char** argv) {
       judge(filtered_texels, rtxpt_ao::Spatial(scene.input, &margin), half.width, &spatial);
       // The upscale from the tested filtered image, the next frame from the tested history: a tie is judged once.
       const rtxpt_ao::Accumulated accumulated = rtxpt_ao::Temporal(scene.input, filtered_texels, &state, &margin);
+      for (const double value : accumulated.ambient.least) {
+        for (size_t part = 0; part < STEP_PARTS.size(); ++part) {
+          if (std::abs(value - std::floor(value) - STEP_PARTS[part]) < TIE_BRIEF) ++total.at_parts[part];
+        }
+      }
       Verdict final_image;
       judge(ambient_texels, accumulated.ambient, size.width, &final_image);
       Verdict kept;
@@ -809,6 +853,7 @@ int main(int argc, char** argv) {
       }
       total.bad += spatial.bad + final_image.bad + kept.bad;
       total.ties += spatial.ties + final_image.ties + kept.ties;
+      total.loose += spatial.loose + final_image.loose + kept.loose;
       if (speak || total.bad != 0) {
         std::printf("  %s %u (%s, %d x %d, %s): past the bar: filtered %llu, final %llu, history %llu; at a half step %llu, %llu, %llu; margin %.1e\n",
                     PLAY_NAMES[static_cast<size_t>(play)], frame.number, frame.what, size.width, size.height, frame.history ? "history" : "no history",
@@ -834,12 +879,17 @@ int main(int argc, char** argv) {
   const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
   std::array<Pass, 2> passes;
   CHECK(build({}, &passes));
+  std::printf("the half step is %g of a step wide on each side\n", TIE);
   bool pass = true;
   for (const Play play : {Play::CAMERA, Play::MOTION, Play::TURNED}) {
     const Verdict verdict = run_play(play, passes, {}, true);
     CHECK(verdict.ran);
-    std::printf("%s %s: %llu texels past the bar, %llu a step apart at a half step (%.0f s)\n", (verdict.bad == 0) ? "PASS" : "FAIL",
-                PLAY_NAMES[static_cast<size_t>(play)], verdict.bad, verdict.ties, seconds());
+    std::printf("%s %s: %llu texels past the bar, %llu a step apart at a half step, %llu of them past 1e-4 (%.0f s)\n", (verdict.bad == 0) ? "PASS" : "FAIL",
+                PLAY_NAMES[static_cast<size_t>(play)], verdict.bad, verdict.ties, verdict.loose, seconds());
+    std::printf("  final values at 1/10, 1/6, 3/10, 1/2, 7/10, 5/6, 9/10 of a step:");
+    for (const uint64_t count : verdict.at_parts) std::printf(" %llu", count);
+    std::printf("\n");
+    CHECK(play != Play::MOTION || verdict.bad != 0 || std::ranges::min(verdict.at_parts) != 0);
     pass = pass && verdict.bad == 0;
   }
 
@@ -865,7 +915,7 @@ int main(int argc, char** argv) {
       std::printf("VOID: %s: its lines are not in the shader once\n", mutant.name);
       return 1;
     }
-    CHECK(control(mutant.name, mutant_passes, mutant.first_play, {.first_frame = mutant.first_frame}));
+    CHECK(control(mutant.name, mutant_passes, mutant.first_play, {.first_frame = FIRST_ODD}));
   }
   size_t before = 0;  // the last frame without history: nothing before it reaches the control's
   for (size_t index = 0; index < FRAMES.size(); ++index) {
@@ -874,7 +924,7 @@ int main(int argc, char** argv) {
       before = index;
     }
   }
-  CHECK(control("the history's sets never swapped", passes, Play::CAMERA, {.parity_kept = true}));
+  CHECK(control("the history's sets never swapped", passes, Play::CAMERA, {.first_frame = FIRST_ODD, .parity_kept = true}));
   std::printf("peak private memory %.2f GB, %.0f s\n", tw_test::PrivateGb(true), seconds());
   std::printf("%s\n", !pass ? "RT AO HALF: FAIL" : (controls ? "RT AO HALF: PASS (every control fails)" : "RT AO HALF: VOID (a control passes)"));
   return (pass && controls) ? 0 : 1;

@@ -1,9 +1,10 @@
 # RT AO at Half Resolution (NVIDIA)'s filters against RTXPT 1.9.0's (tests.cpp; R-1994 T-1): dlaa_helper/rt_ao_filter.hlsl and
-# rt_d3d12.hpp's own history rule over made-up frames, against a CPU reference. amd64. WARP unless -Gpu.
+# rt_d3d12.hpp's own history rule over made-up frames, against a CPU reference. amd64. On the graphics card (about
+# 1.5 minutes, 1 GB).
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Gpu: on the graphics card, under a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default
-# gpu_job.lock ticket). -NoLock: the caller already holds the GPU lock.
-param([string]$Bin = '', [string]$Lock = '', [switch]$Gpu, [switch]$NoLock)
+# The card run takes a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
+# ticket). -NoLock: the caller already holds the GPU lock.
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_ao_half'
@@ -12,6 +13,7 @@ if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_ao_half'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
+# Not seen: a line the helper adds behind a cut-out piece (or between two), which would change the rule after it.
 # The helper's own lines, from the line that starts with From to the first one after it that ends with To; each From once.
 $source = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\dlaa_helper\rt_d3d12.hpp')).Replace("`r`n", "`n")
 $slices = @(
@@ -38,9 +40,7 @@ if ($LASTEXITCODE -ne 0) { throw 'RT AO half test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
-if (-not $Gpu) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -50,7 +50,7 @@ if (-not $Gpu) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  if ($Gpu) { $env:RENODX_TW_TEST_WARP = $null }
+  $env:RENODX_TW_TEST_WARP = $null
   & (Join-Path $testBuild 'rt_ao_half.exe') $repairRoot $Bin | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'RT AO half test failed' }
 } finally {

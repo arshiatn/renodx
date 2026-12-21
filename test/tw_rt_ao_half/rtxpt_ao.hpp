@@ -7,7 +7,7 @@
  *   SP = Rtxpt/Shaders/IntroSample/AOSpatialPass.hlsl, UP = AOTemporalUpscale.hlsl, CO = IntroSampleCommon.hlsli,
  *   RE = Rtxpt/IntroSample/AORenderer.cpp.
  * Depth is RTXPT's: d = near / view z, 0 the sky (UP:96, :46). Motion is RTXPT's: pixels to the last place in xy, the
- * last view z less this one in z (UP:91-99).
+ * last view z less this one in z (UP:91-99); its z holds the object's own motion there, the caller's is the static world's.
  */
 
 #pragma once
