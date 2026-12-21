@@ -144,6 +144,9 @@ struct ReflectRequest {
   float reflection_range = 10.f;
   std::array<float, 16> view_projection = {};
   bool guides = false;
+  // The faces' size in `bridge.rt_environment` and how many times they were written (PrepareOptions::environment; 0: none).
+  uint32_t environment_size = 0;
+  uint32_t environment_count = 0;
 };
 
 // A frame generation request (frame_generation.hpp): the game's window, the settings, whether the HUD-less frame and
@@ -184,6 +187,7 @@ struct PrepareOptions {
   DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
+  bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -322,6 +326,7 @@ struct Bridge {
   // Reconstruction's specular hit distance (v17), written by this frame's reflections (`hit_distance_written`).
   Texture rt_reflection;
   Texture rt_specular;
+  Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)
   Texture rr_hit_distance;
   bool hit_distance_written = false;
   // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds RR_SKY_HIT_DISTANCE (cleared by Evaluate, until a
@@ -930,6 +935,7 @@ struct SharedSet {
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
+  uint64_t rt_environment = 0;
   uint64_t rr_hit_distance = 0;
   uint64_t dlss_exposure_texture = 0;
   uint64_t fg_frame = 0;
@@ -986,6 +992,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
+  shared.rt_environment = set.rt_environment;
   shared.rr_hit_distance = set.rr_hit_distance;
   shared.dlss_exposure_texture = set.dlss_exposure_texture;
   shared.fg_frame = set.fg_frame;
@@ -1110,6 +1117,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
+  bridge.rt_environment = {};
   bridge.rr_hit_distance = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
@@ -1209,6 +1217,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
+  options.environment = options.environment && reflections;
   if (!guides) {
     rr_extra &= (upscaler == UPSCALER_FSR) ? (1u << RR_EXTRA_COLOR_BEFORE) : 0u;
   }
@@ -1259,6 +1268,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
+    bridge.rt_environment = {};
     bridge.rr_hit_distance = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
@@ -1308,12 +1318,12 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return remote;
   };
   const auto make = [&](DXGI_FORMAT format, Texture* texture, uint64_t* shared_handle, UINT texture_width = 0,
-                        UINT texture_height = 0, const D3D11_SUBRESOURCE_DATA* initial_data = nullptr) {
+                        UINT texture_height = 0, const D3D11_SUBRESOURCE_DATA* initial_data = nullptr, UINT slices = 1) {
     const D3D11_TEXTURE2D_DESC desc = {
         .Width = (texture_width != 0 ? texture_width : width),
         .Height = (texture_height != 0 ? texture_height : height),
         .MipLevels = 1,
-        .ArraySize = 1,
+        .ArraySize = slices,
         .Format = format,
         .SampleDesc = {.Count = 1},
         .Usage = D3D11_USAGE_DEFAULT,
@@ -1423,7 +1433,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && share_atlas()))
                     && (!reflections
                         || (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_reflection, &shared.rt_reflection)
-                            && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)))
+                            && make(options.environment ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)
+                            && (!options.environment
+                                || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_environment, &shared.rt_environment, RT_ENVIRONMENT_SIZE, RT_ENVIRONMENT_SIZE,
+                                        nullptr, 6))))
                     && (!(reflections || hit_distance_fill)
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
                     && make_extra()
@@ -1840,6 +1853,8 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     shared->rt_path_samples = request.samples;
     shared->rt_bounce_range = request.range;
     shared->rt_reflection_range = request.reflection_range;
+    shared->rt_environment_size = request.environment_size;
+    shared->rt_environment_count = request.environment_count;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });

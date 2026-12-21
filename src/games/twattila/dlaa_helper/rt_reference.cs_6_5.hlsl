@@ -75,7 +75,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       break;
     }
     case REF_SOURCE_SPECULAR_OCCLUSION:
-      value = float4(specular_occlusion[id.xy], 0.f, 0.f, 0.f);
+      value = float4(specular_occlusion[id.xy] + specular_open[id.xy], 0.f, 0.f, 0.f);  // one is a null view: 0 (rt_path.hlsli StoreOpen)
       break;
     case REF_SOURCE_VISIBILITY:
       value = float4(traced_visibility[id.xy], 0.f, 0.f, 0.f);
@@ -427,8 +427,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
       if (light) {
         // RefIncoming's first ray repeats the met test's (the same query: the same hit).
-        const float3 met_light = counted ? RefIncoming(origin, direction, normal, 1.0e4f, variant == REF_FURNACE, false, false, id.xy, sample_index, overflow, cut, inside)
-                                         : 0.f;
+        float3 met_light = counted ? RefIncoming(origin, direction, normal, 1.0e4f, variant == REF_FURNACE, false, false, id.xy, sample_index, overflow, cut, inside)
+                                   : 0.f;
+        // With the game's environment a draw that meets nothing brings it (rt_path.hlsli; light_set REF_LIGHT_SET_ENVIRONMENT).
+        if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = EnvironmentLight(direction);
         sum += float4(weight * met_light, weight);
       } else {
         sum += float4(counted ? weight : 0.f, weight, counted ? 1.f : 0.f, 1.f);
