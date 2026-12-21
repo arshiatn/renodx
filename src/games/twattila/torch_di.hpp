@@ -15,6 +15,10 @@
 // The core below holds no ReShade or command_action type, so test\tw_torch_di runs this code itself: the host's light
 // draw callback (rt_scene / addon wiring, S8's host half) passes each light draw in with the bridge's DI request
 // (`request_di`), and asks AskRefusal before each scene request.
+// [OURS: a D3D11 game lights its torches in its own light-volume draws, a renderer RTXDI has no form of] the light
+// surface and the composite as passes at those draws; RTXDI's own renderer shades from its G-buffer and adds the light in
+// its one compositing pass (spec:rtxdi@fdbd9b3 Samples/FullSample/Shaders/LightingPasses/DI/ShadeSamples.hlsl:87,
+// CompositingPass.hlsl:100).
 // ours: the clears before the request: the helper answers rt_di_ok a request later, after the composite, so a frame
 // the helper did not light must hold 0 in both textures (d_s8_1205.md 1.3).
 

@@ -4,9 +4,10 @@
  */
 
 // Path-Traced Torch Light's light surface (torch_di.hpp, at the frame's first main-view point-light draw): the G-buffer's
-// channels 1-3 as that draw binds them (its pixel shader's t0-t2) and its live stencil (the add-on's own copy of the
-// draw's depth-stencil) packed into the helper's light surface (dlaa_bridge.h rt_light_surface; rt_di_surface.hlsli
-// DiLight unpacks it): x, y, z channels 1-3 as RGBA8, r in the low byte; w the pixel's light model.
+// channels 1-3 as that draw binds them (its pixel shader's t0-t2) and its live stencil (a copy of the draw's
+// depth-stencil: the game's own or the add-on's, torch_di.hpp) packed into the helper's light surface (dlaa_bridge.h
+// rt_light_surface; rt_di_surface.hlsli DiLight unpacks it): x, y, z channels 1-3 as RGBA8, r in the low byte; w the
+// pixel's light model.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:73 RAB_GetGBufferSurface, the G-buffer surface the DI passes read,
 // one texel a pixel.
 // ours: the game's own bytes and stencil, not a re-encoding: the helper's light replaces the game's in DI pixels, so it
