@@ -22,7 +22,11 @@
 // and, in the two shipped cells, the anchors O1x and C8 without the fill against gate 1217_0824's printed lines.
 // `--blocks H` at 64 frames exits 0 (BLOCK H VALID) or 1 (BLOCK H NOT VALID); a run with fewer frames, --first or any
 // other partial block list is a smoke (exit 2).
-// tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--first]
+// S (d_r1959 sec. 4.2-4.4, ATN's Q2 of 12-17: test-only arms): the own coverage rule under each reach, its F4 normals from
+// a mutant of the prepare, its controls C4, C5, C6, C7, C9 and C10, and k = 2 printed. The shipped shader holds none of it.
+// `--scene N`: only the block's N-th scene, so a stopped run loses one scene; gate.py joins the parts' logs (their lines
+// that start with @), names the official candidates and reads W1-W3 (sec. 6.5).
+// tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -67,8 +71,11 @@ constexpr float THICKNESS = 0.15f;  // the test's second thickness: the Sliders'
 // The Total War add-ons ship 0.10 m with Auto Thickness on (lighting_settings.hpp:101, fed to the bounce at :49).
 constexpr float SHIPPED_THICKNESS = 0.10f;
 // G9d: a Total War near / far (anti_aliasing.hpp:1603-1604's constants), standard z, the depth D24 UNORM.
-constexpr double D24_NEAR = 0.1;
-constexpr double D24_FAR = 1e5;
+constexpr double G9D_NEAR = 0.1;
+constexpr double G9D_FAR = 1e5;
+// Attila 64's own G9d cell (d_r1959 sec. 5.5's rule): its depth (D24, 1 m / 13000 m) has a quantum of 7.7e-4 x the
+// distance at its far plane; this near gives room x20's far wall (120 m) the same: 120 / (near x 2^24) = 7.7e-4.
+constexpr double G9D_NEAR_ATTILA = 120.0 / (7.7e-4 * 16777216.0);
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -343,12 +350,12 @@ void Draw(ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>&
 }
 
 // The camera (light_bounce.hlsli's camera_VS_PS, tw_bounce_sh's SetCamera): view = identity; the depth buffer value
-// 1 / z, or (G9d) the standard-z value of D24_NEAR / D24_FAR, which the inverse projection's last column turns back
-// into 1 / z = 1 / near - value x (far - near) / (near x far).
+// 1 / z (`near_plane` 0), or (G9d) the standard-z value of near_plane / G9D_FAR, which the inverse projection's last
+// column turns back into 1 / z = 1 / near - value x (far - near) / (near x far).
 constexpr double A = FOV_TAN * WIDTH / HEIGHT;  // tan of half the horizontal field of view
 constexpr double B = FOV_TAN;
 
-void SetCamera(bool d24) {
+void SetCamera(double near_plane) {
   std::array<float, 120> c = {};
   const auto set = [&](int index, double x, double y, double z, double w) {
     c[index * 4] = static_cast<float>(x), c[(index * 4) + 1] = static_cast<float>(y);
@@ -361,8 +368,8 @@ void SetCamera(bool d24) {
     set(base, 1 / A, 0, 0, 0), set(base + 1, 0, 1 / B, 0, 0), set(base + 2, 0, 0, 0, 1), set(base + 3, 0, 0, 1, 0);
   }
   set(17, A, 0, 0, 0), set(18, 0, B, 0, 0), set(19, 0, 0, 0, 1);
-  if (d24) {
-    set(20, 0, 0, -(D24_FAR - D24_NEAR) / (D24_NEAR * D24_FAR), 1 / D24_NEAR);
+  if (near_plane > 0) {
+    set(20, 0, 0, -(G9D_FAR - near_plane) / (near_plane * G9D_FAR), 1 / near_plane);
   } else {
     set(20, 0, 0, 1, 0);
   }
@@ -398,7 +405,8 @@ struct Geometry {
   double radius = 3;
   double bump = 0;   // G9: the G-buffer normals tilted by a per-pixel hash, up to this (radians)
   double slope = 0;  // G9g: the floor's strips' slope (radians; 0 flat)
-  bool d24 = false;  // G9d: the depth buffer D24 UNORM, standard z, D24_NEAR / D24_FAR
+  double near_plane = 0;  // G9d: the depth buffer D24 UNORM, standard z, this near / G9D_FAR (0: float 1 / z)
+  bool d16 = false;       // C10: that depth as D16 UNORM
 };
 
 // RoomHit's surface ids, the scenes' too: 0 none, 1 the side wall, 2 the floor, 3 the pole, 4 the back wall.
@@ -490,11 +498,12 @@ void Parallel(UINT first, UINT step, const Rows& rows) {
 }
 
 // The G-buffer as light_bounce.hlsli reads it: the normal (x 0.5 + 0.5), the depth buffer value (1 / z; G9d also the
-// D24 UNORM words of the standard-z value), and each pixel's surface.
+// standard-z value's D24 UNORM words, C10's its D16 ones), and each pixel's surface.
 struct Scene {
   std::vector<std::array<float, 4>> normal;
   std::vector<float> depth;
   std::vector<uint32_t> d24;
+  std::vector<uint16_t> d16;
   std::vector<uint8_t> surface;
 };
 
@@ -502,7 +511,8 @@ Scene Build(const Geometry& room) {
   Scene scene;
   const size_t count = size_t{WIDTH} * HEIGHT;
   scene.normal.resize(count), scene.depth.resize(count), scene.surface.resize(count);
-  if (room.d24) scene.d24.resize(count);
+  if (room.near_plane > 0 && room.d16) scene.d16.resize(count);
+  if (room.near_plane > 0 && !room.d16) scene.d24.resize(count);
   Parallel(0, 1, [&](UINT first, UINT step) {
     for (UINT y = first; y < HEIGHT; y += step) {
       for (UINT x = 0; x < WIDTH; ++x) {
@@ -525,9 +535,13 @@ Scene Build(const Geometry& room) {
         }
         scene.normal[i] = {static_cast<float>((n.x * 0.5) + 0.5), static_cast<float>((n.y * 0.5) + 0.5), static_cast<float>((n.z * 0.5) + 0.5), 0.f};
         scene.depth[i] = static_cast<float>(1 / z);
-        if (room.d24) {
-          const double value = D24_FAR / (D24_FAR - D24_NEAR) * (1 - (D24_NEAR / z));
-          scene.d24[i] = static_cast<uint32_t>(std::lround(std::clamp(value, 0.0, 1.0) * 16777215.0));
+        if (room.near_plane > 0) {
+          const double value = std::clamp(G9D_FAR / (G9D_FAR - room.near_plane) * (1 - (room.near_plane / z)), 0.0, 1.0);
+          if (room.d16) {
+            scene.d16[i] = static_cast<uint16_t>(std::lround(value * 65535.0));
+          } else {
+            scene.d24[i] = static_cast<uint32_t>(std::lround(value * 16777215.0));
+          }
         }
       }
     }
@@ -551,7 +565,10 @@ const UINT LEVELS = std::min<UINT>(6, std::bit_width(std::max(TRACE_WIDTH, TRACE
 // target and the frames' sums (sum: added; peak: the largest of each texel over the frames; low: the smallest).
 struct Prepared {
   Texture light, geometry, history, traced, sum, peak, low;
-  bool d24 = false;
+  Texture plane_geometry;   // S: `geometry` with F4's normal (the depth buffer's plane) in place of the G-buffer's
+  Texture receiver_normal;  // S: level 0's G-buffer normal, as `geometry` holds it: the receiver's hemisphere
+  std::vector<V3> cpu_plane;  // plane_geometry's level-0 normals, decoded
+  double near_plane = 0;
   std::vector<V3> cpu_normal;               // level 0's normals, decoded
   std::array<float, 3> light_max = {};      // level 0's largest light per channel (G6)
 };
@@ -578,10 +595,11 @@ LightBounceConstants Settings(double radius, float thickness, UINT steps, bool a
 
 struct Passes {
   ComPtr<ID3D11PixelShader> prepare, levels, accumulate;
+  ComPtr<ID3D11PixelShader> prepare_plane;  // the prepare with F4 (S)
   ComPtr<ID3D11BlendState> accumulate_blend;
 };
 
-Prepared Prepare(const Scene& scene, LightSet set, bool d24, const Passes& passes) {
+Prepared Prepare(const Scene& scene, LightSet set, const Geometry& room, const Passes& passes) {
   constexpr DXGI_FORMAT RGBA32 = DXGI_FORMAT_R32G32B32A32_FLOAT;
   const size_t count = size_t{WIDTH} * HEIGHT;
   std::vector<std::array<float, 4>> lights(count);
@@ -598,15 +616,19 @@ Prepared Prepare(const Scene& scene, LightSet set, bool d24, const Passes& passe
   const Texture colour = Make(WIDTH, HEIGHT, RGBA32, 1, colours.data());
   ComPtr<ID3D11ShaderResourceView> depth_view;
   Texture depth;
-  if (d24) {
-    // A real D24 UNORM depth (R24_UNORM_X8 view): the shader reads the unorm value, as from a depth-stencil buffer.
+  if (room.near_plane > 0) {
+    // A real D24 UNORM depth (R24_UNORM_X8 view; C10: R16_UNORM): the shader reads the unorm value, as from a
+    // depth-stencil buffer.
     ComPtr<ID3D11Texture2D> texture;
-    const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R24G8_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    const D3D11_SUBRESOURCE_DATA init = {scene.d24.data(), WIDTH * 4, 0};
-    D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D};
+    const DXGI_FORMAT format = (room.d16 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R24G8_TYPELESS);
+    const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    D3D11_SUBRESOURCE_DATA init = {scene.d24.data(), WIDTH * 4, 0};
+    if (room.d16) init = {scene.d16.data(), WIDTH * 2, 0};
+    D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = (room.d16 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R24_UNORM_X8_TYPELESS),
+                                            .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D};
     view.Texture2D = {0, 1};
     if (FAILED(device->CreateTexture2D(&desc, &init, &texture)) || FAILED(device->CreateShaderResourceView(texture.Get(), &view, &depth_view))) {
-      std::printf("D24 depth not made\n");
+      std::printf("unorm depth not made\n");
       std::exit(4);
     }
   } else {
@@ -620,20 +642,32 @@ Prepared Prepare(const Scene& scene, LightSet set, bool d24, const Passes& passe
                        .sum = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
                        .peak = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
                        .low = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32),
-                       .d24 = d24};
+                       .plane_geometry = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT, LEVELS),
+                       .receiver_normal = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32_UINT),
+                       .near_plane = room.near_plane};
   constexpr float ZERO[4] = {};
   context->ClearRenderTargetView(prepared.history.rtvs[0].Get(), ZERO);
-  SetCamera(d24);
+  SetCamera(room.near_plane);
   const LightBounceConstants lb = Settings(3, THICKNESS, 32, false, false);
   SetConstants(12, &lb, sizeof(lb));
-  Draw(passes.prepare.Get(), {prepared.light.rtvs[0].Get(), prepared.geometry.rtvs[0].Get()},
-       {{40, light.srv.Get()}, {41, prepared.history.srv.Get()}, {42, normal.srv.Get()}, {43, colour.srv.Get()}, {45, depth_view.Get()}},
-       TRACE_WIDTH, TRACE_HEIGHT);
-  for (UINT level = 1; level < LEVELS; ++level) {
-    Draw(passes.levels.Get(), {prepared.light.rtvs[level].Get(), prepared.geometry.rtvs[level].Get()},
-         {{46, prepared.light.level_srvs[level - 1].Get()}, {47, prepared.geometry.level_srvs[level - 1].Get()}},
-         std::max(TRACE_WIDTH >> level, 1u), std::max(TRACE_HEIGHT >> level, 1u));
+  const Views gbuffer = {{40, light.srv.Get()}, {41, prepared.history.srv.Get()}, {42, normal.srv.Get()}, {43, colour.srv.Get()}, {45, depth_view.Get()}};
+  const auto levels = [&](const Texture& lit, const Texture& geometry) {
+    for (UINT level = 1; level < LEVELS; ++level) {
+      Draw(passes.levels.Get(), {lit.rtvs[level].Get(), geometry.rtvs[level].Get()},
+           {{46, lit.level_srvs[level - 1].Get()}, {47, geometry.level_srvs[level - 1].Get()}},
+           std::max(TRACE_WIDTH >> level, 1u), std::max(TRACE_HEIGHT >> level, 1u));
+    }
+  };
+  Draw(passes.prepare.Get(), {prepared.light.rtvs[0].Get(), prepared.geometry.rtvs[0].Get()}, gbuffer, TRACE_WIDTH, TRACE_HEIGHT);
+  levels(prepared.light, prepared.geometry);
+  {
+    // S's prepare: its light into a texture of its own, not read (every arm reads the one light above).
+    const Texture unread = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
+    Draw(passes.prepare_plane.Get(), {unread.rtvs[0].Get(), prepared.plane_geometry.rtvs[0].Get(), prepared.receiver_normal.rtvs[0].Get()}, gbuffer,
+         TRACE_WIDTH, TRACE_HEIGHT);
+    levels(unread, prepared.plane_geometry);
   }
+  for (const auto& texel : ReadBack(prepared.plane_geometry)) prepared.cpu_plane.push_back(DecodeNormal(texel[1]));
   const auto lights_read = ReadBack(prepared.light);
   const auto geometry = ReadBack(prepared.geometry);
   for (size_t i = 0; i < lights_read.size(); ++i) {
@@ -658,21 +692,32 @@ struct Traced {
   size_t traced_texels = 0;
 };
 
+// What an arm's trace reads as the samples' geometry: today's (the G-buffer's normal), or S's (F4's normal, and the
+// receiver's G-buffer normal beside it); C7: S on the G-buffer's normal.
+enum class Inputs { TODAY, PLANE, GBUFFER_AS_PLANE };
+
+Views TraceViews(const Prepared& prepared, Inputs inputs) {
+  const Texture& geometry = (inputs == Inputs::PLANE) ? prepared.plane_geometry : prepared.geometry;
+  Views views = {{41, prepared.history.srv.Get()}, {46, prepared.light.srv.Get()}, {47, geometry.srv.Get()}};
+  if (inputs != Inputs::TODAY) views.emplace_back(48, prepared.receiver_normal.srv.Get());
+  return views;
+}
+
 // The trace drawn for frames 0 to `frames` - 1, each frame added into `sum`, maxed into `peak` and minned into `low` on
 // the GPU (one read at the half cycle and one at the end).
-Traced Trace(const Prepared& prepared, const Passes& passes, ID3D11PixelShader* trace, LightBounceConstants lb, const std::vector<size_t>& texels) {
+Traced Trace(const Prepared& prepared, const Passes& passes, ID3D11PixelShader* trace, Inputs inputs, LightBounceConstants lb,
+             const std::vector<size_t>& texels) {
   constexpr float ZERO[4] = {};
   constexpr float LOW_CLEAR[4] = {1e30f, 1e30f, 1e30f, 1e30f};
   context->ClearRenderTargetView(prepared.sum.rtvs[0].Get(), ZERO);
   context->ClearRenderTargetView(prepared.peak.rtvs[0].Get(), ZERO);
   context->ClearRenderTargetView(prepared.low.rtvs[0].Get(), LOW_CLEAR);
-  SetCamera(prepared.d24);
+  SetCamera(prepared.near_plane);
   std::vector<std::array<uint32_t, 4>> half;
   for (UINT frame = 0; frame < frames; ++frame) {
     lb.frame = static_cast<float>(frame);
     SetConstants(12, &lb, sizeof(lb));
-    Draw(trace, {prepared.traced.rtvs[0].Get()},
-         {{41, prepared.history.srv.Get()}, {46, prepared.light.srv.Get()}, {47, prepared.geometry.srv.Get()}}, TRACE_WIDTH, TRACE_HEIGHT);
+    Draw(trace, {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, inputs), TRACE_WIDTH, TRACE_HEIGHT);
     Draw(passes.accumulate.Get(), {prepared.sum.rtvs[0].Get(), prepared.peak.rtvs[0].Get(), prepared.low.rtvs[0].Get()},
          {{0, prepared.traced.srv.Get()}}, TRACE_WIDTH, TRACE_HEIGHT, passes.accumulate_blend.Get());
     if (frame + 1 == frames / 2) half = ReadBack(prepared.sum);
@@ -935,6 +980,140 @@ const Mutation F3_STEPS = {"light_bounce_trace.hlsli",
                            "          const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);\n"
                            "          const uint2 level_last = BounceRegionLast(level, max(prepared_size >> level, 1u));\n"
                            "          const float2 sample_point = v0.xy + side * offset;\n"};
+// S, the own coverage rule [OURS] (d_r1959 sec. 4.2, 4.4; rev 2.1): a sample is the piece of its tangent plane across its
+// stretch of the slice's line, its body at least as thick as that stretch is wide. Test-only.
+// F4 (sec. 4.4), in the prepare: per screen axis five taps of the depth buffer's value; a side in line where
+// |d0 - 2 d1 + d2| <= 0.05 |d2 - d0| (B:53's 5 %; a side with a tap outside the view is not); both sides in line and the
+// pixel in line with its neighbours: the step between the outer taps, else the in-line side with the smaller second
+// difference; the normal the two steps' cross product, turned to the camera; an axis with no side in line or a plane within
+// 0.05 of edge-on: the direction to the camera. Into geometry .y; today's normal into a third target.
+const Mutation F4_NORMAL = {
+    "light_bounce_prepare.hlsli", "void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : SV_Target1) {",
+    "bool BouncePlaneStep(int2 texel, int2 axis, float depth, float3 position, out float3 axis_step) {\n"
+    "  const int2 last = int2(BounceViewportSize()) - 1;\n"
+    "  const float4 taps = float4(BounceDepth(max(texel - 2 * axis, 0)), BounceDepth(max(texel - axis, 0)),\n"
+    "                             BounceDepth(min(texel + axis, last)), BounceDepth(min(texel + 2 * axis, last)));\n"
+    "  const float minus = abs(depth - 2.f * taps.y + taps.x);\n"
+    "  const float plus = abs(depth - 2.f * taps.z + taps.w);\n"
+    "  const bool minus_in = all(texel - 2 * axis >= 0) && minus <= 0.05f * abs(taps.x - depth);\n"
+    "  const bool plus_in = all(texel + 2 * axis <= last) && plus <= 0.05f * abs(taps.w - depth);\n"
+    "  const bool through = abs(taps.y - 2.f * depth + taps.z) <= 0.05f * abs(taps.z - taps.y);\n"
+    "  const float3 before = BounceViewPositionAt(texel - 2 * axis, taps.x);\n"
+    "  const float3 after = BounceViewPositionAt(texel + 2 * axis, taps.w);\n"
+    "  axis_step = position - before;\n"
+    "  if (minus_in && plus_in && through) {\n"
+    "    axis_step = after - before;\n"
+    "  } else if (plus_in && (!minus_in || plus <= minus)) {\n"
+    "    axis_step = after - position;\n"
+    "  }\n"
+    "  return minus_in || plus_in;\n"
+    "}\n"
+    "\n"
+    "float3 BouncePlaneNormal(int2 texel, float depth, float3 position) {\n"
+    "  const float3 to_camera = -normalize(position);\n"
+    "  float3 across;\n"
+    "  float3 down;\n"
+    "  const bool across_in = BouncePlaneStep(texel, int2(1, 0), depth, position, across);\n"
+    "  const bool down_in = BouncePlaneStep(texel, int2(0, 1), depth, position, down);\n"
+    "  const float3 plane = cross(across, down);\n"
+    "  const float facing = dot(plane, to_camera);\n"
+    "  if (!(across_in && down_in && abs(facing) >= 0.05f * length(plane) && facing != 0.f)) return to_camera;\n"
+    "  return normalize(plane) * ((facing < 0.f) ? -1.f : 1.f);\n"
+    "}\n"
+    "\n"
+    "void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : SV_Target1, out uint o2 : SV_Target2) {"};
+const Mutation F4_STORE = {"light_bounce_prepare.hlsli", "  o1 = uint2(asuint(depth), encoded.x | (encoded.y << 16));",
+                           "  o2 = encoded.x | (encoded.y << 16);\n"
+                           "  const float3 plane = BouncePlaneNormal(texel, depth, position);\n"
+                           "  float2 folded = plane.xy / (abs(plane.x) + abs(plane.y) + abs(plane.z));\n"
+                           "  if (plane.z < 0.f) folded = (1.f - abs(folded.yx)) * ((folded >= 0.f) ? 1.f : -1.f);\n"
+                           "  const uint2 stored = uint2(round(saturate(folded * 0.5f + 0.5f) * 65535.f));\n"
+                           "  o1 = uint2(asuint(depth), stored.x | (stored.y << 16));"};
+// The receiver keeps its G-buffer normal for its hemisphere; its own plane (F4's) culls.
+const Mutation S_RECEIVER_VIEW = {"light_bounce_trace.hlsli", "Texture2D<float4> t_prepared_light : register(t46);",
+                                  "Texture2D<float4> t_prepared_light : register(t46);\n"
+                                  "Texture2D<uint> t_receiver_normal : register(t48);\n"
+                                  "\n"
+                                  "float3 ReceiverNormal(int2 texel) {\n"
+                                  "  const uint packed = t_receiver_normal.Load(int3(texel, 0));\n"
+                                  "  const float2 octahedron = float2(packed & 0xFFFFu, packed >> 16) / 65535.f * 2.f - 1.f;\n"
+                                  "  float3 normal = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));\n"
+                                  "  normal.xy += (normal.xy >= 0.f) ? -saturate(-normal.z) : saturate(-normal.z);\n"
+                                  "  return normalize(normal);\n"
+                                  "}"};
+const Mutation S_RECEIVER = {"light_bounce_trace.hlsli", "  const BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);\n",
+                             "  BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);\n"
+                             "  const float3 center_plane = (dot(center.normal, center.position) > 0.f) ? -center.normal : center.normal;\n"
+                             "  center.normal = ReceiverNormal(int2(v0.xy));\n"};
+// The camera ray through a point of the trace's grid at view depth 1 (affine in its place): the texel's own and its change
+// per texel along x and y (over 1024 pixels: the exact difference with less rounding).
+const Mutation S_RAYS = {"light_bounce_trace.hlsli", "    const float jitter = noises.z;\n",
+                         "    const float jitter = noises.z;\n"
+                         "    const int2 center_pixel = int2(v0.xy) * (int)LB.scale;\n"
+                         "    const float center_depth = asfloat(t_prepared_geometry.Load(int3(v0.xy, 0)).x);\n"
+                         "    const float3 center_ray = center.position / center.position.z;\n"
+                         "    const float3 ray_x =\n"
+                         "        (BounceViewPositionAt(center_pixel + int2(1024, 0), center_depth) / center.position.z - center_ray) * (LB.scale / 1024.f);\n"
+                         "    const float3 ray_y =\n"
+                         "        (BounceViewPositionAt(center_pixel + int2(0, 1024), center_depth) / center.position.z - center_ray) * (LB.scale / 1024.f);\n"};
+// `reach`: the side's reach in texels; `width`: the body's least thickness, x its stretch's width (k; 1 the design's);
+// `own_place` (C4): both ends at the sample's exact place, so the slab alone.
+Mutation Element(const char* reach, const char* width, bool own_place = false) {
+  const std::string stretch =
+      own_place ? std::string("length(offset).xx")
+                : (std::string("max(") + reach + " * places * places, float2(0.5f, 1.5f))");
+  return {"light_bounce_trace.hlsli",
+          "          const float3 front = delta / delta_length;\n"
+          "          // Its thickness along its own camera ray (auto thickness: its occluder's).\n"
+          "          float3 back;\n"
+          "          [branch]\n"
+          "          if (LB.auto_thickness > 0.f) {\n"
+          "            back = BitmaskOccluderBack(occluder, delta, center.position, view_direction, sample_thickness);\n"
+          "          } else {\n"
+          "            back = normalize(delta + normalize(source.position) * thickness);\n"
+          "          }\n",
+          "          const float2 places = float2(step, step + 1u) / (float)steps;\n"
+          "          const float2 stretch = " + stretch + ";\n"
+          "          const float3 ray_step = slice_info.screen_direction.x * ray_x + slice_info.screen_direction.y * ray_y;\n"
+          "          const float body = max(sample_thickness, " + width
+              + " * (stretch.y - stretch.x) * length(ray_step) * abs(source.position.z));\n"
+          "          const float plane = dot(source.normal, source.position);\n"
+          "          float3 front = 0.f;\n"
+          "          float3 back = 0.f;\n"
+          "          float front_cosine = -2.f;\n"
+          "          float back_cosine = 2.f;\n"
+          "          float height = -1.f;\n"
+          "          [unroll]\n"
+          "          for (int end = 0; end < 2; ++end) {\n"
+          "            const float3 ray = center_ray + (side * ((end == 0) ? stretch.x : stretch.y)) * ray_step;\n"
+          "            const float depth_ratio = plane / (dot(source.normal, ray) * source.position.z);\n"
+          "            const float3 place = ray * (source.position.z * ((depth_ratio > 0.f) ? clamp(depth_ratio, 0.5f, 2.f) : 1.f));\n"
+          "            const float3 to_end = place - center.position;\n"
+          "            const float3 end_front = normalize(to_end);\n"
+          "            float3 end_back;\n"
+          "            [branch]\n"
+          "            if (LB.auto_thickness > 0.f) {\n"
+          "              end_back = BitmaskOccluderBack(occluder, to_end, center.position, view_direction, body);\n"
+          "            } else {\n"
+          "              end_back = normalize(to_end + normalize(place) * body);\n"
+          "            }\n"
+          "            const float2 cosines = float2(dot(end_front, view_direction), dot(end_back, view_direction));\n"
+          "            [flatten]\n"
+          "            if (cosines.x > front_cosine) { front_cosine = cosines.x; front = end_front; }\n"
+          "            [flatten]\n"
+          "            if (cosines.y > front_cosine) { front_cosine = cosines.y; front = end_back; }\n"
+          "            [flatten]\n"
+          "            if (cosines.x < back_cosine) { back_cosine = cosines.x; back = end_front; }\n"
+          "            [flatten]\n"
+          "            if (cosines.y < back_cosine) { back_cosine = cosines.y; back = end_back; }\n"
+          "            height = max(height, dot(end_front, center_plane));\n"
+          "          }\n"
+          "          // No point above the receiver's geometric plane (0.001: the reference code's own floor for a sample at\n"
+          "          // the receiver's plane, SSRTCS.compute:280): it covers nothing.\n"
+          "          if (!(height > 0.001f)) continue;\n"};
+}
+constexpr const char* DISK_REACH = "radius_texels";
+constexpr const char* SPHERE_REACH = "side_reach[(side + 1) / 2]";
 const Mutation EMITTER = {"light_bounce_trace.hlsli", "t_prepared_light.Load(int3(sample_texel, level))", "t_prepared_light.Load(int3(int2(v0.xy), 0))"};
 const Mutation DARKER = {"light_bounce_trace.hlsli", "bounce += light * share;", "bounce += 0.8f * light * share;"};
 const Mutation BRIGHTER = {"light_bounce_trace.hlsli", "bounce += light * share;", "bounce += light * share * 1.01f;"};
@@ -954,8 +1133,16 @@ struct Arm {
   Reach reach = Reach::TODAY;
   bool reads_thickness = false;  // its draws depend on LB.thickness (the slab arms); the R/5 and R/12 arms' do not
   bool official = false;         // may be the official candidate (R2:1020-1023; O3c: the re-check's S4)
+  Inputs inputs = Inputs::TODAY;
   ComPtr<ID3D11PixelShader> shader;
 };
+
+// S's mutations: the reach's (F1 always), the receiver's normal, the rays and the element.
+std::vector<Mutation> OwnForm(const std::vector<Mutation>& reach, const Mutation& element) {
+  std::vector<Mutation> mutations = reach;
+  for (const Mutation& mutation : {S_RECEIVER_VIEW, S_RECEIVER, S_RAYS, element}) mutations.push_back(mutation);
+  return mutations;
+}
 
 struct Config {
   const char* name;
@@ -992,23 +1179,26 @@ struct CellResult {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--first]\n");
+    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first]\n");
     return 2;
   }
   shader_folder = argv[1];
   std::string blocks = "ABCDEFGH";
   bool first_only = false;
+  int only_scene = -1;  // the block's scene to run (-1: every one)
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--frames" && i + 1 < argc) frames = std::max(2u, static_cast<UINT>(std::atoi(argv[++i])));
     if (arg == "--blocks" && i + 1 < argc) blocks = argv[++i];
+    if (arg == "--scene" && i + 1 < argc) only_scene = std::atoi(argv[++i]);
     if (arg == "--first") first_only = true;
   }
-  const bool gate_run = (frames == 64 && !first_only && (blocks == "ABCDEFGH" || blocks == "H"));
+  // A part (one block, or one scene of it, at 64 frames): its own controls judged here; gate.py joins the parts of one
+  // build and ranks the arms.
+  const bool gate_run = (frames == 64 && !first_only && (blocks == "ABCDEFGH" || blocks.size() == 1));
+  const std::string part = (blocks.size() == 1) ? ("BLOCK " + blocks + (only_scene >= 0 ? " SCENE " + std::to_string(only_scene) : std::string()) + " ") : "";
   if (!gate_run) std::printf("SMOKE (frames %u, blocks %s%s): not a gate run\n", frames, blocks.c_str(), first_only ? ", first scenes" : "");
-  if (gate_run && blocks == "H") {
-    std::printf("BLOCK H alone (frames 64): its verdict joins gate 1217_0824's by the four anchors (R-1993 rev 1.1)\n");
-  }
+  const auto skipped = [&](size_t scene) { return only_scene >= 0 && scene != static_cast<size_t>(only_scene); };
   if (!tw_test::Warp()) std::printf("note: not on WARP (RENODX_TW_TEST_WARP unset): the bars are WARP's\n");
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
@@ -1026,6 +1216,12 @@ int main(int argc, char** argv) {
   if (vertex.empty() || FAILED(device->CreateVertexShader(vertex.data(), vertex.size(), nullptr, &full_screen))) return 3;
   Passes passes = {.prepare = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0")),
                    .levels = PixelShader(Compile("light_bounce_levels.ps_5_0.hlsl", "ps_5_0"))};
+  {
+    bool found = true;
+    passes.prepare_plane = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {F4_NORMAL, F4_STORE}, &found));
+    Invalid(passes.prepare_plane != nullptr && found, "source text of S's prepare (F4) found and compiled (2 mutations)");
+    if (!passes.prepare_plane) return 3;
+  }
   {
     // The frames' sums: each trace frame added into `sum`, maxed into `peak`, minned into `low` (RGBA32F, blended).
     constexpr char SOURCE[] =
@@ -1066,6 +1262,23 @@ int main(int argc, char** argv) {
       {.name = "O1c + P", .mutations = {F1, R5, GATE, P}, .reach = Reach::P, .official = true},
       {.name = "O1x + P", .mutations = {F1, R5, EXACT, P}, .reach = Reach::P, .official = true},
       {.name = "O3c + P", .mutations = {F1, R5, CEIL, GATE, P}, .reach = Reach::P, .official = true},
+      {.name = "S [OURS]", .mutations = OwnForm({F1}, Element(DISK_REACH, "1.f")), .reads_thickness = true, .inputs = Inputs::PLANE},
+      {.name = "S + F3 [OURS]",
+       .mutations = OwnForm({F1, F3_REACH, F3_STEPS}, Element(SPHERE_REACH, "1.f")),
+       .reach = Reach::F3,
+       .reads_thickness = true,
+       .inputs = Inputs::PLANE},
+      {.name = "S + P [OURS]", .mutations = OwnForm({F1, P}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .reads_thickness = true, .inputs = Inputs::PLANE},
+  };
+  // Printed, no arm of the contest (sec. 6.4): S with a body of two step spacings (k = 2) under the paper's reach in every
+  // cell of every_arm, under cut + F3 on the floors in strips.
+  std::vector<Arm> printed_arms = {
+      {.name = "S k2 + P (printed)", .mutations = OwnForm({F1, P}, Element(DISK_REACH, "2.f")), .reach = Reach::P, .reads_thickness = true, .inputs = Inputs::PLANE},
+      {.name = "S k2 + F3 (printed)",
+       .mutations = OwnForm({F1, F3_REACH, F3_STEPS}, Element(SPHERE_REACH, "2.f")),
+       .reach = Reach::F3,
+       .reads_thickness = true,
+       .inputs = Inputs::PLANE},
   };
   // Controls (sec. 6.3): C1, C2, C8 on O1x (and C1, C2 on C0, printed), C6 = O1x with the cap kept.
   std::vector<Arm> controls = {
@@ -1075,6 +1288,18 @@ int main(int argc, char** argv) {
       {.name = "C8 on O1x: share x 1.01", .mutations = {F1, R5, EXACT, BRIGHTER}},
       {.name = "C1 on C0 (printed)", .mutations = {EMITTER}, .reads_thickness = true},
       {.name = "C2 on C0 (printed)", .mutations = {DARKER}, .reads_thickness = true},
+      // The own form's (sec. 6.3), from index 6 on.
+      {.name = "C4 on S: the slab alone", .mutations = OwnForm({F1}, Element(DISK_REACH, "1.f", true)), .reads_thickness = true, .inputs = Inputs::PLANE},
+      {.name = "C6 on S: the cap kept", .mutations = OwnForm({}, Element(DISK_REACH, "1.f")), .reads_thickness = true, .inputs = Inputs::PLANE},
+      {.name = "C7 on S: the G-buffer's plane",
+       .mutations = OwnForm({F1}, Element(DISK_REACH, "1.f")),
+       .reads_thickness = true,
+       .inputs = Inputs::GBUFFER_AS_PLANE},
+      {.name = "C9 on S + F3: Thickness alone",
+       .mutations = OwnForm({F1, F3_REACH, F3_STEPS}, Element(SPHERE_REACH, "0.f")),
+       .reach = Reach::F3,
+       .reads_thickness = true,
+       .inputs = Inputs::PLANE},
   };
   // Block H (R-1993 rev 1.1): every arm's twin with the fill, in `arms` order (G7f; O1x's twin is C8f's base), then
   // C8f (C8's mutant + the fill: G7f's upper side must fail), C2f (C2's + the fill: its lower side must fail) and C2d
@@ -1083,12 +1308,16 @@ int main(int argc, char** argv) {
   for (const Arm& arm : arms) {
     std::vector<Mutation> mutations = arm.mutations;
     mutations.push_back(FILL);
-    furnace.push_back({.name = arm.name + " + fill", .mutations = std::move(mutations), .reach = arm.reach, .reads_thickness = arm.reads_thickness});
+    furnace.push_back({.name = arm.name + " + fill",
+                       .mutations = std::move(mutations),
+                       .reach = arm.reach,
+                       .reads_thickness = arm.reads_thickness,
+                       .inputs = arm.inputs});
   }
   furnace.push_back({.name = "C8f on O1x: share x 1.01 + fill", .mutations = {F1, R5, EXACT, BRIGHTER, FILL}});
   furnace.push_back({.name = "C2f on O1x: light x 0.8 + fill", .mutations = {F1, R5, EXACT, DARKER, FILL}});
   furnace.push_back({.name = "C2d on O1x: frame 0 x 0.97 + fill", .mutations = {F1, R5, EXACT, FILL, DIP}});
-  for (auto* list : {&arms, &controls, &furnace}) {
+  for (auto* list : {&arms, &printed_arms, &controls, &furnace}) {
     for (Arm& arm : *list) {
       bool found = true;
       arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
@@ -1102,11 +1331,18 @@ int main(int argc, char** argv) {
     }
     return arms.front();
   };
+  for (const auto* list : {&arms, &printed_arms}) {
+    for (const Arm& arm : *list) {
+      std::printf("@arm\t%s\t%s\t%d\t%d\n", arm.name.c_str(), REACH_NAMES[static_cast<int>(arm.reach)], arm.official ? 1 : 0, (list == &printed_arms) ? 1 : 0);
+    }
+  }
 
   std::map<std::string, Tally> tallies;
+  std::string bar_lines;  // gate.py's lines of the tallied bars, printed at the end
   std::map<std::string, CellResult> results;  // "<cell>|<arm>"
   const auto tally = [&](const std::string& arm, const std::string& what, bool pass) {
     Tally& entry = tallies[arm];
+    bar_lines += "@bar\t" + arm + "\t" + what + (pass ? "\t1\n" : "\t0\n");
     if (pass) {
       ++entry.passed;
     } else {
@@ -1127,6 +1363,8 @@ int main(int argc, char** argv) {
     Prepared prepared;
     Reference reference;
     Reference second;
+    // V1's L1 (the reference against its second seed) by domain (E_vis sphere, disk) and facing: W2's and W3's margin.
+    std::array<std::array<double, 2>, 2> noise = {};
   };
   // Draws an arm-cell once (drawn again only where the arm reads a setting that differs: the cache is per state and light).
   std::map<std::string, Traced> drawn;
@@ -1137,22 +1375,43 @@ int main(int argc, char** argv) {
     if (const auto found = drawn.find(key); found != drawn.end()) return found->second;
     WaitQuiet();
     const LightBounceConstants lb = Settings(state.room.radius, config.thickness, steps, config.auto_thickness, config.backface);
-    return drawn.emplace(key, Trace(prepared, passes, arm.shader.Get(), lb, state.reference.texels)).first->second;
+    return drawn.emplace(key, Trace(prepared, passes, arm.shader.Get(), arm.inputs, lb, state.reference.texels)).first->second;
   };
 
   const auto open_state = [&](const Geometry& room) {
     WaitQuiet();
     const double started = elapsed();
     State state = {.room = room, .scene = Build(room)};
-    state.prepared = Prepare(state.scene, LightSet::NORMAL, room.d24, passes);
+    state.prepared = Prepare(state.scene, LightSet::NORMAL, room, passes);
     state.reference = MakeReference(room, state.scene, state.prepared, 7);
     state.second = MakeReference(room, state.scene, state.prepared, 1000003);
+    for (const Domain domain : {SPHERE_VIS, DISK_VIS}) {
+      for (const bool front : {false, true}) {
+        state.noise[domain][front ? 1 : 0] =
+            Compare(Values(state.second, domain, front, NORMAL_LUMINANCE), Values(state.reference, domain, front, NORMAL_LUMINANCE), state.reference.surface).error;
+      }
+    }
     drawn.clear();
     std::printf("\n== %s (radius %.0f m%s%s%s; Quarter %u x %u, frames 0-%u, %d rays, %zu reference texels)  [%.0f s, set up %.0f s]\n", room.name.c_str(),
                 room.radius, room.pole ? ", the pole" : "", (room.bump > 0) ? ", normals tilted up to 0.2 rad" : "",
-                room.d24 ? ", D24 depth 0.1 m / 100 km" : "", TRACE_WIDTH, TRACE_HEIGHT, frames - 1, RAYS, state.reference.texels.size(), elapsed(),
-                elapsed() - started);
+                (room.near_plane > 0) ? (room.d16 ? ", D16 depth" : ", D24 depth") : "", TRACE_WIDTH, TRACE_HEIGHT, frames - 1, RAYS,
+                state.reference.texels.size(), elapsed(), elapsed() - started);
+    if (room.near_plane > 0) std::printf("   near %.5f m, far 100 km, standard z\n", room.near_plane);
     if (room.slope > 0) std::printf("   floor in strips: slope +-%.1f rad, period %.2f m\n", room.slope, 2 * StripHalf(room.size));
+    {
+      // Printed: F4's normal, as S's prepare stored it, against the exact geometric one at the reference texels.
+      std::vector<double> errors;
+      for (size_t k = 0; k < state.reference.texels.size(); ++k) {
+        const size_t i = state.reference.texels[k];
+        const size_t x = (i % TRACE_WIDTH) * SCALE;
+        const size_t y = (i / TRACE_WIDTH) * SCALE;
+        const V3 exact = SurfaceNormal(room, state.reference.surface[k], Position(static_cast<double>(x), static_cast<double>(y), state.scene.depth[(y * WIDTH) + x]));
+        errors.push_back(std::acos(std::clamp(std::abs(Dot(state.prepared.cpu_plane[i], exact)), 0.0, 1.0)));
+      }
+      std::sort(errors.begin(), errors.end());
+      std::printf("   (information) F4's normal (S's prepare) against the exact one: p50 %.4f, p90 %.4f, p99 %.4f, largest %.4f rad over %zu texels\n",
+                  errors[errors.size() / 2], errors[(errors.size() * 9) / 10], errors[(errors.size() * 99) / 100], errors.back(), errors.size());
+    }
     return state;
   };
 
@@ -1243,6 +1502,14 @@ int main(int argc, char** argv) {
     }
     if (!traced.finite) std::printf(" | NOT FINITE");
     std::printf("  [%.0f s, %.1f s]\n", elapsed(), elapsed() - started);
+    // gate.py's line: cell, scene, configuration, steps, gated, arm; bias, L1, the three surfaces' bias and texels; the
+    // same against E_all; V1's L1 of this reference.
+    std::printf("@score\t%s\t%s\t%s\t%u\t%d\t%s\t%.5f\t%.5f", cell.c_str(), state.room.name.c_str(), config.name, steps, gated ? 1 : 0, arm.name.c_str(),
+                result.all.bias, result.all.error);
+    for (const int surface : GATED_SURFACES) std::printf("\t%.5f\t%zu", result.surfaces[surface].bias, result.surfaces[surface].texels);
+    std::printf("\t%.5f\t%.5f", result.against_all.bias, result.against_all.error);
+    for (const int surface : GATED_SURFACES) std::printf("\t%.5f", result.surfaces_all[surface].bias);
+    std::printf("\t%.5f\n", state.noise[disk ? 1 : 0][config.backface ? 1 : 0]);
     results[cell + "|" + arm.name] = result;
     return result;
   };
@@ -1259,6 +1526,9 @@ int main(int argc, char** argv) {
   };
   std::vector<const Arm*> every_arm;
   for (const Arm& arm : arms) every_arm.push_back(&arm);
+  every_arm.push_back(printed_arms.data());
+  std::vector<const Arm*> strip_arms = every_arm;  // on the floors in strips
+  strip_arms.push_back(&printed_arms[1]);
 
   // C0 must fail G1 in every flat gated cell; filled as the cells run.
   int c0_cells = 0;
@@ -1274,9 +1544,9 @@ int main(int argc, char** argv) {
   // G5 (CHANNELS) and, where `with_white`, G7 (WHITE) on a plain room: every arm, the shipped and the test's
   // configuration; `with_c8`: C8 in the shipped one's white room too.
   const auto self_light_and_white = [&](const State& state, bool with_white, bool with_c8) {
-    const Prepared channels = Prepare(state.scene, LightSet::CHANNELS, state.room.d24, passes);
+    const Prepared channels = Prepare(state.scene, LightSet::CHANNELS, state.room, passes);
     Prepared white;
-    if (with_white) white = Prepare(state.scene, LightSet::WHITE, state.room.d24, passes);
+    if (with_white) white = Prepare(state.scene, LightSet::WHITE, state.room, passes);
     for (const Config& config : {OFF_OFF, SHIPPED}) {
       const std::string cell = cell_name(state.room, config, 32);
       std::printf("  -- G5 (one surface lit, the others 0: its own texels' mean / its light, bar <= 0.2 %%): %s\n", cell.c_str());
@@ -1344,6 +1614,7 @@ int main(int argc, char** argv) {
   if (want('A')) {
     for (const Geometry& room : four) {
       if (first_only && &room != &four.front()) break;
+      if (skipped(static_cast<size_t>(&room - four.data()))) continue;
       const State state = open_state(room);
       validate(state, 2);
       for (const Config& config : {SHIPPED, OFF_OFF, OFF_ON, ON_OFF, ON_ON}) {
@@ -1358,6 +1629,8 @@ int main(int argc, char** argv) {
           Invalid(std::abs(c2.all.bias) > 0.10, "   C2 CONTROL light x 0.8 on O1x must FAIL G1: bias %+.4f", c2.all.bias);
           const CellResult c6 = evaluate(state, controls[2], config, 32, false, cell);
           Invalid(std::abs(c6.all.bias) > 0.10, "   C6 CONTROL the cap kept on O1x must FAIL G1: bias %+.4f", c6.all.bias);
+          const CellResult c6_own = evaluate(state, controls[7], config, 32, false, cell);
+          Invalid(std::abs(c6_own.all.bias) > 0.10, "   C6 CONTROL the cap kept on S must FAIL G1: bias %+.4f", c6_own.all.bias);
           const CellResult c8 = evaluate(state, controls[3], config, 32, false, cell);
           const Traced& c8_traced = draw(state, state.prepared, "normal", controls[3], config, 32);
           const bool c8_bound = c8_traced.peak[0] <= state.prepared.light_max[0] * 1.001f && c8_traced.peak[1] <= state.prepared.light_max[1] * 1.001f
@@ -1370,7 +1643,7 @@ int main(int argc, char** argv) {
             Invalid(c1.all.error > 0.20, "   C1 CONTROL emitter at the receiver on O1x must FAIL G2: L1 %.4f", c1.all.error);
             evaluate(state, controls[4], config, 32, false, cell);
             evaluate(state, controls[5], config, 32, false, cell);
-            for (const Arm* arm : std::array<const Arm*, 2>{&arms.front(), &arm_named("O1x [OURS-part]")}) {
+            for (const Arm* arm : std::array<const Arm*, 3>{&arms.front(), &arm_named("O1x [OURS-part]"), &arm_named("S + P [OURS]")}) {
               // A/A: the trace twice (frames 0-3) bit-equal, frame by frame.
               const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
               bool equal = true;
@@ -1379,17 +1652,37 @@ int main(int argc, char** argv) {
                 for (auto& run : runs) {
                   LightBounceConstants at = lb;
                   at.frame = static_cast<float>(frame);
-                  SetCamera(false);
+                  SetCamera(0);
                   SetConstants(12, &at, sizeof(at));
-                  Draw(arm->shader.Get(), {state.prepared.traced.rtvs[0].Get()},
-                       {{41, state.prepared.history.srv.Get()}, {46, state.prepared.light.srv.Get()}, {47, state.prepared.geometry.srv.Get()}},
-                       TRACE_WIDTH, TRACE_HEIGHT);
+                  Draw(arm->shader.Get(), {state.prepared.traced.rtvs[0].Get()}, TraceViews(state.prepared, arm->inputs), TRACE_WIDTH, TRACE_HEIGHT);
                   run = ReadBack(state.prepared.traced);
                 }
                 equal = equal && runs[0] == runs[1];
               }
               Invalid(equal, "   A/A %s: the trace twice (frames 0-3) bit-equal", arm->name.c_str());
             }
+          }
+        }
+        if (config.name == OFF_OFF.name) {
+          // C4 at the configuration its model lines are for (Thickness 0.15 m, Auto Thickness off).
+          std::printf("  -- controls (%s)\n", cell.c_str());
+          const CellResult c4 = evaluate(state, controls[6], config, 32, false, cell);
+          Invalid(std::abs(c4.all.bias) > 0.10, "   C4 CONTROL the slab alone on S must FAIL G1: bias %+.4f", c4.all.bias);
+        }
+      }
+      if (room.name == "room+pole r3") {
+        // C5: a thin thing made thick (Thickness x 30) on the own form, both configurations, cut + F3 and P.
+        for (const Config& config : {Config{"4.50 m (x 30), Auto off, Back-Face off", 30 * THICKNESS, false, false},
+                                     Config{"3.00 m (x 30), Auto on, Back-Face off", 30 * SHIPPED_THICKNESS, true, false}}) {
+          const std::string cell = cell_name(room, config, 32);
+          std::printf("  -- controls (%s)\n", cell.c_str());
+          for (const char* name : {"S + F3 [OURS]", "S + P [OURS]"}) {
+            const CellResult c5 = evaluate(state, arm_named(name), config, 32, false, cell);
+            const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
+              return c5.surfaces[surface].texels < 100 || std::abs(c5.surfaces[surface].bias) <= 0.12;
+            });
+            Invalid(!c5.g1 || !g4, "   C5 CONTROL Thickness x 30 on %s must FAIL G1 or G4: bias %+.4f, side %+.3f floor %+.3f back %+.3f", name, c5.all.bias,
+                    c5.surfaces[1].bias, c5.surfaces[2].bias, c5.surfaces[4].bias);
           }
         }
       }
@@ -1416,20 +1709,27 @@ int main(int argc, char** argv) {
 
   // B: G9, the G-buffer normals tilted (both plain rooms), both configurations and once with Back-Face on.
   if (want('B')) {
+    size_t scene = 0;
     for (const Geometry& base : {four[0], four[2]}) {
+      if (skipped(scene++)) continue;
       Geometry room = base;
       room.name += ", G9 normals tilted";
       room.bump = 0.2;
       const State state = open_state(room);
       validate(state, 2);
       for (const Config& config : {SHIPPED, OFF_OFF, SHIPPED_BACKFACE}) run_cell(state, config, 32, true, every_arm);
+      const CellResult c7 = evaluate(state, controls[8], OFF_OFF, 32, false, cell_name(room, OFF_OFF, 32));
+      Invalid(std::abs(c7.surfaces[1].bias) > 0.12, "   C7 CONTROL the G-buffer's normal as the element's plane must FAIL G4 on the side wall: %+.3f",
+              c7.surfaces[1].bias);
       if (first_only) break;
     }
   }
 
   // C: G9g, the floor in strips at 0.1 and 0.2 rad (gated), room r3 and room x5 r20, both configurations.
-  const auto rough = [&](double slope, bool gated, const std::vector<UINT>& step_counts, const std::vector<const Arm*>& list) {
+  const auto rough = [&](double slope, size_t first_scene, bool gated, const std::vector<UINT>& step_counts, const std::vector<const Arm*>& list) {
+    size_t scene = first_scene;
     for (const Geometry& base : {four[0], four[2]}) {
+      if (skipped(scene++)) continue;
       Geometry room = base;
       char suffix[64];
       std::snprintf(suffix, sizeof(suffix), ", G9g floor %.1f rad", slope);
@@ -1440,19 +1740,30 @@ int main(int argc, char** argv) {
       for (const Config& config : {OFF_OFF, SHIPPED}) {
         for (const UINT steps : step_counts) run_cell(state, config, steps, gated && steps == 32, list);
       }
+      if (gated && slope == 0.2 && room.size == 5) {
+        const CellResult c9 = evaluate(state, controls[9], OFF_OFF, 32, false, cell_name(room, OFF_OFF, 32));
+        const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
+          return c9.surfaces[surface].texels < 100 || std::abs(c9.surfaces[surface].bias) <= 0.12;
+        });
+        Invalid(!g4, "   C9 CONTROL S + F3 with Thickness alone as its body must FAIL G4: side %+.3f floor %+.3f back %+.3f", c9.surfaces[1].bias,
+                c9.surfaces[2].bias, c9.surfaces[4].bias);
+      }
       if (first_only) break;
     }
   };
   if (want('C')) {
-    for (const double slope : {0.1, 0.2}) rough(slope, true, {32}, every_arm);
+    rough(0.1, 0, true, {32}, strip_arms);
+    rough(0.2, 2, true, {32}, strip_arms);
   }
 
   // D: G9d, the depth D24 UNORM (0.1 m / 100 km, standard z), room r3, room x5 r20, room x20 r20; G5 on the plain two.
   if (want('D')) {
+    size_t scene = 0;
     for (const Geometry& base : {four[0], four[2], flat("room x20 r20", 20, false, 20)}) {
+      if (skipped(scene++)) continue;
       Geometry room = base;
       room.name += ", G9d D24";
-      room.d24 = true;
+      room.near_plane = G9D_NEAR;
       const State state = open_state(room);
       validate(state, 1);
       {
@@ -1462,7 +1773,7 @@ int main(int argc, char** argv) {
         const auto value = [&](int x, int y) { return state.scene.d24[(size_t{static_cast<UINT>(std::clamp(y, 0, static_cast<int>(HEIGHT) - 1))} * WIDTH)
                                                                       + static_cast<UINT>(std::clamp(x, 0, static_cast<int>(WIDTH) - 1))] / 16777215.0; };
         const auto position = [&](int x, int y) {
-          const double z = D24_NEAR * D24_FAR / (D24_FAR - (value(x, y) * (D24_FAR - D24_NEAR)));
+          const double z = G9D_NEAR * G9D_FAR / (G9D_FAR - (value(x, y) * (G9D_FAR - G9D_NEAR)));
           return Position(x, y, 1 / z);
         };
         std::vector<double> errors;
@@ -1513,11 +1824,51 @@ int main(int argc, char** argv) {
       if (room.size <= 5) self_light_and_white(state, false, false);
       if (first_only) break;
     }
+    // C10: room x5 r20 on a D16 depth of the same near / far, too coarse to hold a plane: the own form must fail.
+    if (!skipped(3) && !first_only) {
+      Geometry room = four[2];
+      room.name += ", C10 D16";
+      room.near_plane = G9D_NEAR;
+      room.d16 = true;
+      const State state = open_state(room);
+      for (const Config& config : {OFF_OFF, SHIPPED}) {
+        const std::string cell = cell_name(room, config, 32);
+        std::printf("  -- controls (%s)\n", cell.c_str());
+        for (const char* name : {"C0 today", "S + F3 [OURS]", "S + P [OURS]"}) {
+          const CellResult c10 = evaluate(state, arm_named(name), config, 32, false, cell);
+          if (std::string(name) != "S + F3 [OURS]") continue;
+          const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
+            return c10.surfaces[surface].texels < 100 || std::abs(c10.surfaces[surface].bias) <= 0.12;
+          });
+          Invalid(!c10.g1 && !g4, "   C10 CONTROL a D16 depth: %s must FAIL G1 and G4: bias %+.4f, side %+.3f floor %+.3f back %+.3f", name, c10.all.bias,
+                  c10.surfaces[1].bias, c10.surfaces[2].bias, c10.surfaces[4].bias);
+        }
+      }
+    }
+    // Attila 64's own cell (sec. 5.5's rule; outside W1's set): its depth's quantum at its far plane. Printed with its bars.
+    if (!skipped(4) && !first_only) {
+      Geometry room = flat("room x20 r20", 20, false, 20);
+      room.name += ", G9d Attila far";
+      room.near_plane = G9D_NEAR_ATTILA;
+      const State state = open_state(room);
+      for (const Config& config : {OFF_OFF, SHIPPED}) {
+        const std::string cell = cell_name(room, config, 32);
+        std::printf("  -- %s (Attila 64's own cell, not W1's: its quantum over the distance 7.7e-4 at the far wall)\n", cell.c_str());
+        for (const char* name : {"C0 today", "F1 + P", "O1x + F3", "O1x + P", "O1c + P", "S + F3 [OURS]", "S + P [OURS]"}) {
+          const CellResult own = evaluate(state, arm_named(name), config, 32, false, cell);
+          const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
+            return own.surfaces[surface].texels < 100 || std::abs(own.surfaces[surface].bias) <= 0.12;
+          });
+          std::printf("   %s here: G1 %s G2 %s G4 %s\n", name, own.g1 ? "pass" : "FAIL", (own.all.error <= 0.20) ? "pass" : "FAIL", g4 ? "pass" : "FAIL");
+        }
+      }
+    }
   }
 
   // E: G8 printed, every arm at 16 and 8 steps, the four scenes, both configurations.
   if (want('E')) {
     for (const Geometry& room : four) {
+      if (skipped(static_cast<size_t>(&room - four.data()))) continue;
       const State state = open_state(room);
       for (const Config& config : {SHIPPED, OFF_OFF}) {
         for (const UINT steps : {16u, 8u}) run_cell(state, config, steps, false, every_arm);
@@ -1528,13 +1879,16 @@ int main(int argc, char** argv) {
 
   // F: G9g at 0.3 and 0.4 rad, printed against E_vis and E_all, every arm (the re-check's MUST 1).
   if (want('F')) {
-    for (const double slope : {0.3, 0.4}) rough(slope, false, {32}, every_arm);
+    rough(0.3, 0, false, {32}, strip_arms);
+    rough(0.4, 2, false, {32}, strip_arms);
   }
 
-  // G: G9g at 0.1 and 0.2 rad, 16 and 8 steps, printed: O1c and O1x under cut + F3 and under P (sec. 6.4).
+  // G: G9g at 0.1 and 0.2 rad, 16 and 8 steps, printed: O1c, O1x and S under cut + F3 and under P (sec. 6.4).
   if (want('G')) {
-    const std::vector<const Arm*> lower = {&arm_named("O1c + F3"), &arm_named("O1x + F3"), &arm_named("O1c + P"), &arm_named("O1x + P")};
-    for (const double slope : {0.1, 0.2}) rough(slope, false, {16, 8}, lower);
+    const std::vector<const Arm*> lower = {&arm_named("O1c + F3"), &arm_named("O1x + F3"),      &arm_named("O1c + P"),
+                                           &arm_named("O1x + P"),  &arm_named("S + F3 [OURS]"), &arm_named("S + P [OURS]")};
+    rough(0.1, 0, false, {16, 8}, lower);
+    rough(0.2, 2, false, {16, 8}, lower);
   }
 
   // H (R-1993 rev 1.1): the white furnace in G7's four cells (both plain rooms, the shipped cell first). In the shipped
@@ -1596,9 +1950,11 @@ int main(int argc, char** argv) {
     // C8f's base: O1x's twin (the twins are in `arms` order).
     const size_t o1x = static_cast<size_t>(&arm_named("O1x [OURS-part]") - arms.data());
     int h_cells = 0;
+    size_t scene = 0;
     for (const Geometry& room : {four[0], four[2]}) {
+      if (skipped(scene++)) continue;
       const State state = open_state(room);
-      const Prepared white = Prepare(state.scene, LightSet::WHITE, room.d24, passes);
+      const Prepared white = Prepare(state.scene, LightSet::WHITE, room, passes);
       for (const Config& config : {SHIPPED, OFF_OFF}) {
         const std::string cell = cell_name(room, config, 32);
         std::printf("  -- H furnace (R-1993: every surface's light 1 + the fill; G7f, C8f): %s\n", cell.c_str());
@@ -1642,7 +1998,7 @@ int main(int argc, char** argv) {
       if (first_only) break;
     }
     // Every cell's Invalid lines are its own: a cell not drawn would leave no line, so the cells are counted.
-    const int expected_cells = (first_only ? 2 : 4);
+    const int expected_cells = ((first_only || only_scene >= 0) ? 2 : 4);
     Invalid(h_cells == expected_cells, "   H CELLS: %d of %d drawn", h_cells, expected_cells);
   }
 
@@ -1650,10 +2006,14 @@ int main(int argc, char** argv) {
   std::printf("\n== controls across cells\n");
   if (want('A')) {
     Invalid(c0_cells > 0 && c0_g1_failed == c0_cells, "   C0 CONTROL must FAIL G1 in every flat gated cell: failed %d of %d", c0_g1_failed, c0_cells);
-    Invalid(c0_g5_cells > 0 && c0_g5_failed == c0_g5_cells, "   C0 CONTROL must FAIL G5: failed %d of %d G5 cells", c0_g5_failed, c0_g5_cells);
-    Invalid(c0_g7_cells > 0 && c0_g7_failed == c0_g7_cells, "   C0 CONTROL must FAIL G7's first clause in every white-room cell: failed %d of %d",
-            c0_g7_failed, c0_g7_cells);
-    Invalid(c8_g6_failed > 0, "   C8 CONTROL share x 1.01 must FAIL G6: failed in %d of %d cells", c8_g6_failed, c8_cells);
+    if (only_scene < 0 || !four[std::min<size_t>(only_scene, four.size() - 1)].pole) {
+      Invalid(c0_g5_cells > 0 && c0_g5_failed == c0_g5_cells, "   C0 CONTROL must FAIL G5: failed %d of %d G5 cells", c0_g5_failed, c0_g5_cells);
+      Invalid(c0_g7_cells > 0 && c0_g7_failed == c0_g7_cells, "   C0 CONTROL must FAIL G7's first clause in every white-room cell: failed %d of %d",
+              c0_g7_failed, c0_g7_cells);
+    }
+    // One gate, one verdict: C8 must fail G6 somewhere; a part's count alone is gate.py's to add up.
+    std::printf("@c8\t%d\t%d\n", c8_g6_failed, c8_cells);
+    if (only_scene < 0) Invalid(c8_g6_failed > 0, "   C8 CONTROL share x 1.01 must FAIL G6: failed in %d of %d cells", c8_g6_failed, c8_cells);
     std::printf("   C8 CONTROL share x 1.01, G7 in the open white rooms (frozen: must FAIL; read in C8f since R-1993, a change after data): failed in %d white-room cells\n",
                 c8_g7_failed);
   }
@@ -1712,8 +2072,14 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < entry.failures.size() && i < 400; ++i) std::printf("%s %s", (i == 0) ? "" : ";", entry.failures[i].c_str());
     std::printf("\n");
   }
-  std::printf("\n%s%s: %d INVALID  [%.0f s]\n", gate_run ? ((blocks == "H") ? "BLOCK H " : "") : "SMOKE ", (invalid == 0) ? "VALID" : "NOT VALID",
-              invalid, elapsed());
+  std::printf("%s", bar_lines.c_str());
+  for (const Arm& arm : printed_arms) {
+    const Tally& entry = tallies[arm.name];
+    std::printf("   (printed) %s: bars met %d, missed %d, mean L1 %.4f:", arm.name.c_str(), entry.passed, entry.failed, entry.error_sum / std::max(entry.cells, 1));
+    for (const std::string& failure : entry.failures) std::printf(" %s;", failure.c_str());
+    std::printf("\n");
+  }
+  std::printf("\n%s%s: %d INVALID  [%.0f s]\n", gate_run ? part.c_str() : "SMOKE ", (invalid == 0) ? "VALID" : "NOT VALID", invalid, elapsed());
   if (!gate_run) return 2;
   return (invalid == 0) ? 0 : 1;
 }
