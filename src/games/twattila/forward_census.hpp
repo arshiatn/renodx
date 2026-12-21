@@ -35,10 +35,13 @@
 #include "../../utils/log.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
+#include "./anti_aliasing.hpp"
+#include "./dlaa_bridge.hpp"
 #include "./forward_census_rows.h"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
+#include "./object_motion.hpp"
 #include "./rt_scene.hpp"
 
 // Forward Census (a button; G1 I0, d_g1_forward_shadow_1218.md section 6; information, it gates no code): the next
@@ -57,11 +60,99 @@
 // placement: the vertex shader's constant buffers b1-b4 with their first constants, its t0-t3, the instance streams and
 // range): rt_core's scene key without the vertex shader's hash (a forward draw's shader is never the G-buffer's) and the
 // cut-out mask. [OURS] The three D3D11 depth comparisons on the game's own draw: no shader of ours.
+// G-ALL I0a (d_gall_forward_rt_1218.md section 8) in the same button: the forward rows G1's table leaves out too
+// (OTHER_FORWARD), each draw's blend state per target (dual-source factors, alpha to coverage), depth bias and the target
+// slots the game leaves free (its in-draw motion's 6 and 7 told apart), the pixel shaders drawn both blending and not, the
+// device's feature level and RGBA32F blending, and the frame's order: the forward draws in runs between the add-on's
+// steps (the trace, the occlusion, the paths, the reflections, the DI, the guides and the motion written, the upscaler, the
+// tone mapper) and the game's battle fog. A step is logged at the first draw that finds it done.
 namespace twattila::forward_census {
 
 namespace internal {
 
 using Microsoft::WRL::ComPtr;
+
+// The forward pixel shaders FORWARD_ROWS leaves out: G-ALL's 555 and the 8 particles that read the sun's shadow map (the
+// census row table of design section 8 step 13, the game's and the TDD mod's own), by class, each sorted.
+constexpr std::array<uint32_t, 123> ALPHA_BLEND = {
+    0x00F6A0A7, 0x03616B82, 0x044359C8, 0x11577AAB, 0x115E4CA6, 0x1555A832, 0x155DA311, 0x16015C3B, 0x165F0059, 0x170BDADB, 0x1CA34FCE,
+    0x1DD7A054, 0x1DD800B7, 0x1EB5F79B, 0x1ECF7D99, 0x1F66CB5F, 0x236FB0F3, 0x23DAD9F9, 0x28339CDC, 0x29481EA3, 0x29CA89B7, 0x2F43A731,
+    0x32B98C9B, 0x35A07F25, 0x3603AAEC, 0x3682946E, 0x38955C94, 0x396E4FCC, 0x3C0832A6, 0x3E99D568, 0x40F816A2, 0x4168FC97, 0x46DB8DAC,
+    0x471873B3, 0x471DE0DB, 0x49D51AB4, 0x4C2971A4, 0x50515C20, 0x547A882F, 0x55465B1E, 0x56487B41, 0x58179462, 0x59C0452B, 0x5AB39716,
+    0x5C6EFE56, 0x5ED8B416, 0x5FF49633, 0x60272FCB, 0x60B04DB8, 0x614CDDB9, 0x61D54DCC, 0x646B03AB, 0x64DC3D21, 0x6515DF04, 0x659F6FAC,
+    0x6A3EE7DB, 0x6ADBC68F, 0x6B66A2D2, 0x6C006550, 0x6C8F7E5E, 0x6D895A43, 0x6D895D70, 0x6DFC4F31, 0x6F3CD6BE, 0x7335080B, 0x740CFCD0,
+    0x759B2DCA, 0x7E01AC21, 0x7F93B452, 0x8068B1D5, 0x8159926F, 0x82065316, 0x84823EF4, 0x87F34D6D, 0x88FB4A08, 0x8A4077FE, 0x8BB5E5D4,
+    0x8C6FB9E2, 0x8CFE05F1, 0x945553FE, 0x9995395F, 0x9B50C254, 0x9F1FDBD6, 0x9FCD16AA, 0xA11789CD, 0xA933602F, 0xAC1B72C8, 0xB2C8DB18,
+    0xB36AFA93, 0xB36E618D, 0xB6AF6888, 0xB947787A, 0xBA1D2E60, 0xBFF27E93, 0xC0B1FFF2, 0xC1184232, 0xC44645E7, 0xC51C2603, 0xC8C04203,
+    0xD0A5BF42, 0xD0AB05B0, 0xD241414B, 0xD36C6D0F, 0xD65BF0BE, 0xD76B8A24, 0xD9C669D0, 0xDC9602DA, 0xDCE638E4, 0xDDCFC803, 0xDF2D761B,
+    0xE137771F, 0xE37D318C, 0xE3EA29FC, 0xE5F1AA0D, 0xE7991FFC, 0xE7D38C7A, 0xE8B6A195, 0xEA6CC1FE, 0xEBAF036F, 0xED832C82, 0xEE286391,
+    0xF4017FD2, 0xFAC4B4A5};
+constexpr std::array<uint32_t, 244> ALPHA_OVERLAY = {
+    0x030648D7, 0x07700A52, 0x07D4BF8A, 0x07DCA411, 0x08B3885A, 0x097C0557, 0x0BD43BB4, 0x0C1441BA, 0x0CB36840, 0x0EAAD6EB, 0x0EF28FBA,
+    0x0F5FE5FF, 0x12081839, 0x12291E8C, 0x126C48AF, 0x134368E9, 0x15EBF085, 0x165C8D0D, 0x16F848E8, 0x173C681F, 0x177EE616, 0x19966608,
+    0x1A68CBA4, 0x1B3A7764, 0x1BC3224E, 0x1BD2532B, 0x1D7F778A, 0x1DE99A44, 0x1E121C2E, 0x1EB29E95, 0x1F916FD2, 0x20DA4F87, 0x219270C4,
+    0x22FDEC9C, 0x2377EFD3, 0x23869AD2, 0x2750679C, 0x27C78486, 0x27CF70CB, 0x28A19177, 0x29096CBF, 0x3072A419, 0x31D6610F, 0x324A1721,
+    0x330D72E3, 0x3369C65C, 0x36BB9835, 0x36CBF676, 0x382BEFC1, 0x38B98A52, 0x3A167B50, 0x3ACDBDC0, 0x3B8D9EB7, 0x3BAC2000, 0x3C8B1620,
+    0x3CCD1397, 0x3DF2C677, 0x3E979AE9, 0x3F61A2F1, 0x4023DBDD, 0x414832E0, 0x43EC76D7, 0x442988B6, 0x44413440, 0x44727F41, 0x44781507,
+    0x44E8FBAD, 0x4594B92D, 0x46547955, 0x47F464D3, 0x4992C5CE, 0x4BBC0406, 0x4D0C0E17, 0x4E6D3D9E, 0x4EEF7085, 0x5124E5FA, 0x5174FAB1,
+    0x51D68D6F, 0x527791AB, 0x53880CBC, 0x55F022C1, 0x563FBE6C, 0x575D416A, 0x58E00441, 0x58FCF41C, 0x595096F0, 0x596838B6, 0x5977C8B8,
+    0x5A8794B3, 0x5B71BC1A, 0x5B9EF6B7, 0x619A09E9, 0x639E026D, 0x63F40745, 0x63F59B7F, 0x642CE688, 0x65DC0B7E, 0x67F86BAC, 0x6A0CCC66,
+    0x6AEAA74A, 0x6C661E5D, 0x6C704B8B, 0x6CE34848, 0x6DA305B1, 0x6DCB7332, 0x6E231187, 0x6E54C218, 0x6E64205F, 0x70253112, 0x70924DCC,
+    0x70BCECD0, 0x71D487DD, 0x72725CB9, 0x72CD372C, 0x75591EE5, 0x75F92D2B, 0x7727B9B0, 0x77BC327B, 0x77D58A8A, 0x78353FCE, 0x7857116E,
+    0x78AE5DCD, 0x7942F662, 0x7DB583A8, 0x7E600FA0, 0x7EBCAFF6, 0x7FC75DDD, 0x8005CDCB, 0x81A9794C, 0x8264971A, 0x82DB0019, 0x8326562F,
+    0x842E8961, 0x8644CAA0, 0x866DF6AB, 0x897B04AF, 0x8A35B929, 0x8C95C43E, 0x8E5C9F91, 0x900BC4F4, 0x9013700A, 0x901FA930, 0x92511344,
+    0x92DBA000, 0x94D25B77, 0x96FA7D8D, 0x976EFD11, 0x97D37B16, 0x9865F627, 0x98B71765, 0x9BEB40B2, 0x9C96DEF7, 0x9F0F152F, 0x9FEE0B31,
+    0xA068543A, 0xA0F08261, 0xA12185D9, 0xA1CC12FA, 0xA2C83D3D, 0xA5BF6893, 0xA5ED3364, 0xA6CC6D1C, 0xAC9C298C, 0xAD5DE2C3, 0xAE3909C8,
+    0xAE752FFE, 0xB118F4ED, 0xB24AC247, 0xB36003A2, 0xB488888A, 0xB626B899, 0xB685FDB8, 0xB6A57DB6, 0xB987D262, 0xB9B8931C, 0xBBF672F7,
+    0xBD1FC9B6, 0xBDC845C5, 0xBEA91318, 0xBEC6E3EE, 0xBECC9DF0, 0xBFB25FDD, 0xC0390DD0, 0xC37715D0, 0xC46D0250, 0xC49F0B81, 0xC4B9E4CA,
+    0xC4C388AC, 0xC80E6A39, 0xC89EBC29, 0xCAA2AD69, 0xCB3748EB, 0xCB84AF2C, 0xCCA38E54, 0xCDA4757C, 0xCED78BB5, 0xD1CD3F22, 0xD29DCED8,
+    0xD34B10EA, 0xD53747BB, 0xD6202857, 0xD6662874, 0xD672D7D0, 0xD6920602, 0xD74889A2, 0xD764361C, 0xD876E31E, 0xD93EB549, 0xD993F70E,
+    0xDACAB000, 0xDBDD2304, 0xDBDF97DD, 0xDBE508A2, 0xDC1F39FD, 0xDCF264B9, 0xDD0C9A37, 0xDD3DE1C5, 0xDD5A35A0, 0xDE99991C, 0xDF98CBDF,
+    0xE0C9CA40, 0xE0D1499D, 0xE1B17ABB, 0xE8464057, 0xE84D0FC4, 0xEC07B5BD, 0xEC7E4FBC, 0xEC9A430E, 0xEEA7A72D, 0xEF782349, 0xF293073D,
+    0xF4A23903, 0xF4D501C4, 0xF731B975, 0xF7946318, 0xF8EF474B, 0xFA28B9D5, 0xFA440430, 0xFC108820, 0xFC44FB0D, 0xFC997C39, 0xFDEFF126,
+    0xFF04DE2A, 0xFF4FCC3C};
+constexpr std::array<uint32_t, 84> ALPHA_TEST = {
+    0x00B0264C, 0x041974F5, 0x07D3A292, 0x08681AB2, 0x0A9917C7, 0x0F9A11BD, 0x1BA31A7A, 0x20C25AA3, 0x2A19B3DB, 0x2C78FA33, 0x2DF48E05,
+    0x2F1E755B, 0x3155D539, 0x32464E93, 0x349A82A9, 0x3525122E, 0x386B3250, 0x3DA5B62B, 0x4871D714, 0x48CDC8D9, 0x48CE36CD, 0x4C119158,
+    0x4D9407D2, 0x506FCE18, 0x54B4DB94, 0x54FD75F1, 0x557E5AB3, 0x58471976, 0x5F12FA84, 0x63ABC8C8, 0x6401F897, 0x6621E075, 0x6779AB5A,
+    0x67991A54, 0x693D52D3, 0x69E42D67, 0x6A212673, 0x6E593D1A, 0x6EA2DD80, 0x7063B137, 0x76CC04F6, 0x76F07A50, 0x79CFC4DA, 0x7E86217B,
+    0x930E90C0, 0x94CAAC64, 0x9566DB96, 0x9727A75D, 0x97C16F16, 0x994C6170, 0x9BE390E6, 0xA08FF3C6, 0xA602E6F8, 0xA698261D, 0xAD6E3648,
+    0xAD9BBBB4, 0xB02E1DF6, 0xB1383E92, 0xB3CDDA5F, 0xB811FE28, 0xB8C61461, 0xBE20A320, 0xBEAAAF87, 0xBF7A5202, 0xC1FBC8F0, 0xCBEC1731,
+    0xCD676E16, 0xCDDD444B, 0xD7D3FE43, 0xD95DD86C, 0xDBA2D084, 0xDC50532B, 0xDD0F2C71, 0xDD603594, 0xDF7699C3, 0xE0D8E0FD, 0xE7543734,
+    0xE75EF048, 0xE7FC6382, 0xE93EDB4C, 0xEB0D75C1, 0xEC272DCC, 0xF1F790D3, 0xF3966063};
+constexpr std::array<uint32_t, 84> MAIN = {
+    0x05F86DCB, 0x06043FCE, 0x0A134914, 0x0B11EC57, 0x0EE51EC3, 0x108BB86E, 0x132AE483, 0x1578E1CF, 0x18C16186, 0x196A92D5, 0x1CB2682C,
+    0x1FF4782D, 0x20B4DA06, 0x28F948ED, 0x2A655428, 0x2AB3876A, 0x2ACDCFEB, 0x2C113505, 0x2C7476EB, 0x320006F2, 0x329FFFF4, 0x39C9AF55,
+    0x3C44E7A5, 0x3CAF8A45, 0x3D7997CB, 0x3EADC611, 0x3EEA48FC, 0x40942005, 0x40BEE5E9, 0x435ED9E9, 0x48D81D85, 0x4B19F2AD, 0x4D7BA741,
+    0x50CCBEF9, 0x53461D2D, 0x5C4F2A54, 0x5F70DA34, 0x61EBA82F, 0x6398D121, 0x63DC4408, 0x69F63DFA, 0x6B86734B, 0x6CCB7E11, 0x6FB7F890,
+    0x70E39880, 0x7678C4E7, 0x7B9152CD, 0x7C9A2ECC, 0x7CC57429, 0x8090DB3F, 0x83AC8CC7, 0x8633E3B9, 0x8B2324FC, 0x8EA49AD4, 0x91B7A08A,
+    0x9298A264, 0x9665468A, 0x9A630C66, 0x9D20CE2E, 0xA6F7A918, 0xAB853405, 0xAEAF5851, 0xB1204CBC, 0xBC702446, 0xC00FEDBB, 0xC31EB2F8,
+    0xC58ADF66, 0xCCA5C578, 0xCD4033D3, 0xCD603404, 0xCD78DC27, 0xCD975C19, 0xD18CECD8, 0xD3371612, 0xD45D1441, 0xD678885F, 0xD714BF3D,
+    0xD75F0D4F, 0xDD4FDA96, 0xE3CFB4F9, 0xE3E00713, 0xEFABAC3A, 0xF43332C7, 0xFEAD0DA2};
+constexpr std::array<uint32_t, 3> SHROUD = {
+    0x40BF520A, 0xCCDAC449, 0xF5F72EFF};
+constexpr std::array<uint32_t, 2> WATER = {
+    0x0952BCA0, 0xC0237E70};
+constexpr std::array<uint32_t, 23> PARTICLE = {
+    0x1F60E59D, 0x2CA01137, 0x2F66954B, 0x3A12A66D, 0x4E351A23, 0x4F8D848A, 0x66932CB0, 0x6DCB7DA0, 0x79A71E7B, 0x905429B6, 0xAC4F3EC6,
+    0xACE33D5D, 0xB7F72E2D, 0xBEFF28E2, 0xDAE0CBD9, 0xDF0F041A, 0xEA536F26, 0xEA5AB372, 0xF0363A5E, 0xF1839AB9, 0xF5379F78, 0xF5F73B79,
+    0xF9D9D3FB};
+
+struct OtherForward {
+  std::string_view name;
+  std::span<const uint32_t> hashes;
+};
+constexpr std::array<OtherForward, 7> OTHER_FORWARD = {{{.name = "alpha blend", .hashes = ALPHA_BLEND},
+                                                        {.name = "alpha overlay", .hashes = ALPHA_OVERLAY},
+                                                        {.name = "alpha test", .hashes = ALPHA_TEST},
+                                                        {.name = "main", .hashes = MAIN},
+                                                        {.name = "shroud", .hashes = SHROUD},
+                                                        {.name = "water", .hashes = WATER},
+                                                        {.name = "particle", .hashes = PARTICLE}}};
+// battlefog.hlsl's ps30_main and ps41_main_ms.
+constexpr std::array<uint32_t, 2> BATTLE_FOG = {0xA6A0F887, 0xA538288B};
+constexpr std::array<std::string_view, 4> KINDS = {"reader", "twin", "never shadowed", "not sun-lit"};
+constexpr std::array<std::string_view, 4> FAMILIES = {"rigid", "units", "oit foliage", "water"};
 
 // [OURS] The census always ends: a query that never answers (a hung or removed GPU) would hold it, and the button,
 // forever. 120 presents is past the deepest queue a driver may keep (IDXGIDevice1::SetMaximumFrameLatency: 3 by default,
@@ -79,7 +170,8 @@ struct Draw {
   uint32_t index = 0;
   uint32_t pixel_shader = 0;
   uint32_t vertex_shader = 0;
-  const ForwardRow* row = nullptr;
+  const ForwardRow* row = nullptr;     // one of G1's, else
+  const OtherForward* other = nullptr;  // one of G-ALL's
   bool main_view = false;
   bool after_trace = false;
   bool after_occlusion = false;
@@ -89,6 +181,9 @@ struct Draw {
   uint32_t instances = 0;
   std::string targets;
   std::string state;
+  bool blends = false;  // any bound target
+  bool depth_write = false;
+  bool motion_in_draw = false;  // the add-on's motion targets still bound after it (object_motion's in-draw path)
   uint64_t mesh = 0;
   uint64_t instance = 0;
   bool replayed = false;
@@ -102,6 +197,14 @@ struct Keys {
   std::string target;  // its depth target's size and format
 };
 
+// A step of the frame between its draws, at the first draw that found it done.
+struct Step {
+  uint32_t draw = 0;
+  std::string text;
+};
+
+enum StepKind : uint8_t { TRACE, OCCLUSION, BOUNCE, REFLECTIONS, DI, GUIDES, TRACE_MOTION, UPSCALER, TONE_MAPPER, STEP_KINDS };
+
 struct State {
   std::shared_mutex mutex;
   std::atomic_bool in_frame = false;
@@ -112,6 +215,8 @@ struct State {
   uint32_t first_after_trace = UINT32_MAX;
   uint32_t first_after_tonemap = UINT32_MAX;
   std::vector<Draw> census;
+  std::vector<Step> steps;
+  std::array<bool, STEP_KINDS> steps_done = {};
   Keys gbuffer;  // scene shaders' draws with a colour target, before the trace
   uint32_t foliage_gbuffer = 0;
   uint32_t grass_gbuffer = 0;
@@ -246,34 +351,117 @@ inline std::string ReadLists(ID3D11DeviceContext* context) {
   return text + (smallest == UINT32_MAX ? "; no K up to 16 leaves 1 % or less" : std::format("; smallest K at 1 % or less: {}", smallest));
 }
 
-// The frame's draws: the census rows' kept (state, keys, replays), the scene shaders' keyed, the other atlas readers counted.
-inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, uint32_t count, uint32_t instances, uint32_t first, int32_t base,
-                      uint32_t first_instance, reshade::api::resource indirect_buffer, uint64_t indirect_offset) {
-  if (!state.in_frame.load(std::memory_order_relaxed)) return;
-  ID3D11DeviceContext* native = rt_scene::internal::NativeContext(cmd_list);
-  if (native == nullptr) return;
+// The add-on's steps of this frame done by now; those new since the last draw kept with their requests' flags (the bridge's
+// last request of the kind: the bounce and the reflections share one field).
+inline std::array<bool, STEP_KINDS> NoteSteps(uint32_t index) {
+  std::array<bool, STEP_KINDS> done = {};
+  {
+    auto& runtime = rt_scene::internal::runtime;
+    const std::shared_lock rt_lock(runtime.mutex);
+    done[TRACE] = runtime.traced_frame == runtime.frame;
+    done[OCCLUSION] = runtime.occlusion_frame == runtime.frame;
+    done[BOUNCE] = runtime.bounced_frame == runtime.frame;
+    done[REFLECTIONS] = runtime.reflected_frame == runtime.frame;
+  }
+  {
+    auto& runtime = anti_aliasing::internal::runtime;
+    const std::shared_lock aa_lock(runtime.mutex);
+    done[GUIDES] = runtime.objects.guides_frame == runtime.frame;
+    done[TRACE_MOTION] = runtime.objects.trace_motion_frame == runtime.frame;
+    done[UPSCALER] = runtime.upscaled_frame == runtime.frame;
+  }
+  const dlaa_bridge::Shared* shared = dlaa_bridge::bridge.shared;
+  // The bridge's last request (4: TraceDi), this frame's once its scene is traced (before it the last frame's stands there).
+  done[DI] = done[TRACE] && shared != nullptr && shared->rt_request == 4;
+  done[TONE_MAPPER] = frame_history::tonemapped.load(std::memory_order_relaxed);
+  for (size_t kind = 0; kind < STEP_KINDS; ++kind) {
+    if (!done[kind] || state.steps_done[kind]) continue;
+    std::string text;
+    switch (kind) {
+      case TRACE:
+        text = "scene traced";
+        if (shared != nullptr) {
+          text += std::format(" (rt_flags {:X}{})", shared->rt_flags,
+                              (shared->rt_flags & (dlaa_bridge::RT_FOG_SHADOWS | dlaa_bridge::RT_FOG_LIGHTS)) != 0u ? ", the fog with it" : "");
+        }
+        break;
+      case OCCLUSION:    text = "sun occlusion made"; break;
+      case BOUNCE:       text = "bounce / paths traced"; break;
+      case REFLECTIONS:  text = "reflections asked for"; break;
+      case DI:           text = "DI asked for"; break;
+      case GUIDES:       text = "Ray Reconstruction guides written"; break;
+      case TRACE_MOTION: text = "trace motion written"; break;
+      case UPSCALER:     text = "upscaler answered"; break;
+      default:           text = "tone mapper drawn"; break;
+    }
+    if (shared != nullptr && (kind == BOUNCE || kind == REFLECTIONS)) {
+      text += std::format(" (rt_path_flags {:X})", shared->rt_path_flags);
+    } else if (shared != nullptr && kind == UPSCALER) {
+      text += shared->ray_reconstruction != 0 ? " (Ray Reconstruction)" : " (no Ray Reconstruction)";
+    }
+    state.steps.push_back({.draw = index, .text = std::move(text)});
+  }
+  state.steps_done = done;
+  return done;
+}
+
+inline std::string ClassOf(const Draw& draw) {
+  if (draw.row == nullptr) return std::string(draw.other->name);
+  return std::format("{} {}", FAMILIES[static_cast<size_t>(draw.row->family)], KINDS[static_cast<size_t>(draw.row->kind)]);
+}
+
+// The frame's order: the forward draws (sorted by draw) in runs of one class, blending and depth write, between the steps.
+inline std::string Order(std::span<const Draw> draws, std::span<const Step> steps) {
+  std::string text;
+  size_t step = 0;
+  for (size_t first = 0; first < draws.size();) {
+    for (; step < steps.size() && steps[step].draw <= draws[first].index; ++step) {
+      text += std::format("  before draw {}: {}\n", steps[step].draw, steps[step].text);
+    }
+    size_t end = first + 1;
+    while (end < draws.size() && (step == steps.size() || draws[end].index < steps[step].draw) && ClassOf(draws[end]) == ClassOf(draws[first])
+           && draws[end].blends == draws[first].blends && draws[end].depth_write == draws[first].depth_write
+           && draws[end].main_view == draws[first].main_view) {
+      ++end;
+    }
+    text += std::format("  draws {} to {}: {} {}, {}, {}{}\n", draws[first].index, draws[end - 1].index, end - first, ClassOf(draws[first]),
+                        draws[first].blends ? "blending" : "not blending", draws[first].depth_write ? "depth written" : "no depth write",
+                        draws[first].main_view ? "" : ", not the main view");
+    first = end;
+  }
+  for (; step < steps.size(); ++step) text += std::format("  before draw {}: {}\n", steps[step].draw, steps[step].text);
+  return text;
+}
+
+// The frame's draws: the forward rows' kept (state, keys, replays), the scene shaders' keyed, the other atlas readers counted.
+inline void KeepDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint32_t vertex_shader, const char* kind, uint32_t count,
+                     uint32_t instances, uint32_t first, int32_t base, uint32_t first_instance, ID3D11Buffer* indirect_buffer,
+                     uint64_t indirect_offset) {
   const std::lock_guard lock(state.mutex);
   if (state.phase != Phase::CENSUS) return;
   const uint32_t index = state.draws++;
-  bool after_trace = false;
-  bool after_occlusion = false;
-  {
-    auto& runtime = rt_scene::internal::runtime;
-    const std::unique_lock rt_lock(runtime.mutex);
-    after_trace = runtime.traced_frame == runtime.frame;
-    after_occlusion = runtime.occlusion_frame == runtime.frame;
+  // The in-draw motion leaves its targets bound to the next draw (or the game's next bind: then not seen).
+  if (!state.census.empty() && state.census.back().index + 1 == index) {
+    state.census.back().motion_in_draw = object_motion::internal::targets_kept.load(std::memory_order_relaxed);
   }
-  const bool after_tonemap = frame_history::tonemapped.load(std::memory_order_relaxed);
+  const auto done = NoteSteps(index);
+  const bool after_trace = done[TRACE];
+  const bool after_occlusion = done[OCCLUSION];
+  const bool after_tonemap = done[TONE_MAPPER];
+  if (std::ranges::find(BATTLE_FOG, pixel_shader) != BATTLE_FOG.end()) {
+    state.steps.push_back({.draw = index, .text = std::format("the game's battle fog ({:08X}, this draw)", pixel_shader)});
+  }
   if (after_trace && state.first_after_trace == UINT32_MAX) {
     state.first_after_trace = index;
   }
   if (after_tonemap && state.first_after_tonemap == UINT32_MAX) {
     state.first_after_tonemap = index;
   }
-  const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
-  const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
   const auto found = std::ranges::lower_bound(FORWARD_ROWS, pixel_shader, {}, &ForwardRow::hash);
   const ForwardRow* row = (found != FORWARD_ROWS.end() && found->hash == pixel_shader) ? &*found : nullptr;
+  const auto found_other =
+      std::ranges::find_if(OTHER_FORWARD, [pixel_shader](const OtherForward& other) { return std::ranges::binary_search(other.hashes, pixel_shader); });
+  const OtherForward* other = (found_other != OTHER_FORWARD.end()) ? &*found_other : nullptr;
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> colours = {};
   std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> uavs = {};
   ID3D11DepthStencilView* depth_target = nullptr;
@@ -390,9 +578,9 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
         ++state.other_readers[pixel_shader];
       }
     }
-    return;
+    if (other == nullptr) return;
   }
-  Draw draw = {.index = index, .pixel_shader = pixel_shader, .vertex_shader = vertex_shader, .row = row,
+  Draw draw = {.index = index, .pixel_shader = pixel_shader, .vertex_shader = vertex_shader, .row = row, .other = other,
                .main_view = frame_history::MainViewport(native), .after_trace = after_trace, .after_occlusion = after_occlusion,
                .after_tonemap = after_tonemap, .kind = kind, .count = count, .instances = instances};
   std::tie(draw.mesh, draw.instance) = keys();
@@ -408,6 +596,17 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
     colour_count = static_cast<UINT>(slot) + 1;
   }
   draw.targets += std::format(" ds {}", Describe(depth_resource.Get()));
+  // The slots left for ours: the export's pairs go there (G-ALL section 4.3), the in-draw motion takes 6 and 7.
+  const std::array<uint64_t, 2> motion_targets = {object_motion::internal::drawn_target_views[0].load(std::memory_order_relaxed),
+                                                  object_motion::internal::drawn_target_views[1].load(std::memory_order_relaxed)};
+  draw.targets += " free";
+  for (size_t slot = 0; slot < colours.size(); ++slot) {
+    if (colours[slot] == nullptr && uavs[slot] == nullptr) {
+      draw.targets += std::format(" {}", slot);
+    } else if (colours[slot] != nullptr && std::ranges::find(motion_targets, reinterpret_cast<uint64_t>(colours[slot])) != motion_targets.end()) {
+      draw.targets += std::format(" ({} the in-draw motion's)", slot);
+    }
+  }
   for (size_t slot = colour_count; slot < uavs.size(); ++slot) {
     if (uavs[slot] == nullptr) continue;
     D3D11_UNORDERED_ACCESS_VIEW_DESC desc = {};
@@ -415,7 +614,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
     draw.targets += std::format(" u{} {}{}", slot, Describe(ResourceOf(uavs[slot]).Get()),
                                 desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER ? std::format(" flags {}", desc.Buffer.Flags) : "");
     // The OIT lists (6FB93650): heads a raw buffer, nodes a structured one with its counter.
-    if (row->family == ForwardFamily::OIT_FOLIAGE && desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER) {
+    if (row != nullptr && row->family == ForwardFamily::OIT_FOLIAGE && desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER) {
       if ((desc.Buffer.Flags & D3D11_BUFFER_UAV_FLAG_RAW) != 0) {
         state.oit_heads = uavs[slot];
       }
@@ -424,7 +623,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
       }
     }
   }
-  // Blend (target 0), depth, stencil, raster.
+  // Blend (target 0, then each other bound target that differs), depth, stencil, raster.
   ComPtr<ID3D11BlendState> blend;
   std::array<float, 4> factor = {};
   UINT sample_mask = 0;
@@ -433,11 +632,23 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   if (blend) {
     blend->GetDesc(&blend_desc);
   }
-  const auto& target0 = blend_desc.RenderTarget[0];
-  draw.state = std::format("blend {} {}/{}/{} a {}/{}/{} mask {:X} a2c {} factor {} {} {} {}", target0.BlendEnable != FALSE, static_cast<int>(target0.SrcBlend),
-                           static_cast<int>(target0.DestBlend), static_cast<int>(target0.BlendOp), static_cast<int>(target0.SrcBlendAlpha),
-                           static_cast<int>(target0.DestBlendAlpha), static_cast<int>(target0.BlendOpAlpha), target0.RenderTargetWriteMask,
-                           blend_desc.AlphaToCoverageEnable != FALSE, factor[0], factor[1], factor[2], factor[3]);
+  const auto describe_blend = [](const D3D11_RENDER_TARGET_BLEND_DESC& target) {
+    const auto dual = [](D3D11_BLEND blend_factor) { return blend_factor >= D3D11_BLEND_SRC1_COLOR && blend_factor <= D3D11_BLEND_INV_SRC1_ALPHA; };
+    return std::format("{} {}/{}/{} a {}/{}/{} mask {:X}{}", target.BlendEnable != FALSE, static_cast<int>(target.SrcBlend),
+                       static_cast<int>(target.DestBlend), static_cast<int>(target.BlendOp), static_cast<int>(target.SrcBlendAlpha),
+                       static_cast<int>(target.DestBlendAlpha), static_cast<int>(target.BlendOpAlpha), target.RenderTargetWriteMask,
+                       dual(target.SrcBlend) || dual(target.DestBlend) || dual(target.SrcBlendAlpha) || dual(target.DestBlendAlpha) ? " dual-source" : "");
+  };
+  draw.state = std::format("blend {} a2c {} factor {} {} {} {}", describe_blend(blend_desc.RenderTarget[0]), blend_desc.AlphaToCoverageEnable != FALSE,
+                           factor[0], factor[1], factor[2], factor[3]);
+  for (size_t slot = 0; slot < colours.size(); ++slot) {
+    if (colours[slot] == nullptr) continue;
+    const auto& target = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? slot : 0];
+    draw.blends = draw.blends || target.BlendEnable != FALSE;
+    if (const std::string own = describe_blend(target); own != describe_blend(blend_desc.RenderTarget[0])) {
+      draw.state += std::format(" rt{} {}", slot, own);
+    }
+  }
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT stencil_ref = 0;
   native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_ref);
@@ -445,6 +656,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   if (depth_state) {
     depth_state->GetDesc(&depth_desc);
   }
+  draw.depth_write = depth_target != nullptr && depth_desc.DepthEnable != FALSE && depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL;
   draw.state += std::format(" | depth {} func {} write {} stencil {} ref {} read {:X} write {:X} front {}/{}/{}/{}", depth_desc.DepthEnable != FALSE,
                             static_cast<int>(depth_desc.DepthFunc), depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL, depth_desc.StencilEnable != FALSE,
                             stencil_ref, depth_desc.StencilReadMask, depth_desc.StencilWriteMask, static_cast<int>(depth_desc.FrontFace.StencilFunc),
@@ -456,10 +668,11 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   if (raster) {
     raster->GetDesc(&raster_desc);
   }
-  draw.state += std::format(" | cull {} ccw {} scissor {}", static_cast<int>(raster_desc.CullMode), raster_desc.FrontCounterClockwise != FALSE,
-                            raster_desc.ScissorEnable != FALSE);
+  draw.state += std::format(" | cull {} ccw {} scissor {} bias {} slope {} clamp {}", static_cast<int>(raster_desc.CullMode),
+                            raster_desc.FrontCounterClockwise != FALSE, raster_desc.ScissorEnable != FALSE, raster_desc.DepthBias,
+                            raster_desc.SlopeScaledDepthBias, raster_desc.DepthBiasClamp);
   // The first reader: shadowmap_PS (its splits, fade and bounds: the game's shadow reach) and its atlas.
-  if (row->kind == ForwardKind::READER && state.atlas == 0) {
+  if (row != nullptr && row->kind == ForwardKind::READER && state.atlas == 0) {
     ID3D11ShaderResourceView* atlas_view = nullptr;
     native->PSGetShaderResources(row->atlas_slot, 1, &atlas_view);
     const ComPtr<ID3D11Resource> atlas = ResourceOf(atlas_view);
@@ -535,12 +748,11 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
       }
       native->OMSetDepthStencilState(replay_state.Get(), 0);
       native->Begin(draw.queries[test].Get());
-      if (indirect_buffer.handle != 0) {
-        auto* arguments = reinterpret_cast<ID3D11Buffer*>(indirect_buffer.handle);
+      if (indirect_buffer != nullptr) {
         if (std::string_view(kind) == "indirect indexed") {
-          native->DrawIndexedInstancedIndirect(arguments, static_cast<UINT>(indirect_offset));
+          native->DrawIndexedInstancedIndirect(indirect_buffer, static_cast<UINT>(indirect_offset));
         } else {
-          native->DrawInstancedIndirect(arguments, static_cast<UINT>(indirect_offset));
+          native->DrawInstancedIndirect(indirect_buffer, static_cast<UINT>(indirect_offset));
         }
       } else if (std::string_view(kind) == "indexed") {
         native->DrawIndexedInstanced(count, instances, first, base, first_instance);
@@ -566,6 +778,16 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
     }
   }
   state.census.push_back(std::move(draw));
+}
+
+inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, uint32_t count, uint32_t instances, uint32_t first, int32_t base,
+                      uint32_t first_instance, reshade::api::resource indirect_buffer, uint64_t indirect_offset) {
+  if (!state.in_frame.load(std::memory_order_relaxed)) return;
+  ID3D11DeviceContext* native = rt_scene::internal::NativeContext(cmd_list);
+  if (native == nullptr) return;
+  KeepDraw(native, renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader),
+           renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader), kind, count, instances, first, base,
+           first_instance, reinterpret_cast<ID3D11Buffer*>(indirect_buffer.handle), indirect_offset);
 }
 
 inline bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {
@@ -595,6 +817,8 @@ inline void Clear() {
   state.first_after_trace = UINT32_MAX;
   state.first_after_tonemap = UINT32_MAX;
   state.census.clear();
+  state.steps.clear();
+  state.steps_done = {};
   state.gbuffer = {};
   state.foliage_gbuffer = 0;
   state.grass_gbuffer = 0;
@@ -655,19 +879,19 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       const Keys none;
       const auto shadow_pass = state.depth_only.find(state.atlas != 0 ? state.atlas : static_cast<uintptr_t>(rt_scene::internal::shadow_map.load(std::memory_order_relaxed)));
       const Keys& sun_map = (shadow_pass != state.depth_only.end()) ? shadow_pass->second : none;
-      constexpr std::array<const char*, 4> KINDS = {"reader", "twin", "never shadowed", "not sun-lit"};
-      constexpr std::array<const char*, 4> FAMILIES = {"rigid", "units", "oit foliage", "water"};
       std::string text = std::format(
-          "Forward census (G1 I0): {} draws this frame; the first after the trace {}, after the tone mapper {}; {} census draws.\n"
+          "Forward census (G1 I0, G-ALL I0a): {} draws this frame; the first after the trace {}, after the tone mapper {}; {} census draws.\n"
           "Depth: {}. shadowmap_PS: {}.\n"
           "Samples (pixels x MSAA): the draw replayed on the main view's depth copy with its own depth test, always, in front (LESS), on (EQUAL); "
           "behind = always - front - on.\n"
           "G-buffer / shadow pass: its mesh and its instance (mesh + placement) among this frame's G-buffer scene draws / the sun map's depth-only draws.\n\n"
           "draw\tps\tvs\tkind\tfamily\tset\tldr\tbuilds\tmain view\tafter trace\tafter occlusion\tafter tone mapper\tcommand\tcount\tinstances\t"
-          "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\n",
+          "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\tmotion in draw\ttargets\tstate\n",
           state.draws, state.first_after_trace, state.first_after_tonemap, state.census.size(), state.depth_note, state.shadow_constants);
       struct Sum {
         uint32_t draws = 0;
+        uint32_t blending = 0;
+        uint32_t opaque = 0;
         std::array<uint64_t, TESTS> pixels = {};
       };
       std::map<uint32_t, Sum> by_shader;
@@ -681,22 +905,37 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
         const auto value = [&](size_t test) { return (draw.replayed && read[test]) ? std::to_string(pixels[test]) : std::string("-"); };
         const bool all = draw.replayed && std::ranges::all_of(read, [](bool done) { return done; });
         const std::string behind = all ? std::to_string(pixels[ALWAYS] - std::min(pixels[ALWAYS], pixels[FRONT] + pixels[ON])) : "-";
-        text += std::format("{}\t{:08X}\t{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", draw.index, draw.pixel_shader,
-                            draw.vertex_shader, KINDS[static_cast<size_t>(draw.row->kind)], FAMILIES[static_cast<size_t>(draw.row->family)],
-                            draw.row->set == ForwardSet::TDD ? "TDD" : "vanilla", draw.row->ldr,
-                            draw.row->builds, draw.main_view, draw.after_trace, draw.after_occlusion, draw.after_tonemap, draw.kind, draw.count,
+        text += std::format("{}\t{:08X}\t{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", draw.index, draw.pixel_shader,
+                            draw.vertex_shader, draw.row != nullptr ? KINDS[static_cast<size_t>(draw.row->kind)] : "G-ALL",
+                            draw.row != nullptr ? FAMILIES[static_cast<size_t>(draw.row->family)] : draw.other->name,
+                            draw.row == nullptr ? "-" : (draw.row->set == ForwardSet::TDD ? "TDD" : "vanilla"),
+                            draw.row == nullptr ? "-" : (draw.row->ldr ? "true" : "false"), draw.row != nullptr ? draw.row->builds : "-", draw.main_view, draw.after_trace, draw.after_occlusion, draw.after_tonemap, draw.kind, draw.count,
                             draw.instances, value(OWN), value(ALWAYS), value(FRONT), value(ON), behind, in(state.gbuffer, draw.mesh, draw.instance),
-                            in(sun_map, draw.mesh, draw.instance), draw.targets, draw.state);
+                            in(sun_map, draw.mesh, draw.instance), draw.motion_in_draw ? "yes" : "-", draw.targets, draw.state);
         auto& sum = by_shader[draw.pixel_shader];
         ++sum.draws;
         for (size_t test = 0; test < TESTS; ++test) sum.pixels[test] += read[test] ? pixels[test] : 0;
-        ldr_draws += draw.row->ldr ? 1 : 0;
+        ldr_draws += (draw.row != nullptr && draw.row->ldr) ? 1 : 0;
+        (draw.blends ? sum.blending : sum.opaque) += 1;
       }
       text += "\nBy pixel shader: ps, draws, pixels own / always / front / on\n";
       for (const auto& [shader, sum] : by_shader) {
         text += std::format("{:08X}\t{}\t{}\t{}\t{}\t{}\n", shader, sum.draws, sum.pixels[OWN], sum.pixels[ALWAYS], sum.pixels[FRONT], sum.pixels[ON]);
       }
-      text += std::format("\nHDR-off (gamma_correct_ldr) row draws: {}.\n", ldr_draws);
+      text += "\nPixel shaders drawn both blending and not (blending / not):";
+      bool both_ways = false;
+      for (const auto& [shader, sum] : by_shader) {
+        if (sum.blending == 0 || sum.opaque == 0) continue;
+        text += std::format(" {:08X} {}/{}", shader, sum.blending, sum.opaque);
+        both_ways = true;
+      }
+      text += both_ways ? "\n" : " none.\n";
+      text += "Order (a step at the first draw after it):\n" + Order(state.census, state.steps);
+      UINT float_support = 0;
+      const HRESULT float_supported = state.device->CheckFormatSupport(DXGI_FORMAT_R32G32B32A32_FLOAT, &float_support);
+      text += std::format("Device: feature level {:X}, R32G32B32A32_FLOAT blending {}.\n", static_cast<uint32_t>(state.device->GetFeatureLevel()),
+                          SUCCEEDED(float_supported) && (float_support & D3D11_FORMAT_SUPPORT_BLENDABLE) != 0u ? "yes" : "no");
+      text += std::format("HDR-off (gamma_correct_ldr) row draws: {}.\n", ldr_draws);
       text += std::format("G-buffer scene draws before the trace: {} ({} meshes, {} instances); foliage {}, grass {}.\n", state.gbuffer.draws,
                           state.gbuffer.meshes.size(), state.gbuffer.instances.size(), state.foliage_gbuffer, state.grass_gbuffer);
       text += "Scene shaders' depth-only draws by depth target (the sun map's is the shadow pass):\n";
@@ -784,7 +1023,7 @@ inline renodx::utils::settings::Setting* Button(const std::string& section) {
       .value_type = renodx::utils::settings::SettingValueType::BUTTON,
       .label = "Forward Census (One Frame)",
       .section = section,
-      .tooltip = "The next frame's forward-lit draws (units, buildings, water, OIT leaves), saved as tw_forward_census.txt\n"
+      .tooltip = "The next frame's forward-lit draws (units, buildings, water, leaves, particles), saved as tw_forward_census.txt\n"
                  "next to the game's exe (a pause while it reads them; the outcome in ReShade.log).",
       // The next frame's census (none while one runs).
       .on_change = []() {

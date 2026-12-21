@@ -1,0 +1,42 @@
+Forward census (G1 I0, G-ALL I0a): 10 draws this frame; the first after the trace 1, after the tone mapper 8; 7 census draws.
+Depth: copied at draw 1 (64x36 f45). shadowmap_PS: no reader drew.
+Samples (pixels x MSAA): the draw replayed on the main view's depth copy with its own depth test, always, in front (LESS), on (EQUAL); behind = always - front - on.
+G-buffer / shadow pass: its mesh and its instance (mesh + placement) among this frame's G-buffer scene draws / the sun map's depth-only draws.
+
+draw	ps	vs	kind	family	set	ldr	builds	main view	after trace	after occlusion	after tone mapper	command	count	instances	own	always	front	on	behind	G-buffer	shadow pass	motion in draw	targets	state
+1	001EE3E0	12345678	reader	rigid	vanilla	false	gather_5_0/sm5_0	true	true	true	false	draw	3	1	2304	2304	2304	0	0	mesh/instance	-/-	-	vp 64x36 at 0,0 rt0 64x36 f10 rt1 64x36 f28 ds 64x36 f45 free 2 3 4 5 6 7	blend false 2/1/1 a 2/1/1 mask F a2c false factor 1 1 1 1 | depth true func 4 write true stencil false ref 0 read FF write FF front 8/1/1/1 | cull 1 ccw false scissor false bias 0 slope 0 clamp 0
+2	001EE3E0	12345678	reader	rigid	vanilla	false	gather_5_0/sm5_0	true	true	true	false	draw	3	1	2304	2304	2304	0	0	mesh/instance	-/-	-	vp 64x36 at 0,0 rt0 64x36 f10 rt1 64x36 f28 ds 64x36 f45 free 2 3 4 5 6 7	blend false 2/1/1 a 2/1/1 mask F a2c false factor 1 1 1 1 | depth true func 4 write true stencil false ref 0 read FF write FF front 8/1/1/1 | cull 1 ccw false scissor false bias 0 slope 0 clamp 0
+3	001EE3E0	12345678	reader	rigid	vanilla	false	gather_5_0/sm5_0	true	true	true	false	draw	3	1	2304	2304	2304	0	0	mesh/instance	-/-	yes	vp 64x36 at 0,0 rt0 64x36 f10 rt1 64x36 f28 rt6 64x36 f16 rt7 64x36 f41 ds 64x36 f45 free 2 3 4 5 (6 the in-draw motion's) (7 the in-draw motion's)	blend false 2/1/1 a 2/1/1 mask F a2c false factor 1 1 1 1 | depth true func 4 write true stencil false ref 0 read FF write FF front 8/1/1/1 | cull 1 ccw false scissor false bias 0 slope 0 clamp 0
+5	044359C8	12345678	G-ALL	alpha blend	-	-	-	true	true	true	false	draw	3	1	2304	2304	2304	0	0	mesh/instance	-/-	-	vp 64x36 at 0,0 rt0 64x36 f10 ds 64x36 f45 free 1 2 3 4 5 6 7	blend true 5/6/1 a 2/1/1 mask F a2c false factor 1 1 1 1 | depth true func 4 write false stencil false ref 0 read FF write FF front 8/1/1/1 | cull 1 ccw false scissor false bias -4 slope -1.5 clamp 0
+6	001EE3E0	12345678	reader	rigid	vanilla	false	gather_5_0/sm5_0	true	true	true	false	draw	3	1	2304	2304	2304	0	0	mesh/instance	-/-	-	vp 64x36 at 0,0 rt0 64x36 f10 rt1 64x36 f28 ds 64x36 f45 free 2 3 4 5 6 7	blend true 5/6/1 a 2/1/1 mask F a2c false factor 1 1 1 1 rt1 false 2/1/1 a 2/1/1 mask F | depth true func 4 write true stencil false ref 0 read FF write FF front 8/1/1/1 | cull 1 ccw false scissor false bias 0 slope 0 clamp 0
+7	0C1441BA	12345678	G-ALL	alpha overlay	-	-	-	true	true	true	false	draw	3	1	2304	2304	0	2304	0	mesh/instance	-/-	-	vp 64x36 at 0,0 rt0 64x36 f10 ds 64x36 f45 free 1 2 3 4 5 6 7	blend true 2/19/1 a 2/1/1 mask F dual-source a2c false factor 1 1 1 1 | depth true func 3 write false stencil false ref 0 read FF write FF front 8/1/1/1 | cull 1 ccw false scissor false bias 0 slope 0 clamp 0
+8	ACE33D5D	12345678	G-ALL	particle	-	-	-	false	true	true	true	draw	3	1	0	576	0	0	576	mesh/instance	-/-	-	vp 32x18 at 0,0 rt0 64x36 f10 ds 64x36 f45 free 1 2 3 4 5 6 7	blend true 2/6/1 a 2/1/1 mask F a2c false factor 1 1 1 1 | depth true func 4 write false stencil false ref 0 read FF write FF front 8/1/1/1 | cull 1 ccw false scissor false bias 0 slope 0 clamp 0
+
+By pixel shader: ps, draws, pixels own / always / front / on
+001EE3E0	4	9216	9216	9216	0
+044359C8	1	2304	2304	2304	0
+0C1441BA	1	2304	2304	0	2304
+ACE33D5D	1	0	576	0	0
+
+Pixel shaders drawn both blending and not (blending / not): 001EE3E0 1/3
+Order (a step at the first draw after it):
+  before draw 1: scene traced (rt_flags 21, the fog with it)
+  before draw 1: sun occlusion made
+  draws 1 to 3: 3 rigid reader, not blending, depth written
+  before draw 4: bounce / paths traced (rt_path_flags 41)
+  before draw 4: the game's battle fog (A6A0F887, this draw)
+  draws 5 to 5: 1 alpha blend, blending, no depth write
+  before draw 6: DI asked for
+  draws 6 to 6: 1 rigid reader, blending, depth written
+  before draw 7: Ray Reconstruction guides written
+  draws 7 to 7: 1 alpha overlay, blending, no depth write
+  before draw 8: upscaler answered (Ray Reconstruction)
+  before draw 8: tone mapper drawn
+  draws 8 to 8: 1 particle, blending, no depth write, not the main view
+Device: feature level B000, R32G32B32A32_FLOAT blending yes.
+HDR-off (gamma_correct_ldr) row draws: 0.
+G-buffer scene draws before the trace: 1 (1 meshes, 1 instances); foliage 0, grass 0.
+Scene shaders' depth-only draws by depth target (the sun map's is the shadow pass):
+Other pixel shaders reading a sun atlas (no census row, no sun draw): none.
+OIT lists by batch (0 batches, every one read):
+  none (no OIT draw with heads and nodes, or Alpha Blend OIT off).
