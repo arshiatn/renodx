@@ -1791,7 +1791,7 @@ class RtScene12 {
     }
 #if defined(RENODX_PT_BRIDGE_LAB)
     // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame in the mode's GI runs the ReSTIR PT
-    // bridge's lab kernel (rt_pt_bridge_lab.cs_6_5.hlsl) in rt_path_probe_unified's place: 1 its K stream, 2 the identity
+    // bridge's lab kernel (rt_pt_bridge_lab.hlsl) in rt_path_probe_unified's place: 1 its K stream, 2 the identity
     // shift. Other values or unset: none made. A lab kernel asked but not made says so once (the job then sees no
     // " rt_pt_bridge_lab" in the kernels line: the run is not the lab's).
     if (std::array<wchar_t, 8> asked = {};

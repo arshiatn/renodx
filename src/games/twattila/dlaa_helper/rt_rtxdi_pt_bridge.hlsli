@@ -538,7 +538,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.view_direction = -segment.Direction;
 #if defined(PATH_PROBE)
     if (ProbeFurnace()) {
-      // K-U9-0's furnace (rt_pt_bridge_lab.cs_6_5.hlsl sets probe_running): rt_path.hlsli PROBE_FURNACE's, every
+      // K-U9-0's furnace (rt_pt_bridge_lab.hlsl sets probe_running): rt_path.hlsli PROBE_FURNACE's, every
       // surface albedo a emitting a x E (E = 1); no screen, cache, sky, sun, local lights or pass-through.
       surface.albedo = FurnaceAlbedo();
       ctx.RecordPathIntersection(surface);
