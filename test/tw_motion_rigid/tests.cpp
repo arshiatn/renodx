@@ -15,8 +15,9 @@
 //           object, the other is counted, and the next frame has both right. Three in a row whose nearest old place is another's
 //           (the first guess false): 0 false. Twins (equal rows, a thing drawn twice) with a pause: 0 false, their frames "not
 //           known" printed. The 1e-3 px on the draws on the screen now and last frame (ruling V30): off it no pixel reads the
-//           motion, and float32's floor, k x 2^-24 x |screen position| (k <= 4.6 measured, s06d), passes 1e-3 px beyond ~2.3
-//           half-widths; those draws print their largest k apart. The known shares count every draw, as before.
+//           motion, and float32's floor, k x 2^-24 x |screen position| (k <= 4.7 measured, WARP 4.0 and GPU 4.7: the GPU's
+//           divide is not exact), passes 1e-3 px beyond ~1.9 half-widths; those draws print their largest k apart (every word
+//           off the screen). The known shares count every draw, as before.
 //           CONTROLS: the gate put back (the host without past_compute_shader); velocity per frame; a guess let through
 //           (the arrows; the false first guess: wrong > 0);
 //           no 1 mm tie and a claim's winner not settled; the claim of step 1 left out.
@@ -41,7 +42,8 @@
 //   T-WORD  the word as the design's table has it, on a first frame, with a past, on a cut and after it: rigid objects in the draw
 //           and with a refused pixel shader (not drawn again with the word: none of their own, ruling V32), a mover in the draw
 //           behind a transparency pass (unordered access views: the pass not drawn again, the mover's word kept; CONTROL: drawn
-//           again with the word, run.ps1 redrawn_with_word), and in the draw a leaf (wind), a soldier, a cloth (deformed) and the
+//           again with the word, run.ps1 redrawn_with_word), through OnMovingDraw: no replay asked with the word (ruling V36;
+//           CONTROL: draw_again kept, run.ps1 replay_with_word), and in the draw a leaf (wind), a soldier, a cloth (deformed) and the
 //           ocean (two textures; also with one of them without a past), with the tables full. The value within 1e-2 px of the
 //           game's shader at last frame's camera: with last frame's time and textures when known, this frame's when not. The
 //           cut is told by note_camera, after the draw's first look at the view. CONTROLS: the word always known; the
@@ -613,7 +615,7 @@ struct Result {
   size_t lost = 0;          // objects whose record went to another
   size_t meshes_moving = 0; // meshes MovingMesh answers for
   size_t off_screen = 0;    // with `screen_only`: drawn off the screen now or last frame (their error in none of the above)
-  double off_screen_k = 0.0; // of them, the largest error / (2^-24 x |screen position|) of a known mover
+  double off_screen_k = 0.0; // of them, the largest error / (2^-24 x |screen position|), every word
   // By object: '-' not drawn, '?' not known, 'K' known, 'S' it stands (depth 0: no motion of its own), 'X' known or standing, and wrong.
   std::map<int, std::vector<char>> words;
 };
@@ -695,14 +697,13 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
                                   : static_cast<float>(std::max(std::abs((motion[4] / motion[7]) - (motion[0] / motion[3]) - (there[0] - here[0])),
                                                                 std::abs((motion[5] / motion[7]) - (motion[1] / motion[3]) - (there[1] - here[1])))));
         // With `screen_only`, off the screen no pixel reads the motion, and float32's floor there, k x 2^-24 x |screen position|
-        // (the sum and the pixel's two divides: k <= 4.6, s06d), passes 1e-3 px beyond ~2.3 half-widths: its error is not
-        // barred, its k printed; its word counts as on the screen.
+        // (the sum and the pixel's two divides: k <= 4.7, WARP and GPU), passes 1e-3 px beyond ~1.9 half-widths: its error is
+        // not barred, its k printed (every word: known, standing or not known); its word counts as on the screen, and a known
+        // one as right (the known share's count, ruling V30).
         const bool barred = !screen_only || on_screen;
         if (!barred) {
           ++result.off_screen;
-          if (known && !stands) {
-            result.off_screen_k = std::max(result.off_screen_k, off / (0x1p-24 * std::max({std::abs(here[0]), std::abs(here[1]), std::abs(there[0]), std::abs(there[1]), 1.0})));
-          }
+          result.off_screen_k = std::max(result.off_screen_k, off / (0x1p-24 * std::max({std::abs(here[0]), std::abs(here[1]), std::abs(there[0]), std::abs(there[1]), 1.0})));
         }
         const bool right = !barred || off <= tolerance;
         if (known) {
@@ -746,7 +747,7 @@ static void Report(bool good, const std::string& name, const Result& result) {
               (result.moving != 0 ? 100.0 * static_cast<double>(result.moving_known) / static_cast<double>(result.moving) : 100.0), result.wrong,
               result.largest, result.unknown_value, result.none, result.flagged, result.lost);
   if (result.off_screen != 0) {
-    std::printf("     off the screen now or last frame: %zu draws, their error not barred; largest k = %.1f (error / (2^-24 x |screen position|), s06d <= 4.6)\n",
+    std::printf("     off the screen now or last frame: %zu draws, their error not barred; largest k = %.1f (error / (2^-24 x |screen position|), every word; measured <= 4.7)\n",
                 result.off_screen, result.off_screen_k);
   }
   failures += (good ? 0 : 1);
@@ -1026,11 +1027,14 @@ static void TestStanding() {
       // Today's searches record a mesh every RIGID_SAMPLE_PERIOD frames by the frame number (object_motion.hpp), which runs on
       // from the tests before. Where the pan repeats in a whole number of frames (2 m at 0.5 m a frame: 4), every record can
       // land where both searches happen to pair right (ruling V32's longer T-WORD moved 2 m there): the next frame phases are
-      // tried until one fails. Ours records every frame (by place), so T-RIG0's own row has no phase.
+      // tried until one fails (+0 to +7, each printed). Ours records every frame (by place), so T-RIG0's own row has no phase.
       const auto fails = [](const Result& result) { return result.flagged != 0 || result.wrong != 0; };
-      Result before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
       int phase = 0;
-      while (!fails(before) && ++phase < 8) {
+      Result before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
+      while (!fails(before) && phase < 7) {
+        std::printf("     today's two searches (%s) at frame phase +%d: %zu flagged, %zu wrong; the next phase\n", test.name.c_str(), phase,
+                    before.flagged, before.wrong);
+        ++phase;
         ++frame_number;
         before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
       }
@@ -1492,7 +1496,7 @@ static void TestWord() {
   // A draw the in-draw path cannot take keeps no motion of its own with the word (ruling V32: no word, none). `behind`: after
   // the draw, in front of the mover, a transparency pass of the row that writes no depth with an unordered access view bound
   // (the vegetation's OIT passes): nothing of it drawn again (no vertex in its redraw's call), the mover's word kept.
-  const D3D11_DEPTH_STENCIL_DESC no_write_desc ={.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS};
+  const D3D11_DEPTH_STENCIL_DESC no_write_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS};
   ComPtr<ID3D11DepthStencilState> depth_no_write;
   Require(SUCCEEDED(device->CreateDepthStencilState(&no_write_desc, depth_no_write.GetAddressOf())), "a depth state");
   const auto pass_buffer = MakeBuffer(256, D3D11_BIND_UNORDERED_ACCESS);
@@ -1509,6 +1513,15 @@ static void TestWord() {
     bool good = true;
     std::string words;
     uint64_t passes_drawn = 0;  // the transparency pass's vertices drawn again
+    size_t replays = 0;         // draws whose callback asks command_action for a replay after them (ruling V36: none with the word)
+    // The game's path: OnMovingDraw before the game's draw, its post callback (the redraw) a replay after it.
+    const auto on_moving_draw = [&](Command* moving) {
+      om::internal::active.store(true);
+      const auto callbacks = om::internal::OnMovingDraw.operator()<void>(*moving);
+      om::internal::active.store(false);
+      replays += (callbacks.post_callback != nullptr ? 1u : 0u);
+      return callbacks;
+    };
     const uint64_t noted = noted_cameras;
     for (size_t index = 0; index < steps.size(); ++index) {
       const Step& step = steps[index];
@@ -1519,22 +1532,20 @@ static void TestWord() {
       const auto instances = MakeBuffer(sizeof(rows), D3D11_BIND_VERTEX_BUFFER, rows.data());
       BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
       Command command = MakeCommand(*host, 6, 2, 0);
-      bool draw_again = false;
-      const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
-      if (!drawn) om::internal::RestoreBindings(context.Get());
+      const auto draw_callbacks = on_moving_draw(&command);
       context->DrawInstanced(6, 2, 0, 0);
-      if (!drawn && draw_again) om::internal::DrawObjectMotion(command, nullptr);
+      if (draw_callbacks.post_callback != nullptr) {
+        draw_callbacks.post_callback(command, draw_callbacks.post_data);
+      }
       if (behind) {
         const Rows front = At(3.2, 1.0, -2.0);
         const auto front_instance = MakeBuffer(sizeof(front), D3D11_BIND_VERTEX_BUFFER, &front);
         BindGame(*host, vertices.Get(), front_instance.Get(), depth_no_write.Get());
         context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, 3, 1, pass_view.GetAddressOf(), nullptr);
         Command pass = MakeCommand(*host, 6, 1, 0);
-        bool pass_again = false;
-        const bool pass_in_draw = om::internal::DrawObjectMotion(pass, &pass_again);
-        good = good && !pass_in_draw && pass_again;
-        om::internal::RestoreBindings(context.Get());
+        on_moving_draw(&pass);
         context->DrawInstanced(6, 1, 0, 0);
+        // The redraw's own entry (what a replay would call, asked or not): nothing drawn with the word (CONTROL redrawn_with_word).
         context->Begin(statistics.Get());
         om::internal::DrawObjectMotion(pass, nullptr);
         context->End(statistics.Get());
@@ -1560,9 +1571,10 @@ static void TestWord() {
       }
       words += ' ';
     }
-    good = good && noted_cameras - noted == (host->past_code.empty() ? 0 : steps.size()) && passes_drawn == 0;
+    good = good && noted_cameras - noted == (host->past_code.empty() ? 0 : steps.size()) && passes_drawn == 0 && replays == 0;
     Check(control ? !good : good, name,
-          "words (0 none, 1 not known, 2 known) " + words + std::format("; the camera noted {} times; the pass's vertices drawn again {}", noted_cameras - noted, passes_drawn));
+          "words (0 none, 1 not known, 2 known) " + words
+              + std::format("; the camera noted {} times; the pass's vertices drawn again {}; replays asked {}", noted_cameras - noted, passes_drawn, replays));
   };
   // T-WORD32 (ruling V27: every motion target RG32_FLOAT [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6]): a flat face
   // (one depth, so one motion over it) moving 0.04 m a frame under a camera that swings 5.2 m to and fro, ~500 px a frame,
@@ -1619,9 +1631,14 @@ static void TestWord() {
     run(&host, true, "CONTROL T-WORD drawn again with the word (a mover behind a transparency pass) must fail", true, true);
     return;
   }
+  if (control_header == "replay_with_word") {
+    run(&host, false, "CONTROL T-WORD refused draws ask for a replay with the word (draw_again kept) must fail", true, true);
+    return;
+  }
   run(&host, true, "T-WORD a rigid draw, in the draw", false);
-  run(&host, false, "T-WORD a rigid draw whose pixel shader is not known: not drawn again, none of its own (ruling V32)", false);
-  run(&host, true, "T-WORD a mover in the draw behind a transparency pass (ruling V32): the pass not drawn again, the mover's word kept", false, true);
+  run(&host, false, "T-WORD a rigid draw whose pixel shader is not known: not drawn again nor replayed, none of its own (rulings V32, V36)", false);
+  run(&host, true, "T-WORD a mover in the draw behind a transparency pass (rulings V32, V36): the pass not drawn again nor replayed, the mover's word kept", false,
+      true);
   run32(&host, "T-WORD32 the motion in 32 bits, in the draw", false);
   Host changed = MakeHost(RIGID_SM3, true, true, {{"#define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z", "#define MOTION_WORD(clip)"}});
   run(&changed, true, "CONTROL T-WORD always known must fail", true);
@@ -1641,7 +1658,9 @@ static void TestCost() {
   quad[(size_t{host.vertex_stride} / 4 * 5) + 2] = 0.f;
   const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
   std::vector<Rows> layers;
-  for (UINT layer = 0; layer < LAYERS; ++layer) layers.push_back(At(0.0, 1.5, 9.0 - (0.3 * layer)));
+  for (UINT layer = 0; layer < LAYERS; ++layer) {
+    layers.push_back(At(0.0, 1.5, 9.0 - (0.3 * layer)));
+  }
   const auto instances = MakeBuffer(static_cast<UINT>(layers.size() * sizeof(Rows)), D3D11_BIND_VERTEX_BUFFER, layers.data());
   constexpr D3D11_QUERY_DESC DISJOINT = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
   constexpr D3D11_QUERY_DESC STAMP = {.Query = D3D11_QUERY_TIMESTAMP};
@@ -1670,7 +1689,9 @@ static void TestCost() {
     while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) {}
     while (context->GetData(start.Get(), &started, sizeof(started), 0) == S_FALSE) {}
     while (context->GetData(end.Get(), &ended, sizeof(ended), 0) == S_FALSE) {}
-    if (frame >= 8 && !clock.Disjoint && clock.Frequency != 0) times.push_back(1e3 * static_cast<double>(ended - started) / static_cast<double>(clock.Frequency));
+    if (frame >= 8 && !clock.Disjoint && clock.Frequency != 0) {
+      times.push_back(1e3 * static_cast<double>(ended - started) / static_cast<double>(clock.Frequency));
+    }
   }
   std::ranges::sort(times);
   D3D11_TEXTURE2D_DESC target = {};

@@ -1109,20 +1109,39 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   if (!objects.made) return false;
   ID3D11Device* const device = objects.device.Get();
-  if (in_draw && !objects.draw_shaders[index]) {
-    *draw_again = true;
-    return false;
-  }
-  const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
   const bool has_word = static_cast<bool>(objects.past.compute);
-  // With the word nothing is drawn again: the in-draw targets are its only ones (each of its rows has an in-draw version),
-  // and a redraw (its pixel shader never discards) would take what lies behind a cut-out or transparent draw. Every shipped
-  // Attila pixel shader the in-draw path cannot take is a vegetation transparency pass (forward_lit_oit / aoit: unordered
-  // access views, discards; ruling V32's census, 41 of 46): such a draw keeps no motion of its own, what lies behind keeps
-  // its own [OURS: NVIDIA writes the motion in the geometry pass itself (RTXDI RasterizedGBuffer.hlsl:125); it has no pass
-  // it cannot patch].
+  // A moving draw the in-draw path cannot take: drawn again after the game's draw, but with the word not at all: the in-draw
+  // targets are its only ones, and a redraw (its pixel shader never discards) would take what lies behind a cut-out or
+  // transparent draw [OURS: NVIDIA writes the motion in the geometry pass itself (RTXDI RasterizedGBuffer.hlsl:125) and has
+  // no pass it cannot patch]; nor is a replay asked of command_action for it (ruling V36). Of the 46 shipped Attila pixel
+  // shaders the in-draw path refuses (ruling V35's census), 40 are the grass and leaf OIT passes: no depth written, so the
+  // opaque background's motion stands where they show [NV: DLSS-RR guide 3.4.1 p14, depth and motion consistent on the
+  // opaque background]. The other 6 write SV_Depth and read no vertex output (0x16AF9BF7, 0x1CE6FB06, 0x4346006F,
+  // 0x43C5AE07, 0x4617BD0E, 0xD35E2888: full-screen depth passes, not expected with a motion vertex shader); drawn with one
+  // they would take the camera's motion [OURS: NVIDIA gives every visible object its own (DLSS PG p68 d); a traced frame
+  // marks each refused draw's shaders and depth write: the batch line S06:V32].
+  const auto not_in_draw = [&] {
+    *draw_again = !has_word;
+    if (has_word && traced) {
+      ++census.refused;
+      ComPtr<ID3D11DepthStencilState> bound_depth_state;
+      UINT bound_stencil_reference = 0;
+      native->OMGetDepthStencilState(bound_depth_state.GetAddressOf(), &bound_stencil_reference);
+      // None bound: D3D11's default state, which writes depth.
+      D3D11_DEPTH_STENCIL_DESC bound_depth = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
+      if (bound_depth_state) {
+        bound_depth_state->GetDesc(&bound_depth);
+      }
+      const uint32_t pixel_hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
+      frame_trace::Mark(std::format("object motion: refused with the word, vs 0x{:08X} ps 0x{:08X}, depth {}", shader.hash, pixel_hash,
+                                    ((bound_depth.DepthEnable && bound_depth.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) ? "written" : "not written")));
+    }
+    return false;
+  };
+  if (in_draw && !objects.draw_shaders[index]) return not_in_draw();
+  const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
+  // With the word the redraw is never asked for (not_in_draw), nor drawn.
   if (!in_draw && has_word) {
-    census.refused += (traced ? 1u : 0u);
     return false;
   }
   const bool by_place = has_word && shader.kind == MotionKind::RIGID;
@@ -1211,8 +1230,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       logged = true;
     }
     release_targets();
-    *draw_again = true;
-    return false;
+    return not_in_draw();
   }
   ComPtr<ID3D11DepthStencilState> game_depth_state;
   UINT stencil_reference = 0;
@@ -1304,8 +1322,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     if (!follows || game_targets[dxbc::MOTION_TARGET] != nullptr || game_targets[dxbc::MOTION_DEPTH_TARGET] != nullptr) {
       release_targets();
-      *draw_again = true;
-      return false;
+      return not_in_draw();
     }
     if (!patched_known) {
       const std::vector<uint8_t> code = dxbc::AddMotionTargets(game_code, motion_register);
@@ -1321,8 +1338,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     if (!drawn_pixel_shader) {
       release_targets();
-      *draw_again = true;
-      return false;
+      return not_in_draw();
     }
   }
   if (!drawn_pixel_shader && !objects.motion_shaders[index]) {
@@ -1397,8 +1413,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   if (in_draw && !objects.drawn_motion_rtv) {
     release_targets();
-    *draw_again = true;
-    return false;
+    return not_in_draw();
   }
   if (objects.motion_frame != frame) {
     constexpr std::array<float, 4> NONE = {};

@@ -2,7 +2,7 @@
 # tree's shader files, 3840 x 2160. Needs the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso,
 # not in the repository). The exes in tools\tw\testbin\tw_motion_rigid (the maintainer's excluded folder): this tree's
 # header, and a copy of it for each of $Controls with that one line changed, which runs its one part as a CONTROL.
-# The GPU run holds a shared ticket of tools/tw's GPU lock; -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; -NoLock:
+# The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old"). Below 7 GB of free RAM it stops.
 # -Step build: the exes alone (through the build queue), run: what is built. -Cost (ruling V34): only V27's cost arm, the part
 # "cost" in this exe (the in-draw motion in R32G32_FLOAT) and in half_motion's (R16G16_FLOAT): untimed numbers, not a gate;
@@ -19,6 +19,7 @@ $Controls = @(
   @{ Name = 'no_reread'; Part = 'word'; From = "note_camera(camera.Get());`n        if (!host_view(camera.Get(), &view)) return false;"; To = 'note_camera(camera.Get());' },
   @{ Name = 'half_motion'; Part = 'word'; From = 'make_target(DXGI_FORMAT_R32G32_FLOAT, &objects.drawn_motion'; To = 'make_target(DXGI_FORMAT_R16G16_FLOAT, &objects.drawn_motion' },
   @{ Name = 'redrawn_with_word'; Part = 'word'; From = 'if (!in_draw && has_word) {'; To = 'if (false) {' },
+  @{ Name = 'replay_with_word'; Part = 'word'; From = '*draw_again = !has_word;'; To = '*draw_again = true;' },
   @{ Name = 'always_known'; Part = 'kinds'; From = '((has_word ? may_know : objects.previous_placements) ? 1u : 0u)'; To = '1u' },
   @{ Name = 'mixed_textures'; Part = 'kinds'; From = 'history_views = textures_now;'; To = '' },
   @{ Name = 'anchors_bound'; Part = 'kinds'; From = 'native->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(NO_CAPTURE.size()), NO_CAPTURE.data(), nullptr);'; To = '' },
@@ -53,7 +54,7 @@ if ($Warp) {
   $env:RENODX_TW_TEST_WARP = '1'
 } elseif (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_rigid (GPU)' -Kind shared -SettleS 0
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_rigid (GPU)' -Kind $(if ($Cost) { 'exclusive' } else { 'shared' }) -SettleS 0
 }
 try {
   $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
