@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <format>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -25,6 +26,7 @@
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "./gpu_completion.hpp"
+#include "./motion_xy.hpp"
 #include "./ngx_mode.hpp"
 
 // The DLAA helper's Ray Reconstruction (NVIDIA's denoising DLAA / DLSS) through D3D12: D3D11's crashes in NVIDIA's D3D11
@@ -174,6 +176,7 @@ class RayReconstruction12 {
         return not_opened();
       }
     }
+    if (!motion_xy_.Open(device_.Get(), inputs_[MOTION].Get())) return not_opened();
     if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) return not_opened();
     if (hit_distance != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(hit_distance), IID_PPV_ARGS(hit_distance_.GetAddressOf()));
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
@@ -187,6 +190,7 @@ class RayReconstruction12 {
   // waiting for its value removed the device, 2026-11-03).
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
+    motion_xy_.Close();
     inputs_ = {};
     hit_distance_.Reset();
     extra_ = {};
@@ -359,7 +363,11 @@ class RayReconstruction12 {
       }
       created_ = key;
       first_frame_ = true;
-      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] Ray Reconstruction created: {}.", described).c_str());
+      // The motion as NVIDIA gets it (R-2396: the Motion Vector Precision test reads it).
+      std::ostringstream inputs;
+      inputs << "motion " << motion_xy_.Motion()->GetDesc().Format << ", depth " << inputs_[DEPTH]->GetDesc().Format;
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[TW DLAA helper] Ray Reconstruction created: {}; inputs: {}.", described, inputs.str()).c_str());
     }
     // D-17 F0 (R-684, tests only, no row): RENODX_TW_TEST_RR_NO_HIT_DISTANCE passes no specular hit distance (RR
     // without a reflection input on any build); RENODX_TW_TEST_RR_SPECULAR_MV passes the colour-before input (RGBA16F)
@@ -387,7 +395,7 @@ class RayReconstruction12 {
     for (size_t index = 0; index < MAX_BARRIERS; ++index) {
       ID3D12Resource* resource = hit_distance;
       if (index < INPUT_COUNT) {
-        resource = inputs_[index].Get();
+        resource = (index == MOTION) ? motion_xy_.Motion() : inputs_[index].Get();
       } else if (index > INPUT_COUNT) {
         resource = extra[index - INPUT_COUNT - 1];
       }
@@ -402,6 +410,7 @@ class RayReconstruction12 {
           },
       };
     }
+    motion_xy_.Record(list);
     list->ResourceBarrier(barrier_count, barriers.data());
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;
@@ -417,7 +426,7 @@ class RayReconstruction12 {
         .pInColor = inputs_[COLOR].Get(),
         .pInOutput = inputs_[OUTPUT].Get(),
         .pInDepth = inputs_[DEPTH].Get(),
-        .pInMotionVectors = inputs_[MOTION].Get(),
+        .pInMotionVectors = motion_xy_.Motion(),
         .InJitterOffsetX = request.jitter_x,
         .InJitterOffsetY = request.jitter_y,
         .InRenderSubrectDimensions = {.Width = request.width, .Height = request.height},
@@ -459,6 +468,7 @@ class RayReconstruction12 {
   bool evaluated_ = false;
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, INPUT_COUNT> inputs_;
+  MotionXy motion_xy_;  // inputs_[MOTION] as NVIDIA takes it
   ComPtr<ID3D12Resource> hit_distance_;  // the specular hit distance (none: not shared)
   std::array<ComPtr<ID3D12Resource>, EXTRA_INPUTS> extra_;  // the optional inputs (none: not shared)
   ComPtr<ID3D12Fence> fence_;  // the addon's

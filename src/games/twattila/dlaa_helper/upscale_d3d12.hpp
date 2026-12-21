@@ -26,6 +26,7 @@
 
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
+#include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, its amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_upscaler_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers and its
@@ -129,7 +130,8 @@ class Upscaler12 {
         return false;
       }
     }
-    if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) {
+    if (!motion_xy_.Open(device_.Get(), inputs_[MOTION].Get())
+        || FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) {
       Close();
       return false;
     }
@@ -141,6 +143,7 @@ class Upscaler12 {
   // Its commands done, the textures let go; the context stays for a next set of the same output size.
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "FSR / XeSS upscaling");
+    motion_xy_.Close();
     inputs_ = {};
     exposure_.Reset();
     fence_.Reset();
@@ -290,13 +293,14 @@ class Upscaler12 {
         barriers[index] = {
             .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             .Transition = {
-                .pResource = (index < UPSCALE_INPUTS ? inputs_[index].Get() : exposure),
+                .pResource = (index == MOTION ? motion_xy_.Motion() : (index < UPSCALE_INPUTS ? inputs_[index].Get() : exposure)),
                 .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                 .StateBefore = D3D12_RESOURCE_STATE_COMMON,
                 .StateAfter = (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
             },
         };
       }
+      motion_xy_.Record(list);
       list->ResourceBarrier(barrier_count, barriers.data());
       // Not at a new render size: both keep their history at the output's size and ask for a reset only where the scene or
       // the camera jumps (AMD's super-resolution-upscaler.md "Camera jump cuts"; Intel's xess_sr_developer_guide_english.md
@@ -306,7 +310,7 @@ class Upscaler12 {
       if (backend_ == dlaa_bridge::UPSCALER_XESS) {
         const xess_d3d12_execute_params_t execute = {
             .pColorTexture = inputs_[COLOR].Get(),
-            .pVelocityTexture = inputs_[MOTION].Get(),
+            .pVelocityTexture = motion_xy_.Motion(),
             .pDepthTexture = inputs_[DEPTH].Get(),
             .pExposureScaleTexture = exposure,
             .pOutputTexture = inputs_[OUTPUT].Get(),
@@ -332,7 +336,7 @@ class Upscaler12 {
           .commandList = list,
           .color = ffxApiGetResourceDX12(inputs_[COLOR].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .depth = ffxApiGetResourceDX12(inputs_[DEPTH].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .motionVectors = ffxApiGetResourceDX12(inputs_[MOTION].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .motionVectors = ffxApiGetResourceDX12(motion_xy_.Motion(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .output = ffxApiGetResourceDX12(inputs_[OUTPUT].Get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
           .jitterOffset = {.x = request.jitter_x, .y = request.jitter_y},
           .motionVectorScale = {.x = 1.f, .y = 1.f},
@@ -431,6 +435,7 @@ class Upscaler12 {
   uint64_t own_value_ = 0;
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, UPSCALE_INPUTS> inputs_;
+  MotionXy motion_xy_;  // inputs_[MOTION] as the upscaler takes it
   ComPtr<ID3D12Resource> exposure_;  // the addon's 1x1 exposure (null: none)
   ComPtr<ID3D12Fence> fence_;  // the addon's
   uint32_t backend_ = dlaa_bridge::UPSCALER_DLSS;

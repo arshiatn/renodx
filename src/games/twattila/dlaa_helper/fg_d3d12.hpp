@@ -44,6 +44,7 @@
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
+#include "./motion_xy.hpp"
 #include "./preset_writer.hpp"
 #include "./rr_d3d12.hpp"
 #include "fg_ui.h"  // dxc -Fh (build.ps1)
@@ -369,6 +370,7 @@ class FrameGeneration12 {
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
         || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
+        || !motion_xy_.Open(device_.Get(), motion_.Get()) || !own_motion_xy_.Open(device_.Get(), own_motion_.Get())
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -415,6 +417,8 @@ class FrameGeneration12 {
     frame_.Reset();
     hudless_.Reset();
     depth_.Reset();
+    motion_xy_.Close();
+    own_motion_xy_.Close();
     motion_.Reset();
     own_motion_.Reset();
     fence_.Reset();
@@ -587,8 +591,10 @@ class FrameGeneration12 {
     };
     slot.list->ResourceBarrier((tinted ? 4u : 3u), barriers.data());
     if (inputs) {
+      const MotionXy& motion_xy = (own_motion ? own_motion_xy_ : motion_xy_);
+      motion_xy.Record(slot.list.Get());
       sl::Resource depth = {sl::ResourceType::eTex2d, depth_.Get(), D3D12_RESOURCE_STATE_COMMON};
-      sl::Resource motion = {sl::ResourceType::eTex2d, (own_motion ? own_motion_.Get() : motion_.Get()), D3D12_RESOURCE_STATE_COMMON};
+      sl::Resource motion = {sl::ResourceType::eTex2d, motion_xy.Motion(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
@@ -1202,6 +1208,8 @@ class FrameGeneration12 {
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
+  MotionXy motion_xy_;      // motion_ as DLSS-G takes it
+  MotionXy own_motion_xy_;  // own_motion_ likewise
   ComPtr<ID3D12Fence> fence_;
   UINT width_ = 0;
   UINT height_ = 0;

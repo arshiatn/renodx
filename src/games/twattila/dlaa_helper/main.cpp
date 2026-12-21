@@ -67,6 +67,7 @@
 #include "../dlaa_bridge.h"
 #include "./fg_d3d12.hpp"
 #include "./fg_proxy_d3d12.hpp"
+#include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
 #include "./rt_d3d12.hpp"
 #if defined(RENODX_RECORDER)
@@ -960,6 +961,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11Texture2D> motion;
+  twattila::dlaa_helper::MotionXy11 motion_xy;  // `motion` as DLSS takes it: its R32G32_FLOAT copy where it is shared as R32G32B32A32_FLOAT
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11Texture2D> exposure;  // Shared::dlss_exposure_texture (null: none)
   ComPtr<ID3D11Fence> fence;
@@ -1955,6 +1957,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       super_resolution_opened = false;
       color.Reset();
       depth.Reset();
+      motion_xy.Close();
       motion.Reset();
       output.Reset();
       exposure.Reset();
@@ -2057,6 +2060,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       color.Reset();
       depth.Reset();
+      motion_xy.Close();
       motion.Reset();
       output.Reset();
       exposure.Reset();
@@ -2386,7 +2390,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return SUCCEEDED(device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(texture->GetAddressOf())));
       };
       if (!std::exchange(super_resolution_opened, true)) {
-        if (!(open(shared->color, &color) && open(shared->depth, &depth) && open(shared->motion, &motion) && open(shared->output, &output))) {
+        if (!(open(shared->color, &color) && open(shared->depth, &depth) && open(shared->motion, &motion)
+              && motion_xy.Open(device1.Get(), motion.Get()) && open(shared->output, &output))) {
           output.Reset();
         }
         if (version >= 36 && shared->dlss_exposure_texture != 0) {
@@ -2409,10 +2414,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
       context4->Wait(fence.Get(), shared->value);
       if (output) {
+        motion_xy.Record(context.Get());
         evaluated = backend.Evaluate(context.Get(), {
                                                         .color = color.Get(),
                                                         .depth = depth.Get(),
-                                                        .motion_vectors = motion.Get(),
+                                                        .motion_vectors = motion_xy.Motion(),
                                                         .output = output.Get(),
                                                         .width = shared->width,
                                                         .height = shared->height,
