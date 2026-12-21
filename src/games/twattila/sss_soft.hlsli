@@ -41,8 +41,8 @@
 // penumbra growing (GFSDK_ShadowLib PCSSPenumbraParams fMaxClamp; L8 question 2). A blocker's gap is the march's, to its
 // first shadowing sample: a shadow map holds the surface nearest the light (L8 question 3: the march's last shadowing
 // sample would be the nearer form). A receiver edge-on to the sun (|normal . light| at most 1e-3) keeps the march's value:
-// the move along the light onto its plane divides by normal . light. A tap whose plane point lies behind the camera
-// counts nothing (the screen holds no texel there).]
+// the move along the light onto its plane divides by normal . light.] A tap whose plane point lies off the screen or
+// behind the camera counts nothing (SssSoftPlaneTap: NRD's IsInScreenNearest).
 static const int SSS_SOFT_SEARCH_TAPS = 36;
 static const int SSS_SOFT_FILTER_TAPS = 64;
 static const float2 SSS_SOFT_SEARCH_DISK[SSS_SOFT_SEARCH_TAPS] = {
@@ -135,18 +135,23 @@ SssSoftReceiver SssSoftReceiverAt(int2 pixel)
 }
 
 // A disk point of `radius` view units across the light from the receiver, moved along the light onto its plane: the pixel
-// there (on the screen, clamped to its edge), the view position of the surface it holds and that surface's NRD weight
-// against the receiver's plane (0 where the plane point lies behind the camera).
+// there, the view position of the surface it holds and that surface's NRD weight against the receiver's plane; 0 where
+// the plane point lies off the screen or behind the camera (the receiver's own pixel read) [NV: NRD's IsInScreenNearest
+// as a tap's weight, REBLUR_HitDistReconstruction.cs.hlsl:107: the screen holds no texel there. Clamped to the screen's
+// edge as the paper's map is to its own (shadow_PCSS.fx :250-251) the edge pixel stood in for it and the long taps on a
+// grazing sun blurred 1.5-1.7x the truth; SIGMA_Blur's MirrorUv did worse (2.8x); this form 1.03x, the paper's on a real
+// map 1.03x (L8 K11 probe, S5 pole 0.5 degrees)].
 int2 SssSoftPlaneTap(SssSoftReceiver receiver, int2 size, float2 disk, float radius, out float3 surface, out float weight)
 {
   const float3 offset = radius * (disk.x * receiver.across + disk.y * receiver.along);
   const float3 on_plane = receiver.position + offset - receiver.light * (dot(receiver.normal, offset) / receiver.facing);
-  const bool ahead = on_plane.z * receiver.position.z > 0.f;
   // The offset clamped as floats first: no int conversion saturates or wraps past the other edge.
   const float2 moved = clamp(SssSoftScreen(on_plane) - receiver.screen, -float2(size), float2(size));
-  const int2 tap = ahead ? clamp(receiver.pixel + int2(round(moved)), 0, size - 1) : receiver.pixel;
+  const int2 landed = receiver.pixel + int2(round(moved));
+  const bool seen = on_plane.z * receiver.position.z > 0.f && all(landed >= 0) && all(landed < size);
+  const int2 tap = seen ? landed : receiver.pixel;
   surface = ViewPosition(tap);
-  weight = ahead ? smoothstep(1.f, 0.f, abs(dot(receiver.normal, surface) * receiver.plane.x + receiver.plane.y)) : 0.f;
+  weight = seen ? smoothstep(1.f, 0.f, abs(dot(receiver.normal, surface) * receiver.plane.x + receiver.plane.y)) : 0.f;
   return tap;
 }
 

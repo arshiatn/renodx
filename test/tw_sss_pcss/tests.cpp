@@ -22,12 +22,16 @@
 //    pose's view = the CPU's lookAt axes within 1e-5, suns 40 / 60 / 70 / 88 degrees x 8 yaws x pitch 25 / 45;
 //    R1c CONTROL (must fail R1): basis_control.cso, the same entry on 50a59ee90's files.
 // B2 the GPU's output = the CPU's three steps within 1 code on >= 99.9 % of the pixels and <= 16 codes everywhere;
-//    B2c CONTROL (must fail B2): sss_soft.cs_5_0.hlsl (the form before) against the same steps.
+//    B2c CONTROL (must fail B2): sss_soft.cs_5_0.hlsl (the form before) against the same steps; judged where the truth
+//    holds >= 500 penumbra pixels in view, else printed NOT PROVEN (K10, the coordinator's ruling 12-21 05:3x).
 // B3 Softness 0, no same-surface tap with a caster: the march's own code, bit for bit.
 // B4 2.0 degrees, Softness 0: penumbra pixels (0.05 < v < 0.95) of the pass / of the truth in [0.6, 1.6] each scene.
 // B5 Softness 0: the mean |v - truth| over the pixels where the truth, the pass or the form before is in (0.02, 0.98):
 //    below the march's own (hard) and at most 1.10 x the form before's, each scene and disk.
-//    B4 and B5 are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else printed "not judged".
+//    B4 and B5 are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else printed "not judged";
+//    both skip the receivers with |n.L| under sin(half the disk), the count printed (K9: the truth there holds the
+//    attached shadow, the game's n.L, which no shadow-map form computes; the same rule at every sun).
+// K11 (no bar): Fernando 2005 on a real shadow map (PaperModel) on the same frames, against the same truth.
 // B6 the same bytes from two dispatches.
 // B8 S40, scene L, 2.0 degrees, Softness 0: more penumbra pixels in the shadow's far half (from the pole's foot) than in
 //    its near half, in the pass and in the truth.
@@ -203,8 +207,34 @@ float FirstBlocker(const Scene& scene, const Vector& origin, const Vector& direc
   return nearest;
 }
 
+// The camera ray of pixel (x, y): its view depth (the ray's parameter; INF: no surface) and the surface's world position
+// and normal.
+float PrimaryHit(const Scene& scene, const Pose& pose, int x, int y, Vector* position, Vector* normal) {
+  const float ndc_x = (x + 0.5f) / WIDTH * 2.f - 1.f;
+  const float ndc_y = 1.f - (y + 0.5f) / HEIGHT * 2.f;
+  // Its view depth is the ray's parameter (the forward axis' part 1).
+  const Vector direction = Add(Add(Scale(pose.right, ndc_x / P00), Scale(pose.up, ndc_y / P11)), pose.forward);
+  const Vector inverse = {1.f / direction[0], 1.f / direction[1], 1.f / direction[2]};
+  float view_z = (direction[1] < 0.f) ? (-pose.eye[1] / direction[1]) : INF;
+  *normal = {0.f, 1.f, 0.f};
+  for (const Box& box : scene.boxes) {
+    int face = 0;
+    const float t = HitBox(box, pose.eye, inverse, 0.f, &face);
+    if (t < view_z) {
+      view_z = t;
+      *normal = {0.f, 0.f, 0.f};
+      (*normal)[std::abs(face) - 1] = (face > 0) ? 1.f : -1.f;
+    }
+  }
+  if (view_z == INF || view_z > 0.9f * FAR_PLANE) return INF;
+  *position = Add(pose.eye, Scale(direction, view_z));
+  return view_z;
+}
+
 // What the CPU traces for a frame: the pass's inputs (depth, occlusion, penumbra as the half the GPU reads), the truth
-// (the share of the sun's disk blocked), which pixels hold a surface, their world position.
+// (the share of the sun's disk blocked), which pixels hold a surface, their world position, and which receivers B4 / B5
+// skip (K9: |n.L| under sin(half the disk), the exact normal: part of the disk lies below the receiver's own plane, an
+// attached shadow, the game's n.L, which no shadow-map form computes).
 struct Frame {
   std::vector<float> depth;
   std::vector<uint8_t> occlusion;
@@ -212,6 +242,7 @@ struct Frame {
   std::vector<float> truth;
   std::vector<uint8_t> surface;
   std::vector<Point> ground;  // world x, z
+  std::vector<uint8_t> grazed;
 };
 
 // Shirley-Chiu's concentric map of the unit square to the unit disk.
@@ -245,8 +276,10 @@ Frame Trace(const Scene& scene, const Pose& pose, const Vector& sun, float disk_
   const size_t pixels = size_t(WIDTH) * HEIGHT;
   Frame frame = {.depth = std::vector<float>(pixels, 1.f), .occlusion = std::vector<uint8_t>(pixels, 0),
                  .penumbra = std::vector<uint16_t>(pixels, 0), .truth = std::vector<float>(pixels, 0.f),
-                 .surface = std::vector<uint8_t>(pixels, 0), .ground = std::vector<Point>(pixels, Point{0.f, 0.f})};
+                 .surface = std::vector<uint8_t>(pixels, 0), .ground = std::vector<Point>(pixels, Point{0.f, 0.f}),
+                 .grazed = std::vector<uint8_t>(pixels, 0)};
   const float tan_half = std::tan(0.5f * disk_degrees * PI / 180.f);
+  const float sin_half = std::sin(0.5f * disk_degrees * PI / 180.f);
   const Vector across = Normalize(Cross(sun, (std::fabs(sun[2]) < 0.9f) ? Vector{0.f, 0.f, 1.f} : Vector{1.f, 0.f, 0.f}));
   const Vector along = Cross(sun, across);
   std::vector<Vector> rays;
@@ -259,28 +292,15 @@ Frame Trace(const Scene& scene, const Pose& pose, const Vector& sun, float disk_
   ParallelRows([&](int y) {
     for (int x = 0; x < WIDTH; ++x) {
       const size_t index = size_t(y) * WIDTH + x;
-      const float ndc_x = (x + 0.5f) / WIDTH * 2.f - 1.f;
-      const float ndc_y = 1.f - (y + 0.5f) / HEIGHT * 2.f;
-      // Its view depth is the ray's parameter (the forward axis' part 1).
-      const Vector direction = Add(Add(Scale(pose.right, ndc_x / P00), Scale(pose.up, ndc_y / P11)), pose.forward);
-      const Vector inverse = {1.f / direction[0], 1.f / direction[1], 1.f / direction[2]};
-      float view_z = (direction[1] < 0.f) ? (-pose.eye[1] / direction[1]) : INF;
-      Vector normal = {0.f, 1.f, 0.f};
-      for (const Box& box : scene.boxes) {
-        int face = 0;
-        const float t = HitBox(box, pose.eye, inverse, 0.f, &face);
-        if (t < view_z) {
-          view_z = t;
-          normal = {0.f, 0.f, 0.f};
-          normal[std::abs(face) - 1] = (face > 0) ? 1.f : -1.f;
-        }
-      }
-      if (view_z == INF || view_z > 0.9f * FAR_PLANE) continue;
-      const Vector position = Add(pose.eye, Scale(direction, view_z));
+      Vector position = {};
+      Vector normal = {};
+      const float view_z = PrimaryHit(scene, pose, x, y, &position, &normal);
+      if (view_z == INF) continue;
       const Vector origin = Add(position, Scale(normal, 1e-3f));
       frame.depth[index] = DEPTH_AT_INFINITY - NEAR_PLANE * FAR_PLANE / ((FAR_PLANE - NEAR_PLANE) * view_z);
       frame.surface[index] = 1;
       frame.ground[index] = {position[0], position[2]};
+      frame.grazed[index] = (std::fabs(Dot(normal, sun)) < sin_half) ? 1 : 0;
       const float blocker = FirstBlocker(scene, origin, sun);
       if (blocker != INF) {
         frame.occlusion[index] = 255;
@@ -358,14 +378,12 @@ float SmoothStepDown(float x) {
 // the receiver's plane; a tap whose caster lies nearer the light than the receiver) within the search disk and their
 // average (the receiver's depth less the blocker's), step 2 the penumbra it gives at the receiver (at least Softness),
 // step 3 the PCF over the filter disk the same way; each tap weighted by NRD's geometry weight against the receiver's
-// plane (0 behind the camera); no blocker: no filter. `no_blocker` marks the pixels with none, `behind` counts the taps
+// plane (0 off the screen or behind the camera); no blocker: no filter. `no_blocker` marks the pixels with none, `behind` counts the taps
 // whose plane point lies behind the camera.
 std::vector<uint8_t> Model(const Frame& frame, const Pose& pose, const Vector& sun, const std::vector<Point>& search, const std::vector<Point>& filter,
-                           float softness, float disk_degrees, std::vector<uint8_t>* no_blocker, std::vector<uint8_t>* grazed, size_t* behind) {
+                           float softness, float disk_degrees, std::vector<uint8_t>* no_blocker, size_t* behind) {
   std::vector<uint8_t> out(frame.depth.size());
   no_blocker->assign(frame.depth.size(), 0);
-  grazed->assign(frame.depth.size(), 0);
-  const float sine = std::sin(0.5f * disk_degrees * PI / 180.f);
   std::atomic<size_t> behind_taps = 0;
   const float tangent = std::tan(0.5f * disk_degrees * PI / 180.f);
   const std::array<Vector, 2> axes = LightAxes(sun);
@@ -379,7 +397,6 @@ std::vector<uint8_t> Model(const Frame& frame, const Pose& pose, const Vector& s
       const Vector position = ViewPosition(frame, x, y);
       const Vector normal = ViewNormal(frame, x, y, position);
       const float facing = Dot(normal, light);
-      (*grazed)[index] = (std::fabs(facing) < sine) ? 1 : 0;
       const float unit = Unit(position);
       const float plane_scale = 1.f / (0.02f * float(std::min(WIDTH, HEIGHT)) * unit);
       const float plane_offset = -(Dot(normal, position) * plane_scale);
@@ -390,16 +407,21 @@ std::vector<uint8_t> Model(const Frame& frame, const Pose& pose, const Vector& s
         const Vector on_plane = Sub(Add(position, offset), Scale(light, Dot(normal, offset) / facing));
         int tap_x = x;
         int tap_y = y;
-        const bool ahead = on_plane[2] * position[2] > 0.f;
-        if (ahead) {
+        bool seen = false;
+        if (on_plane[2] * position[2] > 0.f) {
           const Point at = Screen(on_plane);
-          tap_x = std::clamp(x + int(std::nearbyint(std::clamp(at[0] - screen[0], -float(WIDTH), float(WIDTH)))), 0, WIDTH - 1);
-          tap_y = std::clamp(y + int(std::nearbyint(std::clamp(at[1] - screen[1], -float(HEIGHT), float(HEIGHT)))), 0, HEIGHT - 1);
+          const int landed_x = x + int(std::nearbyint(std::clamp(at[0] - screen[0], -float(WIDTH), float(WIDTH))));
+          const int landed_y = y + int(std::nearbyint(std::clamp(at[1] - screen[1], -float(HEIGHT), float(HEIGHT))));
+          seen = landed_x >= 0 && landed_x < WIDTH && landed_y >= 0 && landed_y < HEIGHT;
+          if (seen) {
+            tap_x = landed_x;
+            tap_y = landed_y;
+          }
         } else {
           ++row_behind;
         }
         *surface = ViewPosition(frame, tap_x, tap_y);
-        *weight = ahead ? SmoothStepDown(std::fabs(Dot(normal, *surface) * plane_scale + plane_offset)) : 0.f;
+        *weight = seen ? SmoothStepDown(std::fabs(Dot(normal, *surface) * plane_scale + plane_offset)) : 0.f;
         return size_t(tap_y) * WIDTH + tap_x;
       };
       float sum = 0.f;
@@ -437,6 +459,75 @@ std::vector<uint8_t> Model(const Frame& frame, const Pose& pose, const Vector& s
     behind_taps += row_behind;
   });
   *behind = behind_taps;
+  return out;
+}
+
+// The paper's shadow map at `point`'s place in the light's view: a sun map with no texels (a ray along the light from
+// SHADOW_MAP_REACH toward it, the boxes and the ground), how far nearer the light than `point` its surface (the one
+// nearest the light) lies; -INF: none.
+constexpr float SHADOW_MAP_REACH = 60.f;
+float ShadowMapAbove(const Scene& scene, const Vector& point, const Vector& sun) {
+  const Vector origin = Add(point, Scale(sun, SHADOW_MAP_REACH));
+  const Vector inverse = {-1.f / sun[0], -1.f / sun[1], -1.f / sun[2]};
+  float nearest = (sun[1] > 0.f) ? (origin[1] / sun[1]) : INF;
+  for (const Box& box : scene.boxes) nearest = std::min(nearest, HitBox(box, origin, inverse, 0.f, nullptr));
+  return SHADOW_MAP_REACH - nearest;
+}
+
+// K11: Fernando 2005 on a real shadow map (ShadowMapAbove) at Softness 0, the paper's shader (shadow_PCSS.fx) and NVIDIA's
+// whitepaper: the shader's disks in the light's view (LightAxes, K1) on the receiver's plane (the exact surface and normal
+// of the camera ray), the search over the shader's reach (32 px at the receiver); a blocker a sample whose map surface
+// lies nearer the light than the receiver (findBlocker :379, K2) and than the receiver's plane there (the whitepaper's
+// "Ideas for Improvement" p.8-9: the per-sample plane depth "to avoid false occluders ... during the blocker search as well
+// as the PCF filtering"; a tilted receiver blocks itself without it); the penumbra (the receiver's depth less the blockers'
+// average) x tan(half the disk); no blocker = lit, no filter (:389-393); the PCF with equal weights against the plane.
+// Edge-on receivers (|n.L| at most 1e-3) the map's own compare. What the screen pass approximates with the march's inputs.
+std::vector<uint8_t> PaperModel(const Scene& scene, const Pose& pose, const Vector& sun, const std::vector<Point>& search,
+                                const std::vector<Point>& filter, float disk_degrees) {
+  constexpr float BIAS = 2e-3f;  // metres along the light (the trace's start lies 1e-3 off its surface)
+  std::vector<uint8_t> out(size_t(WIDTH) * HEIGHT, 0);
+  const float tangent = std::tan(0.5f * disk_degrees * PI / 180.f);
+  const std::array<Vector, 2> axes = LightAxes(sun);
+  ParallelRows([&](int y) {
+    for (int x = 0; x < WIDTH; ++x) {
+      Vector position = {};
+      Vector normal = {};
+      const float view_z = PrimaryHit(scene, pose, x, y, &position, &normal);
+      if (view_z == INF) continue;
+      const size_t index = size_t(y) * WIDTH + x;
+      const float facing = Dot(normal, sun);
+      if (std::fabs(facing) <= 1e-3f) {
+        out[index] = (ShadowMapAbove(scene, position, sun) > BIAS) ? 255 : 0;
+        continue;
+      }
+      // A disk point `radius` metres across the light moved along it onto the receiver's plane: the map's surface over
+      // that plane point and the plane point over the receiver, both toward the light.
+      const auto sample = [&](const Point& disk, float radius, float* lift) {
+        const Vector offset = Scale(Add(Scale(axes[0], disk[0]), Scale(axes[1], disk[1])), radius);
+        const Vector on_plane = Sub(Add(position, offset), Scale(sun, Dot(normal, offset) / facing));
+        *lift = Dot(Sub(on_plane, position), sun);
+        return ShadowMapAbove(scene, on_plane, sun);
+      };
+      float sum = 0.f;
+      int blockers = 0;
+      for (const Point& disk : search) {
+        float lift = 0.f;
+        const float above = sample(disk, SOFT_RADIUS * view_z / (0.5f * float(HEIGHT) * P11), &lift);
+        if (above > BIAS && lift + above > 0.f) {
+          sum += lift + above;
+          ++blockers;
+        }
+      }
+      if (blockers == 0) continue;
+      const float radius = sum / float(blockers) * tangent;
+      int occluded = 0;
+      for (const Point& disk : filter) {
+        float lift = 0.f;
+        occluded += (sample(disk, radius, &lift) > BIAS) ? 1 : 0;
+      }
+      out[index] = Unorm8(float(occluded) / float(filter.size()));
+    }
+  });
   return out;
 }
 
@@ -847,12 +938,19 @@ int main(int argc, char** argv) {
           const Frame frame = Trace(scene, pose, sun, disk, true);
           const double trace_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - traced_at).count();
           const std::vector<float> hard = Values(frame.occlusion);
+          // K9: the receivers B4 / B5 judge (a surface, not grazed) and K10: the truth's penumbra on them.
+          size_t skipped = 0;
+          size_t truth_in_view = 0;
+          for (size_t index = 0; index < frame.surface.size(); ++index) {
+            if (frame.surface[index] == 0) continue;
+            skipped += frame.grazed[index];
+            truth_in_view += (frame.grazed[index] == 0 && InPenumbra(frame.truth[index])) ? 1 : 0;
+          }
           for (const float softness : {0.f, 2.f}) {
             std::printf("%s, %s, %s, %.1f degrees, Softness %.0f (traced in %.1f s)\n", sun_name, pose.name, scene.name, disk, softness, trace_seconds);
             std::vector<uint8_t> no_blocker;
-            std::vector<uint8_t> grazed;
             size_t behind = 0;
-            const std::vector<uint8_t> model = Model(frame, pose, sun, search, filter, softness, disk, &no_blocker, &grazed, &behind);
+            const std::vector<uint8_t> model = Model(frame, pose, sun, search, filter, softness, disk, &no_blocker, &behind);
             const Inputs inputs = Upload(gpu, frame, pose, sun, disk, softness);
             const auto ran_at = std::chrono::steady_clock::now();
             Dispatch(gpu, pcss, inputs);
@@ -869,10 +967,15 @@ int main(int argc, char** argv) {
             Check(agreement.within_one >= 0.999 && agreement.largest <= 16, "B2", detail);
             const Agreement control = Compare(old, model);
             const bool control_fails = !(control.within_one >= 0.999 && control.largest <= 16);
-            control_failed_everywhere = control_failed_everywhere && control_fails;
             std::snprintf(detail, sizeof(detail), "CONTROL the form before against them: %.5f %% within 1 code, largest %d codes (must fail B2)",
                           100.0 * control.within_one, control.largest);
-            Check(control_fails, "B2c", detail);
+            // K10: a control with no penumbra in view proves nothing.
+            if (truth_in_view >= 500) {
+              control_failed_everywhere = control_failed_everywhere && control_fails;
+              Check(control_fails, "B2c", detail);
+            } else {
+              std::printf("  NOT PROVEN B2c (the truth's penumbra in view %zu pixels, under 500): %s\n", truth_in_view, detail);
+            }
 
             if (softness == 0.f) {
               size_t lone = 0;
@@ -887,66 +990,65 @@ int main(int argc, char** argv) {
 
               const std::vector<float> pass = Values(ours);
               const std::vector<float> before_values = Values(old);
+              const std::vector<float> paper = Values(PaperModel(scene, pose, sun, search, filter, disk));
               size_t pass_penumbra = 0;
-              size_t truth_penumbra = 0;
+              size_t paper_penumbra = 0;
               double pass_error = 0.0;
               double before_error = 0.0;
               double hard_error = 0.0;
               size_t counted = 0;
+              // K11 (no bar): the paper's PCSS on a real map against the truth over B5's pixels with its own in (0.02, 0.98).
+              double paper_error = 0.0;
+              double paper_pass_error = 0.0;
+              size_t paper_counted = 0;
               for (size_t index = 0; index < pass.size(); ++index) {
-                if (frame.surface[index] == 0) continue;
+                if (frame.surface[index] == 0 || frame.grazed[index] != 0) continue;
                 pass_penumbra += InPenumbra(pass[index]) ? 1 : 0;
-                truth_penumbra += InPenumbra(frame.truth[index]) ? 1 : 0;
-                if (!Between(frame.truth[index]) && !Between(pass[index]) && !Between(before_values[index]) && !Between(hard[index])) continue;
+                paper_penumbra += InPenumbra(paper[index]) ? 1 : 0;
+                const bool between = Between(frame.truth[index]) || Between(pass[index]) || Between(before_values[index]) || Between(hard[index]);
+                if (between || Between(paper[index])) {
+                  ++paper_counted;
+                  paper_error += std::fabs(paper[index] - frame.truth[index]);
+                  paper_pass_error += std::fabs(pass[index] - frame.truth[index]);
+                }
+                if (!between) continue;
                 ++counted;
                 pass_error += std::fabs(pass[index] - frame.truth[index]);
                 before_error += std::fabs(before_values[index] - frame.truth[index]);
                 hard_error += std::fabs(hard[index] - frame.truth[index]);
               }
-              const bool judged = truth_penumbra >= 1000;
-              const double ratio = double(pass_penumbra) / double(std::max<size_t>(truth_penumbra, 1));
+              const bool judged = truth_in_view >= 1000;
+              const double ratio = double(pass_penumbra) / double(std::max<size_t>(truth_in_view, 1));
               if (disk == 2.f) {
-                std::snprintf(detail, sizeof(detail), "penumbra pixels %zu, the truth's %zu: ratio %.3f (0.6-1.6)", pass_penumbra, truth_penumbra, ratio);
+                std::snprintf(detail, sizeof(detail), "penumbra pixels %zu, the truth's %zu: ratio %.3f (0.6-1.6; K9: %zu grazed pixels skipped)",
+                              pass_penumbra, truth_in_view, ratio, skipped);
                 if (judged) {
                   Check(ratio >= 0.6 && ratio <= 1.6, "B4", detail);
                 } else {
                   std::printf("  not judged B4 (under 1000 truth penumbra pixels): %s\n", detail);
                 }
               }
-              // Diagnostics, no bar (added after the fix round's first WARP run, 05:1x): the counts without the receivers
-              // grazed by the sun (|n.L| under sin(half the disk): their own plane cuts the sun's disk, a shadow the
-              // truth holds and no map or march does: N.L's in the shading), and the march's pixels at the 32 px cap.
-              size_t open_pass = 0;
-              size_t open_truth = 0;
-              size_t open_both = 0;
-              double open_pass_error = 0.0;
-              double open_before_error = 0.0;
+              const double mean = 1.0 / double(std::max<size_t>(counted, 1));
+              std::snprintf(detail, sizeof(detail),
+                            "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f, the march's own %.4f (K9: %zu grazed pixels skipped)",
+                            counted, pass_error * mean, before_error * mean, hard_error * mean, skipped);
+              if (judged) {
+                Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail);
+              } else {
+                std::printf("  not judged B5 (under 1000 truth penumbra pixels): %s\n", detail);
+              }
+              // Diagnostics, no bar: K11's paper form, and the march's pixels at the 32 px cap (Q2).
               size_t shadowed = 0;
               size_t capped = 0;
               const uint16_t cap = DirectX::PackedVector::XMConvertFloatToHalf(SOFT_RADIUS);
               for (size_t index = 0; index < pass.size(); ++index) {
                 shadowed += (frame.occlusion[index] != 0) ? 1 : 0;
                 capped += (frame.occlusion[index] != 0 && frame.penumbra[index] == cap) ? 1 : 0;
-                if (frame.surface[index] == 0 || grazed[index] != 0) continue;
-                open_pass += InPenumbra(pass[index]) ? 1 : 0;
-                open_truth += InPenumbra(frame.truth[index]) ? 1 : 0;
-                if (!Between(frame.truth[index]) && !Between(pass[index]) && !Between(before_values[index]) && !Between(hard[index])) continue;
-                ++open_both;
-                open_pass_error += std::fabs(pass[index] - frame.truth[index]);
-                open_before_error += std::fabs(before_values[index] - frame.truth[index]);
               }
-              std::printf("  diag: off the grazed receivers: penumbra pixels %zu, the truth's %zu (ratio %.3f); mean |v - truth| over %zu: the pass %.4f, the form before %.4f; march pixels at the cap %zu of %zu shadowed\n",
-                          open_pass, open_truth, double(open_pass) / double(std::max<size_t>(open_truth, 1)), open_both,
-                          open_pass_error / double(std::max<size_t>(open_both, 1)), open_before_error / double(std::max<size_t>(open_both, 1)), capped,
-                          shadowed);
-              const double mean = 1.0 / double(std::max<size_t>(counted, 1));
-              std::snprintf(detail, sizeof(detail), "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f, the march's own %.4f",
-                            counted, pass_error * mean, before_error * mean, hard_error * mean);
-              if (judged) {
-                Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail);
-              } else {
-                std::printf("  not judged B5 (under 1000 truth penumbra pixels): %s\n", detail);
-              }
+              const double paper_mean = 1.0 / double(std::max<size_t>(paper_counted, 1));
+              std::printf("  K11 the paper's PCSS on a real map: penumbra pixels %zu, the truth's %zu (ratio %.3f; the pass %.3f); mean |v - truth| over %zu: the paper %.4f, the pass %.4f; march pixels at the cap %zu of %zu shadowed\n",
+                          paper_penumbra, truth_in_view, double(paper_penumbra) / double(std::max<size_t>(truth_in_view, 1)), ratio, paper_counted,
+                          paper_error * paper_mean, paper_pass_error * paper_mean, capped, shadowed);
 
               if (scene.name[0] == 'L' && disk == 2.f && std::string(sun_name) == "S40") {
                 // Along the shadow from the pole's foot (the sun's direction on the ground) and across it.
@@ -971,8 +1073,9 @@ int main(int argc, char** argv) {
                               pass_halves[0], pass_halves[1], truth_halves[0], truth_halves[1]);
                 Check(pass_halves[1] > pass_halves[0] && truth_halves[1] > truth_halves[0], "B8", detail);
               }
-              if (disk == 2.f && &pose == &cameras[0]) {
-                const std::string stem = std::string(1, scene.name[0]) + "_" + sun_name;
+              if (&pose == &cameras[0] && (disk == 2.f || std::string(sun_name) == "S5")) {
+                const std::string stem = std::string(1, scene.name[0]) + "_" + sun_name + ((disk == 2.f) ? "" : "_05");
+                WriteCrop(out_folder / (stem + "_paper.pgm"), paper);
                 WriteCrop(out_folder / (stem + "_pcss.pgm"), pass);
                 WriteCrop(out_folder / (stem + "_before.pgm"), before_values);
                 WriteCrop(out_folder / (stem + "_truth.pgm"), frame.truth);
