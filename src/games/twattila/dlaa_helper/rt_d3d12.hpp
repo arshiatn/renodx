@@ -278,6 +278,13 @@
 #include "rt_path_probe_unified.h"
 #include "rt_path_probe_unified_omm.h"
 #define RENODX_PATH_PROBE_UNIFIED 1
+#if __has_include("rt_pt_bridge_lab.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
+#include "rt_pt_bridge_lab.h"
+#include "rt_pt_bridge_lab_identity.h"
+#include "rt_pt_bridge_lab_identity_omm.h"
+#include "rt_pt_bridge_lab_omm.h"
+#define RENODX_PT_BRIDGE_LAB 1
+#endif
 #endif
 #endif
 // The unified mode's CONTROL build (tests only: build.ps1 compiles it with UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES):
@@ -1757,6 +1764,29 @@ class RtScene12 {
                     : MakePso(RT_PATH_PROBE_UNIFIED, sizeof(RT_PATH_PROBE_UNIFIED), &path_probe_unified_pipeline_))) {
       path_probe_unified_pipeline_.Reset();
     }
+#if defined(RENODX_PT_BRIDGE_LAB)
+    // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame in the mode's GI runs the ReSTIR PT
+    // bridge's lab kernel (rt_pt_bridge_lab.cs_6_5.hlsl) in rt_path_probe_unified's place: 1 its K stream, 2 the identity
+    // shift. Other values or unset: none made. A lab kernel asked but not made says so once (the job then sees no
+    // " rt_pt_bridge_lab" in the kernels line: the run is not the lab's).
+    if (std::array<wchar_t, 8> asked = {};
+        path_probe_unified_pipeline_
+        && GetEnvironmentVariableW(L"RENODX_TW_PT_BRIDGE", asked.data(), static_cast<DWORD>(asked.size())) != 0
+        && (asked[0] == L'1' || asked[0] == L'2')) {
+      const bool identity = asked[0] == L'2';
+      const std::span<const uint8_t> lab_code = identity ? (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY_OMM)
+                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY))
+                                                         : (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_OMM)
+                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB));
+      if (!MakePso(lab_code.data(), lab_code.size(), &pt_bridge_pipeline_)) {
+        pt_bridge_pipeline_.Reset();
+        probe_note += std::format(
+            "\n[TW ray tracing] Test: RENODX_TW_PT_BRIDGE={}: its lab kernel{} could not be made; the probe "
+            "runs rt_path_probe_unified.",
+            identity ? 2 : 1, dxr12_ ? " (_omm)" : "");
+      }
+    }
+#endif
 #endif
 #endif
 #if defined(RENODX_REFERENCE)
@@ -6300,6 +6330,17 @@ class RtScene12 {
         const uint32_t light_count = ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0) ? SharedLightCount(shared, version) : 0u;
         if (light_count != 0) {
           CopyLights(shared, version, light_count, slot.light_data);
+          // With the frame's light map from its trace (b4's light_previous: the PT bridge's RAB_TranslateLightIndex reads
+          // it in this request); without one this frame every light is new (no valid mapping).
+          // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:298 one
+          // mapping buffer a frame, bound for every pass (ReSTIR DI :689, GI :764, PT :771); PrepareLightsPass.cpp:466
+          // clears it to invalid before PrepareLights.hlsl:188-204 writes it. ours: a copy in each request's slot (b4 is
+          // per slot, written by the CPU after the slot's wait), not one GPU buffer.
+          if (light_previous_frame_ == frame) {
+            std::memcpy(slot.light_data + LIGHT_PREVIOUS_OFFSET, light_previous_.data(), light_previous_.size());
+          } else {
+            std::memset(slot.light_data + LIGHT_PREVIOUS_OFFSET, 255, light_previous_.size());
+          }
           flags |= PATH_LOCAL_LIGHTS;
         }
         list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
@@ -7267,11 +7308,18 @@ class RtScene12 {
 #if defined(RENODX_PATH_PROBE)
         if (probe_frame) {
 #if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
-          if (unified_gi && details_) {
-            gi_kernels += " rt_path_probe_unified";
+          ID3D12PipelineState* unified_probe = path_probe_unified_pipeline_.Get();
+          std::string_view unified_stem = " rt_path_probe_unified";
+#if defined(RENODX_PT_BRIDGE_LAB)
+          if (pt_bridge_pipeline_) {
+            unified_probe = pt_bridge_pipeline_.Get();
+            unified_stem = " rt_pt_bridge_lab";
           }
-          const ComPtr<ID3D12PipelineState>& probe_pipeline = (unified_gi ? path_probe_unified_pipeline_ : path_probe_pipeline_);
-          list->SetPipelineState(probe_pipeline.Get());
+#endif
+          if (unified_gi && details_) {
+            gi_kernels += unified_stem;
+          }
+          list->SetPipelineState(unified_gi ? unified_probe : path_probe_pipeline_.Get());
 #else
           list->SetPipelineState(path_probe_pipeline_.Get());
 #endif
@@ -13358,23 +13406,25 @@ class RtScene12 {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
-    // reach: the same light), a byte each after the colours (255: new).
-    std::array<uint8_t, dlaa_bridge::RT_ALL_LIGHTS> light_previous = {};
+    // reach: the same light), a byte each after the colours (255: new): the frame's light map, kept for its paths
+    // requests (Paths).
     if (local_lights) {
       textures.emplace_back(light_mask_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       // With their colours for the fog's torch and fire light (rt_fog; the paths' requests copy them too).
       CopyLights(shared, version, light_count, slot->light_data);
+      light_previous_ = {};
       for (uint32_t light = 0; light < light_count; ++light) {
         const float* position = SharedLight(shared, light, false);
         const auto found = std::ranges::find_if(previous_lights_.begin(), previous_lights_.begin() + previous_light_count_,
                                                 [&](const std::array<float, 4>& other) {
                                                   return std::equal(other.begin(), other.end(), position);
                                                 });
-        light_previous[light] = (found != previous_lights_.begin() + previous_light_count_)
-                                    ? static_cast<uint8_t>(found - previous_lights_.begin())
-                                    : uint8_t{255};
+        light_previous_[light] = (found != previous_lights_.begin() + previous_light_count_)
+                                     ? static_cast<uint8_t>(found - previous_lights_.begin())
+                                     : uint8_t{255};
       }
-      std::memcpy(slot->light_data + LIGHT_PREVIOUS_OFFSET, light_previous.data(), light_previous.size());
+      light_previous_frame_ = frame;
+      std::memcpy(slot->light_data + LIGHT_PREVIOUS_OFFSET, light_previous_.data(), light_previous_.size());
     }
     std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
     for (const auto& [resource, used] : textures) {
@@ -17546,6 +17596,9 @@ class RtScene12 {
   uint32_t lights_mode_traced_ = 0;  // the last kept lights' bits' Torch and Fire Light in the Light Bounce mode (0 none, 1, 3 the ratio), | 4 with DI
   std::array<std::array<float, 4>, dlaa_bridge::RT_ALL_LIGHTS> previous_lights_ = {};
   uint32_t previous_light_count_ = 0;
+  // The frame's light map (b4's light_previous, Record) and that frame (UINT32_MAX: none): its paths requests copy it.
+  std::array<uint8_t, dlaa_bridge::RT_ALL_LIGHTS> light_previous_ = {};
+  uint32_t light_previous_frame_ = UINT32_MAX;
   ComPtr<ID3D12PipelineState> fog_pipeline_;
   ComPtr<ID3D12PipelineState> lights_pipeline_;
   // Torch and Fire Light in the Light Bounce (TORCHES_IN_BOUNCE builds): the local lights' trace, the reuse.
@@ -17597,6 +17650,9 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
 #if defined(RENODX_PATH_PROBE_UNIFIED)
   ComPtr<ID3D12PipelineState> path_probe_unified_pipeline_;  // its UNIFIED_PT twin (K-U3's streams in the mode's GI)
+#if defined(RENODX_PT_BRIDGE_LAB)
+  ComPtr<ID3D12PipelineState> pt_bridge_pipeline_;  // RENODX_TW_PT_BRIDGE's lab kernel (tests; U9-0), in that twin's place
+#endif
 #endif
 #endif
   ComPtr<ID3D12PipelineState> reflect_pipeline_;
