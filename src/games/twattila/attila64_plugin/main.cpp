@@ -93,6 +93,16 @@ extern "C" __declspec(noinline) void __cdecl _wassert(const wchar_t* expression,
   twattila::attila64_plugin::failed_check::Stop(twattila::attila64_plugin::failed_check::EXIT_FAILED_CHECK,
                                                 what.data());
 }
+// What abort calls, in place of the C library's; std::terminate's default and a pure call end here too (the library's
+// terminate and _purecall call abort). As with _wassert, the linker takes this definition and leaves the library's
+// abort.obj out: nothing else of the library needs that object, and one that pulled it in would not link.
+// [OURS] Microsoft's form is a SIGABRT handler, which raise calls after it has set SIGABRT back to its default (ucrt
+// misc\signal.cpp): a second abort meanwhile finds the default and ends in the library's fail-fast (Windows Error
+// Reporting, maybe a window, no line). This one goes to Stop at once, so aborts are one writer like the checks.
+extern "C" __declspec(noreturn) __declspec(noinline) void __cdecl abort() {
+  twattila::attila64_plugin::failed_check::Stop(twattila::attila64_plugin::failed_check::EXIT_ABORT,
+                                                "the plugin's code called abort");
+}
 #endif
 
 namespace {

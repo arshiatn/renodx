@@ -88,7 +88,7 @@ constexpr DWORD LOG_DELAY_MS = 100;
 std::shared_mutex log_mutex;
 std::string log_text;
 HANDLE log_event = nullptr;
-// The "two aborts" case: called on a new thread right after the next line, while the first abort is in Stop.
+// The "second abort" case: called on a new thread right after the next line, while the first abort is in Stop.
 std::atomic<void (*)()> second_abort = nullptr;
 void ChildLog(const char* format, ...) noexcept {
   std::array<char, 1024> line = {};
@@ -115,6 +115,7 @@ void SilentLog(const char*, ...) noexcept { Sleep(INFINITE); }
 struct Function {
   uint64_t place = 0;  // in the DLL
   uint32_t size = 0;
+  std::string file;  // the source file of its first instruction
 };
 
 // A function of the DLL's by its name's mask, from its PDB; nothing found: size 0.
@@ -122,6 +123,7 @@ Function FindFunction(const std::filesystem::path& dll, const char* mask) {
   constexpr DWORD64 BASE = 0x180000000;
   const HANDLE symbols = GetCurrentProcess();
   Function found = {};
+  SymSetOptions(SymGetOptions() | SYMOPT_LOAD_LINES);
   if (SymInitializeW(symbols, dll.parent_path().c_str(), FALSE) == FALSE) return found;
   if (SymLoadModuleExW(symbols, nullptr, dll.c_str(), nullptr, BASE, 0, nullptr, 0) != 0) {
     SymEnumSymbols(
@@ -132,6 +134,11 @@ Function FindFunction(const std::filesystem::path& dll, const char* mask) {
           return FALSE;
         },
         &found);
+    DWORD displacement = 0;
+    IMAGEHLP_LINE64 line = {.SizeOfStruct = sizeof(line)};
+    if (found.size != 0 && SymGetLineFromAddr64(symbols, BASE + found.place, &displacement, &line) != FALSE) {
+      found.file = line.FileName;
+    }
   }
   SymCleanup(symbols);
   Expect(found.size != 0, std::format("{} in the PDB beside {}", mask, dll.string()));
@@ -442,13 +449,14 @@ int wmain(int argc, wchar_t** argv) {
     const UINT process_mode = GetErrorMode();
 
     // No game is mapped: the init sets the plugin's ends and then refuses the range.
+    const bool silent = name.starts_with(L"silent log");
     const LoaderApi api = {.api_version = LOADER_API_VERSION,
                            .engine_version = "test",
                            .plugin_dir = "",
-                           .log = (name == L"silent log" ? &SilentLog : &ChildLog)};
+                           .log = (silent ? &SilentLog : &ChildLog)};
     if (name != L"early") {
       const auto init = reinterpret_cast<int (*)(const LoaderApi*)>(GetProcAddress(dll, "attila64_plugin_init"));
-      if (name == L"silent log") {
+      if (silent) {
         // The init's refusal is a line too, so that thread stays in it.
         std::thread([init, &api] { init(&api); }).detach();
         Sleep(200);
@@ -476,13 +484,13 @@ int wmain(int argc, wchar_t** argv) {
         std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
         reinterpret_cast<decltype(&trampoline::BuildMidStub)>(function)(0, 0, {}, nullptr, {.thread_slot = &slot},
                                                                         &stub);
-      } else if (name == L"library end" || name == L"two aborts") {
+      } else if (name == L"library end" || name == L"second abort" || name == L"aborts at once") {
         reinterpret_cast<void (*)()>(function)();
       } else {
         reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(function)(zeros.data());
       }
     };
-    if (name == L"two threads") {
+    if (name == L"two threads" || name == L"aborts at once") {
       std::atomic<int> ready = 0;
       const auto together = [&] {
         ready.fetch_add(1);
@@ -494,7 +502,7 @@ int wmain(int argc, wchar_t** argv) {
       std::thread other(together);
       together();
       other.join();
-    } else if (name == L"loader lock") {
+    } else if (name.ends_with(L"loader lock")) {
       // The Windows loader's lock held by the failing thread, as inside any DLL's DllMain.
       const auto lock = reinterpret_cast<LONG(NTAPI*)(ULONG, ULONG*, ULONG_PTR*)>(
           GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrLockLoaderLock"));
@@ -519,7 +527,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         Sleep(100);
       }
-      if (name == L"two aborts") {
+      if (name == L"second abort") {
         second_abort.store(reinterpret_cast<void (*)()>(function));
       }
       call();
@@ -557,10 +565,18 @@ int wmain(int argc, wchar_t** argv) {
   const Function run_helper = FindFunction(dll, "*battle_step::RunHelper");
   const Function list_trace = FindFunction(dll, "*node_clears::TraceMeshLists");
   const Function mid_stub = FindFunction(dll, "*trampoline::BuildMidStub");
+  const Function check_end = FindFunction(dll, "_wassert");
   const Function abort_end = FindFunction(dll, "abort");
+  const Function compiler_terminate = FindFunction(dll, "__std_terminate");  // what a throwing noexcept function calls
+  const Function terminate_end = FindFunction(dll, "terminate");
   const Function parameter_end = FindFunction(dll, "_invalid_parameter_noinfo");
   const Function control_helper = FindFunction(control, "*battle_step::RunHelper");
   if (failures != 0) return failures;
+  // The plugin's own _wassert and abort (main.cpp), not the library's (assert.cpp, abort.cpp). Without its own abort an
+  // abort case would end in the library's fail-fast: those cases run only with it.
+  const bool own_abort = abort_end.file.ends_with("main.cpp");
+  Expect(check_end.file.ends_with("main.cpp") && own_abort,
+         std::format("the linker took the plugin's _wassert and abort ({}, {})", check_end.file, abort_end.file));
 
   const std::string helper_text = "check failed: helper < HELPER_COUNT, battle_step.hpp line ";
   const auto line_of = [](const Ended& ended, const std::string& text) {
@@ -637,11 +653,28 @@ int wmain(int argc, wchar_t** argv) {
     const Ended ended = RunCase(dll, L"loader lock", run_helper);
     ExpectStop("under the Windows loader's lock", ended, EXIT_FAILED_CHECK, line_of(ended, helper_text), run_helper, 1);
   }
-  ExpectStop("abort", RunCase(dll, L"library end", abort_end), EXIT_ABORT, "the plugin's code called abort", abort_end,
-             1);
-  // A second abort on another thread while the first is in Stop (after its handler set itself again): it waits there.
-  ExpectStop("a second abort while the first is in Stop", RunCase(dll, L"two aborts", abort_end), EXIT_ABORT,
-             "the plugin's code called abort", abort_end, 2);
+  {
+    // The parked ender wakes under the loader's lock too: a log that never answers there still ends after 5 s.
+    const Ended ended = RunCase(dll, L"silent log, loader lock", run_helper);
+    std::printf("  a log that never answers, under the loader's lock: exit 0x%08lX after %llu ms, window %s\n",
+                ended.exit_code, ended.milliseconds, (ended.window.empty() ? "none" : ended.window.c_str()));
+    Expect(ended.window.empty() && !ended.hung && ended.exit_code == EXIT_FAILED_CHECK && ended.milliseconds >= 5000
+               && ended.milliseconds < 8000,
+           "a log that never answers, under the loader's lock: the process ends after 5 s, no window");
+  }
+  if (own_abort) {
+    const std::string abort_text = "the plugin's code called abort";
+    ExpectStop("abort", RunCase(dll, L"library end", abort_end), EXIT_ABORT, abort_text, abort_end, 1);
+    // std::terminate's default: the library's terminate calls abort.
+    ExpectStop("std::terminate", RunCase(dll, L"library end", compiler_terminate), EXIT_ABORT, abort_text,
+               terminate_end, 1);
+    // Another abort while the first is in Stop, and two at once: no raise, so each waits in Stop.
+    ExpectStop("a second abort while the first is in Stop", RunCase(dll, L"second abort", abort_end), EXIT_ABORT,
+               abort_text, abort_end, 2);
+    for (int round = 0; round < 10; ++round) {
+      ExpectStop("two aborts at once", RunCase(dll, L"aborts at once", abort_end), EXIT_ABORT, abort_text, abort_end, 2);
+    }
+  }
   ExpectStop("an invalid parameter", RunCase(dll, L"library end", parameter_end), EXIT_INVALID_PARAMETER,
              "the plugin's code gave its C library an invalid parameter", parameter_end, 1);
   {

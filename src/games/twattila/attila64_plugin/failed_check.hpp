@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -33,12 +32,12 @@
 // Abort / Retry / Ignore box here (ucrt\startup\assert.cpp: a DLL that links it statically never gets an application
 // type, so the default is the box, whatever the exe is), which behind a fullscreen game looks like a freeze. The form is
 // the DLAA helper's (dlaa_helper/main.cpp StopOnCrtEnd, ClaimDump, WriteDump): one writer, its line, a dump, the end.
-// main.cpp's _wassert sends a failed check here ([OURS], its reason beside it), Install the library's other ends.
-// The plugin links its C library statically (/MT), so everything set here is this DLL's alone: the abort handler and the
-// invalid parameter handler are variables inside this image. The game's, the loader's and the add-on's libraries keep
-// theirs, nothing of it outlives the DLL (the plugin pins itself) and nothing is taken back at an unload. No exception
-// filter is set: a crash of the game's goes to the loader's and the add-on's reports as before (device_loss.hpp
-// OnUnhandled), and a failed check, no exception, reaches neither.
+// main.cpp's _wassert and abort send a failed check and an abort here ([OURS], the reasons beside them), Install sets the
+// invalid parameter end and the ender. The plugin links its C library statically (/MT), so everything set here is this
+// DLL's alone: the invalid parameter handler is a variable inside this image. The game's, the loader's and the add-on's
+// libraries keep theirs, nothing of it outlives the DLL (the plugin pins itself) and nothing is taken back at an unload.
+// No exception filter is set: a crash of the game's goes to the loader's and the add-on's reports as before
+// (device_loss.hpp OnUnhandled), and a failed check, no exception, reaches neither.
 namespace twattila::attila64_plugin::failed_check {
 
 // The process's exit code, and the dump's exception code. The first two are the DLAA helper's for the same ends
@@ -63,6 +62,21 @@ inline constexpr DWORD LOG_WRITE_MS = 500;
 
 static std::atomic<decltype(LoaderApi::log)> loader_log = nullptr;  // null until Install
 
+// The ender: END_AFTER_MS after its start, or after `wake` when it has one, it ends the process with `end_code`, whatever
+// the log or the disk does. Install starts one parked on `end_wake`; Stop wakes it, or starts one of its own when the
+// failure comes before Install.
+static std::atomic<uint32_t> end_code = 0;
+static std::atomic<HANDLE> end_wake = nullptr;  // null until Install
+static DWORD parked_ender = 0;                  // its thread's id, set before end_wake
+static DWORD WINAPI EndLater(void* wake) {
+  if (wake != nullptr) {
+    WaitForSingleObject(wake, INFINITE);
+  }
+  Sleep(END_AFTER_MS);
+  TerminateProcess(GetCurrentProcess(), end_code.load(std::memory_order_acquire));
+  return 0;
+}
+
 // The dump's working memory: one block from Windows at the failure, no byte of it in the DLL's image.
 struct DumpMemory {
   std::array<wchar_t, 1024> path;
@@ -85,18 +99,16 @@ struct DumpMemory {
   if (stopping.exchange(true)) {
     Sleep(INFINITE);
   }
-  // Before anything that can block: the process ends in time even where the log or the disk never answers. (Not
-  // covered: a new thread starts only once the Windows loader's lock is free, so a wait in here on a thread that waits
-  // for that lock, while this thread holds it, does not end.)
+  // Before anything that can block: the process ends in time even where the log or the disk never answers. The parked
+  // ender needs nothing to wake, the Windows loader's lock included; one started here runs only once that lock is free.
+  end_code.store(exit_code, std::memory_order_release);
   DWORD ender = 0;
-  CreateThread(
-      nullptr, 0,
-      [](void* code) -> DWORD {
-        Sleep(END_AFTER_MS);
-        TerminateProcess(GetCurrentProcess(), static_cast<UINT>(reinterpret_cast<uintptr_t>(code)));
-        return 0;
-      },
-      reinterpret_cast<void*>(uintptr_t{exit_code}), 0, &ender);
+  if (const HANDLE wake = end_wake.load(std::memory_order_acquire); wake != nullptr) {
+    ender = parked_ender;
+    SetEvent(wake);
+  } else {
+    CreateThread(nullptr, 0, EndLater, nullptr, 0, &ender);
+  }
   CONTEXT failed = {};
   RtlCaptureContext(&failed);
   std::array<char, 512> line = {};
@@ -352,24 +364,26 @@ struct DumpMemory {
   }
 }
 
-// The library's raise sets SIGABRT back to its default before it calls this (ucrt misc\signal.cpp), and an abort that
-// finds the default ends in the library's fail-fast. So the handler is set again first: a second abort while the first
-// is in Stop waits there. Failed checks and invalid parameters reach Stop without raise and are strictly one writer; two
-// aborts are not: one that comes between another's raise and this first line (the library's signal lock lines a
-// simultaneous one up right there) still fast-fails.
-static void __cdecl OnAbort(int) {
-  std::signal(SIGABRT, OnAbort);
-  Stop(EXIT_ABORT, "the plugin's code called abort");
-}
-
-// Once, at the plugin's init. A failed check needs no handler (main.cpp's _wassert); it only gets its log here. No pure
-// call handler: the DLL has no virtual function, and a pure call ends in abort anyway.
+// Once, at the plugin's init: the log, the invalid parameter handler and the parked ender. Failed checks and aborts need
+// no handler (main.cpp's _wassert and abort) and, as the invalid parameter, reach Stop directly: one writer each time.
+// No pure call handler: the DLL has no virtual function, and a pure call ends in abort anyway.
+// [OURS] The ender is made here, for the whole game, not at the failure as in the DLAA helper's form: a thread made at
+// the failure starts only once the Windows loader's lock is free, so a failure under that lock with a log that never
+// answers would not end. Parked on its event it takes no time.
 static void Install(const LoaderApi& loader) {
   loader_log.store(loader.log, std::memory_order_release);
-  std::signal(SIGABRT, OnAbort);
   _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
     Stop(EXIT_INVALID_PARAMETER, "the plugin's code gave its C library an invalid parameter");
   });
+  const HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  const HANDLE ender = (wake != nullptr ? CreateThread(nullptr, 0, EndLater, wake, 0, &parked_ender) : nullptr);
+  if (ender == nullptr) {
+    if (wake != nullptr) CloseHandle(wake);
+    return;
+  }
+  SetThreadDescription(ender, L"renodx_attila64 failed-check ender");
+  CloseHandle(ender);
+  end_wake.store(wake, std::memory_order_release);
 }
 
 }  // namespace twattila::attila64_plugin::failed_check
