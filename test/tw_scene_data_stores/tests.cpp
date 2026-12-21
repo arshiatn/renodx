@@ -1,18 +1,21 @@
 // The helper's scene data passes (dlaa_helper/rt_scene_data.cs_6_5.hlsl and rt_compact.cs_6_5.hlsl, compiled as build.ps1
-// compiles them) on the GPU against a CPU model of what they write (R-2363): the position pool, normals, UVs,
+// compiles them) on the GPU against a CPU model of what they write (R-2363, R-2364): the position pool, normals, UVs,
 // records, cluster arguments, the vertices with the left-out triangles emptied, the garbage counts. Every output starts as
 // 0xCD bytes, so a store too many shows as much as one missing.
 // 1. The position pool is the model's byte for byte: a triangle's three vertices as loaded at 36 x its normal's slot, none
 //    for the triangles no position reader's ray meets (grass, the sun-alone captures: R-2363).
 // 2. The counts of left-out triangles are exact, their example is one of them; the vertices after the pass, UVs, records
 //    and cluster arguments are the model's byte for byte, the normals within NORMAL_ANGLE.
+// 3. The stores as whole lines (R-2364) write what a thread's own three stores do (CONTROL_LANE_POSITION_STORES).
+// 4. A left-out triangle sharing vertices with good ones: the same bytes in every run (its NaN marks come after the
+//    group's barrier).
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
 // kind, far-off and stretched triangles, grass past its range; clusters of 1, 85, 127 and 128 triangles, from templates and
 // built, instances left out by their rows and by the units' range; over 65535 groups in both passes (a second row).
 // CONTROLS, each must fail part 1: the model with two corners swapped (every written triangle), the model or the kernels
 // (CONTROL_POSITIONS_ALWAYS) with positions for part 1's skipped triangles (exactly those).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [another tree's dlaa_helper folder]
-// The third: its two kernels must write the same bytes (but part 1's skipped triangles).
+// The third: its two kernels must write the same bytes (but part 1's skipped triangles and part 4's case).
 #include <windows.h>
 #include <d3d12.h>
 #include <dxcapi.h>
@@ -71,6 +74,7 @@ struct Scene {
   std::vector<Uint4> vertices_after;
   std::array<uint32_t, 3> left_out = {};
   std::vector<std::array<uint32_t, 13>> left_out_triangles;  // source, 3 x 4 words
+  bool shared_garbage = false;          // part 4: another tree's kernels may race there
 };
 
 struct Output {
@@ -287,8 +291,8 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared) {
 }
 
 // Compact draws: `draw_count` of every kind and cluster size, or one of a triangle's clusters past a row of groups
-// (`instances`).
-Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances) {
+// (`instances`); `shared_garbage`: left-out triangles on vertices good ones use (part 4).
+Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool shared_garbage) {
   random_bits.seed(seed);
   struct Draw {
     uint32_t flags = 0;
@@ -331,7 +335,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances) {
     uint32_t template_first = 0;
     std::vector<bool> left_out;  // by instance
   };
-  Scene scene = {.compact = true};
+  Scene scene = {.compact = true, .shared_garbage = shared_garbage};
   std::vector<uint8_t> sets;
   std::vector<Made> draws;
   uint32_t slots = 3;
@@ -349,8 +353,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances) {
         if (triangle < own || size * 3 <= dlaa_bridge::RT_CLUSTER_VERTICES) {
           entry.triangles.push_back({triangle * 3, (triangle * 3) + 1, (triangle * 3) + 2});
         } else {
-          const uint32_t first = Pick(own, (vertices / 3) - 1) * 3;
-          const uint32_t second = Pick(own, (vertices / 3) - 1) * 3;
+          const uint32_t first = Pick(shared_garbage ? 1 : own, (vertices / 3) - 1) * 3;
+          const uint32_t second = Pick(shared_garbage ? 1 : own, (vertices / 3) - 1) * 3;
           entry.triangles.push_back({first, (first + 1), (first == second) ? first + 2 : second});
         }
       }
@@ -716,13 +720,16 @@ int main(int argc, char** argv) {
   Kernels always;
   CHECK(compile(helper, {}, &shipped));
   CHECK(compile(helper, {L"CONTROL_POSITIONS_ALWAYS"}, &always));
+  Kernels lane_stores;
+  CHECK(compile(helper, {L"CONTROL_LANE_POSITION_STORES"}, &lane_stores));
   Kernels other;
   if (!other_helper.empty()) CHECK(compile(other_helper, {}, &other));
 
   struct Case {
     std::string name;
     Scene scene;
-    };
+    uint32_t runs = 1;
+  };
   const auto judge = [&](const Case& test) {
     const Scene& scene = test.scene;
     std::printf("%s: %u groups, %zu triangles with positions, %zu without, %zu left out\n", test.name.c_str(), scene.groups, scene.written.size(),
@@ -769,22 +776,38 @@ int main(int argc, char** argv) {
     expect(std::memcmp(output.records.data(), scene.records.data(), scene.records.size() * 16) == 0, "records", std::to_string(scene.records.size()));
     expect(output.arguments == scene.arguments, "cluster arguments", std::to_string(scene.arguments.size()) + " words");
     expect(std::memcmp(output.vertices.data(), scene.vertices_after.data(), scene.vertices_after.size() * 16) == 0, "vertices after", std::to_string(scene.vertices_after.size()));
+    // Part 3.
+    Output lanes;
+    if (!run(lane_stores, scene, &lanes)) return false;
+    const std::string lanes_off = differing(output, lanes, nullptr);
+    expect(lanes_off.empty(), "a thread's own stores", lanes_off.empty() ? "the same bytes" : "differ:" + lanes_off);
+    // Part 4.
+    for (uint32_t again = 1; again < test.runs; ++again) {
+      Output repeated;
+      if (!run(shipped, scene, &repeated)) return false;
+      if (const std::string off_again = differing(repeated, output, nullptr); !off_again.empty()) expect(false, "run " + std::to_string(again), "differ:" + off_again);
+    }
     if (!other_helper.empty()) {
       Output others;
       if (!run(other, scene, &others)) return false;
       const std::string others_off = differing(output, others, &scene.written);
-      expect(others_off.empty(), "the other tree's kernels", others_off.empty() ? "the same bytes" : "differ:" + others_off);
+      if (scene.shared_garbage) {
+        std::printf("  info the other tree's kernels: %s\n", others_off.empty() ? "the same bytes" : ("differ (its race):" + others_off).c_str());
+      } else {
+        expect(others_off.empty(), "the other tree's kernels", others_off.empty() ? "the same bytes" : "differ:" + others_off);
+      }
     }
     return true;
   };
 
   for (const uint32_t seed : {1u, 2u, 3u}) {
     CHECK(judge({.name = "captures, seed " + std::to_string(seed), .scene = Captures(seed, 20000, false)}));
-    CHECK(judge({.name = "compact draws, seed " + std::to_string(seed), .scene = Compact(seed, 160, 0)}));
+    CHECK(judge({.name = "compact draws, seed " + std::to_string(seed), .scene = Compact(seed, 160, 0, false)}));
   }
   CHECK(judge({.name = "one capture's few triangles", .scene = Captures(4, 1, false)}));
   CHECK(judge({.name = "captures past a row of groups", .scene = Captures(5, (ROW_GROUPS * 64) + 1000, true)}));
-  CHECK(judge({.name = "compact clusters past a row of groups", .scene = Compact(6, 1, ROW_GROUPS + 2000)}));
+  CHECK(judge({.name = "compact clusters past a row of groups", .scene = Compact(6, 1, ROW_GROUPS + 2000, false)}));
+  CHECK(judge({.name = "left-out triangles on shared vertices", .scene = Compact(7, 160, 0, true), .runs = 16}));
   std::printf(failures == 0 ? "PASSED\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }
