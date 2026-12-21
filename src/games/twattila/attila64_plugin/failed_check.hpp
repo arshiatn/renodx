@@ -59,7 +59,8 @@ inline constexpr DWORD END_AFTER_MS = 5000;
 // The loader's log call returns before its line is on the disk (a thread of the loader's own writes it), and
 // TerminateProcess drops what still waits. The loader's own ends give that writer 500 ms too.
 inline constexpr DWORD LOG_WRITE_MS = 500;
-// How long Install waits for its ender to park; a few microseconds when the Windows loader's lock is free.
+// How long Install waits for its ender to park: one thread start, well under a millisecond, while the Windows loader's
+// lock is free.
 inline constexpr DWORD PARK_WAIT_MS = 1000;
 
 static std::atomic<decltype(LoaderApi::log)> loader_log = nullptr;  // null until Install
@@ -69,12 +70,12 @@ static std::atomic<decltype(LoaderApi::log)> loader_log = nullptr;  // null unti
 // failure comes before Install.
 static std::atomic<uint32_t> end_code = 0;
 static std::atomic<HANDLE> end_wake = nullptr;  // null until Install
-static DWORD parked_ender = 0;                  // its thread's id, set before end_wake
-static HANDLE ender_parked = nullptr;           // Install's, set before its ender starts
+static DWORD ender_thread_id = 0;               // set before end_wake
+static HANDLE ender_parked_event = nullptr;     // Install's, set before its ender starts
 static DWORD WINAPI EndLater(void* wake) {
   if (wake != nullptr) {
     // Parked and in the wait at once: from here on it runs none of the DLL's code until it is woken.
-    SignalObjectAndWait(ender_parked, wake, INFINITE, FALSE);
+    SignalObjectAndWait(ender_parked_event, wake, INFINITE, FALSE);
   }
   Sleep(END_AFTER_MS);
   TerminateProcess(GetCurrentProcess(), end_code.load(std::memory_order_acquire));
@@ -108,7 +109,7 @@ struct DumpMemory {
   end_code.store(exit_code, std::memory_order_release);
   DWORD ender = 0;
   if (const HANDLE wake = end_wake.load(std::memory_order_acquire); wake != nullptr) {
-    ender = parked_ender;
+    ender = ender_thread_id;
     SetEvent(wake);
   } else {
     CreateThread(nullptr, 0, EndLater, nullptr, 0, &ender);
@@ -133,7 +134,7 @@ struct DumpMemory {
   // add-on's log and heap, so this is the plugin's own small one), not by MiniDumpWriteDump. Microsoft's page asks for
   // that call from another process: the plugin has none of its own, and Windows Error Reporting's LocalDumps needs a
   // registry key. Inside this process it stops every other thread and then allocates, and with one of them stopped
-  // inside the heap it never returns (measured: result.md). Here one thread at a time is stopped, with system calls only
+  // inside the heap it never returns. Here one thread at a time is stopped, with system calls only
   // until it runs again; the ender is not stopped.
   const uint32_t dump_size = [&]() -> uint32_t {
     auto* memory = static_cast<DumpMemory*>(
@@ -370,7 +371,9 @@ struct DumpMemory {
 
 // Once, at the plugin's init: the log, the invalid parameter handler and the parked ender. Failed checks and aborts need
 // no handler (main.cpp's _wassert and abort) and, as the invalid parameter, reach Stop directly: one writer each time.
-// No pure call handler: the DLL has no virtual function, and a pure call ends in abort anyway.
+// Checks and aborts are covered from the DLL's first instruction; an invalid parameter only from here on (before, in the
+// library's start, DllMain or the init's first lines, it still takes the library's fail-fast). No pure call handler:
+// the DLL has no virtual function, and a pure call ends in abort anyway. A failure to make or park the ender is a line.
 // [OURS] The ender is made here, for the whole game, not at the failure as in the DLAA helper's form: a thread made at
 // the failure starts only once the Windows loader's lock is free, so a failure under that lock with a log that never
 // answers would not end. Parked on its event it takes no time. Install returns once it is parked (the loader calls the
@@ -382,18 +385,30 @@ static void Install(const LoaderApi& loader) {
     Stop(EXIT_INVALID_PARAMETER, "the plugin's code gave its C library an invalid parameter");
   });
   const HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  ender_parked = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  const HANDLE ender = (wake != nullptr && ender_parked != nullptr
-                            ? CreateThread(nullptr, 0, EndLater, wake, 0, &parked_ender)
-                            : nullptr);
+  ender_parked_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  HANDLE ender = nullptr;
+  if (wake != nullptr && ender_parked_event != nullptr) {
+    ender = CreateThread(nullptr, 0, EndLater, wake, 0, &ender_thread_id);
+  }
   if (ender == nullptr) {
-    if (wake != nullptr) CloseHandle(wake);
-    if (ender_parked != nullptr) CloseHandle(ender_parked);
+    loader.log("renodx_attila64: the failed-check ender could not be made (error %lu): a failed check under the "
+               "Windows loader's lock may not end",
+               GetLastError());
+    if (wake != nullptr) {
+      CloseHandle(wake);
+    }
+    if (ender_parked_event != nullptr) {
+      CloseHandle(ender_parked_event);
+    }
     return;
   }
   SetThreadDescription(ender, L"renodx_attila64 failed-check ender");
   CloseHandle(ender);
-  WaitForSingleObject(ender_parked, PARK_WAIT_MS);
+  if (WaitForSingleObject(ender_parked_event, PARK_WAIT_MS) != WAIT_OBJECT_0) {
+    loader.log("renodx_attila64: the failed-check ender is not parked after %lu ms: a failed check under the "
+               "Windows loader's lock may not end",
+               PARK_WAIT_MS);
+  }
   end_wake.store(wake, std::memory_order_release);
 }
 

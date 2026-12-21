@@ -108,7 +108,12 @@ void ChildLog(const char* format, ...) noexcept {
     Sleep(200);
   }
 }
-void SilentLog(const char*, ...) noexcept { Sleep(INFINITE); }
+// The "silent log" cases: set at the init's first line, which comes after Install has parked its ender.
+HANDLE silent_reached = nullptr;
+void SilentLog(const char*, ...) noexcept {
+  SetEvent(silent_reached);
+  Sleep(INFINITE);
+}
 
 // ---- The parent.
 
@@ -458,8 +463,9 @@ int wmain(int argc, wchar_t** argv) {
       const auto init = reinterpret_cast<int (*)(const LoaderApi*)>(GetProcAddress(dll, "attila64_plugin_init"));
       if (silent) {
         // The init's refusal is a line too, so that thread stays in it.
+        silent_reached = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         std::thread([init, &api] { init(&api); }).detach();
-        Sleep(200);
+        if (WaitForSingleObject(silent_reached, CASE_LIMIT_MS / 2) != WAIT_OBJECT_0) return 2;
       } else if (init(&api) == 0) {
         return 2;
       }
@@ -570,13 +576,18 @@ int wmain(int argc, wchar_t** argv) {
   const Function compiler_terminate = FindFunction(dll, "__std_terminate");  // what a throwing noexcept function calls
   const Function terminate_end = FindFunction(dll, "terminate");
   const Function parameter_end = FindFunction(dll, "_invalid_parameter_noinfo");
+  // The handler Install gives the library: there only while Install sets it.
+  const Function parameter_handler = FindFunction(dll, "*failed_check::Install::<lambda_*>::__invoke");
   const Function control_helper = FindFunction(control, "*battle_step::RunHelper");
   if (failures != 0) return failures;
   // The plugin's own _wassert and abort (main.cpp), not the library's (assert.cpp, abort.cpp). Without its own abort an
-  // abort case would end in the library's fail-fast: those cases run only with it.
+  // abort case, and without Install's handler the invalid parameter case, would end in the library's fail-fast: those
+  // cases run only with them.
   const bool own_abort = abort_end.file.ends_with("main.cpp");
+  const bool own_parameter_end = parameter_handler.file.ends_with("failed_check.hpp");
   Expect(check_end.file.ends_with("main.cpp") && own_abort,
          std::format("the linker took the plugin's _wassert and abort ({}, {})", check_end.file, abort_end.file));
+  Expect(own_parameter_end, std::format("Install's invalid parameter handler is in the DLL ({})", parameter_handler.file));
 
   const std::string helper_text = "check failed: helper < HELPER_COUNT, battle_step.hpp line ";
   const auto line_of = [](const Ended& ended, const std::string& text) {
@@ -675,8 +686,10 @@ int wmain(int argc, wchar_t** argv) {
       ExpectStop("two aborts at once", RunCase(dll, L"aborts at once", abort_end), EXIT_ABORT, abort_text, abort_end, 2);
     }
   }
-  ExpectStop("an invalid parameter", RunCase(dll, L"library end", parameter_end), EXIT_INVALID_PARAMETER,
-             "the plugin's code gave its C library an invalid parameter", parameter_end, 1);
+  if (own_parameter_end) {
+    ExpectStop("an invalid parameter", RunCase(dll, L"library end", parameter_end), EXIT_INVALID_PARAMETER,
+               "the plugin's code gave its C library an invalid parameter", parameter_end, 1);
+  }
   {
     // Before the init: no log yet; the dump has the line.
     const Ended ended = RunCase(dll, L"early", run_helper);
