@@ -579,8 +579,11 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const UINT height = start.second_set ? 1440 : 2160;
     const bool first_guides = start.guides && !start.upgrade;
     const bool first_ray_tracing = start.ray_tracing && !start.upgrade;
+    // An older addon's block gets the environment's R16_FLOAT occlusion too: RT_REFLECTION_WHOLE's form, the only reader of
+    // the cube's v37 fields (rt_d3d12.hpp `environment_sent`), needs it since Y19 (`whole_open`), so a helper that read
+    // those fields at v36 says so (the refusal check below). On R8_UNORM such a read would pass unseen.
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
-                              bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube}),
+                              bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
@@ -755,7 +758,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       Check(has(line.c_str()), "the helper's view of an older addon's block ends at its own size's page, zeros after it to a whole block");
       // R-2322 Y16 (d7hb S3): the cube's v37 fields (the request sent 256 / 1) are not read, so the old path runs: no
       // environment asked, no refusal of the add-on's missing cube. CONTROL: a helper built with CONTROL_ENVIRONMENT_UNGATED
-      // reads them at v36 (its last page holds them) and refuses that cube (run.ps1 -ControlHelper: this check must fail).
+      // reads them at v36 (its last page holds them) and refuses that cube, whose texture an older block never shares
+      // (rt_d3d12.hpp opens it at v37 alone: EnsureEnvironment's refusal) (run.ps1 -ControlHelper: this check must fail).
       const bool refused = has("[TW ray tracing] Reflections: the game's environment stays out of their rays (");
       std::printf("  %s: %s\n", start.name, refused ? "the cube's fields READ (a refusal line)" : "the cube's fields not read (no refusal line)");
       Check(!refused, "an older addon's block: the cube's v37 fields not read");
