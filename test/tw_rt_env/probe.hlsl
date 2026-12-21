@@ -30,8 +30,8 @@ struct Drawn {
 };
 
 RWTexture2DArray<float4> made : register(u1);
-RWStructuredBuffer<float4> lights : register(u6);
-RWStructuredBuffer<Drawn> draws : register(u7);
+RWStructuredBuffer<float4> lights : register(u5);
+RWStructuredBuffer<Drawn> draws : register(u6);
 
 // The even directions tests.cpp makes in doubles (EvenDirection there), a spiral, exact in its height and turn; from `count`
 // on the six axes, +x, -x, +y, -y, +z, -z.
@@ -94,13 +94,13 @@ void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   draws[index] = drawn;
 }
 
-// A texel of the RGBA16F cube at `mip`, by the pattern: 0: a colour for each face and MIP; 1: blocks of 4 x 4, each a grey
+// A texel of the RGBA16F cube at `mip`, by the pattern: 0: a colour for each face and MIP, one BC6U holds exactly; 1: blocks of 4 x 4, each a grey
 // ramp of 16 even steps of the half in shuffled places; 2: 1, the face's first texel 100.
 [numthreads(8, 8, 1)]
 void PatternMain(uint3 id : SV_DispatchThreadID) {
   float light = 1.f;
   if (pattern == 0u) {
-    light = (1u << mip) * (1.f + id.z / 8.f);
+    light = f16tof32(31u * (496u + mip * 6u + id.z) + 15u);
   } else if (pattern == 1u) {
     const uint block = (id.x >> 2) * 73u + (id.y >> 2) * 4801u + id.z * 1000003u;
     const uint place = (((id.y & 3u) * 4u + (id.x & 3u)) * 7u + block % 16u) & 15u;

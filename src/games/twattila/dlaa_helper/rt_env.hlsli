@@ -10,8 +10,12 @@
 // The including file has rt_scene.hlsli's `sun` and `alpha_sampler` (linear, wrapping, as RTXPT's environment sampler).
 //
 // Sky Light has two forms, the same one in the hybrid, the unified paths, SHaRC and the reference:
-//   NVIDIA's     every escaped ray brings EnvEval, the map as it is [NV: EnvMap.hlsli:84-87].
-//   Game's Look  the same map; a surface multiplies what its cosine rays bring by EnvReceiver, its own (default).
+//   Game's Look  the map fitted to the game's six ambient colours (rt_env_bake.hlsl); a surface multiplies what its cosine rays
+//                bring by EnvReceiver, its own (default).
+//   NVIDIA's     every escaped ray brings EnvEval, the map as it is [NV: EnvMap.hlsli:84-87], and RTXPT's map is the sky the
+//                scene shows, an HDR picture read by direction [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.hlsl:72-81]. That
+//                needs the game's own sky cube as the bake's source (its sky dome draws one, 1024 a side, HDR; R-2547). Until
+//                it is here nothing offers this form: the fitted map alone is neither NVIDIA's sky nor the game's look.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 
@@ -27,7 +31,7 @@ struct EnvFit {
 
 TextureCube<float4> env_map : register(t21);      // BC6U, as RTXPT's [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.h:201]
 Texture2D<float> env_importance : register(t22);  // equal-area octahedral, every MIP down to 1 x 1
-StructuredBuffer<EnvFit> env_fit : register(t23);
+StructuredBuffer<EnvFit> env_fit : register(t24);  // t23: the local lights' powers
 
 // [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapImportanceSamplingBaker.hlsl:15 EMISB_IMPORTANCE_MAP_DIM]. rt_d3d12.hpp makes it.
 static const uint ENV_IMPORTANCE_MIPS = 10u;  // below MIP 0
@@ -83,8 +87,8 @@ float2 EnvSquare(float3 direction) {
   return saturate(float2((direction.x < 0.f) ? -q.x : q.x, (direction.y < 0.f) ? -q.y : q.y) * 0.5f + 0.5f);
 }
 
-// The density over solid angle with which EnvSample draws `direction`: the importance there over its mean, over 4 pi. 0
-// everywhere under a black sky.
+// The density over solid angle with which EnvSample draws `direction`: the importance there over its mean, over 4 pi. [OURS: 0
+// under a black sky, where RTXPT divides 0 by 0 (EnvMap.hlsli:261-263).]
 float EnvPdf(float3 direction) {
   const uint2 texel = min(uint2(EnvSquare(direction) * ENV_IMPORTANCE_SIZE), ENV_IMPORTANCE_SIZE - 1u);
   const float mean = env_importance.Load(uint3(0u, 0u, ENV_IMPORTANCE_MIPS));
@@ -99,6 +103,8 @@ struct EnvLightSample {
 
 // A direction toward the sky by its importance: from the 1 x 1 MIP down, each step takes one of a texel's four children by
 // their importance, first the column, then the row, and stretches the number used back to [0, 1) for the next step.
+// [OURS: the even shares where there is no importance, and the number held under 1: RTXPT guards the first of its divisions
+// alone and gets 0 / 0 from the others under a black sky or when a number rounds up to 1 (EnvMap.hlsli:199-226).]
 EnvLightSample EnvSample(float2 random) {
   uint2 texel = 0u;
   float2 place = random;
@@ -123,9 +129,9 @@ EnvLightSample EnvSample(float2 random) {
   }
   EnvLightSample drawn;
   drawn.direction = EnvDirection((float2(texel) + place) / ENV_IMPORTANCE_SIZE);
-  // [OURS: asked for the direction; RTXPT's sampler gives the drawn texel's own and accepts the difference on a texel's border
-  // (EnvMap.hlsli:234-237, :243-250). fp32 puts one draw in 500 into the next texel there, and a ray that escapes along it is
-  // weighed with EnvPdf, as RTXPT's own ReSTIR DI asks it (Rtxpt\Shaders\IntroSample\IntroReSTIRDICommon.hlsli:216-218).]
+  // Asked for the direction, as RTXPT's ReSTIR DI does [NV: Rtxpt\Shaders\IntroSample\IntroReSTIRDIEnvLight.hlsli:52,
+  // IntroReSTIRDICommon.hlsli:216-218]: on a texel's border fp32 puts one draw in 500 into the next texel. The density its
+  // sampler returns, the drawn texel's own, is there compared with 0 alone.
   drawn.pdf = EnvPdf(drawn.direction);
   drawn.light = EnvEval(drawn.direction, 0.f);
   return drawn;

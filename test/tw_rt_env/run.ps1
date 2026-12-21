@@ -1,9 +1,10 @@
-# The paths' environment map (tests.cpp, R-2383): the helper's own rt_env_bake.hlsl and rt_env.hlsli on the GPU, their bars
-# and mutants. amd64.
+# The paths' environment map (tests.cpp, R-2383): the helper's own rt_env_bake.hlsl, rt_env.hlsli and
+# bc6u_compress.hlsl on the GPU, their bars and mutants. amd64.
 # -BuildOnly: compile, no run; -NoBuild: run the -Out folder's exe. Two calls, so that no build slot waits for the GPU.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin). -Out: the test program's folder (testbin\tw_rt_env).
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# The run is the graphics card's: about a minute for all of it. -Lock: a shared ticket of tools/tw's GPU lock while
+# the exe runs (another lock file; '' = the default gpu_job.lock ticket). -NoLock: the caller already holds the GPU lock.
+# -Warp (or RENODX_TW_TEST_WARP=1): on the processor, no lock; many times slower, never for a verdict.
 param([string]$Bin = '', [string]$Out = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
