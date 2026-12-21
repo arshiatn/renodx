@@ -960,8 +960,9 @@ static HRESULT STDMETHODCALLTYPE CreateSwapChainOrGameChain(IDXGIFactory* factor
   return S_OK;
 }
 
-static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
+static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   resizing = false;
+  output_encoding::OnInitSwapchain(swapchain, resize);
   if (!release_flip_chains_before_recreate || create_swapchain_slot.installed_address != nullptr
       || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) {
     return;
@@ -1062,10 +1063,12 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
 // A frame is a Present that came back without a lost device: ReShade raises finish_present for no other (not after
 // DXGI_ERROR_DEVICE_REMOVED / _RESET, nor WAS_STILL_DRAWING). It raises it for a DXGI_PRESENT_TEST too, which draws nothing
 // and has no present event.
-static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain*) {
+static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain) {
   if (!presenting.exchange(false, std::memory_order_relaxed)) return;
   presented.store(true, std::memory_order_relaxed);
   last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
+  // Between two presents: the frame drawn next is the first with another output, its colour space with it.
+  output_encoding::Follow(swapchain);
 }
 
 // Before renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH): create_swapchain callbacks run in registration order.
@@ -1142,6 +1145,7 @@ static void Uninstall() {
   }
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   reshade::unregister_event<reshade::addon_event::finish_present>(OnFinishPresent);
+  output_encoding::Uninstall();
   if (create_swapchain_slot.installed_address != nullptr) {
     try {
       renodx::utils::vtable::Uninstall(&create_swapchain_slot);

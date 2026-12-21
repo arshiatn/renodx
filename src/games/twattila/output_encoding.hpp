@@ -5,25 +5,32 @@
 
 #pragma once
 
+#include <dxgi1_6.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <format>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 
 #include <include/reshade.hpp>
 
 #include "../../mods/swapchain.hpp"
 #include "../../utils/device_proxy.hpp"
+#include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
+#include "../../utils/swapchain.hpp"
 
 // The Output setting of the Total War addons (and Ryse's, Tales of Arise's, Expeditions: Rome's), decided for each new swap chain: a game that rebuilds its device (a GPU
-// reset, a display change) gets the output its display takes then, not the one of the game's start.
+// reset, a display change) gets the output its display takes then, not the one of the game's start. With follow_display the
+// chain also follows its display while the game runs (Follow).
 namespace twattila::output_encoding {
 
 // The setting's values; the first three are the shaders' swap_chain_encoding too.
@@ -51,6 +58,13 @@ struct Config {
   // The game makes its own output chain (Divinity 2's HDR10 swap chain): Apply writes only shader_encoding, never the swap
   // chain's or the D3D11 proxy's format and colour space; Decide still runs the first start's SDR preset and Auto's switch.
   bool game_owned_output = false;
+  // Follow: the game's swap chain changes its output when Windows HDR is switched or its window goes to another display.
+  // False: the output is decided for each new chain only.
+  bool follow_display = false;
+  // The shaders' flag of an SDR output on a float chain, written as linear light. Only Follow makes one. Null: none.
+  float* sdr_linear_output = nullptr;
+  // The peak in nits of the display the window is on, from each settled answer with Windows HDR on. Null: not asked.
+  void (*display_peak)(float nits) = nullptr;
 };
 
 static Config config;
@@ -73,6 +87,7 @@ struct WindowsHdr {
   // Known off there, and on for another active display: a game's window can still stand on another display than the one
   // it will show on when its swap chain is made.
   bool on_elsewhere = false;
+  float peak_nits = 0.f;  // DisplayHdr's only
 };
 
 // Auto follows Windows HDR; where Windows does not answer it keeps what the chain before got (`earlier`), SDR without
@@ -107,6 +122,43 @@ inline void Apply(int encoding) {
   }
 }
 
+// The factory of DisplayHdr's last question, kept: IsCurrent turns false at any change of the displays after it.
+static Microsoft::WRL::ComPtr<IDXGIFactory1> display_factory;
+
+// Whether HDR is active on the display with the largest part of `window`. [OFFICIAL: Microsoft, "Use DirectX with Advanced
+// Color on high/standard dynamic range displays" and the D3D12HDR sample's CheckDisplayHDRSupport: a new factory, the
+// output by the window's overlap (GetContainingOutput is stale after a change), HDR = its colour space is G2084 / P2020]
+inline WindowsHdr DisplayHdr(HWND window) {
+  WindowsHdr answer = {.known = false, .on = false};
+  display_factory.Reset();
+  if (!renodx::utils::directx::Initialize()
+      || FAILED(renodx::utils::directx::pCreateDXGIFactory2(0, IID_PPV_ARGS(display_factory.GetAddressOf())))) {
+    return answer;
+  }
+  const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+  bool other_on = false;
+  // Every adapter: a laptop's display can hang on another one than the game's.
+  Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+  for (UINT adapter_index = 0; display_factory->EnumAdapters1(adapter_index, adapter.ReleaseAndGetAddressOf()) == S_OK; ++adapter_index) {
+    Microsoft::WRL::ComPtr<IDXGIOutput> output;
+    for (UINT output_index = 0; adapter->EnumOutputs(output_index, output.ReleaseAndGetAddressOf()) == S_OK; ++output_index) {
+      Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
+      DXGI_OUTPUT_DESC1 desc = {};
+      if (FAILED(output.As(&output6)) || FAILED(output6->GetDesc1(&desc))) continue;
+      const bool hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+      if (desc.Monitor == monitor) {
+        answer.known = true;
+        answer.on = hdr;
+        answer.peak_nits = desc.MaxLuminance;
+      } else {
+        other_on = other_on || hdr;
+      }
+    }
+  }
+  answer.on_elsewhere = answer.known && !answer.on && other_on;
+  return answer;
+}
+
 // At the addon's start, before any swap chain: the display is not known yet.
 inline void Configure(const Config& game_config) {
   config = game_config;
@@ -117,12 +169,65 @@ inline void Configure(const Config& game_config) {
   Apply(Encoding(config.setting, {}));
 }
 
+// Auto's preset switch. A player whose first start had Windows HDR on is never given a preset; one whose first start
+// had it off gets the SDR preset, the Recommended one when Windows HDR comes on, the SDR one again when it goes, each
+// once per change of Windows HDR and only while no row changed since the last. `first_answer`: the session's first.
+inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first_answer) {
+  if (config.setting != AUTO || config.first_start_without_hdr == nullptr || renodx::utils::settings::IsPresetOff()) return;
+  const std::string state = renodx::utils::settings::ReadGlobalString(PRESET_SWITCH_KEY);
+  const auto state_of = [](const char* side) {
+    uint32_t hash = 2166136261u;  // FNV-1a
+    const auto add = [&hash](std::span<const std::byte> bytes) {
+      for (const std::byte byte : bytes) {
+        hash = (hash ^ std::to_integer<uint32_t>(byte)) * 16777619u;
+      }
+    };
+    for (const auto* setting : *renodx::utils::settings::settings) {
+      if (setting->key.empty() || setting->is_global || !setting->HasNumericValue()) continue;
+      const float value = setting->GetValue();
+      add(std::as_bytes(std::span(setting->key.c_str(), setting->key.size() + 1)));
+      add(std::as_bytes(std::span(&value, 1)));
+    }
+    return std::format("{} {:08x}", side, hash);
+  };
+  const auto apply = [&state_of](void (*preset)(), const char* side) {
+    preset();
+    // Saved and read back as the next start reads them (clamped to each row's range): the hash is that start's.
+    const std::string section = renodx::utils::settings::GetCurrentPresetName();
+    renodx::utils::settings::SaveSettings(section);
+    renodx::utils::settings::LoadSettings(section);
+    renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, state_of(side));
+  };
+  if (state.empty()) {
+    // Only Windows HDR known off: without an answer the output falls to SDR for the chain, the look waits for one.
+    if (first_answer && first_start && windows_hdr.known && !windows_hdr.on) {
+      apply(config.first_start_without_hdr, "sdr");
+      renodx::utils::log::i(config.log_name, " Output Auto: first start without Windows HDR, the SDR preset applied.");
+    } else if (first_answer && first_start && windows_hdr.known) {
+      renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, "off");
+    }
+  } else if (state != "off") {
+    const bool sdr_applied = (state == state_of("sdr"));
+    if (!sdr_applied && state != state_of("hdr")) {
+      renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, "off");
+      renodx::utils::log::i(config.log_name, " Output Auto: a row changed since the automatic preset, no automatic preset again.");
+    } else if (windows_hdr.known && config.recommended_preset != nullptr && sdr_applied && encoding != SDR) {
+      apply(config.recommended_preset, "hdr");
+      renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR on since the SDR preset, the Recommended preset applied.");
+    } else if (windows_hdr.known && config.recommended_preset != nullptr && !sdr_applied && encoding == SDR) {
+      apply(config.first_start_without_hdr, "sdr");
+      renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR off since the Recommended preset, the SDR preset applied.");
+    }
+  }
+}
+
+constexpr const char* OUTPUT_NAMES[] = {"HDR10", "scRGB", "SDR"};
+
 // A new swap chain, with what Windows says of the display its window is on.
 inline void Decide(const WindowsHdr& windows_hdr) {
   if (config.shader_encoding == nullptr) return;
   const int encoding = Encoding(config.setting, windows_hdr, decided);
   Apply(encoding);
-  constexpr const char* NAMES[] = {"HDR10", "scRGB", "SDR"};
   const char* windows_state = "on or unknown";
   if (windows_hdr.known && windows_hdr.on) {
     windows_state = "on";
@@ -134,67 +239,36 @@ inline void Decide(const WindowsHdr& windows_hdr) {
     windows_state = "not answered";
   }
   if (encoding == SDR && config.setting != SDR && config.setting != AUTO) {
-    renodx::utils::log::w(config.log_name, " Output: Windows HDR is off for every display, SDR instead of ", NAMES[config.setting],
+    renodx::utils::log::w(config.log_name, " Output: Windows HDR is off for every display, SDR instead of ", OUTPUT_NAMES[config.setting],
                           " for this swap chain.");
   } else {
-    renodx::utils::log::i(config.log_name, " Output: ", NAMES[encoding], " (Windows HDR ", windows_state, ").");
+    renodx::utils::log::i(config.log_name, " Output: ", OUTPUT_NAMES[encoding], " (Windows HDR ", windows_state, ").");
   }
-
-  // Auto's preset switch. A player whose first start had Windows HDR on is never given a preset; one whose first start
-  // had it off gets the SDR preset, the Recommended one when Windows HDR comes on, the SDR one again when it goes, each
-  // once per change of Windows HDR and only while no row changed since the last.
-  if (config.setting == AUTO && config.first_start_without_hdr != nullptr && !renodx::utils::settings::IsPresetOff()) {
-    const std::string state = renodx::utils::settings::ReadGlobalString(PRESET_SWITCH_KEY);
-    const auto state_of = [](const char* side) {
-      uint32_t hash = 2166136261u;  // FNV-1a
-      const auto add = [&hash](std::span<const std::byte> bytes) {
-        for (const std::byte byte : bytes) {
-          hash = (hash ^ std::to_integer<uint32_t>(byte)) * 16777619u;
-        }
-      };
-      for (const auto* setting : *renodx::utils::settings::settings) {
-        if (setting->key.empty() || setting->is_global || !setting->HasNumericValue()) continue;
-        const float value = setting->GetValue();
-        add(std::as_bytes(std::span(setting->key.c_str(), setting->key.size() + 1)));
-        add(std::as_bytes(std::span(&value, 1)));
-      }
-      return std::format("{} {:08x}", side, hash);
-    };
-    const auto apply = [&state_of](void (*preset)(), const char* side) {
-      preset();
-      // Saved and read back as the next start reads them (clamped to each row's range): the hash is that start's.
-      const std::string section = renodx::utils::settings::GetCurrentPresetName();
-      renodx::utils::settings::SaveSettings(section);
-      renodx::utils::settings::LoadSettings(section);
-      renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, state_of(side));
-    };
-    if (state.empty()) {
-      // Only Windows HDR known off: without an answer the output falls to SDR for the chain, the look waits for one.
-      if (!decided.has_value() && first_start && windows_hdr.known && !windows_hdr.on) {
-        apply(config.first_start_without_hdr, "sdr");
-        renodx::utils::log::i(config.log_name, " Output Auto: first start without Windows HDR, the SDR preset applied.");
-      } else if (!decided.has_value() && first_start && windows_hdr.known) {
-        renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, "off");
-      }
-    } else if (state != "off") {
-      const bool sdr_applied = (state == state_of("sdr"));
-      if (!sdr_applied && state != state_of("hdr")) {
-        renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, "off");
-        renodx::utils::log::i(config.log_name, " Output Auto: a row changed since the automatic preset, no automatic preset again.");
-      } else if (windows_hdr.known && config.recommended_preset != nullptr && sdr_applied && encoding != SDR) {
-        apply(config.recommended_preset, "hdr");
-        renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR on since the SDR preset, the Recommended preset applied.");
-      } else if (windows_hdr.known && config.recommended_preset != nullptr && !sdr_applied && encoding == SDR) {
-        apply(config.first_start_without_hdr, "sdr");
-        renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR off since the Recommended preset, the SDR preset applied.");
-      }
-    }
+  // Follow switches it once the answers have settled.
+  if (!config.follow_display) {
+    SwitchPreset(windows_hdr, encoding, !decided.has_value());
   }
   decided = encoding;
 }
 
+// Follow's calls to Windows and to the chain: a test replaces them.
+struct FollowCalls {
+  uint64_t (*now_ms)() = [] { return static_cast<uint64_t>(GetTickCount64()); };
+  HMONITOR (*monitor)(HWND window) = [](HWND window) { return MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY); };
+  bool (*minimised)(HWND window) = [](HWND window) { return IsIconic(window) != FALSE; };
+  bool (*factory_current)() = [] { return display_factory != nullptr && display_factory->IsCurrent() != FALSE; };
+  WindowsHdr (*display_hdr)(HWND window) = &DisplayHdr;
+  bool (*change_color_space)(reshade::api::swapchain* swapchain, reshade::api::color_space color_space) = &renodx::utils::swapchain::ChangeColorSpace;
+};
+
+static FollowCalls follow_calls;
+
 // A new swap chain for `window`, before the swapchain mod reads the output.
 inline void Decide(HWND window) {
+  if (config.follow_display) {
+    Decide(follow_calls.display_hdr(window));
+    return;
+  }
   const auto hdr_of = [](const DISPLAYCONFIG_PATH_INFO& path) {
     DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 color_info_2 = {
         .header = {
@@ -232,6 +306,148 @@ inline void Decide(HWND window) {
     }
   }
   Decide(windows_hdr);
+}
+
+// [OURS: Microsoft asks once per change, at the present that sees it, and gives no rate for more: a display can need
+// seconds to switch, and a driver whose factory never is current would cost a new factory every frame]
+constexpr uint64_t FOLLOW_ASK_MS = 500;         // between two questions,
+constexpr uint64_t FOLLOW_FAST_MS = 10000;      // this long after a change;
+constexpr uint64_t FOLLOW_SLOW_ASK_MS = 10000;  // between two after that
+
+// The chain Follow follows. Only Follow uses it, on the thread that presents.
+struct Following {
+  reshade::api::swapchain* chain = nullptr;  // not owned: compared, used only while it presents
+  HMONITOR monitor = nullptr;
+  bool pending = false;       // the display changed, and its answers have not settled
+  uint64_t pending_ms = 0;    // for this long, the time without presents left out
+  uint64_t presented_ms = 0;  // the last present
+  std::optional<uint64_t> asked_ms;  // the last question
+  std::optional<bool> answered_on;   // and its answer, if it had one
+  bool factory_was_current = false;  // the kept factory, at a present after its question
+  bool refusal_logged = false;
+};
+
+static Following following;
+static std::atomic<reshade::api::swapchain*> new_chain = nullptr;  // from its init_swapchain to its first present
+static bool answers_settled = false;                               // once in this session
+
+// A swap chain's buffers were made, before the swapchain mod's init_swapchain (its upgraded_swapchain_desc: this chain's).
+inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  if (!config.follow_display || config.shader_encoding == nullptr) return;
+  if (!resize) {
+    new_chain.store(swapchain, std::memory_order_relaxed);
+  }
+  auto* device = swapchain->get_device();
+  if (config.sdr_linear_output == nullptr || device->get_api() != reshade::api::device_api::d3d11
+      || !(renodx::mods::swapchain::upgraded_swapchain_desc.has_value() || renodx::mods::swapchain::IsUpgraded(swapchain))) {
+    return;
+  }
+  const bool float_chain = device->get_resource_desc(swapchain->get_back_buffer(0)).texture.format == reshade::api::format::r16g16b16a16_float;
+  *config.sdr_linear_output = (float_chain && *config.shader_encoding == static_cast<float>(SDR)) ? 1.f : 0.f;
+}
+
+// After a present of `swapchain`: the game's own chain gets the output its window's display takes now. Its format stays
+// (the game holds its buffers): Windows HDR on is HDR10 on a 10-bit chain and scRGB on a float one, whatever was chosen
+// [OFFICIAL: Microsoft's D3D12HDR sample, EnsureSwapChainColorSpace: the colour space by the chain's bit depth]; off is
+// SDR, on a float chain as linear light, which Windows takes to the SDR signal itself.
+inline void Follow(reshade::api::swapchain* swapchain) {
+  if (!config.follow_display || config.shader_encoding == nullptr) return;
+  auto* device = swapchain->get_device();
+  const auto has_format = [device, swapchain](reshade::api::format format) {
+    return device->get_resource_desc(swapchain->get_back_buffer(0)).texture.format == format;
+  };
+  if (auto* presented = swapchain; new_chain.compare_exchange_strong(presented, nullptr, std::memory_order_relaxed)) {
+    // Not a chain of the swapchain mod's (the 8-bit fallbacks, other windows' and other APIs' chains): left alone.
+    if (device->get_api() == reshade::api::device_api::d3d11 && renodx::mods::swapchain::IsUpgraded(swapchain)
+        && (has_format(reshade::api::format::r10g10b10a2_unorm) || has_format(reshade::api::format::r16g16b16a16_float))) {
+      following = {.chain = swapchain, .presented_ms = follow_calls.now_ms()};
+    } else if (following.chain == swapchain) {
+      following = {};
+    }
+  }
+  if (swapchain != following.chain) return;
+
+  const uint64_t now_ms = follow_calls.now_ms();
+  const uint64_t since_present_ms = now_ms - std::exchange(following.presented_ms, now_ms);
+  const HWND window = static_cast<HWND>(swapchain->get_hwnd());
+  if (follow_calls.minimised(window)) return;
+  const HMONITOR monitor = follow_calls.monitor(window);
+  const bool factory_current = follow_calls.factory_current();
+  if (monitor != following.monitor || (following.factory_was_current && !factory_current)) {
+    following.monitor = monitor;
+    following.pending = true;
+    following.pending_ms = 0;
+    following.answered_on.reset();
+    following.refusal_logged = false;
+  } else {
+    following.pending_ms += std::min(since_present_ms, FOLLOW_ASK_MS);
+  }
+  following.factory_was_current = factory_current;
+  if (!following.pending) return;
+  if (following.asked_ms.has_value()
+      && now_ms - *following.asked_ms < (following.pending_ms < FOLLOW_FAST_MS ? FOLLOW_ASK_MS : FOLLOW_SLOW_ASK_MS)) {
+    return;
+  }
+  following.asked_ms = now_ms;
+
+  WindowsHdr answer = follow_calls.display_hdr(window);
+  if (!answer.known) {
+    following.answered_on.reset();
+    return;
+  }
+  // The window is where it shows now: another display's HDR counts for a new chain only (Decide).
+  answer.on_elsewhere = false;
+  const bool float_chain = has_format(reshade::api::format::r16g16b16a16_float);
+  int encoding = Encoding(config.setting, answer);
+  if (encoding != SDR) {
+    encoding = (float_chain ? SCRGB : HDR10);
+  }
+  if (*config.shader_encoding != static_cast<float>(encoding)) {
+    auto color_space = reshade::api::color_space::extended_srgb_linear;
+    if (!float_chain) {
+      color_space = (encoding == SDR ? reshade::api::color_space::srgb_nonlinear : reshade::api::color_space::hdr10_st2084);
+    }
+    const char* listed = "not asked";
+    if (color_space != renodx::mods::swapchain::target_color_space) {
+      // [OFFICIAL: CheckColorSpaceSupport, then SetColorSpace1, as D3D12HDR] A chain can often show a colour space that
+      // the check does not list (Microsoft, CheckColorSpaceSupport): with Windows HDR on there, SetColorSpace1 decides.
+      const bool is_listed = swapchain->check_color_space_support(color_space);
+      listed = (is_listed ? "yes" : "no");
+      if (!(is_listed || answer.on) || !follow_calls.change_color_space(swapchain, color_space)) {
+        following.answered_on.reset();
+        if (!std::exchange(following.refusal_logged, true)) {
+          renodx::utils::log::w(config.log_name, " Output: ", OUTPUT_NAMES[encoding], " refused for the running swap chain (Windows HDR ",
+                                (answer.on ? "on" : "off"), " for the game's display, color space listed: ", listed, "), asked again.");
+        }
+        return;
+      }
+      renodx::mods::swapchain::target_color_space = color_space;  // a resize of the chain sets it again
+    }
+    *config.shader_encoding = static_cast<float>(encoding);
+    if (config.sdr_linear_output != nullptr) {
+      *config.sdr_linear_output = (float_chain && encoding == SDR) ? 1.f : 0.f;
+    }
+    decided = encoding;
+    renodx::utils::log::i(config.log_name, " Output now ", OUTPUT_NAMES[encoding], (float_chain ? " on a 16-bit chain" : ""), " (Windows HDR ",
+                          (answer.on ? "on" : "off"), " for the game's display, color space listed: ", listed, ").");
+  }
+
+  const bool same_again = following.answered_on == answer.on;
+  following.answered_on = answer.on;
+  if (!same_again || !follow_calls.factory_current()) return;
+  following.pending = false;
+  following.factory_was_current = true;
+  if (config.display_peak != nullptr && answer.on && answer.peak_nits > 0.f) {
+    config.display_peak(answer.peak_nits);
+  }
+  SwitchPreset(answer, encoding, !std::exchange(answers_settled, true));
+}
+
+// The kept factory goes with the add-on.
+inline void Uninstall() {
+  new_chain.store(nullptr, std::memory_order_relaxed);
+  following = {};
+  display_factory.Reset();
 }
 
 }  // namespace twattila::output_encoding
