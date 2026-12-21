@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include <werapi.h>
 #include <xmmintrin.h>
 
 #include <algorithm>
@@ -463,6 +464,10 @@ struct Plugin {
 
 // The DLL loaded and its three exports found; all nullptr (and a failure) otherwise.
 static Plugin LoadPlugin(const wchar_t* dll_path) {
+  // A crash in the plugin's code, a freed copy's included, ends this test with its exit code and no Windows Error
+  // Reporting window on the user's screen, also when build.ps1 -Test runs it (child processes inherit the error mode).
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  WerSetFlags(WER_FAULT_REPORTING_NO_UI);
   HMODULE dll = LoadLibraryW(dll_path);
   if (dll == nullptr) {
     // Why, for the log: a copy still held by a scanner, no memory, a missing import.
@@ -516,7 +521,9 @@ static bool SwapImport(const Plugin& plugin, const char* name, void* stand_in) {
 // stand-in behind its GetModuleHandleExW import (LoadUnpinnedPlugin), which leaves the pin out, so that CaseCopy frees
 // the copy at the case's end: a loaded copy charges its writable image (about 91 MiB, mostly zero pages) to the
 // process's commit, and soldier_pool_test's 408 pinned copies held 37 GiB, so a busy PC's commit limit refused an
-// allocation of the test's own (std::bad_alloc, an abort).
+// allocation of the test's own (std::bad_alloc, an abort). The freed copies are also the test of failed_check.hpp's
+// park wait: an ender thread that has not reached its wait when its copy is freed starts in freed code (patcher_test
+// ended with 0xC0000005 in every run without that wait).
 static BOOL WINAPI UnpinnedModuleHandle(DWORD flags, LPCWSTR name, HMODULE* module) {
   if ((flags & GET_MODULE_HANDLE_EX_FLAG_PIN) != 0) {
     flags = (flags & ~GET_MODULE_HANDLE_EX_FLAG_PIN) | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;

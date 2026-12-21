@@ -16,9 +16,10 @@
 // blocks of the game's soldier pool (soldier_pool.hpp), of its scenery pool (rigid_pool.hpp), of its vegetation pool
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
 // game's scenery draw lists with a sort of its own (list_sort.hpp), and writes its own forms over the float-to-integer
-// blocks PerfFix 7.7.1 placed (game_code.hpp, perffix_module.hpp). The loader loads it from its plugins folder, after
-// its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
-// build.ps1.
+// blocks PerfFix 7.7.1 placed (game_code.hpp, perffix_module.hpp). A failed check of its own ends the game with a line
+// in the loader's log and a small dump, never with a window (failed_check.hpp). The loader loads it from its plugins
+// folder, after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built
+// by build.ps1.
 
 #include <windows.h>
 
@@ -48,6 +49,9 @@
 #include "block_pool.hpp"
 #include "cpu_isa.hpp"
 #include "detail_pool.hpp"
+#if !defined(CONTROL_CHECK_BOX)  // the control of tests\failed_check_test.cpp: the C library's own box and ends
+#include "failed_check.hpp"
+#endif
 #include "fatigue_memo.hpp"
 #include "game_code.hpp"
 #include "hooks.hpp"
@@ -67,6 +71,41 @@
 #include "tweaks.h"
 #include "tweaks.hpp"
 #include "vegetation_pool.hpp"
+
+#if !defined(CONTROL_CHECK_BOX)
+// What a failed assert calls, in place of the C library's (the linker takes this definition and leaves the library's
+// assert.obj, the one part of it that opens a window, out of the DLL; one that pulled it in would not link): one line
+// with the check's text, file and line, a dump, the end (failed_check.hpp Stop). From the DLL's first instruction on, so
+// a check that fails before the init opens no window either. Not inlined: a check's function keeps its own code and
+// stack, a call on the failed side as before.
+// [OURS] Microsoft's route (_set_error_mode(_OUT_TO_STDERR), then a SIGABRT handler; the DLAA helper's form) writes the
+// text to stderr and hands the handler none of it: a windowed game has no stderr, the plugin has no log file of its own
+// to point stderr at, and the loader's log, where the line has to go, is not reached.
+extern "C" __declspec(noinline) void __cdecl _wassert(const wchar_t* expression, const wchar_t* file, unsigned int line) {
+  const wchar_t* name = file;
+  for (const wchar_t* letter = file; *letter != L'\0'; ++letter) {
+    if (*letter == L'\\' || *letter == L'/') {
+      name = letter + 1;
+    }
+  }
+  std::array<char, 384> what = {};
+  std::snprintf(what.data(), what.size(), "check failed: %ls, %ls line %u", expression, name, line);
+  twattila::attila64_plugin::failed_check::Stop(twattila::attila64_plugin::failed_check::EXIT_FAILED_CHECK,
+                                                what.data());
+}
+// What abort calls, in place of the C library's; std::terminate's default and a pure call end here too (the library's
+// terminate and _purecall call abort). As with _wassert, the linker takes this definition and leaves the library's
+// abort.obj out: nothing else of the library needs that object, and one that pulled it in would not link.
+// [OURS] Microsoft's form is a SIGABRT handler, which raise calls after it has set SIGABRT back to its default (ucrt
+// misc\signal.cpp): a second abort meanwhile finds the default and ends in the library's fail-fast (Windows Error
+// Reporting, maybe a window, no line). _set_abort_behavior(0, _CALL_REPORTFAULT) only swaps that end for _exit(3): the
+// process still ends at once, with no line and the first abort's dump cut off. This one goes to Stop at once, so aborts
+// are one writer like the checks.
+extern "C" __declspec(noreturn) __declspec(noinline) void __cdecl abort() {
+  twattila::attila64_plugin::failed_check::Stop(twattila::attila64_plugin::failed_check::EXIT_ABORT,
+                                                "the plugin's code called abort");
+}
+#endif
 
 namespace {
 
@@ -343,6 +382,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       == FALSE) {
     return refuse(STATUS_WRONG_LOADER, "the plugin's module could not be pinned");
   }
+#if !defined(CONTROL_CHECK_BOX)
+  failed_check::Install(*api);
+#endif
 
   // The loader and the game build the sites were made for. The loader's range first, and no byte of the game is read
   // before it holds: with another game range nothing has to be mapped at our game start (an access fault in the
