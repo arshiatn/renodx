@@ -20,8 +20,13 @@ void main(float4 position : SV_Position, float4 world : TEXCOORD0, nointerpolati
   if (vertex < motion_draw.y) motion_positions[motion_draw.x + vertex] = world;
   if (point_index != 0u) return;
   motion_draw_anchors[motion_unit.w] = float4(world.xyz, 1.f);
-  const uint key = ((motion_unit.x * 2654435761u) ^ (asuint(world.x) * 2246822519u) ^ (asuint(world.y) * 3266489917u)
-                    ^ (asuint(world.z) * 668265263u)) | 1u;
+  uint key = ((motion_unit.x * 2654435761u) ^ (asuint(world.x) * 2246822519u) ^ (asuint(world.y) * 3266489917u)
+              ^ (asuint(world.z) * 668265263u)) | 1u;
+#ifdef MOTION_PAST
+  // Each draw its own record, also where equal sheets share their first point (ropes from one pin): the look-up
+  // (motion_past.hlsli MotionDeformedPast) then sees them all and answers "not known" for each, never another's points.
+  key = (key ^ (motion_unit.w * 0x9E3779B9u)) | 1u;
+#endif
   float4 rows[3] = {float4(1.f, 0.f, 0.f, world.x), float4(0.f, 1.f, 0.f, world.y), float4(0.f, 0.f, 1.f, world.z)};
   MotionRecord(motion_keys, motion_placements, key, world.xz, rows, uint4(motion_unit.x, motion_draw.x, motion_draw.y, vertex),
                PlacementScale(motion_unit.z));

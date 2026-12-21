@@ -89,8 +89,11 @@ uint MotionWord(float motion_depth)
 #define MOTION_STORED_DEPTH(clip, depth) (depth)
 #endif
 
-// Whether a motion target texel is of the final surface: its depth (without the word's sign) is the final depth (the
-// redraw's can differ from the game's in the last bits; standard 24-bit depth).
+// Whether a motion target texel is of the final surface: its depth (without the word's sign) is the final depth [OURS:
+// NVIDIA writes the motion in the geometry pass itself (RTXDI FullSample RasterizedGBuffer.hlsl:125 o_motion), so it is of
+// the final surface by construction. The game's draws the add-on cannot patch are drawn again (object_motion.hpp's redraw),
+// and the redraw's depth can differ from the game's in the last bits of the standard 24-bit depth: 3.999358e-6, about 67 of
+// its steps (set 10-27, not measured since)].
 bool MotionDepthMatches(float motion_depth, float depth)
 {
   return abs(abs(motion_depth) - depth) <= 3.999358e-6f;

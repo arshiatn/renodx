@@ -60,7 +60,7 @@
 // shader (the game's outputs and both frames' clip positions) and the game's pixel shader patched to write them
 // (dxbc.hpp AddMotionTargets) into targets 6 (motion) and 7 (depth): nothing drawn again, the motion exactly where the
 // game's pixels are. The game's pixel shaders that can follow such a vertex shader are kept as the game creates them;
-// draws whose pixel shader cannot be patched are drawn again.
+// draws whose pixel shader cannot be patched are drawn again, but with the word (none of their own: ruling V32).
 namespace twattila::object_motion {
 
 using Microsoft::WRL::ComPtr;
@@ -432,8 +432,9 @@ inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) 
   return native;
 }
 
-// The device's motion objects: the shaders, their constants, the target (the main depth's size; R32G32_UINT: the motion
-// as two halves and the depth, motion.hlsli MotionTexel), the depth-stencil states (the game's comparison, no writes) and rasterizer states (the game's, biased toward
+// The device's motion objects: the shaders, their constants, the redraw's target without the word (the main depth's size;
+// R32G32_UINT: the motion as two halves and the depth, motion.hlsli MotionTexel; with the word nothing is drawn again),
+// the depth-stencil states (the game's comparison, no writes) and rasterizer states (the game's, biased toward
 // the camera) it draws with; the units' placement tables (this frame's and last frame's, in turn).
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
@@ -461,7 +462,7 @@ struct DeviceObjects {
   MotionConstants ring_uploaded = {};
   uint32_t rings_retaken = 0;  // the trace's: rings taken again within MOTION_RING_FRAMES frames (at the cap)
   ComPtr<ID3D11Texture2D> motion;
-  std::array<UINT, 2> motion_size = {};  // `motion`'s width and height, kept at its creation (no GetDesc per moving draw)
+  std::array<UINT, 2> motion_size = {};  // the targets' width and height, kept at their creation (no GetDesc per moving draw)
   ComPtr<ID3D11RenderTargetView> motion_rtv;
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
@@ -540,9 +541,10 @@ struct DeviceObjects {
   std::vector<UnitRecordDraw> unit_record_draws;
   size_t unit_record_draws_recorded = 0;
   std::thread::id unit_record_thread;
-  // In-draw: the vertex shaders (as Shaders::shaders; null: none), the targets (R16G16_FLOAT: the motion in render
-  // pixels; R32_FLOAT: the depth, 0 not written; the motion target's size, cleared with it) and the blend states (the
-  // game's, targets 6 and 7 without blending: by the game's state, kept so no other takes its address).
+  // In-draw: the vertex shaders (as Shaders::shaders; null: none), the targets (R32G32_FLOAT: the motion in render
+  // pixels in 32 bits [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6: RG32_FLOAT or RG16_FLOAT; ruling V27: ATN's 32
+  // bits everywhere]; R32_FLOAT: the depth, 0 not written; the main depth's size, cleared each frame) and the blend states
+  // (the game's, targets 6 and 7 without blending: by the game's state, kept so no other takes its address).
   std::vector<ComPtr<ID3D11VertexShader>> draw_shaders;
   ComPtr<ID3D11Texture2D> drawn_motion;
   ComPtr<ID3D11RenderTargetView> drawn_motion_rtv;
@@ -600,7 +602,7 @@ struct MotionCensus {
   uint32_t ring_maps = 0;
   uint32_t record_draws = 0;
   uint32_t equal_redraws = 0;  // drawn again after a game draw that tests EQUAL (its redraw's bias cannot pass that test)
-  uint32_t refused = 0;        // a row without a motion version whose pixel shader could not be patched
+  uint32_t refused = 0;        // a row without a motion version whose pixel shader could not be patched; with the word, any not in the draw
   // The previous moving draw's (compared only).
   uint64_t sequence = 0;
   ID3D11VertexShader* vertex_shader = nullptr;
@@ -1107,12 +1109,41 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   if (!objects.made) return false;
   ID3D11Device* const device = objects.device.Get();
-  if (in_draw && !objects.draw_shaders[index]) {
-    *draw_again = true;
+  const bool has_word = static_cast<bool>(objects.past.compute);
+  // A moving draw the in-draw path cannot take: drawn again after the game's draw, but with the word not at all: the in-draw
+  // targets are its only ones, and a redraw (its pixel shader never discards) would take what lies behind a cut-out or
+  // transparent draw [OURS: NVIDIA writes the motion in the geometry pass itself (RTXDI RasterizedGBuffer.hlsl:125) and has
+  // no pass it cannot patch]; nor is a replay asked of command_action for it (ruling V36). Of the 46 shipped Attila pixel
+  // shaders the in-draw path refuses (ruling V35's census), 40 are the grass and leaf OIT passes: no depth written, so the
+  // opaque background's motion stands where they show [NV: DLSS-RR guide 3.4.1 p14, depth and motion consistent on the
+  // opaque background]. The other 6 write SV_Depth and read no vertex output (0x16AF9BF7, 0x1CE6FB06, 0x4346006F,
+  // 0x43C5AE07, 0x4617BD0E, 0xD35E2888: full-screen depth passes, not expected with a motion vertex shader); drawn with one
+  // they would take the camera's motion [OURS: NVIDIA gives every visible object its own (DLSS PG p68 d); a traced frame
+  // marks each refused draw's shaders and depth write: the batch line S06:V32].
+  const auto not_in_draw = [&] {
+    *draw_again = !has_word;
+    if (has_word && traced) {
+      ++census.refused;
+      ComPtr<ID3D11DepthStencilState> bound_depth_state;
+      UINT bound_stencil_reference = 0;
+      native->OMGetDepthStencilState(bound_depth_state.GetAddressOf(), &bound_stencil_reference);
+      // None bound: D3D11's default state, which writes depth.
+      D3D11_DEPTH_STENCIL_DESC bound_depth = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
+      if (bound_depth_state) {
+        bound_depth_state->GetDesc(&bound_depth);
+      }
+      const uint32_t pixel_hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
+      frame_trace::Mark(std::format("object motion: refused with the word, vs 0x{:08X} ps 0x{:08X}, depth {}", shader.hash, pixel_hash,
+                                    ((bound_depth.DepthEnable && bound_depth.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) ? "written" : "not written")));
+    }
+    return false;
+  };
+  if (in_draw && !objects.draw_shaders[index]) return not_in_draw();
+  const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
+  // With the word the redraw is never asked for (not_in_draw), nor drawn.
+  if (!in_draw && has_word) {
     return false;
   }
-  const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
-  const bool has_word = static_cast<bool>(objects.past.compute);
   const bool by_place = has_word && shader.kind == MotionKind::RIGID;
   // Units, rigid objects and deformed meshes: the mesh.
   uint32_t mesh_key = 0;
@@ -1195,12 +1226,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (in_draw && first_output_view != game_output_views.size()) {
     static bool logged = false;
     if (!logged) {
-      renodx::utils::log::i("[Total War] Object motion: a moving draw with unordered access views (its motion drawn again).");
+      renodx::utils::log::i("[Total War] Object motion: a moving draw with unordered access views (its motion drawn again; with the word none of its own).");
       logged = true;
     }
     release_targets();
-    *draw_again = true;
-    return false;
+    return not_in_draw();
   }
   ComPtr<ID3D11DepthStencilState> game_depth_state;
   UINT stencil_reference = 0;
@@ -1292,13 +1322,12 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     if (!follows || game_targets[dxbc::MOTION_TARGET] != nullptr || game_targets[dxbc::MOTION_DEPTH_TARGET] != nullptr) {
       release_targets();
-      *draw_again = true;
-      return false;
+      return not_in_draw();
     }
     if (!patched_known) {
       const std::vector<uint8_t> code = dxbc::AddMotionTargets(game_code, motion_register);
       if (!code.empty() && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, drawn_pixel_shader.GetAddressOf()))) {
-        renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again).");
+        renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again; with the word none of their own).");
         drawn_pixel_shader.Reset();
       }
       const std::unique_lock pixel_lock(pixel_shaders.mutex);
@@ -1309,8 +1338,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     if (!drawn_pixel_shader) {
       release_targets();
-      *draw_again = true;
-      return false;
+      return not_in_draw();
     }
   }
   if (!drawn_pixel_shader && !objects.motion_shaders[index]) {
@@ -1331,18 +1359,14 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   const bool unit_stream = shader.kind == MotionKind::UNIT && objects.unit_records_compute && objects.record_outputs[index];
   const bool unit_table = shader.kind == MotionKind::UNIT && !unit_stream;
   const bool pixel_constants = !drawn || captures;
-  if (objects.motion && (objects.motion_size[0] != texture_desc.Width || objects.motion_size[1] != texture_desc.Height)) {
-    objects.motion.Reset();
-    objects.motion_rtv.Reset();
-    objects.motion_srv.Reset();
-  }
   // The last failed creation's result below, for its fallback's line (SayFallback).
   HRESULT failure = S_OK;
   const auto succeeded = [&failure](HRESULT result) {
     if (FAILED(result)) failure = result;
     return SUCCEEDED(result);
   };
-  // The motion target, and the in-draw ones where the addon has in-draw shaders.
+  // The targets at the main depth's size: the in-draw ones where the addon has in-draw shaders, the redraw's own without
+  // the word.
   const auto make_target = [&](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11RenderTargetView>* rtv,
                                ComPtr<ID3D11ShaderResourceView>* srv) {
     const D3D11_TEXTURE2D_DESC desc = {
@@ -1359,22 +1383,26 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
            && succeeded(device->CreateRenderTargetView(texture->Get(), nullptr, rtv->GetAddressOf()))
            && succeeded(device->CreateShaderResourceView(texture->Get(), nullptr, srv->GetAddressOf()));
   };
-  if (!objects.motion) {
+  if (objects.motion_size[0] != texture_desc.Width || objects.motion_size[1] != texture_desc.Height) {
     const bool has_in_draw = std::ranges::any_of(objects.draw_shaders, [](const auto& draw_shader) { return draw_shader != nullptr; });
+    objects.motion.Reset();
+    objects.motion_rtv.Reset();
+    objects.motion_srv.Reset();
     objects.drawn_motion.Reset();
     objects.drawn_motion_rtv.Reset();
     objects.drawn_motion_srv.Reset();
     objects.drawn_depth.Reset();
     objects.drawn_depth_rtv.Reset();
     objects.drawn_depth_srv.Reset();
-    if (!make_target(DXGI_FORMAT_R32G32_UINT, &objects.motion, &objects.motion_rtv, &objects.motion_srv)
+    if ((!has_word && !make_target(DXGI_FORMAT_R32G32_UINT, &objects.motion, &objects.motion_rtv, &objects.motion_srv))
         || (has_in_draw
-            && (!make_target(DXGI_FORMAT_R16G16_FLOAT, &objects.drawn_motion, &objects.drawn_motion_rtv, &objects.drawn_motion_srv)
+            && (!make_target(DXGI_FORMAT_R32G32_FLOAT, &objects.drawn_motion, &objects.drawn_motion_rtv, &objects.drawn_motion_srv)
                 || !make_target(DXGI_FORMAT_R32_FLOAT, &objects.drawn_depth, &objects.drawn_depth_rtv, &objects.drawn_depth_srv)))) {
       SayFallback(Fallback::TARGETS, "its targets could not be made, no motion for what moves on its own", failure);
       objects.motion.Reset();
       objects.motion_rtv.Reset();
       objects.motion_srv.Reset();
+      objects.motion_size = {};
       release_targets();
       return false;
     }
@@ -1385,12 +1413,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   if (in_draw && !objects.drawn_motion_rtv) {
     release_targets();
-    *draw_again = true;
-    return false;
+    return not_in_draw();
   }
   if (objects.motion_frame != frame) {
     constexpr std::array<float, 4> NONE = {};
-    native->ClearRenderTargetView(objects.motion_rtv.Get(), NONE.data());
+    if (objects.motion_rtv) {
+      native->ClearRenderTargetView(objects.motion_rtv.Get(), NONE.data());
+    }
     if (objects.drawn_motion_rtv) {
       native->ClearRenderTargetView(objects.drawn_motion_rtv.Get(), NONE.data());
       native->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), NONE.data());
@@ -2167,10 +2196,6 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     native->PSSetShader(game_pixel_shader, nullptr, 0);
     ID3D11Buffer* vs_constants = game_vs_constants;
     native->VSSetConstantBuffers(MOTION_SLOT, 1, &vs_constants);
-    if (has_word) {
-      ID3D11Buffer* vs_camera = game_vs_camera;
-      native->VSSetConstantBuffers(CAMERA_SLOT, 1, &vs_camera);
-    }
   }
   if (pixel_constants) {
     ID3D11Buffer* ps_constants = game_ps_constants.Get();
@@ -2553,8 +2578,8 @@ inline void FlushUnitRecords() {
   }
 }
 
-// The motion targets written in `frame` (none: nothing moved): the redrawn draws' (motion.hlsli MotionTexel), the
-// in-draw ones' (the motion in render pixels, the depth: 0 not written).
+// The motion targets written in `frame` (none: nothing moved): the redrawn draws' (motion.hlsli MotionTexel; none with
+// the word: nothing is drawn again), the in-draw ones' (the motion in render pixels, the depth: 0 not written).
 struct Targets {
   ComPtr<ID3D11ShaderResourceView> redrawn;
   ComPtr<ID3D11ShaderResourceView> drawn_motion;

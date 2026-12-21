@@ -23,7 +23,8 @@
 
 // The look-up's numbers [OURS, measured in the design's simulation], metres x PlacementScale: how far from where it was
 // looked for an object may be (under half of 0.2 m, the closest equal objects of the bars), how far one without a past
-// looks for what nobody took, what counts as one place, and a row element's difference that counts as equal.
+// looks for what nobody took, what counts as one place, and a row element's difference that counts as equal where a record is looked for
+// (never for whether an object stands: MotionStands).
 static const float MOTION_OWN = 0.08f;
 static const float MOTION_WIDE = 2.5f;
 static const float MOTION_TIE = 0.001f;
@@ -51,7 +52,6 @@ struct MotionPast
 {
   uint record;   // its record + 1, 0: none
   float from;    // how far the object is from where that record was looked for
-  bool stands;   // equal rows
   float4 rows[3];
   float3 velocity;
 };
@@ -59,6 +59,13 @@ struct MotionPast
 bool MotionSameRows(float4 a[3], float4 b[3])
 {
   return all(abs(a[0] - b[0]) <= MOTION_EQUAL) && all(abs(a[1] - b[1]) <= MOTION_EQUAL) && all(abs(a[2] - b[2]) <= MOTION_EQUAL);
+}
+
+// Whether an object stands: last frame's rows, the same bits. What moves a little (a hull that turns 0.3 degrees a second) changes no
+// element by MOTION_EQUAL a frame, and its bow moves a quarter of a pixel (tw_motion_rigid T-SLOW).
+bool MotionStands(float4 past_rows[3], float4 rows[3])
+{
+  return all(asuint(past_rows[0]) == asuint(rows[0])) && all(asuint(past_rows[1]) == asuint(rows[1])) && all(asuint(past_rows[2]) == asuint(rows[2]));
 }
 
 float3 MotionPlace(float4 rows[3])
@@ -117,7 +124,6 @@ MotionPast MotionNoPast(float4 rows[3])
   MotionPast none;
   none.record = 0u;
   none.from = 0.f;
-  none.stands = false;
   none.rows = rows;
   none.velocity = 0.f;
   return none;
@@ -203,9 +209,9 @@ MotionPast MotionOwnPast(float4 rows[3], uint mesh, uint last, float time, float
       if (state.x != mesh) continue;
       const bool trusted = state.y == MOTION_TRUSTED;
       const bool mover = trusted && any(past.velocity != 0.f);
-      past.stands = MotionSameRows(past.rows, rows);
-      if (past.stands && !mover) return past;
-      if (past.stands) stopped = past;
+      const bool same = MotionSameRows(past.rows, rows);
+      if (same && !mover) return past;
+      if (same) stopped = past;
       if (!trusted) continue;
       past.from = distance(MotionPlace(past.rows) + past.velocity * time, place);
       if (mover) {
@@ -248,7 +254,9 @@ MotionPast MotionOwnPast(float4 rows[3], uint mesh, uint last, float time, float
 // The draw's word: whether this vertex's past is known (the draw's own, motion_unit.y, else its look-up's answer), and the
 // time its past is drawn at: without one this frame's, so its motion is the camera's. A rigid object that only its rows
 // move and whose rows are last frame's (`motion_stands`) writes no motion at all, depth 0: the camera's path, which is exactly 0 under
-// a still camera, is its own.
+// a still camera, is its own [OURS: NVIDIA's samples write every object's own motion (Donut motion_vectors_ps.hlsl, RTXDI
+// GetMotionVector). Ruling V2: Attila's battles are fought ~900 m from the origin, where an object's own two sums round differently
+// with each frame's jitter and give a standing object a motion under a still camera; the readers' camera motion from the eye gives it 0].
 static bool motion_known = (motion_unit.y != 0u);
 static bool motion_stands = false;
 static float4 motion_draw_times = motion_times;
@@ -256,12 +264,12 @@ static float4 motion_draw_times = motion_times;
 #define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z
 #define MOTION_STORED_DEPTH(clip, depth) (((clip).z < 0.f) ? -(depth) : (((clip).z == 0.f) ? 0.f : (depth)))
 
-// The motion's sums, from the eye, as NVIDIA takes its cameras' (Streamline sl_matrix_helpers.h:135-170) [OURS: for the draws'
-// places too. NVIDIA's samples (Donut motion_vectors_ps.hlsl, RTXDI GetMotionVector) multiply absolute
-// places with the cameras' rows, near the world's origin. Attila's battles are fought 900 m from it (a recording's eye:
+// The motion's sums, from the eye, as NVIDIA takes its cameras' (Streamline sl_matrix_helpers.h:135-170) and its places
+// [NV: NRD-Sample NRDSample.cpp:34 CAMERA_RELATIVE: the sample's places are the camera's, its GetMotion (Shared.hlsli:329)
+// takes them]. Absolute places would not do here: Attila's battles are fought 900 m from the origin (a recording's eye:
 // -812.8, 92.4, 424.2), where such a sum is rounded by up to 6e-5 m a term: 15 to 19 % of a surface 3 to 30 m away
 // above 1e-2 pixels and up to 0.096 (the bar: 0.1 %), 11 to 19 % with the same jitter in both frames' rows; from the eye none, up to
-// 0.0055 (tw_motion_rigid T-FAR).]
+// 7.5e-4 (tw_motion_rigid T-FAR).
 // So the eye comes off a place first (exact for two floats that near; off a rigid object's rows before its vertex is placed), and the
 // rows' last elements are what they give at the eye (object_motion.hpp, in double).
 float4 MotionClip(float4 rows[4], float4 from_eye)
@@ -284,11 +292,19 @@ void MotionRowsFromEye(inout float4 rows[3])
 }
 
 // Last frame's clip position beside this frame's as the game drew it (`now`: x and y in render pixels by `scale`, the game's
-// sum and its rounding in it): as far from it as the two sums from the eye are apart, so that rounding is in both.
+// sum and its rounding in it): on the screen as far from `now` as the two sums from the eye are apart after their divides, as
+// NRD-Sample's GetMotion takes both screen positions of one point (Shared.hlsli:329-345); so the game's rounding, divided by its
+// own w, leaves the motion (tw_motion_rigid T-FAR). Where nothing moved the two sums are equal and it is exactly `now` [OURS: w
+// is the game's plus the sums' difference, so the pixel's divide of the interpolated x and y and its test of last frame's camera
+// plane (w <= 0: no motion, dxbc.hpp's `lt`) take last frame's w; z follows the same form and is not read (MOTION1's rw_mask 0xB:
+// the stored depth is MOTION0's, dxbc.hpp:573)].
 float4 MotionBefore(float4 now, float2 scale, float4 from_eye, float4 previous_from_eye)
 {
-  precise const float4 apart = MotionClip(motion_previous, previous_from_eye) - MotionClip(motion_current, from_eye);
-  return now + float4(apart.xy * scale, apart.zw);
+  precise const float4 previous = MotionClip(motion_previous, previous_from_eye);
+  precise const float4 current = MotionClip(motion_current, from_eye);
+  precise const float w = now.w + (previous.w - current.w);
+  precise const float2 moved = (previous.xy / previous.w - current.xy / current.w) * scale;
+  return float4(now.xy * (w / now.w) + moved * w, now.z + (previous.z - current.z), w);
 }
 
 void MotionSetKnown(bool known)
@@ -303,9 +319,59 @@ bool MotionPastPlacement(float4 rows[3], out float4 previous[3], out uint4 previ
   return motion_known;
 }
 
+// How far last frame's anchor in placement `slot` lies from `anchor`, squared.
+float MotionAnchorApart(uint slot, float3 anchor)
+{
+  const float3 offset = asfloat(uint3(motion_previous_placements[slot * 4u].w, motion_previous_placements[slot * 4u + 1u].w,
+                                      motion_previous_placements[slot * 4u + 2u].w)) - anchor;
+  return dot(offset, offset);
+}
+
+// Last frame's world position of this draw's `vertex`: the record (motion_capture_past.ps: one a draw) of the same mesh's
+// anchor nearest this frame's, within PLACEMENT_REACH. NVIDIA keeps a deforming mesh's last positions by vertex in each
+// instance (RTXPT DonutGeometryHelpers.hlsli:169-174, Falcor Skinning.slang:126-131) and takes the camera's motion where an
+// object has none of its own (DLSS PG 3.6.1.1 p18). So "not known" wherever the answer may be another sheet's: the anchor's
+// cell was full (a record nearer than the one found may have been left out of it), or another record within twice the nearest
+// one's distance or MOTION_TIE has another point for this vertex (equal sheets side by side, ropes from one pin; a sheet drawn
+// twice in a frame has the same points twice and is no rival) [OURS: the anchor is found by its place, the D3D11 stream names
+// no sheet; the rival rule is 3.3's one(list), "others with other rows", inside the table's reach; d_motion.md 3.4 is the full
+// form]. The campaign map: none, as MotionPreviousPlacement has always answered there (its record's counts left out).
+bool MotionDeformedPast(uint vertex, out float4 previous_world)
+{
+  previous_world = 0.f;
+  if (motion_unit.y == 0u || motion_unit.z != 0u) return false;
+  const float3 anchor = motion_anchors[motion_unit.w].xyz;
+  const uint first = PlacementCell(int2(floor(anchor.xz / PLACEMENT_CELL)), motion_unit.x) * PLACEMENT_SLOTS;
+  if (motion_previous_keys[first + PLACEMENT_SLOTS - 1u] != 0u) return false;
+  const float reach_squared = PLACEMENT_REACH * PLACEMENT_REACH;
+  float nearest = reach_squared;  // squared, as the limit below
+  uint4 record = 0u;              // (mesh key, first position, positions, anchor vertex); positions 0: none found
+  uint slot;
+  [loop]
+  for (slot = first; slot < first + PLACEMENT_SLOTS && motion_previous_keys[slot] != 0u; ++slot) {
+    const uint4 extra = motion_previous_placements[slot * 4u + 3u];
+    if (extra.x != motion_unit.x) continue;
+    const float apart = MotionAnchorApart(slot, anchor);
+    if (apart < nearest) {
+      nearest = apart;
+      record = extra;
+    }
+  }
+  if (vertex >= record.z) return false;
+  previous_world = motion_previous_positions[record.y + vertex];
+  const float limit = min(max(4.f * nearest, MOTION_TIE * MOTION_TIE), reach_squared);
+  [loop]
+  for (slot = first; slot < first + PLACEMENT_SLOTS && motion_previous_keys[slot] != 0u; ++slot) {
+    const uint4 extra = motion_previous_placements[slot * 4u + 3u];
+    if (extra.x != motion_unit.x || extra.y == record.y || MotionAnchorApart(slot, anchor) >= limit) continue;
+    if (vertex >= extra.z || any(asuint(motion_previous_positions[extra.y + vertex]) != asuint(previous_world))) return false;
+  }
+  return true;
+}
+
 bool MotionPastDeformed(uint vertex, out float4 previous_world)
 {
-  MotionSetKnown(MotionPreviousDeformed(vertex, previous_world));
+  MotionSetKnown(MotionDeformedPast(vertex, previous_world));
   return motion_known;
 }
 
@@ -316,8 +382,8 @@ bool MotionPastRigidPlacement(float4 rows[3], out float4 previous[3])
     // A time that stands or steps back: the places compared as they are (object_motion.hpp's time_step).
     const MotionPast past = MotionOwnPast(rows, motion_unit.x, motion_draw.x, max(motion_times.y - motion_times.x, 0.f), PlacementScale(motion_unit.z));
     previous = past.rows;
-    motion_stands = past.stands;
     MotionSetKnown(past.record != 0u);
+    motion_stands = motion_known && MotionStands(past.rows, rows);
   }
   return motion_known;
 }
