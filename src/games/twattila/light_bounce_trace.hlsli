@@ -21,6 +21,8 @@
 // Directional Light Bounce (LB.directional): beside the bounce each fresh arc's L1 moments in luminance
 // (bitmask_sh.hlsli BitmaskShArc), then the texel's stored form at its normal: SV_Target1 (g, w), SV_Target2 the zonal
 // amplitude (Checkerboard texels: the history's, as the bounce).
+// LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first): the reach as published, the whole radius on screen and no
+// cut by a sample's distance. Without it: at most a quarter of the view's height, nothing farther than the radius.
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
@@ -65,8 +67,13 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   }
 
   const float2 viewport = BounceViewportSize() / LB.scale;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+  // The radius on screen in texels (Therrien, Levesque and Gilet 2023, Algorithm 1 line 5: no cap).
+  const float radius_texels = LB.radius * BouncePixelsPerMetre(distance) / LB.scale;
+#else
   // The radius on screen in texels, at most a quarter of its height (the samples' cache misses).
   const float radius_texels = min(LB.radius * BouncePixelsPerMetre(distance) / LB.scale, 0.25f * viewport.y);
+#endif
   float3 bounce = 0.f;
   [branch]
   if (radius_texels >= 1.f) {
@@ -137,7 +144,13 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           }
           const float3 delta = source.position - center.position;
           const float delta_length = length(delta);
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+          // Every sample in the radius on screen counts, however far behind or before the texel (the paper's hemisphere
+          // aligned to the screen; SSRT3's SSRTCS.compute tests no distance either); a sky at infinity is no sample.
+          if (!(delta_length > 1e-4f && delta_length < 1e5f)) continue;
+#else
           if (!(delta_length > 1e-4f) || delta_length > LB.radius) continue;
+#endif
           const float3 front = delta / delta_length;
           // Its thickness along its own camera ray (auto thickness: its occluder's).
           float3 back;
