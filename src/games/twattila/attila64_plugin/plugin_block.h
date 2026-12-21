@@ -15,6 +15,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "soldier_key.h"
+
 // The block the 64-bit Attila plugin (renodx_attila64.dll, a loader plugin that hooks game code) shares with the
 // Attila add-on in the same process: what the plugin applied, which hooks the add-on wants, and the add-on's callbacks.
 // The add-on finds it with GetModuleHandleW(MODULE_NAME) + GetProcAddress(BLOCK_EXPORT). Append-only like dlaa_bridge.h:
@@ -23,7 +25,7 @@
 // `bytes` covers it. Layout version 1 (the first 40 bytes) is frozen (2026-11-25), version 2 too (2026-11-27): later
 // changes append Row values, core_wanted bits and the default constant only; a field that fits nowhere in v2 needs v3.
 // The add-on reads a v2 field only when `version >= 2 && bytes >= BlockBytes(2)`. Version 3 (2026-12-17) appends
-// Callbacks::light_row; the block's own layout is v2's.
+// Callbacks::light_row, version 4 (2026-12-20) Callbacks::soldier_moves; the block's own layout is v2's.
 //
 // The add-on's side of the callback protocol (the plugin's side is hooks.hpp's CallbackScope):
 // - Register: take a load reference on the add-on's own module, compare_exchange `callbacks` nullptr -> its Callbacks
@@ -52,7 +54,7 @@
 // change does.
 namespace twattila::attila64_plugin {
 
-inline constexpr uint32_t VERSION = 3;
+inline constexpr uint32_t VERSION = 4;
 inline constexpr uint32_t OLDEST_VERSION = 1;  // the oldest block the add-on reads
 
 inline constexpr wchar_t MODULE_NAME[] = L"renodx_attila64.dll";
@@ -116,6 +118,11 @@ enum Row : uint32_t {
   // light submits; while wanted, each submit's row and each frame clear go to the add-on's light_row (hooks.hpp
   // LightPlainEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_LIGHT_ID,
+  // Soldier identity (d_motion.md 3.2): entry hooks at the submit of one soldier's drawing and at the add of a skinned
+  // mesh's instance; while wanted, each frame's table from a drawn instance's world rows (or a sprite's place) to its
+  // soldier, and each soldier's movement since the frame before, go to the add-on's soldier_moves (soldier_id.hpp).
+  // Needs ROW_PASS_DRAW's site, whose hook hands them over. Its install key is off by default (ROWS_OFF_BY_DEFAULT).
+  ROW_SOLDIER_ID,
   ROW_COUNT
 };
 
@@ -166,6 +173,18 @@ struct LightIdRow {
   uint32_t thread = 0;  // the submitting thread's id
 };
 
+// ROW_SOLDIER_ID: a soldier's place drawn in the frame before minus its place drawn in this one (metres, the game's
+// world), so world rows moved by it stand where the soldier was. `known` 1: the soldier was drawn in the frame before
+// too; 0: it was not, or its movement is not written yet, and `move` says nothing. An entry is this frame's only for an
+// index some slot of the frame's table names.
+struct SoldierMove {
+  std::array<float, 3> move = {};
+  float known = 0.f;
+};
+// The most soldier_moves hands over: slots of one table, and soldiers.
+inline constexpr uint32_t SOLDIER_KEY_SLOTS_MAX = 1u << 19;
+inline constexpr uint32_t SOLDIER_COUNT_MAX = 1u << 17;
+
 // The add-on's, immutable while published. Called from the game's threads; none may throw.
 struct Callbacks {
   uint32_t version = VERSION;  // VERSION the add-on was built with
@@ -175,6 +194,13 @@ struct Callbacks {
   void (*pass_end)(uint32_t pass_kind, const PassMeasure& measure) noexcept = nullptr;
   // v3. ROW_LIGHT_ID's rows, called only when `bytes` covers it.
   void (*light_row)(const LightIdRow& row) noexcept = nullptr;
+  // v4. ROW_SOLDIER_ID's table and movements, called only when `bytes` covers it: once a frame that drew soldiers, on
+  // the thread that draws, before the frame's first view of models (a shadow map's, or the main view's). `keys`
+  // (soldier_key.h; `key_slots` is a power of two) and `moves` (by a soldier's index; `count` entries) are valid
+  // during the call only. `frame` is the plugin's number of the frame, never 0: the look-up's (SoldierFind). Without a
+  // call in a frame, the frame has no table: the one before must not be read for it.
+  void (*soldier_moves)(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slots, const SoldierMove* moves,
+                        uint32_t count) noexcept = nullptr;
 };
 
 // core_wanted, per bit. The plugin tests each part's bit (`& CORE_BATTLE`, `& CORE_RENDER`) and ignores bits it does
@@ -427,13 +453,14 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
-                                                           L"LightId"};
+                                                           L"LightId", L"SoldierId"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
 // until then [OURS: the hooks stay out, not only unwanted, until a run has shown them; reason: new hooks on the
-// game's light submits, seen in no run yet (A5.12, A5.15)].
-inline constexpr uint32_t ROWS_OFF_BY_DEFAULT = RowBit(ROW_LIGHT_ID);
+// game's light submits, seen in no run yet (A5.12, A5.15)]. ROW_SOLDIER_ID the same, until a run's log has proven
+// its facts (d_motion.md 8, T-ID).
+inline constexpr uint32_t ROWS_OFF_BY_DEFAULT = RowBit(ROW_LIGHT_ID) | RowBit(ROW_SOLDIER_ID);
 // A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ROW_LIGHT_ID in, has the light
 // identity's hooks keep every row they hand the add-on (each submit and each frame clear while the add-on wants the
 // row: its E-ID0 window) and write them, when the add-on stops wanting the row, to LIGHT_ID_LOG_FILE_FORMAT's file
@@ -638,6 +665,41 @@ inline constexpr int UNIT_COPY_CHECK_MAX = 65536;
 inline constexpr wchar_t INI_MATHS_LRINT_ARM[] = L"MathsLrintArm";
 inline constexpr int MATHS_LRINT_ARM_DEFAULT = 1;
 
+// A test arm, in [Attila64Plugin] and never written by the add-on: a number above 0, with ROW_SOLDIER_ID in, has the
+// soldier identity's hooks work without the add-on too and keep a row for each submit and each hand-over of
+// SOLDIER_LOG_FRAMES frames, from that frame of soldiers on (1: the first), or until the log is full; then they go to
+// SOLDIER_ID_LOG_FILE beside the loader's exe, once a run (the file's layout: SoldierLogHeader, then its rows in the
+// order they were taken). Not for a timed start.
+inline constexpr wchar_t INI_SOLDIER_ID_LOG[] = L"SoldierIdLog";
+inline constexpr wchar_t SOLDIER_ID_LOG_FILE[] = L"renodx_attila64_soldier_rows.bin";
+inline constexpr std::array<char, 4> SOLDIER_LOG_MAGIC = {'R', 'S', 'I', 'R'};
+inline constexpr uint32_t SOLDIER_LOG_VERSION = 2;
+inline constexpr uint32_t SOLDIER_LOG_FRAMES = 600;
+inline constexpr uint32_t SOLDIER_LOG_HAND_OVER = 0xffffffff;
+struct SoldierLogHeader {
+  std::array<char, 4> magic = SOLDIER_LOG_MAGIC;
+  uint32_t version = SOLDIER_LOG_VERSION;
+  uint32_t row_bytes = 0;
+  uint32_t first_frame = 0;  // the plugin's number of the first frame logged
+  uint64_t rows = 0;
+  uint64_t dropped = 0;  // rows past the log's room
+};
+// One submit as its hook saw it. A hand-over's row has SOLDIER_LOG_HAND_OVER for its index, and: display_frame, the
+// game's counter as it stood then (0xffffffff: not readable); drawn_frame, the moves handed over; soldier, the address
+// of the game's array of records; place_before, the keys counted, the keys without a slot and the slots; place_after,
+// the view's kind, 0 and 1 when the frame went to the add-on's rule (0: the first after a gap, kept back).
+struct SoldierLogRow {
+  uint32_t frame = 0;          // the plugin's number of the frame
+  uint32_t display_frame = 0;  // the game's own counter of the display's frames
+  uint32_t index = 0;
+  uint32_t drawn_frame = 0;  // the record's last drawn frame, before the call
+  uint64_t soldier = 0;      // the address of the game's object for the soldier
+  std::array<uint32_t, 3> place_before = {};  // the record's place, its floats' bits, before the call
+  std::array<uint32_t, 3> place_after = {};   // and after it
+  uint32_t thread = 0;  // the thread the row was taken on (a submit's: one of the game's loop over the soldiers)
+  uint32_t reserved = 0;
+};
+
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
 static_assert(std::is_standard_layout_v<PassMeasure> && sizeof(PassMeasure) == 16);
 static_assert(std::is_standard_layout_v<Callbacks> && std::is_standard_layout_v<Block>);
@@ -674,7 +736,7 @@ static_assert(sizeof(void*) != 8
                   && offsetof(TweakSlot, reserved) == 28 && sizeof(TweakSlot) == 32));
 static_assert(sizeof(void*) != 8 || (offsetof(Callbacks, before_pack) == 8 && offsetof(Callbacks, pass_begin) == 16
                                      && offsetof(Callbacks, pass_end) == 24 && offsetof(Callbacks, light_row) == 32
-                                     && sizeof(Callbacks) == 40));
+                                     && offsetof(Callbacks, soldier_moves) == 40 && sizeof(Callbacks) == 48));
 static_assert(std::is_standard_layout_v<LightIdRow> && std::is_standard_layout_v<LightLogHeader>);
 static_assert(offsetof(LightIdRow, entry) == 0 && offsetof(LightIdRow, submit_frame) == 4 && offsetof(LightIdRow, tag) == 8
               && offsetof(LightIdRow, place_bits) == 16 && offsetof(LightIdRow, reach_bits) == 28
@@ -684,5 +746,14 @@ static_assert(offsetof(LightIdRow, entry) == 0 && offsetof(LightIdRow, submit_fr
 static_assert(offsetof(LightLogHeader, window) == 12 && offsetof(LightLogHeader, rows) == 16
               && offsetof(LightLogHeader, dropped) == 24 && offsetof(LightLogHeader, game_lo) == 32
               && sizeof(LightLogHeader) == 40);
+static_assert(std::is_standard_layout_v<SoldierMove> && sizeof(SoldierMove) == 16 && offsetof(SoldierMove, known) == 12);
+static_assert(std::is_standard_layout_v<SoldierLogRow> && std::is_standard_layout_v<SoldierLogHeader>);
+static_assert(offsetof(SoldierLogHeader, first_frame) == 12 && offsetof(SoldierLogHeader, rows) == 16
+              && offsetof(SoldierLogHeader, dropped) == 24 && sizeof(SoldierLogHeader) == 32);
+static_assert(offsetof(SoldierLogRow, display_frame) == 4 && offsetof(SoldierLogRow, index) == 8
+              && offsetof(SoldierLogRow, drawn_frame) == 12 && offsetof(SoldierLogRow, soldier) == 16
+              && offsetof(SoldierLogRow, place_before) == 24 && offsetof(SoldierLogRow, place_after) == 36
+              && offsetof(SoldierLogRow, thread) == 48 && sizeof(SoldierLogRow) == 56);
+static_assert(SOLDIER_COUNT_MAX < (1u << SOLDIER_INDEX_BITS), "a soldier's index + 1 fits into a slot's `who`");
 
 }  // namespace twattila::attila64_plugin

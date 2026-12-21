@@ -180,6 +180,10 @@ enum SiteLabel : uint8_t {
   LABEL_LIGHT_PLAIN_ENTRY,
   LABEL_LIGHT_ANIMATED_ENTRY,
   LABEL_LIGHT_DEFINITION_ENTRY,
+  LABEL_SOLDIER_SUBMIT_ENTRY,
+  LABEL_SKINNED_ADD_ENTRY,
+  LABEL_RIGID_PART_ADD_1,
+  LABEL_RIGID_PART_ADD_2,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -220,7 +224,8 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "SORT_CALL_35142DD", "SORT_CALL_350E86D", "SORT_CALL_351A97D", "PB_ENTRY_6B7F50",
     "PB_ENTRY_6877B0", "RIGID_WRITE_ENTRY", "STLF_DCD0EB", "STLF_DCD785",
     "STLF_DCD83E", "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY",
-    "LIGHT_DEFINITION_ENTRY",
+    "LIGHT_DEFINITION_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY", "RIGID_PART_ADD_1",
+    "RIGID_PART_ADD_2",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -263,7 +268,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 149> SITES = {{
+inline constexpr std::array<Site, 153> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2201,6 +2206,58 @@ inline constexpr std::array<Site, 149> SITES = {{
             0x89, 0xf5, 0x48, 0x89, 0xfb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0xa56ad0,
+        .length = 5,
+        .row = ROW_SOLDIER_ID,
+        .label = LABEL_SOLDIER_SUBMIT_ENTRY,
+        .kind = SITE_HOOK,
+        .group = LABEL_SOLDIER_SUBMIT_ENTRY,
+        .window = {
+            0x57, 0xc0, 0xf3, 0x0f, 0x5f, 0xc2, 0xf3, 0x0f, 0x11, 0x06, 0xc3, 0x0f, 0x1f, 0x44, 0x00, 0x00,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xf8, 0x02, 0x00,
+            0x00, 0xf3, 0x0f, 0x11, 0x4c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x34185f0,
+        .length = 5,
+        .row = ROW_SOLDIER_ID,
+        .label = LABEL_SKINNED_ADD_ENTRY,
+        .kind = SITE_HOOK,
+        .group = LABEL_SOLDIER_SUBMIT_ENTRY,
+        .window = {
+            0x48, 0x81, 0xc7, 0xa0, 0x03, 0x00, 0x00, 0xe9, 0xe4, 0xba, 0x0d, 0x00, 0x0f, 0x1f, 0x40, 0x00,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xe8, 0x00, 0x00,
+            0x00, 0x4d, 0x89, 0xcf, 0x4d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x33f3445,
+        .length = 8,
+        .row = ROW_SOLDIER_ID,
+        .label = LABEL_RIGID_PART_ADD_1,
+        .kind = SITE_MID,
+        .group = LABEL_RIGID_PART_ADD_1,
+        .window = {
+            0x48, 0x02, 0x00, 0x00, 0x44, 0x0f, 0xb6, 0x8c, 0x24, 0x10, 0x04, 0x00, 0x00, 0x4c, 0x89, 0xf7,
+            0x48, 0x8d, 0xb4, 0x24, 0x48, 0x02, 0x00, 0x00, 0x48, 0x8d, 0x94, 0x24, 0x50, 0x02, 0x00, 0x00,
+            0x48, 0x8b, 0x8c, 0x24, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x33f3bc2,
+        .length = 8,
+        .row = ROW_SOLDIER_ID,
+        .label = LABEL_RIGID_PART_ADD_2,
+        .kind = SITE_MID,
+        .group = LABEL_RIGID_PART_ADD_1,
+        .window = {
+            0x18, 0x01, 0x00, 0x00, 0x44, 0x0f, 0xb6, 0x8c, 0x24, 0x10, 0x04, 0x00, 0x00, 0x48, 0x89, 0xef,
+            0x48, 0x8d, 0xb4, 0x24, 0x18, 0x01, 0x00, 0x00, 0x48, 0x8d, 0x94, 0x24, 0x50, 0x02, 0x00, 0x00,
+            0x48, 0x8b, 0x8c, 0x24, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
 enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_PB_U16, FORM_PB_PTR, FORM_STLF_DCD0EB, FORM_STLF_DCD785, FORM_STLF_DCD83E, FORM_COUNT };
@@ -2555,7 +2612,7 @@ struct Foreign {
 
 // Ranges no run-time window shows: the loader's checks and writes after our init (game start, test mode, exit),
 // its init write with a shorter check, the hooks no row may take, and any foreign range or target near a site.
-inline constexpr std::array<Foreign, 23> FOREIGN = {{
+inline constexpr std::array<Foreign, 27> FOREIGN = {{
     {.address = 0x573320, .length = 5, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa0, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa8, .length = 0, .owner = OWNER_LOADER, .kind = FOREIGN_TARGET},
@@ -2571,6 +2628,10 @@ inline constexpr std::array<Foreign, 23> FOREIGN = {{
     {.address = 0x33dc791, .length = 6, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x33f2c96, .length = 9, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
     {.address = 0x33f2c9f, .length = 0, .owner = OWNER_OTHER, .kind = FOREIGN_TARGET},
+    {.address = 0x33f3467, .length = 0, .owner = OWNER_OTHER, .kind = FOREIGN_TARGET},
+    {.address = 0x33f3467, .length = 3, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
+    {.address = 0x33f3bea, .length = 0, .owner = OWNER_OTHER, .kind = FOREIGN_TARGET},
+    {.address = 0x33f3bea, .length = 3, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
     {.address = 0x34ad1de, .length = 7, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x35122f0, .length = 16, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x354ca53, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},

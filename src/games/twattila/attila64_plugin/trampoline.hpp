@@ -5,8 +5,12 @@
 
 #pragma once
 
+#include <windows.h>
+#include <winternl.h>
+
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -36,9 +40,10 @@
 //   (LoaderApi::patch): the plugin never writes game code itself. Deviation since 12-11: the plugin's init hands the
 //   stubs a region of its own behind that function (main.cpp OwnCodeNearGame: the first free 64 KiB above the game,
 //   a search as theirs), because the loader's one 8 KiB page no longer holds them beside the loader's own code.
-// - a gate in front of the stub: while none of the handler's bits of its gate word is set the game's own instructions
-//   run after 13 instructions that keep every register and flag, with no call. The site of the first user runs once
-//   per soldier and frame; SafetyHook's stub always saves everything.
+// - a gate in front of the stub: while it is closed the game's own instructions run after 11 or 13 instructions that
+//   keep every register and flag, with no call. The site of the first user runs once per soldier and frame;
+//   SafetyHook's stub always saves everything. Two forms (MidGate): a bit of a word all threads share, or a value in
+//   the calling thread's own TLS slot.
 // - the bytes of the site after the jump are int3 (Detours' detour_gen_brk); nothing may run them.
 // A limit shared with SafetyHook's stub: the way on is a ret to a pushed address, which user-mode CET shadow stacks
 // refuse. The loader's exe is not built CET-compatible; a later one that is needs another way on.
@@ -81,6 +86,22 @@ inline constexpr size_t MID_STUB_FIXED_BYTES = 381;  // everything but the copie
 inline constexpr size_t MID_STUB_CAPACITY = MID_STUB_FIXED_BYTES + SITE_MAX_LENGTH;
 inline constexpr size_t JUMP_BYTES = 5;  // jmp rel32
 
+// What opens a stub's gate. The word form: a bit of `mask` set in *word, one word for every thread. The thread form
+// (`thread_slot` set): a value that is not null in the calling thread's TLS slot *thread_slot, a TlsAlloc index below
+// TLS_MINIMUM_AVAILABLE, so one of the TEB's own TlsSlots, which the gate reads from gs in one instruction (the slot's
+// index is read when the stub is built).
+struct MidGate {
+  const std::atomic<uint32_t>* word = nullptr;
+  uint32_t mask = 0;
+  const uint32_t* thread_slot = nullptr;
+};
+
+// Where TLS slot `slot` (below TLS_MINIMUM_AVAILABLE) lies in the calling thread's TEB, from gs: the thread gate's
+// operand, and where the gate's owner reads and writes its value.
+constexpr uint32_t ThreadSlotPlace(uint32_t slot) noexcept {
+  return static_cast<uint32_t>(offsetof(TEB, TlsSlots) + (sizeof(void*) * slot));
+}
+
 // Whether a jmp rel32 at `from` reaches `to`.
 [[nodiscard]] constexpr bool InJumpReach(uintptr_t from, uintptr_t to) {
   const auto distance = static_cast<int64_t>(to - (from + JUMP_BYTES));
@@ -88,7 +109,7 @@ inline constexpr size_t JUMP_BYTES = 5;  // jmp rel32
 }
 
 // The stub of a mid-function site, built for the address `code` it will run at (the caller copies it there):
-//   gate:        with no bit of `gate_mask` set in *gate, on to the trampoline, every register and flag kept
+//   gate:        while `gate` is closed, on to the trampoline, every register and flag kept
 //   trampoline:  the site's instructions, jmp site + length
 //   slow:        the registers into a MidContext, handler(context), the registers back, on to context.resume
 // Returns the bytes used (MID_STUB_FIXED_BYTES + the site's). The site's end must be within jmp rel32 reach of the stub
@@ -99,8 +120,7 @@ inline constexpr size_t JUMP_BYTES = 5;  // jmp rel32
 // (hand_over.hpp OnPoint; both state functions are `mov al, 1; ret` in this build). MXCSR and the x87 state after the
 // unit are what those game calls leave, as they leave them at the frame's top today.
 inline size_t BuildMidStub(uintptr_t code, uintptr_t site_address, std::span<const uint8_t> site_bytes,
-                           MidHandler handler, const std::atomic<uint32_t>* gate, uint32_t gate_mask,
-                           std::array<uint8_t, MID_STUB_CAPACITY>* stub) {
+                           MidHandler handler, const MidGate& gate, std::array<uint8_t, MID_STUB_CAPACITY>* stub) {
   size_t size = 0;
   const auto emit = [&](std::initializer_list<uint8_t> bytes) {
     std::memcpy(stub->data() + size, bytes.begin(), bytes.size());
@@ -125,15 +145,24 @@ inline size_t BuildMidStub(uintptr_t code, uintptr_t site_address, std::span<con
   // add al, 0x7f; sahf; pop rax: the flags lahf and seto al saved, and rax.
   const auto emit_flags_back = [&] { emit({0x04, 0x7f, 0x9e, 0x58}); };
 
-  // The gate. lahf / seto keep the six status flags a test changes (popfq is much slower); lea, push, pop and mov
-  // change none.
+  // The gate. lahf / seto keep the six status flags a test or cmp changes (popfq is much slower); lea, push, pop, mov
+  // and nop change none. Both forms put the jnz at the same place.
   emit({0x48, 0x8d, 0x64, 0x24, static_cast<uint8_t>(-RED_ZONE)});  // lea rsp, [rsp - RED_ZONE]
   emit({0x50, 0x9f, 0x0f, 0x90, 0xc0});                             // push rax; lahf; seto al
-  emit({0x51, 0x48, 0xb9});                                         // push rcx; mov rcx, gate
-  emit_value(reinterpret_cast<uintptr_t>(gate), 8);
-  emit({0xf7, 0x01});  // test dword ptr [rcx], gate_mask
-  emit_value(gate_mask, 4);
-  emit({0x59, 0x75, static_cast<uint8_t>(4 + 8 + site_bytes.size() + JUMP_BYTES)});  // pop rcx; jnz slow
+  if (gate.thread_slot != nullptr) {
+    assert(*gate.thread_slot < TLS_MINIMUM_AVAILABLE);
+    emit({0x65, 0x48, 0x83, 0x3c, 0x25});  // cmp qword ptr gs:[the slot], 0
+    emit_value(ThreadSlotPlace(*gate.thread_slot), 4);
+    emit({0x00});
+    emit({0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00});  // nop (8 bytes)
+  } else {
+    emit({0x51, 0x48, 0xb9});  // push rcx; mov rcx, gate
+    emit_value(reinterpret_cast<uintptr_t>(gate.word), 8);
+    emit({0xf7, 0x01});  // test dword ptr [rcx], mask
+    emit_value(gate.mask, 4);
+    emit({0x59});  // pop rcx
+  }
+  emit({0x75, static_cast<uint8_t>(4 + 8 + site_bytes.size() + JUMP_BYTES)});  // jnz slow
   emit_flags_back();
   emit({0x48, 0x8d, 0xa4, 0x24, RED_ZONE, 0x00, 0x00, 0x00});  // lea rsp, [rsp + RED_ZONE]
 

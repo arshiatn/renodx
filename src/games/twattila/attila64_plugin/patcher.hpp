@@ -113,13 +113,15 @@ static_assert(std::ranges::all_of(SITES, [](const Site& data) {
   return data.kind != SITE_DATA || std::ranges::count(SITES, data.row, &Site::row) == 1;
 }), "a data site's row has no other site");
 // main.cpp's init keeps a group's first refusal under its lead's label. Every row but the game code row is one group,
-// so their sites still go in whole or not at all.
+// so their sites still go in whole or not at all; but for the soldier identity row's rigid parts, a group of their own
+// whose refusal leaves the row in (main.cpp refuse_site).
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   const Site& lead = SITES[site.group];
   const Site& row_first = *std::ranges::find(SITES, site.row, &Site::row);
   return lead.group == lead.label && lead.row == site.row && lead.label <= site.label
-         && (site.row == ROW_GAME_CODE || site.group == row_first.label);
-}), "each site's group is led by its first site, of the same row; only the game code row has more than one group");
+         && (site.row == ROW_GAME_CODE || site.group == row_first.label || site.group == LABEL_RIGID_PART_ADD_1);
+}), "each site's group is led by its first site, of the same row; only the game code row has more than one group, and "
+    "the soldier identity row its rigid parts' group");
 // The kinds whose sites stand on held game code (sites.h HELD_RANGES); the generator's HELD_KINDS is its twin. The
 // held-range assert, init's check loop and game start's held loop all ask it, so the three cannot differ.
 [[nodiscard]] constexpr bool StandsOnHeldCode(const Site& site) {
@@ -421,11 +423,11 @@ inline void LogChangedMaskRegions(const LoaderApi& api, const HeldRange& range,
 
 // A mid-function site CheckSite accepted: its stub (trampoline.hpp) into code memory near the game, then, through the
 // loader, the site's jump to it (ApplyJump). On success *applied holds the trampoline (the site's instructions and the
-// jump back) and the bytes written. `handler` runs only while a bit of `gate_mask` is set in *gate. A refused site
-// keeps the game's bytes; the code memory taken for it is not given back.
+// jump back) and the bytes written. `handler` runs only while `gate` is open. A refused site keeps the game's bytes;
+// the code memory taken for it is not given back.
 static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site's stub is no bigger than a page");
 [[nodiscard]] inline Refusal ApplyMidSite(const LoaderApi& api, const Site& site, trampoline::MidHandler handler,
-                                          const std::atomic<uint32_t>* gate, uint32_t gate_mask, AppliedSite* applied) {
+                                          const trampoline::MidGate& gate, AppliedSite* applied) {
   auto* code = static_cast<uint8_t*>(api.code_near_game(trampoline::MID_STUB_FIXED_BYTES + site.length));
   const auto code_address = reinterpret_cast<uintptr_t>(code);
   // The site's jump to the stub and the trampoline's jump back.
@@ -437,7 +439,7 @@ static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site'
   const uint8_t* expect = site.window.data() + SITE_MARGIN;
   std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
   const size_t stub_bytes =
-      trampoline::BuildMidStub(code_address, site.address, {expect, site.length}, handler, gate, gate_mask, &stub);
+      trampoline::BuildMidStub(code_address, site.address, {expect, site.length}, handler, gate, &stub);
   DWORD close_error = 0;
   if (!WriteNearCode(code, {stub.data(), stub_bytes}, &close_error)) return REFUSAL_WRITE_FAILED;
   if (close_error != 0) {

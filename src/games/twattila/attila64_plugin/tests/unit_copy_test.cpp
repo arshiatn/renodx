@@ -169,7 +169,7 @@ int wmain() {
   originals[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&SoldierWrite);
   originals[LABEL_RIGID_WRITE_ENTRY] = reinterpret_cast<void*>(&RigidWrite);
 
-  Expect(ROW_UNIT_COPY == 22 && ROW_COUNT == 24 && std::wstring_view(ROW_INI_KEYS[ROW_UNIT_COPY]) == L"UnitCopy"
+  Expect(ROW_UNIT_COPY == 22 && ROW_COUNT == 25 && std::wstring_view(ROW_INI_KEYS[ROW_UNIT_COPY]) == L"UnitCopy"
              && SITES[LABEL_RIGID_WRITE_ENTRY].row == ROW_UNIT_COPY && SITES[LABEL_RIGID_WRITE_ENTRY].address == 0x354cfe0
              && SITES[LABEL_RIGID_WRITE_ENTRY].length == 5 && SITES[LABEL_RIGID_WRITE_ENTRY].kind == SITE_HOOK
              && std::wstring_view(INI_UNIT_COPY) == L"UnitCopy" && UNIT_COPY_DEFAULT == 0
