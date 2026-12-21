@@ -1,6 +1,6 @@
 # Motion Vector Precision (tests.cpp: the arms and checks) with the real helper on the GPU at 3840 x 2160. -Helper: a folder
 # with build.ps1's renodx-tw-dlaa64.exe, nvngx_dlss.dll and nvngx_dlssd.dll (the test copies itself there: the bridge starts
-# the helper beside its module). Each arm is its own process (the test switch is read once a process). The GPU run holds
+# the helper beside its module) and its shader headers (motion_xy.h, motion_xy_11.h: the test runs the helper's copies). Each arm is its own process (the test switch is read once a process). The GPU run holds
 # a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it). -Step build: the exe alone, run: what is built.
 param(
   [Parameter(Mandatory)][string]$Helper,
@@ -13,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 $Arms = @($Arms | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })  # -File passes "a,b" as one string
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
+$helperRoot = (Resolve-Path -LiteralPath $Helper).Path
 New-Item -ItemType Directory -Force -Path $Build | Out-Null
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -20,12 +21,11 @@ if ($Step -ne 'run') {
   Set-Location -LiteralPath $Build
   $external = Join-Path $repairRoot 'external'
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 `
-    /I $repairRoot /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" `
+    /I $repairRoot /I $helperRoot /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" `
     "$PSScriptRoot\tests.cpp" /Fe:motion_precision.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'motion precision test compile failed' }
 }
 if ($Step -eq 'build') { return }
-$helperRoot = (Resolve-Path -LiteralPath $Helper).Path
 foreach ($file in 'renodx-tw-dlaa64.exe', 'nvngx_dlss.dll', 'nvngx_dlssd.dll') {
   if (-not (Test-Path -LiteralPath (Join-Path $helperRoot $file))) { throw "No $file in $helperRoot" }
 }
