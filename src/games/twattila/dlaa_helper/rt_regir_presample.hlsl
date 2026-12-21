@@ -19,9 +19,8 @@
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   // Two samplers as RTXDI's build has them, seeded by RabSampler: a slot's own, and one shared by 256 slots, which picks
-  // the power-RIS candidates' tile (uniform candidates draw nothing from it) [NV: RTXDI
-  // Samples/FullSample/Shaders/LightingPasses/Presampling/PresampleReGIR.hlsl:22-23].
+  // the candidates' power tile [NV: RTXDI Samples/FullSample/Shaders/LightingPasses/Presampling/PresampleReGIR.hlsl:22-23].
   RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_REGIR_BUILD));
   RTXDI_RandomSamplerState coherent = RabSampler(uint4(id.x >> 8u, 0u, frame, DIM_REGIR_BUILD + 1u));
-  RTXDI_PresampleLocalLightsForReGIR(rng, coherent, id.x, RegirLights(), (RTXDI_RISBufferSegmentParameters)0, regir);
+  RTXDI_PresampleLocalLightsForReGIR(rng, coherent, id.x, RegirLights(), RegirLightTiles(), regir);
 }

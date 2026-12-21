@@ -9,15 +9,17 @@
 // file; the helper's notices, credits.hpp, carry NVIDIA's sentence). This software contains source code provided by
 // NVIDIA Corporation.
 // The local lights are b4's (rt_scene.hlsli Lights), a light the index of one: the ReGIR cells (an onion around the
-// camera, b4's regir) hold RIS picks of them by what each could give the cell, chosen among uniform candidates
-// (REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM: at most 128 lights, the cells do the locality; no light PDF texture). A
-// surface the paths meet resamples a few of its cell's picks by what they give it (rt_path.hlsli TorchLight).
+// camera, b4's regir) hold RIS picks of them by what each could give the cell, chosen among a power tile's (picks by the
+// lights' powers alone, rt_light_pdf.hlsl; REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_POWER_RIS). A surface the paths meet
+// resamples a few of its cell's picks, outside the onion of a power tile's, by what they give it (rt_path.hlsli
+// TorchLight).
 // InitialSampling.hlsli holds ReGIR's cell pick; dxc checks every body it holds, so its RAB functions this bridge does
 // not use are here as stubs (DI's initial sampling, step 4c, gives them their meaning).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_
 
-// The cells' picks, (light, its RIS weight) a slot, lights-per-cell slots a cell (rt_d3d12.hpp REGIR_CELLS).
+// The picks, (light, its RIS weight) a slot: the power tiles' (RegirLightTiles), then the cells', lights-per-cell slots a
+// cell (rt_d3d12.hpp REGIR_CELLS).
 RWBuffer<uint2> regir_cells : register(u76);
 #define RTXDI_RIS_BUFFER regir_cells
 
@@ -37,11 +39,15 @@ struct RAB_Surface {
 };
 struct RAB_LightInfo {
   uint index;
+#if defined(PATH_DI)
+  bool last;  // a light of the last trace's list (its index there), as that trace had it (rt_di_surface.hlsli DiLightOf)
+#endif
 };
 struct RAB_LightSample {
   float3 position;
 #if defined(PATH_DI)
   uint light;  // its light (RTXDI_InvalidLightIndex: none)
+  bool last;   // as RAB_LightInfo's
   float solid_angle_pdf;
 #endif
 };
@@ -50,12 +56,17 @@ struct RAB_LightSample {
 #include "Rtxdi/DI/ReSTIRDIParameters.h"
 
 #if defined(PATH_DI)
-// The last trace's light as this trace's (rt_di_surface.hlsli DiCurrentLight: the temporal pass; the same position and
-// reach, this trace's colour).
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:117 RAB_LoadLightInfo (prevFrame: the last frame's light).
+// With `previous` a light of the last trace's list, by its index there and with that trace's place and colour.
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:117 RAB_LoadLightInfo. [NV: RTXDI FullSample
+// RtxdiApplicationBridge\RAB_LightInfo.hlsli:30: the light data keeps the last frame's lights too]
 // Only the DI passes' (PATH_DI): RTXDI's ReSTIR PT asks for the previous frame's light by this frame's index, so its
 // module must not take this one.
-RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) { return (RAB_LightInfo)(previous ? DiCurrentLight(index) : index); }
+RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) {
+  RAB_LightInfo light;
+  light.index = index;
+  light.last = previous;
+  return light;
+}
 #else
 RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) { return (RAB_LightInfo)index; }
 #endif
@@ -108,9 +119,10 @@ RAB_LightSample RAB_EmptyLightSample() {
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   // guard inert: a light_count past b4's 128 lights; proof pdf_1127-S5G (rt_di_surface.hlsli DiCurrentBuild's); trace
-  // HARNESS_LIGHT_STRESS=125 (128 lights).
-  if (light.index < min(light_count, 128u)) {
-    light_sample.position = lights[light.index].xyz;
+  // HARNESS_LIGHT_STRESS=125 (128 lights). (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last
+  // trace's own reservoir's.)
+  if (light.last || light.index < min(light_count, 128u)) {
+    light_sample.position = DiLightOf(light.index, light.last).place.xyz;
     light_sample.solid_angle_pdf = 1.f;
     const float3 to_light = light_sample.position - surface.origin;
     const float distance_squared = dot(to_light, to_light);
@@ -128,6 +140,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
       light_sample.solid_angle_pdf = 1.f / (6.28318531f * (1.f - least_cosine));
     }
     light_sample.light = light.index;
+    light_sample.last = light.last;
   }
   return light_sample;
 }
@@ -156,9 +169,10 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148 RAB_GetLightSampleTargetPdfForSurface.
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Surface surface) {
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
-  // light keeps the game's unshadowed light.
-  if (light_sample.light >= 128u || SetBit(surface.members, light_sample.light) == 0u) return 0.f;
-  const float target = Luminance(DiLight(surface.texel, surface.position, light_sample.light));
+  // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
+  const uint listed = light_sample.last ? DiCurrentLight(light_sample.light) : light_sample.light;
+  if (listed >= 128u || SetBit(surface.members, listed) == 0u) return 0.f;
+  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last)));
   // guard inert: a NaN target, only from a non-finite colour the addon sends (inf x 0): at d = 0 DiLight is 0, not NaN
   // (its NaN direction meets max / saturate, which return the other operand / 0:
   // spec:dxspecs@ba0b51c:d3d/archive/D3D11_3_FunctionalSpec.htm:442, :28865); proof pdf_1127-W4-7 (W4 part 7 passes
@@ -205,6 +219,14 @@ RTXDI_LightBufferRegion RegirLights() {
   region.numLights = min(light_count, 128u);
   return region;
 }
+// The power tiles' part of regir_cells (rt_light_pdf.hlsl fills it; the cells follow, regir's risBufferOffset).
+// src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:34 localLightRISBufferParams {1024, 128}.
+RTXDI_RISBufferSegmentParameters RegirLightTiles() {
+  RTXDI_RISBufferSegmentParameters tiles = (RTXDI_RISBufferSegmentParameters)0;
+  tiles.tileSize = 1024u;
+  tiles.tileCount = 128u;
+  return tiles;
+}
 
 #if defined(PATH_DI)
 // Every bias correction for both passes (RTXDI defaults it only in SpatialResampling.hlsli: without it the temporal
@@ -212,8 +234,8 @@ RTXDI_LightBufferRegion RegirLights() {
 // lights).
 #define RTXDI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED
 // Path-Traced Torch Light's RAB (PT DI step 4c; the DI passes, rt_di_surface.hlsli before this file): RTXDI's DI
-// reservoirs (two arrays, rt_di_surface.hlsli DI_*_ARRAY), its spatial neighbours' offsets (RTXDI's
-// FillNeighborOffsetBuffer, stratified, as floats) and the two lights the shading writes (rt_di_shade).
+// reservoirs (three arrays, rt_di_surface.hlsli DI_*_ARRAY), its spatial neighbours' offsets (RTXDI's
+// FillNeighborOffsetBuffer, as floats) and the two lights the shading writes (rt_di_shade).
 RWStructuredBuffer<RTXDI_PackedDIReservoir> di_reservoirs : register(u80);
 #define RTXDI_LIGHT_RESERVOIR_BUFFER di_reservoirs
 RWBuffer<float2> di_offsets : register(u81);
