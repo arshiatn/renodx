@@ -673,7 +673,7 @@ inline constexpr int MATHS_LRINT_ARM_DEFAULT = 1;
 inline constexpr wchar_t INI_SOLDIER_ID_LOG[] = L"SoldierIdLog";
 inline constexpr wchar_t SOLDIER_ID_LOG_FILE[] = L"renodx_attila64_soldier_rows.bin";
 inline constexpr std::array<char, 4> SOLDIER_LOG_MAGIC = {'R', 'S', 'I', 'R'};
-inline constexpr uint32_t SOLDIER_LOG_VERSION = 1;
+inline constexpr uint32_t SOLDIER_LOG_VERSION = 2;
 inline constexpr uint32_t SOLDIER_LOG_FRAMES = 600;
 inline constexpr uint32_t SOLDIER_LOG_HAND_OVER = 0xffffffff;
 struct SoldierLogHeader {
@@ -687,7 +687,7 @@ struct SoldierLogHeader {
 // One submit as its hook saw it. A hand-over's row has SOLDIER_LOG_HAND_OVER for its index, and: display_frame, the
 // game's counter as it stood then (0xffffffff: not readable); drawn_frame, the moves handed over; soldier, the address
 // of the game's array of records; place_before, the keys counted, the keys without a slot and the slots; place_after,
-// the view's kind, the thread and 1 when the frame went to the add-on's rule (0: the first after a gap, kept back).
+// the view's kind, 0 and 1 when the frame went to the add-on's rule (0: the first after a gap, kept back).
 struct SoldierLogRow {
   uint32_t frame = 0;          // the plugin's number of the frame
   uint32_t display_frame = 0;  // the game's own counter of the display's frames
@@ -696,6 +696,8 @@ struct SoldierLogRow {
   uint64_t soldier = 0;      // the address of the game's object for the soldier
   std::array<uint32_t, 3> place_before = {};  // the record's place, its floats' bits, before the call
   std::array<uint32_t, 3> place_after = {};   // and after it
+  uint32_t thread = 0;  // the thread the row was taken on (a submit's: one of the game's loop over the soldiers)
+  uint32_t reserved = 0;
 };
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
@@ -751,7 +753,7 @@ static_assert(offsetof(SoldierLogHeader, first_frame) == 12 && offsetof(SoldierL
 static_assert(offsetof(SoldierLogRow, display_frame) == 4 && offsetof(SoldierLogRow, index) == 8
               && offsetof(SoldierLogRow, drawn_frame) == 12 && offsetof(SoldierLogRow, soldier) == 16
               && offsetof(SoldierLogRow, place_before) == 24 && offsetof(SoldierLogRow, place_after) == 36
-              && sizeof(SoldierLogRow) == 48);
+              && offsetof(SoldierLogRow, thread) == 48 && sizeof(SoldierLogRow) == 56);
 static_assert(SOLDIER_COUNT_MAX < (1u << SOLDIER_INDEX_BITS), "a soldier's index + 1 fits into a slot's `who`");
 
 }  // namespace twattila::attila64_plugin

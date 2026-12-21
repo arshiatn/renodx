@@ -43,6 +43,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1439,26 +1440,38 @@ int wmain(int argc, wchar_t** argv) {
     uint32_t hand_overs = 0;
     uint32_t right = 0;
     bool in_order = true;
+    std::set<uint32_t> submit_threads;
     for (const SoldierLogRow& row : rows) {
       in_order = in_order && row.frame == header.first_frame + hand_overs;
       if (row.index == SOLDIER_LOG_HAND_OVER) {
         ++hand_overs;
-        right += ((row.place_after[0] == 21 && row.place_after[1] == GetCurrentThreadId() && row.place_after[2] == 1
+        right += ((row.place_after[0] == 21 && row.place_after[1] == 0 && row.place_after[2] == 1
+                   && row.thread == GetCurrentThreadId() && row.reserved == 0
                    && row.soldier == reinterpret_cast<uintptr_t>(game.records.data()))
                       ? 1u
                       : 0u);
       } else {
-        right += ((row.index < 1000 && row.soldier == reinterpret_cast<uintptr_t>(&game.soldiers[row.index])) ? 1u : 0u);
+        submit_threads.insert(row.thread);
+        right += ((row.index < 1000 && row.soldier == reinterpret_cast<uintptr_t>(&game.soldiers[row.index])
+                   && row.reserved == 0)
+                      ? 1u
+                      : 0u);
       }
     }
-    std::printf("  test arm: %llu rows of %u frames in the file (%llu submits, %u frames run, %u rows right, in order %d)\n",
-                static_cast<uint64_t>(rows.size()), hand_overs, submits, frames, right, (in_order ? 1 : 0));
+    std::printf("  test arm: %llu rows of %u frames in the file (%llu submits on %zu threads, %u frames run, %u rows "
+                "right, in order %d)\n",
+                static_cast<uint64_t>(rows.size()), hand_overs, submits, submit_threads.size(), frames, right,
+                (in_order ? 1 : 0));
     Expect(header.magic == SOLDIER_LOG_MAGIC && header.version == SOLDIER_LOG_VERSION
                && header.row_bytes == sizeof(SoldierLogRow) && header.rows == rows.size() && header.dropped == 0
                && header.first_frame == soldier_id::log.first_frame && frames == SOLDIER_LOG_FRAMES + 2
                && hand_overs == SOLDIER_LOG_FRAMES && rows.size() == submits + hand_overs && right == rows.size() && in_order
                && Logged("renodx_attila64: soldier id: frames "),
            "test arm: the file holds each submit and each hand-over of 600 frames, each hand-over behind its frame's submits");
+    // The submits' threads are the loop's, never the thread that draws the views (the checker divides by their count).
+    Expect(submit_threads.size() > 1 && submit_threads.size() <= THREADS
+               && !submit_threads.contains(GetCurrentThreadId()) && !submit_threads.contains(0u),
+           "test arm: each submit's row names its thread, one of the loop's");
     if (!keep_log) DeleteFileW(path.c_str());
     const uint64_t state_before = soldier_id::state.frame.load();
     RunFrame(&loop, 1000);

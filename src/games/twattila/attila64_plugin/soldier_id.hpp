@@ -159,7 +159,7 @@ inline void UseMemory(uint8_t* memory) noexcept {
 // null: the arm is off). A hook takes a place between raising and lowering `appenders`; the hand-over that ends the log
 // raises `closed`, waits until `appenders` reads 0 and writes the file (seq_cst on both sides, as CallbackScope's).
 // [OURS: the arm works without the add-on, so T-ID needs only the plugin.]
-inline constexpr size_t LOG_ROWS = size_t{1} << 23;  // 403 MB, touched only as rows come: 600 frames of 13,980 soldiers
+inline constexpr size_t LOG_ROWS = size_t{1} << 23;  // 470 MB, touched only as rows come: 600 frames of 13,980 soldiers
 inline constexpr size_t LOG_PATH_CAPACITY = 1024;
 struct Log {
   SoldierLogRow* rows = nullptr;
@@ -382,7 +382,8 @@ inline void End(Submit* submit) noexcept {
           .drawn_frame = submit->drawn_frame,
           .soldier = reinterpret_cast<uintptr_t>(submit->soldier),
           .place_before = std::bit_cast<std::array<uint32_t, 3>>(submit->place),
-          .place_after = std::bit_cast<std::array<uint32_t, 3>>(place)});
+          .place_after = std::bit_cast<std::array<uint32_t, 3>>(place),
+          .thread = GetCurrentThreadId()});
 }
 
 // T-ID's log (d_motion.md 8): the row of a hand-over; with the log's last frame (or its last row) the file, on this
@@ -402,7 +403,8 @@ inline void LogHandOver(const Frame& frame, const Totals& totals, uint32_t view_
           .drawn_frame = totals.index_end,
           .soldier = records,
           .place_before = {totals.keys, totals.dropped, frame.slots},
-          .place_after = {view_kind, GetCurrentThreadId(), (frame.gap ? 0u : 1u)}});
+          .place_after = {view_kind, 0, (frame.gap ? 0u : 1u)},
+          .thread = GetCurrentThreadId()});
   if (frame.number - log.first_frame + 1u < SOLDIER_LOG_FRAMES
       && log.taken.load(std::memory_order_relaxed) < LOG_ROWS) {
     return;
