@@ -1,11 +1,12 @@
 # tw_torch_di: Path-Traced Torch Light's add-on half, part 1 (W-S1, W3, W3b, C1)
 
-`src/games/twattila/torch_di.hpp` (the light-draw core: the checks, the own depth-stencil copy, the DI clears, the pack,
-the DI request's flags, the composite) with the add-on's two new shaders, `rt_light_surface.cs_5_0.hlsl` (the pack) and
+`src/games/twattila/torch_di.hpp` (the light-draw core: the checks, the game's depth-stencil copy or an own one, the DI
+clears, the pack, the DI request's flags, the composite) with the add-on's two new shaders, `rt_light_surface.cs_5_0.hlsl` (the pack) and
 `rt_di_composite.ps_5_0.hlsl` (the composite), at 3840 x 2160. Design: `designs/d_s8_1205.md` Rev 3 (3.2-3.6, 5.3, 5.4,
 5.9) and `d_s8_1205_census_fix.md`. The core takes the bridge's DI request as a callable; the host half (rt_core.hpp
 `TorchDiLightDraw` / `Host::torch_di_ask`, dlaa_bridge.hpp `TraceDi` and the set's three textures, addon.cpp's light-draw
-callback on the 40 light shaders, Attila 64 only) is not run by these tests: its gates are in game (S-S8, T-S8).
+callback on the 40 light shaders, Attila 64 only) is not run by these tests: its gates are in game (S-S8, T-S8), its
+handlers' pairs in `attach_pairs.py`.
 
 Run on WARP (the gates): `powershell -File test\tw_torch_di\run.ps1 -Bin D:\Dev\renodx\bin -External
 D:\Dev\renodx\external -Warp` (a worktree has neither: the main checkout's). Without `-Warp` the GPU run (information,
@@ -13,6 +14,9 @@ a shared ticket of the GPU lock). Builds with fxc (as the add-on's CMake: `/O3 /
 `__SHADER_TARGET` defines) and clang-cl into `tools\tw\testbin\tw_torch_di`, logs to `last_run.txt` there, exits 0 only
 when every gate passes and every control fails.
 
+- `attach_pairs.py`: `python -I test\tw_torch_di\attach_pairs.py src\games\twattila\addon.cpp`: every handler of this
+  feature that the add-on registers when it attaches is taken back when it detaches; its controls take each take-back
+  line out (each must fail).
 - `di_probe.hlsl`: the helper's DI stand-in for W3 (TwPointLight per light at the unpacked surface, visibility 1, the
   light's centre, SSAO 1; rt_di_shade.hlsl DiStore's rounding into R11G11B10); u2 counts the lights with a non-zero
   term per pixel (W3's per-pixel bar).
@@ -25,6 +29,7 @@ when every gate passes and every control fails.
 | table | `SLM_HIGHDEF_SHADERS` / `LOWDEF_SHADERS` against `test\tw_point_light\README.md`'s 40-variant table | equal (10 / 20) | the README rows parsed |
 | lowdef | a lowdef draw in another view at frame 10 (AskRefusal) | no ask at 11-15, ask at 16-17 | both lists printed |
 | W-S1 | the pack: BGRA8 channels 1-3 (random, 0 and 255), an R24G8 depth-stencil with a random 8-bit stencil bound as the light draw's (read-only-depth DSV, the depth plane at t3), copied by the core; rects 3840 x 2160 and 2560 x 1440 | every word = the CPU's; outside the rect untouched; the request carries `RT_DI_LIGHTS` | each stencil & 3 >= 1 M pixels (4K) / 0.5 M (1440p) |
+| game copy | one State, 4 asked frames: the game's own copy of the bound depth-stencil offered (`LightDraw::stencil_copy`), a copy of another resource (other stencils), the good one again, one of half the width | every word = the CPU's from the bound depth-stencil; the own copy (`rt_di_depth_copy`) runs only in frames 2 and 4 | the offered textures hold other stencils (frame 2), half the texels (frame 4) |
 | W3 | pack -> `di_probe` -> composite against the game's slm + skinlm shaders (dump 0x6426B042 / 0x90981DA1) drawn with stencil EQUAL ref 1 / 3, instanced, added; one light (HDR), 8 lights (SDR); at a 50 % render against the add-on's builds (shaders/pointlight00 / 01: view_share's render share) | \|S8 - game\| <= (n + 2) ulp of R11G11B10 at the game value's binade, n = the pixel's lights with a non-zero term (max printed by n); `g_vpos_texel_offset` 0.25; b12 bound with the share before the callback (view_share's command-wide callback runs before the host's shader-hash one) | lit >= 10 % of the rect, slm and skinlm each >= 1 %; >= 100 SSAO values under lit slm pixels |
 | W3b | frame 1 lit (fake helper); frame 2 asks, the helper lights nothing; frame 3 lit; frame 4 does not ask; over a base of 0.25 | frames 2 and 4 change no pixel | frame 1 lights >= 10 % |
 | checks | one bad input each at an asked frame: an sRGB view at t1, no view at t2, a 2-mip channel, a 2-slice / 4x MSAA / D32 depth-stencil, render size 0 | no pack, the request with flags 0, `checks_ok` false, 1 failure, the log names that check | each case's input made (else setup fails) |
@@ -46,6 +51,8 @@ when every gate passes and every control fails.
 | M20 | the test host binds no b12 before the callback (view_share's bind left out): fails exactly as M7, which proves the composite takes its share from b12 (that b12 holds the slm draw's share in the game is command_action's order, command-wide callbacks first) | W3 50 %, as M4 |
 | M2 | torch_di.hpp: the 8-bit UNORM view test removed | checks: an sRGB view at t1 |
 | M28 | torch_di.hpp: the depth-stencil's ArraySize test removed | checks: a 2-slice depth-stencil (the copy's view then fails: the log names the wrong check) |
+| M29 | torch_di.hpp: the test that the offered copy was made from the bound depth-stencil removed | game copy |
+| M30 | torch_di.hpp: the offered copy's width test removed | game copy |
 | M21 | torch_di.hpp: the compute UAV not put back | state |
 | M22 | torch_di.hpp: the pack's rect uploaded only once | size |
 | M23 | torch_di.hpp: the main-view test removed | guards |

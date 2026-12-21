@@ -7,11 +7,11 @@
 
 // Path-Traced Torch Light (PT DI's add-on half, designs d_s8_1205.md Rev 3 sections 3.2-3.6): at the frame's first
 // main-view point-light draw (pre), after the game's decals wrote the G-buffer's channels 1-3 for the last time, the
-// add-on copies that draw's live depth-stencil (its own copy: the stencil the lights test, at the same instant), clears
-// both DI textures, packs the light surface from the draw's own channel views and the copy's stencil
-// (rt_light_surface), sends the DI request (the helper's RTXDI passes write the DI textures), then adds the DI light
-// into the game's point-light accumulation at the first main-view slm draw (rt_di_composite). Everything it binds is put
-// back after.
+// add-on clears both DI textures, packs the light surface from the draw's own channel views and the stencil the lights
+// test (rt_light_surface: the game's own depth-stencil copy where the host proves it, LightDraw::stencil_copy, else a
+// copy of the add-on's made there), sends the DI request (the helper's RTXDI passes write the DI textures), then adds
+// the DI light into the game's point-light accumulation at the first main-view slm draw (rt_di_composite). Everything it
+// binds is put back after.
 // The core below holds no ReShade or command_action type, so test\tw_torch_di runs this code itself: the host's light
 // draw callback (rt_scene / addon wiring, S8's host half) passes each light draw in with the bridge's DI request
 // (`request_di`), and asks AskRefusal before each scene request.
@@ -75,6 +75,12 @@ struct LightDraw {
   bool asked = false;  // this frame's scene request carried RT_DI_LIGHTS
   uint32_t render_width = 0;
   uint32_t render_height = 0;
+  // [OURS: this D3D11 game keeps its light model in the stencil; RTXDI's surface comes from the renderer's own G-buffer]
+  // The game's own copy of a depth-stencil this frame, made after its last stencil write before the lights (the host's
+  // proof: the ambient occlusion pass reads it as the scene's depth), and the resource it was copied from (compared
+  // only). The pack reads its stencil where that resource is this draw's depth-stencil: no copy of our own then.
+  ID3D11Resource* stencil_copy = nullptr;
+  const ID3D11Resource* stencil_copy_of = nullptr;
 };
 
 // Why a frame asks no DI (the host's own reasons, the row, Ray Reconstruction and the set, come first).
@@ -103,6 +109,10 @@ struct State {
   ComPtr<ID3D11Texture2D> own_copy;
   ComPtr<ID3D11ShaderResourceView> own_stencil;
   D3D11_TEXTURE2D_DESC copied_desc = {};
+  // The game's own copy as last offered (LightDraw::stencil_copy) and its stencil view (null: it does not fit, the own
+  // copy serves).
+  ComPtr<ID3D11Resource> game_copy;
+  ComPtr<ID3D11ShaderResourceView> game_stencil;
   bool checks_ok = false;  // the last main-view first light draw's checks
   uint64_t light_frame = NO_FRAME;
   uint64_t lowdef_frame = NO_FRAME;
@@ -190,12 +200,12 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
       }
       ComPtr<ID3D11DepthStencilView> depth_stencil_view;
       context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
+      ComPtr<ID3D11Resource> depth_resource;
       ComPtr<ID3D11Texture2D> depth_stencil;
       D3D11_TEXTURE2D_DESC live_desc = {};
       if (depth_stencil_view != nullptr) {
-        ComPtr<ID3D11Resource> resource;
-        depth_stencil_view->GetResource(resource.GetAddressOf());
-        if (SUCCEEDED(resource.As(&depth_stencil))) {
+        depth_stencil_view->GetResource(depth_resource.GetAddressOf());
+        if (SUCCEEDED(depth_resource.As(&depth_stencil))) {
           depth_stencil->GetDesc(&live_desc);
         }
       }
@@ -229,9 +239,32 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           failed_check = "channel views";
         }
       }
-      // The own copy: the live desc with shader-resource binding only (no depth-stencil bind: a copy's destination may
-      // not be one, D3D11.3 5.6.3), as screen_space_shadows' MakeDepthCopy; its stencil plane's view.
-      if (failed_check == nullptr && std::memcmp(&state->copied_desc, &live_desc, sizeof(live_desc)) != 0) {
+      constexpr D3D11_SHADER_RESOURCE_VIEW_DESC STENCIL_VIEW = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT,
+                                                                .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                                .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
+      // The game's own copy: of this very depth-stencil, a shader resource of its size and format (D3D11.3 5.6.3's
+      // CopyResource needs both the same: any other texture is not that copy).
+      const bool offered = failed_check == nullptr && draw.stencil_copy != nullptr && draw.stencil_copy_of == depth_resource.Get();
+      if (offered && state->game_copy.Get() != draw.stencil_copy) {
+        state->game_copy = draw.stencil_copy;
+        state->game_stencil.Reset();
+        ComPtr<ID3D11Texture2D> copy;
+        D3D11_TEXTURE2D_DESC copy_desc = {};
+        if (SUCCEEDED(state->game_copy.As(&copy))) {
+          copy->GetDesc(&copy_desc);
+        }
+        if (copy_desc.Format == live_desc.Format && copy_desc.Width == live_desc.Width && copy_desc.Height == live_desc.Height
+            && copy_desc.ArraySize == 1 && copy_desc.SampleDesc.Count == 1 && (copy_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0u) {
+          device->CreateShaderResourceView(copy.Get(), &STENCIL_VIEW, state->game_stencil.ReleaseAndGetAddressOf());
+        }
+        renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light reads the stencil from ",
+                              ((state->game_stencil != nullptr) ? "the game's own depth copy." : "its own depth copy (the game's does not fit)."));
+      }
+      const bool from_game = offered && state->game_stencil != nullptr;
+      // Else the own copy: the live desc with shader-resource binding only (no depth-stencil bind: a copy's destination
+      // may not be one, D3D11.3 5.6.3), as screen_space_shadows' MakeDepthCopy; its stencil plane's view.
+      if (failed_check == nullptr && !from_game
+          && std::memcmp(&state->copied_desc, &live_desc, sizeof(live_desc)) != 0) {
         state->copied_desc = live_desc;
         state->own_copy.Reset();
         state->own_stencil.Reset();
@@ -240,12 +273,9 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
         copy_desc.CPUAccessFlags = 0;
         copy_desc.MiscFlags = 0;
         copy_desc.Usage = D3D11_USAGE_DEFAULT;
-        const D3D11_SHADER_RESOURCE_VIEW_DESC stencil_desc = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT,
-                                                              .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-                                                              .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
         HRESULT created = device->CreateTexture2D(&copy_desc, nullptr, state->own_copy.GetAddressOf());
         if (SUCCEEDED(created)) {
-          created = device->CreateShaderResourceView(state->own_copy.Get(), &stencil_desc, state->own_stencil.GetAddressOf());
+          created = device->CreateShaderResourceView(state->own_copy.Get(), &STENCIL_VIEW, state->own_stencil.GetAddressOf());
         }
         if (FAILED(created)) {
           state->own_copy.Reset();
@@ -258,7 +288,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           }
         }
       }
-      if (failed_check == nullptr && state->own_stencil == nullptr) {
+      if (failed_check == nullptr && !from_game && state->own_stencil == nullptr) {
         failed_check = "depth-stencil copy";
       }
       state->checks_ok = (failed_check == nullptr);
@@ -273,7 +303,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
         // The light surface may be null (dlaa_bridge Prepare's RENODX_TW_DI_NO_SURFACE test switch: the pack writes
         // nothing, the helper runs no DI).
         assert(set.di_light_uavs[0] != nullptr && set.di_light_uavs[1] != nullptr);
-        if (state->checks_ok) {
+        if (state->checks_ok && !from_game) {
           const auto copy_mark = mark_pass("rt_di_depth_copy");
           context->CopyResource(state->own_copy.Get(), depth_stencil.Get());
         }
@@ -298,7 +328,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           context->CSGetConstantBuffers(0, 1, game_constants.GetAddressOf());
 
           const std::array<ID3D11ShaderResourceView*, 4> inputs = {channel_views[0].Get(), channel_views[1].Get(),
-                                                                   channel_views[2].Get(), state->own_stencil.Get()};
+                                                                   channel_views[2].Get(), (from_game ? state->game_stencil : state->own_stencil).Get()};
           context->CSSetShader(objects.pack.Get(), nullptr, 0);
           context->CSSetConstantBuffers(0, 1, objects.pack_constants.GetAddressOf());
           context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());

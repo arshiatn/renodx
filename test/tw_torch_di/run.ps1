@@ -105,7 +105,9 @@ $coreMutants = @(
   @{ N = 24; Anchor = 'if (state->composited_frame == draw.frame) return;'; Edit = '' },
   @{ N = 25; Anchor = 'if (state->light_frame != draw.frame) {'; Edit = 'if (true) {' },
   @{ N = 26; Anchor = 'if (std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) == SLM_HIGHDEF_SHADERS.end()) return;'; Edit = '' },
-  @{ N = 28; Anchor = '|| live_desc.ArraySize != 1 || live_desc.Width'; Edit = '|| live_desc.Width' }
+  @{ N = 28; Anchor = '|| live_desc.ArraySize != 1 || live_desc.Width'; Edit = '|| live_desc.Width' },
+  @{ N = 29; Anchor = ' && draw.stencil_copy_of == depth_resource.Get()'; Edit = '' },
+  @{ N = 30; Anchor = ' && copy_desc.Width == live_desc.Width'; Edit = '' }
 )
 foreach ($mutant in $coreMutants) {
   $text = Edit-Once $core $mutant.Anchor $mutant.Edit "M$($mutant.N)"

@@ -13,6 +13,8 @@
 //   W-S1    the pack: random BGRA8 channels 1-3 (0 and 255 included) and a random 8-bit stencil in an R24G8 depth-stencil
 //           bound as the game's (read-only depth DSV, its depth plane at t3); every packed word = the CPU's, outside the
 //           render rect untouched; render rects 3840 x 2160 and 2560 x 1440.
+//   game copy  the game's own copy of the bound depth-stencil offered: its stencil packed, no copy of our own; a copy of
+//           another resource or of another size: the own copy.
 //   W3      pack -> a stand-in for the helper's DI (di_probe.hlsl: TwPointLight per light, V 1, the light's centre, SSAO 1,
 //           DiStore's rounding) -> the composite, against the game's slm and skinlm shaders (the dump's 0x6426B042 /
 //           0x90981DA1) drawn with the same stencil, instanced, added: |S8 - game| <= (n + 2) ulp of R11G11B10 at the
@@ -81,6 +83,8 @@
 #include "torch_di_m25.hpp"
 #include "torch_di_m26.hpp"
 #include "torch_di_m28.hpp"
+#include "torch_di_m29.hpp"
+#include "torch_di_m30.hpp"
 #include "torch_di_m6.hpp"
 #include "torch_di_m8.hpp"
 
@@ -117,6 +121,8 @@ constexpr uint32_t SHADOWED_SLM_HASH = 0x593989DE;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
+// The core's own passes since the last clear (its `mark_pass` names).
+std::string marks;
 
 // torch_di.hpp and its mutants (run.ps1's renamed copies): the same calls on each one's own types.
 #define TORCH_DI_CORE(Name, ns)                                                                                  \
@@ -129,7 +135,10 @@ ComPtr<ID3D11DeviceContext> context;
     }                                                                                                            \
     template <typename RequestDi>                                                                                \
     static void Draw(State* state, const LightDraw& draw, const SetViews& views, const RequestDi& request_di) { \
-      twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di, [](const char*) { return 0; });    \
+      twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di, [](const char* name) {             \
+        marks += std::string(name) + " ";                                                                        \
+        return 0;                                                                                                \
+      });                                                                                                        \
     }                                                                                                            \
   };
 TORCH_DI_CORE(Real, torch_di)
@@ -143,6 +152,8 @@ TORCH_DI_CORE(M24, torch_di_m24)
 TORCH_DI_CORE(M25, torch_di_m25)
 TORCH_DI_CORE(M26, torch_di_m26)
 TORCH_DI_CORE(M28, torch_di_m28)
+TORCH_DI_CORE(M29, torch_di_m29)
+TORCH_DI_CORE(M30, torch_di_m30)
 TORCH_DI_CORE(M6, torch_di_m6)
 TORCH_DI_CORE(M8, torch_di_m8)
 TORCH_DI_CORE(M13, torch_di_m13)
@@ -857,6 +868,53 @@ int main(int argc, char** argv) {
     control("M1 the stencil view on the depth plane (W-S1)", !m1, m1_text);
     const auto [m3, m3_text] = judge(RunPass<Real>(scene, W, H, false, shader_swap(__rt_light_surface_m3, true), no_helper), W, H);
     control("M3 the channels packed BGRA (W-S1)", !m3, m3_text);
+
+    // game copy: one State; the game's own copy of the bound depth-stencil (no copy of our own), one of another
+    // resource (other stencils in it), the good one again, one of half the width: always the bound one's stencils.
+    std::vector<uint32_t> other_words = scene.depth_words;
+    std::ranges::rotate(other_words, other_words.begin() + 1);
+    const auto game_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
+    const auto other_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, other_words.data(), W * 4);
+    const auto half_copy = MakeTexture(W / 2, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, scene.depth_words.data(), W * 4);
+    if (game_copy == nullptr || other_copy == nullptr || half_copy == nullptr) return setup_failed("the game copy gate's textures");
+    context->CopyResource(game_copy.Get(), scene.depth_stencil.Get());
+    struct Offer {
+      const char* name;
+      ID3D11Resource* copy;
+      const ID3D11Resource* copy_of;
+      bool own_copy;
+    };
+    const ID3D11Resource* bound_depth = scene.depth_stencil.Get();
+    const std::array<Offer, 4> offers = {{{"the game's", game_copy.Get(), bound_depth, false},
+                                          {"another resource's", other_copy.Get(), other_copy.Get(), true},
+                                          {"the game's again", game_copy.Get(), bound_depth, false},
+                                          {"half the width", half_copy.Get(), bound_depth, true}}};
+    const auto game_copy_case = [&]<typename Core>(Core) {
+      typename Core::State state;
+      BindLightDraw(scene, false, false, W, H);
+      const auto views = Views<Core>();
+      bool right = true;
+      std::string text;
+      for (uint64_t f = 0; f < offers.size(); ++f) {
+        const Offer& offer = offers[f];
+        ClearSurface();
+        marks.clear();
+        Core::Draw(&state, {.shader_hash = SKIN_HASH, .frame = f, .main_view = true, .asked = true, .render_width = W,
+                            .render_height = H, .stencil_copy = offer.copy, .stencil_copy_of = offer.copy_of},
+                   views, no_helper);
+        const bool own_copy = marks.find("rt_di_depth_copy") != std::string::npos;
+        const PackCheck check = CheckPack(scene, ReadBack(pipeline.surface.Get()), W, H);
+        right = right && check.wrong == 0 && own_copy == offer.own_copy && state.checks_ok;
+        text += Format("%s: %zu wrong words, own copy %d (want %d); ", offer.name, check.wrong, own_copy ? 1 : 0, offer.own_copy ? 1 : 0);
+      }
+      return std::pair{right, text};
+    };
+    const auto [game_copy_right, game_copy_text] = game_copy_case(Real{});
+    gate("game copy: its stencil read, no copy of our own; any other copy refused", game_copy_right, game_copy_text);
+    const auto [m29, m29_text] = game_copy_case(M29{});
+    control("M29 no test of the copy's source (game copy)", !m29, m29_text);
+    const auto [m30, m30_text] = game_copy_case(M30{});
+    control("M30 no test of the copy's width (game copy)", !m30, m30_text);
   }
 
   // W3: pack -> the helper stand-in -> the composite against the game's two shaders.
