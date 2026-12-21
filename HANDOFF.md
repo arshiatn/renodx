@@ -1241,6 +1241,7 @@
 - [x] 12-21 23:4x: R-203: Fresh check: the copy's place is right in all 486 traces; three changes first (another particle draw comes earlier in 60 of them; NVIDIA leaves out every see-through layer and keeps the sky; the old 2.5 % brightness test compared two different pictures). Revision 2 started, NVIDIA's form as default. Owner: coord.
 - [x] 12-21 23:4x: R-1590: Design refresh done: in this game's D3D11 one thread must still start every draw, so graphics-card soldier lists would be between 2.8 ms faster and 0.3 ms slower after R-2529 + R-2528, for a lot of work: PARKED until the final ride shows whether it is still needed. R-892 (grass, 0.35 ms) holds; R-842 only with the loader's author. Owner: coord.
 - [x] 12-21 23:4x: R-2397: Both blind reviews: the cause and the numbers hold (today's soldier motion costs about 11 ms in the heavy frame), code can not start yet: bones are re-packed inside the pass, a mark clashes with another one, some motion would still be missing. New: NVIDIA's own D3D11 way to number triangles measured fast (2.0 ms against 5.7). Revision 2 started. Owner: coord.
+- [x] 12-21 23:4x: R-1864: Disk D: done: 215.7 GB of identical copies are now links to one read-only original each, nothing lost, checked by hash. The older recordings on the delete list stay for now: the space is enough and two of them are in use. Disk C: still running. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
