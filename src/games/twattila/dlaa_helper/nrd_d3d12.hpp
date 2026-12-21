@@ -76,23 +76,33 @@ class NrdFrameClock {
 // takes 0.33 s; 0.5 s is also the library's default (NRDSettings.h:215).
 static constexpr float NRD_ACCUMULATION_SECONDS = 0.5f;  // :29
 static constexpr uint32_t NRD_MAX_FRAMES = 60;           // :38
+// The antilag's luminance sigma where one pixel of four is traced (Quarter rates, the Light Bounce's coarser grids) [NV: NRD
+// README.md:930 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
+// rate]. [OURS: the number: NVIDIA's own larger one, NRDSettings.h's "old default was 4.0"; the library's is 2.]
+static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
 
 // REBLUR's for the Light Bounce and the reflections (:605-614, :2200-2221). `units_per_metre`: the campaign's world unit is
-// 25 m; must equal the front's parameters (rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS).
-inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre) {
+// 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
+// parameters (rt_scene.hlsli ReblurHitDistanceParameters). `quarter`: one pixel of four, or fewer, is traced.
+// [OURS: checkerboardMode stays OFF, where the sample's default is WHITE (:280, :607, RESOLUTION_HALF): every texel handed
+// to NRD holds its own traced value, there is no checkerboard to fill in.]
+inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter) {
   const uint32_t frames = std::min({std::max(nrd::GetMaxAccumulatedFrameNum(NRD_ACCUMULATION_SECONDS, fps), 1u), frames_since_reset, NRD_MAX_FRAMES});
   return {
       .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
+      .antilagSettings = {.luminanceSigmaScale = quarter ? NRD_QUARTER_SIGMA_SCALE : nrd::ReblurAntilagSettings{}.luminanceSigmaScale},
       .maxAccumulatedFrameNum = frames,
       .maxFastAccumulatedFrameNum = frames / 5,
       .maxStabilizedFrameNum = frames,
       .fastHistoryClampingSigmaScale = 1.5f,
+      .minMaterialForDiffuse = 0.f,   // MATERIAL_ID_DEFAULT, _METAL (:608-609); rt_nrd_front.hlsl packs material 0 everywhere
+      .minMaterialForSpecular = 1.f,
   };
 }
 
 // REBLUR's for the occlusion signals (AO, specular occlusion): "cleaner by the definition" (:616-624).
-inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since_reset, float units_per_metre) {
-  nrd::ReblurSettings settings = NrdRadianceSettings(fps, frames_since_reset, units_per_metre);
+inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter) {
+  nrd::ReblurSettings settings = NrdRadianceSettings(fps, frames_since_reset, units_per_metre, quarter);
   settings.historyFixFrameNum = 2;
   settings.fastHistoryClampingSigmaScale = 1.1f;
   settings.minBlurRadius = 5.f;
@@ -101,6 +111,7 @@ inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since
 }
 
 // SIGMA's (:2215-2217, :4204-4206); its history is not held back after a reset. `toward_sun`: world space.
+// [OURS: checkerboardMode stays OFF (:4207: WHITE by default): every pixel's sun ray is traced.]
 inline nrd::SigmaSettings NrdShadowSettings(float fps, const std::array<float, 3>& toward_sun) {
   return {
       .lightDirection = {toward_sun[0], toward_sun[1], toward_sun[2]},
@@ -296,8 +307,11 @@ class Nrd12 {
     const std::array<float, 2> jitter = {std::clamp(-x_shear * 0.5f * static_cast<float>(width), -0.5f, 0.5f),
                                          std::clamp(y_shear * 0.5f * static_cast<float>(height), -0.5f, 0.5f)};
     // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
-    // pixelUv + mv.xy", .z 0 for 2D screen-space motion]: the caller's pixels over the rect. Without it, zero world-space
-    // motion [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
+    // pixelUv + mv.xy"; NRDSample.cpp:3927-3928]: the caller's pixels over the rect. Without it, zero world-space motion
+    // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
+    // [OURS: z 0, 2D motion, where the sample's is 2.5D (MV_25D, :281, :3929): the add-ons' motion holds no view depth's
+    // change yet; it comes with the motion lane (R-2381). NRD README.md:884: 2D motion "can lead to massive history reset on
+    // moving objects".]
     const bool screen_space = screen_motion != nullptr;
 #if defined(CONTROL_NRD_MOTION_UNSCALED)
     // CONTROL (tests only, R-1022's A/B): the pixels taken as uv.
@@ -322,6 +336,9 @@ class Nrd12 {
     common.rectSizePrev[0] = static_cast<uint16_t>(first ? width : last_width_);
     common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
     common.denoisingRange = denoising_range;
+    common.disocclusionThresholdAlternate = 0.1f;  // :3945, hair's: no pixel is marked as a strand
+    // [OURS: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (:3953): its confidence is made of
+    // SHaRC's gradient, which the helper does not have yet (R-2380).]
     common.frameIndex = frame_index_;
     common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
@@ -473,7 +490,9 @@ class Nrd12 {
   static constexpr float STEADY_FRAME_MS = 16.66f;
   float fixed_frame_ms = 0.f;
   // World units: the view depth from which a pixel is no surface (the sky's, rt_nrd_front.hlsl SKY_VIEW_Z, is past it).
-  // The caller's, 4 x its scene's radius [NV: NRDSample.cpp:402-404, :3943]; until it says one, past every surface.
+  // [OURS: no caller sets it: past every surface, where the sample's is 4 x its scene's radius (NRDSample.cpp:402-404, :3943).
+  // NRD's shaders ask it only whether a pixel is a surface; the screen shows surfaces that no ray tracing scene here holds,
+  // and by that scene's radius those would count as sky.]
   float denoising_range = 1.0000831e6f;
 
 #if __has_include("rt_recorder_build.h")
@@ -499,9 +518,9 @@ class Nrd12 {
   }
   void Restore(const Kept& kept) {
     frame_index_ = kept.frame_index;
-    // Its frames so far: at most this many since its last reset (a recording's fields hold no more; they stay as they are
-    // so that the older recordings still fit).
-    frames_since_reset_ = kept.frame_index;
+    // At most this many frames since its last reset: its frames after the first (a recording's fields hold no more; they
+    // stay as they are so that the older recordings still fit).
+    frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;
     last_frame_ = kept.last_frame;
     last_width_ = kept.last_width;
     last_height_ = kept.last_height;

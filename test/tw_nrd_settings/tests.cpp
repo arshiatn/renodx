@@ -1,19 +1,20 @@
 // NRD's settings from the helper (dlaa_helper/nrd_d3d12.hpp) against NVIDIA's NRD-Sample (NRDSample.cpp, its sandbox branch
 // 515d0d5, unreleased; :lines below are that file's): what Nrd12 and the settings functions hand NRD, read back in stubs
-// of NRD's own functions (no NRD.lib). The literals are the sample's, worked out by hand from its lines, not the header's.
+// of NRD's own functions (no NRD.lib). Every field of the four structs is compared with a struct filled as the sample's lines
+// fill it (from the library's defaults, the literals worked out by hand from its lines, not the header's): FIELDS lists them,
+// so a field NRD adds stops the build.
+// The helper's own departures are said where they are filled in below: 2D motion, no checkerboard, no history confidence, the
+// denoising range (each [OURS] in nrd_d3d12.hpp).
 // 1. CommonSettings, a row each, over a moving, turned camera with a jittered projection. The jitter's sign and unit come
 //    from the projection: a point's pixel with the jitter and without ([NV: NRDSettings.h:124 "sampleUv = pixelUv +
-//    cameraJitter"]: the jittered picture shows at pixel p what lies at p + cameraJitter).
+//    cameraJitter"]: the jittered picture shows at pixel p what lies at p + cameraJitter). Also the first frame, without a
+//    motion texture, and a play-back's denoiser after Restore against the one it was saved from.
 // 2. REBLUR's (radiance, occlusion) and SIGMA's settings at 30 / 60 / 121 / 240 fps, on the reset frame and 1, 3, 10 and
-//    100 frames after it, the frame rate through NrdFrameClock.
+//    100 frames after it, at a metre of 1 and of 1 / 25 unit, whole and quarter rate, the frame rate through NrdFrameClock.
 // 3. The frame clock against NRIFramework's formula, and what a reset is: the first frame, `restart`, a skipped frame, a
 //    second call in one frame; not a new rect size.
 // Prints a FAIL line with the row's name for each row that differs. run.ps1 also builds this against one changed copy of
 // the header a row (its mutants), where that row must fail.
-// Three of the sample's settings are left at the library's values, without any effect here: disocclusionThresholdAlternate
-// (:3945, for its hair: strandMaterialID stays 999 and no threshold mix is bound) and minMaterialForDiffuse /
-// minMaterialForSpecular (:608-609: rt_nrd_front.hlsl packs material 0 everywhere).
-// isHistoryConfidenceAvailable (:3953) follows with the gradient passes (R-2378 item 9).
 #include <windows.h>
 
 #include <d3d12.h>
@@ -25,9 +26,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
+#include <tuple>
+#include <type_traits>
+#include <vector>
 
 #include "nrd_d3d12.hpp"
 
@@ -50,6 +56,49 @@ std::set<std::string> failed;
 void Expect(const std::string& row, double value, double expected, double tolerance = 0.0) {
   if (std::abs(value - expected) <= tolerance) return;
   if (failed.insert(row).second) std::printf("FAIL %s: %.9g, NRD-Sample's %.9g\n", row.c_str(), value, expected);
+}
+
+// Every field of `type`, in its order: a structured binding, which does not compile when one is missing.
+#define FIELDS(type, ...)                       \
+  auto Fields(const type& settings) {           \
+    const auto& [__VA_ARGS__] = settings;       \
+    return std::tie(__VA_ARGS__);               \
+  }                                             \
+  std::string Names(const type& /*settings*/) { \
+    return #__VA_ARGS__;                        \
+  }
+FIELDS(nrd::CommonSettings, viewToClipMatrix, viewToClipMatrixPrev, worldToViewMatrix, worldToViewMatrixPrev, worldPrevToWorldMatrix, motionVectorScale,
+       motionVectorBias, cameraJitter, cameraJitterPrev, resourceSize, resourceSizePrev, rectSize, rectSizePrev, viewZScale, timeDeltaBetweenFrames, denoisingRange,
+       disocclusionThreshold, disocclusionThresholdAlternate, cameraAttachedReflectionMaterialID, strandMaterialID, historyFixAlternatePixelStrideMaterialID,
+       strandThickness, splitScreen, printfAt, debug, inputRectOrigin, outputRectOrigin, frameIndex, accumulationMode, isMotionVectorInWorldSpace,
+       isHistoryConfidenceAvailable, isDisocclusionThresholdMixAvailable, enableValidation)
+FIELDS(nrd::ReblurHitDistanceParameters, A, B, C)
+FIELDS(nrd::ReblurAntilagSettings, luminanceSigmaScale, luminanceSensitivity)
+FIELDS(nrd::ReblurResponsiveAccumulationSettings, roughnessThreshold, minAccumulatedFrameNum)
+FIELDS(nrd::ReblurConvergenceSettings, s, b, p)
+FIELDS(nrd::ReblurSettings, hitDistanceParameters, antilagSettings, responsiveAccumulationSettings, convergenceSettings, maxAccumulatedFrameNum,
+       maxFastAccumulatedFrameNum, maxStabilizedFrameNum, historyFixFrameNum, historyFixBasePixelStride, historyFixAlternatePixelStride, fastHistoryClampingSigmaScale,
+       diffusePrepassBlurRadius, specularPrepassBlurRadius, minHitDistanceWeight, minBlurRadius, maxBlurRadius, lobeAngleFraction, roughnessFraction,
+       planeDistanceSensitivity, fireflySuppressorMinRelativeScale, minMaterialForDiffuse, minMaterialForSpecular, checkerboardMode, hitDistanceReconstructionMode,
+       enableAntiFirefly, usePrepassOnlyForSpecularMotionEstimation, returnHistoryLengthInsteadOfOcclusion)
+FIELDS(nrd::SigmaSettings, lightDirection, planeDistanceSensitivity, maxStabilizedFrameNum, checkerboardMode)
+
+// Every field equal, bit for bit; a row a field: `row`.<its name>.
+template <typename T>
+void ExpectSame(const std::string& row, const T& given, const T& expected) {
+  if constexpr (std::is_array_v<T>) {
+    for (size_t index = 0; index < std::extent_v<T>; ++index) Expect(row, given[index], expected[index]);
+  } else if constexpr (std::is_class_v<T>) {
+    std::istringstream names(Names(given));
+    const auto next = [&] {
+      std::string name;
+      std::getline(names >> std::ws, name, ',');
+      return row + "." + name;
+    };
+    std::apply([&](const auto&... values) { std::apply([&](const auto&... wanted) { (ExpectSame(next(), values, wanted), ...); }, Fields(expected)); }, Fields(given));
+  } else {
+    Expect(row, static_cast<double>(given), static_cast<double>(expected));
+  }
 }
 
 }  // namespace
@@ -183,6 +232,38 @@ bool Setup(Helper* helper) {
                                                               IID_PPV_ARGS(helper->motion.GetAddressOf())));
 }
 
+// The sample's CommonSettings (:3922-3965) at its first frame, for the rect of a target; the cameras' own fields as `given`
+// has them (TestCommon proves those from the projections).
+nrd::CommonSettings SampleCommon(const nrd::CommonSettings& given) {
+  nrd::CommonSettings expected = {};
+  std::memcpy(expected.viewToClipMatrix, given.viewToClipMatrix, sizeof(expected.viewToClipMatrix));                 // :3923
+  std::memcpy(expected.viewToClipMatrixPrev, given.viewToClipMatrix, sizeof(expected.viewToClipMatrixPrev));         // :3924
+  std::memcpy(expected.worldToViewMatrix, given.worldToViewMatrix, sizeof(expected.worldToViewMatrix));              // :3925
+  std::memcpy(expected.worldToViewMatrixPrev, given.worldToViewMatrix, sizeof(expected.worldToViewMatrixPrev));      // :3926
+  expected.motionVectorScale[0] = 1.f / RECT_WIDTH;   // :3927
+  expected.motionVectorScale[1] = 1.f / RECT_HEIGHT;  // :3928
+  expected.motionVectorScale[2] = 0.f;                // the helper's: 2D motion; the sample's default is 1, MV_25D (:281, :3929)
+  std::memcpy(expected.cameraJitter, given.cameraJitter, sizeof(expected.cameraJitter));      // :3930-3931
+  std::memcpy(expected.cameraJitterPrev, given.cameraJitter, sizeof(expected.cameraJitterPrev));  // :3932-3933
+  expected.resourceSize[0] = expected.resourceSizePrev[0] = TARGET_WIDTH;   // :3934, :3936
+  expected.resourceSize[1] = expected.resourceSizePrev[1] = TARGET_HEIGHT;  // :3935, :3937
+  expected.rectSize[0] = expected.rectSizePrev[0] = RECT_WIDTH;             // :3938, :3940
+  expected.rectSize[1] = expected.rectSizePrev[1] = RECT_HEIGHT;            // :3939, :3941
+  expected.viewZScale = 1.f;                                                // :3942
+  expected.denoisingRange = 2468.f;                                         // :3943: what the test sets
+  expected.disocclusionThreshold = 0.01f;                                   // :3944
+  expected.disocclusionThresholdAlternate = 0.1f;                           // :3945
+  expected.splitScreen = 0.f;                                               // :3946, `separator`'s default
+  expected.frameIndex = 0;                                                  // :3950
+  expected.accumulationMode = nrd::AccumulationMode::CLEAR_AND_RESTART;     // :3951
+  expected.isMotionVectorInWorldSpace = false;                              // :3952
+  expected.isHistoryConfidenceAvailable = false;  // the helper's, until SHaRC's gradient; the sample's is on with SHaRC (:3953)
+  expected.enableValidation = false;              // :3954
+  // strandMaterialID (:3958) stays 999 and strandThickness the library's 80e-6: the sample's 2 marks its hair, the fronts'
+  // material is 0 everywhere.
+  return expected;
+}
+
 // 1.
 bool TestCommon(const Helper& helper) {
   const std::unique_ptr<Nrd12> nrd = MakeNrd(helper);
@@ -194,7 +275,12 @@ bool TestCommon(const Helper& helper) {
   constexpr uint32_t LAST_WIDTH = 2400;
   constexpr uint32_t LAST_HEIGHT = 1350;
   if (!nrd->Run(helper.list.Get(), 0, last.registers.data(), 70, false, LAST_WIDTH, LAST_HEIGHT, &settings, helper.motion.Get())) return false;
-  const uint32_t first_index = common.frameIndex;
+  nrd::CommonSettings expected = SampleCommon(common);
+  expected.motionVectorScale[0] = 1.f / LAST_WIDTH;
+  expected.motionVectorScale[1] = 1.f / LAST_HEIGHT;
+  expected.rectSize[0] = expected.rectSizePrev[0] = LAST_WIDTH;
+  expected.rectSize[1] = expected.rectSizePrev[1] = LAST_HEIGHT;
+  ExpectSame("first", common, expected);
   if (!nrd->Run(helper.list.Get(), 0, now.registers.data(), 71, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) return false;
   const auto jitter = [&](const std::string& row, const Camera& camera, double width, double height, const float* given) {
     const std::array<double, 2> still = PixelOf(camera.still, POINT, width, height);
@@ -202,38 +288,50 @@ bool TestCommon(const Helper& helper) {
     Expect(row + "_x", given[0], still[0] - jittered[0], 2e-3);
     Expect(row + "_y", given[1], still[1] - jittered[1], 2e-3);
   };
-  jitter("cameraJitter", now, RECT_WIDTH, RECT_HEIGHT, common.cameraJitter);                  // :3930-3931
-  jitter("cameraJitterPrev", last, LAST_WIDTH, LAST_HEIGHT, common.cameraJitterPrev);  // :3932-3933
+  jitter("cameraJitter", now, RECT_WIDTH, RECT_HEIGHT, common.cameraJitter);
+  jitter("cameraJitterPrev", last, LAST_WIDTH, LAST_HEIGHT, common.cameraJitterPrev);
   const auto matrices = [&](const std::string& row, const Camera& camera, const float* to_view, const float* to_clip) {
-    const std::array<double, 4> expected = ClipOf(camera.still, POINT);
+    const std::array<double, 4> wanted = ClipOf(camera.still, POINT);
     const std::array<double, 4> clip = Through(to_view, to_clip, POINT);
-    for (size_t axis = 0; axis < 4; ++axis) Expect(row, clip[axis], expected[axis], 1e-3);
+    for (size_t axis = 0; axis < 4; ++axis) Expect(row, clip[axis], wanted[axis], 1e-3);
   };
-  matrices("matrices", now, common.worldToViewMatrix, common.viewToClipMatrix);               // :3923, :3925
-  matrices("matricesPrev", last, common.worldToViewMatrixPrev, common.viewToClipMatrixPrev);  // :3924, :3926
-  Expect("motionVectorScale", common.motionVectorScale[0], 1.0 / RECT_WIDTH, 1e-9);           // :3927
-  Expect("motionVectorScale", common.motionVectorScale[1], 1.0 / RECT_HEIGHT, 1e-9);          // :3928
-  Expect("motionVectorScale", common.motionVectorScale[2], 0.0);                              // :3929 (MV_2D)
-  Expect("isMotionVectorInWorldSpace", common.isMotionVectorInWorldSpace ? 1 : 0, 0);         // :3952
-  Expect("resourceSize", common.resourceSize[0], TARGET_WIDTH);                               // :3934-3935
-  Expect("resourceSize", common.resourceSize[1], TARGET_HEIGHT);
-  Expect("resourceSizePrev", common.resourceSizePrev[0], TARGET_WIDTH);  // :3936-3937
-  Expect("resourceSizePrev", common.resourceSizePrev[1], TARGET_HEIGHT);
-  Expect("rectSize", common.rectSize[0], RECT_WIDTH);  // :3938-3939
-  Expect("rectSize", common.rectSize[1], RECT_HEIGHT);
-  Expect("rectSizePrev", common.rectSizePrev[0], LAST_WIDTH);  // :3940-3941
-  Expect("rectSizePrev", common.rectSizePrev[1], LAST_HEIGHT);
-  Expect("viewZScale", common.viewZScale, 1.0);                                      // :3942
-  Expect("denoisingRange", common.denoisingRange, 2468.0);                           // :3943, the caller's
-  Expect("disocclusionThreshold", common.disocclusionThreshold, 0.01, 1e-9);         // :3944
-  Expect("strandMaterialID", common.strandMaterialID, 999.0);                        // no hair: the alternate threshold rests
-  Expect("isDisocclusionThresholdMixAvailable", common.isDisocclusionThresholdMixAvailable ? 1 : 0, 0);
-  Expect("splitScreen", common.splitScreen, 0.0);                                    // :3946
-  Expect("frameIndex", common.frameIndex, first_index + 1.0);                        // :3950
-  Expect("rectSize_continues", static_cast<double>(common.accumulationMode), static_cast<double>(nrd::AccumulationMode::CONTINUE));  // :3951
-  Expect("isHistoryConfidenceAvailable", common.isHistoryConfidenceAvailable ? 1 : 0, 0);
-  Expect("enableValidation", common.enableValidation ? 1 : 0, 0);
+  matrices("matrices", now, common.worldToViewMatrix, common.viewToClipMatrix);
+  matrices("matricesPrev", last, common.worldToViewMatrixPrev, common.viewToClipMatrixPrev);
+  expected = SampleCommon(common);
+  std::memcpy(expected.viewToClipMatrixPrev, common.viewToClipMatrixPrev, sizeof(expected.viewToClipMatrixPrev));
+  std::memcpy(expected.worldToViewMatrixPrev, common.worldToViewMatrixPrev, sizeof(expected.worldToViewMatrixPrev));
+  std::memcpy(expected.cameraJitterPrev, common.cameraJitterPrev, sizeof(expected.cameraJitterPrev));
+  expected.rectSizePrev[0] = LAST_WIDTH;
+  expected.rectSizePrev[1] = LAST_HEIGHT;
+  expected.frameIndex = 1;
+  expected.accumulationMode = nrd::AccumulationMode::CONTINUE;
+  ExpectSame("common", common, expected);
   Expect("settings_reach_NRD", given_reblur.maxAccumulatedFrameNum, 17);
+
+  // Without a motion texture NRD follows the camera by the matrices alone, its IN_MV world-space motion of 0 [NV: NRD
+  // README.md:882].
+  const std::unique_ptr<Nrd12> still = MakeNrd(helper);
+  if (!still) return false;
+  if (!still->Run(helper.list.Get(), 0, now.registers.data(), 70, false, RECT_WIDTH, RECT_HEIGHT, &settings, nullptr)) return false;
+  // The helper's own, set by no caller: past every surface (the games' far planes end below 20 km), short of what
+  // rt_nrd_front.hlsl gives the sky (SKY_VIEW_Z, 1e7).
+  if (!(common.denoisingRange > 1e5f && common.denoisingRange < 1e7f)) Expect("still.denoisingRange", common.denoisingRange, 1e6);
+  expected = SampleCommon(common);
+  expected.denoisingRange = common.denoisingRange;
+  expected.motionVectorScale[0] = expected.motionVectorScale[1] = 0.f;
+  expected.isMotionVectorInWorldSpace = true;
+  ExpectSame("still", common, expected);
+
+  // A play-back's denoiser goes on as the one it was saved from.
+  if (!still->Run(helper.list.Get(), 0, last.registers.data(), 71, false, LAST_WIDTH, LAST_HEIGHT, &settings, helper.motion.Get())) return false;
+  const std::unique_ptr<Nrd12> restored = MakeNrd(helper);
+  if (!restored) return false;
+  restored->Restore(still->Saved());
+  Expect("restored_since", restored->FramesSinceReset(72, false), still->FramesSinceReset(72, false));
+  if (!still->Run(helper.list.Get(), 0, now.registers.data(), 72, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) return false;
+  const nrd::CommonSettings saved_from = common;
+  if (!restored->Run(helper.list.Get(), 0, now.registers.data(), 72, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) return false;
+  ExpectSame("restored", common, saved_from);
   return true;
 }
 
@@ -244,6 +342,30 @@ struct SampleFrames {
   uint32_t shadow = 0;  // min(uint(0.084 fps + 0.5), 7)
 };
 
+// The sample's GetDefaultReblurSettings (:605-627) with its frames of :2206-2212 and its hit distances of :3758-3759.
+nrd::ReblurSettings SampleReblur(const SampleFrames& rate, uint32_t frames_since, float units_per_metre, bool occlusion, bool quarter) {
+  nrd::ReblurSettings expected = {};
+  expected.checkerboardMode = nrd::CheckerboardMode::OFF;  // the helper's; the sample's default is WHITE (:280, :607)
+  expected.minMaterialForDiffuse = 0.f;                    // :608, MATERIAL_ID_DEFAULT
+  expected.minMaterialForSpecular = 1.f;                   // :609, MATERIAL_ID_METAL
+  expected.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::OFF;  // :610
+  const uint32_t frames = (frames_since < rate.whole) ? frames_since : rate.whole;
+  expected.maxAccumulatedFrameNum = frames;          // :2206-2209, :611
+  expected.maxFastAccumulatedFrameNum = frames / 5;  // :2210, :612
+  expected.maxStabilizedFrameNum = frames;           // :2212, :613
+  expected.fastHistoryClampingSigmaScale = 1.5f;     // :614
+  if (occlusion) {
+    expected.historyFixFrameNum = 2;                // :618
+    expected.fastHistoryClampingSigmaScale = 1.1f;  // :619
+    expected.minBlurRadius = 5.f;                   // :622
+    expected.lobeAngleFraction = 0.5f;              // :623
+  }
+  expected.hitDistanceParameters.A = 3.f * units_per_metre;  // :3759; B and C the library's (:3758)
+  // NVIDIA's advice for quarter rate (README.md:930), its number NVIDIA's old default; the sample has no such rate.
+  if (quarter) expected.antilagSettings.luminanceSigmaScale = 4.f;
+  return expected;
+}
+
 // 2.
 bool TestSettings(const Helper& helper) {
   constexpr std::array<SampleFrames, 4> RATES = {{
@@ -252,10 +374,7 @@ bool TestSettings(const Helper& helper) {
       {.delta_ms = 1000.0 / 121.0, .whole = 60, .shadow = 7},
       {.delta_ms = 1000.0 / 240.0, .whole = 60, .shadow = 7},
   }};
-  constexpr float CAMPAIGN = 1.f / 25.f;  // the campaign's world units a metre
   constexpr std::array<float, 3> TOWARD = {0.6f, 0.48f, 0.64f};
-  const nrd::ReblurSettings library = {};
-  const nrd::SigmaSettings library_sigma = {};
   const Camera camera = CameraAt(0.31f, -0.12f, {1.f, 2.f, -3.f}, {0.f, 0.f});
   for (const SampleFrames& rate : RATES) {
     const std::unique_ptr<Nrd12> nrd = MakeNrd(helper);
@@ -268,49 +387,26 @@ bool TestSettings(const Helper& helper) {
     for (uint32_t since = 0; since <= 100; ++since, ++frame) {
       const uint32_t counted = nrd->FramesSinceReset(frame, false);
       Expect("frames_since_reset", counted, since);
-      const nrd::ReblurSettings radiance = twattila::dlaa_helper::NrdRadianceSettings(fps, counted, 1.f);
-      const nrd::ReblurSettings occlusion = twattila::dlaa_helper::NrdOcclusionSettings(fps, counted, CAMPAIGN);
-      const nrd::SigmaSettings shadow = twattila::dlaa_helper::NrdShadowSettings(fps, TOWARD);
-      if (!nrd->Run(helper.list.Get(), 0, camera.registers.data(), frame, false, RECT_WIDTH, RECT_HEIGHT, &radiance, nullptr)) return false;
+      const nrd::ReblurSettings settings = twattila::dlaa_helper::NrdRadianceSettings(fps, counted, 1.f, false);
+      if (!nrd->Run(helper.list.Get(), 0, camera.registers.data(), frame, false, RECT_WIDTH, RECT_HEIGHT, &settings, nullptr)) return false;
       if (since != 0 && since != 1 && since != 3 && since != 10 && since != 100) continue;
-      const uint32_t frames = (since < rate.whole) ? since : rate.whole;
-      for (const auto& [signal, reblur] : {std::pair<std::string, const nrd::ReblurSettings&>{"radiance", radiance}, {"occlusion", occlusion}}) {
-        Expect(signal + ".maxAccumulatedFrameNum", reblur.maxAccumulatedFrameNum, frames);           // :2206-2209
-        Expect(signal + ".maxFastAccumulatedFrameNum", reblur.maxFastAccumulatedFrameNum, frames / 5);  // :2210
-        Expect(signal + ".maxStabilizedFrameNum", reblur.maxStabilizedFrameNum, frames);             // :2212
-        Expect(signal + ".hitDistanceParameters.B", reblur.hitDistanceParameters.B, 0.1, 1e-7);      // the library's (:3758)
-        Expect(signal + ".hitDistanceParameters.C", reblur.hitDistanceParameters.C, 20.0);
-        Expect(signal + ".enableAntiFirefly", reblur.enableAntiFirefly ? 1 : 0, 1);
-        Expect(signal + ".checkerboardMode", static_cast<double>(reblur.checkerboardMode), static_cast<double>(nrd::CheckerboardMode::OFF));  // :607, full
-        Expect(signal + ".hitDistanceReconstructionMode", static_cast<double>(reblur.hitDistanceReconstructionMode),
-               static_cast<double>(nrd::HitDistanceReconstructionMode::OFF));  // :610, full
-        Expect(signal + ".library", reblur.diffusePrepassBlurRadius, library.diffusePrepassBlurRadius);
-        Expect(signal + ".library", reblur.specularPrepassBlurRadius, library.specularPrepassBlurRadius);
-        Expect(signal + ".library", reblur.maxBlurRadius, library.maxBlurRadius);
-        Expect(signal + ".library", reblur.historyFixBasePixelStride, library.historyFixBasePixelStride);
-        Expect(signal + ".library", reblur.antilagSettings.luminanceSigmaScale, library.antilagSettings.luminanceSigmaScale);
-        Expect(signal + ".library", reblur.antilagSettings.luminanceSensitivity, library.antilagSettings.luminanceSensitivity);
-        Expect(signal + ".library", reblur.planeDistanceSensitivity, library.planeDistanceSensitivity);
-        Expect(signal + ".library", reblur.roughnessFraction, library.roughnessFraction);
+      for (const float units_per_metre : {1.f, 1.f / 25.f}) {  // the campaign's world unit: 25 m
+        for (const bool quarter : {false, true}) {
+          ExpectSame("radiance", twattila::dlaa_helper::NrdRadianceSettings(fps, counted, units_per_metre, quarter),
+                     SampleReblur(rate, since, units_per_metre, false, quarter));
+          ExpectSame("occlusion", twattila::dlaa_helper::NrdOcclusionSettings(fps, counted, units_per_metre, quarter),
+                     SampleReblur(rate, since, units_per_metre, true, quarter));
+        }
       }
-      Expect("radiance.hitDistanceParameters.A", radiance.hitDistanceParameters.A, 3.0);          // :3759
-      Expect("occlusion.hitDistanceParameters.A", occlusion.hitDistanceParameters.A, 0.12, 1e-7);  // 3 m of 25 m units
-      Expect("radiance.fastHistoryClampingSigmaScale", radiance.fastHistoryClampingSigmaScale, 1.5);  // :614
-      Expect("occlusion.fastHistoryClampingSigmaScale", occlusion.fastHistoryClampingSigmaScale, 1.1, 1e-6);  // :619
-      Expect("radiance.historyFixFrameNum", radiance.historyFixFrameNum, 3);  // the library's
-      Expect("occlusion.historyFixFrameNum", occlusion.historyFixFrameNum, 2);  // :618
-      Expect("radiance.minBlurRadius", radiance.minBlurRadius, 1.0);
-      Expect("occlusion.minBlurRadius", occlusion.minBlurRadius, 5.0);  // :622
-      Expect("radiance.lobeAngleFraction", radiance.lobeAngleFraction, 0.15, 1e-7);
-      Expect("occlusion.lobeAngleFraction", occlusion.lobeAngleFraction, 0.5);  // :623
-      Expect("sigma.maxStabilizedFrameNum", shadow.maxStabilizedFrameNum, rate.shadow);  // :2215-2217, not held by a reset
-      for (size_t axis = 0; axis < 3; ++axis) Expect("sigma.lightDirection", shadow.lightDirection[axis], TOWARD[axis]);  // :4204-4206
-      Expect("sigma.planeDistanceSensitivity", shadow.planeDistanceSensitivity, library_sigma.planeDistanceSensitivity);
-      Expect("sigma.checkerboardMode", static_cast<double>(shadow.checkerboardMode), static_cast<double>(nrd::CheckerboardMode::OFF));  // :4207, full
+      nrd::SigmaSettings shadow = {};
+      for (size_t axis = 0; axis < 3; ++axis) shadow.lightDirection[axis] = TOWARD[axis];  // :4204-4206
+      shadow.maxStabilizedFrameNum = rate.shadow;             // :2215-2217, not held by a reset
+      shadow.checkerboardMode = nrd::CheckerboardMode::OFF;  // the helper's; the sample's default is WHITE (:280, :4207)
+      ExpectSame("sigma", twattila::dlaa_helper::NrdShadowSettings(fps, TOWARD), shadow);
     }
   }
   // Below 1 fps the sample still accumulates one frame (:2206's max).
-  Expect("one_frame_at_least", twattila::dlaa_helper::NrdRadianceSettings(0.5f, 100, 1.f).maxAccumulatedFrameNum, 1);
+  Expect("one_frame_at_least", twattila::dlaa_helper::NrdRadianceSettings(0.5f, 100, 1.f, false).maxAccumulatedFrameNum, 1);
   return true;
 }
 
