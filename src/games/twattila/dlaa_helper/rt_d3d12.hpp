@@ -5987,15 +5987,15 @@ class RtScene12 {
         }
         // Made at positions_ / the scale rounded up: never smaller than the grid.
         if (render_motion != nullptr && !nrd_bounce_motion_ && !nrd_bounce_motion_failed_
-            && !Texture(DXGI_FORMAT_R16G16_FLOAT, std::addressof(nrd_bounce_motion_), D3D12_RESOURCE_STATE_COMMON, std::max(shared.rt_bounce_scale, 1u))) {
+            && !Texture(render_motion->GetDesc().Format, std::addressof(nrd_bounce_motion_), D3D12_RESOURCE_STATE_COMMON, std::max(shared.rt_bounce_scale, 1u))) {
           nrd_bounce_motion_failed_ = true;
           slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (Light Bounce): no memory for its motion texture: camera motion only",
                                       slow_report_.empty() ? "" : "\n");
         }
         const std::array<ID3D12Resource*, 2> named = {(nrd_bounce_motion_ ? motion_.Get() : bounce_motion_views_[0]), nrd_bounce_motion_.Get()};
         if (named != bounce_motion_views_ && WaitFor(own_value_)) {
-          device_->CreateShaderResourceView(named[0], &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
-          device_->CreateUnorderedAccessView(named[1], nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
+          device_->CreateShaderResourceView(named[0], (named[0] != nullptr ? nullptr : &RENDER_MOTION_VIEW), Descriptor(RENDER_MOTION));
+          device_->CreateUnorderedAccessView(named[1], nullptr, (named[1] != nullptr ? nullptr : &BOUNCE_MOTION_VIEW), Descriptor(BOUNCE_MOTION));
           bounce_motion_views_ = named;
         }
         if (named == bounce_motion_views_ && named[1] != nullptr) {
@@ -8413,7 +8413,8 @@ class RtScene12 {
   static_assert(AO_HALF_RAW - CACHE_KEYS + 10 == 90 && AO_HALF_VIEW_Z - CACHE_KEYS + 10 == 94 && SPECULAR_OPEN - CACHE_KEYS + 10 == 96);
   static_assert(NRD_OCCLUSION_SIGNAL - CACHE_KEYS + 10 == 99 && RENDER_MOTION == NRD_OCCLUSION_SIGNAL + 1);
   static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1 && DESCRIPTOR_COUNT == LOBE_WEIGHT + 1);
-  // Their views (R16G16_FLOAT as rt_nrd_front.hlsl's float2; motion_ is RG16F).
+  // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F or RG32F, the
+  // add-on's Motion Vector Precision; nrd_bounce_motion_ made as it).
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RENDER_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                          .Texture2D = {.MipLevels = 1}};
@@ -14012,7 +14013,7 @@ class RtScene12 {
           // every list that may read the slot (one table for every slot), as the bounce front names it.
           ID3D12Resource* const ao_motion = NrdMotion(shared);
           if (ao_motion != nullptr && bounce_motion_views_[0] != ao_motion && WaitFor(own_value_)) {
-            device_->CreateShaderResourceView(ao_motion, &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
+            device_->CreateShaderResourceView(ao_motion, nullptr, Descriptor(RENDER_MOTION));
             bounce_motion_views_[0] = ao_motion;
           }
           const bool ao_moved = ao_motion != nullptr && bounce_motion_views_[0] == ao_motion;
@@ -17551,7 +17552,7 @@ class RtScene12 {
   // Paths (v8): last frame's colour (the DLAA input), the G-buffer guides, the reflections' outputs; the history and the
   // cache of the helper's own; the pipelines.
   ComPtr<ID3D12Resource> previous_color_;
-  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, render pixels to where each pixel was): NrdMotion
+  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F or RG32F, render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
