@@ -44,7 +44,8 @@
 // each in its own namespace, all in this one program); M3, M4, M5, M7, M9 the shader with that line edited (embedded
 // beside the add-on's); M20 this test's host: it fails exactly as M7, so the composite takes its share from b12 (in the
 // game b12 holds the slm draw's share by command_action's order, command-wide callbacks first).
-// tests.exe <repository> <the dump's cso folder>; exit 0 when every gate passes and every control fails.
+// tests.exe <repository> <the dump's cso folder> [<frame_inputs.py's folder> [<runs>]]; exit 0 when every gate passes and
+// every control fails; with <runs> the own passes of that frame are timed instead (TimeFrame), no gate runs.
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -124,6 +125,23 @@ ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 // The core's own passes since the last clear (its `mark_pass` names).
 std::string marks;
+// TimeFrame's timestamps, one before and one after each own pass in their order; null: none are taken.
+std::vector<ComPtr<ID3D11Query>>* stamps = nullptr;
+struct PassMark {
+  explicit PassMark(const char* name) {
+    marks += std::string(name) + " ";
+    Stamp();
+  }
+  ~PassMark() { Stamp(); }
+  PassMark(const PassMark&) = delete;
+  PassMark& operator=(const PassMark&) = delete;
+  static void Stamp() {
+    if (stamps == nullptr) return;
+    constexpr D3D11_QUERY_DESC DESC = {.Query = D3D11_QUERY_TIMESTAMP};
+    device->CreateQuery(&DESC, stamps->emplace_back().GetAddressOf());
+    context->End(stamps->back().Get());
+  }
+};
 
 // torch_di.hpp and its mutants (run.ps1's renamed copies): the same calls on each one's own types.
 #define TORCH_DI_CORE(Name, ns)                                                                                  \
@@ -136,10 +154,8 @@ std::string marks;
     }                                                                                                            \
     template <typename RequestDi>                                                                                \
     static void Draw(State* state, const LightDraw& draw, const SetViews& views, const RequestDi& request_di) { \
-      twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di, [](const char* name) {             \
-        marks += std::string(name) + " ";                                                                        \
-        return 0;                                                                                                \
-      });                                                                                                        \
+      twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di,                                    \
+                                [](const char* name) { return PassMark(name); });                                \
     }                                                                                                            \
   };
 TORCH_DI_CORE(Real, torch_di)
@@ -852,6 +868,82 @@ FrameCheck RunFrame(const RealFrame& frame, UINT shift, bool swap) {
   return check;
 }
 
+// The own passes' GPU time on that frame (bars G1 and G2 of d_s8_1205.md 5.8), `runs` asked frames after 8 unread ones, at
+// a native and a DLSS Quality render rect, with the game's depth copy offered and without: the median, the median
+// deviation and the range of each pass and of their sum. The uploaded depth-stencil may be stored uncompressed: the own
+// copy's time in the game is Nsight's.
+bool TimeFrame(const RealFrame& frame, int runs) {
+  std::array<ComPtr<ID3D11Texture2D>, 2> planes;
+  for (size_t plane = 0; plane < planes.size(); ++plane) {
+    planes[plane] = MakeTexture(W, H, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE, frame.planes[plane].data(), W * 4);
+    if (planes[plane] == nullptr) return false;
+  }
+  constexpr D3D11_QUERY_DESC DISJOINT_DESC = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+  ComPtr<ID3D11Query> disjoint;
+  if (FAILED(device->CreateQuery(&DISJOINT_DESC, disjoint.GetAddressOf()))) return false;
+  for (const auto& [width, height] : {std::pair{W, H}, std::pair{W * 2 / 3, H * 2 / 3}}) {
+    for (const bool offered : {true, false}) {
+      Real::State state;
+      std::vector<std::pair<std::string, std::vector<double>>> rows;
+      for (int run = 0; run < runs + 8; ++run) {
+        std::vector<ComPtr<ID3D11Query>> run_stamps;
+        BindLightDraw(frame.scene, false, false, width, height);
+        ClearTarget();
+        marks.clear();
+        context->Begin(disjoint.Get());
+        stamps = &run_stamps;
+        Real::Draw(&state, {.shader_hash = SLM_HASH, .frame = uint64_t(run) + 1, .main_view = true, .asked = true, .render_width = width,
+                            .render_height = height, .stencil_copy = offered ? frame.depth_copy.Get() : nullptr,
+                            .stencil_copy_of = frame.scene.depth_stencil.Get()},
+                   Views<Real>(), [&](uint32_t) {
+                     for (size_t plane = 0; plane < planes.size(); ++plane) {
+                       context->CopyResource(pipeline.di[plane].Get(), planes[plane].Get());
+                     }
+                     return true;
+                   });
+        stamps = nullptr;
+        context->End(disjoint.Get());
+        context->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+        HRESULT read = S_FALSE;
+        while ((read = context->GetData(disjoint.Get(), &clock, sizeof(clock), 0)) == S_FALSE) YieldProcessor();
+        if (FAILED(read)) return false;
+        if (run < 8 || clock.Disjoint) continue;
+        std::istringstream names(marks);
+        double sum = 0.;
+        const auto add = [&](const std::string& name, double ms) {
+          auto row = std::ranges::find(rows, name, &std::pair<std::string, std::vector<double>>::first);
+          if (row == rows.end()) row = rows.insert(rows.end(), {name, {}});
+          row->second.push_back(ms);
+        };
+        for (size_t pass = 0; pass * 2 + 1 < run_stamps.size(); ++pass) {
+          std::array<uint64_t, 2> ticks = {};
+          for (size_t end = 0; end < ticks.size(); ++end) {
+            while ((read = context->GetData(run_stamps[pass * 2 + end].Get(), &ticks[end], sizeof(ticks[end]), 0)) == S_FALSE) YieldProcessor();
+            if (FAILED(read)) return false;
+          }
+          std::string name;
+          names >> name;
+          const double ms = double(ticks[1] - ticks[0]) * 1000. / double(clock.Frequency);
+          add(name, ms);
+          if (name != "rt_di_depth_copy") sum += ms;
+        }
+        add("G2 (clears, pack, composite)", sum);
+      }
+      for (auto& [name, times] : rows) {
+        std::ranges::sort(times);
+        const double median = times[times.size() / 2];
+        std::vector<double> off;
+        for (const double time : times) off.push_back(std::abs(time - median));
+        std::ranges::sort(off);
+        std::printf("TIME %ux%u, the game's depth copy %s: %s: median %.4f ms, deviation %.4f, %.4f to %.4f, %zu runs\n", width, height,
+                    offered ? "offered" : "not offered", name.c_str(), median, off[off.size() / 2], times.front(), times.back(), times.size());
+      }
+    }
+  }
+  return true;
+}
+
 std::vector<uint32_t> ParseHashes(const std::filesystem::path& readme, bool want_lowdef, bool want_slm_highdef) {
   std::ifstream file(readme);
   std::vector<uint32_t> hashes;
@@ -876,7 +968,7 @@ std::vector<uint32_t> ParseHashes(const std::filesystem::path& readme, bool want
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <the dump's cso folder> [<frame_inputs.py's folder>]\n");
+    std::printf("usage: tests.exe <repository> <the dump's cso folder> [<frame_inputs.py's folder> [<runs>]]\n");
     return 2;
   }
   const std::filesystem::path repository = argv[1];
@@ -1020,6 +1112,7 @@ int main(int argc, char** argv) {
   if (argc > 3) {
     RealFrame frame;
     if (!LoadFrame(argv[3], &frame)) return setup_failed("the real frame's inputs");
+    if (argc > 4) return TimeFrame(frame, std::max(1, std::atoi(argv[4]))) ? 0 : setup_failed("the timed runs");
     const auto text = [](const FrameCheck& check) {
       return Format("%zu of %zu torch pixels past 1 half ulp, max %.3f ulp; DI[0] %zu pixels, DI[1] %zu; pack: %zu wrong words, stencil & 3 = 0 / 1 / 2 / 3: %zu / %zu / %zu / %zu, own depth copy %d, request 0x%X",
                     check.over_bar, check.torch_pixels, check.max_ulp, check.slm_pixels, check.skin_pixels, check.pack.wrong, check.pack.models[0],

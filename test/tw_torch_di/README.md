@@ -19,6 +19,8 @@ when every gate passes and every control fails.
   line out (each must fail).
 - `frame_inputs.py`: a pass dump's frame (its first light draw, its ambient occlusion pass's depth copy) and the DI
   textures of a helper play (`output_<frame>_<index>_di.bin`) as the raw planes `run.ps1 -Frame <folder>` reads.
+- `run.ps1 -Frame <folder> -Time <runs>`: no gate; that frame's own passes timed on the GPU (bars G1 and G2), at 3840 x
+  2160 and 2560 x 1440, with the game's depth copy offered and without. An exclusive ticket: only while nothing else runs.
 - `di_probe.hlsl`: the helper's DI stand-in for W3 (TwPointLight per light at the unpacked surface, visibility 1, the
   light's centre, SSAO 1; rt_di_shade.hlsl DiStore's rounding into R11G11B10); u2 counts the lights with a non-zero
   term per pixel (W3's per-pixel bar).

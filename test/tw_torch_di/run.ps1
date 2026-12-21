@@ -3,13 +3,16 @@
 # (information) under a shared ticket of tools\tw's GPU lock (-Lock: another lock file; -NoLock: the caller holds it).
 # -Bin: the folder of cmd_Decompiler-1.3.16 (the game's point-light DXBC; default the repository's bin, a worktree
 # without one: the main checkout's). -External: a checkout's external folder (ReShade's include; a worktree's
-# submodules can be empty). -BuildOnly: compile, do not run. -Frame: a folder of frame_inputs.py (the real-frame gate too).
+# submodules can be empty). -BuildOnly: compile, do not run. -Frame: a folder of frame_inputs.py (the real-frame gate too);
+# with -Time <runs>: that frame's own passes timed instead, on the GPU, under an exclusive ticket (nothing else may run).
 # The shaders are built as the add-on's CMake builds them (fxc /O3 /Qstrip_reflect, /Gec below shader model 5.1, the
 # __SHADER_TARGET defines) and embedded as its embed_file does. The mutants: torch_di.hpp and the shaders with one line
 # edited each (found exactly once, else the run stops), the C++ ones renamed into their own namespace so one program
 # holds them all (design d_s8_1205.md [K-S12]: one run per test). Builds and logs into tools\tw\testbin\tw_torch_di.
-param([string]$Bin = '', [string]$External = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly, [string]$Frame = '')
+param([string]$Bin = '', [string]$External = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly, [string]$Frame = '',
+      [int]$Time = 0)
 $ErrorActionPreference = 'Stop'
+if ($Time -gt 0 -and $Frame -eq '') { throw '-Time needs -Frame' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_torch_di'
 $twattila = Join-Path $repairRoot 'src\games\twattila'
@@ -132,13 +135,17 @@ if ($Warp) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = if ($Time -gt 0) {
+    Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di -Time (GPU)' -Kind exclusive -Lock $Lock
+  } else {
+    Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  }
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
   # Tee-Object -FilePath writes UTF-16 in PowerShell 5.1 (R-107): keep the lines, write them as UTF-8.
-  & (Join-Path $testBuild 'torch_di.exe') $repairRoot $cso @(if ($Frame) { $Frame }) | Tee-Object -Variable runLines
+  & (Join-Path $testBuild 'torch_di.exe') $repairRoot $cso @(if ($Frame) { $Frame }) @(if ($Time -gt 0) { $Time }) | Tee-Object -Variable runLines
   $runLines | Set-Content -Encoding utf8 -LiteralPath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'torch DI test failed' }
 } finally {
