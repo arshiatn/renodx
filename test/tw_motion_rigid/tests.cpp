@@ -22,7 +22,8 @@
 //           no 1 mm tie and a claim's winner not settled; the claim of step 1 left out.
 //   T-RIG0  equal standing objects 0.2 to 2.4 m apart, stacked, at random, at the campaign's scale, entering at the
 //           screen's edge (120 frames of pan, 120 still): 0 flagged moved, 0 with a motion of their own; their motion the
-//           camera's: 99.9 % within 1e-2 px, none above 0.1 px. CONTROL: today's two searches, at every spacing.
+//           camera's: 99.9 % within 1e-2 px, none above 0.1 px. CONTROL: today's two searches, at every spacing (the first
+//           of up to 8 frame phases that fails: today's records follow the frame number).
 //   T-FAR   T-RIG0 and T-RIG where the battles are fought (a recording's eye: -812.8, 92.4, 424.2): the eye and 400 objects 3
 //           to 30 m before it 300 m and 1 km from the world's origin, the camera turned, still and moving, a new jitter
 //           each frame in the game's rows: T-RIG0's bars (99.9 % within 1e-2 px, none above 0.1 px), >= 95 % of the moving known
@@ -1022,8 +1023,18 @@ static void TestStanding() {
     const Result result = Run(&host, RIGID_SM3, world, 1e-2f, camera, true);
     Report(good(result), "T-RIG0 " + test.name, result);
     if (test.control) {
-      const Result before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
-      Report(before.flagged != 0 || before.wrong != 0, "CONTROL T-RIG0 today's two searches (" + test.name + ") must fail", before);
+      // Today's searches record a mesh every RIGID_SAMPLE_PERIOD frames by the frame number (object_motion.hpp), which runs on
+      // from the tests before. Where the pan repeats in a whole number of frames (2 m at 0.5 m a frame: 4), every record can
+      // land where both searches happen to pair right (ruling V32's longer T-WORD moved 2 m there): the next frame phases are
+      // tried until one fails. Ours records every frame (by place), so T-RIG0's own row has no phase.
+      const auto fails = [](const Result& result) { return result.flagged != 0 || result.wrong != 0; };
+      Result before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
+      int phase = 0;
+      while (!fails(before) && ++phase < 8) {
+        ++frame_number;
+        before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
+      }
+      Report(fails(before), std::format("CONTROL T-RIG0 today's two searches ({}, frame phase +{}) must fail", test.name, phase), before);
     }
     twattila::frame_history::campaign_frames.store(0);
   }
