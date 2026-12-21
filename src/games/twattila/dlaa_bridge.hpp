@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <sstream>
 #include <thread>
 #include <string_view>
 #include <span>
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "../../utils/directx.hpp"
+#include "../../utils/format.hpp"
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.h"
 #include "./frame_trace.hpp"
@@ -182,6 +184,13 @@ struct FrameRequest {
 
 // A set's optional textures (Prepare; each made only when asked for).
 struct PrepareOptions {
+  // The upscalers' motion format: R16G16_FLOAT or R32G32_FLOAT [NV: DLSS Programming Guide 310.9.16 3.3 and 3.6.1,
+  // "RG32_FLOAT or RG16_FLOAT"; DLSS-RR Integration Guide 3.4.6]; `bridge.motion` and `bridge.fg_motion` R32G32B32A32_FLOAT
+  // for R32G32_FLOAT where D3D11 does not share that (Prepare), the helper taking each from the resource.
+  DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
+  // `bridge.depth`'s: R32_FLOAT, or R16_FLOAT (anti_aliasing.hpp's test switch) [NV: ibid. 3.3, "any format with one
+  // channel in it"].
+  DXGI_FORMAT depth_format = DXGI_FORMAT_R32_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
@@ -407,6 +416,13 @@ struct Bridge {
   uint32_t texture_failures = 0;
   uint64_t texture_retry_ms = 0;
   std::array<UINT, 2> texture_failed_size = {};
+  // The upscaler's inputs as last logged (Prepare): UPSCALER_*, the motion's (the upscaler's, the share's) and the depth's
+  // DXGI_FORMAT, the size.
+  std::array<uint32_t, 6> logged_inputs = {};
+  // 32-bit motion's share on `motion_share_device` (Prepare): R32G32_FLOAT, R32G32B32A32_FLOAT, or UNKNOWN (neither shared
+  // nor made there: R16G16_FLOAT).
+  ID3D11Device* motion_share_device = nullptr;
+  DXGI_FORMAT motion_share = DXGI_FORMAT_UNKNOWN;
 };
 
 static Bridge bridge;
@@ -1197,6 +1213,37 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
+  // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
+  // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
+  // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
+  // shared: R16G16_FLOAT, said once a device (R-2396).
+  if (options.motion_format == DXGI_FORMAT_R32G32_FLOAT && std::exchange(bridge.motion_share_device, native_device) != native_device) {
+    const auto shareable = [native_device](DXGI_FORMAT format) {
+      D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support = {.InFormat = format};
+      return SUCCEEDED(native_device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &support, sizeof(support)))
+             && (support.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_SHAREABLE) != 0;
+    };
+    if (shareable(DXGI_FORMAT_R32G32_FLOAT)) {
+      bridge.motion_share = DXGI_FORMAT_R32G32_FLOAT;
+    } else if (shareable(DXGI_FORMAT_R32G32B32A32_FLOAT)) {
+      bridge.motion_share = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    } else {
+      bridge.motion_share = DXGI_FORMAT_UNKNOWN;
+      renodx::utils::log::i("[Total War] DLAA: this GPU's D3D11 shares neither R32G32_FLOAT nor R32G32B32A32_FLOAT textures: "
+                            "the upscaler's motion stays R16G16_FLOAT.");
+    }
+  }
+  if (options.motion_format == DXGI_FORMAT_R32G32_FLOAT && bridge.motion_share == DXGI_FORMAT_UNKNOWN) {
+    options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
+  }
+  DXGI_FORMAT motion_share = (options.motion_format == DXGI_FORMAT_R32G32_FLOAT ? bridge.motion_share : options.motion_format);
+  // A format's DXGI name without its prefix, as the logs below and the game batch's regex read it.
+  const auto format_name = [](DXGI_FORMAT format) {
+    std::ostringstream stream;
+    stream << format;
+    const std::string text = stream.str();
+    return (text.starts_with("DXGI_FORMAT_") ? text.substr(std::string_view("DXGI_FORMAT_").size()) : text);
+  };
   if (!guides) {
     rr_extra &= (upscaler == UPSCALER_FSR) ? (1u << RR_EXTRA_COLOR_BEFORE) : 0u;
   }
@@ -1387,9 +1434,24 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // [OFFICIAL: sdk-api nf-d3d11-id3d11device-createtexture2d.md:70: no initial data, undefined contents].
   static constexpr std::array<float, 16 * 4> SUN_ZEROS = {};
   const D3D11_SUBRESOURCE_DATA sun_zeros = {.pSysMem = SUN_ZEROS.data(), .SysMemPitch = sizeof(SUN_ZEROS)};
-  const bool made = make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
-                    && make(DXGI_FORMAT_R32_FLOAT, &bridge.depth, &shared.depth)
-                    && make(DXGI_FORMAT_R16G16_FLOAT, &bridge.motion, &shared.motion)
+  assert(motion_share == DXGI_FORMAT_R16G16_FLOAT || motion_share == DXGI_FORMAT_R32G32_FLOAT
+         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT);
+  assert(options.depth_format == DXGI_FORMAT_R32_FLOAT || options.depth_format == DXGI_FORMAT_R16_FLOAT);
+  // The motion first: a 32-bit share that cannot be made (short of memory, or a GPU that lists the format as shareable but
+  // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
+  bool motion_made = make(motion_share, &bridge.motion, &shared.motion);
+  if (!motion_made && motion_share != DXGI_FORMAT_R16G16_FLOAT) {
+    renodx::utils::log::w(std::format("[Total War] DLAA: the {} motion texture could not be made: the upscaler's motion is "
+                                      "R16G16_FLOAT on this device.",
+                                      format_name(motion_share)));
+    bridge.motion = {};
+    bridge.motion_share = DXGI_FORMAT_UNKNOWN;
+    options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
+    motion_share = DXGI_FORMAT_R16G16_FLOAT;
+    motion_made = make(motion_share, &bridge.motion, &shared.motion);
+  }
+  const bool made = motion_made && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
+                    && make(options.depth_format, &bridge.depth, &shared.depth)
                     && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output)
                     && (!guides
                         || (make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.diffuse_albedo, &shared.diffuse_albedo)
@@ -1420,7 +1482,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && make_extra()
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
-                    && (!options.fg_motion || make(DXGI_FORMAT_R16G16_FLOAT, &bridge.fg_motion, &shared.fg_motion))
+                    && (!options.fg_motion || make(motion_share, &bridge.fg_motion, &shared.fg_motion))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
                             && SUCCEEDED(device->CreateRenderTargetView(bridge.fg_frame.Get(), nullptr, bridge.fg_frame_rtv.GetAddressOf()))
@@ -1487,6 +1549,22 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.rr_extra = rr_extra;
   bridge.options = options;
   bridge.fg_backend = fg_backend;
+  // The upscaler's inputs as it gets them (the motion's share named when the helper copies it), once a change (R-2396: a
+  // run's log says its arm; the batch reads "motion format X, depth format Y").
+  D3D11_TEXTURE2D_DESC motion_desc = {};
+  D3D11_TEXTURE2D_DESC depth_desc = {};
+  bridge.motion.texture->GetDesc(&motion_desc);
+  bridge.depth.texture->GetDesc(&depth_desc);
+  if (const std::array<uint32_t, 6> inputs = {upscaler, static_cast<uint32_t>(options.motion_format), static_cast<uint32_t>(motion_desc.Format),
+                                              static_cast<uint32_t>(depth_desc.Format), width, height};
+      std::exchange(bridge.logged_inputs, inputs) != inputs) {
+    // FG_BACKEND_NAMES: the same names in UPSCALER_*'s order.
+    renodx::utils::log::i(std::format(
+        "[Total War] {} inputs: motion format {}{}, depth format {}, {} x {}.", FG_BACKEND_NAMES[std::min<uint32_t>(upscaler, 2u)],
+        format_name(options.motion_format),
+        (motion_desc.Format == options.motion_format ? std::string() : std::format(" (shared as {})", format_name(motion_desc.Format))),
+        format_name(depth_desc.Format), width, height));
+  }
   return true;
 }
 

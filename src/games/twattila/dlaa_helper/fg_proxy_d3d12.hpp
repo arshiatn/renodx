@@ -27,6 +27,7 @@
 #include "../dlaa_bridge.h"
 #include "./fg_d3d12.hpp"
 #include "./gpu_completion.hpp"
+#include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_framegeneration_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers
@@ -170,6 +171,8 @@ class ProxyFrameGeneration12 {
       window_.Hide();
       return false;
     }
+    motion_xy_.Open(device_.Get(), motion_.Get());
+    own_motion_xy_.Open(device_.Get(), own_motion_.Get());
     const D3D12_RESOURCE_DESC frame_desc = frame_->GetDesc();
     width_ = static_cast<UINT>(frame_desc.Width);
     height_ = frame_desc.Height;
@@ -202,6 +205,8 @@ class ProxyFrameGeneration12 {
     hudless_.Reset();
     hudless_copy_.Reset();
     depth_.Reset();
+    motion_xy_.Close();
+    own_motion_xy_.Close();
     motion_.Reset();
     own_motion_.Reset();
     fence_.Reset();
@@ -309,7 +314,13 @@ class ProxyFrameGeneration12 {
     }
     const bool inputs = shared->fg_inputs != 0 && shared->width != 0 && shared->height != 0;
     const bool hudless_valid = inputs && shared->fg_hudless_valid != 0;
-    ID3D12Resource* motion = ((own_motion_ && shared->fg_motion_written != 0) ? own_motion_.Get() : motion_.Get());
+    // The motion frame generation reads, its copy recorded first (motion_xy.hpp): the whole texture, as DLSS-G's (no test
+    // here runs FSR's or XeSS's frame generation either).
+    MotionXy& motion_xy = ((own_motion_ && shared->fg_motion_written != 0) ? own_motion_xy_ : motion_xy_);
+    ID3D12Resource* motion = nullptr;
+    if (inputs) {
+      motion = motion_xy.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE);
+    }
     const bool reset = shared->reset != 0 || std::exchange(after_hidden_, false);
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = (last_time_ == std::chrono::steady_clock::time_point{} ? 16.699656f : std::chrono::duration<float, std::milli>(now - last_time_).count());
@@ -539,6 +550,8 @@ class ProxyFrameGeneration12 {
     if (maker_.joinable()) maker_.join();
     window_.Hide();
     DestroyChain();
+    motion_xy_.Release();
+    own_motion_xy_.Release();
     window_.Close();
   }
 
@@ -759,6 +772,8 @@ class ProxyFrameGeneration12 {
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
+  MotionXy motion_xy_;      // motion_ as frame generation takes it
+  MotionXy own_motion_xy_;  // own_motion_ likewise
   ComPtr<ID3D12Fence> fence_;
   UINT width_ = 0;
   UINT height_ = 0;

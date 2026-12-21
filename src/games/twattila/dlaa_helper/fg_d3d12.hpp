@@ -44,6 +44,7 @@
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
+#include "./motion_xy.hpp"
 #include "./preset_writer.hpp"
 #include "./rr_d3d12.hpp"
 #include "fg_ui.h"  // dxc -Fh (build.ps1)
@@ -375,6 +376,8 @@ class FrameGeneration12 {
       window_.Hide();
       return false;
     }
+    motion_xy_.Open(device_.Get(), motion_.Get());
+    own_motion_xy_.Open(device_.Get(), own_motion_.Get());
     const D3D12_RESOURCE_DESC frame_desc = frame_->GetDesc();
     width_ = static_cast<UINT>(frame_desc.Width);
     height_ = frame_desc.Height;
@@ -415,6 +418,8 @@ class FrameGeneration12 {
     frame_.Reset();
     hudless_.Reset();
     depth_.Reset();
+    motion_xy_.Close();
+    own_motion_xy_.Close();
     motion_.Reset();
     own_motion_.Reset();
     fence_.Reset();
@@ -587,8 +592,12 @@ class FrameGeneration12 {
     };
     slot.list->ResourceBarrier((tinted ? 4u : 3u), barriers.data());
     if (inputs) {
+      // The whole motion copied (motion_xy.hpp): DLSS-G reads the tagged extent [NV: ProgrammingGuideDLSS_G.md :710], but
+      // Streamline's copy of an eOnlyValidNow input is not documented to stay inside it, and no test here runs it (a window).
+      MotionXy& motion_xy = (own_motion ? own_motion_xy_ : motion_xy_);
       sl::Resource depth = {sl::ResourceType::eTex2d, depth_.Get(), D3D12_RESOURCE_STATE_COMMON};
-      sl::Resource motion = {sl::ResourceType::eTex2d, (own_motion ? own_motion_.Get() : motion_.Get()), D3D12_RESOURCE_STATE_COMMON};
+      sl::Resource motion = {sl::ResourceType::eTex2d, motion_xy.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE),
+                             D3D12_RESOURCE_STATE_COMMON};
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
@@ -670,6 +679,8 @@ class FrameGeneration12 {
   // left the helper silent at the first Ray Reconstruction + ray tracing start after it (ATN's log, 2026-11-01).
   void FreeResources() {
     StopGenerating();
+    motion_xy_.Release();
+    own_motion_xy_.Release();
     if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
     chain_.Reset();
     // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
@@ -1202,6 +1213,8 @@ class FrameGeneration12 {
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
+  MotionXy motion_xy_;      // motion_ as DLSS-G takes it
+  MotionXy own_motion_xy_;  // own_motion_ likewise
   ComPtr<ID3D12Fence> fence_;
   UINT width_ = 0;
   UINT height_ = 0;

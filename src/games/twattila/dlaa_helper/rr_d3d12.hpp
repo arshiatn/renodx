@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <format>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -24,7 +25,9 @@
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
+#include "../../../utils/format.hpp"
 #include "./gpu_completion.hpp"
+#include "./motion_xy.hpp"
 #include "./ngx_mode.hpp"
 
 // The DLAA helper's Ray Reconstruction (NVIDIA's denoising DLAA / DLSS) through D3D12: D3D11's crashes in NVIDIA's D3D11
@@ -174,6 +177,7 @@ class RayReconstruction12 {
         return not_opened();
       }
     }
+    motion_xy_.Open(device_.Get(), inputs_[MOTION].Get());
     if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(fence), IID_PPV_ARGS(fence_.GetAddressOf())))) return not_opened();
     if (hit_distance != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(hit_distance), IID_PPV_ARGS(hit_distance_.GetAddressOf()));
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
@@ -187,6 +191,7 @@ class RayReconstruction12 {
   // waiting for its value removed the device, 2026-11-03).
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
+    motion_xy_.Close();
     inputs_ = {};
     hit_distance_.Reset();
     extra_ = {};
@@ -223,6 +228,7 @@ class RayReconstruction12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
     NVSDK_NGX_D3D12_ReleaseFeature(feature_);
     feature_ = nullptr;
+    motion_xy_.Release();
   }
 
   // What a feature is created for: the render size, the output size, the preset.
@@ -302,6 +308,7 @@ class RayReconstruction12 {
     if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot->allocator.Get(), nullptr);
     if (FAILED(list_reset)) return Fail(std::format("Ray Reconstruction: D3D12 stopped (its list's reset 0x{:08X})", static_cast<uint32_t>(list_reset)));
     const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
+    std::string created;  // the creation's line (logged with the motion NVIDIA gets, below)
     if (feature_ == nullptr || created_ != key) {
       if (feature_ != nullptr) {
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) {
@@ -316,6 +323,8 @@ class RayReconstruction12 {
       // DLAA needs no answer of NVIDIA's: its size is the output's.
       if (!choice.known && (request.width != request.output_width || request.height != request.output_height)) {
         list->Close();
+        // No feature, so no copy either (the GPU was waited for above, before the feature before went).
+        motion_xy_.Release();
         Refuse(key, std::format("Ray Reconstruction gave no render sizes for an output of {} x {}", request.output_width, request.output_height));
         return false;
       }
@@ -354,12 +363,13 @@ class RayReconstruction12 {
           NVSDK_NGX_FAILED(created) || feature_ == nullptr) {
         list->Close();
         feature_ = nullptr;
+        motion_xy_.Release();
         Refuse(key, std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(created), described));
         return false;
       }
       created_ = key;
       first_frame_ = true;
-      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] Ray Reconstruction created: {}.", described).c_str());
+      created = described;
     }
     // D-17 F0 (R-684, tests only, no row): RENODX_TW_TEST_RR_NO_HIT_DISTANCE passes no specular hit distance (RR
     // without a reflection input on any build); RENODX_TW_TEST_RR_SPECULAR_MV passes the colour-before input (RGBA16F)
@@ -384,10 +394,19 @@ class RayReconstruction12 {
     constexpr size_t MAX_BARRIERS = size_t{INPUT_COUNT} + 1 + EXTRA_INPUTS;
     std::array<D3D12_RESOURCE_BARRIER, MAX_BARRIERS> barriers;
     UINT barrier_count = 0;
+    // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
+    ID3D12Resource* motion = motion_xy_.Record(list, request.width, request.height);
+    if (!created.empty()) {
+      // R-2396: the Motion Vector Precision test reads the formats.
+      std::ostringstream inputs;
+      inputs << "motion " << motion->GetDesc().Format << ", depth " << inputs_[DEPTH]->GetDesc().Format;
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[TW DLAA helper] Ray Reconstruction created: {}; inputs: {}.", created, inputs.str()).c_str());
+    }
     for (size_t index = 0; index < MAX_BARRIERS; ++index) {
       ID3D12Resource* resource = hit_distance;
       if (index < INPUT_COUNT) {
-        resource = inputs_[index].Get();
+        resource = ((index == MOTION) ? motion : inputs_[index].Get());
       } else if (index > INPUT_COUNT) {
         resource = extra[index - INPUT_COUNT - 1];
       }
@@ -417,7 +436,7 @@ class RayReconstruction12 {
         .pInColor = inputs_[COLOR].Get(),
         .pInOutput = inputs_[OUTPUT].Get(),
         .pInDepth = inputs_[DEPTH].Get(),
-        .pInMotionVectors = inputs_[MOTION].Get(),
+        .pInMotionVectors = motion,
         .InJitterOffsetX = request.jitter_x,
         .InJitterOffsetY = request.jitter_y,
         .InRenderSubrectDimensions = {.Width = request.width, .Height = request.height},
@@ -459,6 +478,7 @@ class RayReconstruction12 {
   bool evaluated_ = false;
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, INPUT_COUNT> inputs_;
+  MotionXy motion_xy_;  // inputs_[MOTION] as NVIDIA takes it
   ComPtr<ID3D12Resource> hit_distance_;  // the specular hit distance (none: not shared)
   std::array<ComPtr<ID3D12Resource>, EXTRA_INPUTS> extra_;  // the optional inputs (none: not shared)
   ComPtr<ID3D12Fence> fence_;  // the addon's

@@ -31,6 +31,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/float16.hpp"
+#include "../../utils/format.hpp"
 #include "../twattila/dlaa_helper/gpu_completion.hpp"
 #include "../twattila/dlaa_helper/ngx_mode.hpp"
 
@@ -534,10 +535,15 @@ class Backend {
     context->GetDevice(device.GetAddressOf());
     const std::array<ID3D11Resource*, 4> resources = {
         evaluation.color, evaluation.depth, evaluation.motion_vectors, evaluation.output};
-    constexpr std::array<DXGI_FORMAT, 4> FORMATS = {
-        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
-        DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+    // Either format of each [NV: DLSS Programming Guide 310.9.16 3.3: motion "RG32_FLOAT or RG16_FLOAT", depth "any
+    // format with one channel in it"]: the bridge's motion follows its row, its depth a test switch's R16_FLOAT.
+    constexpr std::array<std::array<DXGI_FORMAT, 2>, 4> FORMATS = {{
+        {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT},
+        {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16_FLOAT},
+        {DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32G32_FLOAT},
+        {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 4> textures;
+    std::array<DXGI_FORMAT, 4> formats = {};  // the creation's line
     for (uint32_t index = 0; index < resources.size(); ++index) {
       if (FAILED(resources[index]->QueryInterface(IID_PPV_ARGS(textures[index].GetAddressOf())))) {
         status_.store("Texture2D temporal inputs required; game TAA", std::memory_order_relaxed);
@@ -545,8 +551,9 @@ class Backend {
       }
       D3D11_TEXTURE2D_DESC desc = {};
       textures[index]->GetDesc(&desc);
+      formats[index] = desc.Format;
       const bool output = index == 3;
-      if (desc.Format != FORMATS[index] || desc.MipLevels != 1 || desc.ArraySize != 1
+      if ((desc.Format != FORMATS[index][0] && desc.Format != FORMATS[index][1]) || desc.MipLevels != 1 || desc.ArraySize != 1
           || desc.SampleDesc.Count != 1 || (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0
           || (output && ((desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) == 0 || desc.Width != output_width || desc.Height != output_height))
           || (!output && (desc.Width < evaluation.width || desc.Height < evaluation.height))) {
@@ -697,10 +704,12 @@ class Backend {
       preset_ = evaluation.preset;
       create_flags_ = evaluation.create_flags;
       first_frame_ = true;
+      std::ostringstream inputs;
+      inputs << "motion " << formats[2] << ", depth " << formats[1];
       reshade::log::message(reshade::log::level::info,
-                            std::format("[Tales DLSS] {}; created at {}x{}",
+                            std::format("[Tales DLSS] {}; created at {}x{}; inputs: {}",
                                         twattila::dlaa_helper::DescribeNgxMode(sizes, choice, preset_, width_, height_, output_width_, output_height_),
-                                        create.Feature.InWidth, create.Feature.InHeight)
+                                        create.Feature.InWidth, create.Feature.InHeight, inputs.str())
                                 .c_str());
       // The library NGX loaded, which an override (the NVIDIA app's) can swap for another file or name.
       std::string loaded_line = "[Tales DLSS] Loaded module nvngx_dlss.dll: none under that name";

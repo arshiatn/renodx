@@ -171,8 +171,11 @@ class Nrd12 {
   // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
   // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `settings`: the denoiser's.
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
-  // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, the rect's pixels to where each pixel
-  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's.
+  // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, RG32F or RGBA32F with xy [NV: NRDDescs.h
+  // IN_MV "RG16f+"], viewed in its own format; the rect's pixels to where each pixel
+  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's. NRD reads
+  // its z too (float3, times motionVectorScale.z = 0 here): an RGBA32F one's z must stay finite (the add-on's typed store
+  // fills it with a copy of x / y, which aa_dlaa_prepare keeps finite).
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
   // NRDSample.cpp:3893]).
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, bool restart, uint32_t width, uint32_t height,
@@ -289,7 +292,8 @@ class Nrd12 {
     list->SetComputeRootSignature(root_.Get());
     const nrd::InstanceDesc& desc = *nrd::GetInstanceDesc(*instance_);
     D3D12_GPU_VIRTUAL_ADDRESS constants_address = constants_->GetGPUVirtualAddress();
-    Texture screen_motion_texture = {.resource = screen_motion, .format = DXGI_FORMAT_R16G16_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+    Texture screen_motion_texture = {.resource = screen_motion, .format = (screen_space ? screen_motion->GetDesc().Format : DXGI_FORMAT_UNKNOWN),
+                                     .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     for (uint32_t index = 0; index < dispatch_count; ++index) {
       const nrd::DispatchDesc& dispatch = dispatches[index];
       const nrd::PipelineDesc& pipeline = desc.pipelines[dispatch.pipelineIndex];

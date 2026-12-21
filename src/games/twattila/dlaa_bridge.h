@@ -15,7 +15,10 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 37;
+// v38 (R-2396; no bytes, as v35): `motion` may be R32G32B32A32_FLOAT with xy, the add-on's 32-bit motion where D3D11 does
+// not share R32G32_FLOAT. An older helper would view it as RG16F (NRD, ray tracing) or refuse it (DLSS), so it refuses
+// this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
+constexpr uint32_t VERSION = 38;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -521,8 +524,8 @@ struct Shared {
   // The addon's.
   uint32_t generation = 0;  // a new set of textures to open (size changed)
   uint64_t color = 0;       // RGBA16F: this frame, linear (in)
-  uint64_t depth = 0;       // R32F: the scene's depth, 0 near (in)
-  uint64_t motion = 0;      // RG16F: pixels to where each pixel was last frame (in)
+  uint64_t depth = 0;       // R32F (a test switch's R16F): the scene's depth, 0 near (in)
+  uint64_t motion = 0;      // RG16F, RG32F or (v38) RGBA32F with xy (the resource's): pixels to where each pixel was last frame (in)
   uint64_t output = 0;      // RGBA16F (out)
   uint64_t fence = 0;       // the inputs are written at `value`; the helper signals `value` + 1
   uint64_t value = 0;
@@ -793,7 +796,7 @@ struct Shared {
   // and K only; 3.10 p27 "the preferred method"], made and opened with the others (0: none), and whether it holds this
   // evaluation's exposure (else `dlss_exposure`, else AutoExposure). XeSS takes it too.
   uint64_t dlss_exposure_texture = 0;
-  // The addon's: frame generation's own motion vectors (RG16F at the textures' size, units as `motion`'s; 0: none, it
+  // The addon's: frame generation's own motion vectors (at the textures' size, format and units as `motion`'s; 0: none, it
   // takes `motion`) where `motion` holds vectors meant for the upscaler alone [NV: SL ProgrammingGuideDLSS_G.md 5.1 :267
   // "Dense motion vector field"], and whether they are this frame's.
   uint64_t fg_motion = 0;
@@ -828,7 +831,7 @@ constexpr float RT_SHARC_SCENE_SCALE = 35.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 37) return sizeof(Shared);
+  if (version >= 37) return sizeof(Shared);  // v38: no bytes
   if (version == 36) return offsetof(Shared, rt_environment);
   if (version >= 34) return offsetof(Shared, dlss_exposure_texture);
   if (version == 33) return offsetof(Shared, shot_texture);
