@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <filesystem>
 #include <format>
@@ -35,11 +36,14 @@
 #include "../../utils/log.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
+#include "./anti_aliasing.hpp"
 #include "./dlaa_bridge.hpp"
+#include "./dxbc.hpp"
 #include "./forward_census_rows.h"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
+#include "./object_motion.hpp"
 #include "./rt_scene.hpp"
 
 // Forward Census (a button; G1 I0, d_g1_forward_shadow_1218.md section 6; information, it gates no code): the next
@@ -55,9 +59,11 @@
 // back after every OIT batch: a pause), the share past K layers. Its events are registered at Install and only test a
 // flag outside the census frame. The outcome (saved, or why not) goes to ReShade.log.
 // I0a (d_gall_forward_rt_1218.md section 8, step I0a): the other forward passes' draws too (OTHER_FORWARD_ROWS); per draw the
-// helper's requests already asked for this frame, whether the fog pass drew before it, its blend class, its free target
-// slots (as bound at the draw, the add-on's own binds included), dual-source factors and depth bias; once the requests' and
-// the fog pass's places, the pixel shaders drawn both blending and not, the feature level and whether RGBA32F targets blend.
+// helper's requests and the add-on's steps (Ray Reconstruction's guides, the trace motion, the upscaler) done before it this
+// frame, whether the fog pass drew before it, its blend class, the target slots the game leaves free (those the last draw's
+// in-draw motion still holds marked), whether it wrote its own motion in the draw, dual-source factors and depth bias; once
+// the steps' and the fog pass's places, the pixel shaders drawn both blending and not, the feature level and whether RGBA32F
+// targets blend.
 // [OURS] The mesh key (the vertex buffer 0, the index buffer and the draw's range) and the instance key (with it the
 // placement: the vertex shader's constant buffers b1-b4 with their first constants, its t0-t3, the instance streams and
 // range): rt_core's scene key without the vertex shader's hash (a forward draw's shader is never the G-buffer's) and the
@@ -143,12 +149,14 @@ constexpr std::array<uint32_t, 563> OTHER_FORWARD_ROWS = {
     0xF731B975, 0xF7946318, 0xF8EF474B, 0xF9D9D3FB, 0xFA28B9D5, 0xFA440430, 0xFAC4B4A5, 0xFC108820, 0xFC44FB0D,
     0xFC997C39, 0xFDEFF126, 0xFEAD0DA2, 0xFF04DE2A, 0xFF4FCC3C,
 };
-// The game's battle fog pass: its ps_3_0 and its MSAA (ps_4_1) builds.
+// The game's battle fog pass: its MSAA (ps_4_1) and its ps_3_0 build.
 constexpr std::array<uint32_t, 2> FOG_PASSES = {0xA538288B, 0xA6A0F887};
 
-// The helper's requests, by dlaa_bridge::RequestKind.
-constexpr std::array<std::string_view, dlaa_bridge::REQUEST_KINDS> REQUEST_NAMES = {"evaluate", "scene", "bounce", "reflections",
-                                                                                    "di", "present", "sizes"};
+// A frame's steps between its draws: the helper's requests (dlaa_bridge::RequestKind), then the add-on's own.
+enum Step : size_t { SUN_OCCLUSION = dlaa_bridge::REQUEST_KINDS, GUIDES, TRACE_MOTION, UPSCALED, STEPS };
+constexpr std::array<std::string_view, STEPS> STEP_NAMES = {"evaluate", "scene", "bounce", "reflections", "di", "present",
+                                                            "sizes", "sun occlusion", "guides", "trace motion", "upscaled"};
+constexpr uint32_t REQUESTS = (1u << dlaa_bridge::REQUEST_KINDS) - 1;
 
 enum class Phase : uint8_t { IDLE, REQUESTED, CENSUS, READING };
 // The replays: the draw's own depth test, ALWAYS, LESS (in front of the frame's depth), EQUAL (on it).
@@ -164,7 +172,8 @@ struct Draw {
   bool after_occlusion = false;
   bool after_tonemap = false;
   bool after_fog = false;
-  uint32_t asked = 0;  // the helper's requests before it this frame, a bit a dlaa_bridge::RequestKind
+  uint32_t steps = 0;  // the frame's steps before it, a bit a Step
+  bool motion_in_draw = false;
   std::string kind;  // draw, indexed, indirect
   uint32_t count = 0;
   uint32_t instances = 0;
@@ -196,10 +205,10 @@ struct State {
   uint32_t draws = 0;
   uint32_t first_after_trace = UINT32_MAX;
   uint32_t first_after_tonemap = UINT32_MAX;
-  uint64_t bridge_value = 0;  // the bridge's value and each kind's last request time at the last look
-  std::array<uint64_t, dlaa_bridge::REQUEST_KINDS> requested_ms = {};
-  uint32_t asked = 0;
-  std::vector<std::string> requests;
+  uint64_t bridge_value = 0;  // the bridge's at the last look
+  uint32_t seen = 0;          // the steps this frame's own frame numbers said done at the last look
+  uint32_t done = 0;          // the steps named so far
+  std::vector<std::string> steps;
   std::vector<std::string> fog;
   std::vector<Draw> census;
   Keys gbuffer;  // scene shaders' draws with a colour target, before the trace
@@ -336,27 +345,71 @@ inline std::string ReadLists(ID3D11DeviceContext* context) {
   return text + (smallest == UINT32_MAX ? "; no K up to 16 leaves 1 % or less" : std::format("; smallest K at 1 % or less: {}", smallest));
 }
 
-// The helper's requests since the last look, from what every request leaves on the bridge: its value (odd at a request, even
-// once answered: two a request) and its kind's time (a tick of up to 16 ms: a kind asked for again in its own tick shows as
-// the pending kind, or in the count alone).
-inline void NoteRequests() {
+inline std::string StepNames(uint32_t steps) {
+  std::string text;
+  for (size_t step = 0; step < STEPS; ++step) {
+    if ((steps & (1u << step)) != 0) {
+      text += std::format("{}{}", text.empty() ? "" : ", ", STEP_NAMES[step]);
+    }
+  }
+  return text;
+}
+
+// The steps since the last look. The add-on's by the frame number each leaves; the helper's requests counted by the bridge's
+// value (odd at a request, even once answered: two a request), the last named by what it wrote for the helper, those before it
+// by their results' frame numbers. No clock: GetTickCount64 stands still for up to 16 ms.
+inline void NoteSteps(std::string_view place) {
+  uint32_t now = 0;
+  const auto note = [&now](size_t step, bool done) { now |= done ? (1u << step) : 0u; };
+  {
+    auto& runtime = rt_scene::internal::runtime;
+    const std::shared_lock lock(runtime.mutex);
+    note(dlaa_bridge::TRACE_SCENE, runtime.traced_frame == runtime.frame);
+    note(dlaa_bridge::TRACE_BOUNCE, runtime.bounced_frame == runtime.frame);
+    note(dlaa_bridge::TRACE_REFLECTIONS, runtime.reflected_frame == runtime.frame);
+    note(SUN_OCCLUSION, runtime.occlusion_frame == runtime.frame);
+  }
+  {
+    auto& runtime = anti_aliasing::internal::runtime;
+    const std::shared_lock lock(runtime.mutex);
+    note(GUIDES, runtime.objects.guides_frame == runtime.frame);
+    note(TRACE_MOTION, runtime.objects.trace_motion_frame == runtime.frame);
+    note(UPSCALED, runtime.upscaled_frame == runtime.frame);
+    note(dlaa_bridge::EVALUATE, runtime.upscaled_frame == runtime.frame);
+  }
+  const uint32_t fresh = now & ~std::exchange(state.seen, state.seen | now);
   const auto& bridge = dlaa_bridge::bridge;
   const uint64_t before = std::exchange(state.bridge_value, bridge.value);
   const uint64_t count = ((bridge.value + 1) / 2) - (bridge.value >= before ? (before + 1) / 2 : 0);
-  if (count == 0) return;
-  std::string text = std::format("before draw {}:", state.draws);
-  uint64_t named = 0;
-  for (size_t kind = 0; kind < REQUEST_NAMES.size(); ++kind) {
-    if (bridge.requested_ms[kind] == state.requested_ms[kind] && !(bridge.pending && bridge.pending_kind == kind)) continue;
-    text += std::format(" {}", REQUEST_NAMES[kind]);
-    state.asked |= 1u << kind;
-    ++named;
+  uint32_t asked = 0;
+  if (count != 0 && bridge.shared != nullptr) {
+    size_t last = dlaa_bridge::EVALUATE;
+    if (bridge.shared->fg_request != 0) {
+      last = dlaa_bridge::PRESENT_FRAME;
+    } else if (bridge.shared->rt_request != 0) {
+      last = bridge.shared->rt_request;  // 1 to 4: TRACE_SCENE to TRACE_DI
+    } else if (bridge.shared->render_sizes_request != 0) {
+      last = dlaa_bridge::ASK_RENDER_SIZES;
+    }
+    asked = 1u << last;
+    const uint32_t earlier = fresh & REQUESTS & ~asked;
+    if (static_cast<uint64_t>(std::popcount(earlier)) < count) {
+      asked |= earlier;
+    }
   }
-  if (named < count) {
-    text += std::format(" + {} not named", count - named);
+  const uint32_t steps = asked | (fresh & ~REQUESTS);
+  const uint64_t unnamed = count - static_cast<uint64_t>(std::popcount(asked));
+  if (steps == 0 && unnamed == 0) return;
+  state.done |= steps;
+  state.steps.push_back(std::format("{}: {}{}", place, StepNames(steps), unnamed != 0 ? std::format(" + {} not named", unnamed) : ""));
+}
+
+// The last draw's motion written by the draw itself: its targets are still bound at the next look (a bind of the game's
+// between hides them).
+inline void NoteMotionInDraw() {
+  if (!state.census.empty() && state.census.back().index + 1 == state.draws) {
+    state.census.back().motion_in_draw = object_motion::internal::targets_kept.load(std::memory_order_relaxed);
   }
-  state.requested_ms = bridge.requested_ms;
-  state.requests.push_back(std::move(text));
 }
 
 // The design's blend classes (section 4.5, S4): what the draw's colour does to the colour behind it.
@@ -387,16 +440,11 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   if (native == nullptr) return;
   const std::lock_guard lock(state.mutex);
   if (state.phase != Phase::CENSUS) return;
-  NoteRequests();
+  NoteSteps(std::format("before draw {}", state.draws));
+  NoteMotionInDraw();
   const uint32_t index = state.draws++;
-  bool after_trace = false;
-  bool after_occlusion = false;
-  {
-    auto& runtime = rt_scene::internal::runtime;
-    const std::unique_lock rt_lock(runtime.mutex);
-    after_trace = runtime.traced_frame == runtime.frame;
-    after_occlusion = runtime.occlusion_frame == runtime.frame;
-  }
+  const bool after_trace = (state.seen & (1u << dlaa_bridge::TRACE_SCENE)) != 0;
+  const bool after_occlusion = (state.seen & (1u << SUN_OCCLUSION)) != 0;
   const bool after_tonemap = frame_history::tonemapped.load(std::memory_order_relaxed);
   if (after_trace && state.first_after_trace == UINT32_MAX) {
     state.first_after_trace = index;
@@ -533,7 +581,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   }
   Draw draw = {.index = index, .pixel_shader = pixel_shader, .vertex_shader = vertex_shader, .row = row,
                .main_view = frame_history::MainViewport(native), .after_trace = after_trace, .after_occlusion = after_occlusion,
-               .after_tonemap = after_tonemap, .after_fog = !state.fog.empty(), .asked = state.asked, .kind = kind, .count = count, .instances = instances};
+               .after_tonemap = after_tonemap, .after_fog = !state.fog.empty(), .steps = state.done, .kind = kind, .count = count, .instances = instances};
   std::tie(draw.mesh, draw.instance) = keys();
   // Targets: viewport, colour targets, depth, UAVs.
   D3D11_VIEWPORT viewport = {};
@@ -541,16 +589,21 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   native->RSGetViewports(&viewports, &viewport);
   draw.targets = std::format("vp {}x{} at {},{}", viewport.Width, viewport.Height, viewport.TopLeftX, viewport.TopLeftY);
   UINT colour_count = 0;
+  // The in-draw motion's own targets, left bound by the last moving draw: the game leaves these slots free.
+  const auto motion_slot = [&](size_t slot) {
+    return slot >= dxbc::MOTION_TARGET && colours[slot] != nullptr
+           && reinterpret_cast<uint64_t>(colours[slot])
+                  == object_motion::internal::drawn_target_views[slot - dxbc::MOTION_TARGET].load(std::memory_order_relaxed);
+  };
   for (size_t slot = 0; slot < colours.size(); ++slot) {
-    if (colours[slot] == nullptr) {
-      if (uavs[slot] == nullptr) {
-        draw.free_targets += std::format("{}{}", draw.free_targets.empty() ? "" : ",", slot);
-      }
-      continue;
+    if (motion_slot(slot) || (colours[slot] == nullptr && uavs[slot] == nullptr)) {
+      draw.free_targets += std::format("{}{}{}", draw.free_targets.empty() ? "" : ",", slot, motion_slot(slot) ? " (motion)" : "");
     }
+    if (colours[slot] == nullptr) continue;
     D3D11_RENDER_TARGET_VIEW_DESC desc = {};
     colours[slot]->GetDesc(&desc);
-    draw.targets += std::format(" rt{} {} v{}", slot, Describe(ResourceOf(colours[slot]).Get()), static_cast<int>(desc.Format));
+    draw.targets += std::format(" rt{} {} v{}{}", slot, Describe(ResourceOf(colours[slot]).Get()), static_cast<int>(desc.Format),
+                                motion_slot(slot) ? " (motion)" : "");
     colour_count = static_cast<UINT>(slot) + 1;
   }
   draw.targets += std::format(" ds {}", Describe(depth_resource.Get()));
@@ -594,7 +647,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   // The first target's own blend, then every other bound target's (independent blending alone gives them their own).
   const auto first_colour = static_cast<size_t>(std::ranges::find_if(colours, [](const auto* view) { return view != nullptr; }) - colours.begin());
   for (size_t slot = first_colour; slot < colour_count; ++slot) {
-    if (colours[slot] == nullptr) continue;
+    if (colours[slot] == nullptr || motion_slot(slot)) continue;
     const auto& target = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? slot : 0];
     draw.blends = draw.blends || target.BlendEnable != FALSE;
     const std::string_view blend_class = BlendClass(target);
@@ -771,8 +824,9 @@ inline void Clear() {
   state.draws = 0;
   state.first_after_trace = UINT32_MAX;
   state.first_after_tonemap = UINT32_MAX;
-  state.asked = 0;
-  state.requests.clear();
+  state.seen = 0;
+  state.done = 0;
+  state.steps.clear();
   state.fog.clear();
   state.census.clear();
   state.gbuffer = {};
@@ -807,13 +861,13 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       Clear();
       state.device = device;
       state.bridge_value = dlaa_bridge::bridge.value;
-      state.requested_ms = dlaa_bridge::bridge.requested_ms;
       state.phase = Phase::CENSUS;
       state.in_frame.store(true);
       break;
     case Phase::CENSUS:
       state.in_frame.store(false);
-      NoteRequests();
+      NoteSteps("after the last draw");
+      NoteMotionInDraw();
       if (state.oit_nodes) {
         state.oit.push_back(std::format("at the present: {}", ReadLists(context)));
       }
@@ -847,7 +901,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
           "behind = always - front - on.\n"
           "G-buffer / shadow pass: its mesh and its instance (mesh + placement) among this frame's G-buffer scene draws / the sun map's depth-only draws.\n\n"
           "draw\tps\tvs\tkind\tfamily\tset\tldr\tbuilds\tmain view\tafter trace\tafter occlusion\tafter tone mapper\tcommand\tcount\tinstances\t"
-          "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\tasked\tafter fog\tblend class\tfree targets\n",
+          "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\tsteps before\tafter fog\tblend class\tfree targets\tmotion in draw\n",
           state.draws, state.first_after_trace, state.first_after_tonemap, state.census.size(), state.depth_note, state.shadow_constants);
       struct Sum {
         uint32_t draws = 0;
@@ -863,23 +917,17 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
         for (size_t test = 0; test < TESTS; ++test) {
           read[test] = draw.queries[test] && context->GetData(draw.queries[test].Get(), &pixels[test], sizeof(uint64_t), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
         }
-        std::string asked;
-        for (size_t kind = 0; kind < REQUEST_NAMES.size(); ++kind) {
-          if ((draw.asked & (1u << kind)) != 0) {
-            asked += std::format("{}{}", asked.empty() ? "" : ",", REQUEST_NAMES[kind]);
-          }
-        }
         const auto value = [&](size_t test) { return (draw.replayed && read[test]) ? std::to_string(pixels[test]) : std::string("-"); };
         const bool all = draw.replayed && std::ranges::all_of(read, [](bool done) { return done; });
         const std::string behind = all ? std::to_string(pixels[ALWAYS] - std::min(pixels[ALWAYS], pixels[FRONT] + pixels[ON])) : "-";
-        text += std::format("{}\t{:08X}\t{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", draw.index, draw.pixel_shader,
+        text += std::format("{}\t{:08X}\t{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", draw.index, draw.pixel_shader,
                             draw.vertex_shader, draw.row != nullptr ? KINDS[static_cast<size_t>(draw.row->kind)] : "other forward",
                             draw.row != nullptr ? FAMILIES[static_cast<size_t>(draw.row->family)] : "-",
                             draw.row == nullptr ? "-" : (draw.row->set == ForwardSet::TDD ? "TDD" : "vanilla"), draw.row != nullptr && draw.row->ldr,
                             draw.row != nullptr ? draw.row->builds : "-", draw.main_view, draw.after_trace, draw.after_occlusion, draw.after_tonemap, draw.kind, draw.count,
                             draw.instances, value(OWN), value(ALWAYS), value(FRONT), value(ON), behind, in(state.gbuffer, draw.mesh, draw.instance),
-                            in(sun_map, draw.mesh, draw.instance), draw.targets, draw.state, asked.empty() ? "-" : asked, draw.after_fog,
-                            draw.blend_class.empty() ? "no target" : draw.blend_class, draw.free_targets.empty() ? "-" : draw.free_targets);
+                            in(sun_map, draw.mesh, draw.instance), draw.targets, draw.state, draw.steps == 0 ? "-" : StepNames(draw.steps), draw.after_fog,
+                            draw.blend_class.empty() ? "no target" : draw.blend_class, draw.free_targets.empty() ? "-" : draw.free_targets, draw.motion_in_draw);
         auto& sum = by_shader[draw.pixel_shader];
         ++sum.draws;
         sum.blending += draw.blends ? 1 : 0;
@@ -904,9 +952,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       text += "Fog pass:";
       for (const auto& pass : state.fog) text += " " + pass;
       text += state.fog.empty() ? " none this frame.\n" : "\n";
-      text += "Helper requests this frame:\n";
-      for (const auto& request : state.requests) text += "  " + request + "\n";
-      text += state.requests.empty() ? "  none.\n" : "";
+      text += "The helper's requests and the add-on's steps this frame:\n";
+      for (const auto& steps : state.steps) text += "  " + steps + "\n";
+      text += state.steps.empty() ? "  none.\n" : "";
       text += std::format("HDR-off (gamma_correct_ldr) row draws: {}.\n", ldr_draws);
       text += std::format("G-buffer scene draws before the trace: {} ({} meshes, {} instances); foliage {}, grass {}.\n", state.gbuffer.draws,
                           state.gbuffer.meshes.size(), state.gbuffer.instances.size(), state.foliage_gbuffer, state.grass_gbuffer);
@@ -946,6 +994,17 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   }
 }
 
+// Each Present's end. Frame Generation asks for its present in ReShade's reshade_present, after the present event: here it
+// goes to the frame that ends, and the census frame's count starts after the last one's.
+inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain*) {
+  const std::lock_guard lock(state.mutex);
+  if (state.phase == Phase::CENSUS && state.draws == 0) {
+    state.bridge_value = dlaa_bridge::bridge.value;
+  } else if (state.phase == Phase::READING && state.presents_waited == 0) {
+    NoteSteps("after the present event");
+  }
+}
+
 // The run's device going away, or the add-on unloading (nullptr): nothing running, everything let go.
 inline void OnDestroyDevice(reshade::api::device* destroyed) {
   const std::lock_guard lock(state.mutex);
@@ -976,6 +1035,7 @@ inline void Install(std::span<const light_bounce::SunDraw> suns) {
   reshade::register_event<reshade::addon_event::draw_indexed>(internal::OnDrawIndexed);
   reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(internal::OnIndirect);
   reshade::register_event<reshade::addon_event::present>(internal::OnPresent);
+  reshade::register_event<reshade::addon_event::finish_present>(internal::OnFinishPresent);
   reshade::register_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
 }
 
@@ -984,6 +1044,7 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::draw_indexed>(internal::OnDrawIndexed);
   reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(internal::OnIndirect);
   reshade::unregister_event<reshade::addon_event::present>(internal::OnPresent);
+  reshade::unregister_event<reshade::addon_event::finish_present>(internal::OnFinishPresent);
   reshade::unregister_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
   internal::OnDestroyDevice(nullptr);
   const std::lock_guard lock(internal::state.mutex);
