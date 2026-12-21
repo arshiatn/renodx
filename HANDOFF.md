@@ -1169,6 +1169,7 @@
 - [x] 12-21 11:1x: R-2353: ATN: 'Let's have those on priority and work towards the game batch': order A-F at the top of coord_1218\resume_2200_1221.md: pop-up fix, D7h merge, precision row R-2396 + review, batch script, game batch (AO2 Z3 + ten stress runs), then L8, the designs and the rest Owner: coord.
 - [x] 12-21 11:1x: R-2353: ATN: 'Start on step 2 now. I will switch to my other account if we hit the usage limit': 4 agents run (Ultra max): pop-up fix, D7h merge, precision row, batch script; list and agent names in coord_1218\resume_2200_1221.md; R-2322: D7h joiner started (Opus High, merges_1221\d7h\brief.md); the 0.57 us hunt waits for a free slot; R-2396: writer started (Opus xHigh, branch precision_1221, precision_1221\brief.md) and the ten-run batch prep (batch_dlss_1221\brief.md), which also reads from the 12-20 files where DLSS's extra 7-9 ms of GPU busy go Owner: coord.
 - [x] 12-21 11:2x: R-2353: ATN (Ultra's weekly limit reached, third account): resume the four stopped agents, run the game batch as soon as it is ready without asking, then SAVE; the rest on ATN's 'continue' tonight Owner: coord.
+- [x] 12-21 11:3x: R-2353: ATN: no timer (he writes 'continue' tonight), PC free while he works, no questions today, repeats allowed where results are too close; at the end one comparison of all runs (fps and what matters for DLSS speed) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
