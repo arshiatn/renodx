@@ -291,6 +291,7 @@ struct DumpMemory {
         if (K32GetModuleInformation(process, handle, &info, sizeof(info)) == FALSE) continue;
         const ULONG32 name_bytes =
             K32GetModuleFileNameExW(process, handle, memory->path.data(), path_capacity) * sizeof(wchar_t);
+        if (name_bytes == 0) continue;  // unloaded since: a module with no name would not be found by a debugger
         MINIDUMP_MODULE module = {.BaseOfImage = reinterpret_cast<uintptr_t>(info.lpBaseOfDll),
                                   .SizeOfImage = info.SizeOfImage,
                                   .ModuleNameRva = append(&name_bytes, sizeof(name_bytes))};
