@@ -534,9 +534,13 @@ class Backend {
     context->GetDevice(device.GetAddressOf());
     const std::array<ID3D11Resource*, 4> resources = {
         evaluation.color, evaluation.depth, evaluation.motion_vectors, evaluation.output};
-    constexpr std::array<DXGI_FORMAT, 4> FORMATS = {
-        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT,
-        DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+    // Either format of each [NV: DLSS Programming Guide 310.9.16 3.3: motion "RG32_FLOAT or RG16_FLOAT", depth "any
+    // format with one channel in it"]: the bridge's motion follows its row, its depth a test switch's R16_FLOAT.
+    constexpr std::array<std::array<DXGI_FORMAT, 2>, 4> FORMATS = {{
+        {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT},
+        {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16_FLOAT},
+        {DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32G32_FLOAT},
+        {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 4> textures;
     for (uint32_t index = 0; index < resources.size(); ++index) {
       if (FAILED(resources[index]->QueryInterface(IID_PPV_ARGS(textures[index].GetAddressOf())))) {
@@ -546,7 +550,7 @@ class Backend {
       D3D11_TEXTURE2D_DESC desc = {};
       textures[index]->GetDesc(&desc);
       const bool output = index == 3;
-      if (desc.Format != FORMATS[index] || desc.MipLevels != 1 || desc.ArraySize != 1
+      if ((desc.Format != FORMATS[index][0] && desc.Format != FORMATS[index][1]) || desc.MipLevels != 1 || desc.ArraySize != 1
           || desc.SampleDesc.Count != 1 || (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0
           || (output && ((desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) == 0 || desc.Width != output_width || desc.Height != output_height))
           || (!output && (desc.Width < evaluation.width || desc.Height < evaluation.height))) {
