@@ -16,9 +16,10 @@
 // blocks of the game's soldier pool (soldier_pool.hpp), of its scenery pool (rigid_pool.hpp), of its vegetation pool
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
 // game's scenery draw lists with a sort of its own (list_sort.hpp), and writes its own forms over the float-to-integer
-// blocks PerfFix 7.7.1 placed (game_code.hpp, perffix_module.hpp). The loader loads it from its plugins folder, after
-// its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
-// build.ps1.
+// blocks PerfFix 7.7.1 placed (game_code.hpp, perffix_module.hpp). A failed check of its own ends the game with a line
+// in the loader's log and a small dump, never with a window (failed_check.hpp). The loader loads it from its plugins
+// folder, after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built
+// by build.ps1.
 
 #include <windows.h>
 
@@ -48,6 +49,9 @@
 #include "block_pool.hpp"
 #include "cpu_isa.hpp"
 #include "detail_pool.hpp"
+#if !defined(CONTROL_CHECK_BOX)  // the control of tests\failed_check_test.cpp: the C library's own box and ends
+#include "failed_check.hpp"
+#endif
 #include "fatigue_memo.hpp"
 #include "game_code.hpp"
 #include "hooks.hpp"
@@ -343,6 +347,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       == FALSE) {
     return refuse(STATUS_WRONG_LOADER, "the plugin's module could not be pinned");
   }
+#if !defined(CONTROL_CHECK_BOX)
+  failed_check::Install(*api);
+#endif
 
   // The loader and the game build the sites were made for. The loader's range first, and no byte of the game is read
   // before it holds: with another game range nothing has to be mapped at our game start (an access fault in the
