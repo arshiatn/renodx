@@ -73,6 +73,7 @@
 #if defined(RENODX_RECORDER)
 #include "./rt_serve.h"
 #endif
+#include "./shared_block.hpp"
 #include "./upscale_d3d12.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -570,10 +571,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (request == nullptr) return not_found("request event");
   HANDLE done = OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, (name + L"_done").c_str());
   if (done == nullptr) return not_found("completion event");
-  // The block as the addon's version made it (v2's ends before v3's fields): its version first.
-  const auto map = [&](size_t bytes) {
-    return static_cast<twattila::dlaa_bridge::Shared*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, bytes));
-  };
   // RENODX_TW_TEST_BRIDGE_VERSION=<v> (tw_helper_lifetime's old hosts, R-2322 Y1): the block read as an older addon's
   // (OLDEST_VERSION up to the addon's own), its view SharedBytes(v) long; the addon's fields past it are not seen.
   std::optional<uint32_t> test_version;
@@ -581,76 +578,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW DLAA helper] {}.", why).c_str());
     return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_VERSION);
   }
-  auto* shared = map(twattila::dlaa_bridge::SharedBytes(twattila::dlaa_bridge::OLDEST_VERSION));
+  // The block as the addon's version made it: its version first (the block's first field).
   uint32_t version = 0;
-  if (shared != nullptr) {
-    version = (test_version.has_value() ? std::min(*test_version, shared->version) : shared->version);
-  }
-  if (version >= 3 && shared != nullptr) {
-    UnmapViewOfFile(shared);
-    // An older addon's block ends before this helper's Shared does, and clang may load a field ahead of the version check
-    // that guards it (a reference is dereferenceable over its whole type: tw_helper_lifetime's v20 block faulted at
-    // rt_di_flags, R-2322 Y1). Its view then sits in a placeholder of a whole Shared whose pages after it are committed
-    // read-only zeros (VirtualAlloc2, MapViewOfFile3: Windows 10 1803), so such a load reads 0 and the version decides.
-    // Without them, or a step refused (logged, what was made given back): the view alone, as before.
-    SYSTEM_INFO system = {};
-    GetSystemInfo(&system);
-    const size_t view_bytes = (twattila::dlaa_bridge::SharedBytes(version) + system.dwPageSize - 1) / system.dwPageSize * system.dwPageSize;
-    const size_t whole_bytes =
-        (sizeof(twattila::dlaa_bridge::Shared) + system.dwAllocationGranularity - 1) / system.dwAllocationGranularity * system.dwAllocationGranularity;
-    const HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
-    const auto virtual_alloc2 = reinterpret_cast<decltype(&VirtualAlloc2)>(GetProcAddress(kernelbase, "VirtualAlloc2"));
-    const auto map_view3 = reinterpret_cast<decltype(&MapViewOfFile3)>(GetProcAddress(kernelbase, "MapViewOfFile3"));
-    std::string tail_failed;
-    uint8_t* base = nullptr;
-    // A block whose last page holds a whole Shared (v36) has nothing past it to cover.
-    if (view_bytes < sizeof(twattila::dlaa_bridge::Shared)) {
-      if (virtual_alloc2 != nullptr && map_view3 != nullptr) {
-        base = static_cast<uint8_t*>(virtual_alloc2(nullptr, nullptr, whole_bytes, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0));
-        if (base == nullptr) {
-          tail_failed = std::format("the placeholder not reserved (error {})", GetLastError());
-        }
-      } else {
-        tail_failed = "VirtualAlloc2 or MapViewOfFile3 missing (before Windows 10 1803)";
-      }
-    }
-    // The placeholder split into the view's part and the rest, the view mapped into the first, the zeros into the second.
-    bool split = false;
-    void* view = nullptr;
-    if (base != nullptr) {
-      split = VirtualFree(base, view_bytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != FALSE;
-      if (split) {
-        view = map_view3(mapping, nullptr, base, 0, view_bytes, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
-      }
-      if (!split) {
-        tail_failed = std::format("the placeholder not split (error {})", GetLastError());
-      } else if (view == nullptr) {
-        tail_failed = std::format("the view not mapped into it (error {})", GetLastError());
-      } else if (virtual_alloc2(nullptr, base + view_bytes, whole_bytes - view_bytes, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER,
-                                PAGE_READONLY, nullptr, 0)
-                 == nullptr) {
-        tail_failed = std::format("the zeros not committed after it (error {})", GetLastError());
-      }
-    }
-    if (tail_failed.empty() && base != nullptr) {
-      shared = reinterpret_cast<twattila::dlaa_bridge::Shared*>(base);
+  std::string unusable;
+  twattila::dlaa_bridge::Shared* shared = nullptr;
+  if (const void* start = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(version)); start != nullptr) {
+    version = *static_cast<const uint32_t*>(start);
+    if (test_version.has_value()) version = std::min(*test_version, version);
+    UnmapViewOfFile(start);
+    if (version >= twattila::dlaa_bridge::OLDEST_VERSION && version <= twattila::dlaa_bridge::VERSION) {
+      shared = twattila::dlaa_helper::MapSharedBlock(mapping, version, &unusable);
     } else {
-      if (view != nullptr) {
-        UnmapViewOfFile(view);
-      } else if (base != nullptr) {
-        VirtualFree(base, 0, MEM_RELEASE);
-      }
-      if (split) {
-        VirtualFree(base + view_bytes, 0, MEM_RELEASE);
-      }
-      if (!tail_failed.empty()) {
-        LogWithTime(std::format("[TW DLAA helper] The addon's v{} block: no read-only zeros after its view ({}); the view alone, which a field "
-                                "load past it can fault.",
-                                version, tail_failed)
-                        .c_str());
-      }
-      shared = map(twattila::dlaa_bridge::SharedBytes(version));
+      unusable = "another bridge version";
     }
+  } else {
+    unusable = std::format("its version not read (error {})", GetLastError());
   }
   if (MEMORY_BASIC_INFORMATION view = {}; test_version.has_value() && shared != nullptr && VirtualQuery(shared, &view, sizeof(view)) != 0) {
     MEMORY_BASIC_INFORMATION after = {};
@@ -661,9 +603,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                             zeros ? std::format("read-only zeros after it to +{}", view.RegionSize + after.RegionSize) : std::string("nothing after it"))
                     .c_str());
   }
-  if (shared == nullptr || version < twattila::dlaa_bridge::OLDEST_VERSION || version > twattila::dlaa_bridge::VERSION) {
-    LogWithTime(std::format("[TW DLAA helper] Shared memory unusable (the addon's bridge v{}, this helper's v{} to v{}; error {}).", version,
-                            twattila::dlaa_bridge::OLDEST_VERSION, twattila::dlaa_bridge::VERSION, (shared == nullptr) ? GetLastError() : 0u)
+  if (shared == nullptr) {
+    LogWithTime(std::format("[TW DLAA helper] Shared memory unusable (the addon's bridge v{}, this helper's v{} to v{}): {}.", version,
+                            twattila::dlaa_bridge::OLDEST_VERSION, twattila::dlaa_bridge::VERSION, unusable)
                     .c_str());
     return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_VERSION);
   }
