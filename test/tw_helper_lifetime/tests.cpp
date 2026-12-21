@@ -1480,17 +1480,19 @@ int main(int argc, char** argv) {
   Check(RequestAs(game, bridge_api::ASK_RENDER_SIZES, HEALTHY) && !bridge.pending && RequestAs(game, bridge_api::ASK_RENDER_SIZES, HEALTHY) && !bridge.pending,
         "a request for the render sizes always waits for its answer");
   bridge_api::Shared* const block = bridge.shared;
-  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "no sizes before the helper wrote them");
+  Check(!bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS), "no sizes before the helper wrote them");
   block->render_sizes[bridge_api::RENDER_SIZES_DLSS][bridge_api::RENDER_SIZES_BALANCED] = {.width = 9, .height = 9, .min_width = 8, .min_height = 8,
                                                                                            .max_width = 16, .max_height = 16};
+  block->render_sizes_ultra_quality[bridge_api::RENDER_SIZES_DLSS] = {.width = 12, .height = 12};
   block->render_sizes_output_width = 16;
   block->render_sizes_output_height = 16;
   block->render_sizes_known = 1u << bridge_api::RENDER_SIZES_DLSS;
-  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS)[bridge_api::RENDER_SIZES_BALANCED].width == 9
-            && bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_RR).empty(),
+  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS)->at(bridge_api::RENDER_SIZES_BALANCED).width == 9
+            && bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS)->at(bridge_api::RENDER_SIZES_ULTRA_QUALITY).width == 12
+            && !bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_RR),
         "the sizes of the feature that answered alone");
   block->render_sizes_output_width = 32;
-  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "another output size's sizes are not this set's");
+  Check(!bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS), "another output size's sizes are not this set's");
   // DLSS could not start in the helper (no nvngx_dlss.dll): said once, FSR in its place for the session (S05 F7).
   const auto evaluate = [&] { return bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY); };
   Check(evaluate() && !bridge_api::DlssRefused(), "DLSS not refused");

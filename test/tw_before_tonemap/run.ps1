@@ -79,7 +79,7 @@ $mutantList = @(
   @{ Name = 'M6'; Kills = 'B4'; Old = '  const TaaConstants taa = {.jitter = {runtime.jitter[0], -runtime.jitter[1]}};'; New = '  const TaaConstants taa = {.jitter = {-runtime.jitter[0], runtime.jitter[1]}};' },
   @{ Name = 'M7'; Kills = 'B5 B1'; Old = '  if (runtime.scene_scaled) RestoreGameViewportsAndScissors(native);'; New = '  ;' },
   @{ Name = 'M8'; Kills = 'B8'; Old = '  return runtime.points[0].frame == runtime.frame ? runtime.points[1] : runtime.points[0];'; New = '  return runtime.points[1];' },
-  @{ Name = 'M9'; Kills = 'B9'; Old = '      wanted = {sizes[*settings.dlss_mode].width, sizes[*settings.dlss_mode].height};'; New = '      ;' },
+  @{ Name = 'M9'; Kills = 'B9'; Old = '      wanted = {(*sizes)[*settings.dlss_mode].width, (*sizes)[*settings.dlss_mode].height};'; New = '      ;' },
   @{ Name = 'M10'; Kills = 'B11'; Old = '    if (choice != 0 && runtime.display_width != 0 && (upscaled || runtime.render_width < runtime.display_width)) {'
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
@@ -89,7 +89,7 @@ $mutantList = @(
   @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },
   @{ Name = 'M15'; Kills = 'B2'; Old = '    if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;'; New = '    ;' },
   # Every ask counted, and never again from 0.
-  @{ Name = 'M16'; Kills = 'B4b'; Old = '      if (!dlaa_bridge::Opening() && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()'; New = '      if (dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()' },
+  @{ Name = 'M16'; Kills = 'B4b'; Old = '      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))'; New = '      if (!dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))' },
   @{ Name = 'M17'; Kills = 'B4b'; Old = '  if (prepared && dlaa_bridge::bridge.value == 0) {'; New = '  if (false) {' },
   @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
   @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);'; New = '  const bool later = (runtime.applied_frame == runtime.frame);' },

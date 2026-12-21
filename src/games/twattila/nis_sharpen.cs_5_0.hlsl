@@ -7,9 +7,12 @@
 // (nis_sharpen.hpp; DLSS Sharpness) [NV: NIS_Scaler.h "must occur during the post-processing phase after tone-mapping";
 // RTX UI guide: NIS the preferred sharpener beside DLSS, on a slider]. NIS_HDR_MODE_LINEAR: linear BT.709, 1.0 = 80 nits; the
 // frame's 1.0 is `g_white` of those: taken in and out by the two wrappers below, so that NVIDIA's constants hold.
+// nis_sharpen_sdr.cs_5_0.hlsl: NIS_HDR_MODE_NONE, SDR's encoded colour as it is (`g_white` 1).
 #define NIS_HLSL 1
 #define NIS_SCALER 0
+#ifndef NIS_HDR_MODE
 #define NIS_HDR_MODE 1
+#endif
 // NIS_Config.h NISOptimizer for NVIDIA's GPUs without half precision.
 #define NIS_BLOCK_WIDTH 32
 #define NIS_BLOCK_HEIGHT 32

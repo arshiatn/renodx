@@ -245,6 +245,8 @@ constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> SMA
 constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> ODD_NGX_SIZES = {{
     {W, H}, {2560, 1440}, {2227, 1253}, {1920, 1080}, {1280, 720}}};
 bool odd_sizes = false;
+// Ultra Quality's: none, as NGX 310.9.16 answers, or this one (B9).
+bridge_ns::RenderSizes ultra_quality = {};
 
 void AnswerRequest(bridge_ns::Shared* shared) {
   shared->evaluated = 1;
@@ -252,8 +254,9 @@ void AnswerRequest(bridge_ns::Shared* shared) {
     ++size_requests;
     const auto& sizes = (shared->output_width == SMALL_W) ? SMALL_NGX_SIZES : (odd_sizes ? ODD_NGX_SIZES : NGX_SIZES);
     for (auto& modes : shared->render_sizes) {
-      for (size_t mode = 0; mode < sizes.size(); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
+      for (size_t mode = 0; mode < std::size(modes); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
     }
+    for (auto& size : shared->render_sizes_ultra_quality) size = ultra_quality;
     shared->render_sizes_output_width = shared->output_width;
     shared->render_sizes_output_height = shared->output_height;
     shared->render_sizes_known = (sizes_given ? shared->render_sizes_request : 0u);
@@ -816,7 +819,18 @@ int main() {
       return evaluations.empty() ? std::array<uint32_t, 2>{} : std::array<uint32_t, 2>{evaluations.back().width, evaluations.back().height};
     };
     constexpr std::array<float, bridge_ns::RENDER_SIZES_MODES> SHARES = {1.f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
-    for (uint32_t mode = 0; mode < bridge_ns::RENDER_SIZES_MODES; ++mode) {
+    // Ultra Quality: its row's 77 % without a size of NGX's, silent; else NGX's.
+    {
+      aa::Settings settings = half;
+      settings.render_scale = 0.77f;
+      settings.dlss_mode = bridge_ns::RENDER_SIZES_ULTRA_QUALITY;
+      const size_t logged = log_lines.size();
+      CHECK("B9", settled(settings) == twattila::frame_history::AspectSize(W, H, 0.77f) && logged_since(logged, "NVIDIA has no size") == 0);
+      ultra_quality = {.width = 2954, .height = 1662};
+      CHECK("B9", (settled(settings) == std::array<uint32_t, 2>{2954, 1662}));
+      ultra_quality = {};
+    }
+    for (uint32_t mode = 0; mode < bridge_ns::RENDER_SIZES_V36_MODES; ++mode) {
       aa::Settings settings = half;
       settings.render_scale = SHARES[mode];
       settings.dlss_mode = static_cast<bridge_ns::RenderSizesMode>(mode);

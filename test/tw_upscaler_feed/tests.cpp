@@ -123,13 +123,13 @@ int main() {
   for (const uint32_t preset : {0u, feed::PRESET_K, feed::PRESET_L, feed::PRESET_M}) {
     for (const bool reconstruct : {false, true}) {
       const bool dark = reconstruct || preset == feed::PRESET_L || preset == feed::PRESET_M;
-      Check(!feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, true), "F1", "DLSS before the tone mapper: linear");
+      Check(!feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, true, true), "F1", "DLSS before the tone mapper: linear");
       Check(feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, true, true) == dark, "F1", "DLSS after the tone mapper");
       Check(!feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, true, false)
                 && !feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, true, false),
             "F1", "DLSS Input at Linear");
-      Check(!feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, false)
-                && !feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, false),
+      Check(!feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, false, true)
+                && !feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, false, true),
             "F1", "FSR and XeSS: linear");
     }
   }

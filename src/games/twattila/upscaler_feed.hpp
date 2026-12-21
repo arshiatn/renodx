@@ -41,7 +41,7 @@ enum class ColorStage : uint8_t {
 // colour; ATN 12-18.] K: linear.
 // FSR and XeSS ask for linear colour at both places (FidelityFX SDK 2.4.0 super-resolution-upscaler.md:312;
 // xess_sr_developer_guide_english.md:299-300).
-constexpr bool SquareRootFeed(ColorStage stage, uint32_t dlss_preset, bool reconstruct, bool is_dlss, bool tone_mapped_root = true) {
+constexpr bool SquareRootFeed(ColorStage stage, uint32_t dlss_preset, bool reconstruct, bool is_dlss, bool tone_mapped_root) {
   constexpr std::array<std::array<bool, 4>, 2> ROOT = {{
       // K, M, L, Ray Reconstruction
       {false, false, false, false},  // SCENE_LINEAR

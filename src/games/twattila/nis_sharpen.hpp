@@ -19,7 +19,14 @@
 // output there is the scene before the tone mapper, and NVIDIA asks for NIS after it [NV: NIS_Scaler.h].
 namespace twattila::nis_sharpen {
 
+// nis_sharpen.cs_5_0.hlsl and nis_sharpen_sdr.cs_5_0.hlsl.
+struct Shaders {
+  std::span<const uint8_t> linear;
+  std::span<const uint8_t> encoded;
+};
+
 struct Pass {
+  bool encoded = false;  // which shader
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
@@ -28,15 +35,16 @@ struct Pass {
 };
 
 // The pass's objects for `desc`'s frames; false: not all of them.
-inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc, std::span<const uint8_t> shader, Pass* pass) {
+inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc, const Shaders& shaders, bool encoded, Pass* pass) {
   D3D11_TEXTURE2D_DESC made = {};
   if (pass->output) pass->output->GetDesc(&made);
-  if (pass->device.Get() == device && made.Width == desc.Width && made.Height == desc.Height && made.Format == desc.Format) return true;
+  if (pass->device.Get() == device && pass->encoded == encoded && made.Width == desc.Width && made.Height == desc.Height && made.Format == desc.Format) return true;
   *pass = {};
   constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = sizeof(NISConfig), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_TEXTURE2D_DESC output = {.Width = desc.Width, .Height = desc.Height, .MipLevels = 1, .ArraySize = 1, .Format = desc.Format,
                                        .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
+  const auto& shader = (encoded ? shaders.encoded : shaders.linear);
   if (FAILED(device->CreateComputeShader(shader.data(), shader.size(), nullptr, pass->shader.GetAddressOf()))
       || FAILED(device->CreateBuffer(&CONSTANTS, nullptr, pass->constants.GetAddressOf()))
       || FAILED(device->CreateTexture2D(&output, nullptr, pass->output.GetAddressOf()))
@@ -45,12 +53,13 @@ inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc, std:
     return false;
   }
   pass->device = device;
+  pass->encoded = encoded;
   return true;
 }
 
-// `frame` (linear RGBA16F, its 1.0 `white` x 80 nits) sharpened in place by `sharpness` (0-1; 0: nothing runs, the pass's
-// memory let go); the game's bindings put back after. False: not sharpened.
-inline bool Sharpen(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness, float white, std::span<const uint8_t> shader, Pass* pass) {
+// `frame` (RGBA16F: linear, its 1.0 `white` x 80 nits; `white` 0: SDR's encoded colour) sharpened in place by `sharpness` (0-1;
+// 0: nothing runs, the pass's memory let go); the game's bindings put back after. False: not sharpened.
+inline bool Sharpen(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness, float white, const Shaders& shaders, Pass* pass) {
   if (sharpness <= 0.f) {
     *pass = {};
     return false;
@@ -64,11 +73,12 @@ inline bool Sharpen(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float s
   constexpr D3D11_SHADER_RESOURCE_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
   ComPtr<ID3D11ShaderResourceView> frame_view;
   NISConfig config = {};
-  if (FAILED(device->CreateShaderResourceView(frame, &VIEW, frame_view.GetAddressOf())) || !Prepare(device.Get(), desc, shader, pass)
-      || !NVSharpenUpdateConfig(config, sharpness, 0, 0, desc.Width, desc.Height, desc.Width, desc.Height, 0, 0, NISHDRMode::Linear)) {
+  if (FAILED(device->CreateShaderResourceView(frame, &VIEW, frame_view.GetAddressOf())) || !Prepare(device.Get(), desc, shaders, white == 0.f, pass)
+      || !NVSharpenUpdateConfig(config, sharpness, 0, 0, desc.Width, desc.Height, desc.Width, desc.Height, 0, 0,
+                                (white == 0.f ? NISHDRMode::None : NISHDRMode::Linear))) {
     return false;
   }
-  config.reserved0 = white;
+  config.reserved0 = (white == 0.f ? 1.f : white);
   native->UpdateSubresource(pass->constants.Get(), 0, nullptr, &config, 0, 0);
   // The frame is the game's render target now: off while it is read.
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;

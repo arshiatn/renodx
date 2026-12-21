@@ -136,14 +136,18 @@ int wmain(int argc, wchar_t** argv) {
   if (argc != 2) return 2;
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 2;
-  ComPtr<ID3DBlob> code;
-  ComPtr<ID3DBlob> errors;
-  if (FAILED(D3DCompileFromFile((std::wstring(argv[1]) + L"\\nis_sharpen.cs_5_0.hlsl").c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0",
-                                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
-    std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no shader");
-    return 1;
+  std::array<ComPtr<ID3DBlob>, 2> code;
+  for (size_t index = 0; index < code.size(); ++index) {
+    ComPtr<ID3DBlob> errors;
+    const std::wstring file = std::wstring(argv[1]) + (index == 0 ? L"\\nis_sharpen.cs_5_0.hlsl" : L"\\nis_sharpen_sdr.cs_5_0.hlsl");
+    if (FAILED(D3DCompileFromFile(file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[index],
+                                  &errors))) {
+      std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no shader");
+      return 1;
+    }
   }
-  const std::span<const uint8_t> shader(static_cast<const uint8_t*>(code->GetBufferPointer()), code->GetBufferSize());
+  const auto bytes = [&code](size_t index) { return std::span(static_cast<const uint8_t*>(code[index]->GetBufferPointer()), code[index]->GetBufferSize()); };
+  const nis::Shaders shaders = {.linear = bytes(0), .encoded = bytes(1)};
   // Edges in every direction, gradients and noise over 0 to 12.5 with a few wide colours (one channel below 0).
   Picture picture(size_t{W} * H * 4);
   uint32_t random = 0x9E3779B9u;
@@ -168,7 +172,7 @@ int wmain(int argc, wchar_t** argv) {
     ComPtr<ID3D11RenderTargetView> target;
     device->CreateRenderTargetView(frame.Get(), &VIEW, &target);
     context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);  // as at the tone mapper's draw
-    *ran = nis::Sharpen(context.Get(), frame.Get(), sharpness, white, shader, &pass);
+    *ran = nis::Sharpen(context.Get(), frame.Get(), sharpness, white, shaders, &pass);
     ComPtr<ID3D11RenderTargetView> bound;
     ComPtr<ID3D11ComputeShader> compute;
     ComPtr<ID3D11UnorderedAccessView> uav;
@@ -195,6 +199,19 @@ int wmain(int argc, wchar_t** argv) {
         Check(control.past != 0, "CONTROL: NVIDIA's SDR shader is " + std::to_string(control.past) + " channels past one step");
       }
     }
+  }
+  // N6 an SDR frame (white 0: its encoded colour, 0 to 1) against NVIDIA's SDR shader.
+  Picture encoded = picture;
+  for (size_t index = 0; index < encoded.size(); ++index) {
+    if (index % 4 != 3) encoded[index] = XMConvertFloatToHalf(std::clamp(XMConvertHalfToFloat(encoded[index]) / 12.5f, 0.f, 1.f));
+  }
+  for (const float sharpness : {0.25f, 0.5f, 1.f}) {
+    const Distance distance = Compare(sharpened(encoded, sharpness, 0.f, &ran),
+                                      Reference(encoded, sharpness, 1.f, NIS_Sharpen_V0_H0_cs, NIS_Sharpen_V0_H0_cs_len, NISHDRMode::None), encoded);
+    char text[200] = {};
+    std::snprintf(text, sizeof(text), "N6 SDR, sharpness %.2f: at most %.3f steps from NVIDIA's, %zu channels past one, %zu changed", sharpness, distance.steps,
+                  distance.past, distance.changed);
+    Check(ran && distance.past == 0 && distance.changed > encoded.size() / 20, text);
   }
   Check(pass.output != nullptr && sharpened(picture, 0.f, 1.f, &ran) == picture && !ran && pass.output == nullptr && pass.shader == nullptr,
         "N3 sharpness 0: nothing runs, nothing held, the same bytes");
