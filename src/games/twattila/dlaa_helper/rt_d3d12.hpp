@@ -5985,9 +5985,11 @@ class RtScene12 {
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(nrd_bounce_motion_)});
           }
         }
-        // Made at positions_ / the scale rounded up: never smaller than the grid.
+        // Made at positions_ / the scale rounded up: never smaller than the grid. In the motion's precision: R16G16_FLOAT,
+        // else R32G32_FLOAT (a shared R32G32B32A32_FLOAT holds xy alone: motion_xy.hpp).
         if (render_motion != nullptr && !nrd_bounce_motion_ && !nrd_bounce_motion_failed_
-            && !Texture(render_motion->GetDesc().Format, std::addressof(nrd_bounce_motion_), D3D12_RESOURCE_STATE_COMMON, std::max(shared.rt_bounce_scale, 1u))) {
+            && !Texture((render_motion->GetDesc().Format == DXGI_FORMAT_R16G16_FLOAT ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT),
+                        std::addressof(nrd_bounce_motion_), D3D12_RESOURCE_STATE_COMMON, std::max(shared.rt_bounce_scale, 1u))) {
           nrd_bounce_motion_failed_ = true;
           slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (Light Bounce): no memory for its motion texture: camera motion only",
                                       slow_report_.empty() ? "" : "\n");
@@ -8413,8 +8415,9 @@ class RtScene12 {
   static_assert(AO_HALF_RAW - CACHE_KEYS + 10 == 90 && AO_HALF_VIEW_Z - CACHE_KEYS + 10 == 94 && SPECULAR_OPEN - CACHE_KEYS + 10 == 96);
   static_assert(NRD_OCCLUSION_SIGNAL - CACHE_KEYS + 10 == 99 && RENDER_MOTION == NRD_OCCLUSION_SIGNAL + 1);
   static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1 && DESCRIPTOR_COUNT == LOBE_WEIGHT + 1);
-  // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F or RG32F, the
-  // add-on's Motion Vector Precision; nrd_bounce_motion_ made as it).
+  // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F, or RGBA32F with xy
+  // used: the add-on's Motion Vector Precision, read here and by NRD as it is [NV: NRDDescs.h IN_MV "2D screen-space motion
+  // (RG16f+)"]; nrd_bounce_motion_ RG16F or RG32F).
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RENDER_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                          .Texture2D = {.MipLevels = 1}};
@@ -17552,7 +17555,7 @@ class RtScene12 {
   // Paths (v8): last frame's colour (the DLAA input), the G-buffer guides, the reflections' outputs; the history and the
   // cache of the helper's own; the pipelines.
   ComPtr<ID3D12Resource> previous_color_;
-  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F or RG32F, render pixels to where each pixel was): NrdMotion
+  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, RG32F or RGBA32F's xy; render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
