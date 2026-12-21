@@ -26,7 +26,10 @@
 // a mutant of the prepare, its controls C4, C5, C6, C7, C9 and C10, and k = 2 printed. The shipped shader holds none of it.
 // `--scene N`: only the block's N-th scene, so a stopped run loses one scene; gate.py joins the parts' logs (their lines
 // that start with @), names the official candidates and reads W1-W3 (sec. 6.5).
-// tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first]
+// `--shipped <twattila folder>`: no gate; that folder's entries against the snapshot's, bit for bit on the rooms of block A:
+// light_bounce_trace_screen_reach is F1 + P and light_bounce_trace is C0 (exit 0), so the gate's numbers are the shipped
+// shaders'.
+// tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder>]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -1179,11 +1182,12 @@ struct CellResult {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first]\n");
+    std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder>]\n");
     return 2;
   }
   shader_folder = argv[1];
   std::string blocks = "ABCDEFGH";
+  std::string shipped;
   bool first_only = false;
   int only_scene = -1;  // the block's scene to run (-1: every one)
   for (int i = 2; i < argc; ++i) {
@@ -1191,6 +1195,7 @@ int main(int argc, char** argv) {
     if (arg == "--frames" && i + 1 < argc) frames = std::max(2u, static_cast<UINT>(std::atoi(argv[++i])));
     if (arg == "--blocks" && i + 1 < argc) blocks = argv[++i];
     if (arg == "--scene" && i + 1 < argc) only_scene = std::atoi(argv[++i]);
+    if (arg == "--shipped" && i + 1 < argc) shipped = argv[++i];
     if (arg == "--first") first_only = true;
   }
   // A part (one block, or one scene of it, at 64 frames): its own controls judged here; gate.py joins the parts of one
@@ -1245,6 +1250,59 @@ int main(int argc, char** argv) {
     device->CreateBlendState(&desc, &passes.accumulate_blend);
   }
   if (!passes.prepare || !passes.levels || !passes.accumulate || !passes.accumulate_blend) return 3;
+
+  // The geometries.
+  const auto flat = [](const char* name, double size, bool pole, double radius) { return Geometry{.name = name, .size = size, .pole = pole, .radius = radius}; };
+  const std::vector<Geometry> four = {flat("room r3", 1, false, 3), flat("room+pole r3", 1, true, 3), flat("room x5 r20", 5, false, 20),
+                                      flat("room+pole x5 r20", 5, true, 20)};
+
+  // One frame of a trace, its raw output.
+  const auto trace_frame = [&](const Prepared& prepared, ID3D11PixelShader* shader, Inputs inputs, LightBounceConstants lb, UINT frame) {
+    lb.frame = static_cast<float>(frame);
+    SetCamera(0);
+    SetConstants(12, &lb, sizeof(lb));
+    Draw(shader, {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, inputs), TRACE_WIDTH, TRACE_HEIGHT);
+    return ReadBack(prepared.traced);
+  };
+
+  if (!shipped.empty()) {
+    constexpr const char* TRACE_ENTRY = "light_bounce_trace.ps_5_0.hlsl";
+    const auto today = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
+    const auto published = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P}));
+    shader_folder = shipped;
+    const auto shipped_today = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
+    const auto shipped_published = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0"));
+    const auto shipped_directional = PixelShader(Compile("light_bounce_trace_screen_reach_sh.ps_5_0.hlsl", "ps_5_0"));
+    if (!today || !published || !shipped_today || !shipped_published || !shipped_directional) return 3;
+    for (const Geometry& room : four) {
+      const Prepared prepared = Prepare(Build(room), LightSet::NORMAL, room, passes);
+      for (const Config& config : {SHIPPED, SHIPPED_BACKFACE, OFF_OFF}) {
+        const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
+        LightBounceConstants directional = lb;
+        directional.directional = 1.f;
+        // Texels that differ over frames 0-3.
+        const auto differing = [&](const ComPtr<ID3D11PixelShader>& first, const ComPtr<ID3D11PixelShader>& second, const LightBounceConstants& second_lb) {
+          size_t count = 0;
+          for (UINT frame = 0; frame < 4; ++frame) {
+            const auto one = trace_frame(prepared, first.Get(), Inputs::TODAY, lb, frame);
+            const auto other = trace_frame(prepared, second.Get(), Inputs::TODAY, second_lb, frame);
+            for (size_t i = 0; i < one.size(); ++i) count += (one[i] != other[i]) ? 1 : 0;
+          }
+          return count;
+        };
+        const size_t reach = differing(published, shipped_published, lb);
+        const size_t old = differing(today, shipped_today, lb);
+        const size_t control = differing(today, shipped_published, lb);
+        std::printf("%s, %s:\n", room.name.c_str(), config.name);
+        Invalid(reach == 0, "   the shipped screen reach against F1 + P: %zu texels differ", reach);
+        Invalid(old == 0, "   the shipped trace without it against C0: %zu texels differ", old);
+        Invalid(control > 0, "   CONTROL the shipped screen reach against C0 must differ: %zu texels", control);
+        std::printf("   (information) the directional entry's bounce against F1 + P: %zu texels differ\n", differing(published, shipped_directional, directional));
+      }
+    }
+    std::printf("\nSHIPPED %s: %d INVALID  [%.0f s]\n", (invalid == 0) ? "VALID" : "NOT VALID", invalid, elapsed());
+    return (invalid == 0) ? 0 : 1;
+  }
 
   std::vector<Arm> arms = {
       {.name = "C0 today", .mutations = {}, .reads_thickness = true},
@@ -1350,11 +1408,6 @@ int main(int argc, char** argv) {
       entry.failures.push_back(what);
     }
   };
-
-  // The geometries.
-  const auto flat = [](const char* name, double size, bool pole, double radius) { return Geometry{.name = name, .size = size, .pole = pole, .radius = radius}; };
-  const std::vector<Geometry> four = {flat("room r3", 1, false, 3), flat("room+pole r3", 1, true, 3), flat("room x5 r20", 5, false, 20),
-                                      flat("room+pole x5 r20", 5, true, 20)};
 
   // One scene's state: its G-buffer, its prepared light (NORMAL), its references (two seeds).
   struct State {
@@ -1648,16 +1701,8 @@ int main(int argc, char** argv) {
               const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
               bool equal = true;
               for (UINT frame = 0; frame < 4; ++frame) {
-                std::array<std::vector<std::array<uint32_t, 4>>, 2> runs;
-                for (auto& run : runs) {
-                  LightBounceConstants at = lb;
-                  at.frame = static_cast<float>(frame);
-                  SetCamera(0);
-                  SetConstants(12, &at, sizeof(at));
-                  Draw(arm->shader.Get(), {state.prepared.traced.rtvs[0].Get()}, TraceViews(state.prepared, arm->inputs), TRACE_WIDTH, TRACE_HEIGHT);
-                  run = ReadBack(state.prepared.traced);
-                }
-                equal = equal && runs[0] == runs[1];
+                const auto first = trace_frame(state.prepared, arm->shader.Get(), arm->inputs, lb, frame);
+                equal = equal && first == trace_frame(state.prepared, arm->shader.Get(), arm->inputs, lb, frame);
               }
               Invalid(equal, "   A/A %s: the trace twice (frames 0-3) bit-equal", arm->name.c_str());
             }
