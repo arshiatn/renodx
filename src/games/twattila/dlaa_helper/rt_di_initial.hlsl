@@ -28,7 +28,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   // The pixel's rays start where rt_lights' do (off a planar surface along the normal from the depth, else toward the
-  // camera; past a hidden shape with Rays Start Past Hidden Shapes), stored for every DI pass that loads this surface,
+  // camera; past a hidden shape with Rays Start Past Hidden Shapes) [OURS, by the game: the depth and the traced shapes
+  // are two geometries, a ray from the depth's point would meet its own surface; RTXDI's starts there with TMin 0.001
+  // (ATN 12-20, Q12)], stored for every DI pass that loads this surface,
   // as its own or as a neighbour, this trace or the next (B1). Ours: kept as a half-float offset (8 bytes a pixel; at
   // most ~0.7 mm off for StartPast's 1.5 m, under SurfaceOffset's 3 mm) and used rounded here too, so every pass's
   // origin is the same float.

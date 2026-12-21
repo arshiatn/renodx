@@ -8,6 +8,9 @@
 // stratified uniform picks (source pdf 1 / listed), the target the game's light (rt_rtxdi_bridge.hlsli
 // RAB_GetLightSampleTargetPdfForSurface), then the pick's visibility ray (an invisible pick discarded, its M kept:
 // RTXDI's enableInitialVisibility). After rt_rtxdi_bridge.hlsli (PATH_DI).
+// [OURS, by the game: the picks come from the tile's list, uniformly, not from every light or a ReGIR cell: the game's
+// light shaders read one bit for each listed light, an unlisted one keeps the game's light; local lights alone, no BRDF
+// ray (the game's lights are points, no ray can hit one), the sun and the sky in their own passes (ATN 12-20, Q10, Q11).]
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_INITIAL_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_INITIAL_HLSLI_
 
