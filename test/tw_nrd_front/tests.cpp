@@ -562,16 +562,17 @@ int main(int argc, char** argv) {
     return std::array<float, 4>{normal.x, normal.y, normal.z, std::abs(t)};
   };
   const Vec3 plane_normal = Normalize({-0.25f, 1.f, 0.f});
-  // Surface texels whose normal is not the expected one (`guides`: the G-buffer's where it holds one). At a sky block's
-  // edge the depth's normal may take another neighbour of the same plane: the same normal.
+  // Surface texels whose normal is not the expected one (`guides`: the G-buffer's where it holds one). Up to the camera's far
+  // plane, where a depth buffer ends: the test's plane goes on to 5e7 m at its horizon, where the depth's normal is noise.
   const auto wrong_normals = [&](const std::vector<uint32_t>& packed, bool guides) {
     uint32_t wrong = 0;
     for (size_t index = 0; index < packed.size(); ++index) {
-      if (positions[index][3] <= 0.f) continue;
+      if (positions[index][3] <= 0.f || view_z[index] > far_z) continue;
       const std::array<float, 4> found = decoded(packed[index]);
       const std::array<float, 4>& guide = guide_normal[index];
       const Vec3 expected = (guides && guide[1] > 0.f) ? Vec3{guide[0], guide[1], guide[2]} : plane_normal;
-      wrong += (Dot({found[0], found[1], found[2]}, expected) < 0.9999f) ? 1u : 0u;
+      if (Dot({found[0], found[1], found[2]}, expected) >= 0.9999f) continue;
+      ++wrong;
     }
     return wrong;
   };
