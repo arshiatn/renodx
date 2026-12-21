@@ -9,11 +9,19 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <mutex>
+#include <shared_mutex>
 #include <span>
 
+#include <include/reshade.hpp>
+
 #include "../../../external/Streamline/source/plugins/sl.nis/NIS/NIS_Config.h"
+#include "../../utils/directx.hpp"
 #include "./compute_bindings.hpp"
+#include "./shared.h"
+#include "./frame_gamma.hlsli"
 
 // NVIDIA Image Scaling's sharpening after DLSS (nis_sharpen.cs_5_0.hlsl). It runs in the add-on, not in the helper: DLSS's
 // output there is the scene before the tone mapper, and NVIDIA asks for NIS after it [NV: NIS_Scaler.h].
@@ -25,6 +33,8 @@ struct Shaders {
   std::span<const uint8_t> encoded;
 };
 
+namespace internal {
+
 struct Pass {
   bool encoded = false;  // which shader
   Microsoft::WRL::ComPtr<ID3D11Device> device;
@@ -33,6 +43,12 @@ struct Pass {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> output;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output_uav;
 };
+
+struct State {
+  std::shared_mutex mutex;
+  Pass pass;
+};
+static State state;
 
 // The pass's objects for `desc`'s frames; false: not all of them.
 inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc, const Shaders& shaders, bool encoded, Pass* pass) {
@@ -57,13 +73,32 @@ inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc, cons
   return true;
 }
 
-// `frame` (RGBA16F: linear, its 1.0 `white` x 80 nits; `white` 0: SDR's encoded colour) sharpened in place by `sharpness` (0-1;
-// 0: nothing runs, the pass's memory let go); the game's bindings put back after. False: not sharpened.
-inline bool Sharpen(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness, float white, const Shaders& shaders, Pass* pass) {
-  if (sharpness <= 0.f) {
-    *pass = {};
-    return false;
-  }
+}  // namespace internal
+
+// The pass's memory and its device let go.
+inline void Release() {
+  const std::unique_lock lock(internal::state.mutex);
+  internal::state.pass = {};
+}
+
+inline void OnDestroyDevice(reshade::api::device* device) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  const std::unique_lock lock(internal::state.mutex);
+  if (internal::state.pass.device.Get() == native) internal::state.pass = {};
+}
+
+// `frame` (RGBA16F), hdr_to_screen's output with `shader_injection`, sharpened in place by `sharpness` (0-1; 0: nothing runs);
+// the game's bindings put back after. False: not sharpened. NVIDIA's input is what the display shows of it (hdr_to_screen.hlsli,
+// swap_chain_proxy.hlsli) [NV: NIS_Scaler.h, Color Space and Ranges]: an HDR picture on an HDR output linear, 1.0 = 80 nits;
+// an SDR one (Rendering Mode SDR, or an SDR output) as an SDR display gets it, gamma 2.2, 0 to 1, whatever white it is shown at.
+inline bool Sharpen(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness, const ShaderInjectData& shader_injection,
+                    const Shaders& shaders) {
+  if (sharpness <= 0.f) return false;
+  const bool encoded = shader_injection.hdr < 1.f || ATTILA_SDR_OUTPUT;
+  const std::unique_lock lock(internal::state.mutex);
+  auto* const pass = &internal::state.pass;
   using Microsoft::WRL::ComPtr;
   D3D11_TEXTURE2D_DESC desc = {};
   frame->GetDesc(&desc);
@@ -73,12 +108,14 @@ inline bool Sharpen(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float s
   constexpr D3D11_SHADER_RESOURCE_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
   ComPtr<ID3D11ShaderResourceView> frame_view;
   NISConfig config = {};
-  if (FAILED(device->CreateShaderResourceView(frame, &VIEW, frame_view.GetAddressOf())) || !Prepare(device.Get(), desc, shaders, white == 0.f, pass)
+  if (FAILED(device->CreateShaderResourceView(frame, &VIEW, frame_view.GetAddressOf())) || !internal::Prepare(device.Get(), desc, shaders, encoded, pass)
       || !NVSharpenUpdateConfig(config, sharpness, 0, 0, desc.Width, desc.Height, desc.Width, desc.Height, 0, 0,
-                                (white == 0.f ? NISHDRMode::None : NISHDRMode::Linear))) {
+                                (encoded ? NISHDRMode::None : NISHDRMode::Linear))) {
     return false;
   }
-  config.reserved0 = (white == 0.f ? 1.f : white);
+  // The scale and the power that make it so of the frame: its 1.0 is the UI's white, the SDR picture's own white the paper white.
+  config.reserved0 = (encoded ? std::pow(ATTILA_PAPER_WHITE, -1.f / 2.2f) : shader_injection.graphics_white_nits / 80.f);
+  config.reserved1 = (encoded ? TW_FRAME_GAMMA / 2.2f : TW_FRAME_GAMMA);
   native->UpdateSubresource(pass->constants.Get(), 0, nullptr, &config, 0, 0);
   // The frame is the game's render target now: off while it is read.
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;

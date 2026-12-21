@@ -21,7 +21,8 @@ namespace twattila::dlaa_helper {
 // that guards it (a reference is dereferenceable over its whole type: tw_helper_lifetime's v20 block faulted at
 // rt_di_flags, R-2322 Y1, R-2389). Its view then sits in a placeholder of a whole Shared whose pages after it are committed
 // read-only zeros (VirtualAlloc2, MapViewOfFile3: Windows 10 1803), so such a load reads 0 and the version decides.
-// Where they cannot be made the block is refused (what was made given back): a view alone faults on that load.
+// [OURS: where they cannot be made (Windows before 10 1803, or a failure there) the block is refused, what was made given
+// back: a view alone faults on that load. That older addon then runs without this helper: no DLSS, no ray tracing.]
 // CONTROL_BLOCK_VIEW_ALONE (tw_bridge_old_block): the view alone.
 inline dlaa_bridge::Shared* MapSharedBlock(HANDLE mapping, uint32_t version, std::string* why) {
   SYSTEM_INFO system = {};

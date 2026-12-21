@@ -418,7 +418,7 @@ constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
 constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // The G-buffer guides' roughness holds the traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides
-// since 3989d8a89: RoughnessGuideOf(1 - gloss), a mirror's 0 before R-2382; water's raw), not the G-buffer's roughness:
+// since 3989d8a89: sqrt(ReflectAlphaOf(1 - gloss)), 0 below MIRROR_ROUGHNESS; water's raw), not the G-buffer's roughness:
 // the helper takes it back to that before its lobe (rr_specular.hlsli ReflectRoughnessOf; R-2033: helpers before it map
 // it a second time). Without it: the G-buffer's roughness (the other games' guides). [OURS: a bit per host: no NVIDIA
 // guide carries a roughness unit (RR guide 3.4.4 and NRD's README both take linear roughness only), and a decode in the

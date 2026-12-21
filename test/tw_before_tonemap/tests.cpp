@@ -49,8 +49,14 @@
 //     worst by 1e-3. Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km. A cut and the
 //     first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
 //     An eye that is not a number: the game's matrices as they are.
-// B19 (R-2382, 12-21) DLSS Sharpness: the host's sharpener gets the tone mapper's own output, once a frame DLSS ran in, before
-//     and after the tone mapper, never the output pass after it; never at 0, under XeSS, with a Debug View or without a result.
+// B8c (12-22) preset Default (0) gets the exposure as the preset the guide names for the mode: at 100 % and Quality (K), not at
+//     Performance (M).
+// B19 (R-2382; turned round 12-22 after the reviews) DLSS Sharpness: the host's sharpener gets the output of the pass after the tone
+//     mapper (hdr_to_screen: tone-mapped, in the display's encoding), once a frame DLSS ran in, wherever DLSS runs, before frame
+//     generation's HUD-less image comes from it; never the tone mapper's own output; never at 0, under XeSS or with a Debug View.
+// B20 (R-2387, 12-22) DLSS after the tone mapper, at K, L, M, Default and with Ray Reconstruction, where t00 writes linear, HDR and SDR,
+//     gamma 2.2. DLSS Input at Linear: the upscaler's input is t00's light in BT.2020 within 2 R16F steps, the output that input's
+//     own light in BT.709 within 2 (3 from t00: the input's store cuts off, and the matrix grows that). At Square Root: t00 ^ 1 (HDR K), 0.5 (HDR L, M), 2.2 (SDR K), 1.1 (the rest) within 3.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -810,6 +816,24 @@ int main() {
       none.ray_reconstruction = reconstruct;
       CHECK("B8", !aa::internal::WantsExposure(none));
     }
+    // B8c.
+    for (const auto& [mode, share, exposed] : {std::tuple{bridge_ns::RENDER_SIZES_DLAA, 1.f, true}, std::tuple{bridge_ns::RENDER_SIZES_QUALITY, 2.f / 3.f, true},
+                                               std::tuple{bridge_ns::RENDER_SIZES_PERFORMANCE, 0.5f, false}}) {
+      aa::Settings unnamed = half;
+      unnamed.dlaa_preset = 0;
+      unnamed.dlss_mode = mode;
+      unnamed.render_scale = share;
+      cold();
+      for (int index = 0; index < 6; ++index) {
+        present(unnamed);
+        sun_draw();
+        context->PSSetConstantBuffers(1, 1, constant_points.GetAddressOf());
+        read(T10, scene.srv.Get(), output.rtv.Get());
+        aa::OnTonemapDrawn(&commands);
+      }
+      CHECK("B8c", !evaluations.empty() && evaluations.back().preset == 0 && evaluations.back().exposure_written == exposed
+                       && (!exposed || evaluations.back().exposure == 0.25f));
+    }
     cold();
   }
 
@@ -1225,9 +1249,22 @@ int main() {
   // B19.
   {
     static std::vector<std::pair<ID3D11Texture2D*, float>> sharpened;
-    aa::InstallSharpener([](ID3D11DeviceContext*, ID3D11Texture2D* target, float sharpness) { sharpened.emplace_back(target, sharpness); });
+    static bool hudless_first = false;
+    aa::InstallSharpener([](ID3D11DeviceContext*, ID3D11Texture2D* target, float sharpness) {
+      sharpened.emplace_back(target, sharpness);
+      hudless_first = hudless_first || twattila::frame_generation::internal::state.output_drawn;
+    });
+    // Frame generation on, as in B16.
+    static std::array<float, 64> injection = {};
+    auto& generation = twattila::frame_generation::internal::state;
+    generation.vertex_code = __swap_chain_proxy_vertex_shader_dx11;
+    generation.pixel_code = __swap_chain_proxy_pixel_shader_dx11;
+    generation.hdr10_pixel_code = __fg_hdr10;
+    generation.injection = injection.data();
+    generation.injection_bytes = sizeof(injection);
+    generation.format = DXGI_FORMAT_R10G10B10A2_UNORM;
     const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    // The frames DLSS ran in, and whether the sharpener ran in those alone, once, on the tone mapper's output.
+    // The frames DLSS ran in, and whether the sharpener ran in those alone, once, on the output of the pass after the tone mapper.
     const auto run = [&](const aa::Settings& settings) {
       cold();
       sharpened.clear();
@@ -1236,22 +1273,28 @@ int main() {
       for (int index = 0; index < 6; ++index) {
         const size_t before = sharpened.size();
         frame(settings, scene);
+        right = right && sharpened.size() == before;
         context->OMSetRenderTargets(1, screen.rtv.GetAddressOf(), nullptr);  // hdr_to_screen, as in B16
         aa::OnTonemapDrawn(&commands);
         const bool resolved = runtime.upscaled_frame == runtime.frame;
         ran += resolved ? 1 : 0;
         right = right && sharpened.size() == before + (resolved ? 1 : 0)
-                && (!resolved || sharpened.back() == std::pair{output.texture.Get(), settings.dlss_sharpness});
+                && (!resolved || sharpened.back() == std::pair{screen.texture.Get(), settings.dlss_sharpness})
+                && (!resolved || !settings.before_tone_map || generation.output_drawn);
+        aa::OnTonemapDrawn(&commands);  // one more pass on it
+        right = right && sharpened.size() == before + (resolved ? 1 : 0);
       }
       return std::pair{ran, right};
     };
     aa::Settings sharp = half;
     sharp.dlss_sharpness = 0.5f;
+    sharp.frame_generation = 2;
     const auto before_tone_map = run(sharp);
     aa::Settings after = sharp;
     after.before_tone_map = false;
     const auto after_tone_map = run(after);
     CHECK("B19", before_tone_map.first != 0 && before_tone_map.second && after_tone_map.first != 0 && after_tone_map.second);
+    CHECK("B19", !hudless_first);
     aa::Settings xess = sharp;
     xess.method = aa::Method::XESS;
     xess.dlss_mode = std::nullopt;
@@ -1259,6 +1302,81 @@ int main() {
     viewed.debug_view = 1;
     for (const aa::Settings& settings : {half, xess, viewed}) CHECK("B19", run(settings).first != 0 && sharpened.empty());
     aa::InstallSharpener(nullptr);
+    generation.format = DXGI_FORMAT_UNKNOWN;
+    generation.vertex_code = {};
+    generation.objects = {};
+    cold();
+  }
+
+  // B20.
+  {
+    // t00's light: greys and colours of 1e-3 to 16, inside BT.709.
+    std::vector<HALF> texels(size_t{W} * H * 4);
+    for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+      const float grey = 1e-3f * std::exp2(float(texel % 256) * 14.f / 256.f);
+      const bool coloured = (texel / W) % 2 != 0;
+      for (size_t channel = 0; channel < 3; ++channel) texels[(texel * 4) + channel] = XMConvertFloatToHalf(coloured ? grey * (0.4f + (0.3f * float(channel))) : grey);
+      texels[(texel * 4) + 3] = XMConvertFloatToHalf(1.f);
+    }
+    const auto light = [&](UINT x, UINT y, UINT channel) { return XMConvertHalfToFloat(texels[(((size_t{y} * W) + x) * 4) + channel]); };
+    constexpr std::array<std::array<float, 3>, 3> BT2020 = {{{0.6274040f, 0.3292820f, 0.0433136f}, {0.0690970f, 0.9195400f, 0.0113612f}, {0.0163916f, 0.0880132f, 0.8955950f}}};
+    constexpr std::array<std::array<float, 3>, 3> BT709 = {{{1.6604910f, -0.5876411f, -0.0728499f}, {-0.1245505f, 1.1328999f, -0.0083494f}, {-0.0181508f, -0.1005789f, 1.1187297f}}};
+    answer = Result::INPUT;
+    for (const bool hdr : {true, false}) {
+      for (const bool root : {false, true}) {
+        for (const auto& [preset, reconstruct] : {std::pair{11u, false}, std::pair{12u, false}, std::pair{13u, false}, std::pair{0u, false}, std::pair{12u, true}}) {
+          aa::Settings settings = native;
+          settings.dlaa_preset = preset;
+          settings.ray_reconstruction = reconstruct;
+          settings.before_tone_map = false;
+          settings.tone_mapped_root = root;
+          settings.linear_frame = hdr;
+          settings.frame_gamma = 2.2f;
+          cold();
+          answer = Result::INPUT;
+          for (int index = 0; index < 4; ++index) {
+            present(settings);
+            sun_draw();
+            if (reconstruct) runtime.objects.guides_frame = runtime.frame;  // its guides, of no matter here
+            context->UpdateSubresource(output.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+            context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+            aa::OnTonemapDrawn(&commands);
+          }
+          const bool ran = !evaluations.empty() && runtime.upscaled_frame == runtime.frame && evaluations.back().ray_reconstruction == reconstruct;
+          CHECK("B20", ran);
+          if (!ran) continue;
+          const bool k = !reconstruct && (preset == 11u || preset == 0u);  // Default at 100 %: K
+          float power = 1.f;
+          if (root) power = hdr ? (reconstruct ? 1.1f : (k ? 1.f : 0.5f)) : (k ? 2.2f : 1.1f);
+          const Picture input = {Read(bridge.color.texture.Get(), 8)};
+          const Picture result = {Read(output.texture.Get(), 8)};
+          float input_steps = 0.f;
+          float output_steps = 0.f;
+          for (UINT y = 0; y < 2; ++y) {
+            for (UINT x = 0; x < 256; ++x) {
+              if (y == 1 && power != 1.f) continue;  // the root's matrix takes the decoded colour: greys tell the power
+              for (UINT channel = 0; channel < 3; ++channel) {
+                float expected = 0.f;
+                float back = 0.f;  // of the input as R16F stored it: its step grows by the matrix, up to 2.3 times
+                for (UINT from = 0; from < 3; ++from) {
+                  expected += BT2020[channel][from] * light(x, y, from);
+                  back += BT709[channel][from] * input.At(x, y, from);
+                }
+                expected = std::pow(expected, power);
+                input_steps = std::max(input_steps, std::abs(input.At(x, y, channel) - expected) / HalfStep(expected));
+                output_steps = std::max(output_steps, std::abs(result.At(x, y, channel) - back) / HalfStep(back));
+              }
+            }
+          }
+          if (input_steps > (root ? 3.f : 2.f) || (!root && output_steps > 2.f)) {
+            std::printf("  B20: %s, preset %u%s, %s: the input %.2f steps from t00 ^ %.1f, the output %.2f from its light in BT.709\n", hdr ? "HDR" : "SDR", preset,
+                        reconstruct ? " with Ray Reconstruction" : "", root ? "Square Root" : "Linear", input_steps, power, output_steps);
+          }
+          CHECK("B20", input_steps <= (root ? 3.f : 2.f) && (root || output_steps <= 2.f));
+        }
+      }
+    }
+    answer = Result::VALUE;
     cold();
   }
 
