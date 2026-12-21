@@ -99,7 +99,14 @@ int Child() {
     std::printf("%s: %s (present %u: %s)\n", (passed ? "PASS" : "FAIL"), what.c_str(), presents, bridge_api::FrameGenerationStatus().c_str());
     if (!passed) ++failures;
   };
-  // The start, up to the first forced error.
+  // The start, up to the first forced error: the first answer after the helper's warm-ahead (tw_helper_lifetime's wait).
+  bridge_api::first_answer_ms = 65000;
+  const ULONGLONG asked = GetTickCount64();
+  while (presents == 0 && !lost && GetTickCount64() - asked < 90000) {
+    present();
+    if (presents == 0) Sleep(50);
+  }
+  std::printf("  the first answered present after %llu ms: %s\n", GetTickCount64() - asked, bridge_api::FrameGenerationStatus().c_str());
   const uint32_t first = until(true, 900);
   if (lost || first > 900) {
     std::printf("NOT RUN: frame generation never stopped at the forced error (failed %d, status %s)\n", lost ? 1 : 0, bridge_api::FrameGenerationStatus().c_str());
