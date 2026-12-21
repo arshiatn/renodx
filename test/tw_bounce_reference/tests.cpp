@@ -27,8 +27,8 @@
 // `--scene N`: only the block's N-th scene, so a stopped run loses one scene; gate.py joins the parts' logs (their lines
 // that start with @), names the official candidates and reads W1-W3 (sec. 6.5).
 // `--shipped <twattila folder>`: no gate; that folder's entries against the snapshot's, bit for bit on the rooms of block A:
-// light_bounce_trace_screen_reach is F1 + P and light_bounce_trace is C0 (exit 0), so the gate's numbers are the shipped
-// shaders'.
+// light_bounce_trace_screen_reach is "F1 + P, density" and light_bounce_trace is C0 (exit 0), so the gate's numbers are the
+// shipped shaders'. `--density`: the gate's cells with today, F1 + P and "F1 + P, density" alone (a gate already run).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
 // reach, and what the sky would add as a light (the published reach without its sky test).
@@ -927,6 +927,15 @@ const Mutation F1 = {"light_bounce_trace.hlsli", "min(LB.radius * BouncePixelsPe
                      "LB.radius * BouncePixelsPerMetre(distance) / LB.scale"};  // T:69, no cap (Alg. 1 l. 5)
 const Mutation P = {"light_bounce_trace.hlsli", "if (!(delta_length > 1e-4f) || delta_length > LB.radius) continue;",
                     "if (!(delta_length > 1e-4f)) continue;"};  // T:137, no 3D cut (the paper's reach)
+// The step count that grows with the reach on screen (R-2516). The paper raises the sample count with the radius to keep the
+// sampling density (sec. 4.1, no formula). Under the t^2 spacing the density at a distance on screen is N / (2 sqrt(distance
+// x reach)), so N grows with the reach's root; [OURS] the density kept: today's count at today's cap.
+const Mutation DENSITY = {"light_bounce_trace.hlsli", "max((uint)LB.steps, 1u)",
+                          "max((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u)"};
+// The slice ends once both sides are off the view (a straight line leaves it once): no sample is lost.
+const Mutation ENDS = {"light_bounce_trace.hlsli", "const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);",
+                       "if ((any(v0.xy - offset < 0.f) || any(v0.xy - offset >= viewport)) && (any(v0.xy + offset < 0.f) || any(v0.xy + offset >= viewport))) break;\n"
+                       "        const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);"};
 const Mutation R5 = {"light_bounce_trace.hlsli", "const float thickness = LB.thickness * (1.f + 0.02f * distance);",
                      "const float thickness = (LB.radius / 5.f) * (1.f + 0.02f * distance);"};  // T:76, SSRT3's ratio
 const Mutation R12 = {"light_bounce_trace.hlsli", "const float thickness = LB.thickness * (1.f + 0.02f * distance);",
@@ -1216,6 +1225,7 @@ int main(int argc, char** argv) {
   std::string recorded;
   bool dense = false;
   bool step_counts = false;
+  bool density_part = false;  // the gate's cells with today, F1 + P and F1 + P's density alone
   int timed_rounds = 0;
   bool first_only = false;
   int only_scene = -1;  // the block's scene to run (-1: every one)
@@ -1228,6 +1238,7 @@ int main(int argc, char** argv) {
     if (arg == "--frame" && i + 1 < argc) recorded = argv[++i];
     if (arg == "--dense") dense = true;
     if (arg == "--steps") step_counts = true;
+    if (arg == "--density") density_part = true;
     if (arg == "--time" && i + 1 < argc) timed_rounds = std::atoi(argv[++i]);
     if (arg == "--first") first_only = true;
   }
@@ -1309,12 +1320,10 @@ int main(int argc, char** argv) {
         {.name = "O1c + P", .mutations = {F1, R5, GATE, reach}, .reach = Reach::P},
         {.name = "O1x + P", .mutations = {F1, R5, EXACT, reach}, .reach = Reach::P},
         {.name = "S + P [OURS]", .mutations = OwnForm({F1, reach}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE},
-        // The paper raises the sample count with the radius to keep the sampling density (sec. 4.1, no formula). Under the t^2
-        // spacing the density at a distance on screen is N / (2 sqrt(distance x reach)), so N grows with the reach's root;
-        // [OURS] the density kept: today's count at today's cap.
-        {.name = "F1 + P, density", .mutations = {F1, reach, {F1.file, "max((uint)LB.steps, 1u)", "max((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u)"}}, .reach = Reach::P}};
+        {.name = "F1 + P, density", .mutations = {F1, reach, DENSITY}, .reach = Reach::P},
+        {.name = "density, ends", .mutations = {F1, reach, DENSITY, ENDS}, .reach = Reach::P}};
     std::vector<std::pair<size_t, UINT>> dense_runs = {{0, 32}, {1, 32}, {2, 32}, {3, 32}, {4, 32}, {5, 32}};  // arm, steps a side
-    if (step_counts) dense_runs = {{0, 32}, {0, 64}, {0, 128}, {2, 32}, {2, 48}, {2, 64}, {2, 128}, {6, 32}};
+    if (step_counts) dense_runs = {{0, 32}, {0, 64}, {0, 128}, {2, 32}, {2, 48}, {2, 64}, {2, 128}, {6, 32}, {7, 32}};
     for (Arm& arm : dense_arms) {
       if (!dense) break;
       bool found = true;
@@ -1357,6 +1366,11 @@ int main(int argc, char** argv) {
           }
         }
         frames = arm_frames;
+        if (step_counts) {
+          size_t apart = 0;
+          for (size_t i = 0; i < traced[7].size(); ++i) apart += (traced[7][i] != traced[8][i]) ? 1 : 0;
+          std::printf("   (information) density against the slices that end off the view: %zu texels differ\n", apart);
+        }
         std::printf("   [%.0f s]\n", elapsed());
       }
     };
@@ -1371,12 +1385,14 @@ int main(int argc, char** argv) {
       return 0;
     }
     const auto today = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
-    const auto published = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P}));
+    const auto published = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY}));
+    const auto without_density = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P}));
+    const auto ending = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY, ENDS}));
     shader_folder = shipped;
     const auto shipped_today = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
     const auto shipped_published = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0"));
     const auto shipped_directional = PixelShader(Compile("light_bounce_trace_screen_reach_sh.ps_5_0.hlsl", "ps_5_0"));
-    if (!today || !published || !shipped_today || !shipped_published || !shipped_directional) return 3;
+    if (!today || !published || !without_density || !ending || !shipped_today || !shipped_published || !shipped_directional) return 3;
     if (!recorded.empty()) {
       bool found = true;
       const auto with_sky = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0",
@@ -1501,10 +1517,13 @@ int main(int argc, char** argv) {
         const size_t old = differing(today, shipped_today, lb);
         const size_t control = differing(today, shipped_published, lb);
         std::printf("%s, %s:\n", room.name.c_str(), config.name);
-        Invalid(reach == 0, "   the shipped screen reach against F1 + P: %zu texels differ", reach);
+        Invalid(reach == 0, "   the shipped screen reach against F1 + P with the step count that grows with the reach: %zu texels differ", reach);
         Invalid(old == 0, "   the shipped trace without it against C0: %zu texels differ", old);
         Invalid(control > 0, "   CONTROL the shipped screen reach against C0 must differ: %zu texels", control);
-        std::printf("   (information) the directional entry's bounce against F1 + P: %zu texels differ\n", differing(published, shipped_directional, directional));
+        const size_t fixed_count = differing(without_density, shipped_published, lb);
+        Invalid(fixed_count > 0, "   CONTROL the shipped screen reach against F1 + P with a fixed count must differ: %zu texels", fixed_count);
+        std::printf("   (information) the directional entry's bounce against it: %zu texels differ; the slices that end off the view: %zu\n",
+                    differing(published, shipped_directional, directional), differing(published, ending, lb));
       }
     }
     std::printf("\nSHIPPED %s: %d INVALID  [%.0f s]\n", (invalid == 0) ? "VALID" : "NOT VALID", invalid, elapsed());
@@ -1534,6 +1553,7 @@ int main(int argc, char** argv) {
        .reads_thickness = true,
        .inputs = Inputs::PLANE},
       {.name = "S + P [OURS]", .mutations = OwnForm({F1, P}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .reads_thickness = true, .inputs = Inputs::PLANE},
+      {.name = "F1 + P, density", .mutations = {F1, P, DENSITY}, .reach = Reach::P, .reads_thickness = true},
   };
   // Printed, no arm of the contest (sec. 6.4): S with a body of two step spacings (k = 2) under the paper's reach in every
   // cell of every_arm, under cut + F3 on the floors in strips.
@@ -1789,6 +1809,7 @@ int main(int argc, char** argv) {
   every_arm.push_back(printed_arms.data());
   std::vector<const Arm*> strip_arms = every_arm;  // on the floors in strips
   strip_arms.push_back(&printed_arms[1]);
+  if (density_part) every_arm = strip_arms = {&arms.front(), &arm_named("F1 + P"), &arm_named("F1 + P, density")};
 
   // C0 must fail G1 in every flat gated cell; filled as the cells run.
   int c0_cells = 0;
@@ -2244,7 +2265,9 @@ int main(int argc, char** argv) {
         Invalid(!c2f.lower_frame, "   C2f CONTROL (%s): light x 0.8 + fill must FAIL the lower side in a texel-frame", cell.c_str());
         const FurnaceSides c2d = furnace_line(state, white, config, furnace[arms.size() + 2], nullptr);
         Invalid(!c2d.lower_frame, "   C2d CONTROL (%s): frame 0 x 0.97 + fill must FAIL the lower side in a texel-frame (the MIN blend)", cell.c_str());
-        for (size_t i = 0; i < arms.size(); ++i) furnace_line(state, white, config, furnace[i], &arms[i]);
+        for (size_t i = 0; i < arms.size(); ++i) {
+          if (!density_part || std::ranges::find(every_arm, &arms[i]) != every_arm.end()) furnace_line(state, white, config, furnace[i], &arms[i]);
+        }
         ++h_cells;
       }
       if (first_only) break;
