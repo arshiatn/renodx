@@ -9,7 +9,7 @@ ao_mode.hpp) reads. The row "shipped" is this tree's own files.
       [--extra Nstar:new:AO_ARM_STEP_OFFSET=1,AO_ARM_CLAMP=1]
 
 --tree: ARMS_COMMIT's src/games/twattila, src/shaders and test/tw_ao_denoise, which this makes there by git archive where its
-commit.txt does not name that commit.
+commit.txt does not name that commit and this tree's AoPixelOf, which replaces ARMS_COMMIT's there (ruling_ao2.md Z13).
 
 --list writes arms.tsv alone, with "-" for every hash that no build has made yet. Without it every arm is compiled with the
 add-on build's Release flags (CMakeLists.txt build_shader_target). An arm's passes, history, clamp, upsample and cycle all
@@ -18,6 +18,7 @@ new = NVIDIA's, shipped = the add-on's own files. --controls: the arms that test
 import argparse
 import hashlib
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,10 @@ RESOLVE = Path("src/games/twattila/ao_resolve.ps_5_0.hlsl")
 UPSAMPLE = Path("src/games/twattila/ao_upsample.ps_5_0.hlsl")
 XEGTAO = Path("test/tw_ao_denoise/ao_xegtao.ps_5_0.hlsl")
 SHIPPED = "shipped"
+# AoPixelOf: this tree's (with its unit) in place of ARMS_COMMIT's (make_tree).
+PIXEL_OF_FILE = Path("src/games/twattila/ao_denoise.hlsli")
+PIXEL_OF = re.compile(r"static const uint AO_SCALE_UNITS[^\n]*\n\nint2 AoPixelOf\(.*?\n\}\n", re.DOTALL)
+ARMS_PIXEL_OF = re.compile(r"int2 AoPixelOf\(.*?\n\}\n", re.DOTALL)
 
 COLUMNS = ["arm", "scales", "passes", "raw_cso", "denoise_cso", "resolve_cso", "upsample_cso", "raw_sha256", "denoise_sha256",
            "resolve_sha256", "upsample_sha256", "defines", "ssao_frame", "ssao_temporal", "ssao_denoise", "history_format",
@@ -190,8 +195,13 @@ def sha(path):
 
 
 def make_tree(tree):
+    # The arms' AoPixelOf is this tree's (ruling_ao2.md Z13: whole numbers, no `precise`): the same pixels in every arm, and
+    # the math the shipped files compile to, so that "shipped" stays N* / W bit for bit (tests.cpp R).
+    shipped = (ROOT / PIXEL_OF_FILE).read_text(encoding="utf-8").replace("\r\n", "\n")
+    pixel_of = PIXEL_OF.search(shipped).group(0)
+    commit = f"{ARMS_COMMIT} AoPixelOf {hashlib.sha256(pixel_of.encode()).hexdigest()[:16]}"
     stamp = tree / "commit.txt"
-    if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == ARMS_COMMIT:
+    if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == commit:
         return True
     archive = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=zip", ARMS_COMMIT, "src/games/twattila", "src/shaders", "test/tw_ao_denoise"],
                              capture_output=True)
@@ -201,8 +211,14 @@ def make_tree(tree):
     if tree.exists():
         shutil.rmtree(tree)
     zipfile.ZipFile(io.BytesIO(archive.stdout)).extractall(tree)
-    stamp.write_text(ARMS_COMMIT + "\n", encoding="utf-8")
-    print(f"{tree}: the arms' sources of {ARMS_COMMIT}")
+    old = (tree / PIXEL_OF_FILE).read_text(encoding="utf-8").replace("\r\n", "\n")
+    new, count = ARMS_PIXEL_OF.subn(lambda match: pixel_of, old, count=1)
+    if count != 1:
+        print(f"{ARMS_COMMIT}'s {PIXEL_OF_FILE.as_posix()} has no AoPixelOf to replace")
+        return False
+    (tree / PIXEL_OF_FILE).write_text(new, encoding="utf-8", newline="\n")
+    stamp.write_text(commit + "\n", encoding="utf-8")
+    print(f"{tree}: the arms' sources of {commit}")
     return True
 
 
