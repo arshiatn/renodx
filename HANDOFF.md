@@ -1246,6 +1246,7 @@
 - [x] 12-21 23:5x: R-2228: The blind judge kept version b; good parts of the other one are being carried over, then it is ready to merge.; R-2211: Fold table: same power and floor in both versions on 761 of 764 rows; the three ocean rows take the game's own 0.15 like its other sea shaders. Owner: coord.
 - [x] 12-21 23:5x: R-1678: Fixed in code (torch_cut_1221, 36bf0725a): the list holds 32,768 lights instead of 8,192; on eight logs of real battles 0 torches are missing, the old limit fails the test with exactly the 1,384 lost ones; about 0.015 ms more processor time. Two small leftovers, then one review. Owner: coord.
 - [x] 12-21 23:5x: R-2399: Revision 3 done: all fixes in, NVIDIA's forms are the defaults (sun in the fog store, their walk in front of smoke, grass blocks all fog rays), ours are test arms. A slip in our fog store makes lit fog and torch glow too dark near the camera (about 4 % at 5 m); its fix is a step of its own. The judge program is being written, then one fresh check, then code. Owner: coord.
+- [x] 12-21 23:5x: R-1865: ATN 12-21 23:5x: 'Ok, your pick sounds good': the wider rounding term counts in gate G-3 (b), in the checker's form; the old reading stays printed.; R-2397: ATN 12-21 23:5x: 'Let's do it': NVIDIA's own fast way (NVAPI fast geometry shader) on NVIDIA cards, our packed number on all others; the 4K measurement comes first. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
