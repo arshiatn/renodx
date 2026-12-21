@@ -37,6 +37,9 @@ inline bool RigidView(const float* view_projection) {
   return !(std::abs(forward_length_squared - 1.f) > 0.010001825f);
 }
 
+// NRD-Sample's hit distance parameter A [NV: NRDSample.cpp:3758-3759, sandbox 515d0d5]; its B 0.1 and C 20 are the library's.
+static constexpr float NRD_HIT_DISTANCE_METRES = 3.f;
+
 }  // namespace twattila::dlaa_helper
 
 #if defined(RENODX_NRD)
@@ -73,7 +76,6 @@ class NrdFrameClock {
 // takes 0.33 s; 0.5 s is also the library's default (NRDSettings.h:215).
 static constexpr float NRD_ACCUMULATION_SECONDS = 0.5f;  // :29
 static constexpr uint32_t NRD_MAX_FRAMES = 60;           // :38
-static constexpr float NRD_HIT_DISTANCE_METRES = 3.f;    // A; B 0.1 and C 20 stay the library's (:3758-3759)
 
 // REBLUR's for the Light Bounce and the reflections (:605-614, :2200-2221). `units_per_metre`: the campaign's world unit is
 // 25 m; must equal the front's parameters (rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS).

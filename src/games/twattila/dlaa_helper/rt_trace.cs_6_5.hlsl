@@ -26,6 +26,16 @@
 static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
+#if defined(NRD_AO_HIT_DISTANCE)
+// This request's path_flags for the ambient's rays (rt_path.hlsli's words elsewhere).
+static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
+static const uint PATH_AO_NRD_PARAMETERS = 128u;  // ambient_range is NVIDIA's A, not the player's reach
+static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the mean itself, not rt_nrd_front its R8 copy
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
+// REBLUR's input (rt_nrd_front.hlsl's u53): R16_UNORM [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5, its
+// occlusion builds], where `ambient` is the add-on's R8.
+RWTexture2D<unorm float> ambient_signal : register(u53);
+#endif
 // The ambient visibility at a pixel kept over frames: the last trace's history where it saw the same surface. Also
 // under Ray Reconstruction [OURS: NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise (ATN's
 // debug33: AO noisier since v107 took the history away)].
@@ -133,9 +143,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     // :333-373; NRD-Sample Shaders/TraceOpaque.cs.hlsl:741-778, :837 (OCCLUSION: the mean is the input)], a miss 1
     // (its INF hitT saturates). The normalization is REBLUR_FrontEnd_GetNormHitDist [NV: NRD.hlsli:597-602, :822-827]
     // with the HitDistanceParameters the host gives this REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)"; README.md:936: the
-    // same parameters both ends): t / range [OURS: A = the AO range, a player setting, where the rays end, so a miss is
-    // exactly 1 and the AO keeps a world-space radius; B = 0 (NRDSettings.h:226 asks > 0; nothing divides by it,
-    // Reblur.cpp:334, NRD.hlsli:601), C = 1; NRD's default is 3 / 0.1 / 20 (NRDSettings.h:221-231): 3 m + 0.1 viewZ].
+    // same parameters both ends). PATH_AO_NRD_PARAMETERS: NVIDIA's own, t / (A + 0.1 viewZ) with A = 3 m [NV:
+    // NRD-Sample NRDSample.cpp:3758-3759, sandbox 515d0d5; C is 1 at a diffuse ray's roughness], the rays ended there:
+    // past it saturate gives 1 as NVIDIA's rays to INF (Shared.hlsli:137) do. Without it (the AO reach row's own steps):
+    // t / range [OURS: A = the player's range, B = 0 (NRDSettings.h:226 asks > 0; nothing divides by it, Reblur.cpp:334,
+    // NRD.hlsli:601), C = 1: the AO keeps that world-space radius].
     // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING);
     // the grass ray's hit counts at its own t (past MAX_CANDIDATES blades TRACE_NEAREST commits one untested, the same
     // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). Without the bit (rt_trace's own builds) NRD
@@ -144,6 +156,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     // (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223)]. The built-in denoisers and RR keep the share.
     const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
     float reached = 0.f;
+    const float ray_range = ambient_range
+                            + (((path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? abs(ClipOf(position.xyz, view_projection).w) * REBLUR_HIT_DISTANCE_PARAMETERS.y : 0.f);
+    // The hemisphere NRD's IN_NORMAL names (rt_nrd_front.hlsl): the shading normal's, a draw below the surface counted with
+    // hit distance 0 and not traced [NV: NRD-Sample TraceOpaque.cs.hlsl:518, RaytracingShared.hlsli:1243-1245, its
+    // throughput 0 ends the path before its first hit].
+    const float3 guide = ((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
+    const float3 ray_normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : depth_normal;
+#define AMBIENT_NORMAL ray_normal
+#define AMBIENT_RAY_RANGE ray_range
+#else
+#define AMBIENT_NORMAL depth_normal
+#define AMBIENT_RAY_RANGE ambient_range
 #endif
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
@@ -154,9 +178,12 @@ void main(uint3 id : SV_DispatchThreadID) {
                                                quarter ? ((uint2(width, height) + 1u) >> 1u) : uint2(width, height), ray, ambient_rays,
                                                DIM_AO_JITTER + 2u + ray * 2u,
                                                float2(((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f)));
-      const float3 direction = CosineDirection(depth_normal, ambient_pair.x, ambient_pair.y);
+      const float3 direction = CosineDirection(AMBIENT_NORMAL, ambient_pair.x, ambient_pair.y);
 #else
-      const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+      const float3 direction = CosineDirection(AMBIENT_NORMAL, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+#endif
+#if defined(NRD_AO_HIT_DISTANCE)
+      if (nrd_hit_distance && dot(depth_normal, direction) < 0.f) continue;
 #endif
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
@@ -164,7 +191,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       ao_ray.Origin = ambient_origin;
       ao_ray.Direction = direction;
       ao_ray.TMin = 0.f;
-      ao_ray.TMax = ambient_range;
+      ao_ray.TMax = AMBIENT_RAY_RANGE;
 #if defined(NRD_AO_HIT_DISTANCE)
       if (nrd_hit_distance) {
         // ao_ray.TMax becomes the nearest hit's t (the range: none).
@@ -176,13 +203,13 @@ void main(uint3 id : SV_DispatchThreadID) {
           TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
           if (grass_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ao_ray.TMax = grass_hit.CommittedRayT();
         }
-        reached += ao_ray.TMax / ambient_range;
+        reached += ao_ray.TMax / AMBIENT_RAY_RANGE;
         continue;
       }
 #endif
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-          && !(AMBIENT_GRASS && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+          && !(AMBIENT_GRASS && Occluded(ambient_origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
     }
@@ -195,6 +222,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool kept = (flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u && (flags & NRD_AMBIENT) == 0u;
   if (!quarter) {
     ambient[id.xy] = kept ? KeptAmbient(id.xy, position.xyz, ambient_visibility) : ambient_visibility;
+#if defined(NRD_AO_HIT_DISTANCE)
+    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[id.xy] = ambient_visibility;
+#endif
     return;
   }
   [unroll]
@@ -204,5 +234,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float4 corner_position = positions[pixel];
     if (corner_position.w <= 0.f) continue;  // its own thread writes the sky's 1
     ambient[pixel] = kept ? KeptAmbient(pixel, corner_position.xyz, ambient_visibility) : ambient_visibility;
+#if defined(NRD_AO_HIT_DISTANCE)
+    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[pixel] = ambient_visibility;
+#endif
   }
 }

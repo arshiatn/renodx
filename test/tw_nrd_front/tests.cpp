@@ -14,6 +14,11 @@
 //    CONTROL: the flag left out must fail the check with it.
 // 5. NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl, R-2322 Y5) over 4's occlusion front: REBLUR's x where the front held
 //    the pixel, 1 where it left it out. CONTROL: REBLUR's x everywhere must fail.
+// 6. IN_NORMAL_ROUGHNESS (R-2378 N24, C6-36): with the guides said to hold this frame's (PATH_GUIDES in the trace's
+//    path_flags; bounce_guides in the Light Bounce's), AMBIENT, SUN, SUN with AMBIENT and BOUNCE hand NRD the G-buffer's
+//    normal where it holds one, elsewhere and without the flag the depth's; REFLECT the traced lobe's linear roughness,
+//    sqrt(alpha), at every guide value (below MIRROR_ROUGHNESS too). CONTROLs: the flag left out must fail the check with
+//    it, a mirror's 0 the roughness check. Every texel every pass of this part wrote is finite.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder>
@@ -47,6 +52,7 @@ constexpr uint32_t BLOCK = WIDTH / 16;  // the 16 x 9 view's texel (240 = HEIGHT
 constexpr float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
+constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R8_UNORM, R16_UNORM
 
 struct Vec3 {
@@ -237,6 +243,7 @@ int main(int argc, char** argv) {
     std::vector<float> view_z;
     std::vector<std::array<float, 4>> signal;
     std::vector<uint16_t> occlusion;
+    std::vector<uint32_t> normal_roughness;
   };
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
                        uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl") {
@@ -304,7 +311,8 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> ambient_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
     ComPtr<ID3D12Resource> ambient_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
     std::map<std::string, ID3D12Resource*> all = bound;
-    all.insert({{"view_z", view_z_texture.Get()}, {"normal_roughness", normal_texture.Get()}, {"ambient", ambient_texture.Get()}});
+    const ComPtr<ID3D12Resource> no_guides = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);  // zeros: a pass's flag decides
+    all.insert({{"view_z", view_z_texture.Get()}, {"normal_roughness", normal_texture.Get()}, {"ambient", ambient_texture.Get()}, {"guide_normals", no_guides.Get()}});
     ComPtr<ID3D12Resource> occlusion_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
     // A caller's own `signal` (part 4: the reflections' input as ReflectPixel writes it) stays.
     all.insert({"signal", (kind == Signal::AMBIENT) ? ambient_signal.Get() : ((kind == Signal::OCCLUSION) ? occlusion_signal.Get() : signal_texture.Get())});
@@ -334,6 +342,8 @@ int main(int argc, char** argv) {
         set("bounce_height", &sizes[1], 4);
         set("bounce_scale", &sizes[2], 4);
         set("path_flags", &path_flags, 4);
+        const uint32_t bounce_guides = ((path_flags & PATH_GUIDES) != 0u) ? 1u : 0u;
+        set("bounce_guides", &bounce_guides, 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -363,8 +373,10 @@ int main(int argc, char** argv) {
     out.view_z.resize(WIDTH * HEIGHT);
     out.signal.resize(WIDTH * HEIGHT);
     out.occlusion.resize(WIDTH * HEIGHT);
+    out.normal_roughness.resize(WIDTH * HEIGHT);
     out.ran = copy(view_z_texture.Get(), out.view_z.data(), 4, false) && copy(signal_texture.Get(), out.signal.data(), 16, false)
-              && copy(occlusion_signal.Get(), out.occlusion.data(), 2, false);
+              && copy(occlusion_signal.Get(), out.occlusion.data(), 2, false)
+              && copy(normal_texture.Get(), out.normal_roughness.data(), 4, false);
     return out;
   };
 
@@ -512,6 +524,110 @@ int main(int argc, char** argv) {
               finish_wrong, WIDTH * HEIGHT, left_out, control_wrong);
   if (finish_wrong != 0 || left_out == 0 || left_out == WIDTH * HEIGHT || control_wrong == 0) {
     std::printf("FAIL: the finish's two cases\n");
+    ++failures;
+  }
+  // 6: a normal of its own a 16 x 16 block (tilted from the plane's, both z signs), none in every fourth; a roughness of its
+  // own a column block, from a mirror's.
+  constexpr std::array<float, 6> ROUGHNESS = {0.f, 0.02f, 0.049f, 0.3f, 0.6f, 1.f};
+  std::vector<std::array<float, 2>> sun_rays(WIDTH * HEIGHT);
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+      const size_t index = (size_t{y} * WIDTH) + x;
+      const uint32_t block = (x / 16) + (y / 16);
+      const Vec3 tilted = Normalize({std::sin(static_cast<float>(block)) * 0.6f, 1.f, std::cos(static_cast<float>(block) * 1.7f) * 0.9f});
+      guide_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{tilted.x, tilted.y, tilted.z, 0.f};
+      guide_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
+      // Lit, blocked at 0 m, at 4 m, half through at 2000 m.
+      sun_rays[index] = std::array<std::array<float, 2>, 4>{{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}}}[(x / 8) % 4];
+    }
+  }
+  ComPtr<ID3D12Resource> sun_rays_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
+  ComPtr<ID3D12Resource> penumbra_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+  ComPtr<ID3D12Resource> translucency_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+  ComPtr<ID3D12Resource> ambient_view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+  ComPtr<ID3D12Resource> ambient_normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM);
+  ComPtr<ID3D12Resource> ambient_signal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
+  CHECK(copy(guide_normal_texture.Get(), guide_normal.data(), 16, true) && copy(guide_rough_texture.Get(), guide_rough.data(), 4, true)
+        && copy(sun_rays_texture.Get(), sun_rays.data(), 8, true));
+  std::vector<std::array<float, 4>> light_input(WIDTH * HEIGHT, {0.5f, 0.5f, 0.5f, 10.f});
+  CHECK(copy(signal_input_texture.Get(), light_input.data(), 16, true));
+  CHECK(execute());
+  // NRD's IN_NORMAL_ROUGHNESS [NV: NRD.hlsli _NRD_DecodeNormalRoughness101010]: the normal, its linear roughness in w.
+  const auto decoded = [](uint32_t packed) {
+    const float x = static_cast<float>(packed & 1023u) / 1023.f;
+    const float y = static_cast<float>((packed >> 10) & 1023u) / 1023.f;
+    const float t = (static_cast<float>((packed >> 20) & 1023u) / 1023.f * 2.f) - 1.f;
+    const Vec3 found = {x - y, x + y - 1.f, 0.f};
+    const Vec3 normal = Normalize({found.x, found.y, ((t < 0.f) ? -1.f : 1.f) * (1.f - std::abs(found.x) - std::abs(found.y))});
+    return std::array<float, 4>{normal.x, normal.y, normal.z, std::abs(t)};
+  };
+  const Vec3 plane_normal = Normalize({-0.25f, 1.f, 0.f});
+  // Surface texels whose normal is not the expected one (`guides`: the G-buffer's where it holds one). At a sky block's
+  // edge the depth's normal may take another neighbour of the same plane: the same normal.
+  const auto wrong_normals = [&](const std::vector<uint32_t>& packed, bool guides) {
+    uint32_t wrong = 0;
+    for (size_t index = 0; index < packed.size(); ++index) {
+      if (positions[index][3] <= 0.f) continue;
+      const std::array<float, 4> found = decoded(packed[index]);
+      const std::array<float, 4>& guide = guide_normal[index];
+      const Vec3 expected = (guides && guide[1] > 0.f) ? Vec3{guide[0], guide[1], guide[2]} : plane_normal;
+      wrong += (Dot({found[0], found[1], found[2]}, expected) < 0.9999f) ? 1u : 0u;
+    }
+    return wrong;
+  };
+  const auto finite = [](const std::vector<float>& texels) { return std::ranges::all_of(texels, [](float value) { return std::isfinite(value); }); };
+  std::map<std::string, ID3D12Resource*> guided = bounce_inputs;
+  guided.insert({{"guide_normals", guide_normal_texture.Get()}, {"guide_roughness", guide_rough_texture.Get()}, {"sun_rays", sun_rays_texture.Get()},
+                 {"penumbra", penumbra_texture.Get()}, {"translucency", translucency_texture.Get()}, {"ambient_view_z", ambient_view_z_texture.Get()},
+                 {"ambient_normal_roughness", ambient_normal_texture.Get()}, {"ambient_signal", ambient_signal_texture.Get()}});
+  const std::array<std::pair<const char*, std::vector<std::wstring>>, 4> passes = {{{"AMBIENT", {L"NRD_FRONT_AMBIENT"}},
+                                                                                    {"SUN", {L"NRD_FRONT_SUN"}},
+                                                                                    {"SUN + AMBIENT", {L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}},
+                                                                                    {"BOUNCE", {L"NRD_FRONT_BOUNCE"}}}};
+  for (const auto& [name, defines] : passes) {
+    for (const bool guides : {true, false}) {
+      const Result result = run(defines, guided, (std::strcmp(name, "AMBIENT") == 0) ? Signal::AMBIENT : Signal::COLOUR, true, guides ? PATH_GUIDES : 0u);
+      CHECK(result.ran);
+      uint32_t wrong = wrong_normals(result.normal_roughness, guides);
+      const uint32_t control = wrong_normals(result.normal_roughness, !guides);
+      bool all_finite = finite(result.view_z) && std::ranges::all_of(result.signal, [](const std::array<float, 4>& value) {
+                          return std::ranges::all_of(value, [](float part) { return std::isfinite(part); });
+                        });
+      if (defines.front() == L"NRD_FRONT_SUN") {
+        std::vector<uint16_t> penumbras(WIDTH * HEIGHT);
+        CHECK(copy(penumbra_texture.Get(), penumbras.data(), 2, false));
+        all_finite = all_finite && std::ranges::all_of(penumbras, [](uint16_t half) { return (half & 0x7C00u) != 0x7C00u; });
+      }
+      if (defines.size() == 2) {
+        std::vector<uint32_t> ambient_normals(WIDTH * HEIGHT);
+        std::vector<float> ambient_view(WIDTH * HEIGHT);
+        CHECK(copy(ambient_normal_texture.Get(), ambient_normals.data(), 4, false) && copy(ambient_view_z_texture.Get(), ambient_view.data(), 4, false));
+        wrong += wrong_normals(ambient_normals, guides);
+        all_finite = all_finite && finite(ambient_view);
+      }
+      std::printf("%s, guides %s: normal wrong at %u texels (CONTROL, the other form: %u), %s\n", name, guides ? "held" : "none", wrong, control,
+                  all_finite ? "every texel finite" : "NOT FINITE");
+      if (wrong != 0 || control == 0 || !all_finite) {
+        std::printf("FAIL: %s's normal\n", name);
+        ++failures;
+      }
+    }
+  }
+  const Result lobes = run({L"NRD_FRONT_REFLECT"}, light_inputs, Signal::COLOUR, true, 0u);
+  CHECK(lobes.ran);
+  uint32_t rough_wrong = 0;
+  uint32_t mirror_zero_wrong = 0;  // against a mirror's 0
+  for (size_t index = 0; index < positions.size(); ++index) {
+    if (positions[index][3] <= 0.f) continue;
+    const float gloss = 1.f - guide_rough[index];
+    const float lobe = std::sqrt(0.0064f / std::max(gloss * gloss, 0.0625f));  // rr_specular.hlsli ReflectAlphaOf
+    const float found = decoded(lobes.normal_roughness[index])[3];
+    rough_wrong += (std::abs(found - lobe) > 2e-3f) ? 1u : 0u;
+    mirror_zero_wrong += (std::abs(found - ((guide_rough[index] < 0.05f) ? 0.f : lobe)) > 5e-3f) ? 1u : 0u;
+  }
+  std::printf("REFLECT: roughness not the lobe's at %u texels (CONTROL, a mirror's 0: %u)\n", rough_wrong, mirror_zero_wrong);
+  if (rough_wrong != 0 || mirror_zero_wrong == 0) {
+    std::printf("FAIL: REFLECT's roughness\n");
     ++failures;
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
