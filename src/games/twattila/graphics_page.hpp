@@ -776,7 +776,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "16-bit: less video memory; fast motion is a little less precise.",
           .labels = {"32-bit", "16-bit"},
           // DLSS alone: FSR and XeSS take 16-bit motion (anti_aliasing.hpp MotionFormatsFor).
-          .is_visible = more(&more_aa, [b] { return b.aa->method == 5.f; }),
+          .is_visible = more(&more_aa, dlss),
       });
     }
     if (b.scale_fix_gi_shadow != nullptr) {

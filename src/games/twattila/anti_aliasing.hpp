@@ -1688,21 +1688,6 @@ inline bool WantsExposure(const Settings& settings) {
              || (settings.method == Method::DLAA && settings.dlaa_preset == upscaler_feed::PRESET_K && !reconstruct));
 }
 
-// RENODX_TW_DLSS_INPUTS_16BIT=1 (a test switch for the timing runs, R-2396; unset as players get it): the upscalers' depth
-// R16_FLOAT and motion R16G16_FLOAT (MotionFormatsFor). One log line when it is on.
-inline bool Inputs16Bit() {
-  static const bool on = [] {
-    std::array<char, 4> value = {};
-    const DWORD length = GetEnvironmentVariableA("RENODX_TW_DLSS_INPUTS_16BIT", value.data(), static_cast<DWORD>(value.size()));
-    const bool set = std::string_view(value.data(), (length < value.size() ? length : 0)) == "1";
-    if (set) {
-      renodx::utils::log::i("[Total War] Test: RENODX_TW_DLSS_INPUTS_16BIT=1: the upscalers' depth R16_FLOAT, their motion R16G16_FLOAT.");
-    }
-    return set;
-  }();
-  return on;
-}
-
 // The motion textures' formats for the frame's settings.
 struct MotionFormats {
   DXGI_FORMAT drawn = DXGI_FORMAT_R32G32_FLOAT;     // the in-draw targets' (object_motion.hpp)
@@ -1713,12 +1698,22 @@ struct MotionFormats {
 // Settings::motion_format under DLSS, where its row shows; elsewhere, and for a host without the row, the formats before
 // it (MotionFormats' defaults). FSR and XeSS take R16G16_FLOAT motion [AMD: FidelityFX SDK 2.4.0 super-resolution-
 // upscaler.md:152, "will not currently benefit from the increased precision"; Intel: xess_sr_developer_guide_english.md:372,
-// "XeSS-SR accepts motion vectors in the format R16G16_FLOAT"]. The test switch: the upscalers' inputs 16-bit, the in-draw
-// targets as the row says.
+// "XeSS-SR accepts motion vectors in the format R16G16_FLOAT"].
 inline MotionFormats MotionFormatsFor(const Settings& settings) {
+  // RENODX_TW_DLSS_INPUTS_16BIT=1 (a test switch for the timing runs, R-2396; unset as players get it): the upscalers'
+  // depth R16_FLOAT and motion R16G16_FLOAT, the in-draw targets as the row says. One log line when it is on.
+  static const bool inputs_16bit = [] {
+    std::array<char, 4> value = {};
+    const DWORD length = GetEnvironmentVariableA("RENODX_TW_DLSS_INPUTS_16BIT", value.data(), static_cast<DWORD>(value.size()));
+    const bool set = std::string_view(value.data(), (length < value.size() ? length : 0)) == "1";
+    if (set) {
+      renodx::utils::log::i("[Total War] Test: RENODX_TW_DLSS_INPUTS_16BIT=1: the upscalers' depth R16_FLOAT, their motion R16G16_FLOAT.");
+    }
+    return set;
+  }();
   const bool row = settings.method == Method::DLAA && settings.motion_format != DXGI_FORMAT_UNKNOWN;
   const DXGI_FORMAT drawn = (row ? settings.motion_format : DXGI_FORMAT_R32G32_FLOAT);
-  if (Inputs16Bit()) return {.drawn = drawn, .upscaler = DXGI_FORMAT_R16G16_FLOAT, .depth = DXGI_FORMAT_R16_FLOAT};
+  if (inputs_16bit) return {.drawn = drawn, .upscaler = DXGI_FORMAT_R16G16_FLOAT, .depth = DXGI_FORMAT_R16_FLOAT};
   if (!row) return {};
   return {.drawn = drawn, .upscaler = settings.motion_format};
 }
