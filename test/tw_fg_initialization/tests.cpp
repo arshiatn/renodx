@@ -3,15 +3,23 @@
 #include <windows.h>
 #include <wrl/client.h>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <thread>
 
 #include "../tw_device.hpp"
+#include "./mock_runtime.hpp"
 #include "src/games/twattila/frame_generation.hpp"
 // utils/settings.hpp declares the add-on's NAME (addon.cpp defines it): the test exe's own.
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX FG Initialization Test";
 static int log_lines = 0;
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) { ++log_lines; }
+static std::string last_line;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  ++log_lines;
+  last_line = message;
+}
 using Microsoft::WRL::ComPtr;
 namespace fg = twattila::frame_generation::internal;
 // The hook R.U.S.E.'s add-on puts into the same slot before frame generation's.
@@ -24,6 +32,171 @@ static HRESULT STDMETHODCALLTYPE BelowPresent(IDXGISwapChain* chain, UINT interv
       std::abort();                               \
     }                                             \
   } while (false)
+// An scRGB chain that shows SDR for a while (output_encoding.hpp's Follow, R-475), through OnReshadePresent and a helper that
+// only answers: both passes' shader by the add-on's flag, one reset a change of sdr_output, the screenshot key's rule.
+static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain* chain, UINT width, UINT height) {
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  const auto shader = [](const char* source) {
+    ComPtr<ID3DBlob> blob;
+    CHECK(SUCCEEDED(D3DCompile(source, strlen(source), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &blob, nullptr)));
+    return blob;
+  };
+  const auto hdr10 = shader("float4 main():SV_Target{return float4(1,0,0,1);}");
+  const auto sdr = shader("float4 main():SV_Target{return float4(0,1,0,1);}");
+  const std::span<const uint8_t> hdr10_code = {static_cast<const uint8_t*>(hdr10->GetBufferPointer()), hdr10->GetBufferSize()};
+  const std::span<const uint8_t> sdr_code = {static_cast<const uint8_t*>(sdr->GetBufferPointer()), sdr->GetBufferSize()};
+  constexpr uint32_t HDR10_PIXEL = 1023u | (3u << 30);
+  constexpr uint32_t SDR_PIXEL = (1023u << 10) | (3u << 30);
+
+  const auto texture = [&](DXGI_FORMAT format, ID3D11RenderTargetView** view) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
+    ComPtr<ID3D11Texture2D> made;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &made)));
+    if (view != nullptr) {
+      CHECK(SUCCEEDED(device->CreateRenderTargetView(made.Get(), nullptr, view)));
+    }
+    return made;
+  };
+  const auto pixel_of = [&](ID3D11Texture2D* from) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R10G10B10A2_UNORM,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Texture2D> staging;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)));
+    const D3D11_BOX box = {.left = width / 2, .top = height / 2, .front = 0, .right = width / 2 + 1, .bottom = height / 2 + 1, .back = 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, from, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    CHECK(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+    const uint32_t pixel = *static_cast<const uint32_t*>(mapped.pData);
+    context->Unmap(staging.Get(), 0);
+    return pixel;
+  };
+  const auto scene = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr);
+  const auto float_buffer = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr);
+  const auto ten_bit_buffer = texture(DXGI_FORMAT_R10G10B10A2_UNORM, nullptr);
+  bridge.fg_hudless_rtv.Reset();
+  bridge.fg_frame = texture(DXGI_FORMAT_R10G10B10A2_UNORM, &bridge.fg_frame_rtv);
+  bridge.fg_hudless = texture(DXGI_FORMAT_R10G10B10A2_UNORM, &bridge.fg_hudless_rtv);
+  bridge.fg_format = DXGI_FORMAT_R10G10B10A2_UNORM;
+  CHECK(SUCCEEDED(ComPtr<ID3D11Device>(device).As(&bridge.device)));
+  CHECK(SUCCEEDED(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&bridge.fence))));
+  ComPtr<ID3D11DeviceContext4> context4;
+  CHECK(SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context4))));
+
+  static twattila::dlaa_bridge::Shared shared = {};
+  shared.ready = twattila::dlaa_bridge::READY_UP;
+  bridge.started = true;
+  bridge.shared = &shared;
+  bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bridge.process = OpenProcess(SYNCHRONIZE, FALSE, GetCurrentProcessId());
+  std::atomic<bool> stop = false;
+  std::atomic<int> requests = 0;
+  std::thread helper([&] {
+    while (!stop.load()) {
+      if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
+      shared.evaluated = 1;
+      shared.done_value = shared.value + 1;
+      ++requests;
+      SetEvent(bridge.done);
+    }
+  });
+
+  mock::Device mock_device;
+  mock_device.native = device;
+  mock::CommandList commands;
+  commands.owner = &mock_device;
+  commands.native = context;
+  mock::Queue queue;
+  queue.commands = &commands;
+  mock::Runtime runtime;
+  runtime.queue = &queue;
+  runtime.chain = chain;
+  runtime.back_buffer = float_buffer.Get();
+
+  float sdr_linear_output = 0.f;
+  fg::state.objects = {};
+  fg::state.hdr10_pixel_code = hdr10_code;
+  fg::state.sdr_linear_pixel_code = sdr_code;
+  fg::state.sdr_linear_output = &sdr_linear_output;
+  fg::state.settings = {.multiplier = 2};
+  // A frame as the add-on makes it: the HUD-less image, then the settings of its present, then the present.
+  const auto frame = [&](bool sdr_output, bool inputs_reset = false) {
+    twattila::frame_generation::KeepFrame(context, scene.Get(), {.width = width, .height = height, .reset = inputs_reset});
+    fg::state.settings.sdr_output = sdr_output;
+    const int before = requests;
+    fg::OnReshadePresent(&runtime);
+    if (requests != before) {
+      CHECK(SUCCEEDED(context4->Signal(bridge.fence.Get(), shared.done_value)));
+    }
+    return requests != before;
+  };
+  // The first present finds the chain's format; its picture's texture comes with the next HUD-less image.
+  fg::state.scrgb = false;
+  CHECK(!frame(false));
+  const auto shows = [&](uint32_t pixel) { return pixel_of(bridge.fg_frame.Get()) == pixel && pixel_of(bridge.fg_hudless.Get()) == pixel; };
+  CHECK(frame(false) && shared.fg_inputs == 1 && shared.reset == 0 && shared.fg_sdr == 0 && shows(HDR10_PIXEL));
+  CHECK(frame(false) && shared.reset == 0);
+  // Windows HDR goes: the flag turns after a present, the settings at the next. The first HUD-less image is SDR already.
+  sdr_linear_output = 1.f;
+  CHECK(frame(true) && shared.reset == 1 && shared.fg_sdr == 1 && shows(SDR_PIXEL));
+  CHECK(frame(true) && shared.reset == 0 && shows(SDR_PIXEL));
+  CHECK(frame(true, true) && shared.reset == 1);
+  // It comes back while ReShade's menu is open: the menu's frames carry the new value, the first frame after them resets.
+  sdr_linear_output = 0.f;
+  fg::OnOpenOverlay(&runtime, true, {});
+  CHECK(frame(false) && shared.fg_multiplier == 0 && shared.fg_sdr == 0);
+  fg::OnOpenOverlay(&runtime, false, {});
+  CHECK(frame(false) && shared.fg_multiplier == 2 && shared.reset == 1 && shows(HDR10_PIXEL));
+  CHECK(frame(false) && shared.reset == 0);
+  // An add-on that gives no SDR shader (every other game): HDR10's, whatever its flag says.
+  fg::state.objects = {};
+  fg::state.sdr_linear_pixel_code = {};
+  sdr_linear_output = 1.f;
+  frame(false);
+  CHECK(frame(false) && fg::state.objects.Ready() && !fg::state.objects.sdr_linear_pixel_shader && shows(HDR10_PIXEL));
+  // A given SDR shader that cannot be made fails the pass as the others do.
+  const uint8_t invalid = 0;
+  fg::state.objects = {};
+  fg::state.sdr_linear_pixel_code = {&invalid, 1};
+  CHECK(!fg::DrawHudless(context, scene.Get()) && !fg::state.objects.device);
+  fg::state.setup_skips = 0;
+
+  // The HDR screenshot key: HDR only while the output is.
+  stop = true;
+  helper.join();
+  bridge.shared = nullptr;
+  fg::state.settings = {};
+  fg::state.presenting = false;
+  runtime.screenshot_keys = true;
+  for (ID3D11Texture2D* buffer : {float_buffer.Get(), ten_bit_buffer.Get()}) {
+    for (const bool sdr_output : {false, true}) {
+      fg::state.settings.sdr_output = sdr_output;
+      runtime.back_buffer = buffer;
+      last_line.clear();
+      fg::OnReshadePresent(&runtime);
+      CHECK((last_line.find("the swap chain is SDR") != std::string::npos) == sdr_output);
+      CHECK((last_line.find("needs the helper") != std::string::npos) == !sdr_output);
+    }
+  }
+
+  // Install hands both over, Uninstall takes them back.
+  twattila::frame_generation::Install(fg::state.vertex_code, fg::state.pixel_code, &sdr_linear_output, sizeof(float), hdr10_code, fg::INJECTION_SLOT,
+                                      sdr_code, &sdr_linear_output);
+  CHECK(fg::state.sdr_linear_pixel_code.data() == sdr_code.data() && fg::state.sdr_linear_output == &sdr_linear_output);
+  twattila::frame_generation::Uninstall();
+  CHECK(fg::state.sdr_linear_pixel_code.empty() && fg::state.sdr_linear_output == nullptr);
+  for (HANDLE* handle : {&bridge.request, &bridge.done, &bridge.process}) {
+    CloseHandle(std::exchange(*handle, nullptr));
+  }
+  bridge.fence.Reset();
+  bridge.device.Reset();
+  bridge.fg_frame.Reset();
+  bridge.fg_frame_rtv.Reset();
+  bridge.fg_hudless.Reset();
+  std::puts("PASS: an scRGB chain in SDR: both passes by the add-on's flag, one reset a change (kept through the menu), the screenshot key");
+}
+
 int main() {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
@@ -164,6 +337,7 @@ int main() {
     renodx::utils::vtable::Uninstall(&below);
     CHECK(*present_address == dxgi_present && below.installed_address == nullptr && below_original == nullptr);
   }
+  ScrgbChainInSdr(device.Get(), context.Get(), chain.Get(), WIDTH, HEIGHT);
   chain.Reset();
   DestroyWindow(window);
   fg::state.objects = {};
