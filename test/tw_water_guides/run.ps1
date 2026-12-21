@@ -1,0 +1,74 @@
+# What Ray Reconstruction gets for Attila's water without its ray-traced reflections (R-2405, R-2420; tests.cpp: its bars
+# B1-B8 and must-fail arms M1-M7). Builds tests.cpp twice: against this tree, and against -Base (the src folders of
+# 215aaff25: git archive of src\games\twattila, src\utils, src\shaders, src\mods) for "off" mode alone, whose digests
+# (the denoiser over 4 frames, both marches, no Ray Reconstruction) must be equal.
+# Needs a twattila build's include folder (-Include, by default build\twattila.include). Programs and the base's two
+# shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides). 3840 x 2160; on the
+# GPU under a shared ticket of tools\tw's GPU lock; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the
+# caller holds it. Builds go through tools\tw's build queue. Peak memory: the program's last line.
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [switch]$Warp, [switch]$NoLock, [switch]$NoBuild)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
+if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\night_1221\water_guides\base_src' }
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_water_guides' }
+$external = Join-Path $repairRoot 'external'
+$buildLock = Join-Path $tools 'lab\build_lock.py'
+foreach ($path in @((Join-Path $Base 'src\games\twattila\ssr_hiz.hpp'), (Join-Path $Include 'embed\ssr_rr_hits.h'), $buildLock)) {
+  if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
+}
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'base_cso') | Out-Null
+Set-Location -LiteralPath $OutDir
+
+# `$Root`: the src folders' root first, then this tree (the test's headers).
+function Build-Test([string]$Root, [string]$Exe, [string[]]$Define) {
+  & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj `
+    /DNOMINMAX /DWIN32=1 @Define -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
+    /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
+    /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
+    d3dcompiler.lib dxguid.lib | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "tests.cpp did not build ($Exe)" }
+}
+$newExe = Join-Path $OutDir 'water_guides.exe'
+$baseExe = Join-Path $OutDir 'water_guides_base.exe'
+if (-not $NoBuild) {
+  Build-Test $repairRoot $newExe @()
+  Build-Test $Base $baseExe @('/DTW_WATER_GUIDES_BASE=1')
+  foreach ($shader in 'ssr00_0x66006BEA', 'ssr01_0x47D75349') {
+    $cso = Join-Path $OutDir "base_cso\$($shader.Substring(6)).cso"
+    & 'D:\Dev\renodx\bin\fxc.exe' (Join-Path $Base "src\games\twattila\shaders\$shader.ps_5_0.hlsl") /nologo /T ps_5_0 /E main /O3 /Gec /Qstrip_reflect `
+      /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /Fo $cso | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "$shader (the base's) did not compile" }
+  }
+}
+
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$failed = @()
+if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif (-not $NoLock) {
+  Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_water_guides (GPU)' -Kind shared -SettleS 0
+}
+try {
+  & $newExe $repairRoot (Join-Path $OutDir 'base_cso') | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
+  if ($LASTEXITCODE -ne 0) { $failed += "tests.exe: exit $LASTEXITCODE" }
+  $new = @(& $newExe 'off' | Where-Object { $_ -match '^OFF ' })
+  $old = @(& $baseExe 'off' | Where-Object { $_ -match '^OFF ' })
+  $same = @(0..7 | Where-Object { $new[$_] -and $new[$_] -eq $old[$_] }).Count
+  $distinct = @($new | ForEach-Object { ($_ -split ': ')[1] } | Sort-Object -Unique).Count
+  "B8 off mode: $same of 8 digests equal to the base's ($($new.Count) and $($old.Count) lines, $distinct different ones)"
+  if ($same -ne 8 -or $new.Count -ne 8 -or $old.Count -ne 8 -or $distinct -lt 2) { $failed += 'B8 off mode differs from the base' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
+if ($failed.Count) {
+  $failed | ForEach-Object { "FAIL $_" }
+  throw 'WATER GUIDES: failed'
+}
+'WATER GUIDES: passed'
