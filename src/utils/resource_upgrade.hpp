@@ -2915,7 +2915,7 @@ struct ConvertedCopy {
   // Where the source's picture is: the source or its clone.
   reshade::api::resource read_source;
   reshade::api::resource_desc read_desc;
-  // A resolve's: the destination subresource's size.
+  // The destination's description; a resolve's sized as its subresource.
   reshade::api::resource_desc dest_desc;
   // Typed: as what the source is read and the target drawn.
   reshade::api::format read_format;
