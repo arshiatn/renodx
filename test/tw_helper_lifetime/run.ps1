@@ -12,7 +12,10 @@ param(
   [int]$Remakes = 0,
   # R-2322 Y16: a folder with a helper built with CONTROL_ENVIRONMENT_UNGATED: `--real old` there must FAIL (its v36 block's
   # cube fields read and refused), after this one's pass.
-  [string]$ControlHelper = ''
+  [string]$ControlHelper = '',
+  # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
+  # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
+  [string]$ControlWholeHelper = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -42,16 +45,18 @@ if ($RealHelper -ne '') {
   }
   & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm delayed
   if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
-  # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each.
+  # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
+  # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
   & (Join-Path $realRoot 'helper_lifetime.exe') --real old
   if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
-  if ($ControlHelper -ne '') {
-    $controlRoot = (Resolve-Path -LiteralPath $ControlHelper).Path
+  foreach ($control in @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED' }, @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8' })) {
+    if ($control.Folder -eq '') { continue }
+    $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
     Set-Location -LiteralPath $controlRoot
     & (Join-Path $controlRoot 'helper_lifetime.exe') --real old
-    if ($LASTEXITCODE -eq 0) { throw 'CONTROL: the ungated helper passed the older-addon regression' }
-    'CONTROL CONTROL_ENVIRONMENT_UNGATED: the older-addon regression failed, as it must'
+    if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
+    "CONTROL $($control.Define): the older-addon regression failed, as it must"
   }
   return
 }

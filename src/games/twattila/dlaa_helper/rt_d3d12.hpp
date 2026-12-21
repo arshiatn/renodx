@@ -1459,7 +1459,6 @@ class RtScene12 {
         || (!cache_fill_pipeline_ && !MakePso(RT_CACHE_FILL, sizeof(RT_CACHE_FILL), &cache_fill_pipeline_))
         || !MakePso(RT_CACHE_RESOLVE, sizeof(RT_CACHE_RESOLVE), &cache_resolve_pipeline_)
         || !MakePso(RT_REFLECT_FILTER, sizeof(RT_REFLECT_FILTER), &reflect_filter_pipeline_)
-        || !MakePso(RT_REFLECT_FILTER_WHOLE, sizeof(RT_REFLECT_FILTER_WHOLE), &reflect_filter_whole_pipeline_)
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(descriptors_.GetAddressOf())))) {
       return Fail("Ray tracing: the trace shaders failed (needs shader model 6.5)");
     }
@@ -5739,7 +5738,20 @@ class RtScene12 {
       last_rows = path_rows;
     }
     const bool path_traced = !reflections && (requested & dlaa_bridge::RT_PATH_TRACING) != 0;
-    const bool wanted = reflections ? (reflection_ && (requested & (dlaa_bridge::RT_REFLECTIONS | dlaa_bridge::RT_SPECULAR_OCCLUSION)) != 0)
+    // An R16_FLOAT specular occlusion (an add-on with the environment, dlaa_bridge.hpp PrepareOptions::environment): the
+    // split's filter stores it with its own twin (rt_reflect_filter_whole), made at the first such request (R-2322 Y13,
+    // d7hc N2: not at the start for every host). Not made (said once): that add-on's reflections off.
+    const bool open_half = reflections && specular_ && specular_->GetDesc().Format == DXGI_FORMAT_R16_FLOAT;
+    if (open_half && !filter_whole_tried_) {
+      filter_whole_tried_ = true;
+      HRESULT made = S_OK;
+      if (!MakePso(RT_REFLECT_FILTER_WHOLE, sizeof(RT_REFLECT_FILTER_WHOLE), &reflect_filter_whole_pipeline_, &made)) {
+        slow_report_ += std::format("{}[TW ray tracing] Reflections: the filter's build for an R16_FLOAT occlusion failed (0x{:08X}): reflections off.",
+                                    (slow_report_.empty() ? "" : "\n"), static_cast<uint32_t>(made));
+      }
+    }
+    const bool wanted = reflections ? (reflection_ && (requested & (dlaa_bridge::RT_REFLECTIONS | dlaa_bridge::RT_SPECULAR_OCCLUSION)) != 0
+                                       && (!open_half || reflect_filter_whole_pipeline_))
                                     : (light_ && bounce_);
     // A Light Bounce without paths that the reflections follow (RT_PATH_CACHE_FILL): the frame's history, radiance cache and
     // learned lighting here, from its prepared light, as path tracing's request does (at the reflections' request the water's
@@ -5754,31 +5766,40 @@ class RtScene12 {
     // That bit's form runs its own builds (REFLECT_WHOLE_FORM, made at the first request that asks: the builds without it
     // carry none of its code, R-2322 Y13) and needs the lobes' mean weight (t20, made at a v37 host's first trace: the
     // split's shares too are over the draws x that weight, Y12). Without either the request keeps the split with its
-    // history and filter, as a host without the bit (each said once). A host whose specular occlusion is R8_UNORM (the
-    // bridge's v37 hosts share it as R16_FLOAT with the bit; a test's old take with a planted cube) keeps the form, its
-    // open share clamped at 1 by the format: one frame's over the draws x the mean weight reads up to 1.63, so its open
-    // planes read up to 19 % dark at the rough end (R-2322 Y12, r8_clamp.txt). Said once.
+    // history and filter, as a host without the bit (each said once). Its open share over the draws x the mean weight
+    // reads up to 1.63 a frame, so it needs the R16_FLOAT occlusion the bridge shares with the environment: on R8_UNORM
+    // the format clamps it at 1 and its mean goes dark (0.969 at roughness 0.9, 0.852 with Squared Lobe; R-2322 Y12,
+    // r8_clamp.txt). There the bit is refused, said once: the split with its history and filter (Y19, the coordinator's
+    // ruling (a); NVIDIA's whole form has no share, the split and its R8 store are ours). Planted plays have R16_FLOAT
+    // (PlantEnvironment). CONTROL_WHOLE_ON_R8 (tests: tw_helper_lifetime -ControlWholeHelper): not refused, not said.
     const bool whole_asked = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_WHOLE) != 0;
-    if (whole_asked && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0 && specular_ && specular_->GetDesc().Format != DXGI_FORMAT_R16_FLOAT
-        && !whole_r8_said_) {
+#if defined(CONTROL_WHOLE_ON_R8)
+    constexpr bool whole_open = true;
+#else
+    const bool whole_open = open_half;
+#endif
+    if (whole_asked && specular_ && !whole_open && !whole_r8_said_) {
       whole_r8_said_ = true;
-      slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE with an R8_UNORM specular occlusion: its open share "
-                                  "clamped at 1 (dark at the rough end).",
+      slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion (its open share "
+                                  "needs R16_FLOAT, PrepareOptions::environment): the split with its history and filter.",
                                   (slow_report_.empty() ? "" : "\n"));
     }
-    if (whole_asked && lobe_weight_ && !whole_tried_) {
+    const bool whole_wanted = whole_asked && whole_open && lobe_weight_;
+    if (whole_wanted && !whole_tried_) {
       whole_tried_ = true;
-      if (!(dxr12_ ? (MakePso(RT_REFLECT_WHOLE_OMM, sizeof(RT_REFLECT_WHOLE_OMM), &reflect_whole_pipeline_)
-                      && MakePso(RT_REFLECT_ONE_WHOLE_OMM, sizeof(RT_REFLECT_ONE_WHOLE_OMM), &reflect_one_whole_pipeline_))
-                   : (MakePso(RT_REFLECT_WHOLE, sizeof(RT_REFLECT_WHOLE), &reflect_whole_pipeline_)
-                      && MakePso(RT_REFLECT_ONE_WHOLE, sizeof(RT_REFLECT_ONE_WHOLE), &reflect_one_whole_pipeline_)))) {
+      const std::span<const uint8_t> whole_code = (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_WHOLE));
+      const std::span<const uint8_t> one_whole_code =
+          (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE));
+      const bool made = MakePso(whole_code.data(), whole_code.size(), &reflect_whole_pipeline_)
+                        && MakePso(one_whole_code.data(), one_whole_code.size(), &reflect_one_whole_pipeline_);
+      if (!made) {
         reflect_whole_pipeline_.Reset();
         reflect_one_whole_pipeline_.Reset();
         slow_report_ += std::format("{}[TW ray tracing] Reflections: their builds for RT_REFLECTION_WHOLE failed: the split with its history and filter.",
                                     (slow_report_.empty() ? "" : "\n"));
       }
     }
-    const bool whole_form = whole_asked && lobe_weight_ && reflect_whole_pipeline_;
+    const bool whole_form = whole_wanted && reflect_whole_pipeline_;
     const bool rr_sole_denoiser = raw && whole_form;
     // The host sent the game's environment (v37, RT_REFLECTION_WHOLE): the rays' light whole, misses and all (rt_path.hlsli
     // `whole`). Not with Own ReSTIR, whose light is the met surfaces' alone: its split, as a host without the cube gets [OURS
@@ -6151,10 +6172,13 @@ class RtScene12 {
         const bool whole_pass = whole_outputs || environment;
         if (graze_asked && whole_pass && reflect_graze_pipeline_ && !graze_whole_tried_) {
           graze_whole_tried_ = true;
-          if (!(dxr12_ ? (MakePso(RT_REFLECT_GRAZE_WHOLE_OMM, sizeof(RT_REFLECT_GRAZE_WHOLE_OMM), &reflect_graze_whole_pipeline_)
-                          && MakePso(RT_REFLECT_ONE_GRAZE_WHOLE_OMM, sizeof(RT_REFLECT_ONE_GRAZE_WHOLE_OMM), &reflect_one_graze_whole_pipeline_))
-                       : (MakePso(RT_REFLECT_GRAZE_WHOLE, sizeof(RT_REFLECT_GRAZE_WHOLE), &reflect_graze_whole_pipeline_)
-                          && MakePso(RT_REFLECT_ONE_GRAZE_WHOLE, sizeof(RT_REFLECT_ONE_GRAZE_WHOLE), &reflect_one_graze_whole_pipeline_)))) {
+          const std::span<const uint8_t> graze_code =
+              (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_GRAZE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_GRAZE_WHOLE));
+          const std::span<const uint8_t> one_graze_code =
+              (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_ONE_GRAZE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_ONE_GRAZE_WHOLE));
+          const bool made = MakePso(graze_code.data(), graze_code.size(), &reflect_graze_whole_pipeline_)
+                            && MakePso(one_graze_code.data(), one_graze_code.size(), &reflect_one_graze_whole_pipeline_);
+          if (!made) {
             reflect_graze_whole_pipeline_.Reset();
             reflect_one_graze_whole_pipeline_.Reset();
             slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off with RT_REFLECTION_WHOLE, its builds failed.",
@@ -7603,7 +7627,6 @@ class RtScene12 {
           // PATH_REFLECT_WHOLE: the pass wrote its outputs itself, and there is no history a later request could read. An
           // R16_FLOAT occlusion (an add-on with the environment): the filter's twin that stores it.
           if (!whole_outputs) {
-            const bool open_half = specular_->GetDesc().Format == DXGI_FORMAT_R16_FLOAT;
             const ComPtr<ID3D12PipelineState>& filter = (open_half ? reflect_filter_whole_pipeline_ : reflect_filter_pipeline_);
             list->SetPipelineState(filter.Get());
             list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -13661,13 +13684,25 @@ class RtScene12 {
       ComPtr<ID3D12Resource> upload = Buffer(uint64_t{PITCH} * lobe_weight::SIZE, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       ComPtr<ID3D12Resource> table;
       uint8_t* bytes = nullptr;
-      // Its view is written into every table: no list on the GPU may still read the last one (A F6, B N5).
-      if (!WaitFor(own_value_) || !upload || FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&bytes)))
-          || FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(table.GetAddressOf())))) {
+      // Its view is written into every table: no list on the GPU may still read the last one (A F6, B N5). A failure names
+      // its step (d7hc N3).
+      std::string_view failed;
+      HRESULT result = S_OK;
+      if (!WaitFor(own_value_)) {
+        failed = "the wait for the GPU";
+      } else if (!upload) {
+        failed = "its upload buffer";
+      } else if (result = upload->Map(0, nullptr, reinterpret_cast<void**>(&bytes)); FAILED(result)) {
+        failed = "the upload's Map";
+      } else if (result = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(table.GetAddressOf()));
+                 FAILED(result)) {
+        failed = "its texture's CreateCommittedResource";
+      }
+      if (!failed.empty()) {
         lobe_weight_unmade_ = true;
-        slow_report_ += std::format("{}[TW ray tracing] Reflections: the lobes' mean weight could not be made: RT_REFLECTION_WHOLE's form off, the split "
-                                    "with its history and filter until the ray tracing restarts.",
-                                    (slow_report_.empty() ? "" : "\n"));
+        slow_report_ += std::format("{}[TW ray tracing] Reflections: the lobes' mean weight could not be made ({} failed, 0x{:08X}): RT_REFLECTION_WHOLE's "
+                                    "form off, the split with its history and filter until the ray tracing restarts.",
+                                    (slow_report_.empty() ? "" : "\n"), failed, static_cast<uint32_t>(result));
       } else {
         for (size_t row = 0; row < lobe_weight::SIZE; ++row) {
           std::memcpy(bytes + (row * PITCH), lobe_weight::TEXELS.data() + (row * lobe_weight::SIZE), lobe_weight::SIZE * sizeof(uint16_t));
@@ -17560,7 +17595,8 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reflect_one_graze_whole_pipeline_;
   bool whole_tried_ = false;
   bool graze_whole_tried_ = false;
-  bool whole_r8_said_ = false;  // RT_REFLECTION_WHOLE with an R8_UNORM specular occlusion said
+  bool whole_r8_said_ = false;       // RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion said (Y19)
+  bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
   ComPtr<ID3D12StateObject> path_ser_;
@@ -17809,7 +17845,8 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> cache_fill_pipeline_;
   ComPtr<ID3D12PipelineState> cache_resolve_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_filter_pipeline_;
-  // Its twin for an add-on whose specular occlusion is R16_FLOAT (the environment's; REFLECT_WHOLE_FORM, R-2322 Y13).
+  // Its twin for an add-on whose specular occlusion is R16_FLOAT (the environment's; REFLECT_WHOLE_FORM, R-2322 Y13), made
+  // at the first such request (filter_whole_tried_).
   ComPtr<ID3D12PipelineState> reflect_filter_whole_pipeline_;
   // The test rows' twins (Sky Light at Path End, Short Ray Light Fix: build.ps1's PATH_TEST_ROWS builds) of each pipeline
   // they change: its twin's code (shader model 6.5 / with micromaps), the pipeline, the twin once made (the first request

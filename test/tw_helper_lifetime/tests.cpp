@@ -479,7 +479,8 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 // bridge before READY_WARMING) leaves the helper off. `old_hosts` (R-2322 Y1) instead: older addons' blocks (v20 and v30
 // end before v37's cube fields, v36's last page holds them), each with a trace, a Light Bounce and a reflections request:
 // the helper lives through them (without the zeros after the view, both v20 builds of 12-20 faulted at rt_di_flags); then
-// this addon's block with the game's environment: the cube's size, count and refusal (Start::cube).
+// this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
+// RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19).
 int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
@@ -532,6 +533,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // requests with a cube of 256 (count 1, then 2: copied again), 128 (a new cube), 1024 (more than the add-on's slices:
     // refused) and 256 again (still refused, not said again).
     bool cube = false;
+    // R-2322 Y19: the set without the environment (its specular occlusion R8_UNORM); after a trace, two reflections requests
+    // with RT_REFLECTION_WHOLE and no cube.
+    bool r8_whole = false;
   };
   std::vector<long> cold_blocks;
   std::vector<long> warm_blocks;
@@ -678,6 +682,17 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         }
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the cube's requests");
       }
+      if (start.r8_whole) {
+        bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
+        get_past();
+        for (uint32_t frame = 1; frame <= 2; ++frame) {
+          bridge_api::TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height,
+                                                            .flags = bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION,
+                                                            .reflection_flags = bridge_api::RT_REFLECTION_WHOLE});
+          get_past();
+        }
+        Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after RT_REFLECTION_WHOLE on an R8_UNORM occlusion");
+      }
     } else if (!start.idle_release) {
       Sleep(4000);  // the warm done before the unload ends the helper
     }
@@ -740,6 +755,17 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       Check(first != std::string::npos && said.find("(a cube of 1024 in 512 x 512 x 6, format 10") != std::string::npos
                 && log.find(refusal, first + 1) == std::string::npos,
             "the cube's size and count taken, a cube larger than the add-on's slices refused once");
+    }
+    if (start.cube || start.r8_whole) {
+      // R-2322 Y19 (the coordinator's ruling (a)): RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion, said once;
+      // on the environment's R16_FLOAT one honoured, not said. CONTROL: a helper built with CONTROL_WHOLE_ON_R8 keeps the
+      // form on R8_UNORM (run.ps1 -ControlWholeHelper: this check must fail).
+      const char* whole_refusal = "[TW ray tracing] Reflections: RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion";
+      const size_t first = log.find(whole_refusal);
+      const bool once = first != std::string::npos && log.find(whole_refusal, first + 1) == std::string::npos;
+      std::printf("  %s: %s\n", start.name,
+                  (first == std::string::npos) ? "RT_REFLECTION_WHOLE not refused" : (once ? "RT_REFLECTION_WHOLE refused, said once" : "RT_REFLECTION_WHOLE refused, said again"));
+      Check(start.r8_whole ? once : first == std::string::npos, "RT_REFLECTION_WHOLE refused on R8_UNORM (said once), honoured on R16_FLOAT");
     }
     const long ready_ms = number_after(log, "Ready after ");
     Check(ready_ms >= 0, "the ready line");
@@ -862,8 +888,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v30)", .bridge_version = 30});
     run({.name = "an older addon's block (v36)", .bridge_version = 36});
     run({.name = "this addon's block with the game's environment", .cube = true});
+    run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
     std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
-              "size, count and refusal");
+              "size, count and refusal; RT_REFLECTION_WHOLE refused on R8_UNORM once, honoured on R16_FLOAT");
     return 0;
   }
   // Each alone once every 4 cold or warm starts (at least once; 10 at 20 + 20, GL-a's count: 5 gave an A/A spread of 5.6
@@ -1100,7 +1127,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,
   // by default one per 20 cold or warm starts, at least one; delayed: the three late warm-ahead starts alone), or --real
-  // old (the older addons' blocks alone): the real helper next to this exe.
+  // old (the older addons' blocks, then this one's with and without the environment): the real helper next to this exe.
   if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {
     if (argc == 3 && std::strcmp(argv[2], "old") == 0) return RealHelper(0, 0, 0, false, true);
     const bool delayed = argc > 4 && std::strcmp(argv[argc - 1], "delayed") == 0;
