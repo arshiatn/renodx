@@ -22,6 +22,7 @@
 //        [image_none|image_badmagic|image_table] [plugin [plugin_calls] [grass_scales|grass_scales_tree]
 //        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>] [soldier_scale_<value>]] [perffix] [plain_empty]
 //        [loader_shot_kept] [gpu]
+//        attila64.exe d3d11 fixed upgraded hdr_switch   (R-475: Windows HDR switched while the game runs, scripted: HdrScript)
 //        attila64.exe d3d12 [gpu]   (C4: frames written; run.ps1 compares them with a run without the add-on)
 //        attila64.exe opengl        (C6: as C4, GPU only)
 
@@ -36,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -49,11 +51,14 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/attila64_plugin/plugin_block.h"
+#include "src/utils/directx.hpp"
 #include "src/utils/float16.hpp"
+#include "src/utils/vtable.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -185,7 +190,109 @@ void CommitSyntheticElf(bool bad_magic, bool bad_table) {
   VirtualProtect(base, GAME_COMMIT, PAGE_EXECUTE_READ, &old_protect);
 }
 
-HWND MakeWindow(uint32_t width, uint32_t height) {
+// hdr_switch: Windows HDR as the add-on's own question reads it, without touching the PC's setting: two entries of the
+// system DXGI objects' function tables. A factory whose first IsCurrent came before the last scripted change is not
+// current; every output's colour space is the scripted one.
+struct HdrScript {
+  using IsCurrentFunction = BOOL(STDMETHODCALLTYPE*)(IDXGIFactory1*);
+  using GetDesc1Function = HRESULT(STDMETHODCALLTYPE*)(IDXGIOutput6*, DXGI_OUTPUT_DESC1*);
+  static constexpr size_t IS_CURRENT_SLOT = 13;
+  static constexpr size_t GET_DESC1_SLOT = 27;
+  // {5C0E1F5B-6B0C-4C0B-9E0E-52A1D7C3A475}: the change a factory was first asked at. On the object: an address is used again.
+  static constexpr GUID FIRST_ASKED = {0x5c0e1f5b, 0x6b0c, 0x4c0b, {0x9e, 0x0e, 0x52, 0xa1, 0xd7, 0xc3, 0xa4, 0x75}};
+  static inline bool hdr = true;
+  static inline std::atomic<uint32_t> changes = 0;
+  static inline std::atomic<uint32_t> descriptions = 0;  // GetDesc1 calls
+  static inline std::atomic<uint64_t> asked_ms = 0;      // the last one
+  static inline IsCurrentFunction original_is_current = nullptr;
+  static inline GetDesc1Function original_get_desc1 = nullptr;
+  static inline renodx::utils::vtable::Slot<IsCurrentFunction> is_current_slot;
+  static inline renodx::utils::vtable::Slot<GetDesc1Function> get_desc1_slot;
+
+  static BOOL STDMETHODCALLTYPE IsCurrent(IDXGIFactory1* factory) {
+    uint32_t first = 0;
+    UINT size = sizeof(first);
+    if (FAILED(factory->GetPrivateData(FIRST_ASKED, &size, &first))) {
+      first = changes;
+      factory->SetPrivateData(FIRST_ASKED, sizeof(first), &first);
+    }
+    return first == changes ? original_is_current(factory) : FALSE;
+  }
+
+  static HRESULT STDMETHODCALLTYPE GetDesc1(IDXGIOutput6* output, DXGI_OUTPUT_DESC1* desc) {
+    const HRESULT result = original_get_desc1(output, desc);
+    if (SUCCEEDED(result)) {
+      desc->ColorSpace = (hdr ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    }
+    ++descriptions;
+    asked_ms = GetTickCount64();
+    return result;
+  }
+
+  static void Set(bool on) {
+    hdr = on;
+    ++changes;
+  }
+
+  // Also the PC's own state and what a question and a present's check cost (reported, no bar). False: Windows HDR is off
+  // for the primary display, where the colour space check would answer for another state than the script's.
+  static bool Install() {
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    ComPtr<IDXGIFactory2> factory;
+    CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
+    const HMONITOR primary = MonitorFromWindow(nullptr, MONITOR_DEFAULTTOPRIMARY);
+    ComPtr<IDXGIOutput6> primary_output;
+    DXGI_OUTPUT_DESC1 desc = {};
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT adapter_index = 0; factory->EnumAdapters1(adapter_index, adapter.ReleaseAndGetAddressOf()) == S_OK; ++adapter_index) {
+      ComPtr<IDXGIOutput> output;
+      for (UINT output_index = 0; adapter->EnumOutputs(output_index, output.ReleaseAndGetAddressOf()) == S_OK; ++output_index) {
+        ComPtr<IDXGIOutput6> output6;
+        DXGI_OUTPUT_DESC1 output_desc = {};
+        if (FAILED(output.As(&output6)) || FAILED(output6->GetDesc1(&output_desc)) || output_desc.Monitor != primary) continue;
+        primary_output = output6;
+        desc = output_desc;
+      }
+    }
+    const auto asked = Clock::now();
+    constexpr int CHECKS = 10000;
+    int current = 0;
+    for (int check = 0; check < CHECKS; ++check) {
+      current += (factory->IsCurrent() != FALSE && MonitorFromWindow(nullptr, MONITOR_DEFAULTTOPRIMARY) != nullptr) ? 1 : 0;
+    }
+    const auto checked = Clock::now();
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    const bool pc_hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    std::cout << std::format("this PC: Windows HDR {} on the primary display; one question {:.2f} ms, a present's check {:.5f} ms ({} of {} current)\n",
+                             (pc_hdr ? "on" : "off"), Milliseconds(asked - started).count(), Milliseconds(checked - asked).count() / CHECKS, current, CHECKS);
+    if (!pc_hdr) return false;
+    IDXGIFactory1* system_factory = factory.Get();
+    renodx::utils::directx::TryNativeFromReShadeProxy(&system_factory);
+    is_current_slot = {.object = system_factory, .index = IS_CURRENT_SLOT, .original = &original_is_current, .replacement = &IsCurrent};
+    get_desc1_slot = {.object = primary_output.Get(), .index = GET_DESC1_SLOT, .original = &original_get_desc1, .replacement = &GetDesc1};
+    renodx::utils::vtable::Install(&is_current_slot);
+    renodx::utils::vtable::Install(&get_desc1_slot);
+    // The replaced entries are what a caller reaches: through ReShade's factory, and an output from it.
+    Set(true);
+    ComPtr<IDXGIFactory2> through_proxy;
+    CreateDXGIFactory2(0, IID_PPV_ARGS(&through_proxy));
+    const bool first = through_proxy->IsCurrent() != FALSE;
+    Set(true);
+    if (!first || through_proxy->IsCurrent() != FALSE) Fail("the scripted IsCurrent is not reached");
+    descriptions = 0;
+    primary_output->GetDesc1(&desc);
+    if (descriptions != 1) Fail("the scripted GetDesc1 is not reached");
+    return true;
+  }
+
+  static void Uninstall() {
+    renodx::utils::vtable::Uninstall(&is_current_slot);
+    renodx::utils::vtable::Uninstall(&get_desc1_slot);
+  }
+};
+
+HWND MakeWindow(uint32_t width, uint32_t height, bool shown = true) {
   static bool registered = false;
   if (!registered) {
     const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"attila64_present"};
@@ -196,7 +303,9 @@ HWND MakeWindow(uint32_t width, uint32_t height) {
   AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
   HWND window = CreateWindowW(L"attila64_present", L"attila64 present repro", WS_OVERLAPPEDWINDOW, 40, 40, rect.right - rect.left,
                               rect.bottom - rect.top, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-  ShowWindow(window, SW_SHOWNOACTIVATE);
+  if (shown) {
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+  }
   return window;
 }
 
@@ -269,7 +378,8 @@ std::optional<size_t> OverlayAt(const std::array<OverlayBox, 2>& boxes, uint32_t
 
 // The add-on's settings this run wrote (ReShade.ini, [renodx] and [renodx-preset1]).
 struct ProxySettings {
-  int encoding = 0;  // 0 HDR10, 1 scRGB, 2 SDR
+  int encoding = 0;  // 0 HDR10, 1 scRGB, 2 SDR; the ini's also 3 Auto
+  bool float_chain = false;
   float rendering_mode = 3.f;
   float peak = 1000.f;
   float paper_white = 203.f;
@@ -284,8 +394,10 @@ float IniFloat(const wchar_t* section, const wchar_t* key, float fallback) {
 }
 
 ProxySettings ReadProxySettings() {
+  const int encoding = static_cast<int>(IniFloat(L"renodx", L"SwapChainEncoding", 0.f));
   return {
-      .encoding = static_cast<int>(IniFloat(L"renodx", L"SwapChainEncoding", 0.f)),
+      .encoding = encoding,
+      .float_chain = encoding == 1,
       .rendering_mode = IniFloat(L"renodx-preset1", L"tonemapper", 3.f),
       .peak = IniFloat(L"renodx-preset1", L"peak_white_nits", 1000.f),
       .paper_white = IniFloat(L"renodx-preset1", L"diffuse_white_nits", 203.f),
@@ -355,6 +467,7 @@ struct Capture {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t row_pitch = 0;
+  uint32_t color_space = 0;  // reshade::api::color_space
   std::vector<uint8_t> rows;
 
   std::array<float, 3> Pixel(uint32_t x, uint32_t y) const {
@@ -380,7 +493,7 @@ std::optional<Capture> ReadCapture(uint32_t present) {
   uint32_t fields[6] = {};
   file.read(magic, 8);
   file.read(reinterpret_cast<char*>(fields), sizeof(fields));
-  Capture capture = {.format = fields[0], .width = fields[1], .height = fields[2], .row_pitch = fields[3]};
+  Capture capture = {.format = fields[0], .width = fields[1], .height = fields[2], .row_pitch = fields[3], .color_space = fields[5] >> 16};
   capture.rows.resize(static_cast<size_t>(capture.row_pitch) * capture.height);
   file.read(reinterpret_cast<char*>(capture.rows.data()), static_cast<std::streamsize>(capture.rows.size()));
   if (std::string_view(magic) != "RDXCAP1" || !file) return std::nullopt;
@@ -411,7 +524,7 @@ void CheckFrame(const Frame& frame, Expect expect, const ProxySettings& settings
   if (frame.chain_frame < 2) return;
   const uint32_t expected_format = [&] {
     if (expect == Expect::PLAIN) return static_cast<uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM);
-    return static_cast<uint32_t>((settings.encoding == 1) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R10G10B10A2_UNORM);
+    return static_cast<uint32_t>(settings.float_chain ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R10G10B10A2_UNORM);
   }();
   if (capture->format != expected_format) {
     Fail(std::format("present {}: back buffer format {}, expected {}", frame.present, capture->format, expected_format));
@@ -425,7 +538,7 @@ void CheckFrame(const Frame& frame, Expect expect, const ProxySettings& settings
   for (uint32_t y = 0; y < frame.height; ++y) {
     for (uint32_t x = 0; x < frame.width; ++x) {
       const auto box = OverlayAt(boxes, x, y);
-      const auto got = capture->Pixel(x, y);
+      auto got = capture->Pixel(x, y);
       std::array<float, 3> want = {};
       float tolerance = 1.f;
       if (expect == Expect::PLAIN) {
@@ -451,7 +564,17 @@ void CheckFrame(const Frame& frame, Expect expect, const ProxySettings& settings
         want = Proxy(input, settings);
         if (settings.encoding != 1) {
           for (float& channel : want) {
-            channel = std::round(std::clamp(channel, 0.f, 1.f) * 1023.f);
+            channel = std::clamp(channel, 0.f, 1.f) * 1023.f;
+            if (!settings.float_chain) {
+              channel = std::round(channel);
+            }
+          }
+          if (settings.float_chain) {
+            // SDR as linear light: Windows' sRGB curve makes the signal of it, which must be the 10-bit chain's before its
+            // rounding (nothing here was rounded to 10 bits).
+            for (float& channel : got) {
+              channel = 1023.f * (channel <= 0.0031308f ? channel * 12.92f : 1.055f * std::pow(channel, 1.f / 2.4f) - 0.055f);
+            }
           }
         }
       }
@@ -711,9 +834,113 @@ std::optional<uint8_t> DrawFrame(D3D11Game* game, bool fixed_form, bool pitch8, 
 // a64_ab's BmpBlack step).
 constexpr uint32_t LOADER_SHOT_PRESENT = 3;
 
-int RunD3D11(bool fixed_form, Expect expect, bool pitch8, bool loader_shot) {
+// hdr_switch, on the made game: Windows HDR off, on and off again while it runs, then the loader's mode change and new
+// window, then on once more. The window stays hidden. Every present's colour space is checked, the first COMPARED frames
+// of each part against the proxy's reference for the output it must have.
+constexpr uint32_t COMPARED = 5;
+constexpr uint64_t PART_MS = 1700;    // two questions 500 ms apart, then
+constexpr uint64_t SETTLED_MS = 700;  // none for more than another 500 ms: the answers have settled
+
+void RunHdrSwitch(D3D11Game* game, const ProxySettings& chosen) {
+  // reshade::api::color_space by the output, and what the output must be.
+  constexpr const char* OUTPUTS[] = {"HDR10", "scRGB", "SDR"};
+  constexpr DXGI_COLOR_SPACE_TYPE SPACES[] = {DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+                                              DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709};
+  constexpr uint32_t RESHADE_SPACES[] = {3, 2, 1};  // hdr10_st2084, extended_srgb_linear, srgb_nonlinear
+  constexpr GUID CHAIN_COLOR_SPACE = {0x18b57e4, 0x1493, 0x4953, {0xad, 0xf2, 0xde, 0x6d, 0x99, 0xcc, 0x5, 0xe5}};  // ReShade's, Special K's
+  ProxySettings shown = chosen;
+  uint32_t present = 0;
+  uint32_t chain_frame = 0;
+  const auto output_of = [&](bool hdr) { return hdr ? (shown.float_chain ? 1 : 0) : 2; };
+  // `first`: the output of the part's first frame, the one whose present sees the change; `rest`: of all after it.
+  const auto part = [&](const char* name, int first, int rest, bool settles = true) {
+    std::vector<std::pair<Frame, ProxySettings>> compared;
+    size_t wrong_space = 0;
+    uint32_t frames = 0;
+    const uint32_t asked_before = HdrScript::descriptions;
+    const uint64_t started_ms = GetTickCount64();
+    while (frames < COMPARED || (settles && GetTickCount64() - started_ms < PART_MS)) {
+      const int output = (frames == 0 ? first : rest);
+      shown.encoding = output;
+      const size_t space = (output == 2 && shown.float_chain) ? 1 : static_cast<size_t>(output);
+      DXGI_COLOR_SPACE_TYPE set = DXGI_COLOR_SPACE_CUSTOM;
+      UINT size = sizeof(set);
+      game->swap_chain->GetPrivateData(CHAIN_COLOR_SPACE, &size, &set);
+      if (set != SPACES[space]) {
+        if (wrong_space++ == 0) Fail(std::format("{}: frame {} has colour space {}, expected {}", name, frames + 1, static_cast<int>(set), static_cast<int>(SPACES[space])));
+      }
+      SetEnvironmentVariableA("RENODX_CAPTURE_NOW", frames < COMPARED ? "1" : "0");
+      DrawFrame(game, true, false, false);
+      ++present;
+      ++chain_frame;
+      if (frames < COMPARED) {
+        compared.emplace_back(Frame{.present = present, .chain_frame = chain_frame, .width = game->width, .height = game->height}, shown);
+        if (const auto capture = ReadCapture(present); capture.has_value() && capture->color_space != RESHADE_SPACES[space]) {
+          Fail(std::format("{}: present {} captured with colour space {}, expected {}", name, present, capture->color_space, RESHADE_SPACES[space]));
+        }
+      } else {
+        Sleep(4);
+      }
+      ++frames;
+    }
+    const uint64_t quiet_ms = GetTickCount64() - HdrScript::asked_ms;
+    std::cout << std::format("{}: {} -> {}{}, {} frames, {} wrong colour spaces, {} descriptions, quiet for {} ms\n", name, OUTPUTS[first], OUTPUTS[rest],
+                             (shown.float_chain ? " on a float chain" : ""), frames, wrong_space, HdrScript::descriptions - asked_before, quiet_ms);
+    if (settles && quiet_ms < SETTLED_MS) Fail(std::format("{}: still asking at its end", name));
+    bool ignored = false;
+    for (const auto& [frame, settings] : compared) {
+      CheckFrame(frame, Expect::UPGRADED, settings, &ignored);
+      std::error_code error;
+      if (failures.empty()) fs::remove(here / std::format("capture_{:05}.raw", frame.present), error);
+    }
+  };
+
+  part("start", output_of(true), output_of(true));
+  HdrScript::Set(false);
+  part("off", output_of(true), output_of(false));
+  HdrScript::Set(true);
+  part("on", output_of(false), output_of(true));
+  HdrScript::Set(false);
+  part("off again", output_of(true), output_of(false));
+
+  game->context->ClearState();
+  ReleasePicture(game);
+  game->back_buffer_rtv.Reset();
+  game->context->Flush();
+  game->width = 2560;
+  game->height = 1440;
+  if (FAILED(game->swap_chain->ResizeBuffers(0, game->width, game->height, DXGI_FORMAT_UNKNOWN, 0))) Fail("ResizeBuffers failed");
+  MakeBackBufferView(game);
+  MakePicture(game);
+  chain_frame = 0;
+  part("mode change", output_of(false), output_of(false), false);
+
+  game->context->ClearState();
+  ReleasePicture(game);
+  game->back_buffer_rtv.Reset();
+  game->swap_chain.Reset();
+  game->context->Flush();
+  DestroyWindow(game->window);
+  game->width = 3840;
+  game->height = 2160;
+  game->window = MakeWindow(game->width, game->height, false);
+  MakeChain(game);
+  MakePicture(game);
+  chain_frame = 0;
+  // Made without HDR: 10-bit, for a chosen scRGB too; HDR10 on it when Windows HDR comes.
+  shown.float_chain = false;
+  part("new window", output_of(false), output_of(false));
+  HdrScript::Set(true);
+  part("on once more", output_of(false), output_of(true));
+}
+
+int RunD3D11(bool fixed_form, Expect expect, bool pitch8, bool loader_shot, bool hdr_switch) {
   D3D11Game game = {.width = 3840, .height = 2160};
-  game.window = MakeWindow(game.width, game.height);
+  if (hdr_switch && !HdrScript::Install()) {
+    Fail("NOT RUN: Windows HDR is off on this PC");
+    return 1;
+  }
+  game.window = MakeWindow(game.width, game.height, !hdr_switch);
   if (FAILED(CreateD3D11(&game.device, &game.context))) {
     Fail("the game's D3D11CreateDevice failed");
     return 1;
@@ -749,6 +976,14 @@ int RunD3D11(bool fixed_form, Expect expect, bool pitch8, bool loader_shot) {
   MakePicture(&game);
 
   const ProxySettings settings = ReadProxySettings();
+  if (hdr_switch) {
+    RunHdrSwitch(&game, settings);
+    game.context->ClearState();
+    game.context->Flush();
+    HdrScript::Uninstall();
+    DestroyWindow(game.window);
+    return 0;
+  }
   std::vector<Frame> frames;
   uint32_t present = 0;
   std::optional<uint8_t> loader_shot_top;
@@ -1012,7 +1247,7 @@ int main(int argc, char** argv) {
     if (has("plain")) expect = Expect::PLAIN;
     if (has("broken")) expect = Expect::BROKEN;
     if (has("no_overlay")) expect = Expect::NO_OVERLAY;
-    result = RunD3D11(fixed_form, expect, has("pitch8"), has("loader_shot_kept"));
+    result = RunD3D11(fixed_form, expect, has("pitch8"), has("loader_shot_kept"), has("hdr_switch"));
   }
   if (plugin != nullptr) {
     const auto block_export = reinterpret_cast<twattila::attila64_plugin::BlockExportFn>(
