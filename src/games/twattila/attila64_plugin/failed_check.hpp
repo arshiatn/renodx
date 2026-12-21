@@ -59,6 +59,8 @@ inline constexpr DWORD END_AFTER_MS = 5000;
 // The loader's log call returns before its line is on the disk (a thread of the loader's own writes it), and
 // TerminateProcess drops what still waits. The loader's own ends give that writer 500 ms too.
 inline constexpr DWORD LOG_WRITE_MS = 500;
+// How long Install waits for its ender to park; a few microseconds when the Windows loader's lock is free.
+inline constexpr DWORD PARK_WAIT_MS = 1000;
 
 static std::atomic<decltype(LoaderApi::log)> loader_log = nullptr;  // null until Install
 
@@ -68,9 +70,11 @@ static std::atomic<decltype(LoaderApi::log)> loader_log = nullptr;  // null unti
 static std::atomic<uint32_t> end_code = 0;
 static std::atomic<HANDLE> end_wake = nullptr;  // null until Install
 static DWORD parked_ender = 0;                  // its thread's id, set before end_wake
+static HANDLE ender_parked = nullptr;           // Install's, set before its ender starts
 static DWORD WINAPI EndLater(void* wake) {
   if (wake != nullptr) {
-    WaitForSingleObject(wake, INFINITE);
+    // Parked and in the wait at once: from here on it runs none of the DLL's code until it is woken.
+    SignalObjectAndWait(ender_parked, wake, INFINITE, FALSE);
   }
   Sleep(END_AFTER_MS);
   TerminateProcess(GetCurrentProcess(), end_code.load(std::memory_order_acquire));
@@ -369,20 +373,27 @@ struct DumpMemory {
 // No pure call handler: the DLL has no virtual function, and a pure call ends in abort anyway.
 // [OURS] The ender is made here, for the whole game, not at the failure as in the DLAA helper's form: a thread made at
 // the failure starts only once the Windows loader's lock is free, so a failure under that lock with a log that never
-// answers would not end. Parked on its event it takes no time.
+// answers would not end. Parked on its event it takes no time. Install returns once it is parked (the loader calls the
+// init outside that lock): a module freed after that leaves it waiting in the system, never in freed code (the tests
+// free their copies of the DLL).
 static void Install(const LoaderApi& loader) {
   loader_log.store(loader.log, std::memory_order_release);
   _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
     Stop(EXIT_INVALID_PARAMETER, "the plugin's code gave its C library an invalid parameter");
   });
   const HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  const HANDLE ender = (wake != nullptr ? CreateThread(nullptr, 0, EndLater, wake, 0, &parked_ender) : nullptr);
+  ender_parked = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  const HANDLE ender = (wake != nullptr && ender_parked != nullptr
+                            ? CreateThread(nullptr, 0, EndLater, wake, 0, &parked_ender)
+                            : nullptr);
   if (ender == nullptr) {
     if (wake != nullptr) CloseHandle(wake);
+    if (ender_parked != nullptr) CloseHandle(ender_parked);
     return;
   }
   SetThreadDescription(ender, L"renodx_attila64 failed-check ender");
   CloseHandle(ender);
+  WaitForSingleObject(ender_parked, PARK_WAIT_MS);
   end_wake.store(wake, std::memory_order_release);
 }
 
