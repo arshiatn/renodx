@@ -6,7 +6,8 @@
 # (RENODX_TW_PLAY_HOLD) with its pictures dumped. read.py: at frame 13 T and U alike in both signals (a restart at 10 leaves
 # only what both frames 10-13 made), the occlusion not uniform; CONTROL: a helper built with CONTROL_REFLECT_FORM_NO_RESET
 # (no restart) must show U's five frames of the whole light (U / T away from 1). The occlusion's REBLUR runs only with the
-# cube, so it skipped frames 0-9 or 5-9, and NRD's gap rule restarts it at 10 in both builds (nrd_d3d12.hpp:224, :262-263):
+# cube, so it skipped frames 0-9 or 5-9, and the helper's NRD wrapper (nrd_d3d12.hpp:224, :262-263; NRD has no such rule)
+# restarts it at 10 in both builds:
 # the test proves the light's restart; the occlusion's own (a history kept across a gap) is a later row after W5.
 # -Helper / -Control: folders of a recorder build's renodx-tw-dlaa64.exe (build.ps1 with RENODX_TW_RECORDER_BUILD=1; the
 # control's also with RENODX_TW_CONTROL_DEFINES=CONTROL_REFLECT_FORM_NO_RESET) and its runtime DLLs. -Take: a recording

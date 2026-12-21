@@ -5,8 +5,9 @@ mean T of the light's luminance (reflection) and of the occlusion (specular), an
 uniform 1 of a take whose every pixel is traced: night1s0's roughness guide tops out at 0.32, sea1_low's reaches 1); the
 control's light U / T at least 10 % away from 1 (its history kept across the toggle). What it proves is the light's
 restart (rt_d3d12.hpp `form_reset`). The occlusion's REBLUR runs only with the cube (rt_d3d12.hpp `occlusion_asked`), so
-it skipped the frames without it, and NRD restarts any REBLUR that skipped a frame (nrd_d3d12.hpp `continued` needs
-frame == last + 1, else RESTART, :224 and :262-263 [NV: NRD Include/NRDSettings.h:61-69, :193]): in the test and the
+it skipped the frames without it, and the helper's NRD wrapper restarts any REBLUR that skipped a frame (nrd_d3d12.hpp
+`continued` needs frame == last + 1, else RESTART, :224 and :262-263; NRD itself has no such rule, it leaves the mode to
+the caller [NV: NRD Include/NRDSettings.h:188-194, Source/InstanceImpl.cpp:254-259]): in the test and the
 control alike, so the control's occlusion is printed, not judged (sea1_low: |T - U| 0.044 % in both, 12-20; that rest is
 probably REBLUR's own frameIndex, nrd_d3d12.hpp:261, not proven). A check that the occlusion's history itself is
 restarted by `form_reset` (|T - U| -> 0 with a history kept across a gap) waits for W5: d7h result.md's later rows.
