@@ -72,23 +72,7 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/torch_di.hpp"
-#include "torch_di_m1.hpp"
-#include "torch_di_m13.hpp"
-#include "torch_di_m17.hpp"
-#include "torch_di_m18.hpp"
-#include "torch_di_m19.hpp"
-#include "torch_di_m2.hpp"
-#include "torch_di_m21.hpp"
-#include "torch_di_m22.hpp"
-#include "torch_di_m23.hpp"
-#include "torch_di_m24.hpp"
-#include "torch_di_m25.hpp"
-#include "torch_di_m26.hpp"
-#include "torch_di_m28.hpp"
-#include "torch_di_m29.hpp"
-#include "torch_di_m30.hpp"
-#include "torch_di_m6.hpp"
-#include "torch_di_m8.hpp"
+#include "core_mutants.hpp"
 
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
@@ -118,6 +102,10 @@ constexpr std::array<FLOAT, 4> FAKE_SKIN = {0.0625f, 0.125f, 0.25f, 0.f};
 constexpr std::array<FLOAT, 4> BASE = {0.25f, 0.25f, 0.25f, 0.f};
 constexpr uint32_t BASE_WORD = (13u << 6) | ((13u << 6) << 11) | ((13u << 5) << 22);
 constexpr std::array<ID3D11Buffer*, 1> NO_BUFFER = {};
+// b9's w (rt_local_lights.hlsli RT_LIGHT_WORDS_*) and the mask words of a pixel every light reaches.
+constexpr uint32_t WORDS_RATIO = 1;
+constexpr uint32_t WORDS_DI = 2;
+constexpr std::array<uint32_t, 4> ALL_LIT = {~0u, ~0u, ~0u, ~0u};
 // The guards frame's second slm draw: a point-shadowed build.
 constexpr uint32_t SHADOWED_SLM_HASH = 0x593989DE;
 
@@ -153,29 +141,14 @@ struct PassMark {
       return twattila::ns::AskRefusal(state, frame) == twattila::ns::Refusal::NONE;                              \
     }                                                                                                            \
     template <typename RequestDi>                                                                                \
-    static void Draw(State* state, const LightDraw& draw, const SetViews& views, const RequestDi& request_di) { \
-      twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di,                                    \
-                                [](const char* name) { return PassMark(name); });                                \
+    static bool Draw(State* state, const LightDraw& draw, const SetViews& views, const RequestDi& request_di) { \
+      return twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di,                             \
+                                       [](const char* name) { return PassMark(name); });                         \
     }                                                                                                            \
+    static void Release(State* state) { twattila::ns::Release(state); }                                          \
   };
 TORCH_DI_CORE(Real, torch_di)
-TORCH_DI_CORE(M1, torch_di_m1)
-TORCH_DI_CORE(M2, torch_di_m2)
-TORCH_DI_CORE(M19, torch_di_m19)
-TORCH_DI_CORE(M21, torch_di_m21)
-TORCH_DI_CORE(M22, torch_di_m22)
-TORCH_DI_CORE(M23, torch_di_m23)
-TORCH_DI_CORE(M24, torch_di_m24)
-TORCH_DI_CORE(M25, torch_di_m25)
-TORCH_DI_CORE(M26, torch_di_m26)
-TORCH_DI_CORE(M28, torch_di_m28)
-TORCH_DI_CORE(M29, torch_di_m29)
-TORCH_DI_CORE(M30, torch_di_m30)
-TORCH_DI_CORE(M6, torch_di_m6)
-TORCH_DI_CORE(M8, torch_di_m8)
-TORCH_DI_CORE(M13, torch_di_m13)
-TORCH_DI_CORE(M17, torch_di_m17)
-TORCH_DI_CORE(M18, torch_di_m18)
+TORCH_DI_MUTANTS(TORCH_DI_CORE)
 
 std::string Format(const char* format, auto... values) {
   char text[512];
@@ -359,6 +332,10 @@ struct Pipeline {
   ComPtr<ID3D11SamplerState> linear;
   ComPtr<ID3D11BlendState> add;
   ComPtr<ID3D11DepthStencilState> stencil_equal;
+  ComPtr<ID3D11ShaderResourceView> white;    // an SSAO of 1
+  ComPtr<ID3D11InputLayout> layout;          // the state gate's sentinels: a real input layout, a rasterizer state that
+  ComPtr<ID3D11RasterizerState> scissored;   // culls the full-screen triangle and scissors
+  ComPtr<ID3D11Buffer> mask_constants;       // b9 (rt_local_lights.hlsli), the light mask's texture written by MakeMask
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> lighting;
   ComPtr<ID3D11Buffer> point_light;
@@ -387,6 +364,21 @@ ComPtr<ID3D11Buffer> MakeConstants(UINT bytes) {
   ComPtr<ID3D11Buffer> buffer;
   device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf());
   return buffer;
+}
+
+// The set's textures as dlaa_bridge.h's RT_DI_LIGHTS rules make them (here not shared).
+bool MakeSet(Pipeline* made) {
+  made->surface = MakeTexture(W, H, DXGI_FORMAT_R32G32B32A32_UINT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  if (made->surface == nullptr) return false;
+  device->CreateUnorderedAccessView(made->surface.Get(), nullptr, made->surface_uav.ReleaseAndGetAddressOf());
+  made->surface_view = MakeView(made->surface.Get(), DXGI_FORMAT_R32G32B32A32_UINT);
+  for (int i = 0; i < 2; ++i) {
+    made->di[i] = MakeTexture(W, H, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+    if (made->di[i] == nullptr) return false;
+    device->CreateUnorderedAccessView(made->di[i].Get(), nullptr, made->di_uavs[i].ReleaseAndGetAddressOf());
+    made->di_views[i] = MakeView(made->di[i].Get(), DXGI_FORMAT_R11G11B10_FLOAT);
+  }
+  return made->surface_uav != nullptr && made->surface_view != nullptr && made->di_views[0] != nullptr && made->di_views[1] != nullptr;
 }
 
 // The scene's constants: the camera, lighting_VS_PS's g_hdr_on (c11.x), point_light_PS's viewport (0, 0, 1, 1), the
@@ -444,6 +436,51 @@ void BindLightDraw(const Scene& scene, bool skin, bool replacement, UINT render_
   context->RSSetViewports(1, &viewport);
 }
 
+// The trace's light mask as BindLocalLights binds it (t42, b9): `slots` the list of every 8 x 8 tile (indices into
+// `lights`, at most 32), the pixel words of column x: words[x % 4]; b9's w `words_kind`.
+struct Mask {
+  ComPtr<ID3D11ShaderResourceView> view;
+  std::array<float, 257 * 4> constants = {};
+
+  void Bind() const {
+    context->UpdateSubresource(pipeline.mask_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+    context->PSSetShaderResources(42, 1, view.GetAddressOf());
+    context->PSSetConstantBuffers(9, 1, pipeline.mask_constants.GetAddressOf());
+  }
+};
+void UnbindMask() {
+  context->PSSetShaderResources(42, 1, std::array<ID3D11ShaderResourceView*, 1>{}.data());
+  context->PSSetConstantBuffers(9, 1, NO_BUFFER.data());
+}
+Mask MakeMask(const std::vector<std::array<float, 4>>& lights, const std::vector<uint8_t>& slots, const std::array<uint32_t, 4>& words,
+              uint32_t words_kind, bool tiles = true) {
+  Mask mask;
+  std::vector<uint32_t> texels(size_t(W) * (H + H / 4), 0xFFFFFFFFu);
+  for (size_t pixel = 0; pixel < size_t(W) * H; ++pixel) {
+    texels[pixel] = words[pixel % 4];
+  }
+  std::array<uint32_t, 8> list;
+  list.fill(0xFFFFFFFFu);
+  for (size_t slot = 0; slot < slots.size(); ++slot) {
+    list[slot / 4] = (list[slot / 4] & ~(0xFFu << (slot % 4 * 8))) | (uint32_t(slots[slot]) << (slot % 4 * 8));
+  }
+  for (size_t y = 0; y < H / 8; ++y) {
+    for (size_t x = 0; x < W / 8; ++x) {
+      for (size_t word = 0; word < list.size(); ++word) {
+        texels[(H + y * 2 + word / 4) * W + x * 4 + word % 4] = list[word];
+      }
+    }
+  }
+  mask.view = MakeView(MakeTexture(W, H + H / 4, DXGI_FORMAT_R32_UINT, D3D11_BIND_SHADER_RESOURCE, texels.data(), W * 4).Get(),
+                       DXGI_FORMAT_R32_UINT);
+  for (size_t light = 0; light < lights.size(); ++light) {
+    std::ranges::copy(lights[light], mask.constants.begin() + light * 4);
+  }
+  const std::array<uint32_t, 4> count = {uint32_t(lights.size()), 0u, tiles ? H : 0u, words_kind};
+  std::memcpy(mask.constants.data() + 128 * 4, count.data(), sizeof(count));
+  return mask;
+}
+
 template <typename Core>
 typename Core::SetViews Views() {
   return {.light_surface = pipeline.surface_uav.Get(),
@@ -489,21 +526,20 @@ bool FakeRequest(uint32_t di_flags) {
 }
 
 // The core's light-draw callback at the slm draw: frame 0 makes its objects and passes the checks (no ask), frame 1
-// asks. `replace` (after frame 0): a mutant's shaders in the core's objects. `bind_share`: b12 holds the frame's render
-// share at the callback (view_share's command-wide callback binds it first); false: unbound (M20). Returns the light
-// surface and the target.
+// asks. `replace` (after frame 0): a mutant's shaders in the core's objects. `live_stencil`: the core's test switch.
+// Returns the light surface and the target.
 struct Pass {
   std::vector<uint32_t> surface;
   std::vector<uint32_t> target;
   uint32_t requested_flags = UINT32_MAX;  // UINT32_MAX: no request
+  bool lights_back = false;
 };
 template <typename Core>
 Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool replacement,
              const std::function<void(typename Core::State*)>& replace, const std::function<bool(uint32_t)>& helper,
-             bool bind_share = true) {
+             bool live_stencil = false) {
   typename Core::State state;
   BindLightDraw(scene, false, replacement, render_width, render_height);
-  context->PSSetConstantBuffers(12, 1, bind_share ? pipeline.render_scale.GetAddressOf() : NO_BUFFER.data());
   const auto views = Views<Core>();
   Pass pass;
   const auto request = [&](uint32_t di_flags) {
@@ -516,9 +552,9 @@ Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool rep
   if (replace) replace(&state);
   ClearSurface();
   ClearTarget();
-  Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = render_width,
-                      .render_height = render_height},
-             views, request);
+  pass.lights_back = Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true,
+                                         .render_width = render_width, .render_height = render_height, .live_stencil = live_stencil},
+                                views, request);
   pass.surface = ReadBack(pipeline.surface.Get());
   pass.target = ReadBack(pipeline.target.Get());
   return pass;
@@ -604,9 +640,11 @@ LightCheck CheckLight(const Scene& scene, const std::vector<uint32_t>& game, con
   return check;
 }
 
-// W3's reference: the game's (or the add-on's) slm then skinlm draw, every light instanced, added into a cleared target.
+// W3's reference: the game's (or the add-on's) slm then skinlm draw, every light instanced, added into a cleared target,
+// its SSAO 1: the torches' direct light takes none.
 std::vector<uint32_t> DrawGame(const Scene& scene, uint32_t light_count, bool replacement, UINT render_width, UINT render_height) {
   BindLightDraw(scene, false, replacement, render_width, render_height);
+  context->PSSetShaderResources(4, 1, pipeline.white.GetAddressOf());
   ClearTarget();
   context->DrawInstanced(3, light_count, 0, 0);
   BindLightDraw(scene, true, replacement, render_width, render_height);
@@ -620,13 +658,12 @@ struct TargetCheck {
   bool added = true;
   bool untouched = true;
 };
-TargetCheck CheckTarget(const Scene& scene, const std::vector<uint32_t>& target) {
+TargetCheck CheckTarget(const std::vector<uint32_t>& target) {
   TargetCheck check;
   for (size_t pixel = 0; pixel < size_t(W) * H; ++pixel) {
     check.untouched = check.untouched && target[pixel] == BASE_WORD;
-    const float ssao = float(scene.ssao_bytes[pixel]) / 255.f;
     for (int channel = 0; channel < 3; ++channel) {
-      const float expected = BASE[channel] + FAKE_SLM[channel] * ssao + FAKE_SKIN[channel];
+      const float expected = BASE[channel] + FAKE_SLM[channel] + FAKE_SKIN[channel];
       const float got = SmallFloat(target[pixel], channel);
       check.added = check.added && std::abs(got - expected) <= SmallUlp(expected, channel);
     }
@@ -640,30 +677,33 @@ struct C1Frame {
   uint32_t requested_flags = UINT32_MAX;
   bool packed = false;    // the rect's surface = this frame's inputs
   bool sentinel = false;  // the rect's surface untouched
-  bool added = false;     // the target = the fake light composited (<= 1 ulp)
-  bool untouched = false; // the target = the base everywhere
+  bool added = false;     // the target after the game's own draw = the fake light alone composited (<= 1 ulp)
+  bool game = false;      // ... = the game's own light whole, as with no mask bound (bit for bit)
   bool checks_ok = false;
   uint64_t failures = 0;
+  size_t lit = 0;  // pixels the game's own light lights
   std::vector<uint32_t> surface;
 };
 bool operator==(const C1Frame& a, const C1Frame& b) {
   return a.ask == b.ask && a.requested_flags == b.requested_flags && a.packed == b.packed && a.sentinel == b.sentinel
-         && a.added == b.added && a.untouched == b.untouched && a.checks_ok == b.checks_ok && a.failures == b.failures;
+         && a.added == b.added && a.game == b.game && a.checks_ok == b.checks_ok && a.failures == b.failures;
 }
 std::string Text(const C1Frame& frame) {
-  return Format("ask %d request %s pack %s composite %s checks %d failures %llu", frame.ask ? 1 : 0,
+  return Format("ask %d request %s pack %s light %s checks %d failures %llu", frame.ask ? 1 : 0,
                 (frame.requested_flags == UINT32_MAX) ? "none" : ((frame.requested_flags != 0) ? "RT_DI_LIGHTS" : "flags 0"),
                 frame.packed ? "packed" : (frame.sentinel ? "untouched" : "WRONG"),
-                frame.added ? "added" : (frame.untouched ? "none" : "WRONG"), frame.checks_ok ? 1 : 0,
+                frame.added ? "DI" : (frame.game ? "the game's" : "WRONG"), frame.checks_ok ? 1 : 0,
                 static_cast<unsigned long long>(frame.failures));
 }
 
 // C1: frames 0-7 through the core (the ask of frame F reads frame F-1's checks). Scenes: 0, 1 A; 2 B (a camera cut);
 // 3-6 C (a re-created larger depth-stencil); 7 D. Frames 4 and 5 bind a smaller texture at t1 (`bad_frame_4` false: frame
-// 4 keeps the good one, the control).
+// 4 keeps the good one, the control). After the callback the game's own draw of light 0 (the add-on's pointlight00) under
+// the trace's mask as the host binds it: every pixel a DI pixel (word 0) in a frame that asked, every bit on in one that did
+// not, none where the callback gave the lights back (`heed` false: a host that does not, the control).
 template <typename Core>
 std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComPtr<ID3D11ShaderResourceView>& small_view,
-                           bool bad_frame_4) {
+                           bool bad_frame_4, bool live_stencil = false, bool heed = true) {
   typename Core::State state;
   const auto views = Views<Core>();
   std::vector<C1Frame> frames(8);
@@ -683,10 +723,23 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
       frame.requested_flags = di_flags;
       return FakeRequest(di_flags);
     };
-    Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = f, .main_view = true, .asked = frame.ask, .render_width = W, .render_height = H},
-               views, request);
+    const bool lights_back = Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = f, .main_view = true, .asked = frame.ask, .render_width = W,
+                                                 .render_height = H, .live_stencil = live_stencil},
+                                        views, request);
+    ID3D11Texture2D* target_texture = (tall ? pipeline.tall_target.Get() : pipeline.target.Get());
+    const std::array<float, 4> light = {scene.lights[0], scene.lights[1], scene.lights[2], scene.lights[3]};
+    const Mask mask = MakeMask({light}, {0}, frame.ask ? std::array<uint32_t, 4>{} : ALL_LIT, frame.ask ? WORDS_DI : 0u);
+    context->PSSetShader(pipeline.replacement[0].Get(), nullptr, 0);
+    if (!lights_back || !heed) mask.Bind();
+    context->DrawInstanced(3, 1, 0, 0);
     frame.surface = ReadBack(pipeline.surface.Get());
-    const std::vector<uint32_t> target = ReadBack(tall ? pipeline.tall_target.Get() : pipeline.target.Get());
+    const std::vector<uint32_t> target = ReadBack(target_texture);
+    UnbindMask();
+    ClearTarget(target_view, BASE);
+    context->DrawInstanced(3, 1, 0, 0);
+    const std::vector<uint32_t> game = ReadBack(target_texture);
+    frame.game = target == game;
+    frame.lit = size_t(std::ranges::count_if(game | std::views::take(size_t(W) * H), [](uint32_t texel) { return texel != BASE_WORD; }));
     frame.packed = true;
     frame.sentinel = true;
     for (size_t y = 0; y < H; ++y) {
@@ -698,9 +751,7 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
         }
       }
     }
-    const TargetCheck target_check = CheckTarget(scene, target);
-    frame.added = target_check.added;
-    frame.untouched = target_check.untouched;
+    frame.added = CheckTarget(target).added;
     frame.checks_ok = state.checks_ok;
     frame.failures = state.check_failures;
   }
@@ -710,8 +761,8 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
 // B-4, the real-frame gate (run.ps1 -Frame, frame_inputs.py's folder): a recorded night frame's light draw (its channels,
 // depth-stencil, SSAO and constants; the game's own depth copy offered as the host offers it) through the pack, the DI
 // textures the helper itself wrote (its play of a recorded night battle) as the request's result, and the composite into
-// a cleared RGBA16F target. Bar: at every pixel the light added = DI[0] x the game's SSAO sample + DI[1], the planes
-// being the light times the game's surface already (dlaa_bridge.h RT_DI_LIGHTS), within 1 half-float ulp of the exact sum.
+// a cleared RGBA16F target. Bar: at every pixel the light added = DI[0] + DI[1], the planes being the light times the
+// game's surface already (dlaa_bridge.h RT_DI_LIGHTS), within 1 half-float ulp of the exact sum.
 struct FrameCheck {
   size_t torch_pixels = 0;  // the exact sum not 0
   size_t slm_pixels = 0;    // DI[0] / DI[1] not 0
@@ -720,6 +771,7 @@ struct FrameCheck {
   double max_ulp = 0.;
   PackCheck pack;
   bool own_copy = false;
+  bool lights_back = false;
   uint32_t requested_flags = UINT32_MAX;
 };
 struct RealFrame {
@@ -791,8 +843,9 @@ bool LoadFrame(const std::filesystem::path& folder, RealFrame* frame) {
   return scene.depth_view != nullptr && frame->depth_copy != nullptr && scene.ssao_view != nullptr;
 }
 
-// `shift`: the planes land that many pixels to the right; `swap`: each in the other's texture (the two controls).
-FrameCheck RunFrame(const RealFrame& frame, UINT shift, bool swap) {
+// The controls: `shift`: the planes land that many pixels to the right; `without`: that plane left empty; `composite`: another
+// composite shader's bytes.
+FrameCheck RunFrame(const RealFrame& frame, UINT shift = 0, size_t without = SIZE_MAX, std::span<const uint8_t> composite = {}) {
   FrameCheck check;
   const auto target = MakeTexture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
   ComPtr<ID3D11RenderTargetView> target_view;
@@ -803,56 +856,42 @@ FrameCheck RunFrame(const RealFrame& frame, UINT shift, bool swap) {
   context->UpdateSubresource(pipeline.render_scale.Get(), 0, nullptr, std::array<float, 4>{}.data(), 0, 0);
   std::array<std::vector<uint32_t>, 2> landed;
   for (size_t plane = 0; plane < landed.size(); ++plane) {
-    landed[plane] = frame.planes[swap ? 1 - plane : plane];
+    landed[plane] = (plane == without) ? std::vector<uint32_t>(size_t(W) * H) : frame.planes[plane];
     std::shift_right(landed[plane].begin(), landed[plane].end(), shift);
   }
   Real::State state;
   BindLightDraw(frame.scene, false, false, W, H);
+  if (!composite.empty()) {
+    (void)Real::Draw(&state, {.shader_hash = SKIN_HASH, .frame = 0, .main_view = true, .render_width = W, .render_height = H}, Views<Real>(),
+                     [](uint32_t) { return true; });
+    device->CreatePixelShader(composite.data(), composite.size(), nullptr, state.objects.composite.ReleaseAndGetAddressOf());
+  }
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), frame.scene.depth_stencil_view.Get());
   ClearTarget(target_view.Get());
   ClearSurface();
   marks.clear();
-  Real::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H,
-                      .stencil_copy = frame.depth_copy.Get(), .stencil_copy_of = frame.scene.depth_stencil.Get()},
-             Views<Real>(), [&](uint32_t di_flags) {
-               check.requested_flags = di_flags;
-               for (size_t plane = 0; plane < landed.size(); ++plane) {
-                 context->UpdateSubresource(pipeline.di[plane].Get(), 0, nullptr, landed[plane].data(), W * 4, 0);
-               }
-               return true;
-             });
+  check.lights_back = Real::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W,
+                                          .render_height = H, .stencil_copy = frame.depth_copy.Get(),
+                                          .stencil_copy_of = frame.scene.depth_stencil.Get()},
+                                 Views<Real>(), [&](uint32_t di_flags) {
+                                   check.requested_flags = di_flags;
+                                   for (size_t plane = 0; plane < landed.size(); ++plane) {
+                                     context->UpdateSubresource(pipeline.di[plane].Get(), 0, nullptr, landed[plane].data(), W * 4, 0);
+                                   }
+                                   return true;
+                                 });
   check.own_copy = marks.find("rt_di_depth_copy") != std::string::npos;
   check.pack = CheckPack(frame.scene, ReadBack(pipeline.surface.Get()), W, H);
   const std::vector<uint32_t> light = ReadBack(target.Get());
-  // The SSAO's bilinear sample at the pixel's centre (s0 linear, clamped), its place from the game's own constants.
-  const auto constant = [&](size_t index) {
-    float value = 0.f;
-    std::memcpy(&value, frame.camera.data() + index * 4, sizeof(value));
-    return double(value);
-  };
-  const auto place = [&](size_t pixel, size_t axis, UINT size) {
-    const double at = (constant(28 * 4) + double(pixel) + 0.5) * constant(27 * 4 + 2 + axis) * size - 0.5;
-    const double steps = std::round(at * 256.);  // D3D11.3 7.18.8: 8 bits of fraction
-    return std::pair{std::floor(steps / 256.), steps / 256. - std::floor(steps / 256.)};
-  };
   for (size_t y = 0; y < H; ++y) {
-    const auto [row, row_part] = place(y, 1, frame.ssao_height);
     for (size_t x = 0; x < W; ++x) {
       const size_t pixel = y * W + x;
       const uint32_t slm = frame.planes[0][pixel];
       const uint32_t skin = frame.planes[1][pixel];
-      const auto [column, column_part] = place(x, 0, frame.ssao_width);
-      const auto texel = [&](double at_x, double at_y) {
-        const auto tx = static_cast<size_t>(std::clamp(at_x, 0., frame.ssao_width - 1.));
-        const auto ty = static_cast<size_t>(std::clamp(at_y, 0., frame.ssao_height - 1.));
-        return double(HalfFloat(frame.ssao[ty * frame.ssao_width + tx]));
-      };
-      const double ssao = (texel(column, row) * (1. - column_part) + texel(column + 1., row) * column_part) * (1. - row_part)
-                          + (texel(column, row + 1.) * (1. - column_part) + texel(column + 1., row + 1.) * column_part) * row_part;
       bool lit = false;
       double worst = 0.;
       for (int channel = 0; channel < 3; ++channel) {
-        const double exact = double(SmallFloat(slm, channel)) * ssao + double(SmallFloat(skin, channel));
+        const double exact = double(SmallFloat(slm, channel)) + double(SmallFloat(skin, channel));
         const auto got = HalfFloat(static_cast<uint16_t>(light[pixel * 2 + channel / 2] >> ((channel % 2) * 16)));
         const int binade = (exact > 0.) ? std::max(int(std::floor(std::log2(exact))), -14) : -14;
         lit = lit || exact > 0.;
@@ -869,9 +908,9 @@ FrameCheck RunFrame(const RealFrame& frame, UINT shift, bool swap) {
 }
 
 // The own passes' GPU time on that frame (bars G1 and G2 of d_s8_1205.md 5.8), `runs` asked frames after 8 unread ones, at
-// a native and a DLSS Quality render rect, with the game's depth copy offered and without: the median, the median
-// deviation and the range of each pass and of their sum. The uploaded depth-stencil may be stored uncompressed: the own
-// copy's time in the game is Nsight's.
+// a native and a DLSS Quality render rect, the stencil from the game's depth copy, from the add-on's own copy, and read where
+// it lies (LightDraw::live_stencil; the arms in turn, run by run): the median, the median deviation and the range of each
+// pass and of their sums. The depth-stencil is drawn before each run (stencil_fill_ps), so it is stored as a drawn one is.
 bool TimeFrame(const RealFrame& frame, int runs) {
   std::array<ComPtr<ID3D11Texture2D>, 2> planes;
   for (size_t plane = 0; plane < planes.size(); ++plane) {
@@ -881,20 +920,78 @@ bool TimeFrame(const RealFrame& frame, int runs) {
   constexpr D3D11_QUERY_DESC DISJOINT_DESC = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
   ComPtr<ID3D11Query> disjoint;
   if (FAILED(device->CreateQuery(&DISJOINT_DESC, disjoint.GetAddressOf()))) return false;
+  const auto depth_stencil = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+  if (depth_stencil == nullptr) return false;
+  std::array<ComPtr<ID3D11DepthStencilView>, 2> depth_views;  // written by the fill; the light draw's, its depth read-only
+  for (size_t view = 0; view < depth_views.size(); ++view) {
+    const D3D11_DEPTH_STENCIL_VIEW_DESC desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D,
+                                                .Flags = (view == 1) ? UINT{D3D11_DSV_READ_ONLY_DEPTH} : 0u};
+    if (FAILED(device->CreateDepthStencilView(depth_stencil.Get(), &desc, depth_views[view].GetAddressOf()))) return false;
+  }
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 2> recorded = {MakeView(frame.depth_copy.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS),
+                                                                    MakeView(frame.depth_copy.Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT)};
+  const auto live_depth = MakeView(depth_stencil.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+  ComPtr<ID3D11VertexShader> full_screen;
+  ComPtr<ID3D11PixelShader> fill;
+  device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, full_screen.GetAddressOf());
+  device->CreatePixelShader(__stencil_fill_ps.data(), __stencil_fill_ps.size(), nullptr, fill.GetAddressOf());
+  std::array<ComPtr<ID3D11DepthStencilState>, 9> fill_states;
+  for (size_t pass = 0; pass < fill_states.size(); ++pass) {
+    const D3D11_DEPTH_STENCILOP_DESC replace = {.StencilFailOp = D3D11_STENCIL_OP_KEEP, .StencilDepthFailOp = D3D11_STENCIL_OP_KEEP,
+                                                .StencilPassOp = D3D11_STENCIL_OP_REPLACE, .StencilFunc = D3D11_COMPARISON_ALWAYS};
+    const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE,
+                                           .DepthWriteMask = (pass == 0) ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO,
+                                           .DepthFunc = D3D11_COMPARISON_ALWAYS, .StencilEnable = (pass != 0) ? TRUE : FALSE, .StencilReadMask = 0xFF,
+                                           .StencilWriteMask = static_cast<UINT8>((pass != 0) ? (1u << (pass - 1)) : 0u), .FrontFace = replace,
+                                           .BackFace = replace};
+    if (FAILED(device->CreateDepthStencilState(&desc, fill_states[pass].GetAddressOf()))) return false;
+  }
+  const auto fill_constants = MakeConstants(16);
+  const auto draw_depth_stencil = [&] {
+    context->ClearState();
+    context->ClearDepthStencilView(depth_views[0].Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(full_screen.Get(), nullptr, 0);
+    context->PSSetShader(fill.Get(), nullptr, 0);
+    context->PSSetShaderResources(0, 2, std::array{recorded[0].Get(), recorded[1].Get()}.data());
+    context->PSSetConstantBuffers(0, 1, fill_constants.GetAddressOf());
+    context->OMSetRenderTargets(0, nullptr, depth_views[0].Get());
+    constexpr D3D11_VIEWPORT WHOLE = {.Width = float(W), .Height = float(H), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &WHOLE);
+    for (size_t pass = 0; pass < fill_states.size(); ++pass) {
+      const std::array<uint32_t, 4> bit = {(pass != 0) ? (1u << (pass - 1)) : 0u};
+      context->UpdateSubresource(fill_constants.Get(), 0, nullptr, bit.data(), 0, 0);
+      context->OMSetDepthStencilState(fill_states[pass].Get(), 0xFF);
+      context->Draw(3, 0);
+    }
+  };
+  draw_depth_stencil();
+  size_t stencils_off = 0;
+  const std::vector<uint32_t> drawn = ReadBack(depth_stencil.Get());
+  for (size_t pixel = 0; pixel < drawn.size(); ++pixel) stencils_off += ((drawn[pixel] ^ frame.scene.depth_words[pixel]) >> 24 != 0) ? 1 : 0;
+  std::printf("INFO the drawn depth-stencil: %zu stencils off the recorded one\n", stencils_off);
+  if (stencils_off != 0) return false;
+
+  constexpr std::array<const char*, 3> ARMS = {"the game's depth copy", "the own copy", "the live stencil"};
   for (const auto& [width, height] : {std::pair{W, H}, std::pair{W * 2 / 3, H * 2 / 3}}) {
-    for (const bool offered : {true, false}) {
-      Real::State state;
-      std::vector<std::pair<std::string, std::vector<double>>> rows;
-      for (int run = 0; run < runs + 8; ++run) {
+    std::array<Real::State, ARMS.size()> states;
+    std::array<std::vector<std::pair<std::string, std::vector<double>>>, ARMS.size()> arm_rows;
+    for (int run = 0; run < runs + 8; ++run) {
+      for (size_t arm = 0; arm < ARMS.size(); ++arm) {
+        auto& state = states[arm];
+        auto& rows = arm_rows[arm];
         std::vector<ComPtr<ID3D11Query>> run_stamps;
+        draw_depth_stencil();
         BindLightDraw(frame.scene, false, false, width, height);
+        context->PSSetShaderResources(3, 1, live_depth.GetAddressOf());
+        context->OMSetRenderTargets(1, pipeline.target_view.GetAddressOf(), depth_views[1].Get());
         ClearTarget();
         marks.clear();
         context->Begin(disjoint.Get());
         stamps = &run_stamps;
-        Real::Draw(&state, {.shader_hash = SLM_HASH, .frame = uint64_t(run) + 1, .main_view = true, .asked = true, .render_width = width,
-                            .render_height = height, .stencil_copy = offered ? frame.depth_copy.Get() : nullptr,
-                            .stencil_copy_of = frame.scene.depth_stencil.Get()},
+        (void)Real::Draw(&state, {.shader_hash = SLM_HASH, .frame = uint64_t(run) + 1, .main_view = true, .asked = true, .render_width = width,
+                                  .render_height = height, .stencil_copy = (arm == 0) ? frame.depth_copy.Get() : nullptr,
+                                  .stencil_copy_of = depth_stencil.Get(), .live_stencil = arm == 2},
                    Views<Real>(), [&](uint32_t) {
                      for (size_t plane = 0; plane < planes.size(); ++plane) {
                        context->CopyResource(pipeline.di[plane].Get(), planes[plane].Get());
@@ -911,6 +1008,7 @@ bool TimeFrame(const RealFrame& frame, int runs) {
         if (run < 8 || clock.Disjoint) continue;
         std::istringstream names(marks);
         double sum = 0.;
+        double whole = 0.;
         const auto add = [&](const std::string& name, double ms) {
           auto row = std::ranges::find(rows, name, &std::pair<std::string, std::vector<double>>::first);
           if (row == rows.end()) row = rows.insert(rows.end(), {name, {}});
@@ -926,18 +1024,22 @@ bool TimeFrame(const RealFrame& frame, int runs) {
           names >> name;
           const double ms = double(ticks[1] - ticks[0]) * 1000. / double(clock.Frequency);
           add(name, ms);
+          whole += ms;
           if (name != "rt_di_depth_copy") sum += ms;
         }
         add("G2 (clears, pack, composite)", sum);
+        add("all own passes (the arms' judge)", whole);
       }
-      for (auto& [name, times] : rows) {
+    }
+    for (size_t arm = 0; arm < ARMS.size(); ++arm) {
+      for (auto& [name, times] : arm_rows[arm]) {
         std::ranges::sort(times);
         const double median = times[times.size() / 2];
         std::vector<double> off;
         for (const double time : times) off.push_back(std::abs(time - median));
         std::ranges::sort(off);
-        std::printf("TIME %ux%u, the game's depth copy %s: %s: median %.4f ms, deviation %.4f, %.4f to %.4f, %zu runs\n", width, height,
-                    offered ? "offered" : "not offered", name.c_str(), median, off[off.size() / 2], times.front(), times.back(), times.size());
+        std::printf("TIME %ux%u, %s: %s: median %.4f ms, deviation %.4f, %.4f to %.4f, %zu runs\n", width, height,
+                    ARMS[arm], name.c_str(), median, off[off.size() / 2], times.front(), times.back(), times.size());
       }
     }
   }
@@ -962,6 +1064,230 @@ std::vector<uint32_t> ParseHashes(const std::filesystem::path& readme, bool want
   }
   std::ranges::sort(hashes);
   return hashes;
+}
+
+// twins: most of the game's torches are two lights at one place, a near bright one and a far dim one, often only one of them in
+// the list. One of the add-on's light draws (pointlight00) under the trace's mask (columns of pixels with the words 0, the
+// first one's bit off, the second one's bit off, every bit on): each pixel = the same draw with no mask bound times the
+// light's share, bit for bit; in a frame that asked DI without the SSAO.
+template <typename Gate, typename Control>
+bool TwinLights(const Gate& gate, const Control& control) {
+  Scene scene;
+  if (!MakeScene(4, W, H, &scene)) return false;
+  const auto light = [&](float x, float reach) { return std::array{scene.lights[0] + x, scene.lights[1], scene.lights[2], scene.lights[3] * reach}; };
+  const std::array<float, 4> first = light(0.f, 1.f);
+  const std::array<float, 4> second = light(0.f, 0.6f);
+  const std::array<float, 4> decoy = light(90.f, 1.f);
+  constexpr std::array<uint32_t, 4> WORDS = {0u, ~(1u << 1), ~(1u << 2), ~0u};
+  constexpr std::array<uint32_t, 4> RATIO_WORDS = {0u, std::bit_cast<uint32_t>(1.f), ~(1u << 1), ~0u};
+  struct Case {
+    const char* name;
+    std::vector<std::array<float, 4>> listed;
+    std::vector<uint8_t> slots;
+    std::array<float, 4> drawn;
+    std::array<bool, 4> lit;
+    uint32_t kind = WORDS_DI;
+    std::array<uint32_t, 4> words = WORDS;
+    bool tiles = true;
+  };
+  const std::vector<Case> cases = {
+      {"the unlisted one of two at a place: the game's own light in a DI pixel, its place's shadow elsewhere", {decoy, first}, {0, 1}, second, {true, false, true, true}},
+      {"the listed one of the two", {decoy, first}, {0, 1}, first, {false, false, true, true}},
+      {"the second one in the frame's list, not in the tile's", {decoy, first, second}, {0, 1}, second, {true, false, true, true}},
+      {"both listed, the first", {decoy, first, second}, {0, 1, 2}, first, {false, false, true, true}},
+      {"both listed, the second", {decoy, first, second}, {0, 1, 2}, second, {false, true, false, true}},
+      {"both listed, the first's reach flickered by 0.17", {decoy, first, second}, {0, 1, 2}, light(0.f, 1.2f), {false, false, true, true}},
+      {"both listed, the second's by 0.2", {decoy, first, second}, {0, 1, 2}, light(0.f, 0.48f), {false, true, false, true}},
+      {"the first carried 0.2 m", {decoy, first}, {0, 1}, light(0.2f, 1.f), {false, false, true, true}},
+      {"another light 0.3 m away", {decoy, first}, {0, 1}, light(0.3f, 1.f), {true, true, true, true}},
+      {"no DI asked: the unlisted one takes its place's bit", {decoy, first}, {0, 1}, second, {false, false, true, true}, 0u},
+      {"shadow ratios: the same", {decoy, first}, {0, 1}, second, {false, true, false, true}, WORDS_RATIO, RATIO_WORDS},
+      {"shadow ratios in a frame that asked DI: the same", {decoy, first}, {0, 1}, second, {false, true, false, true}, WORDS_RATIO | WORDS_DI, RATIO_WORDS},
+      {"no tiles: the list's own order", {decoy, first, second}, {}, second, {false, true, false, true}, WORDS_DI, WORDS, false}};
+  struct Verdict {
+    size_t wrong_cases = 0;
+    std::array<size_t, 4> lit = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};  // the fewest lit pixels of a case, a column kind
+    std::string text;
+  };
+  const auto run = [&](std::span<const uint8_t> bytes) {
+    ComPtr<ID3D11PixelShader> shader;
+    device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, shader.GetAddressOf());
+    Verdict verdict;
+    for (const Case& twin : cases) {
+      Scene drawn;
+      drawn.lights = scene.lights;
+      std::ranges::copy(twin.drawn, drawn.lights.begin());
+      drawn.camera = scene.camera;
+      Upload(drawn, true, 1.f, 1, W, H);
+      const bool di = (twin.kind & WORDS_DI) != 0u;
+      const auto draw = [&](const Mask* mask) {
+        BindLightDraw(scene, false, true, W, H);
+        context->PSSetShader(shader.Get(), nullptr, 0);
+        if (mask != nullptr) mask->Bind();
+        if (mask == nullptr && di) context->PSSetShaderResources(4, 1, pipeline.white.GetAddressOf());
+        ClearTarget();
+        context->DrawInstanced(3, 1, 0, 0);
+        return ReadBack(pipeline.target.Get());
+      };
+      const std::vector<uint32_t> whole = draw(nullptr);
+      const Mask mask = MakeMask(twin.listed, twin.slots, twin.words, twin.kind, twin.tiles);
+      const std::vector<uint32_t> got = draw(&mask);
+      std::array<size_t, 4> wrong = {};
+      std::array<size_t, 4> lit = {};
+      for (size_t pixel = 0; pixel < whole.size(); ++pixel) {
+        wrong[pixel % 4] += (got[pixel] != (twin.lit[pixel % 4] ? whole[pixel] : 0u)) ? 1 : 0;
+        lit[pixel % 4] += (whole[pixel] != 0u) ? 1 : 0;
+      }
+      for (size_t column = 0; column < lit.size(); ++column) {
+        verdict.lit[column] = std::min(verdict.lit[column], lit[column]);
+      }
+      if (std::ranges::any_of(wrong, [](size_t count) { return count != 0; })) {
+        ++verdict.wrong_cases;
+        verdict.text += Format("\n    %s: %zu / %zu / %zu / %zu pixels wrong of %zu lit", twin.name, wrong[0], wrong[1], wrong[2], wrong[3],
+                               lit[0] + lit[1] + lit[2] + lit[3]);
+      }
+    }
+    return verdict;
+  };
+  const Verdict real = run(__ref_pointlight00);
+  const size_t fewest = std::ranges::min(real.lit);
+  gate("twins: two lights at one place under the trace's mask", real.wrong_cases == 0 && fewest * 1000 >= size_t(W) * H,
+       Format("%zu of %zu cases wrong, at least %zu lit pixels a column kind (floor 0.1 %%)", real.wrong_cases, cases.size(), fewest) + real.text);
+#define RUN_LIGHT_MUTANT(name, what)                                                                              \
+  {                                                                                                              \
+    const Verdict verdict = run(__ref_pointlight00_##name);                                                      \
+    control(what " (twins)", verdict.wrong_cases != 0, Format("%zu cases wrong", verdict.wrong_cases) + verdict.text); \
+  }
+  LIGHT_MUTANTS(RUN_LIGHT_MUTANT)
+#undef RUN_LIGHT_MUTANT
+
+  // Nothing bound: the add-on's two builds against the game's own bytes, within W3's bar for one light.
+  Upload(scene, true, 1.f, 1, W, H);
+  double worst = 0.;
+  size_t lit = 0;
+  for (const bool skin : {false, true}) {
+    std::array<std::vector<uint32_t>, 2> targets;
+    for (const bool replacement : {false, true}) {
+      BindLightDraw(scene, skin, replacement, W, H);
+      ClearTarget();
+      context->DrawInstanced(3, 1, 0, 0);
+      targets[replacement ? 1 : 0] = ReadBack(pipeline.target.Get());
+    }
+    for (size_t pixel = 0; pixel < targets[0].size(); ++pixel) {
+      lit += (targets[0][pixel] != 0u) ? 1 : 0;
+      for (int channel = 0; channel < 3; ++channel) {
+        const float game = SmallFloat(targets[0][pixel], channel);
+        worst = std::max(worst, std::abs(double(SmallFloat(targets[1][pixel], channel)) - game) / SmallUlp(game, channel));
+      }
+    }
+  }
+  gate("nothing bound: the add-on's light shaders are the game's", worst <= 3. && lit * 100 >= size_t(W) * H,
+       Format("max %.2f ulp (bar 3), %zu lit pixels", worst, lit));
+  return true;
+}
+
+// night lights: a recorded night frame's own torches (night_lights.py) through the add-on's visibility, at lists of 64 and 128:
+// in a DI pixel the helper's DI and the game's draws give every light once; elsewhere each light's share by the rule.
+template <typename Gate, typename Control>
+void NightLights(const std::filesystem::path& folder, const Gate& gate, const Control& control) {
+  for (const uint32_t listed : {64u, 128u}) {
+    std::ifstream file(folder / Format("lights_%u.bin", listed), std::ios::binary);
+    const std::vector<char> bytes = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    std::array<uint32_t, 2> counts = {};
+    if (bytes.size() >= sizeof(counts)) std::memcpy(counts.data(), bytes.data(), sizeof(counts));
+    const auto [light_count, records] = counts;
+    const size_t lights_at = sizeof(counts);
+    const size_t list_at = lights_at + size_t(light_count) * 32;
+    const size_t records_at = list_at + 128 * 16;
+    const size_t wants_at = records_at + size_t(records) * 64;
+    if (records == 0 || records > 480 * 270 || bytes.size() != wants_at + size_t(records) * 8) {
+      gate(Format("night lights, a list of %u", listed), false, "no lights_<n>.bin of night_lights.py in the frame's folder");
+      continue;
+    }
+    std::vector<uint32_t> record_words(size_t(records) * 16);
+    std::memcpy(record_words.data(), bytes.data() + records_at, record_words.size() * 4);
+    std::vector<std::array<float, 2>> wants(records);
+    std::memcpy(wants.data(), bytes.data() + wants_at, wants.size() * 8);
+    // The mask: record i's tile (i % 480, i / 480), its pixel the tile's first; b9 with the frame's list.
+    std::vector<uint32_t> texels(size_t(W) * (H + H / 4), 0xFFFFFFFFu);
+    for (size_t record = 0; record < records; ++record) {
+      const size_t x = record % 480;
+      const size_t y = record / 480;
+      texels[y * 8 * W + x * 8] = record_words[record * 16 + 15];
+      for (size_t word = 0; word < 8; ++word) {
+        texels[(H + y * 2 + word / 4) * W + x * 4 + word % 4] = record_words[record * 16 + word];
+      }
+    }
+    const auto mask = MakeView(MakeTexture(W, H + H / 4, DXGI_FORMAT_R32_UINT, D3D11_BIND_SHADER_RESOURCE, texels.data(), W * 4).Get(), DXGI_FORMAT_R32_UINT);
+    std::array<float, 257 * 4> constants = {};
+    std::memcpy(constants.data(), bytes.data() + list_at, 128 * 16);
+    const std::array<uint32_t, 4> count = {listed, 0u, H, WORDS_DI};
+    std::memcpy(constants.data() + 128 * 4, count.data(), sizeof(count));
+    context->UpdateSubresource(pipeline.mask_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+    const auto structured = [&](const void* data, UINT stride, UINT elements, UINT bind) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = stride * elements, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
+                                      .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = stride};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+      ComPtr<ID3D11Buffer> buffer;
+      device->CreateBuffer(&desc, (data != nullptr) ? &initial : nullptr, buffer.GetAddressOf());
+      return buffer;
+    };
+    std::array<ComPtr<ID3D11ShaderResourceView>, 2> inputs;
+    device->CreateShaderResourceView(structured(bytes.data() + lights_at, 32, light_count, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, inputs[0].GetAddressOf());
+    device->CreateShaderResourceView(structured(bytes.data() + records_at, 64, records, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, inputs[1].GetAddressOf());
+    const auto sums = structured(nullptr, 16, records, D3D11_BIND_UNORDERED_ACCESS);
+    ComPtr<ID3D11UnorderedAccessView> sums_view;
+    device->CreateUnorderedAccessView(sums.Get(), nullptr, sums_view.GetAddressOf());
+    const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 16 * records, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+    struct Verdict {
+      size_t di_pixels = 0;
+      double lost = 0.;     // the DI pixels' light in neither part, over all of theirs
+      double worst_di = 0.; // a DI pixel's error over its light
+      double worst = 0.;    // any record's draws' part off the rule's, over its light
+    };
+    const auto run = [&](std::span<const uint8_t> shader_bytes) {
+      ComPtr<ID3D11ComputeShader> shader;
+      device->CreateComputeShader(shader_bytes.data(), shader_bytes.size(), nullptr, shader.GetAddressOf());
+      context->ClearState();
+      context->CSSetShader(shader.Get(), nullptr, 0);
+      context->CSSetShaderResources(0, 2, std::array{inputs[0].Get(), inputs[1].Get()}.data());
+      context->CSSetShaderResources(42, 1, mask.GetAddressOf());
+      context->CSSetConstantBuffers(9, 1, pipeline.mask_constants.GetAddressOf());
+      context->CSSetUnorderedAccessViews(0, 1, sums_view.GetAddressOf(), nullptr);
+      context->Dispatch((records + 15) / 16, 1, 1);
+      context->CopyResource(staging.Get(), sums.Get());
+      Verdict verdict;
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return verdict;
+      const auto* read = static_cast<const std::array<float, 4>*>(mapped.pData);
+      double all = 0.;
+      for (size_t record = 0; record < records; ++record) {
+        const auto& [total, di, game, unused] = read[record];
+        const double light = std::max(double(wants[record][0]), 1e-6);
+        verdict.worst = std::max({verdict.worst, std::abs(total - wants[record][0]) / light, std::abs(game - wants[record][1]) / light});
+        if (record_words[record * 16 + 11] == 0u) continue;
+        ++verdict.di_pixels;
+        all += total;
+        verdict.lost += double(total) - di - game;
+        verdict.worst_di = std::max(verdict.worst_di, std::abs(double(total) - di - game) / light);
+      }
+      verdict.lost /= std::max(all, 1e-6);
+      context->Unmap(staging.Get(), 0);
+      return verdict;
+    };
+    const auto text = [&](const Verdict& verdict) {
+      return Format("%zu DI pixels of %u: %.4f %% of their light in neither part, the worst pixel %.2e of its light off; every record's draws within %.2e of the rule's",
+                    verdict.di_pixels, records, verdict.lost * 100., verdict.worst_di, verdict.worst);
+    };
+    const Verdict real = run(__night_lights);
+    gate(Format("night lights, a list of %u: every light once", listed), real.di_pixels >= 100 && real.worst_di <= 1e-4 && real.worst <= 1e-4, text(real));
+    if (listed == 64u) {
+      const Verdict placed = run(__night_lights_place);
+      control("lights matched by place alone (night lights, a list of 64)", placed.lost >= 0.01, text(placed));
+    }
+  }
 }
 
 }  // namespace
@@ -1007,14 +1333,14 @@ int main(int argc, char** argv) {
   // lowdef (CPU): a lowdef draw in another view at frame m = 10; the asks of frames 11-17.
   const auto lowdef_case = [&]<typename Core>(Core) {
     typename Core::State state;
-    state.light_frame = 9;
     state.checks_ok = true;
-    Core::Draw(&state, {.shader_hash = twattila::torch_di::LOWDEF_SHADERS[0], .frame = 10, .main_view = false},
+    (void)Core::Draw(&state, {.shader_hash = twattila::torch_di::LOWDEF_SHADERS[0], .frame = 10, .main_view = false},
                typename Core::SetViews{}, [](uint32_t) { return true; });
     std::string refused;
     std::string asked;
     bool right = true;
     for (uint64_t frame = 11; frame <= 17; ++frame) {
+      state.slm_frame = frame - 1;
       const bool asks = Core::Asks(state, frame);
       std::string& list = (asks ? asked : refused);
       list += Format("%llu ", static_cast<unsigned long long>(frame));
@@ -1076,26 +1402,21 @@ int main(int argc, char** argv) {
   if (pipeline.tall_target != nullptr) {
     device->CreateRenderTargetView(pipeline.tall_target.Get(), nullptr, pipeline.tall_target_view.GetAddressOf());
   }
-  // The set's textures as dlaa_bridge.h's RT_DI_LIGHTS rules make them (here not shared).
-  pipeline.surface = MakeTexture(W, H, DXGI_FORMAT_R32G32B32A32_UINT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
-  if (pipeline.surface != nullptr) {
-    device->CreateUnorderedAccessView(pipeline.surface.Get(), nullptr, pipeline.surface_uav.GetAddressOf());
-    pipeline.surface_view = MakeView(pipeline.surface.Get(), DXGI_FORMAT_R32G32B32A32_UINT);
-  }
-  for (int i = 0; i < 2; ++i) {
-    pipeline.di[i] = MakeTexture(W, H, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
-    if (pipeline.di[i] == nullptr) continue;
-    device->CreateUnorderedAccessView(pipeline.di[i].Get(), nullptr, pipeline.di_uavs[i].GetAddressOf());
-    pipeline.di_views[i] = MakeView(pipeline.di[i].Get(), DXGI_FORMAT_R11G11B10_FLOAT);
-  }
+  pipeline.mask_constants = MakeConstants(257 * 16);
+  constexpr uint8_t WHITE = 255;
+  pipeline.white = MakeView(MakeTexture(1, 1, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, &WHITE, 1).Get(), DXGI_FORMAT_R8_UNORM);
+  const D3D11_INPUT_ELEMENT_DESC element = {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+  device->CreateInputLayout(&element, 1, __layout_vs.data(), __layout_vs.size(), pipeline.layout.GetAddressOf());
+  const D3D11_RASTERIZER_DESC scissored_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_FRONT, .DepthClipEnable = TRUE, .ScissorEnable = TRUE};
+  device->CreateRasterizerState(&scissored_desc, pipeline.scissored.GetAddressOf());
+  if (!MakeSet(&pipeline)) return setup_failed("the set's textures");
   pipeline.counts = MakeTexture(W, H, DXGI_FORMAT_R32_UINT, D3D11_BIND_UNORDERED_ACCESS);
   if (pipeline.counts != nullptr) device->CreateUnorderedAccessView(pipeline.counts.Get(), nullptr, pipeline.counts_uav.GetAddressOf());
   if (pipeline.game[0] == nullptr || pipeline.game[1] == nullptr) return setup_failed("the game's two point-light shaders (-Cso)");
   if (pipeline.light_vs == nullptr || pipeline.replacement[0] == nullptr || pipeline.replacement[1] == nullptr
       || pipeline.probe == nullptr || pipeline.add == nullptr || pipeline.stencil_equal == nullptr || pipeline.target_view == nullptr
-      || pipeline.tall_target_view == nullptr || pipeline.surface_uav == nullptr || pipeline.surface_view == nullptr
-      || pipeline.di_views[0] == nullptr || pipeline.di_views[1] == nullptr
-      || pipeline.probe_constants == nullptr || pipeline.counts_uav == nullptr) {
+      || pipeline.tall_target_view == nullptr || pipeline.white == nullptr || pipeline.layout == nullptr || pipeline.scissored == nullptr
+      || pipeline.mask_constants == nullptr || pipeline.probe_constants == nullptr || pipeline.counts_uav == nullptr) {
     return setup_failed("the test's shaders, states or textures");
   }
   const auto shader_swap = [](const std::span<const uint8_t> bytes, bool compute) {
@@ -1118,15 +1439,20 @@ int main(int argc, char** argv) {
                     check.over_bar, check.torch_pixels, check.max_ulp, check.slm_pixels, check.skin_pixels, check.pack.wrong, check.pack.models[0],
                     check.pack.models[1], check.pack.models[2], check.pack.models[3], check.own_copy ? 1 : 0, check.requested_flags);
     };
-    const FrameCheck real = RunFrame(frame, 0, false);
-    gate("B-4 a real night frame: the light added = DI[0] x SSAO + DI[1]",
+    const FrameCheck real = RunFrame(frame);
+    gate("B-4 a real night frame: the light added = DI[0] + DI[1]",
          real.over_bar == 0 && real.torch_pixels >= 10000 && real.slm_pixels > 0 && real.skin_pixels > 0 && real.pack.wrong == 0 && !real.own_copy
+             && !real.lights_back
              && real.requested_flags == twattila::dlaa_bridge::RT_DI_LIGHTS,
          text(real));
-    const FrameCheck shifted = RunFrame(frame, 1, false);
-    control("the DI planes one pixel to the right (B-4)", shifted.over_bar * 100 >= shifted.torch_pixels && shifted.torch_pixels > 0, text(shifted));
-    const FrameCheck swapped = RunFrame(frame, 0, true);
-    control("the DI planes swapped (B-4)", swapped.over_bar * 100 >= swapped.torch_pixels && swapped.torch_pixels > 0, text(swapped));
+    const auto must_fail = [&](const std::string& what, const FrameCheck& check) {
+      control(what + " (B-4)", check.over_bar * 100 >= check.torch_pixels && check.torch_pixels > 0, text(check));
+    };
+    must_fail("the DI planes one pixel to the right", RunFrame(frame, 1));
+    must_fail("DI[0] left empty", RunFrame(frame, 0, 0));
+    must_fail("DI[1] left empty", RunFrame(frame, 0, 1));
+    must_fail("M4 the SSAO back in the composite", RunFrame(frame, 0, SIZE_MAX, __rt_di_composite_m4));
+    NightLights(argv[3], gate, control);
   }
 
   // W-S1: the pack, at the two render rects; its controls at 3840 x 2160.
@@ -1148,31 +1474,53 @@ int main(int argc, char** argv) {
       const auto [pass, text] = judge(RunPass<Real>(scene, width, height, false, {}, no_helper), width, height);
       gate(Format("W-S1 pack %u x %u", width, height), pass, text);
     }
+    for (const auto& [width, height] : {std::pair{W, H}, std::pair{2560u, 1440u}}) {
+      const auto [pass, text] = judge(RunPass<Real>(scene, width, height, false, {}, no_helper, true), width, height);
+      gate(Format("W-S1 pack %u x %u, the live stencil", width, height), pass, text);
+    }
     const auto [m1, m1_text] = judge(RunPass<M1>(scene, W, H, false, {}, no_helper), W, H);
     control("M1 the stencil view on the depth plane (W-S1)", !m1, m1_text);
     const auto [m3, m3_text] = judge(RunPass<Real>(scene, W, H, false, shader_swap(__rt_light_surface_m3, true), no_helper), W, H);
     control("M3 the channels packed BGRA (W-S1)", !m3, m3_text);
+    const auto [m36, m36_text] = judge(RunPass<M36>(scene, W, H, false, {}, no_helper, true), W, H);
+    control("M36 the game's targets left on for the live stencil's pack (W-S1)", !m36, m36_text);
 
     // game copy: one State; the game's own copy of the bound depth-stencil (no copy of our own), one of another
-    // resource (other stencils in it), the good one again, one of half the width: always the bound one's stencils.
+    // resource (other stencils in it), the good one again, one of half the width, of half the height, of another format;
+    // none, with the live stencil's switch (no copy either); that again while the output merger holds an unordered access
+    // view (the own copy, the view still bound after): always the bound one's stencils.
     std::vector<uint32_t> other_words = scene.depth_words;
     std::ranges::rotate(other_words, other_words.begin() + 1);
     const auto game_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
     const auto other_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, other_words.data(), W * 4);
     const auto half_copy = MakeTexture(W / 2, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, scene.depth_words.data(), W * 4);
-    if (game_copy == nullptr || other_copy == nullptr || half_copy == nullptr) return setup_failed("the game copy gate's textures");
+    const auto low_copy = MakeTexture(W, H / 2, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, scene.depth_words.data(), W * 4);
+    const auto float_copy = MakeTexture(W, H, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_SHADER_RESOURCE, scene.depth_words.data(), W * 4);
+    const auto output_texture = MakeTexture(W, H, DXGI_FORMAT_R32_UINT, D3D11_BIND_UNORDERED_ACCESS);
+    ComPtr<ID3D11UnorderedAccessView> output_view;
+    if (output_texture != nullptr) device->CreateUnorderedAccessView(output_texture.Get(), nullptr, output_view.GetAddressOf());
+    if (game_copy == nullptr || other_copy == nullptr || half_copy == nullptr || low_copy == nullptr || float_copy == nullptr || output_view == nullptr) {
+      return setup_failed("the game copy gate's textures");
+    }
     context->CopyResource(game_copy.Get(), scene.depth_stencil.Get());
     struct Offer {
       const char* name;
       ID3D11Resource* copy;
       const ID3D11Resource* copy_of;
       bool own_copy;
+      bool live_stencil = false;
+      ID3D11UnorderedAccessView* output_view = nullptr;
     };
     const ID3D11Resource* bound_depth = scene.depth_stencil.Get();
-    const std::array<Offer, 4> offers = {{{"the game's", game_copy.Get(), bound_depth, false},
+    const std::array<Offer, 9> offers = {{{"the game's", game_copy.Get(), bound_depth, false},
                                           {"another resource's", other_copy.Get(), other_copy.Get(), true},
                                           {"the game's again", game_copy.Get(), bound_depth, false},
-                                          {"half the width", half_copy.Get(), bound_depth, true}}};
+                                          {"half the width", half_copy.Get(), bound_depth, true},
+                                          {"half the height", low_copy.Get(), bound_depth, true},
+                                          {"another format", float_copy.Get(), bound_depth, true},
+                                          {"the game's, the live switch on", game_copy.Get(), bound_depth, false, true},
+                                          {"none, the live switch on", nullptr, nullptr, false, true},
+                                          {"none, the live switch on, an output view", nullptr, nullptr, true, true, output_view.Get()}}};
     const auto game_copy_case = [&]<typename Core>(Core) {
       typename Core::State state;
       BindLightDraw(scene, false, false, W, H);
@@ -1183,12 +1531,19 @@ int main(int argc, char** argv) {
         const Offer& offer = offers[f];
         ClearSurface();
         marks.clear();
-        Core::Draw(&state, {.shader_hash = SKIN_HASH, .frame = f, .main_view = true, .asked = true, .render_width = W,
-                            .render_height = H, .stencil_copy = offer.copy, .stencil_copy_of = offer.copy_of},
-                   views, no_helper);
+        if (offer.output_view != nullptr) {
+          context->OMSetRenderTargetsAndUnorderedAccessViews(1, pipeline.target_view.GetAddressOf(), scene.depth_stencil_view.Get(), 1, 1,
+                                                             &offer.output_view, nullptr);
+        }
+        const bool lights_back = Core::Draw(&state, {.shader_hash = SKIN_HASH, .frame = f, .main_view = true, .asked = true, .render_width = W,
+                                                     .render_height = H, .stencil_copy = offer.copy, .stencil_copy_of = offer.copy_of,
+                                                     .live_stencil = offer.live_stencil},
+                                            views, no_helper);
+        ComPtr<ID3D11UnorderedAccessView> output_after;
+        context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 1, 1, output_after.GetAddressOf());
         const bool own_copy = marks.find("rt_di_depth_copy") != std::string::npos;
         const PackCheck check = CheckPack(scene, ReadBack(pipeline.surface.Get()), W, H);
-        right = right && check.wrong == 0 && own_copy == offer.own_copy && state.checks_ok;
+        right = right && check.wrong == 0 && own_copy == offer.own_copy && state.checks_ok && !lights_back && output_after.Get() == offer.output_view;
         text += Format("%s: %zu wrong words, own copy %d (want %d); ", offer.name, check.wrong, own_copy ? 1 : 0, offer.own_copy ? 1 : 0);
       }
       return std::pair{right, text};
@@ -1199,13 +1554,18 @@ int main(int argc, char** argv) {
     control("M29 no test of the copy's source (game copy)", !m29, m29_text);
     const auto [m30, m30_text] = game_copy_case(M30{});
     control("M30 no test of the copy's width (game copy)", !m30, m30_text);
+    const auto [m31, m31_text] = game_copy_case(M31{});
+    control("M31 no test of the copy's height (game copy)", !m31, m31_text);
+    const auto [m37, m37_text] = game_copy_case(M37{});
+    control("M37 no test of the output merger's unordered access views (game copy)", !m37, m37_text);
   }
 
-  // W3: pack -> the helper stand-in -> the composite against the game's two shaders.
+  // W3: pack -> the helper stand-in -> the composite (a random SSAO bound at that draw, as the game's) against the game's
+  // two shaders at an SSAO of 1: no ambient occlusion on the torches' direct light.
   {
     Scene scene;
     if (!MakeScene(2, W, H, &scene)) return setup_failed("W3's scene");
-    scene.camera[28 * 4] = 0.25f;  // g_vpos_texel_offset: the game's shaders, the probe and the composite add it
+    scene.camera[28 * 4] = 0.25f;  // g_vpos_texel_offset: the game's shaders and the probe add it
     struct Arm {
       const char* name;
       uint32_t lights;
@@ -1242,14 +1602,11 @@ int main(int argc, char** argv) {
       const auto swapped = [&](const std::span<const uint8_t> bytes) {
         return RunPass<Real>(scene, width, height, replacement, shader_swap(bytes, false), helper).target;
       };
-      if (arm.lights == 1 && !replacement) {
-        mutant("M4 no SSAO", swapped(__rt_di_composite_m4));
-        mutant("M5 the DI textures swapped", swapped(__rt_di_composite_m5));
-        mutant("M9 no g_vpos_texel_offset", swapped(__rt_di_composite_m9));
-      }
-      if (replacement) {
-        mutant("M7 no render share", swapped(__rt_di_composite_m7));
-        mutant("M20 the host's b12 not bound", RunPass<Real>(scene, width, height, replacement, {}, helper, false).target);
+      if (arm.lights == 1) {
+        mutant("M4 the SSAO back in the composite", swapped(__rt_di_composite_m4));
+        mutant("M5 the skinlm light left out", swapped(__rt_di_composite_m5));
+        mutant("M7 the slm light left out", swapped(__rt_di_composite_m7));
+        mutant("M9 one texel off", swapped(__rt_di_composite_m9));
       }
     }
   }
@@ -1290,6 +1647,7 @@ int main(int argc, char** argv) {
 
     // checks: one bad input each at an asked first frame: no pack, flags 0, one failure, the log naming the check. The
     // depth-stencil cases bind no target (D3D11 binds a depth-stencil view only with targets of its own kind).
+    const auto no_request = [](uint32_t) { return true; };
     const auto texture = [&](D3D11_TEXTURE2D_DESC desc) {
       ComPtr<ID3D11Texture2D> made;
       device->CreateTexture2D(&desc, nullptr, made.GetAddressOf());
@@ -1316,7 +1674,14 @@ int main(int argc, char** argv) {
     const auto two_slices = depth_view(2, 1, DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT);
     const auto msaa = depth_view(1, 4, DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT);
     const auto d32 = depth_view(1, 1, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT);
-    if (two_mips == nullptr || two_slices == nullptr || msaa == nullptr || d32 == nullptr) return setup_failed("the checks' inputs");
+    const auto msaa_texture = texture({.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+                                       .SampleDesc = {.Count = 4}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET});
+    ComPtr<ID3D11ShaderResourceView> msaa_channel;
+    if (msaa_texture != nullptr) device->CreateShaderResourceView(msaa_texture.Get(), nullptr, msaa_channel.GetAddressOf());
+    if (two_mips == nullptr || two_slices == nullptr || msaa == nullptr || d32 == nullptr || msaa_channel == nullptr) {
+      return setup_failed("the checks' inputs");
+    }
     struct CheckCase {
       const char* name;
       const char* check;
@@ -1324,7 +1689,7 @@ int main(int argc, char** argv) {
       UINT render_width = W;
     };
     const auto bind_depth = [](ID3D11DepthStencilView* view) { context->OMSetRenderTargets(0, nullptr, view); };
-    const std::array<CheckCase, 7> cases = {{
+    const std::array<CheckCase, 8> cases = {{
         {"an sRGB view at t1", "channel views", [&] { context->PSSetShaderResources(1, 1, scene.channel_2_srgb.GetAddressOf()); }},
         {"no view at t2", "channel views", [&] { context->PSSetShaderResources(2, 1, std::array<ID3D11ShaderResourceView*, 1>{}.data()); }},
         {"a 2-mip channel at t0", "channel views", [&] { context->PSSetShaderResources(0, 1, two_mips.GetAddressOf()); }},
@@ -1332,6 +1697,7 @@ int main(int argc, char** argv) {
         {"a 4x MSAA depth-stencil", "depth-stencil", [&] { bind_depth(msaa.Get()); }},
         {"a D32 depth-stencil", "depth-stencil", [&] { bind_depth(d32.Get()); }},
         {"render size 0", "render size", [] {}, 0},
+        {"a 4x MSAA channel at t0", "channel views", [&] { context->PSSetShaderResources(0, 1, msaa_channel.GetAddressOf()); }},
     }};
     const auto check_case = [&]<typename Core>(Core, const CheckCase& check_case) {
       typename Core::State state;
@@ -1340,20 +1706,20 @@ int main(int argc, char** argv) {
       ClearSurface();
       last_log.clear();
       uint32_t flags = UINT32_MAX;
-      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .asked = true, .render_width = check_case.render_width,
-                          .render_height = H},
-                 Views<Core>(), [&](uint32_t di_flags) {
-                   flags = di_flags;
-                   return true;
-                 });
+      const bool lights_back = Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 0, .main_view = true, .asked = true,
+                                                   .render_width = check_case.render_width, .render_height = H},
+                                          Views<Core>(), [&](uint32_t di_flags) {
+                                            flags = di_flags;
+                                            return true;
+                                          });
       const std::vector<uint32_t> surface = ReadBack(pipeline.surface.Get());
       const bool untouched = std::ranges::all_of(surface, [](uint32_t word) { return word == SENTINEL; });
       const bool named = last_log.find(std::string("check of the ") + check_case.check + " failed") != std::string::npos;
-      return std::pair{flags == 0 && untouched && !state.checks_ok && state.check_failures == 1 && named,
-                       Format("request %s, surface %s, checks %d, failures %llu, log names \"%s\": %d",
+      return std::pair{flags == 0 && untouched && !state.checks_ok && state.check_failures == 1 && named && lights_back,
+                       Format("request %s, surface %s, checks %d, failures %llu, log names \"%s\": %d, the lights given back %d",
                               (flags == UINT32_MAX) ? "none" : Format("0x%X", flags).c_str(), untouched ? "untouched" : "WRITTEN",
                               state.checks_ok ? 1 : 0, static_cast<unsigned long long>(state.check_failures), check_case.check,
-                              named ? 1 : 0)};
+                              named ? 1 : 0, lights_back ? 1 : 0)};
     };
     for (const CheckCase& bad : cases) {
       const auto [right, text] = check_case(Real{}, bad);
@@ -1363,6 +1729,8 @@ int main(int argc, char** argv) {
     control("M2 no 8-bit UNORM test (checks: an sRGB view at t1)", !m2, m2_text);
     const auto [m28, m28_text] = check_case(M28{}, cases[3]);
     control("M28 no ArraySize test (checks: a 2-slice depth-stencil)", !m28, m28_text);
+    const auto [m32, m32_text] = check_case(M32{}, cases[7]);
+    control("M32 no test of the channel view's kind (checks: a 4x MSAA channel)", !m32, m32_text);
 
     // state: an asked frame (pack, request, composite) with a sentinel in every slot the core changes; the same after.
     const auto bound = [] {
@@ -1418,15 +1786,42 @@ int main(int argc, char** argv) {
       ID3D11Buffer* render_scale = nullptr;
       context->PSGetConstantBuffers(12, 1, &render_scale);
       add(render_scale);
+      std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+      ID3D11DepthStencilView* depth_stencil = nullptr;
+      context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth_stencil);
+      std::ranges::for_each(targets, add);
+      add(depth_stencil);
+      std::array<ID3D11ShaderResourceView*, 5> pixel_views = {};
+      context->PSGetShaderResources(0, static_cast<UINT>(pixel_views.size()), pixel_views.data());
+      std::ranges::for_each(pixel_views, add);
+      D3D11_VIEWPORT viewport = {};
+      UINT viewports = 1;
+      context->RSGetViewports(&viewports, &viewport);
+      for (const FLOAT value : {viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height, viewport.MinDepth, viewport.MaxDepth}) {
+        values.push_back(std::bit_cast<uint32_t>(value));
+      }
       return values;
     };
     const auto sentinel_texture = MakeTexture(16, 16, DXGI_FORMAT_R32_UINT, D3D11_BIND_UNORDERED_ACCESS);
     ComPtr<ID3D11UnorderedAccessView> sentinel_uav;
     device->CreateUnorderedAccessView(sentinel_texture.Get(), nullptr, sentinel_uav.GetAddressOf());
     if (sentinel_uav == nullptr) return setup_failed("the state gate's sentinel view");
-    const auto state_case = [&]<typename Core>(Core) {
+    // `live_stencil`: the pack's stencil read where it lies; `game_copy`: from the game's own copy; else from the own one.
+    const auto state_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
+    const auto second_target = MakeTexture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> second_view;
+    if (second_target != nullptr) device->CreateRenderTargetView(second_target.Get(), nullptr, second_view.GetAddressOf());
+    if (state_copy == nullptr || second_view == nullptr) return setup_failed("the state gate's textures");
+    context->CopyResource(state_copy.Get(), scene.depth_stencil.Get());
+    const auto state_case = [&]<typename Core>(Core, bool live_stencil, bool game_copy) {
       typename Core::State state;
       BindLightDraw(scene, false, false, W, H);
+      const std::array<ID3D11RenderTargetView*, 2> targets = {pipeline.target_view.Get(), second_view.Get()};
+      context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), scene.depth_stencil_view.Get());
+      context->IASetInputLayout(pipeline.layout.Get());
+      context->RSSetState(pipeline.scissored.Get());
+      const D3D11_RECT no_pixel = {0, 0, 1, 1};
+      context->RSSetScissorRects(1, &no_pixel);
       context->PSSetConstantBuffers(12, 1, NO_BUFFER.data());
       context->CSSetShader(pipeline.probe.Get(), nullptr, 0);
       const std::array<ID3D11ShaderResourceView*, 4> compute_views = {scene.ssao_view.Get(), scene.ssao_view.Get(),
@@ -1449,22 +1844,34 @@ int main(int argc, char** argv) {
                  views, request);
       const std::vector<uintptr_t> before = bound();
       ClearTarget(pipeline.target_view.Get(), BASE);
-      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H},
+      ClearSurface();
+      Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H,
+                          .stencil_copy = game_copy ? state_copy.Get() : nullptr, .stencil_copy_of = scene.depth_stencil.Get(),
+                          .live_stencil = live_stencil},
                  views, request);
       const std::vector<uintptr_t> after = bound();
       size_t differ = 0;
       for (size_t i = 0; i < before.size(); ++i) {
         differ += (before[i] != after[i]) ? 1 : 0;
       }
-      const bool composited = !CheckTarget(scene, ReadBack(pipeline.target.Get())).untouched;
-      return std::pair{differ == 0 && composited && flags == twattila::dlaa_bridge::RT_DI_LIGHTS,
-                       Format("%zu of %zu slot values differ after the frame; request 0x%X; composited %d", differ, before.size(), flags,
-                              composited ? 1 : 0)};
+      const bool composited = CheckTarget(ReadBack(pipeline.target.Get())).added;
+      const size_t wrong = CheckPack(scene, ReadBack(pipeline.surface.Get()), W, H).wrong;
+      return std::pair{differ == 0 && composited && wrong == 0 && flags == twattila::dlaa_bridge::RT_DI_LIGHTS,
+                       Format("%zu of %zu slot values differ after the frame; request 0x%X; composited whole %d; pack %zu wrong words", differ,
+                              before.size(), flags, composited ? 1 : 0, wrong)};
     };
-    const auto [state_right, state_text] = state_case(Real{});
-    gate("state: the game's slots put back after pack + composite", state_right, state_text);
-    const auto [m21, m21_text] = state_case(M21{});
-    control("M21 the compute UAV not put back (state)", !m21, m21_text);
+    for (const auto& [name, live_stencil, game_copy] : {std::tuple{"the own copy", false, false}, std::tuple{"the game's copy", false, true},
+                                                        std::tuple{"the live stencil", true, false}}) {
+      const auto [state_right, state_text] = state_case(Real{}, live_stencil, game_copy);
+      gate(Format("state: the game's slots put back after pack + composite (%s)", name), state_right, state_text);
+    }
+    const auto state_mutant = [&]<typename Core>(Core core, const char* name) {
+      const auto [right, text] = state_case(core, true, false);
+      control(Format("%s (state, the live stencil)", name), !right, text);
+    };
+#define RUN_STATE_MUTANT(Name, what) state_mutant(Name{}, #Name " " what);
+    STATE_MUTANTS(RUN_STATE_MUTANT)
+#undef RUN_STATE_MUTANT
 
     // size: one State packs 2560 x 1440, 3840 x 2160, 2560 x 1440 (the pack dispatches the draw's rect: only a rect that
     // grows shows stale constants).
@@ -1514,10 +1921,10 @@ int main(int argc, char** argv) {
       for (const auto& [hash, main_view] : draws) {
         Core::Draw(&state, {.shader_hash = hash, .frame = 1, .main_view = main_view, .asked = true, .render_width = W, .render_height = H},
                    views, request);
-        if (draw_index == 1) untouched_after_skin = CheckTarget(scene, ReadBack(pipeline.target.Get())).untouched;
+        if (draw_index == 1) untouched_after_skin = CheckTarget(ReadBack(pipeline.target.Get())).untouched;
         ++draw_index;
       }
-      const bool added_once = CheckTarget(scene, ReadBack(pipeline.target.Get())).added;
+      const bool added_once = CheckTarget(ReadBack(pipeline.target.Get())).added;
       const std::string want = Format("1:0x%X ", twattila::dlaa_bridge::RT_DI_LIGHTS);
       return std::pair{requests == want && untouched_after_skin && added_once,
                        Format("requests (draw:flags) %s(want %s); the base alone after the skinlm %d; added once at the end %d",
@@ -1533,7 +1940,123 @@ int main(int argc, char** argv) {
     control("M25 no once-a-frame pack (guards)", !m25, m25_text);
     const auto [m26, m26_text] = guards_case(M26{});
     control("M26 no slm test before the composite (guards)", !m26, m26_text);
+
+    // refused: the request of frame 1 answered false (the helper gone, busy, too late), sent at the skinlm draw or at the slm
+    // one: the lights given back at that draw, no composite at any; frame 2 (answered) lit by DI again.
+    const auto refused_case = [&]<typename Core>(Core, uint32_t first_hash) {
+      typename Core::State state;
+      const auto views = Views<Core>();
+      BindLightDraw(scene, false, false, W, H);
+      ClearTarget(pipeline.target_view.Get(), BASE);
+      std::string text;
+      std::vector<bool> given_back;
+      for (uint64_t f = 0; f < 3; ++f) {
+        if (f == 2) text += Format("frame 1's target the base alone %d; ", CheckTarget(ReadBack(pipeline.target.Get())).untouched ? 1 : 0);
+        const bool untouched = f != 2 || CheckTarget(ReadBack(pipeline.target.Get())).untouched;
+        for (const uint32_t hash : {first_hash, SLM_HASH, SHADOWED_SLM_HASH}) {
+          given_back.push_back(Core::Draw(&state, {.shader_hash = hash, .frame = f, .main_view = true, .asked = f > 0, .render_width = W, .render_height = H},
+                                          views, [&](uint32_t di_flags) { return FakeRequest(di_flags) && f != 1; }));
+        }
+        if (!untouched) return std::pair{false, text + "a composite in the refused frame"};
+      }
+      const std::vector<bool> want = {false, false, false, true, false, false, false, false, false};
+      const bool added = CheckTarget(ReadBack(pipeline.target.Get())).added;
+      text += Format("frame 2's target with the light once %d; given back at frame 1's first draw alone %d", added ? 1 : 0, given_back == want ? 1 : 0);
+      return std::pair{given_back == want && added, text};
+    };
+    for (const uint32_t first_hash : {SKIN_HASH, SLM_HASH}) {
+      const auto [refused_right, refused_text] = refused_case(Real{}, first_hash);
+      gate(Format("refused: a request answered false at the %s draw: the game's lights back, no composite", (first_hash == SLM_HASH) ? "slm" : "skinlm"),
+           refused_right, refused_text);
+    }
+    const auto [m34, m34_text] = refused_case(M34{}, SLM_HASH);
+    control("M34 the request's answer ignored (refused)", !m34, m34_text);
+    const auto [m35, m35_text] = refused_case(M35{}, SKIN_HASH);
+    control("M35 the refusal not told to the host (refused, skinlm first)", !m35, m35_text);
+    const auto [m38, m38_text] = refused_case(M38{}, SLM_HASH);
+    control("M38 the refusal not told to the host (refused, slm first)", !m38, m38_text);
+
+    // asks: main-view light draws in frames 0-3, none in 4-6, a skinlm one alone in 7, both in 8 and 9.
+    const auto asks_case = [&]<typename Core>(Core) {
+      typename Core::State state;
+      const auto views = Views<Core>();
+      BindLightDraw(scene, false, false, W, H);
+      std::string asks;
+      for (uint64_t f = 0; f < 11; ++f) {
+        asks += Core::Asks(state, f) ? "1" : "0";
+        for (const uint32_t hash : {SKIN_HASH, SLM_HASH}) {
+          const bool drawn = f < 4 || (f == 7 && hash == SKIN_HASH) || f == 8 || f == 9;
+          if (drawn) (void)Core::Draw(&state, {.shader_hash = hash, .frame = f, .main_view = true, .render_width = W, .render_height = H}, views, no_request);
+        }
+      }
+      return std::pair{asks == "01111000011", "asks " + asks + " (want 01111000011)"};
+    };
+    const auto [asks_right, asks_text] = asks_case(Real{});
+    gate("asks: only the frame after a main-view slm light draw", asks_right, asks_text);
+    const auto [m39, m39_text] = asks_case(M39{});
+    control("M39 asks go on after the last light draw (asks)", !m39, m39_text);
+
+    // two devices: frames 0 and 1 on the first; frame 2 on a second one, still asked with the first one's set; frames 3 and 4
+    // on the second with its own set. The first one's objects gone at frame 2: its count as before the state's frames.
+    {
+      Real::State state;
+      const auto first_views = Views<Real>();
+      const ComPtr<ID3D11Device> first_device = device;
+      const ComPtr<ID3D11DeviceContext> first_context = context;
+      const auto references = [&] {
+        first_context->ClearState();
+        first_context->Flush();
+        first_device->AddRef();
+        return first_device->Release();
+      };
+      BindLightDraw(scene, false, false, W, H);
+      const ULONG before = references();
+      BindLightDraw(scene, false, false, W, H);
+      const auto draw = [&](uint64_t frame, bool asked, const Real::SetViews& views, uint32_t* flags) {
+        return Real::Draw(&state, {.shader_hash = SLM_HASH, .frame = frame, .main_view = true, .asked = asked, .render_width = W, .render_height = H},
+                          views, [&](uint32_t di_flags) {
+                            *flags = di_flags;
+                            return true;
+                          });
+      };
+      std::array<uint32_t, 5> flags;
+      flags.fill(UINT32_MAX);
+      std::array<bool, 5> back = {};
+      back[0] = draw(0, false, first_views, &flags[0]);
+      back[1] = draw(1, true, first_views, &flags[1]);
+      const ULONG held = references();
+      const Pipeline first_pipeline = pipeline;
+      ComPtr<ID3D11Device> second_device;
+      ComPtr<ID3D11DeviceContext> second_context;
+      D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, second_device.GetAddressOf(), nullptr,
+                        second_context.GetAddressOf());
+      if (second_device == nullptr) return setup_failed("a second device");
+      device = second_device;
+      context = second_context;
+      Scene second_scene;
+      if (!MakeSet(&pipeline) || !MakeScene(21, W, H, &second_scene)) return setup_failed("the second device's scene");
+      context->PSSetShaderResources(0, 3, std::array{second_scene.channel_views[0].Get(), second_scene.channel_views[1].Get(),
+                                                    second_scene.channel_views[2].Get()}.data());
+      context->OMSetRenderTargets(0, nullptr, second_scene.depth_stencil_view.Get());
+      back[2] = draw(2, true, first_views, &flags[2]);
+      const ULONG after = references();
+      const bool asks_3 = Real::Asks(state, 3);
+      back[3] = draw(3, asks_3, Views<Real>(), &flags[3]);
+      const PackCheck pack = CheckPack(second_scene, ReadBack(pipeline.surface.Get()), W, H);
+      context->ClearState();
+      device = first_device;
+      context = first_context;
+      pipeline = first_pipeline;
+      const bool right = back == std::array{false, false, true, false, false} && flags[1] == twattila::dlaa_bridge::RT_DI_LIGHTS
+                         && flags[2] == UINT32_MAX && asks_3 && flags[3] == twattila::dlaa_bridge::RT_DI_LIGHTS && pack.wrong == 0 && held > before
+                         && after == before;
+      gate("two devices: the first one's objects let go, the frame between refused, the second one's pack right", right,
+           Format("the first device's count %lu before, %lu held, %lu after; frame 2 given back %d, request %s; frame 3 asks %d, request 0x%X, %zu wrong words",
+                  before, held, after, back[2] ? 1 : 0, (flags[2] == UINT32_MAX) ? "none" : "sent", asks_3 ? 1 : 0, flags[3], pack.wrong));
+    }
   }
+
+  TwinLights(gate, control);
 
   // C1: frames 0-7.
   {
@@ -1547,15 +2070,15 @@ int main(int argc, char** argv) {
     const auto small_view = MakeView(small_texture.Get(), DXGI_FORMAT_B8G8R8A8_UNORM);
     constexpr uint32_t LIGHTS = twattila::dlaa_bridge::RT_DI_LIGHTS;
     constexpr uint32_t NONE = UINT32_MAX;
-    // ask, request, packed, sentinel, added, untouched, checks_ok, failures (design 5.3 [D1]).
+    // ask, request, packed, sentinel, the light (DI's or the game's own, whole), checks_ok, failures (design 5.3 [D1]).
     const std::array<C1Frame, 8> expected = {{
-        {.ask = false, .requested_flags = NONE, .sentinel = true, .untouched = true, .checks_ok = true, .failures = 0},
+        {.ask = false, .requested_flags = NONE, .sentinel = true, .game = true, .checks_ok = true, .failures = 0},
         {.ask = true, .requested_flags = LIGHTS, .packed = true, .added = true, .checks_ok = true, .failures = 0},
         {.ask = true, .requested_flags = LIGHTS, .packed = true, .added = true, .checks_ok = true, .failures = 0},
         {.ask = true, .requested_flags = LIGHTS, .packed = true, .added = true, .checks_ok = true, .failures = 0},
-        {.ask = true, .requested_flags = 0, .sentinel = true, .untouched = true, .checks_ok = false, .failures = 1},
-        {.ask = false, .requested_flags = NONE, .sentinel = true, .untouched = true, .checks_ok = false, .failures = 2},
-        {.ask = false, .requested_flags = NONE, .sentinel = true, .untouched = true, .checks_ok = true, .failures = 2},
+        {.ask = true, .requested_flags = 0, .sentinel = true, .game = true, .checks_ok = false, .failures = 1},
+        {.ask = false, .requested_flags = NONE, .sentinel = true, .game = true, .checks_ok = false, .failures = 2},
+        {.ask = false, .requested_flags = NONE, .sentinel = true, .game = true, .checks_ok = true, .failures = 2},
         {.ask = true, .requested_flags = LIGHTS, .packed = true, .added = true, .checks_ok = true, .failures = 2},
     }};
     const auto judge = [&](const std::vector<C1Frame>& got, std::string* text) {
@@ -1563,7 +2086,7 @@ int main(int argc, char** argv) {
       std::string asks;
       for (size_t f = 0; f < got.size(); ++f) {
         const bool frame_right = (got[f] == expected[f]);
-        right = right && frame_right;
+        right = right && frame_right && got[f].lit * 100 >= size_t(W) * H;
         asks += got[f].ask ? "1" : "0";
         *text += Format("\n    frame %zu: %s%s", f, Text(got[f]).c_str(), frame_right ? "" : "  <- want: ");
         if (!frame_right) *text += Text(expected[f]);
@@ -1586,6 +2109,11 @@ int main(int argc, char** argv) {
     const size_t half = size_t(W) * H / 2;
     gate("C1 frames 0-7", right && changed_12 >= half && changed_23 >= half,
          Format("packed pixels changed 1 -> 2: %zu, 2 -> 3: %zu (want >= %zu); ", changed_12, changed_23, half) + text);
+    std::string live_text;
+    gate("C1 frames 0-7, the live stencil", judge(RunC1<Real>(frames, small_view, true, true), &live_text), live_text);
+    std::string heedless_text;
+    control("a host that leaves the mask on after a refusal (C1 frame 4)", !judge(RunC1<Real>(frames, small_view, true, false, false), &heedless_text),
+            heedless_text);
     std::string m17_text;
     control("M17 no own copy (C1)", !judge(RunC1<M17>(frames, small_view, true), &m17_text), m17_text);
     std::string m18_text;

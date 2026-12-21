@@ -11,7 +11,8 @@
 // test (rt_light_surface: the game's own depth-stencil copy where the host proves it, LightDraw::stencil_copy, else a
 // copy of the add-on's made there), sends the DI request (the helper's RTXDI passes write the DI textures), then adds
 // the DI light into the game's point-light accumulation at the first main-view slm draw (rt_di_composite). Everything it
-// binds is put back after.
+// binds is put back after. A frame that asked and gets no DI light keeps the game's own lights: OnLightDraw says so at
+// that draw, before the game lights anything with the trace's mask (dark where DI was to light).
 // The core below holds no ReShade or command_action type, so test\tw_torch_di runs this code itself: the host's light
 // draw callback (rt_scene / addon wiring, S8's host half) passes each light draw in with the bridge's DI request
 // (`request_di`), and asks AskRefusal before each scene request.
@@ -85,19 +86,25 @@ struct LightDraw {
   // only). The pack reads its stencil where that resource is this draw's depth-stencil: no copy of our own then.
   ID3D11Resource* stencil_copy = nullptr;
   const ID3D11Resource* stencil_copy_of = nullptr;
+  // Without that copy: the draw's own stencil read where it lies, the game's targets off for the pack's pass, instead of a
+  // copy of our own (the host's test switch; NVIDIA's renderer copies no G-buffer either).
+  bool live_stencil = false;
 };
 
 // Why a frame asks no DI (the host's own reasons, the row, Ray Reconstruction and the set, come first).
 enum class Refusal : uint8_t {
   NONE,
-  NO_LIGHT_DRAW,  // no main-view light draw seen yet
-  CHECKS_FAILED,  // the last one's depth-stencil, channel views or own copy failed
+  NO_LIGHT_DRAW,  // no main-view slm light draw last frame: no torch in view, or no draw to add the light at
+  CHECKS_FAILED,  // last frame's depth-stencil, channel views or own copy failed
   LOWDEF,         // a lowdef light draw within LOWDEF_FRAMES
 };
 
 struct State {
   mutable std::shared_mutex mutex;
+  // Everything of the light draws' device, `device` (no reference, only compared): let go together (Release).
   struct Objects {
+    const ID3D11Device* device = nullptr;
+    bool failed = false;  // the shaders and states could not be made on it
     ComPtr<ID3D11ComputeShader> pack;
     ComPtr<ID3D11Buffer> pack_constants;
     ComPtr<ID3D11VertexShader> full_screen;
@@ -105,34 +112,43 @@ struct State {
     ComPtr<ID3D11BlendState> add;
     ComPtr<ID3D11RasterizerState> rasterizer;
     ComPtr<ID3D11DepthStencilState> no_depth;
+    std::array<uint32_t, 2> packed_size = {};  // pack_constants' render rect
+    // The add-on's copy of the light draw's live depth-stencil and its stencil view, made from `copied_desc` (made again
+    // only when the live desc changes, also after a failure).
+    ComPtr<ID3D11Texture2D> own_copy;
+    ComPtr<ID3D11ShaderResourceView> own_stencil;
+    D3D11_TEXTURE2D_DESC copied_desc = {};
+    // The game's own copy as last offered (LightDraw::stencil_copy) and its stencil view (null: it does not fit, the own
+    // copy serves).
+    ComPtr<ID3D11Resource> game_copy;
+    ComPtr<ID3D11ShaderResourceView> game_stencil;
+    // The light draw's live depth-stencil (LightDraw::live_stencil) and its stencil view (null: it allows none).
+    ComPtr<ID3D11Resource> live_depth;
+    ComPtr<ID3D11ShaderResourceView> live_stencil;
   } objects;
-  bool objects_failed = false;
-  std::array<uint32_t, 2> packed_size = {};  // pack_constants' render rect
-  // The add-on's copy of the light draw's live depth-stencil and its stencil view, made from `copied_desc` (made again
-  // only when the live desc changes, also after a failure).
-  ComPtr<ID3D11Texture2D> own_copy;
-  ComPtr<ID3D11ShaderResourceView> own_stencil;
-  D3D11_TEXTURE2D_DESC copied_desc = {};
-  // The game's own copy as last offered (LightDraw::stencil_copy) and its stencil view (null: it does not fit, the own
-  // copy serves).
-  ComPtr<ID3D11Resource> game_copy;
-  ComPtr<ID3D11ShaderResourceView> game_stencil;
   bool checks_ok = false;  // the last main-view first light draw's checks
   uint64_t light_frame = NO_FRAME;
+  uint64_t slm_frame = NO_FRAME;  // the last main-view slm light draw's (the composite's draw)
   uint64_t lowdef_frame = NO_FRAME;
   uint64_t composite_frame = NO_FRAME;  // the frame whose DI request was sent: its composite is due
   uint64_t composited_frame = NO_FRAME;
   uint64_t check_failures = 0;  // main-view first light draws that failed the checks (S-S8 prints it)
   bool any_light_draw = false;  // since the add-on loaded, destroy_device kept (the host's session-end line)
   bool copy_failure_logged = false;
-  // The device of the last main-view first light draw (no reference, only compared: the host's destroy_device filter).
-  // The objects' and the own copy's only while one device lives at a time (Attila 64: one, never released).
-  const ID3D11Device* light_device = nullptr;
 };
+
+// Under the state's lock: the device's objects let go and its light draws forgotten (another device, that device's end, the
+// row off, the add-on's unload); asks start again after a light draw that passes the checks.
+inline void Release(State* state) {
+  state->objects = {};
+  state->checks_ok = false;
+  state->light_frame = NO_FRAME;
+  state->slm_frame = NO_FRAME;
+}
 
 [[nodiscard]] inline Refusal AskRefusal(const State& state, uint64_t frame) {
   std::shared_lock lock(state.mutex);
-  if (state.light_frame == NO_FRAME) return Refusal::NO_LIGHT_DRAW;
+  if (state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame) return Refusal::NO_LIGHT_DRAW;
   if (!state.checks_ok) return Refusal::CHECKS_FAILED;
   // A lowdef draw seen in frame m (after m's own ask): no ask at m+1 .. m+LOWDEF_FRAMES.
   if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;
@@ -145,24 +161,39 @@ struct State {
 // the frame's first main-view slm draw after a sent request, the composite. Called on every light draw (any view: a
 // lowdef draw in any view stops the next asks). `mark_pass(name)` returns a scope object around each own pass (the
 // host's pass_timing::OwnPass, with the profile's part timer around the copy and the clears + pack; the tests' no-op).
+// Returns true when this frame asked and gets no DI light (the checks failed, the request did not go out): the host takes
+// the trace's mask off this draw and the frame's later ones, so the game's own lights come back whole.
+// [OURS: the helper's answer to a request it takes comes a request later: a frame whose passes fail in the helper after
+// that is known one frame late.]
 template <typename RequestDi, typename MarkPass>
-void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
-                 const RequestDi& request_di, const MarkPass& mark_pass) {
+[[nodiscard]] bool OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
+                               const RequestDi& request_di, const MarkPass& mark_pass) {
+  const bool slm = std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) != SLM_HIGHDEF_SHADERS.end();
   std::optional<uint32_t> di_flags;
+  bool lights_back = false;
   {
     std::unique_lock lock(state->mutex);
     state->any_light_draw = true;
     if (std::ranges::find(LOWDEF_SHADERS, draw.shader_hash) != LOWDEF_SHADERS.end()) {
       state->lowdef_frame = draw.frame;
     }
-    if (!draw.main_view) return;
+    if (!draw.main_view) return false;
+    if (slm) {
+      state->slm_frame = draw.frame;
+    }
     if (state->light_frame != draw.frame) {
-      state->light_frame = draw.frame;
       ComPtr<ID3D11Device> device;
       context->GetDevice(device.GetAddressOf());
-      state->light_device = device.Get();
       auto& objects = state->objects;
-      if (objects.pack == nullptr && !state->objects_failed) {
+      if (objects.device != device.Get()) {
+        Release(state);
+        objects.device = device.Get();
+        if (slm) {
+          state->slm_frame = draw.frame;
+        }
+      }
+      state->light_frame = draw.frame;
+      if (objects.pack == nullptr && !objects.failed) {
         const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT,
                                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
         D3D11_BLEND_DESC add_desc = {};
@@ -188,15 +219,14 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
             && SUCCEEDED(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()))
             && SUCCEEDED(device->CreateDepthStencilState(&no_depth_desc, objects.no_depth.GetAddressOf()));
         if (!made) {
-          objects = {};
-          state->objects_failed = true;
+          objects = {.device = device.Get(), .failed = true};
           renodx::utils::log::w("[Total War] Ray tracing: Path-Traced Torch Light could not create its shaders or states.");
         }
       }
 
       // The checks (d_s8_1205.md 3.2): the draw's depth-stencil and channel views as the pack reads them.
       const char* failed_check = nullptr;
-      if (state->objects_failed) {
+      if (objects.failed) {
         failed_check = "shaders";
       }
       if (draw.render_width == 0 || draw.render_height == 0) {
@@ -236,54 +266,71 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
         if (SUCCEEDED(resource.As(&channel))) {
           channel->GetDesc(&channel_desc);
         }
+        // A TEXTURE2D view is of a single-sample texture (a multisampled one's is TEXTURE2DMS).
         const bool unorm8 = view_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || view_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
         if (channel == nullptr || !unorm8 || view_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D
-            || channel_desc.MipLevels != 1 || channel_desc.SampleDesc.Count != 1 || channel_desc.Width < draw.render_width
-            || channel_desc.Height < draw.render_height) {
+            || channel_desc.MipLevels != 1 || channel_desc.Width < draw.render_width || channel_desc.Height < draw.render_height) {
           failed_check = "channel views";
         }
       }
       constexpr D3D11_SHADER_RESOURCE_VIEW_DESC STENCIL_VIEW = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT,
                                                                 .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
                                                                 .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
-      // The game's own copy: of this very depth-stencil, a shader resource of its size and format (D3D11.3 5.6.3's
-      // CopyResource needs both the same: any other texture is not that copy).
+      // The game's own copy: of this very depth-stencil and as large (D3D11.3 5.6.3's CopyResource needs both the same);
+      // a texture of another format, array or without shader binding gets no stencil view.
       const bool offered = failed_check == nullptr && draw.stencil_copy != nullptr && draw.stencil_copy_of == depth_resource.Get();
-      if (offered && state->game_copy.Get() != draw.stencil_copy) {
-        state->game_copy = draw.stencil_copy;
-        state->game_stencil.Reset();
+      if (offered && objects.game_copy.Get() != draw.stencil_copy) {
+        objects.game_copy = draw.stencil_copy;
+        objects.game_stencil.Reset();
         ComPtr<ID3D11Texture2D> copy;
         D3D11_TEXTURE2D_DESC copy_desc = {};
-        if (SUCCEEDED(state->game_copy.As(&copy))) {
+        if (SUCCEEDED(objects.game_copy.As(&copy))) {
           copy->GetDesc(&copy_desc);
         }
-        if (copy_desc.Format == live_desc.Format && copy_desc.Width == live_desc.Width && copy_desc.Height == live_desc.Height
-            && copy_desc.ArraySize == 1 && copy_desc.SampleDesc.Count == 1 && (copy_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0u) {
-          device->CreateShaderResourceView(copy.Get(), &STENCIL_VIEW, state->game_stencil.ReleaseAndGetAddressOf());
+        if (copy_desc.Width == live_desc.Width && copy_desc.Height == live_desc.Height) {
+          device->CreateShaderResourceView(copy.Get(), &STENCIL_VIEW, objects.game_stencil.ReleaseAndGetAddressOf());
         }
         renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light reads the stencil from ",
-                              ((state->game_stencil != nullptr) ? "the game's own depth copy." : "its own depth copy (the game's does not fit)."));
+                              ((objects.game_stencil != nullptr) ? "the game's own depth copy." : "its own depth copy (the game's does not fit)."));
       }
-      const bool from_game = offered && state->game_stencil != nullptr;
+      const bool from_game = offered && objects.game_stencil != nullptr;
+      // Else, with the test switch, the live stencil: not where the output merger holds unordered access views (taking the
+      // targets off would drop them).
+      bool from_live = false;
+      if (failed_check == nullptr && !from_game && draw.live_stencil) {
+        if (objects.live_depth != depth_resource) {
+          objects.live_depth = depth_resource;
+          device->CreateShaderResourceView(depth_stencil.Get(), &STENCIL_VIEW, objects.live_stencil.ReleaseAndGetAddressOf());
+        }
+        std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> output_views = {};
+        context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(output_views.size()), output_views.data());
+        from_live = objects.live_stencil != nullptr;
+        for (ID3D11UnorderedAccessView* view : output_views) {
+          if (view != nullptr) {
+            from_live = false;
+            view->Release();
+          }
+        }
+      }
       // Else the own copy: the live desc with shader-resource binding only (no depth-stencil bind: a copy's destination
       // may not be one, D3D11.3 5.6.3), as screen_space_shadows' MakeDepthCopy; its stencil plane's view.
-      if (failed_check == nullptr && !from_game
-          && std::memcmp(&state->copied_desc, &live_desc, sizeof(live_desc)) != 0) {
-        state->copied_desc = live_desc;
-        state->own_copy.Reset();
-        state->own_stencil.Reset();
+      const bool from_own = !from_game && !from_live;
+      if (failed_check == nullptr && from_own && std::memcmp(&objects.copied_desc, &live_desc, sizeof(live_desc)) != 0) {
+        objects.copied_desc = live_desc;
+        objects.own_copy.Reset();
+        objects.own_stencil.Reset();
         D3D11_TEXTURE2D_DESC copy_desc = live_desc;
         copy_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         copy_desc.CPUAccessFlags = 0;
         copy_desc.MiscFlags = 0;
         copy_desc.Usage = D3D11_USAGE_DEFAULT;
-        HRESULT created = device->CreateTexture2D(&copy_desc, nullptr, state->own_copy.GetAddressOf());
+        HRESULT created = device->CreateTexture2D(&copy_desc, nullptr, objects.own_copy.GetAddressOf());
         if (SUCCEEDED(created)) {
-          created = device->CreateShaderResourceView(state->own_copy.Get(), &STENCIL_VIEW, state->own_stencil.GetAddressOf());
+          created = device->CreateShaderResourceView(objects.own_copy.Get(), &STENCIL_VIEW, objects.own_stencil.GetAddressOf());
         }
         if (FAILED(created)) {
-          state->own_copy.Reset();
-          state->own_stencil.Reset();
+          objects.own_copy.Reset();
+          objects.own_stencil.Reset();
           // Its own line: the check line below is taken by the first failure of any check (loads and resizes).
           if (!std::exchange(state->copy_failure_logged, true)) {
             renodx::utils::log::w(std::format("[Total War] Ray tracing: Path-Traced Torch Light could not create its depth-stencil "
@@ -292,7 +339,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           }
         }
       }
-      if (failed_check == nullptr && !from_game && state->own_stencil == nullptr) {
+      if (failed_check == nullptr && from_own && objects.own_stencil == nullptr) {
         failed_check = "depth-stencil copy";
       }
       state->checks_ok = (failed_check == nullptr);
@@ -302,23 +349,24 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
       }
 
       if (draw.asked) {
-        // After an ask the scene request may have zeroed the DI pixels' mask words: the request always goes, without
-        // the light flag when the pack cannot run (the helper then lights nothing and the composite adds the clears' 0).
-        // The light surface may be null (dlaa_bridge Prepare's RENODX_TW_DI_NO_SURFACE test switch: the pack writes
-        // nothing, the helper runs no DI).
         assert(set.di_light_uavs[0] != nullptr && set.di_light_uavs[1] != nullptr);
-        if (state->checks_ok && !from_game) {
-          const auto copy_mark = mark_pass("rt_di_depth_copy");
-          context->CopyResource(state->own_copy.Get(), depth_stencil.Get());
-        }
-        const auto pack_mark = mark_pass("rt_di_clears_pack");
-        constexpr std::array<FLOAT, 4> ZERO = {};
-        for (ID3D11UnorderedAccessView* di_light : set.di_light_uavs) {
-          context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());
-        }
-        if (state->checks_ok) {
-          if (state->packed_size != std::array{draw.render_width, draw.render_height}) {
-            state->packed_size = {draw.render_width, draw.render_height};
+        ComPtr<ID3D11Device> set_device;
+        set.di_light_uavs[0]->GetDevice(set_device.GetAddressOf());
+        if (set_device != device) {
+          // The set the trace wrote is another device's: neither its textures nor its fence serve this one.
+          lights_back = true;
+        } else if (state->checks_ok) {
+          if (from_own) {
+            const auto copy_mark = mark_pass("rt_di_depth_copy");
+            context->CopyResource(objects.own_copy.Get(), depth_stencil.Get());
+          }
+          const auto pack_mark = mark_pass("rt_di_clears_pack");
+          constexpr std::array<FLOAT, 4> ZERO = {};
+          for (ID3D11UnorderedAccessView* di_light : set.di_light_uavs) {
+            context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());
+          }
+          if (objects.packed_size != std::array{draw.render_width, draw.render_height}) {
+            objects.packed_size = {draw.render_width, draw.render_height};
             const std::array<uint32_t, 4> rect = {draw.render_width, draw.render_height, 0u, 0u};
             context->UpdateSubresource(objects.pack_constants.Get(), 0, nullptr, rect.data(), 0, 0);
           }
@@ -331,8 +379,18 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           ComPtr<ID3D11Buffer> game_constants;
           context->CSGetConstantBuffers(0, 1, game_constants.GetAddressOf());
 
+          // The live stencil is a shader's to read only while no target view can write it.
+          std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets = {};
+          if (from_live) {
+            context->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), nullptr);
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+          }
+
+          const auto& stencil = (from_game ? objects.game_stencil : (from_live ? objects.live_stencil : objects.own_stencil));
           const std::array<ID3D11ShaderResourceView*, 4> inputs = {channel_views[0].Get(), channel_views[1].Get(),
-                                                                   channel_views[2].Get(), (from_game ? state->game_stencil : state->own_stencil).Get()};
+                                                                   channel_views[2].Get(), stencil.Get()};
+          // The light surface may be null (dlaa_bridge Prepare's RENODX_TW_DI_NO_SURFACE test switch: the pack writes
+          // nothing, the helper runs no DI).
           context->CSSetShader(objects.pack.Get(), nullptr, 0);
           context->CSSetConstantBuffers(0, 1, objects.pack_constants.GetAddressOf());
           context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
@@ -350,32 +408,45 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
           }
           context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());
           context->CSSetShader(game_shader.Get(), nullptr, 0);
+          if (from_live) {
+            context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), depth_stencil_view.Get());
+            for (ID3D11RenderTargetView* view : game_targets) {
+              if (view != nullptr) {
+                view->Release();
+              }
+            }
+          }
           di_flags = dlaa_bridge::RT_DI_LIGHTS;
         } else {
+          // The helper's request pair stays whole (dlaa_bridge.h: a DI request follows a trace that asked): flags 0, no pass.
           di_flags = 0u;
         }
       }
     }
   }
 
-  if (di_flags.has_value() && request_di(*di_flags)) {
-    std::unique_lock lock(state->mutex);
-    state->composite_frame = draw.frame;
+  if (di_flags.has_value()) {
+    const bool sent = request_di(*di_flags);
+    if (sent && *di_flags != 0u) {
+      std::unique_lock lock(state->mutex);
+      state->composite_frame = draw.frame;
+    } else {
+      lights_back = true;
+    }
   }
 
-  if (std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) == SLM_HIGHDEF_SHADERS.end()) return;
+  if (!slm) return lights_back;
   std::unique_lock lock(state->mutex);
-  if (state->composite_frame != draw.frame) return;
-  if (state->composited_frame == draw.frame) return;
+  if (state->composite_frame != draw.frame) return lights_back;
+  if (state->composited_frame == draw.frame) return false;
   state->composited_frame = draw.frame;
   const auto& objects = state->objects;
   // A sent request needs an ask, and an ask a prior light draw that passed the checks (the objects included).
   assert(objects.composite != nullptr);
   const auto composite_mark = mark_pass("rt_di_composite");
 
-  // The game's state the composite changes, put back after (the draw's targets, viewport, camera, SSAO, sampler and
-  // b12 stay bound: the composite draws with them; view_share's command-wide callback bound this slm draw's b12 before
-  // this one runs, command_action running command-wide callbacks first).
+  // The game's state the composite changes, put back after (the draw's targets and viewport stay bound: the composite
+  // draws with them).
   ComPtr<ID3D11VertexShader> game_vertex_shader;
   context->VSGetShader(game_vertex_shader.GetAddressOf(), nullptr, nullptr);
   ComPtr<ID3D11InputLayout> game_layout;
@@ -419,6 +490,7 @@ void OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& dr
   context->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
   context->IASetPrimitiveTopology(game_topology);
   context->IASetInputLayout(game_layout.Get());
+  return false;
 }
 
 }  // namespace twattila::torch_di
