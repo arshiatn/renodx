@@ -4,7 +4,8 @@
  */
 
 // The ReSTIR PT module's kernels on a small picture (WARP): a ground, a wall and a box under open sky with three lamps, its
-// G-buffer from camera rays (picture.hlsl), then the module's own passes as the host will bind them.
+// G-buffer from camera rays (picture.hlsl), then the module's own passes as the host will bind them. Behind the camera a wall
+// 200 m away, a plate 5 cm before its left half.
 
 #pragma once
 
@@ -97,6 +98,8 @@ class Picture {
     for (const float side : {0.f, 3.f}) Quad({2.f + side, 0.f, 2.f}, {0.f, 2.5f, 0.f}, {0.f, 0.f, 3.f});
     for (const float side : {0.f, 3.f}) Quad({2.f, 0.f, 2.f + side}, {0.f, 2.5f, 0.f}, {3.f, 0.f, 0.f});
     Quad({2.f, 2.5f, 2.f}, {0.f, 0.f, 3.f}, {3.f, 0.f, 0.f});
+    Quad({-4.f, 0.f, -209.f}, {0.f, 8.f, 0.f}, {8.f, 0.f, 0.f});
+    Quad({-4.f, 0.f, -208.95f}, {0.f, 8.f, 0.f}, {4.f, 0.f, 0.f});
     vertices_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
     normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
     const std::array<uint32_t, 4> record = {};

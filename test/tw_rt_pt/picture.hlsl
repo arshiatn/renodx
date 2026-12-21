@@ -1,5 +1,6 @@
 // The ReSTIR PT module's passes over a small picture (picture.hpp), one unit a build: its G-buffer from camera rays, live
-// reservoirs planted where the final pass reads, what the passes stored, and a frame's surfaces.
+// reservoirs planted where the final pass reads, what the passes stored, a frame's surfaces, and reconnection rays to the far
+// wall.
 #include "../../src/games/twattila/dlaa_helper/rt_rtxdi_pt_bridge.hlsli"
 
 RWTexture2D<float4> picture_positions : register(u200);
@@ -54,6 +55,17 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   picture_rows[first] = float4(kept.weightSum * kept.targetFunction,
                                RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex).weightSum);
+#elif defined(PICTURE_PLATE)
+  // A surface near the origin and a vertex on the wall 200 m away: at odd pixels with the plate 5 cm before it.
+  const float2 at = (float2(pixel) + 0.5f) / float2(width, height);
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.position = float3(at.x * 2.f - 1.f, 1.f + 2.f * at.y, -9.f);
+  surface.normal = float3(0.f, 0.f, -1.f);
+  surface.origin = LeavingOrigin(surface.position, surface.normal, 9.f);
+  surface.behind = LeavingOrigin(surface.position, -surface.normal, 9.f);
+  const bool plate = (pixel.x & 1u) != 0u;
+  const float3 vertex = float3((0.5f + 3.f * at.x) * (plate ? -1.f : 1.f), 1.f + 6.f * at.y, -209.f);
+  picture_rows[first] = float4(RAB_GetConservativeVisibility(surface, vertex) ? 1.f : 0.f, plate ? 1.f : 0.f, 0.f, 0.f);
 #elif defined(PICTURE_SURFACE)
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
   picture_rows[first * 6u] = float4(surface.position, surface.view_depth);

@@ -642,6 +642,19 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
     }
   }
 
+  // G-10: a reconnection's shadow ray ends 2 mm before its vertex, so it meets the plate 5 cm before the far wall.
+  for (const bool mutant : {false, true}) {
+    if (!run("", (mutant ? std::vector<std::string>{"PICTURE_PLATE", "MUTANT_FAR_END_RELATIVE"} : std::vector<std::string>{"PICTURE_PLATE"}))) return Check(false, "G-10: the far wall");
+    size_t past_plate = 0;
+    size_t bare = 0;
+    for (const Row4& ray : picture.Rows(PICTURE_PIXELS)) (ray[1] != 0.f ? past_plate : bare) += static_cast<size_t>(ray[0]);
+    if (mutant) {
+      Check(past_plate == PICTURE_PIXELS / 2, std::format("G-10 control: ending at 0.9985 of the way, {} of {} rays miss the plate", past_plate, PICTURE_PIXELS / 2));
+    } else {
+      Check(past_plate == 0 && bare == PICTURE_PIXELS / 2, std::format("G-10: {} of {} rays pass the plate 5 cm before a wall at 200 m, {} reach the bare wall", past_plate, PICTURE_PIXELS / 2, bare));
+    }
+  }
+
   // G-10e: this frame's surfaces, then the same ones read as the last frame's by the next frame, another camera's.
   if (!run("", {"PICTURE_SURFACE"})) return Check(false, "G-10e: the surfaces");
   const std::vector<Row4> now = picture.Rows(size_t{PICTURE_PIXELS} * 6);
