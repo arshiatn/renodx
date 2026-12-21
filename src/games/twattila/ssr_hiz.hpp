@@ -22,6 +22,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./anti_aliasing.hpp"
 #include "./camera_cut.hpp"
 #include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
@@ -51,10 +52,13 @@ struct ResolveSettings {
   float denoise = 0.f;
   float reset = 1.f;
   float history_weight = 0.f;
-  float padding = 0.f;
+  float from_eye = 0.f;  // 1: the cameras below
   std::array<float, 2> texture_inverse_size = {};
   std::array<float, 2> padding2 = {};
+  std::array<float, 16> inverse_view_projection = {};   // this frame's rows as uploaded, inverted, from its eye
+  std::array<float, 16> previous_view_projection = {};  // the last frame's as uploaded, from this frame's eye
 };
+static_assert(sizeof(ResolveSettings) == 11 * 16);
 
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
@@ -99,6 +103,10 @@ struct Runtime {
   size_t history_index = 0;  // the one written this frame
   bool history_valid = false;
   bool reset = true;
+  // The resolve's cameras from this frame's eye (anti_aliasing.hpp HistoryCamerasNow): this frame, and the last frame they
+  // were known at a resolve.
+  bool from_eye = false;
+  uint64_t eye_frame = UINT64_MAX;
   // The draw between OnReflectionDraw and OnReflectionDrawn: the slot its depth is read from, the game's view at the
   // pyramid's slot, and the game's targets while the hit target is bound with them (all put back after the draw).
   UINT depth_slot = DEPTH_SLOT;
@@ -291,6 +299,8 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
     pass_dump::Value("ssr.history_index", runtime.history_index);
     pass_dump::Value("ssr.history_valid", runtime.history_valid);
     pass_dump::Value("ssr.reset", runtime.reset);
+    pass_dump::Value("ssr.from_eye", runtime.from_eye);
+    pass_dump::Value("ssr.eye_frame", runtime.eye_frame);
     pass_dump::Value("ssr.denoise", runtime.denoise);
     pass_dump::Value("frame_history.render_width", frame_history::render_width.load());
     pass_dump::Value("frame_history.render_height", frame_history::render_height.load());
@@ -320,29 +330,45 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
     view = {(objects.target_width * render_size[0] + depth_desc.Width - 1) / depth_desc.Width,
             (objects.target_height * render_size[1] + depth_desc.Height - 1) / depth_desc.Height};
   }
+  const auto cameras = anti_aliasing::HistoryCamerasNow(camera).cameras;
   if (runtime.resolved_frame != runtime.frame) {
     // A new frame: the last one's camera becomes the previous one, the histories swap; after a gap, a camera cut
     // (camera_cut::frame_cut) or at another size of the 3D image (a point lies elsewhere in the same textures) the
     // history starts again.
     runtime.reset = !(runtime.history_valid && runtime.resolved_frame + 1 == runtime.frame && objects.last_camera)
                     || runtime.resolved_size != render_size || camera_cut::frame_cut.load(std::memory_order_relaxed);
-    if (objects.last_camera) frame_history::KeepCamera(device.Get(), native, objects.last_camera.Get(), std::addressof(objects.previous_camera));
+    if (objects.last_camera) {
+      frame_history::KeepCamera(device.Get(), native, objects.last_camera.Get(), std::addressof(objects.previous_camera));
+    }
     runtime.history_index ^= 1;
     runtime.resolved_frame = runtime.frame;
     runtime.resolved_size = render_size;
+    // From this frame's eye where the main view's cameras are known now (b0 one of their uploads this frame) and were at
+    // the last frame's resolve: their last camera is then the last frame's, as the kept b1 is the last resolve's (else b0's
+    // and the kept b1).
+    runtime.from_eye = cameras && runtime.eye_frame + 1 == runtime.frame;
+    if (cameras) {
+      runtime.eye_frame = runtime.frame;
+    }
   }
   {
     const pass_timing::OwnPass mark(native, "ssr_resolve_copy", pass_timing::Stage::NONE);
     native->CopyResource(objects.reflection_copy.Get(), target);
   }
-  const ResolveSettings settings = {
+  const bool from_eye = runtime.from_eye && cameras;
+  ResolveSettings settings = {
       .size = {static_cast<float>(view[0]), static_cast<float>(view[1])},
       .inverse_size = {1.f / static_cast<float>(view[0]), 1.f / static_cast<float>(view[1])},
       .denoise = (runtime.denoise ? 1.f : 0.f),
       .reset = ((runtime.reset || !objects.previous_camera) ? 1.f : 0.f),
       .history_weight = HISTORY_WEIGHT,
+      .from_eye = (from_eye ? 1.f : 0.f),
       .texture_inverse_size = {1.f / static_cast<float>(objects.target_width), 1.f / static_cast<float>(objects.target_height)},
   };
+  if (from_eye) {
+    settings.inverse_view_projection = cameras->inverse_view_projection;
+    settings.previous_view_projection = cameras->previous_uploaded;
+  }
   // No-op in the game, where it is always true; in the replay the copy made and the frame's counters moved, no dispatch:
   // the mismatch is what it reports.
   if (!pass_dump::Bytes("ssr.resolve_settings", &settings, sizeof(settings))) return;

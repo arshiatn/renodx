@@ -11,9 +11,9 @@ whose code changed (more than its comments) is not compared here, so it fails th
 
 --base: default the branch's merge base: of the main branches on origin, the one with the fewest commits since. On a main
 branch itself that is HEAD: nothing is compared, which is no PASS (exit code 3): name the commit before the change.
---control (the must-fails, with the same --change). filter: one number of the shipped filter changed in this tree's copy;
-the gate has to name the filter's shaders and no others beside --change's. dxc: a file of the helper's dxc shaders counted
-as changed; the list must not pass."""
+--control (the must-fails, without --base and --change: this tree against itself, the control's change alone). filter: the
+shipped filter's window one texel wider in this tree's copy (ao_denoise.hlsli); the gate has to name the filter's shaders and
+no others. dxc: a file of the helper's dxc shaders counted as changed; the list must not pass."""
 import argparse
 import hashlib
 import os
@@ -30,6 +30,7 @@ SHADER = re.compile(r"\.([pcv]s)_(\d)_(\d|x)\.hlsl$")
 COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 MAIN_BRANCHES = ("origin/old_1219", "origin/atn-mods", "origin/helper_ab_1201")
 DXC_FILE = "src/games/twattila/dlaa_helper/rt_scene.hlsli"
+FILTER_FILE = "src/games/twattila/ao_denoise.hlsli"
 
 
 def git(*arguments):
@@ -85,31 +86,34 @@ def main():
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--control", choices=("filter", "dxc"))
     arguments = parser.parse_args()
-    arguments.base = arguments.base or merge_base()
-
-    changed = set(git("diff", "--ignore-submodules=all", "--name-only", arguments.base, "--", "src").decode().split("\n"))
-    changed |= set(git("ls-files", "--others", "--exclude-standard", "--", "src").decode().split("\n"))
-    changed = {path for path in changed if path.endswith((".hlsl", ".hlsli", ".h"))}
     if arguments.control:
-        changed.add("src/games/twattila/bitmask_ssao.hlsli" if arguments.control == "filter" else DXC_FILE)
+        arguments.base = "this tree"
+        changed = {FILTER_FILE if arguments.control == "filter" else DXC_FILE}
+        tree_files = [path.relative_to(ROOT).as_posix() for path in (ROOT / "src").rglob("*") if path.is_file()]
+    else:
+        arguments.base = arguments.base or merge_base()
+        changed = set(git("diff", "--ignore-submodules=all", "--name-only", arguments.base, "--", "src").decode().split("\n"))
+        changed |= set(git("ls-files", "--others", "--exclude-standard", "--", "src").decode().split("\n"))
+        changed = {path for path in changed if path.endswith((".hlsl", ".hlsli", ".h"))}
+        tree_files = git("ls-tree", "-r", "--name-only", arguments.base, "--", "src").decode().split("\n")
     # As Windows finds them: an include's letter case may differ from the file's.
-    base_files = {path.lower(): path for path in git("ls-tree", "-r", "--name-only", arguments.base, "--", "src").decode().split("\n")}
+    base_files = {path.lower(): path for path in tree_files}
 
     def read_tree(path):
         file = ROOT / path
         if not file.is_file():
             return None
         text = file.read_text(encoding="utf-8", errors="surrogateescape")
-        if arguments.control == "filter" and path == "src/games/twattila/bitmask_ssao.hlsli":
-            assert text.count("0.03f * center.y") == 1
-            text = text.replace("0.03f * center.y", "0.04f * center.y")
+        if arguments.control == "filter" and path == FILTER_FILE:
+            assert text.count("y <= 2; ++y") == 1
+            text = text.replace("y <= 2; ++y", "y <= 3; ++y")
         return text
 
     def read_base(path):
         name = base_files.get(path.lower())
         if name is None:
             return None
-        if name not in changed:
+        if name not in changed or arguments.control:
             return (ROOT / name).read_text(encoding="utf-8", errors="surrogateescape")
         return git("show", f"{arguments.base}:{name}").decode("utf-8", errors="surrogateescape")
 
@@ -176,6 +180,7 @@ def main():
     differ = [path for path, *_ in reached if hashes[("tree", path)] != hashes[("base", path)]]
     unwanted = [path for path in differ if not path.endswith(named)]
     unchanged = [path for path, *_ in reached if path.endswith(named) and path not in differ]
+    arguments.out.mkdir(parents=True, exist_ok=True)
     (arguments.out / "bytes.tsv").write_text("shader\tbase_sha256\ttree_sha256\n" + "".join(
         f"{path}\t{hashes[('base', path)]}\t{hashes[('tree', path)]}\n" for path, *_ in reached), encoding="utf-8")
     for line in failed:
@@ -194,7 +199,7 @@ def main():
     if arguments.control:
         names = {Path(path).name for path in unwanted}
         caught = bool(unwanted) and names <= {"ao_denoise.ps_5_0.hlsl", "ao_denoise01.ps_5_0.hlsl"} and not failed
-        print(f"{'PASS' if caught else 'FAIL'} CONTROL: one number of the shipped filter changed, {len(unwanted)} shaders named")
+        print(f"{'PASS' if caught else 'FAIL'} CONTROL: the shipped filter's window changed, {len(unwanted)} shaders named")
         return 0 if caught else 1
     if passed and not reached and not added:
         print(f"NOTHING COMPARED: no shader reaches a file changed since {arguments.base}; name the commit before the change with --base")
