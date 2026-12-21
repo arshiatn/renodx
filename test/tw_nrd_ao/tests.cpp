@@ -1,0 +1,608 @@
+// NRD's AO rays (dlaa_helper/rt_trace.cs_6_5.hlsl, -D NRD_AO_HIT_DISTANCE; R-2378 N20, N24): the pass compiled from this tree as
+// build.ps1 compiles it, over a 3840 x 2160 picture (WARP: 960 x 540) of ten surfaces, each a patch of its own in a scene of planes. Each
+// patch's mean is held against the same integral worked out here (Expected: the cosine-weighted directions on a grid, each
+// one's nearest plane), not against the shader's constants:
+// - every ray's hit distance over f = A + 0.1 viewZ, a miss 1, averaged [NV: NRD NRD.hlsli:55-58, :597-602; NRD-Sample
+//   NRDSample.cpp:3758-3759, sandbox 515d0d5];
+// - the rays around the G-buffer's normal, turned to the camera's side where it is the surface's other side (a sail, a leaf
+//   seen from behind), a draw below the surface 0 on a solid [NV: RaytracingShared.hlsli:591, :1243-1245], traced from the
+//   other side of a thin card, NVIDIA's leaf and hair [:1043, :1071].
+// Runs: NVIDIA's parameters; the same at a quarter rate (every block one value); at the campaign's units (A 0.12); the
+// player's own range (A = it, B = 0); without the guides; without the signal bit (its texture stays as it was). The R16
+// signal must hold more than the R8 `ambient`'s 256 values.
+// Prints FAIL <run>/<patch>: a line each. run.ps1 also runs it over changed copies of the shaders (its mutants).
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>
+#include <windows.h>
+#include <d3d12.h>
+#include <d3d12shader.h>
+#include <dxcapi.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "../tw_device.hpp"
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+
+constexpr double PI = 3.14159265358979323846;
+// The game's 4K view; on WARP a quarter each way (the same patches, fewer texels each).
+const uint32_t WIDTH = tw_test::Warp() ? 960 : 3840;
+const uint32_t HEIGHT = tw_test::Warp() ? 540 : 2160;
+// rt_scene.hlsli's bits and masks, rt_trace.cs_6_5.hlsl's path_flags.
+constexpr uint32_t AMBIENT_OCCLUSION = 2u;
+constexpr uint32_t AMBIENT_QUARTER = 4u;
+constexpr uint32_t NRD_AMBIENT = 8388608u;
+constexpr uint8_t SOLIDS = 0x01;
+constexpr uint8_t LEAVES = 0x04;
+constexpr uint8_t PLACED_GRASS = 0x08;
+constexpr uint32_t PATH_GUIDES = 64u;
+constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128u;
+constexpr uint32_t PATH_AO_SIGNAL = 256u;
+
+struct Vec3 {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+};
+Vec3 Add(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 Scale(const Vec3& a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+double Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 Cross(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+Vec3 Normalize(const Vec3& v) { return Scale(v, 1.0 / std::sqrt(Dot(v, v))); }
+
+// A plane near a patch: `normal` through the patch's centre + `normal` x `away`.
+struct Plane {
+  Vec3 normal;
+  double away = 0.0;
+};
+
+// A flat patch `depth` metres ahead of the camera, its side toward the camera facing `side`.
+struct Patch {
+  std::string name;
+  uint8_t mask = SOLIDS;  // its own geometry's instances
+  double depth = 10.0;
+  Vec3 side;
+  Vec3 guide;              // the G-buffer's normal (0: none)
+  std::vector<Plane> planes;  // solids around it
+};
+
+constexpr Vec3 BACK = {0.0, 0.0, -1.0};  // toward the camera
+constexpr Vec3 UP = {0.0, 1.0, 0.0};
+constexpr double PATCH_APART = 100.0;  // metres between the patches' centres, past every ray's reach
+constexpr double PATCH_HALF = 0.4;     // its geometry's half size; its texels span half of that
+constexpr double PLANE_HALF = 40.0;
+
+Vec3 Turned(double degrees) { return {0.0, std::sin(degrees * PI / 180.0), -std::cos(degrees * PI / 180.0)}; }
+
+const std::vector<Patch>& Patches() {
+  static const std::vector<Patch> patches = {
+      {.name = "blade_up_normal", .mask = PLACED_GRASS, .side = BACK, .guide = UP},
+      {.name = "blade_before_wall", .mask = PLACED_GRASS, .side = BACK, .guide = UP, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 1.0}}},
+      // It leans to the camera: its up normal lies 10 degrees past its side; the ground under it.
+      {.name = "blade_leaning_over_ground", .mask = PLACED_GRASS, .side = Turned(-10.0), .guide = UP, .planes = {{.normal = {0.0, -1.0, 0.0}, .away = 1.0}}},
+      {.name = "leaf_from_behind", .mask = LEAVES, .side = BACK, .guide = {0.0, 0.0, 1.0}, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 0.5}}},
+      {.name = "sail_from_behind", .side = BACK, .guide = {0.0, 0.0, 1.0}},
+      {.name = "solid_at_90", .side = BACK, .guide = UP},
+      {.name = "solid_at_60", .side = BACK, .guide = Turned(60.0)},
+      {.name = "hit_at_10_metres", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
+      {.name = "hit_at_100_metres", .depth = 100.0, .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
+      {.name = "no_guide", .side = BACK, .guide = {}, .planes = {{.normal = BACK, .away = 1.0}}},
+  };
+  return patches;
+}
+
+// rt_scene.hlsli SurfaceOffset: how far a ray starts from its surface.
+double SurfaceOffset(double camera_distance) { return 0.0029994224 + camera_distance * 0.001; }
+
+// What a patch's pixels should hold on average, by the rules at the top. `reach`: f.
+double Expected(const Patch& patch, bool guides, double reach, double camera_distance) {
+  constexpr int GRID = 1024;
+  Vec3 normal = (guides && Dot(patch.guide, patch.guide) > 0.5) ? patch.guide : patch.side;
+  if (Dot(normal, patch.side) < -0.9) normal = Scale(normal, -1.0);  // the surface's other side
+  const Vec3 tangent = Normalize(Cross((std::abs(normal.y) < 0.9) ? UP : Vec3{1.0, 0.0, 0.0}, normal));
+  const Vec3 bitangent = Cross(normal, tangent);
+  double sum = 0.0;
+  for (int i = 0; i < GRID; ++i) {
+    const double u = (i + 0.5) / GRID;
+    for (int j = 0; j < GRID; ++j) {
+      const double angle = 2.0 * PI * (j + 0.5) / GRID;
+      const Vec3 direction = Add(Add(Scale(tangent, std::sqrt(u) * std::cos(angle)), Scale(bitangent, std::sqrt(u) * std::sin(angle))), Scale(normal, std::sqrt(1.0 - u)));
+      const bool below = Dot(direction, patch.side) < 0.0;
+      if (below && patch.mask == SOLIDS) continue;
+      const Vec3 start = Scale(patch.side, (below ? -1.0 : 1.0) * SurfaceOffset(camera_distance));
+      double nearest = reach;
+      for (const Plane& plane : patch.planes) {
+        const double closing = Dot(direction, plane.normal);
+        if (closing > 1e-9) nearest = std::min(nearest, (plane.away - Dot(start, plane.normal)) / closing);
+      }
+      sum += nearest / reach;
+    }
+  }
+  return sum / (double{GRID} * GRID);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 3) {
+    std::printf("usage: tests.exe <repository> <dxc folder>\n");
+    return 2;
+  }
+  const std::string repository = argv[1];
+  const std::string dxc_folder = argv[2];
+#define CHECK(x)                                       \
+  do {                                                 \
+    if (!(x)) {                                        \
+      std::printf("setup: line %d: %s\n", __LINE__, #x); \
+      return 2;                                        \
+    }                                                  \
+  } while (false)
+
+  // The compiler: dxil.dll first, so dxcompiler.dll signs with the copy beside it.
+  CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
+  const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
+  CHECK(dxc_module != nullptr);
+  const auto dxc_create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc_module, "DxcCreateInstance"));
+  CHECK(dxc_create != nullptr);
+  ComPtr<IDxcUtils> utils;
+  ComPtr<IDxcCompiler3> compiler;
+  CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
+  CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
+  ComPtr<IDxcIncludeHandler> includes;
+  CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
+
+  // The GPU with inline ray tracing. A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
+  ComPtr<ID3D12Device5> device;
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
+  CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
+  CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
+  ComPtr<ID3D12CommandQueue> queue;
+  const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+  CHECK(SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))));
+  ComPtr<ID3D12CommandAllocator> allocator;
+  CHECK(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+  ComPtr<ID3D12GraphicsCommandList4> list;
+  CHECK(SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))));
+  ComPtr<ID3D12Fence> fence;
+  CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
+  uint64_t fence_value = 0;
+  // The list recorded so far run to its end, then a new one open.
+  const auto execute = [&]() {
+    list->Close();
+    ID3D12CommandList* lists[] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence.Get(), ++fence_value);
+    fence->SetEventOnCompletion(fence_value, nullptr);
+    allocator->Reset();
+    list->Reset(allocator.Get(), nullptr);
+    return device->GetDeviceRemovedReason() == S_OK;
+  };
+
+  const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+                                      .Width = std::max<uint64_t>(size, 256),
+                                      .Height = 1,
+                                      .DepthOrArraySize = 1,
+                                      .MipLevels = 1,
+                                      .SampleDesc = {.Count = 1},
+                                      .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                      .Flags = flags};
+    ComPtr<ID3D12Resource> resource;
+    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
+    return resource;
+  };
+  const auto upload = [&](const void* data, size_t size) {
+    ComPtr<ID3D12Resource> resource = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+    void* mapped = nullptr;
+    resource->Map(0, nullptr, &mapped);
+    std::memcpy(mapped, data, size);
+    resource->Unmap(0, nullptr);
+    return resource;
+  };
+  // Textures share every state by promotion (simultaneous access): each list uses one write state of a texture at most.
+  const auto texture = [&](uint32_t width, uint32_t height, DXGI_FORMAT format) {
+    const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                      .Width = width,
+                                      .Height = height,
+                                      .DepthOrArraySize = 1,
+                                      .MipLevels = 1,
+                                      .Format = format,
+                                      .SampleDesc = {.Count = 1},
+                                      .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    ComPtr<ID3D12Resource> resource;
+    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+    return resource;
+  };
+  std::vector<ComPtr<ID3D12Resource>> staging;  // upload buffers kept until their copies ran
+  const auto fill = [&](ID3D12Resource* target, const void* data, uint32_t texel_size) {
+    const D3D12_RESOURCE_DESC desc = target->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+    uint64_t total = 0;
+    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    std::vector<uint8_t> rows(total);
+    for (uint32_t y = 0; y < desc.Height; ++y) {
+      std::memcpy(rows.data() + y * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
+    }
+    staging.push_back(upload(rows.data(), rows.size()));
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+  };
+  // A texture's texels (texel_size bytes each, rows packed), after the work recorded so far.
+  const auto read = [&](ID3D12Resource* source, uint32_t texel_size) {
+    const D3D12_RESOURCE_DESC desc = source->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+    uint64_t total = 0;
+    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    ComPtr<ID3D12Resource> readback = buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    std::vector<uint8_t> texels(static_cast<size_t>(desc.Width) * desc.Height * texel_size);
+    if (!execute()) return texels;
+    void* mapped = nullptr;
+    readback->Map(0, nullptr, &mapped);
+    for (uint32_t y = 0; y < desc.Height; ++y) {
+      std::memcpy(texels.data() + y * desc.Width * texel_size, static_cast<const uint8_t*>(mapped) + y * footprint.Footprint.RowPitch,
+                  desc.Width * texel_size);
+    }
+    readback->Unmap(0, nullptr);
+    return texels;
+  };
+
+  // A pass of the helper's: its shader `file` (dlaa_helper's) with `defines`, its bindings from its reflection; the named
+  // ones bound to the given resources, the others null.
+  struct Pass {
+    ComPtr<ID3D12ShaderReflection> reflection;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12DescriptorHeap> heap;
+    std::map<std::string, ComPtr<ID3D12Resource>> constants;  // by cbuffer name, persistently mapped upload buffers
+    std::map<std::string, uint8_t*> mapped;
+  };
+  const auto make_pass = [&](const wchar_t* file, const std::vector<std::wstring>& defines, Pass* pass) {
+    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
+    ComPtr<IDxcBlobEncoding> source;
+    if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
+    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
+    for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
+    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+    ComPtr<IDxcResult> result;
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    HRESULT status = E_FAIL;
+    result->GetStatus(&status);
+    if (FAILED(status)) {
+      ComPtr<IDxcBlobUtf8> errors;
+      result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+      std::printf("compile failed: %s\n", (errors != nullptr) ? errors->GetStringPointer() : "");
+      return false;
+    }
+    ComPtr<IDxcBlob> object;
+    ComPtr<IDxcBlob> reflection_blob;
+    result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
+    result->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&reflection_blob), nullptr);
+    const DxcBuffer reflection_buffer = {.Ptr = reflection_blob->GetBufferPointer(), .Size = reflection_blob->GetBufferSize()};
+    if (FAILED(utils->CreateReflection(&reflection_buffer, IID_PPV_ARGS(&pass->reflection)))) return false;
+    D3D12_SHADER_DESC shader_desc = {};
+    pass->reflection->GetDesc(&shader_desc);
+    std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
+    std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
+    UINT descriptors = 0;
+    for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      pass->reflection->GetResourceBindingDesc(index, &bind);
+      if (bind.Type == D3D_SIT_SAMPLER) {
+        samplers.push_back({.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                            .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                            .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                            .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                            .MaxLOD = D3D12_FLOAT32_MAX,
+                            .ShaderRegister = bind.BindPoint,
+                            .RegisterSpace = bind.Space});
+        continue;
+      }
+      D3D12_DESCRIPTOR_RANGE_TYPE type = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+      if (bind.Type == D3D_SIT_CBUFFER) type = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+      if (bind.Type == D3D_SIT_UAV_RWTYPED || bind.Type == D3D_SIT_UAV_RWSTRUCTURED || bind.Type == D3D_SIT_UAV_RWBYTEADDRESS) {
+        type = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+      }
+      ranges.push_back({.RangeType = type, .NumDescriptors = std::max(bind.BindCount, 1u), .BaseShaderRegister = bind.BindPoint,
+                        .RegisterSpace = bind.Space, .OffsetInDescriptorsFromTableStart = descriptors});
+      descriptors += std::max(bind.BindCount, 1u);
+    }
+    const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                                        .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
+    const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()),
+                                                 .pStaticSamplers = samplers.data()};
+    ComPtr<ID3DBlob> serialized;
+    ComPtr<ID3DBlob> root_errors;
+    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &root_errors))) return false;
+    if (FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&pass->root)))) return false;
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = pass->root.Get(),
+                                                             .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
+    if (FAILED(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pass->pipeline)))) return false;
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(descriptors, 1u),
+                                                  .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    return SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&pass->heap)));
+  };
+  // The views: `bound` by name (a texture, or for an acceleration structure its TLAS), the rest null of their kind; the
+  // cbuffers as zeros (set with set_constant). A `bound` name the shader does not have ends the test.
+  const auto bind_pass = [&](Pass* pass, const std::map<std::string, ID3D12Resource*>& bound) {
+    size_t matched = 0;
+    D3D12_SHADER_DESC shader_desc = {};
+    pass->reflection->GetDesc(&shader_desc);
+    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = pass->heap->GetCPUDescriptorHandleForHeapStart();
+    for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      pass->reflection->GetResourceBindingDesc(index, &bind);
+      if (bind.Type == D3D_SIT_SAMPLER) continue;
+      const auto found = bound.find(bind.Name);
+      ID3D12Resource* resource = (found != bound.end()) ? found->second : nullptr;
+      if (found != bound.end()) ++matched;
+      const UINT components = ((bind.uFlags & D3D_SIF_TEXTURE_COMPONENTS) >> 2) + 1;
+      DXGI_FORMAT format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+      if (bind.ReturnType == D3D_RETURN_TYPE_UINT) {
+        format = (components == 1) ? DXGI_FORMAT_R32_UINT : ((components == 2) ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32G32B32A32_UINT);
+      } else if (bind.ReturnType == D3D_RETURN_TYPE_UNORM) {
+        format = DXGI_FORMAT_R8_UNORM;
+      } else if (components == 1) {
+        format = DXGI_FORMAT_R32_FLOAT;
+      } else if (components == 2) {
+        format = DXGI_FORMAT_R32G32_FLOAT;
+      }
+      if (resource != nullptr && resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) format = resource->GetDesc().Format;
+      for (UINT element = 0; element < std::max(bind.BindCount, 1u); ++element) {
+        if (bind.Type == D3D_SIT_CBUFFER) {
+          ID3D12ShaderReflectionConstantBuffer* cbuffer = pass->reflection->GetConstantBufferByName(bind.Name);
+          D3D12_SHADER_BUFFER_DESC cbuffer_desc = {};
+          cbuffer->GetDesc(&cbuffer_desc);
+          const UINT size = (cbuffer_desc.Size + 255u) & ~255u;
+          ComPtr<ID3D12Resource>& constants = pass->constants[bind.Name];
+          constants = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+          constants->Map(0, nullptr, reinterpret_cast<void**>(&pass->mapped[bind.Name]));
+          std::memset(pass->mapped[bind.Name], 0, size);
+          const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants->GetGPUVirtualAddress(), .SizeInBytes = size};
+          device->CreateConstantBufferView(&view, handle);
+        } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
+          const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                        .RaytracingAccelerationStructure = {.Location = bound.at("scene")->GetGPUVirtualAddress()}};
+          device->CreateShaderResourceView(nullptr, &view, handle);
+        } else if (bind.Type == D3D_SIT_UAV_RWTYPED) {
+          D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+          if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
+            view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            view.Buffer.NumElements = 1;
+          }
+          device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
+        } else {
+          D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+          if (bind.Type == D3D_SIT_BYTEADDRESS) {
+            // The path passes' position_pool: 36 bytes a triangle (rt_scene_data.hlsli), as a Scene's vertices.
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 4) : 1u,
+                           .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Buffer = {.NumElements = 1};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+            view.TextureCube = {.MipLevels = 1};
+          }
+          device->CreateShaderResourceView(resource, &view, handle);
+        }
+        handle.ptr += step;
+      }
+    }
+    if (matched != bound.size()) {
+      std::printf("FAIL: %zu of %zu bound names in the pass:", matched, bound.size());
+      for (const auto& [name, resource] : bound) {
+        D3D12_SHADER_INPUT_BIND_DESC bind = {};
+        if (FAILED(pass->reflection->GetResourceBindingDescByName(name.c_str(), &bind))) {
+          std::printf(" %s", name.c_str());
+        }
+      }
+      std::printf(" missing\n");
+      std::exit(1);
+    }
+  };
+  // A cbuffer variable by name (its bytes); a name the shader does not have ends the test.
+  const auto set_constant = [](Pass* pass, const char* cbuffer, const char* name, const void* value, size_t size) {
+    D3D12_SHADER_VARIABLE_DESC variable = {};
+    if (FAILED(pass->reflection->GetConstantBufferByName(cbuffer)->GetVariableByName(name)->GetDesc(&variable)) || pass->mapped[cbuffer] == nullptr) {
+      std::printf("FAIL: no %s.%s in the pass\n", cbuffer, name);
+      std::exit(1);
+    }
+    std::memcpy(pass->mapped[cbuffer] + variable.StartOffset, value, std::min<size_t>(size, variable.Size));
+  };
+  const auto set_uint = [&](Pass* pass, const char* cbuffer, const char* name, uint32_t value) { set_constant(pass, cbuffer, name, &value, 4); };
+  const auto set_float = [&](Pass* pass, const char* cbuffer, const char* name, float value) { set_constant(pass, cbuffer, name, &value, 4); };
+  const auto dispatch = [&](Pass* pass, uint32_t width, uint32_t height) {
+    ID3D12DescriptorHeap* heaps[] = {pass->heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(pass->root.Get());
+    list->SetPipelineState(pass->pipeline.Get());
+    list->SetComputeRootDescriptorTable(0, pass->heap->GetGPUDescriptorHandleForHeapStart());
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    return execute();
+  };
+
+  // The scene: each patch's own quad (cards not opaque, as the game's alpha-tested ones: no record asks an alpha here) and its
+  // planes, an instance a mask.
+  const auto structure = [&](D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs) {
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
+    device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
+    ComPtr<ID3D12Resource> built = buffer(sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const ComPtr<ID3D12Resource> scratch = buffer(sizes.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {.DestAccelerationStructureData = built->GetGPUVirtualAddress(),
+                                                                     .Inputs = inputs,
+                                                                     .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
+    list->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+    execute();
+    return built;
+  };
+  const std::vector<Patch>& patches = Patches();
+  const auto centre = [&](size_t index) { return Vec3{(static_cast<double>(index) - 4.5) * PATCH_APART, 0.0, patches[index].depth}; };
+  const auto across = [](const Vec3& normal) { return Normalize(Cross((std::abs(normal.y) < 0.9) ? UP : Vec3{0.0, 0.0, 1.0}, normal)); };
+  std::map<uint8_t, std::vector<std::array<float, 3>>> triangles;  // by instance mask
+  const auto quad = [&](uint8_t mask, const Vec3& middle, const Vec3& normal, double half) {
+    const Vec3 u = Scale(across(normal), half);
+    const Vec3 v = Scale(Cross(normal, across(normal)), half);
+    for (const auto& [a, b] : {std::pair{-1.0, -1.0}, {1.0, -1.0}, {1.0, 1.0}, {-1.0, -1.0}, {1.0, 1.0}, {-1.0, 1.0}}) {
+      const Vec3 corner = Add(middle, Add(Scale(u, a), Scale(v, b)));
+      triangles[mask].push_back({static_cast<float>(corner.x), static_cast<float>(corner.y), static_cast<float>(corner.z)});
+    }
+  };
+  for (size_t index = 0; index < patches.size(); ++index) {
+    quad(patches[index].mask, centre(index), patches[index].side, PATCH_HALF);
+    for (const Plane& plane : patches[index].planes) quad(SOLIDS, Add(centre(index), Scale(plane.normal, plane.away)), plane.normal, PLANE_HALF);
+  }
+  std::vector<ComPtr<ID3D12Resource>> kept;
+  std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
+  for (const auto& [mask, corners] : triangles) {
+    kept.push_back(upload(corners.data(), corners.size() * 12));
+    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        .Flags = (mask == SOLIDS) ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
+        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                      .VertexCount = static_cast<UINT>(corners.size()),
+                      .VertexBuffer = {.StartAddress = kept.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
+    kept.push_back(structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry}));
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask, .AccelerationStructure = kept.back()->GetGPUVirtualAddress()};
+    instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
+    instances.push_back(instance);
+  }
+  kept.push_back(upload(instances.data(), instances.size() * sizeof(instances.front())));
+  const ComPtr<ID3D12Resource> tlas = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                                                 .NumDescs = static_cast<UINT>(instances.size()),
+                                                 .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                 .InstanceDescs = kept.back()->GetGPUVirtualAddress()});
+
+  // The picture: a column a patch, its texels evenly over the patch's middle half.
+  const uint32_t column = WIDTH / static_cast<uint32_t>(patches.size());
+  std::vector<std::array<float, 4>> position_texels(size_t{WIDTH} * HEIGHT);
+  std::vector<std::array<float, 4>> guide_texels(size_t{WIDTH} * HEIGHT);
+  const auto camera_distance = [&](size_t index) { return std::sqrt(Dot(centre(index), centre(index))); };
+  for (size_t texel = 0; texel < position_texels.size(); ++texel) {
+    const uint32_t x = static_cast<uint32_t>(texel % WIDTH);
+    const size_t index = x / column;
+    const Patch& patch = patches[index];
+    const double u = ((x % column + 0.5) / column - 0.5) * PATCH_HALF;
+    const double v = ((static_cast<double>(texel / WIDTH) + 0.5) / HEIGHT - 0.5) * PATCH_HALF;
+    const Vec3 at = Add(centre(index), Add(Scale(across(patch.side), u), Scale(Cross(patch.side, across(patch.side)), v)));
+    position_texels[texel] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(at, at)))};
+    guide_texels[texel] = {static_cast<float>(patch.guide.x), static_cast<float>(patch.guide.y), static_cast<float>(patch.guide.z), 0.f};
+  }
+  const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> guide_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> sun = texture(3, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> ambient = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+  const ComPtr<ID3D12Resource> ambient_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
+  constexpr std::array<std::array<float, 4>, 3> SUN = {};  // no sun; the camera at the origin
+  fill(positions.Get(), position_texels.data(), 16);
+  fill(guide_normals.Get(), guide_texels.data(), 16);
+  fill(sun.Get(), SUN.data(), 16);
+  CHECK(execute());
+
+  Pass trace;
+  CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {L"NRD_AO_HIT_DISTANCE"}, &trace));
+  bind_pass(&trace, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()},
+                     {"ambient_signal", ambient_signal.Get()}});
+  struct Run {
+    std::string name;
+    uint32_t flags = 0;
+    uint32_t path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL;
+    float range = 3.f;  // ambient_range
+  };
+  const std::array<Run, 6> runs = {{
+      {.name = "nvidia"},
+      {.name = "quarter", .flags = AMBIENT_QUARTER},
+      {.name = "campaign", .range = 0.12f},
+      {.name = "own_range", .path_flags = PATH_GUIDES | PATH_AO_SIGNAL, .range = 2.f},
+      {.name = "no_guides", .path_flags = PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL},
+      {.name = "no_signal", .path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS},
+  }};
+  constexpr std::array<float, 16> VIEW_PROJECTION = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, -0.5f, 0.f, 0.f, 1.f, 0.f};  // view z: world z
+  constexpr uint16_t BEFORE = 12345;  // what the signal held
+  constexpr double TOLERANCE = 0.004;
+  uint32_t failures = 0;
+  for (const Run& run : runs) {
+    const std::vector<uint16_t> before(size_t{WIDTH} * HEIGHT, BEFORE);
+    fill(ambient_signal.Get(), before.data(), 2);
+    CHECK(execute());
+    set_uint(&trace, "Settings", "frame", 7u);
+    set_uint(&trace, "Settings", "flags", AMBIENT_OCCLUSION | NRD_AMBIENT | run.flags);
+    set_float(&trace, "Settings", "ambient_range", run.range);
+    set_uint(&trace, "Settings", "ambient_rays", 4u);
+    set_uint(&trace, "Settings", "width", WIDTH);
+    set_uint(&trace, "Settings", "height", HEIGHT);
+    set_constant(&trace, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
+    set_uint(&trace, "Paths", "path_flags", run.path_flags);
+    CHECK(dispatch(&trace, WIDTH, HEIGHT));
+    const std::vector<uint8_t> shown = read(ambient.Get(), 1);
+    const std::vector<uint8_t> signal_bytes = read(ambient_signal.Get(), 2);
+    std::vector<uint16_t> signal(size_t{WIDTH} * HEIGHT);
+    std::memcpy(signal.data(), signal_bytes.data(), signal_bytes.size());
+    const bool written = (run.path_flags & PATH_AO_SIGNAL) != 0u;
+    for (size_t index = 0; index < patches.size(); ++index) {
+      const Patch& patch = patches[index];
+      const double reach = run.range + (((run.path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? 0.1 * patch.depth : 0.0);
+      const double expected = Expected(patch, (run.path_flags & PATH_GUIDES) != 0u, reach, camera_distance(index));
+      double sum = 0.0;
+      double shown_sum = 0.0;
+      uint64_t count = 0;
+      uint64_t uneven = 0;     // quarter rate: texels unlike their block's first
+      uint64_t unwritten = 0;  // the signal as it was (a value a ray's mean can also have: a few)
+      std::set<uint16_t> values;
+      // The columns' edges left out: their depth normals and planes cross two patches.
+      for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
+        for (uint32_t x = static_cast<uint32_t>(index) * column + 2; x < (index + 1) * column - 2; ++x) {
+          const size_t texel = (size_t{y} * WIDTH) + x;
+          sum += signal[texel] / 65535.0;
+          shown_sum += shown[texel] / 255.0;
+          ++count;
+          values.insert(signal[texel]);
+          unwritten += (signal[texel] == BEFORE) ? 1u : 0u;
+          uneven += (signal[texel] != signal[(size_t{y & ~1u} * WIDTH) + (x & ~1u)]) ? 1u : 0u;
+        }
+      }
+      const double mean = sum / static_cast<double>(count);
+      const double shown_mean = shown_sum / static_cast<double>(count);
+      const bool held = written ? (std::abs(mean - expected) <= TOLERANCE && unwritten < count / 1000) : (unwritten == count);
+      const bool even = !written || (uneven == 0) == ((run.flags & AMBIENT_QUARTER) != 0u || values.size() == 1);
+      const bool fine = !written || patch.planes.empty() || expected > 0.999 || values.size() > 256;
+      const bool ok = held && even && fine && std::abs(shown_mean - expected) <= TOLERANCE + 1.0 / 510.0;
+      std::printf("%s %s/%s: signal %.4f, shown %.4f, expected %.4f (reach %.2f m), %zu values\n", ok ? "ok  " : "FAIL", run.name.c_str(), patch.name.c_str(),
+                  mean, shown_mean, expected, reach, values.size());
+      failures += ok ? 0u : 1u;
+    }
+  }
+  std::printf(failures == 0 ? "PASS\n" : "FAILED (%u)\n", failures);
+  return (failures == 0) ? 0 : 1;
+}

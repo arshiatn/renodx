@@ -27,6 +27,7 @@ static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
 #if defined(NRD_AO_HIT_DISTANCE)
+#include "./rt_nrd_normal.hlsli"
 // This request's path_flags for the ambient's rays (rt_path.hlsli's words elsewhere).
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
 static const uint PATH_AO_NRD_PARAMETERS = 128u;  // ambient_range is NVIDIA's A, not the player's reach
@@ -35,6 +36,22 @@ Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 // REBLUR's input (rt_nrd_front.hlsl's u53): R16_UNORM [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5, its
 // occlusion builds], where `ambient` is the add-on's R8.
 RWTexture2D<unorm float> ambient_signal : register(u53);
+// Whether a pixel shows a thin card, grass or a tree's leaves: one of theirs crosses the camera's way within the surface's
+// offsets of the pixel's place (rt_sun.hlsli ShowsGrass, with the leaves too).
+bool ShowsCard(float4 position) {
+  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
+  const float reach = 2.f * SurfaceOffset(position.w);
+  RayDesc ray;
+  ray.Origin = position.xyz + to_camera * reach;
+  ray.Direction = -to_camera;
+  ray.TMin = 0.f;
+  ray.TMax = 2.f * reach;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, GRASS | GRASS_STILL | LEAVES, ray);
+  // A card there is enough, no alpha test: the pixel passed the game's own.
+  if (query.Proceed()) query.CommitNonOpaqueTriangleHit();
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
 #endif
 // The ambient visibility at a pixel kept over frames: the last trace's history where it saw the same surface. Also
 // under Ray Reconstruction [OURS: NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise (ATN's
@@ -158,16 +175,26 @@ void main(uint3 id : SV_DispatchThreadID) {
     float reached = 0.f;
     const float ray_range = ambient_range
                             + (((path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? abs(ClipOf(position.xyz, view_projection).w) * REBLUR_HIT_DISTANCE_PARAMETERS.y : 0.f);
-    // The hemisphere NRD's IN_NORMAL names (rt_nrd_front.hlsl): the shading normal's, a draw below the surface counted with
-    // hit distance 0 and not traced [NV: NRD-Sample TraceOpaque.cs.hlsl:518, RaytracingShared.hlsli:1243-1245, its
-    // throughput 0 ends the path before its first hit].
+    // The hemisphere NRD's IN_NORMAL names (rt_nrd_front.hlsl): the shading normal's, turned to the side the camera sees
+    // (NrdNormal). A draw below the surface is not traced and counts with hit distance 0 [NV: NRD-Sample
+    // TraceOpaque.cs.hlsl:518, RaytracingShared.hlsli:1243-1245, its throughput 0 ends the path before its first hit], but on
+    // the thin ones NVIDIA exempts there, hair (its settings' "hair (grass)", NRDSettings.h strandMaterialID) and leaves
+    // (isTransmission): those rays leave from the card's other side [NV: RaytracingShared.hlsli:1043, :1071, a leaf's
+    // transmitted ray starts past its thickness]. [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once
+    // and only at its first draw below: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is
+    // this one's start mirrored at the pixel's place: the cards have no thickness of their own.]
     const float3 guide = ((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
-    const float3 ray_normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : depth_normal;
+    const float3 ray_normal = NrdNormal(guide, depth_normal);
+    bool card_asked = false;
+    bool card = false;
+    float3 ray_start = ambient_origin;
 #define AMBIENT_NORMAL ray_normal
 #define AMBIENT_RAY_RANGE ray_range
+#define AMBIENT_START ray_start
 #else
 #define AMBIENT_NORMAL depth_normal
 #define AMBIENT_RAY_RANGE ambient_range
+#define AMBIENT_START ambient_origin
 #endif
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
@@ -183,12 +210,20 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 direction = CosineDirection(AMBIENT_NORMAL, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
 #endif
 #if defined(NRD_AO_HIT_DISTANCE)
-      if (nrd_hit_distance && dot(depth_normal, direction) < 0.f) continue;
+      if (nrd_hit_distance) {
+        const bool below = dot(depth_normal, direction) < 0.f;
+        if (below && !card_asked) {
+          card_asked = true;
+          card = ShowsCard(position);
+        }
+        if (below && !card) continue;
+        ray_start = below ? position.xyz + (position.xyz - RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal))) : ambient_origin;
+      }
 #endif
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
       RayDesc ao_ray;
-      ao_ray.Origin = ambient_origin;
+      ao_ray.Origin = AMBIENT_START;
       ao_ray.Direction = direction;
       ao_ray.TMin = 0.f;
       ao_ray.TMax = AMBIENT_RAY_RANGE;
