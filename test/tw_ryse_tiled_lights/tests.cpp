@@ -2,8 +2,8 @@
 // for 0x488BF732; make_headers.py) on the graphics card against the game's bytes, 64 x 64 pixels.
 // Bars, set before the first run. A, C, D: with the same lights in reach both light alike: each pixel within 1e-4 of the
 // brightest value (the order a tile sums its lights in may round differently), and each tile's list for see-through things
-// holds the same lights (its order is the race's on a card). F, H: lights numbered 255 and up light the scene in ours, and
-// not in the game's. E, G: more lights in a tile than its list holds: every value finite (which 255 it keeps is the race's).
+// holds the same lights (its order is the race's on a card). H: lights numbered 255 and up light the scene in ours as the game's
+// own shader lights it with the same ones numbered from 10, and not at all in the game's. E, G: more lights in a tile than its list holds: every value finite (which 255 it keeps is the race's).
 // The game's lighting without screen-space reflections (0xCDB59F36: no t6) has no copy of its own: 0x897232B5's with t6
 // unbound takes its place (graphics.hpp OnLightingDispatch), held to the same bars. CONTROL: with t6 bound it must differ.
 // Arguments: the game's 0x897232B5.cs_5_0.cso, its 0x488BF732.cs_5_0.cso, its 0xCDB59F36.cs_5_0.cso; only read.
@@ -335,12 +335,30 @@ int main(int argc, char** argv) {
     }
     Alike("D lights 255-264 as the game's 30-39", run(original, d_original), run(raised, d_raised), false);
 
-    // F and H: 10 lights below 255 and `above` from 255 on: the game's sees the 10 alone, ours all.
-    for (const UINT above : {0u, 1u, 10u, 100u}) {
+    // H: 10 lights below 255 and `above` from 255 on: the game's sees the 10 alone, ours all. The added ones start with one
+    // that lights something in the game's own shader (many random ones are dark: the first form of this test took such a one).
+    const auto ten_and = [&](UINT first_shade, UINT above, UINT at) {
       Lights h;
-      for (UINT index = 0; index < 255 + above; ++index) SetLight(&h, index, 1, index < 10 || index >= 255, shades[index % 320].data());
+      for (UINT index = 0; index < 10; ++index) SetLight(&h, index, 1, true, shades[index].data());
+      for (UINT index = 10; index < at; ++index) SetLight(&h, index, 1, false, shades[index % 320].data());
+      for (UINT index = 0; index < above; ++index) SetLight(&h, at + index, 1, true, shades[(first_shade + index) % 320].data());
+      return h;
+    };
+    const Output ten = run(original, ten_and(0, 0, 10));
+    const double ten_sum = Sum(ten.scene) + Sum(ten.diffuse);
+    UINT bright = 10;
+    while (bright < 319) {
+      const Output lit = run(original, ten_and(bright, 1, 10));
+      if (Sum(lit.scene) + Sum(lit.diffuse) > ten_sum * 1.001) break;
+      ++bright;
+    }
+    std::printf("  H starts with the random light %u\n", bright);
+    for (const UINT above : {0u, 1u, 10u, 100u}) {
+      const Lights h = ten_and(bright, above, 255);
       const Output game = run(original, h);
       const Output ours = run(raised, h);
+      Alike("H the same lights numbered from 10 in the game's", run(original, ten_and(bright, above, 10)), ours, false);
+      CHECK(Difference(ten.scene, game.scene) == 0.0 && Difference(ten.diffuse, game.diffuse) == 0.0);
       std::printf("  H 10 lights and %u from 255 on: the sums, the game's %.2f, %.2f, ours %.2f, %.2f\n", above, Sum(game.scene), Sum(game.diffuse),
                   Sum(ours.scene), Sum(ours.diffuse));
       CHECK(Finite(ours));

@@ -1322,8 +1322,8 @@ void BuildRuntimeData() {
           .label = "Skip the Game's Sun Shadow Maps (Experimental)",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "The game stops drawing its sun shadow maps: the rays alone shadow the sun. Faster.\n"
-                     "Past the Near Ones: hair and fog keep the game's shadows near you.\n"
-                     "All: hair strands and fog lose the sun's shadow; out of view only Shadow Casters Out of View casts one.",
+                     "Past the Near Ones: hair, smoke, dust and water fog keep the game's shadows near you.\n"
+                     "All: they lose the sun's shadow; out of view only Shadow Casters Out of View casts one.",
           .labels = {"Off", "Past the Near Ones", "All"},
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,

@@ -9,7 +9,8 @@
 // the masks, whose depth comparisons jump, over 1 / 255 on at most 0.01 % of the pixels. The game's picture must not be flat
 // (over 0.1 between its darkest and brightest value).
 // Controls: the row's own setting must change the picture on over 1 % of the pixels (HDR; the rays' AO in SSDO's place;
-// Sun Shadow Softness 1 degree), and with HDR the other TAA must keep a still highlight of 4 x Paper White that the game cuts.
+// Sun Shadow Softness 1 degree). The other TAA on a still highlight of 4 x Paper White (encoded 2): the game's pulls the
+// history down to Paper White over the frames and holds it there (a history at 1 stays 1), with HDR it stays 2 from both.
 // Arguments: the repository (its build's csos), the screen's width and height, then the folders with the game's
 // 0x<hash>.ps_5_0.cso files. All only read.
 #include <windows.h>
@@ -172,8 +173,8 @@ float Wave(float u, float v, float across, float down, float phase) {
   return 0.5f + (0.25f * std::sin((across * u) + phase)) + (0.25f * std::cos((down * v) + (0.7f * phase)));
 }
 
-// The game's texture `name`; `highlight`: the TAA's colour and history a still 2 (its encoded 4 x Paper White).
-Picture TextureOf(std::string_view name, Family family, bool highlight) {
+// The game's texture `name`; `history` (0: none): the TAA's colour a still 2 (its encoded 4 x Paper White), its history this.
+Picture TextureOf(std::string_view name, Family family, float history) {
   const auto depth = [](float middle, float bumps) {
     // A slope with bumps and steps (edges for the comparisons and SSDO's occluders).
     return Fill(1024, 1024, [=](float u, float v) {
@@ -215,7 +216,10 @@ Picture TextureOf(std::string_view name, Family family, bool highlight) {
   }
   if (family == Family::TAA) {
     if (name == "_tex0" || name == "_tex1") {
-      if (highlight) return Fill(4, 4, [](float, float) { return std::array<float, 4>{2.f, 2.f, 2.f, 1.f}; });
+      if (history != 0.f) {
+        const float value = (name == "_tex0") ? 2.f : history;
+        return Fill(4, 4, [value](float, float) { return std::array<float, 4>{value, value, value, 1.f}; });
+      }
       const float phase = (name == "_tex0") ? 0.f : 0.4f;
       return Fill(1920, 1080, [phase](float u, float v) {
         return std::array<float, 4>{Wave(u, v, 300.f, 210.f, phase), Wave(u, v, 70.f, 400.f, 1.f + phase), Wave(u, v, 160.f, 90.f, 2.f + phase), 1.f};
@@ -408,7 +412,7 @@ int main(int argc, char** argv) {
       }
     }
 
-    const auto draw = [&](ID3D11PixelShader* shader, const ShaderInjectData& injection, bool highlight, bool blend) {
+    const auto draw = [&](ID3D11PixelShader* shader, const ShaderInjectData& injection, float history, bool blend) {
       std::vector<uint8_t> used = constants;
       for (const uint32_t offset : turned) {
         const float value = blend ? 1.f : 0.f;
@@ -419,9 +423,9 @@ int main(int argc, char** argv) {
       context->ClearState();
       static std::map<std::string, ComPtr<ID3D11ShaderResourceView>> made;
       for (const auto& [slot, name] : textures) {
-        auto& view = made[std::format("{} {} {}", static_cast<int>(test.family), name, highlight)];
+        auto& view = made[std::format("{} {} {}", static_cast<int>(test.family), name, history)];
         if (!view) {
-          const Picture picture = TextureOf(name, test.family, highlight);
+          const Picture picture = TextureOf(name, test.family, history);
           const D3D11_TEXTURE2D_DESC desc = {.Width = picture.width, .Height = picture.height, .MipLevels = 1, .ArraySize = 1,
                                              .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE,
                                              .BindFlags = D3D11_BIND_SHADER_RESOURCE};
@@ -476,8 +480,8 @@ int main(int argc, char** argv) {
     const auto pixel_count = static_cast<double>(size_t{width} * height);
     for (const bool blend : {true, false}) {
       if (!blend && turned.empty()) continue;
-      const auto game_pixels = draw(game_shader.Get(), injection, false, blend);
-      const Difference same = Compare(game_pixels, draw(built_shader.Get(), injection, false, blend));
+      const auto game_pixels = draw(game_shader.Get(), injection, 0.f, blend);
+      const Difference same = Compare(game_pixels, draw(built_shader.Get(), injection, 0.f, blend));
       std::array<float, 2> range = {1.f, 0.f};
       for (const auto& pixel : game_pixels) {
         const auto [low, high] = std::minmax({pixel[0], pixel[1], pixel[2]});
@@ -488,7 +492,7 @@ int main(int argc, char** argv) {
       if (test.family == Family::TONE || test.family == Family::TAA) changed.hdr = 1.f;
       if (test.family == Family::SSDO) changed.ao_method = 2.f;
       if (test.family == Family::MASK) changed.sun_shadow_softness = 1.f;
-      const Difference control = Compare(game_pixels, draw(built_shader.Get(), changed, false, blend));
+      const Difference control = Compare(game_pixels, draw(built_shader.Get(), changed, 0.f, blend));
       std::printf("%-12s %s%s worst %.2g, over 1/255 on %.5f %%, not finite in one %zu; the game's picture %.2f - %.2f; its row on changes %.1f %%\n",
                   test.name, test.hash, turned.empty() ? "" : (blend ? " blended" : " whole"), same.worst, 100.0 * static_cast<double>(same.over) / pixel_count,
                   same.not_finite, range[0], range[1], 100.0 * static_cast<double>(control.over) / pixel_count);
@@ -502,11 +506,15 @@ int main(int argc, char** argv) {
       // The TAA's row changes only what lies above Paper White: the highlight below.
       if (test.family != Family::TAA) CHECK(static_cast<double>(control.over) > 0.01 * pixel_count);
       if (test.family == Family::TAA) {
-        const float cut = draw(game_shader.Get(), injection, true, blend)[size_t{width} * (height / 2)][0];
-        const float kept = draw(built_shader.Get(), changed, true, blend)[size_t{width} * (height / 2)][0];
-        std::printf("%-12s a still highlight of 2 (encoded): the game's %.4f, ours with HDR %.4f\n", test.name, cut, kept);
-        CHECK(cut <= 1.0001f);
-        CHECK(std::abs(kept - 2.f) < 1e-3f);
+        const auto next = [&](ID3D11PixelShader* shader, const ShaderInjectData& settings, float history) {
+          return draw(shader, settings, history, blend)[size_t{width} * (height / 2)][0];
+        };
+        const std::array<float, 2> game_next = {next(game_shader.Get(), injection, 1.f), next(game_shader.Get(), injection, 2.f)};
+        const std::array<float, 2> ours_next = {next(built_shader.Get(), changed, 1.f), next(built_shader.Get(), changed, 2.f)};
+        std::printf("%-12s a still highlight of 2, its history 1 / 2: the game's next %.4f / %.4f, ours with HDR %.4f / %.4f\n", test.name,
+                    game_next[0], game_next[1], ours_next[0], ours_next[1]);
+        CHECK(std::abs(game_next[0] - 1.f) < 1e-4f && game_next[1] < 1.99f);
+        CHECK(std::abs(ours_next[0] - 2.f) < 1e-3f && std::abs(ours_next[1] - 2.f) < 1e-3f);
       }
     }
   }

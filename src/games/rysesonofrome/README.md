@@ -385,11 +385,12 @@ sun. Census of the R0 traces (`tools/nontw/ryse/r0/shadow_readers.py`: the bound
 slots): the sun has three cascades redrawn every frame plus the character's own map (all 8192, R16) and a kept far map
 (drawn only when it moves); the 16384 atlas is the lights' shadow pool (torches, fires), not the sun's, and stays. The
 maps' readers: the mask passes (sunshadow00-04, which the rays already join at the tiled lighting), the hair's blended
-strands (six forward permutations sampling depthMapSampler0 / 1 themselves) and the fog volumes (ps 0x91A72BC2, all four
-maps); everything else (eyes, the hair's first pass, particles) reads the mask. Past the Near Ones leaves out the middle
-cascade (72-80% of the sun's caster draws in the nine traces): near you hair, fog and what is out of view keep the game's
-shadows. All leaves out every map but the kept far one: hair strands and fog volumes lose the sun's shadow, and things
-out of view cast none (the rays see only what is drawn on screen). Under the skip a frame without the rays' shadow draws
+strands (six forward permutations sampling depthMapSampler0 / 1 themselves), the water's fog (ps 0x91A72BC2, one test at
+its surface) and smoke and dust, in their vertex or domain shaders (corrected 2026-12-22: 312 + 44 of them in the packs,
+ten in the traces); the eyes and the hair's first pass read the mask. Past the Near Ones leaves out the middle
+cascade (72-80% of the sun's caster draws in the nine traces): near you hair, smoke, dust, water fog and what is out of
+view keep the game's shadows. All leaves out every map but the kept far one: hair strands, smoke, dust and water fog lose
+the sun's shadow, and things out of view cast none (the rays see only what is drawn on screen). Under the skip a frame without the rays' shadow draws
 the maps again. Test: `test/tw_ryse_shadow_skip` (WARP: the game's five mask passes and the built ones, PCSS too, write
 no shadow on a map cleared to 1, full shadow with a caster).
 **Path-Traced Ambient (Experimental, off; RT/PT keeps it off)** with Attila's two sub-rows (Own Sky Rays, Steady Bounce
@@ -455,7 +456,7 @@ the TW games keep b0 / c10), a triangle in the view collapsed (the G-buffer's dr
 indices a frame (7.5 M in the middle cascade) all streamed out every frame with the row on: its cost is the run's to
 measure. The rest of the shadow pass's PER_FRAME is 0 there: hair strands (0xDF6E8CD1) face the world's origin and bending
 foliage (0xCFE96F1E) stands still. Readers of the maps besides the mask passes (`r0/shadow_readers.txt`): the hair's
-forward strands and the fog volumes (ps 0x91A72BC2); the particles and smoke read the mask. Test (WARP, PASS):
+forward strands, the water's fog (ps 0x91A72BC2), and smoke and dust in their vertex shaders. Test (WARP, PASS):
 `test/tw_ryse_cascade_casters` (the game's 0x7EB6531F / 0x48CE820A through the geometry shaders: 0 of 1536 corners off
 the main view, outside triangles kept bit for bit, the rest collapsed, UV unchanged; CONTROLS: the light's PER_FRAME and
 row 10 put every corner off, the uncollapsed stream fails the rule: 532 corners).
