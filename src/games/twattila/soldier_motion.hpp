@@ -72,8 +72,8 @@ struct GeometryNumbers {
 };
 
 // A draw's records start at a multiple of BLOCK (soldier_past.hlsli SOLDIER_BLOCK); a record's bytes (motion_unit_point.vs) and
-// typed texels; room for the first frame's; a record's number is drawn as a float, exact up to MOST_RECORDS [OURS: blocks, growth
-// and the pages' slots below; NVIDIA's samples own their scene and need none].
+// typed texels; room for the first frame's; a record's number is drawn as a float, exact up to MOST_RECORDS [OURS: blocks, growth,
+// the pages' slots and the meshes' copies below; NVIDIA's samples own their scene and need none].
 constexpr UINT BLOCK = 64;
 constexpr UINT RECORD_BYTES = 64;
 constexpr UINT RECORD_TEXELS = 4;
@@ -292,10 +292,6 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
   return S_OK;
 }
 
-// A soldier's draw as the passes after it read it (the game's mesh read directly, as RTXDI's RasterizedGBuffer.hlsl:109-120
-// reads its geometry): where its records and its triangles are, how the vertices hold their bones, what it is looked for by
-// next frame (soldier_past.hlsli). It holds both buffers until the passes ran. `page` NO_SLOT: its triangles or its bones can not
-// be read (another vertex layout, no list of triangles, no page), its soldiers' motion is not known.
 // The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: on an NVIDIA card whose fast geometry shader can not be
 // had, where SV_PrimitiveID made the game's draw take 2.7 x as long (R-2397), and behind a pixel shader that can not take it].
 enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };
@@ -304,6 +300,10 @@ struct VertexLayout {
   UINT bones = 0;     // B8G8R8A8_UNORM, as the weights
   UINT weights = 0;
 };
+// A soldier's draw as the passes after it read it (the game's mesh read directly, as RTXDI's RasterizedGBuffer.hlsl:109-120
+// reads its geometry): where its records and its triangles are, how the vertices hold their bones, what it is looked for by
+// next frame (soldier_past.hlsli). It holds both buffers until the passes ran. `page` NO_SLOT: its triangles or its bones can not
+// be read (another vertex layout, no list of triangles, no page), its soldiers' motion is not known.
 struct Draw {
   UINT first_record = 0;
   UINT records = 0;

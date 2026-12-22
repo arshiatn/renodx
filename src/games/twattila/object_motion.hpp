@@ -2396,7 +2396,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         soldier_draw.page_width = soldiers.pages.desc.Width;
       }
       if (meshes_copied == 0 && soldiers.meshes_copied != 0) {
-        renodx::utils::log::i("[Total War] Object motion: a soldiers' mesh the passes can not read, copied at its draw.");
+        renodx::utils::log::i("[Total War] Object motion: a soldiers' mesh the passes can not read, copied once a frame.");
       }
       if (soldiers.pages.grown != pages_grown) {
         renodx::utils::log::i("[Total War] Object motion: room for ", soldiers.pages.free_from.size(), " copies of the soldiers' bone pages now.");
@@ -2452,6 +2452,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
                                           soldier_draw.base_vertex, row_offset, row_stride, arguments.first_instance, elements));
       }
     }
+    // The passes then know no motion for it, nor for a draw without room for its records (above) [OURS: NVIDIA gives every visible
+    // object its own (DLSS PG p68 d); without its mesh, its bones or memory there is nothing to make it from. Said once].
     if (soldier_draw.page == soldier_motion::NO_SLOT) {
       SayFallback(Fallback::SOLDIER_MESH, "a soldiers' draw whose mesh or bones can not be read, its motion not known", result);
     }
@@ -2608,6 +2610,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     shaders_changed = true;
     native->VSSetShader(objects.record_shaders[index].Get(), nullptr, 0);
     native->GSSetShader(objects.record_outputs[index].Get(), nullptr, 0);
+    // A soldier's draw leaves the pixel shader bound: the record's geometry shader has no rasterized stream, so none runs.
     if (!numbered) {
       native->PSSetShader(nullptr, nullptr, 0);
     }
