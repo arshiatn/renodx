@@ -6902,8 +6902,11 @@ class RtScene12 {
         }();
         std::tie(pt_frame.arm, pt_frame.decorrelation_factor) = pt_arm;
         static const bool pt_probe = GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", nullptr, 0) != 0;
+        // RENODX_TW_TEST_PT_MODULE=1 (tests only): it runs without that sky light.
+        static const bool pt_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_MODULE", nullptr, 0) != 0;
 #else
         constexpr bool pt_probe = false;
+        constexpr bool pt_sky = false;
 #endif
         bool pt_module = false;
         if (!reflections) {
@@ -6920,6 +6923,9 @@ class RtScene12 {
                    {light_count != 0 && (lights_asked >= 2u || (lights_asked == 1u && lights_dark_frame_ == frame)), " lights"},
                    {pt_probe, " probe"},
                    {test_rows, " rows"},
+                   // The sky's light on what the camera sees is the direct light's in NVIDIA's split (spec:rtxdi@fdbd9b3:Samples/FullSample/
+                   // Source/UserInterface.cpp:359-360), and no direct light here brings it yet (R-1942): the frame would lack it.
+                   {!pt_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0, " no sky light"},
                    {!pt_formats_, " formats"}}) {
             if (off) {
               words += word;
