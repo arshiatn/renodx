@@ -38,6 +38,20 @@
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
 
+## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
+
+- Changed: the path-traced light bounce at Half and Quarter is now worked out at every pixel's own surface direction, as
+  NVIDIA asks for it: more of the fine shape stays.
+- Changed: NRD now knows the true surface directions of walls, ground and soldiers for the ambient occlusion, the sun's
+  shadows and the light bounce. Until now it guessed them from the depth.
+- New: **Ray-Traced AO NVIDIA Reach**, on by default: ambient occlusion rays go as far as NVIDIA's (3 m plus a tenth of
+  the distance). Off: the Range row, which is greyed while it is on.
+- Changed: **Grass Shadow Fix (Experimental)** is off by default: soft grass shadow edges as NVIDIA makes them, slower.
+  A saved value stays.
+- The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.
+
 ## Dev, skin (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** and the ray-traced and path-traced light bounce took part of the soldiers' skin for water.

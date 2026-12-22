@@ -146,6 +146,7 @@ constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
 // asks for none of the unified mode: its helper would run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = false;
+static_assert(!RT_UNIFIED_PATHS || VERSION > 40, "ReSTIR PT needs a VERSION of its own: a v40 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
