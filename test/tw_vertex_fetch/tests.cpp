@@ -3,18 +3,23 @@
  * SPDX-License-Identifier: MIT
  *
  * The soldiers' vertex shaders that load their inputs themselves (R-2603, vertex_fetch.hpp's FetchInputs) against the game's own compiled ones, on the card:
- * its 8 soldier vertex shaders, or the TDD mod's 8, over the same buffers as the game's: vertices of 28 and 32 bytes, a dynamic buffer of rows of 120 bytes
- * written while drawing, both bound at an offset. Made-up soldiers and the recorded ones (scene2.bin: the meshes and places of a traced heavy battle; its meshes
- * have 28 bytes a vertex, the 32 byte ones get their extra input from the normal). The two numbers come from the stream (NUMBER_LAYOUT, PlaceNumbers).
+ * its 8 soldier vertex shaders, or the TDD mod's 8, over the same buffers as the game's: vertices of 28 and 32 bytes in ONE buffer, a dynamic buffer of rows of
+ * 120 bytes written while drawing, both bound between two vertices or rows, as most of the game's draws. Made-up soldiers and the recorded ones (scene2.bin:
+ * the meshes and places of a traced heavy battle; its meshes have 28 bytes a vertex, the 32 byte ones get their extra input from the normal), and the places of
+ * every soldier draw of five recorded battles (recorded_draws.py). The two numbers come from the stream (NUMBER_LAYOUT, PlaceNumbers).
  *
  * Bars, written before the first run:
  * - B-BYTES: each of the 8 patched, whole and in every combination R-2397 makes of it; the game's instructions unchanged but for the inputs' registers.
- * - B-OUT: every output of the vertex shader (stream output, 4096 made-up vertices of random bits x 64 rows, then every recorded mesh x 2 soldiers): 0 words differ.
+ * - B-OUT: every output of the vertex shader (stream output, 4096 made-up vertices of random bits, without NaN and infinity, x 64 rows, then every recorded mesh
+ *   x 2 soldiers): 0 words differ.
+ * - B-REAL: of the recorded battles' soldier draws all whose inputs come from slots 0 and 1 go our way (100 %), and with each draw's own buffers' sizes, offsets,
+ *   strides and number of rows 0 words of the outputs differ; with the offsets rounded down to whole vertices and rows every batch differs.
  * - B-PIC: every pattern of parts x every pixel shader that fits: "whole" (the game's shader patched), "trim" (TrimOutputs, patched), "vertex" (both
  *   numbers, patched), "explicit" (the record, patched, NVIDIA's fast geometry shader behind it): 0 pixels differ in targets, depth and stencil, and the
  *   numbers are right (tw_soldier_numbers' bars). "recorded": every recorded mesh the same, at least 95 % of these draws with a pixel to show.
- * - B-BACK: a draw of the game's own behind one of ours, its layout and slot 15 (the buffer of zeros the 64-bit game keeps there) put back: 0 pixels.
- * - B-WAY: an offset between two vertices, one between two rows, a first instance: PlaceNumbers refuses, the draw goes the game's way, 0 pixels.
+ * - B-BACK: a draw of the game's own behind one of ours, its layout put back (it reads slot 15 too, the buffer of zeros the 64-bit game keeps there): 0 pixels.
+ * - B-RING: the rows thrown away, or written on between two draws, with our view of them bound all the while: 0 pixels; the second write left out must show.
+ * - B-WAY: an offset between two vertices, one between two rows (most of the game's draws): ours, 0 pixels; a first instance: PlaceNumbers refuses, 0 pixels.
  * - B-FAULT: each planted fault changes the picture of each of the 8.
  */
 
@@ -35,10 +40,12 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -59,6 +66,8 @@ constexpr UINT ROW_FLOATS = 30;
 constexpr UINT ROW_BYTES = ROW_FLOATS * 4;
 constexpr UINT SKIPPED_ROWS = 700;      // before the draws' rows: the buffer's offset
 constexpr UINT SKIPPED_VERTICES = 300;  // the same for the vertices
+constexpr UINT PACKING = 32;            // the game begins its meshes of either stride at multiples of 32 bytes, its rows at multiples of 8
+constexpr UINT ROW_PLACE = 16;
 constexpr UINT TARGETS = 5;
 constexpr UINT DRAWN = 0x55;
 constexpr uint32_t FIRST_RECORD = 100032;
@@ -175,6 +184,23 @@ struct Counts {
   std::array<uint32_t, 4> unused = {};
 };
 
+// A recorded draw (recorded_draws.py).
+struct PlacedDraw {
+  uint32_t recording = 0;
+  uint32_t shader = 0;
+  uint32_t vertex_buffer = 0;
+  uint32_t vertex_offset = 0;
+  uint32_t vertex_stride = 0;
+  uint32_t row_buffer = 0;
+  uint32_t row_offset = 0;
+  uint32_t row_stride = 0;
+  uint32_t indices = 0;
+  uint32_t instances = 0;
+  int32_t base_vertex = 0;
+  uint32_t first_instance = 0;
+};
+static_assert(sizeof(PlacedDraw) == 48);
+
 // What the stream outputs of two draws have (STREAM_COMPARE).
 struct StreamCounts {
   uint32_t different = 0;
@@ -192,7 +218,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= words) return;
   const uint a = game[id.x];
   const uint b = ours[id.x];
-  if (a != 0) counts.InterlockedAdd(row * 16 + 4, 1);
+  if (a != 0 && a != 0xDEADBEEF) counts.InterlockedAdd(row * 16 + 4, 1);
   if (a == b) return;
   counts.InterlockedAdd(row * 16, 1);
   counts.InterlockedMax(row * 16 + 8, (uint)abs((int)a - (int)b));
@@ -260,7 +286,7 @@ uint32_t Bgra(float x, float y, float z, float w) {
 
 }  // namespace
 
-// tests.exe <shaders.bin> <tw_soldier_numbers' folder> <scene2.bin> <parts, comma separated: bytes,out,pictures,recorded,back,way,faults> [pairs=N] [pixels=N] [export=folder] [debug]
+// tests.exe <shaders.bin> <tw_soldier_numbers' folder> <scene2.bin> <parts, comma separated: bytes,out,real,pictures,recorded,back,ring,way,faults> [draws=recorded_draws.bin] [pairs=N] [pixels=N] [export=folder] [debug]
 int main(int argc, char** argv) {
   if (argc < 5) return 3;
   const std::string folder = argv[2];
@@ -269,12 +295,14 @@ int main(int argc, char** argv) {
   size_t most_pairs = SIZE_MAX;
   size_t most_pixel_shaders = SIZE_MAX;
   std::string export_folder;  // the patched shaders as files, whole and with the record, for the timing of the recorded frame
+  std::string draws_file;
   bool debug = false;
   for (int argument = 5; argument < argc; ++argument) {
     const std::string text = argv[argument];
     if (text.starts_with("pairs=")) most_pairs = std::stoul(text.substr(6));
     if (text.starts_with("pixels=")) most_pixel_shaders = std::stoul(text.substr(7));
     if (text.starts_with("export=")) export_folder = text.substr(7);
+    if (text.starts_with("draws=")) draws_file = text.substr(6);
     debug = debug || text == "debug";
   }
   int failures = 0;
@@ -375,24 +403,21 @@ int main(int argc, char** argv) {
             && vertex_fetch::FetchInputs({}, elements[kind], STRIDES[kind], ROW_BYTES).empty(),
         "refused: a pixel shader, a shader that loads its inputs already, no bytes");
     const auto places = [](const vertex_fetch::Draw& draw, UINT numbers) { return vertex_fetch::PlaceNumbers(draw, numbers); };
-    constexpr vertex_fetch::Draw DRAW = {.vertex_offset = 280, .vertex_stride = 28, .base_vertex = -4, .row_offset = 1200, .row_stride = 120, .instances = 7};
+    constexpr vertex_fetch::Draw DRAW = {.vertex_offset = 5938944, .vertex_stride = 28, .base_vertex = -4, .row_offset = 2784};  // offsets of a recorded draw
     vertex_fetch::Draw draw = DRAW;
-    say(places(draw, 17) == std::array<UINT, 2>{24, 40} && !places(draw, 16), "places: vertex 10 - 4 and row 10, the last number needed the buffer's last");
-    draw.vertex_offset = 284;
-    bool none = !places(draw, 1000);
+    say(places(draw, 1484709) == std::array<UINT, 2>{5938944 - 112, 2784} && !places(draw, 1484708), "places: a recorded draw's, four vertices back, the last number needed the buffer's last");
+    draw.vertex_offset += 2;
+    bool none = !places(draw, 2000000);
     draw = DRAW;
-    draw.row_offset = 1204;
-    none = none && !places(draw, 1000);
+    draw.row_offset += 2;
+    none = none && !places(draw, 2000000);
     draw = DRAW;
     draw.first_instance = 5;
-    none = none && !places(draw, 1000);
+    none = none && !places(draw, 2000000);
     draw = DRAW;
-    draw.base_vertex = -11;
-    none = none && !places(draw, 1000);
-    draw = DRAW;
-    draw.vertex_stride = 0;
-    none = none && !places(draw, 1000);
-    say(none, "places: none for an offset between two vertices or two rows, a first instance, a vertex before the buffer, no stride");
+    draw.base_vertex = -212106;
+    none = none && !places(draw, 2000000);
+    say(none, "places: none for an offset that is no multiple of four, a first instance, a vertex before the buffer");
   }
   if (wanted == ",bytes,") return (failures == 0 ? 0 : 1);
 
@@ -408,7 +433,7 @@ int main(int argc, char** argv) {
   Require(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options)), "the device's options");
   say(options.MapNoOverwriteOnDynamicBufferSRV != FALSE, "the card lets a dynamic buffer that shaders read be written on (MapNoOverwriteOnDynamicBufferSRV)");
 
-  // The vertices, each kind in one buffer: some never drawn (the binding's offset), two balls of 320 triangles, one of them with a base vertex and one with
+  // The vertices, both kinds in one buffer, each kind: some never drawn (the binding's offset), two balls of 320 triangles, one of them with a base vertex and one with
   // indices from 30,000 on, then random bits, then the recorded meshes.
   constexpr UINT AROUND = 16;
   constexpr UINT ALONG = 10;
@@ -494,11 +519,11 @@ int main(int argc, char** argv) {
     }
   }
   const size_t vertex_count = vertices.size();
-  std::array<std::vector<uint8_t>, 2> vertex_bytes;
+  const std::array<UINT, 2> vertex_places = {SKIPPED_VERTICES * PACKING, ((SKIPPED_VERTICES * PACKING) + (static_cast<UINT>(vertex_count) * STRIDES[0]) + (2 * PACKING)) / PACKING * PACKING};  // the first between two of 28 bytes
+  std::vector<uint8_t> vertex_bytes(vertex_places[1] + (vertex_count * STRIDES[1]), 0xA7);
   for (size_t kind = 0; kind < 2; ++kind) {
-    vertex_bytes[kind].resize((SKIPPED_VERTICES + vertex_count) * STRIDES[kind], 0xA7);
     for (size_t vertex = 0; vertex < vertex_count; ++vertex) {
-      uint8_t* to = &vertex_bytes[kind][(SKIPPED_VERTICES + vertex) * STRIDES[kind]];
+      uint8_t* to = &vertex_bytes[vertex_places[kind] + (vertex * STRIDES[kind])];
       const auto* from = reinterpret_cast<const uint8_t*>(&vertices[vertex]);
       if (kind == 0) {
         std::memcpy(to, from, STRIDES[0]);
@@ -511,15 +536,14 @@ int main(int argc, char** argv) {
     }
   }
   constexpr UINT READ = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
-  std::array<ComPtr<ID3D11Buffer>, 2> vertex_buffers;
-  std::array<std::array<ComPtr<ID3D11ShaderResourceView>, 2>, 2> vertex_views;  // raw, bytes
-  for (size_t kind = 0; kind < 2; ++kind) {
-    const auto size = static_cast<UINT>(vertex_bytes[kind].size());
-    vertex_buffers[kind] = MakeBuffer(vertex_bytes[kind].data(), size, READ, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
-    vertex_views[kind] = {MakeBufferView(vertex_buffers[kind].Get(), DXGI_FORMAT_R32_TYPELESS, 0, size / 4, true), MakeBufferView(vertex_buffers[kind].Get(), DXGI_FORMAT_R8G8B8A8_UNORM, 0, size / 4)};
-  }
+  const auto make_vertex_views = [](ID3D11Buffer* buffer, UINT size) {  // raw, bytes
+    return std::array{MakeBufferView(buffer, DXGI_FORMAT_R32_TYPELESS, 0, size / 4, true), MakeBufferView(buffer, DXGI_FORMAT_R8G8B8A8_UNORM, 0, size / 4)};
+  };
+  const auto vertex_buffer = MakeBuffer(vertex_bytes.data(), static_cast<UINT>(vertex_bytes.size()), READ, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
+  const auto vertex_views = make_vertex_views(vertex_buffer.Get(), static_cast<UINT>(vertex_bytes.size()));
   const auto index_buffer = MakeBuffer(indices.data(), static_cast<UINT>(indices.size() * 2), D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE);
-  std::vector<uint32_t> numbers(std::max<size_t>(SKIPPED_VERTICES + vertex_count, 4096));
+  constexpr UINT GAME_BUFFER_BYTES = 10485760;  // the game's buffers of vertices
+  std::vector<uint32_t> numbers(std::max<size_t>(vertex_bytes.size(), GAME_BUFFER_BYTES) / 4);  // more than the rows' bytes / 4
   for (size_t number = 0; number < numbers.size(); ++number) numbers[number] = static_cast<uint32_t>(number);
   const auto number_buffer = MakeBuffer(numbers.data(), static_cast<UINT>(numbers.size() * 4), D3D11_BIND_VERTEX_BUFFER, 0, D3D11_USAGE_IMMUTABLE);
   const auto every_vertex = MakeBuffer(numbers.data(), static_cast<UINT>(numbers.size() * 4), D3D11_BIND_INDEX_BUFFER, 0, D3D11_USAGE_IMMUTABLE);
@@ -564,17 +588,17 @@ int main(int argc, char** argv) {
   }
   std::array<ComPtr<ID3D11Buffer>, 2> row_buffers;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> row_views;
-  const auto row_bytes = static_cast<UINT>(row_count * ROW_BYTES);
-  const auto write_rows = [&](size_t fill, size_t first, size_t count, D3D11_MAP how) {
+  const auto row_bytes = static_cast<UINT>(ROW_PLACE + (row_count * ROW_BYTES));
+  const auto write_rows = [&](size_t buffer, size_t fill, size_t first, size_t count, D3D11_MAP how) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    Require(context->Map(row_buffers[fill].Get(), 0, how, 0, &mapped), "the rows mapped");
-    std::memcpy(static_cast<uint8_t*>(mapped.pData) + (first * ROW_BYTES), &rows_data[fill][first * ROW_FLOATS], count * ROW_BYTES);
-    context->Unmap(row_buffers[fill].Get(), 0);
+    Require(context->Map(row_buffers[buffer].Get(), 0, how, 0, &mapped), "the rows mapped");
+    std::memcpy(static_cast<uint8_t*>(mapped.pData) + ROW_PLACE + (first * ROW_BYTES), &rows_data[fill][first * ROW_FLOATS], count * ROW_BYTES);
+    context->Unmap(row_buffers[buffer].Get(), 0);
   };
   for (size_t fill = 0; fill < 2; ++fill) {
     row_buffers[fill] = MakeBuffer(nullptr, row_bytes, READ, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, D3D11_USAGE_DYNAMIC);
     row_views[fill] = MakeBufferView(row_buffers[fill].Get(), DXGI_FORMAT_R32_TYPELESS, 0, row_bytes / 4, true);
-    write_rows(fill, 0, row_count, D3D11_MAP_WRITE_DISCARD);
+    write_rows(fill, fill, 0, row_count, D3D11_MAP_WRITE_DISCARD);
   }
 
   // Constants, textures and states as tw_soldier_numbers has them.
@@ -703,24 +727,25 @@ int main(int argc, char** argv) {
     INT number_error = 0;              // the first vertex and the first row this many too far
     INT row_error = 0;
     size_t fill = 0;                   // the rows our shader sees
-    bool forced = false;               // PlaceNumbers' refusal not heeded: the offsets rounded down
+    bool forced = false;               // the shifted offset rounded down to a whole vertex or row, a first instance not told
   };
   size_t refusals = 0;
+  bool rows_bound = false;  // the first rows' view stays bound while they are thrown away and written, as the game's will be
   // Binds it as the game does, and ours over that. False: refused, the game's shader has to draw.
   const auto bind = [&](const Source& source) {
     context->IASetInputLayout((source.lacking ? lacking_layouts : game_layouts)[source.kind].Get());
     const UINT vertex_stride = STRIDES[source.kind];
-    const std::array<ID3D11Buffer*, 2> buffers = {vertex_buffers[source.kind].Get(), row_buffers[0].Get()};
+    const std::array<ID3D11Buffer*, 2> buffers = {vertex_buffer.Get(), row_buffers[0].Get()};
     const std::array<UINT, 2> strides = {vertex_stride, ROW_BYTES};
-    const std::array<UINT, 2> offsets = {(SKIPPED_VERTICES * vertex_stride) + source.vertex_shift, (source.first_row * ROW_BYTES) + source.row_shift};
+    const std::array<UINT, 2> offsets = {vertex_places[source.kind] + source.vertex_shift, ROW_PLACE + (source.first_row * ROW_BYTES) + source.row_shift};
     context->IASetVertexBuffers(0, 2, buffers.data(), strides.data(), offsets.data());
     constexpr UINT NONE = 0;
     context->IASetVertexBuffers(15, 1, zeros.GetAddressOf(), &NONE, &NONE);
     if (!source.ours) return false;
-    vertex_fetch::Draw draw = {.vertex_offset = offsets[0], .vertex_stride = vertex_stride, .base_vertex = source.base_vertex, .row_offset = offsets[1], .row_stride = ROW_BYTES, .instances = source.instances, .first_instance = source.first_instance};
+    vertex_fetch::Draw draw = {.vertex_offset = offsets[0], .vertex_stride = vertex_stride, .base_vertex = source.base_vertex, .row_offset = offsets[1], .first_instance = source.first_instance};
     if (source.forced) {
-      draw.vertex_offset -= draw.vertex_offset % vertex_stride;
-      draw.row_offset -= draw.row_offset % ROW_BYTES;
+      if (source.vertex_shift != 0) draw.vertex_offset -= draw.vertex_offset % vertex_stride;
+      if (source.row_shift != 0) draw.row_offset -= draw.row_offset % ROW_BYTES;
       draw.first_instance = 0;
     }
     auto numbers_at = vertex_fetch::PlaceNumbers(draw, static_cast<UINT>(numbers.size()));
@@ -728,14 +753,14 @@ int main(int argc, char** argv) {
       ++refusals;
       return false;
     }
-    (*numbers_at)[0] += static_cast<UINT>(source.number_error * 4);
-    (*numbers_at)[1] += static_cast<UINT>(source.row_error * 4);
+    (*numbers_at)[0] += static_cast<UINT>(source.number_error * static_cast<INT>(vertex_stride));
+    (*numbers_at)[1] += static_cast<UINT>(source.row_error * static_cast<INT>(ROW_BYTES));
     const std::array<ID3D11Buffer*, 2> streams = {number_buffer.Get(), number_buffer.Get()};
     constexpr std::array<UINT, 2> NUMBER_STRIDES = {vertex_fetch::NUMBER_BYTES, vertex_fetch::NUMBER_BYTES};
     context->IASetVertexBuffers(vertex_fetch::FIRST_VERTEX_SLOT, 2, streams.data(), NUMBER_STRIDES.data(), numbers_at->data());
     context->IASetInputLayout(number_layout.Get());
-    const std::array<ID3D11ShaderResourceView*, 3> views = {vertex_views[source.kind][0].Get(), vertex_views[source.kind][1].Get(), row_views[source.fill].Get()};
-    context->VSSetShaderResources(vertex_fetch::RAW_VERTICES, 3, views.data());
+    const std::array<ID3D11ShaderResourceView*, 3> views = {vertex_views[0].Get(), vertex_views[1].Get(), row_views[source.fill].Get()};
+    context->VSSetShaderResources(vertex_fetch::RAW_VERTICES, (rows_bound && source.fill == 0 ? 2 : 3), views.data());
     return true;
   };
   const auto bind_vertex_stage = [&] {
@@ -753,10 +778,10 @@ int main(int argc, char** argv) {
   };
 
   const ULONGLONG start = GetTickCount64();
-  if (wants("out")) {
-    // B-OUT: each vertex once as a point, in order, for each instance.
+  if (wants("out") || wants("real")) {
+    // Each vertex once as a point, in order, for each instance.
     ComPtr<ID3D11UnorderedAccessView> counts_view;
-    std::vector<StreamCounts> counts(4096);
+    std::vector<StreamCounts> counts(8192);
     const auto counts_buffer = make_counts(counts.data(), static_cast<UINT>(counts.size() * sizeof(StreamCounts)), &counts_view);
     const std::vector<uint32_t> poison(STREAM_BYTES / 4, 0xDEADBEEF);
     const auto poison_buffer = MakeBuffer(poison.data(), STREAM_BYTES, D3D11_BIND_SHADER_RESOURCE);
@@ -773,61 +798,74 @@ int main(int argc, char** argv) {
       uint64_t words = 0;
     };
     std::vector<StreamRow> stream_rows;
-    constexpr std::array<const char*, 4> ARMS = {"out, made-up", "out, recorded", "out, both numbers, made-up", "CONTROL out, the byte order turned round"};
-    for (size_t vertex = 0; vertex < shaders.vertex.size(); ++vertex) {
+    constexpr size_t FIRST_REAL_ARM = 4;
+    constexpr std::array<const char*, 6> ARMS = {"out, made-up", "out, recorded", "out, both numbers, made-up", "CONTROL out, the byte order turned round", "real, batches", "CONTROL real, offsets rounded down to whole vertices and rows, batches"};
+    // `code`, a form of the vertex shader `vertex`, with all of the game's outputs recorded.
+    struct Stage {
+      ComPtr<ID3D11VertexShader> shader;
+      ComPtr<ID3D11GeometryShader> recorder;
+      UINT words = 0;  // a vertex
+    };
+    const auto make_stage = [&](size_t vertex, const Bytes& code) {
+      Stage stage = {.shader = make_vertex(code)};
+      const auto outputs = Signature(shaders.vertex[vertex].code, "OSGN");
+      std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
+      for (const auto& output : outputs) {
+        const auto parts = static_cast<BYTE>(std::popcount(output.mask));
+        entries.push_back({.SemanticName = output.name.c_str(), .SemanticIndex = output.index, .StartComponent = 0, .ComponentCount = parts});
+        stage.words += parts;
+        if (output.mask != (((1u << parts) - 1) << std::countr_zero(output.mask))) Require(E_UNEXPECTED, "an output with a gap");
+      }
+      const UINT stride = stage.words * 4;
+      Require(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), static_cast<UINT>(entries.size()), &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, stage.recorder.GetAddressOf()), "a stream output");
+      return stage;
+    };
+    const auto begin_stream = [&](size_t side, const Stage& stage) {
+      context->CopyResource(streams[side].Get(), poison_buffer.Get());
+      context->ClearState();
+      bind_vertex_stage();
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+      context->IASetIndexBuffer(every_vertex.Get(), DXGI_FORMAT_R32_UINT, 0);
+      context->VSSetShader(stage.shader.Get(), nullptr, 0);
+      context->GSSetShader(stage.recorder.Get(), nullptr, 0);
+      constexpr UINT FROM_START = 0;
+      context->SOSetTargets(1, streams[side].GetAddressOf(), &FROM_START);
+    };
+    const auto compare_sides = [&](const StreamRow& row) {
+      if (stream_rows.size() >= counts.size()) Require(E_BOUNDS, "the outputs' rows");
+      context->SOSetTargets(0, nullptr, nullptr);
+      const std::array<uint32_t, 4> values = {static_cast<uint32_t>(stream_rows.size()), static_cast<uint32_t>(row.words)};
+      context->UpdateSubresource(compare_constants.Get(), 0, nullptr, values.data(), 0, 0);
+      const std::array<ID3D11ShaderResourceView*, 2> views = {stream_views[0].Get(), stream_views[1].Get()};
+      context->CSSetShader(compare_streams.Get(), nullptr, 0);
+      context->CSSetConstantBuffers(0, 1, compare_constants.GetAddressOf());
+      context->CSSetShaderResources(0, 2, views.data());
+      context->CSSetUnorderedAccessViews(0, 1, counts_view.GetAddressOf(), nullptr);
+      context->Dispatch(static_cast<UINT>((row.words + 255) / 256), 1, 1);
+      context->ClearState();
+      context->Flush();
+      stream_rows.push_back(row);
+    };
+    for (size_t vertex = 0; wants("out") && vertex < shaders.vertex.size(); ++vertex) {
       const Bytes& game = shaders.vertex[vertex].code;
       auto turned = elements[kind_of[vertex]];
       for (auto& element : turned) {
         if (element.Format == DXGI_FORMAT_B8G8R8A8_UNORM) element.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
       }
       const std::array<Bytes, 4> codes = {game, fetch(vertex, game), fetch(vertex, dxbc::AddDrawNumbers(game, true)), vertex_fetch::FetchInputs(game, turned, STRIDES[kind_of[vertex]], ROW_BYTES)};
-      std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
-      const auto outputs = Signature(game, "OSGN");
-      UINT words = 0;
-      for (const auto& output : outputs) {
-        const auto first = static_cast<BYTE>(std::countr_zero(output.mask));
-        const auto parts = static_cast<BYTE>(std::popcount(output.mask));
-        entries.push_back({.SemanticName = output.name.c_str(), .SemanticIndex = output.index, .StartComponent = 0, .ComponentCount = parts});
-        words += parts;
-        if (output.mask != (((1u << parts) - 1) << first)) return 3;
-      }
-      const UINT stream_stride = words * 4;
-      std::array<ComPtr<ID3D11GeometryShader>, 4> recorders;
-      std::array<ComPtr<ID3D11VertexShader>, 4> vertex_shaders;
-      for (size_t code = 0; code < codes.size(); ++code) {
-        vertex_shaders[code] = make_vertex(codes[code]);
-        Require(device->CreateGeometryShaderWithStreamOutput(codes[code].data(), codes[code].size(), entries.data(), static_cast<UINT>(entries.size()), &stream_stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, recorders[code].GetAddressOf()),
-                "a stream output");
-      }
+      std::array<Stage, 4> stages;
+      for (size_t code = 0; code < codes.size(); ++code) stages[code] = make_stage(vertex, codes[code]);
+      const UINT stream_stride = stages[0].words * 4;
       const auto stream = [&](size_t side, size_t code, const Source& source, UINT vertex_total) {
-        context->CopyResource(streams[side].Get(), poison_buffer.Get());
-        context->ClearState();
-        bind_vertex_stage();
+        begin_stream(side, stages[code]);
         bind(source);
-        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-        context->IASetIndexBuffer(every_vertex.Get(), DXGI_FORMAT_R32_UINT, 0);
-        context->VSSetShader(vertex_shaders[code].Get(), nullptr, 0);
-        context->GSSetShader(recorders[code].Get(), nullptr, 0);
-        constexpr UINT FROM_START = 0;
-        context->SOSetTargets(1, streams[side].GetAddressOf(), &FROM_START);
         context->DrawIndexedInstanced(vertex_total, source.instances, 0, source.base_vertex, 0);
         context->SOSetTargets(0, nullptr, nullptr);
       };
       const auto compare_with = [&](size_t arm, size_t code, Source source, UINT vertex_total, const std::string& name) {
         source.ours = true;
         stream(1, code, source, vertex_total);
-        const uint64_t total = uint64_t{vertex_total} * source.instances * words;
-        const std::array<uint32_t, 4> values = {static_cast<uint32_t>(stream_rows.size()), static_cast<uint32_t>(total)};
-        context->UpdateSubresource(compare_constants.Get(), 0, nullptr, values.data(), 0, 0);
-        const std::array<ID3D11ShaderResourceView*, 2> views = {stream_views[0].Get(), stream_views[1].Get()};
-        context->CSSetShader(compare_streams.Get(), nullptr, 0);
-        context->CSSetConstantBuffers(0, 1, compare_constants.GetAddressOf());
-        context->CSSetShaderResources(0, 2, views.data());
-        context->CSSetUnorderedAccessViews(0, 1, counts_view.GetAddressOf(), nullptr);
-        context->Dispatch(static_cast<UINT>((total + 255) / 256), 1, 1);
-        context->ClearState();
-        context->Flush();
-        stream_rows.push_back({.arm = arm, .vertex = vertex, .name = name, .words = total});
+        compare_sides({.arm = arm, .vertex = vertex, .name = name, .words = uint64_t{vertex_total} * source.instances * stages[0].words});
       };
       Source source = {.kind = kind_of[vertex], .first_row = RANDOM_FIRST, .instances = RANDOM_ROWS / 2, .base_vertex = RANDOM_BASE};
       for (const UINT first : {0u, RANDOM_ROWS / 2}) {
@@ -846,11 +884,183 @@ int main(int argc, char** argv) {
         stream(0, 0, source, recorded[mesh].vertex_count);
         compare_with(1, 1, source, recorded[mesh].vertex_count, shaders.vertex[vertex].name + " mesh " + std::to_string(mesh));
       }
-      if (stream_rows.size() + recorded.size() + 8 > counts.size() && vertex + 1 < shaders.vertex.size()) return 3;
       if (lost("the outputs of " + shaders.vertex[vertex].name)) return 4;
+    }
+    if (wants("real")) {
+      std::ifstream file(draws_file, std::ios::binary);
+      const Bytes data((std::istreambuf_iterator<char>(file)), {});
+      std::array<uint32_t, 2> head = {};
+      if (data.size() >= sizeof(head)) std::memcpy(head.data(), data.data(), sizeof(head));
+      if (head[0] != 0x2603 || head[1] == 0 || data.size() != sizeof(head) + (size_t{head[1]} * sizeof(PlacedDraw))) {
+        std::printf("FAIL the recorded draws (%s) are missing or short\n", draws_file.c_str());
+        return 3;
+      }
+      std::vector<PlacedDraw> draws(head[1]);
+      std::memcpy(draws.data(), data.data() + sizeof(head), draws.size() * sizeof(PlacedDraw));
+      constexpr UINT GAME_ROW_BYTES = 8388480;  // the game's buffers of rows: 69,904
+      constexpr UINT MOST_VERTICES = 512;
+      constexpr UINT ROWS_UNIT = 8;
+
+      // Which way they go, with as many numbers as the add-on will have for buffers of this size.
+      std::vector<std::array<UINT, 2>> numbers_at;
+      std::vector<std::array<UINT, 2>> rounded_at;
+      size_t whole = 0;
+      for (const PlacedDraw& draw : draws) {
+        vertex_fetch::Draw place = {.vertex_offset = draw.vertex_offset, .vertex_stride = draw.vertex_stride, .base_vertex = draw.base_vertex, .row_offset = draw.row_offset, .first_instance = draw.first_instance};
+        const auto placed = vertex_fetch::PlaceNumbers(place, GAME_BUFFER_BYTES / 4);
+        if (!placed || (draw.vertex_stride != STRIDES[0] && draw.vertex_stride != STRIDES[1]) || draw.row_stride != ROW_BYTES) continue;
+        place.vertex_offset -= place.vertex_offset % place.vertex_stride;
+        place.row_offset -= place.row_offset % ROW_BYTES;
+        numbers_at.push_back(*placed);
+        rounded_at.push_back(vertex_fetch::PlaceNumbers(place, GAME_BUFFER_BYTES / 4).value());
+        whole += (numbers_at.back() == rounded_at.back() ? 1 : 0);
+      }
+      say(numbers_at.size() == draws.size(), "real: " + std::to_string(numbers_at.size()) + " of " + std::to_string(draws.size()) + " recorded soldier draws go our way (" + std::to_string(whole) + " of them begin at a whole vertex and row)");
+      if (numbers_at.size() != draws.size()) return 1;
+
+      // The recording's own shader; a list without it takes its shaders of that stride in turn.
+      std::vector<size_t> shader_of;
+      for (size_t index = 0; index < draws.size(); ++index) {
+        const size_t kind = (draws[index].vertex_stride == STRIDES[1] ? 1 : 0);
+        std::vector<size_t> fitting;
+        for (size_t vertex = 0; vertex < shaders.vertex.size(); ++vertex) {
+          if (kind_of[vertex] == kind) fitting.push_back(vertex);
+        }
+        const auto own = std::ranges::find_if(fitting, [&](size_t vertex) { return std::stoul(shaders.vertex[vertex].name, nullptr, 16) == draws[index].shader; });
+        shader_of.push_back(own != fitting.end() ? *own : fitting[index % fitting.size()]);
+      }
+      std::vector<size_t> order(draws.size());
+      for (size_t index = 0; index < order.size(); ++index) order[index] = index;
+      std::ranges::stable_sort(order, {}, [&](size_t index) { return std::tuple(draws[index].recording, draws[index].vertex_buffer, shader_of[index]); });
+
+      std::vector<std::array<Stage, 2>> stages;
+      for (size_t vertex = 0; vertex < shaders.vertex.size(); ++vertex) stages.push_back({make_stage(vertex, shaders.vertex[vertex].code), make_stage(vertex, fetch(vertex, shaders.vertex[vertex].code))});
+      const auto pool = MakeBuffer(nullptr, GAME_BUFFER_BYTES, READ, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
+      const auto pool_views = make_vertex_views(pool.Get(), GAME_BUFFER_BYTES);
+      const auto ring = MakeBuffer(nullptr, GAME_ROW_BYTES, READ, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, D3D11_USAGE_DYNAMIC);
+      const auto ring_view = MakeBufferView(ring.Get(), DXGI_FORMAT_R32_TYPELESS, 0, GAME_ROW_BYTES / 4, true);
+
+      // A batch: draws of one shader and one buffer of vertices whose rows do not overlap at another place in the row. A row's content follows from its place, so
+      // rows written twice stay the same and the card may still read them.
+      struct Played {
+        size_t draw = 0;
+        UINT vertices = 0;
+        UINT instances = 0;
+      };
+      std::vector<Played> batch;
+      uint64_t batch_vertices = 0;
+      std::vector<uint8_t> written_as(GAME_ROW_BYTES / ROWS_UNIT);  // 1 + where in its rows a unit of the ring lies
+      std::optional<uint32_t> ring_of;
+      bool thrown_away = true;
+      size_t throws = 0;
+      size_t played = 0;
+      const auto play = [&](size_t side, const Stage& stage, const std::vector<std::array<UINT, 2>>* places_of) {
+        begin_stream(side, stage);
+        const std::array<ID3D11Buffer*, 2> number_streams = {number_buffer.Get(), number_buffer.Get()};
+        constexpr std::array<UINT, 2> NUMBER_STRIDES = {vertex_fetch::NUMBER_BYTES, vertex_fetch::NUMBER_BYTES};
+        const std::array<ID3D11Buffer*, 2> buffers = {pool.Get(), ring.Get()};
+        const ComPtr<ID3D11InputLayout>& game_layout = game_layouts[draws[batch[0].draw].vertex_stride == STRIDES[1] ? 1 : 0];
+        context->IASetInputLayout(places_of != nullptr ? number_layout.Get() : game_layout.Get());
+        const std::array<ID3D11ShaderResourceView*, 3> views = {pool_views[0].Get(), pool_views[1].Get(), ring_view.Get()};
+        if (places_of != nullptr) context->VSSetShaderResources(vertex_fetch::RAW_VERTICES, 3, views.data());
+        for (const Played& one : batch) {
+          const PlacedDraw& draw = draws[one.draw];
+          const std::array<UINT, 2> strides = {draw.vertex_stride, draw.row_stride};
+          const std::array<UINT, 2> offsets = {draw.vertex_offset, draw.row_offset};
+          context->IASetVertexBuffers(0, 2, buffers.data(), strides.data(), offsets.data());
+          if (places_of != nullptr) context->IASetVertexBuffers(vertex_fetch::FIRST_VERTEX_SLOT, 2, number_streams.data(), NUMBER_STRIDES.data(), (*places_of)[one.draw].data());
+          context->DrawIndexedInstanced(one.vertices, one.instances, 0, draw.base_vertex, draw.first_instance);
+        }
+        context->SOSetTargets(0, nullptr, nullptr);
+      };
+      const auto finish = [&] {
+        if (batch.empty()) return;
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        Require(context->Map(ring.Get(), 0, (thrown_away ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE), 0, &mapped), "the ring mapped");
+        auto* to = static_cast<uint8_t*>(mapped.pData);
+        if (thrown_away) std::memset(to, 0xA7, GAME_ROW_BYTES);
+        throws += (thrown_away ? 1 : 0);
+        thrown_away = false;
+        for (const Played& one : batch) {
+          const UINT offset = draws[one.draw].row_offset;
+          for (UINT row = 0; row < one.instances; ++row) {
+            std::memcpy(to + offset + (row * ROW_BYTES), &rows_data[0][(RECORDED_FIRST + (((offset / ROW_BYTES) + row) % RECORDED_ROWS)) * ROW_FLOATS], ROW_BYTES);
+          }
+        }
+        context->Unmap(ring.Get(), 0);
+        const size_t vertex = shader_of[batch[0].draw];
+        const auto& [game_stage, our_stage] = stages[vertex];
+        const StreamRow row = {.arm = FIRST_REAL_ARM, .vertex = vertex, .name = shaders.vertex[vertex].name + " from draw " + std::to_string(batch[0].draw), .words = batch_vertices * game_stage.words};
+        play(0, game_stage, nullptr);
+        play(1, our_stage, &numbers_at);
+        compare_sides(row);
+        if (std::ranges::any_of(batch, [&](const Played& one) { return numbers_at[one.draw] != rounded_at[one.draw]; })) {
+          StreamRow rounded = row;
+          rounded.arm = FIRST_REAL_ARM + 1;
+          play(1, our_stage, &rounded_at);
+          compare_sides(rounded);
+        }
+        batch.clear();
+        batch_vertices = 0;
+      };
+      std::vector<uint8_t> content(GAME_BUFFER_BYTES);
+      std::map<UINT, UINT> vertices_at;  // how many lie at an offset
+      std::array<size_t, 2> next_vertex = {};
+      const size_t recorded_vertices = vertex_count - static_cast<size_t>(recorded[0].base_vertex);
+      for (size_t at = 0; at < order.size(); ++at) {
+        const PlacedDraw& draw = draws[order[at]];
+        const auto same_buffer = [&](size_t other) { return draws[other].recording == draw.recording && draws[other].vertex_buffer == draw.vertex_buffer; };
+        const bool new_buffer = at == 0 || !same_buffer(order[at - 1]);
+        if (new_buffer) {
+          // The buffer as the recording has it: at each place recorded meshes' vertices of that stride, up to the next place; anything between them.
+          finish();
+          std::map<UINT, UINT> stride_at;
+          for (size_t other = at; other < order.size() && same_buffer(order[other]); ++other) stride_at[draws[order[other]].vertex_offset] = draws[order[other]].vertex_stride;
+          for (uint8_t& byte : content) byte = static_cast<uint8_t>(random());
+          vertices_at.clear();
+          for (auto place = stride_at.begin(); place != stride_at.end(); ++place) {
+            const auto& [offset, stride] = *place;
+            const size_t kind = (stride == STRIDES[1] ? 1 : 0);
+            const UINT end = (std::next(place) == stride_at.end() ? GAME_BUFFER_BYTES : std::next(place)->first);
+            const UINT count = std::min((end - offset) / stride, MOST_VERTICES);
+            if (count == 0) Require(E_UNEXPECTED, "two recorded places closer than a vertex");
+            vertices_at[offset] = count;
+            for (UINT vertex = 0; vertex < count; ++vertex) {
+              const size_t from = static_cast<size_t>(recorded[0].base_vertex) + (next_vertex[kind]++ % recorded_vertices);
+              std::memcpy(&content[offset + (vertex * stride)], &vertex_bytes[vertex_places[kind] + (from * stride)], stride);
+            }
+          }
+          context->UpdateSubresource(pool.Get(), 0, nullptr, content.data(), 0, 0);
+        }
+        if (draw.base_vertex != 0 || draw.first_instance != 0 || draw.row_offset + (uint64_t{draw.instances} * ROW_BYTES) > GAME_ROW_BYTES) Require(E_UNEXPECTED, "a recorded draw the ring does not hold");
+        // The mesh with two soldiers, its first vertex with all of them.
+        const std::array<Played, 2> parts = {{{.draw = order[at], .vertices = vertices_at.at(draw.vertex_offset), .instances = std::min(draw.instances, 2u)}, {.draw = order[at], .vertices = 1, .instances = draw.instances}}};
+        const uint64_t more = (uint64_t{parts[0].vertices} * parts[0].instances) + parts[1].instances;
+        const std::span<uint8_t> units(&written_as[draw.row_offset / ROWS_UNIT], size_t{draw.instances} * (ROW_BYTES / ROWS_UNIT));
+        constexpr UINT UNITS = ROW_BYTES / ROWS_UNIT;
+        const auto first_unit = draw.row_offset / ROWS_UNIT;
+        const auto as = static_cast<uint8_t>(1 + (first_unit % UNITS));
+        const bool overlaps = ring_of != draw.row_buffer || new_buffer || std::ranges::any_of(units, [as](uint8_t unit) { return unit != 0 && unit != as; });
+        const bool other_shader = !batch.empty() && shader_of[batch[0].draw] != shader_of[order[at]];
+        if (overlaps || other_shader || (batch_vertices + more) * stages[shader_of[order[at]]][0].words * 4 > STREAM_BYTES) finish();
+        if (overlaps) {
+          std::ranges::fill(written_as, uint8_t{0});
+          ring_of = draw.row_buffer;
+          thrown_away = true;
+        }
+        std::ranges::fill(units, as);
+        batch.insert(batch.end(), parts.begin(), parts.end());
+        batch_vertices += more;
+        ++played;
+        if (at % 4096 == 0 && lost("the recorded places")) return 4;
+      }
+      finish();
+      if (lost("the recorded places")) return 4;
+      say(played == draws.size(), "real: " + std::to_string(played) + " recorded draws played, the rows thrown away " + std::to_string(throws) + " times");
     }
     read_counts(counts_buffer.Get(), counts.data());
     for (size_t arm = 0; arm < ARMS.size(); ++arm) {
+      if (!wants(arm < FIRST_REAL_ARM ? "out" : "real")) continue;
       uint64_t words = 0;
       uint64_t different = 0;
       uint32_t steps = 0;
@@ -906,7 +1116,8 @@ int main(int argc, char** argv) {
     targets[dxbc::MOTION_DEPTH_TARGET] = picture.mark.target.Get();
     return targets;
   };
-  size_t written = 0;  // the rows' buffer: thrown away and half written, then written on, turn by turn
+  size_t written = 0;     // the rows' buffer: thrown away and half written, or written on, turn by turn
+  bool keep_old = false;  // planted: the other fill is still in it
   // A draw into `picture` as it is.
   const auto add_draw = [&](const Picture& picture, Draw draw) {
     const std::array<ID3D11RenderTargetView*, 8> targets = targets_of(picture);
@@ -958,12 +1169,16 @@ int main(int argc, char** argv) {
   };
   const auto draw_into = [&](const Picture& picture, const Draw& draw) {
     clear(picture);
-    const size_t half = SKIPPED_ROWS + INSTANCES + 8;
-    if (written++ % 2 == 0) {
-      write_rows(0, 0, half, D3D11_MAP_WRITE_DISCARD);
-      write_rows(0, half, row_count - half, D3D11_MAP_WRITE_NO_OVERWRITE);
-    } else {
-      write_rows(0, half, row_count - half, D3D11_MAP_WRITE_NO_OVERWRITE);
+    // The rows' view is bound before they are thrown away and written, and every draw first finds the other fill there.
+    context->VSSetShaderResources(vertex_fetch::RAW_ROWS, 1, row_views[0].GetAddressOf());
+    rows_bound = true;
+    constexpr size_t HALF = SKIPPED_ROWS + 1;
+    write_rows(0, 1, 0, row_count, D3D11_MAP_WRITE_DISCARD);
+    if (!keep_old && written++ % 2 == 0) {
+      write_rows(0, 0, 0, HALF, D3D11_MAP_WRITE_DISCARD);
+      write_rows(0, 0, HALF, row_count - HALF, D3D11_MAP_WRITE_NO_OVERWRITE);
+    } else if (!keep_old) {
+      write_rows(0, 0, 0, row_count, D3D11_MAP_WRITE_NO_OVERWRITE);
     }
     add_draw(picture, draw);
     context->Flush();  // one picture a submission (tw_soldier_numbers: "order")
@@ -1137,8 +1352,7 @@ int main(int argc, char** argv) {
       both(game, false);
       both(drawn, true);
       judge(drawn, 1, {.arm = "back", .name = job.name});
-      // Slot 15 keeps our numbers, the layout is the game's again: a small whole number read as a float is below the smallest normal one, so nothing shows
-      // (only told). Planted: ones there (the input is read), and our layout kept.
+      // Planted: ones in slot 15 (the game's draw reads it), and our layout kept. Ours are slots of their own: nothing of the game's is overwritten.
       const auto keep = [&](ID3D11Buffer* slot_15, bool layout) {
         clear(drawn);
         add_draw(drawn, first);
@@ -1155,13 +1369,48 @@ int main(int argc, char** argv) {
         context->OMSetRenderTargets(0, nullptr, nullptr);
         context->Flush();
       };
-      keep(number_buffer.Get(), false);
-      judge(drawn, 1, {.arm = "slot 15 not put back", .name = job.name});
       keep(ones.Get(), false);
       judge(drawn, 1, {.arm = "CONTROL ones in slot 15", .name = job.name});
       if (!debug) {  // a linkage error in the debug layer, as it has to be
         keep(number_buffer.Get(), true);
         judge(drawn, 1, {.arm = "CONTROL the layout not put back", .name = job.name});
+      }
+    }
+  }
+  if (wants("ring")) {
+    ComPtr<ID3D11Query> done;
+    constexpr D3D11_QUERY_DESC EVENT = {.Query = D3D11_QUERY_EVENT};
+    Require(device->CreateQuery(&EVENT, done.GetAddressOf()), "a query");
+    for (const size_t index : richest) {
+      const Job job = make_job(index);
+      const size_t pixel = job.pixels.front();
+      Draw first = draw_references(job, pixel, 0);
+      first.pixel = pixels_of(pixel).game.Get();
+      first.fetching = job.whole.Get();
+      Draw second = first;
+      first.source.instances = 1;
+      second.source.first_row = SKIPPED_ROWS + 1;
+      second.source.instances = 2;
+      const auto both = [&](const Picture& picture, bool ours, bool wait, bool written_on) {
+        first.source.ours = second.source.ours = ours;
+        clear(picture);
+        write_rows(0, 1, 0, row_count, D3D11_MAP_WRITE_DISCARD);
+        add_draw(picture, first);
+        if (wait) {
+          context->End(done.Get());
+          context->Flush();
+          while (context->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) Sleep(0);
+        }
+        if (written_on) write_rows(0, 0, SKIPPED_ROWS + 1, 2, D3D11_MAP_WRITE_NO_OVERWRITE);
+        add_draw(picture, second);
+        context->Flush();
+      };
+      for (const bool wait : {false, true}) {
+        both(game, false, wait, true);
+        both(drawn, true, wait, true);
+        judge(drawn, 0, {.arm = (wait ? "ring, the row beside one the card has read" : "ring, written between two draws"), .name = job.name});
+        both(drawn, true, wait, false);
+        judge(drawn, 0, {.arm = "CONTROL ring, the second write left out", .name = job.name});
       }
     }
   }
@@ -1190,10 +1439,10 @@ int main(int argc, char** argv) {
         judge(drawn, 0, {.arm = std::string("way: ") + way.name, .name = job.name, .made_up = false});
         draw.source.forced = true;
         draw_into(drawn, draw);
-        judge(drawn, 0, {.arm = std::string("CONTROL ours all the same: ") + way.name, .name = job.name, .made_up = false});
+        judge(drawn, 0, {.arm = std::string("CONTROL ours, rounded down or not told: ") + way.name, .name = job.name, .made_up = false});
       }
     }
-    say(refusals - refused_before == 3 * shaders.vertex.size(), "way: PlaceNumbers refused " + std::to_string(refusals - refused_before) + " draws of " + std::to_string(3 * shaders.vertex.size()));
+    say(refusals - refused_before == shaders.vertex.size(), "way: PlaceNumbers refused " + std::to_string(refusals - refused_before) + " draws of " + std::to_string(3 * shaders.vertex.size()) + ", the first instances alone");
   }
   if (wants("faults")) {
     for (const size_t index : richest) {
@@ -1239,6 +1488,9 @@ int main(int argc, char** argv) {
       source = draw.source;
       source.fill = 1;
       control("the rows of the fill before", {}, source);
+      keep_old = true;
+      control("the ring's old rows still there", {}, draw.source);
+      keep_old = false;
       control("the last input's place four bytes early", [&] {
         auto moved = elements[kind];
         moved[(kind == 0 ? 3 : 4)].AlignedByteOffset -= 4;
@@ -1273,7 +1525,7 @@ int main(int argc, char** argv) {
     const bool bad = count.different + count.wrong + count.mark_wrong != 0;
     sum.bad += (bad ? 1 : 0);
     const bool ends_seen = row.kind == NumberKind::NONE || !row.made_up || (count.instances == (1u << INSTANCES) - 1 && count.last_triangle >= 200 && count.first_triangle <= 60);
-    const bool empty = !row.arm.starts_with("way") && !row.arm.starts_with("CONTROL ours") && (count.drawn < (row.made_up ? PIXELS_NEEDED : 1) || !ends_seen);
+    const bool empty = !row.arm.starts_with("way") && !row.arm.starts_with("CONTROL ours,") && (count.drawn < (row.made_up ? PIXELS_NEEDED : 1) || !ends_seen);
     sum.empty += (empty ? 1 : 0);
     const bool control = row.arm.starts_with("CONTROL");
     if (sum.first.empty() && ((control ? !bad : bad) || empty)) {
@@ -1286,10 +1538,6 @@ int main(int argc, char** argv) {
     if (sum.targets != 0) text += ", parts " + std::to_string(sum.targets);
     if (sum.empty != 0) text += "; " + std::to_string(sum.empty) + " draws show too little";
     if (!sum.first.empty()) text += "; first: " + sum.first;
-    if (arm == "slot 15 not put back") {
-      std::printf("ONLY %s\n", text.c_str());
-      continue;
-    }
     const bool shown = (arm.starts_with("recorded") ? sum.empty * 20 <= sum.draws : sum.empty == 0);  // a small part may lie outside
     say((control ? sum.bad == sum.draws : sum.bad == 0) && shown, (control ? "must fail in every draw: " : "") + text);
   }

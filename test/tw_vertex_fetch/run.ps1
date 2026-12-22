@@ -1,17 +1,19 @@
 # The soldiers' vertex shaders that load their inputs themselves (vertex_fetch.hpp) against the game's own and the TDD mod's, on the card (tests.cpp: the
 # bars and planted faults). Never on the processor.
 # -Shaders: the lists of tw_soldier_numbers (its shaders.py makes them; never in the repository), comma separated. -Scene: the recorded soldiers (scene2.bin).
+# -Draws: the places of every soldier draw of five recorded battles (recorded_draws.py makes it from their traces; never in the repository either).
 # -First: a short first run, one pixel shader a pattern, the debug layer on. -DebugLayer: every draw with it. -NoLock: the caller holds a ticket.
 # -Step build: the exe alone (through the build queue), run: what is built. -Parts bytes: no card at all.
 # After the run the system's log must hold no reset of the card since its start; each list has 2 minutes.
-param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Shaders = '', [string]$Scene = '', [string]$OutDir = '',
-      [string]$Parts = 'bytes,out,pictures,recorded,back,way,faults', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
+param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Shaders = '', [string]$Scene = '', [string]$Draws = '', [string]$OutDir = '',
+      [string]$Parts = 'bytes,out,real,pictures,recorded,back,ring,way,faults', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_vertex_fetch' }
 if ($Shaders -eq '') { $Shaders = ('shaders.bin', 'shaders_tdd.bin' | ForEach-Object { Join-Path $tools "testbin\tw_soldier_numbers\$_" }) -join ',' }
 if ($Scene -eq '') { $Scene = Join-Path $tools 'testbin\scratch\coord_1218\night_1221\gpu_paper\two_draws\scene2.bin' }
+if ($Draws -eq '') { $Draws = Join-Path $tools 'testbin\tw_vertex_fetch\recorded_draws.bin' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'vertex_fetch.exe'
 if ($Step -ne 'run') {
@@ -23,8 +25,8 @@ if ($Step -ne 'run') {
 }
 if ($Step -eq 'build') { return }
 $lists = $Shaders.Split(',')
-foreach ($file in $lists + $Scene) { if (-not (Test-Path -LiteralPath $file)) { throw "missing: $file" } }
-$arguments = @("`"$repoRoot\test\tw_soldier_numbers`"", "`"$Scene`"", $Parts)
+foreach ($file in $lists + $Scene + $Draws) { if (-not (Test-Path -LiteralPath $file)) { throw "missing: $file" } }
+$arguments = @("`"$repoRoot\test\tw_soldier_numbers`"", "`"$Scene`"", $Parts, "`"draws=$Draws`"")
 if ($First) { $arguments += 'pixels=1' }
 if ($First -or $DebugLayer) { $arguments += 'debug' }
 $record = $null
