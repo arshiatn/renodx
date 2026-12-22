@@ -1249,6 +1249,7 @@ inline void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool) {
 inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() == reshade::api::device_api::d3d11) {
     expeditionsrome::dlss::contact_shadows::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
+    expeditionsrome::dlss::sun_light::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     expeditionsrome::dlss::ue_effects::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Release(device);
   }
@@ -1918,7 +1919,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
                                             .has_foliage_light = false,
                                             .path_ambient_tested = false,
                                             .rays_replace_ao = false,
-                                            .rays_multiply_maps = true,
+                                            .rays_multiply_maps = false,
                                             .rays_tested = false,
                                             .has_fog_shadows = false,
                                             .every_row = false});
@@ -2193,11 +2194,11 @@ inline bool Install() {
                               || rt_sliders.reflections != 0.f);
   if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Install();
   renodx::utils::command_action::Register(expeditionsrome::dlss::contact_shadows::OnLightRectangle, {
-                                                                                                        .shader_hash = expeditionsrome::dlss::contact_shadows::LIGHT_RECTANGLE_SHADER,
+                                                                                                        .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
                                                                                                         .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
                                                                                                     });
   renodx::utils::command_action::Register(expeditionsrome::dlss::ue_effects::OnLightRectangle, {
-                                                                                                    .shader_hash = expeditionsrome::dlss::contact_shadows::LIGHT_RECTANGLE_SHADER,
+                                                                                                    .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
                                                                                                     .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
                                                                                                 });
   for (size_t index = 0; index < JITTER_POSITION_LOADS.size(); ++index) {
