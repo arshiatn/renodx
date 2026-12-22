@@ -249,9 +249,9 @@
 //    the row's texture has an alpha below 0.5 (0.1, 0.55, 0.45, 0.9). CONTROL: that pattern in every other texture cuts nothing.
 // 39. The sun builds without a shadow (LIGHT_BOUNCE_DRAWS rows with `shadowless`: the game's Shadows Off): Patch gives code with the
 //    flag, PatchAmbient after it as the runtime; the single-sampled drawn: t49 unbound and 0 the game's bits, t49 0.25 and 1 the
-//    game's with its sun_colour x (1 - t49) (1e-5), Warhammer II's reflected environment off (its level reads the sun's colour);
-//    on: under t49 1 the reflected environment as without a shadow (Warhammer; Warhammer II once Patch keeps that read).
-//    CONTROL: without the flag (as it was) Patch gives nothing.
+//    game's with its sun_colour x (1 - t49) (1e-5), the reflected environment off (Warhammer II's level reads the sun's colour);
+//    on: under t49 1 the reflected environment as without a shadow. CONTROLS: without the flag (as it was) Patch gives nothing;
+//    Warhammer II without its rows' `shadowless_reads` darkens the reflected environment.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -720,6 +720,7 @@ struct SunRow {
   uint32_t hash;
   uint32_t final_sites;
   bool shadowless;
+  std::vector<std::pair<uint8_t, float>> reads;  // its shadowless_reads
 };
 static std::vector<SunRow> SunDraws(const std::string& games, const std::string& game) {
   const std::string text = ReadText(games + "/" + game + "/addon.cpp");
@@ -729,6 +730,8 @@ static std::vector<SunRow> SunDraws(const std::string& games, const std::string&
   std::vector<SunRow> draws;
   const std::regex row(R"(\{\.shader_hash = 0x([0-9A-F]{8})([^}]*)\})");
   const std::regex sites(R"(\.ambient_final_sites = (\w+))");
+  const std::regex named_reads(R"(\.shadowless_reads = (\w+))");
+  const std::regex rule(R"(\{(\d+), ([0-9.]+)f\})");
   for (auto found = std::sregex_iterator(table.begin(), table.end(), row); found != std::sregex_iterator(); ++found) {
     const std::string fields = (*found)[2].str();
     std::smatch value;
@@ -742,6 +745,14 @@ static std::vector<SunRow> SunDraws(const std::string& games, const std::string&
     }
     draws.push_back({.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .final_sites = final_sites,
                      .shadowless = fields.find(".shadowless = true") != std::string::npos});
+    if (std::regex_search(fields, value, named_reads)) {
+      const auto at = text.find(" " + value[1].str() + " = {{");
+      const std::string rules = text.substr(at, text.find(";", at) - at);
+      for (auto each = std::sregex_iterator(rules.begin(), rules.end(), rule); each != std::sregex_iterator(); ++each) {
+        draws.back().reads.emplace_back(static_cast<uint8_t>(std::stoul((*each)[1].str())), std::stof((*each)[2].str()));
+      }
+      CHECK(!draws.back().reads.empty(), "%s %08X: no rules under %s", game.c_str(), draws.back().hash, value[1].str().c_str());
+    }
   }
   return draws;
 }
@@ -769,9 +780,9 @@ static void TestAmbientPatch(const std::string& games, const std::string& dump) 
   int black_differs = 0;
   int halfway_misses = 0;
   int control_moved = 0;
-  for (const auto& [hash, final_sites, shadowless] : rows) {
+  for (const auto& [hash, final_sites, shadowless, reads] : rows) {
     const auto code = GameBytes(dump, hash);
-    const auto shadow = ambient_patch::Patch(code, false, 1, false, false, shadowless);
+    const auto shadow = ambient_patch::Patch(code, false, 1, false, !reads.empty(), shadowless, 0, reads);
     bool foliage = false;
     const auto patched = ambient_patch::PatchAmbient(shadow.empty() ? std::span<const uint8_t>(code) : std::span<const uint8_t>(shadow), &foliage,
                                                      twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z);
@@ -842,7 +853,7 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
     int rows = 0;
     int patched = 0;
     int differ = 0;
-    for (const auto& [hash, final_sites, shadowless] : SunDraws(games, game)) {
+    for (const auto& [hash, final_sites, shadowless, reads] : SunDraws(games, game)) {
       const auto code = GameBytes(game_dump, hash);
       if (code.empty()) continue;
       ++rows;
@@ -4737,7 +4748,7 @@ static void TestWh2AmbientReaders(const std::string& games, const std::string& d
   int rows = 0;
   int red_only = 0;
   int follows = 0;
-  for (const auto& [hash, final_sites, shadowless] : SunDraws(games, "twwarhammer2")) {
+  for (const auto& [hash, final_sites, shadowless, reads] : SunDraws(games, "twwarhammer2")) {
     const auto code = GameBytes(dump, hash);
     if (code.empty() || Multisampled(code)) continue;
     ComPtr<ID3D11ShaderReflection> reflection;
@@ -5635,8 +5646,6 @@ static void TestCutOutMasks(const std::string& games, const std::string& dump, c
 
 // Part 39.
 static void TestShadowlessSuns(const std::string& games, const std::string& dump, const std::string& game_name, size_t rows) {
-  // Whether Patch keeps the unshadowed sun for the level of the reflected environment (Warhammer II's builds read it from the sun's colour).
-  constexpr bool REFLECTED_LEVEL_KEPT = false;
   const auto same_bits = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
     return !a.empty() && a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(Float4)) == 0;
   };
@@ -5649,12 +5658,15 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
   int shares = 0;
   int reflected = 0;
   int controls = 0;
-  for (const auto& [hash, final_sites, shadowless] : SunDraws(games, game_name)) {
+  int ruled = 0;
+  int darkens = 0;
+  for (const auto& [hash, final_sites, shadowless, reads] : SunDraws(games, game_name)) {
     if (!shadowless) continue;
     ++listed;
     const auto code = GameBytes(dump, hash);
     bare += (!code.empty() && ambient_patch::Patch(code, false, 1).empty()) ? 1 : 0;
-    const auto shadow = ambient_patch::Patch(code, false, 1, false, false, true);
+    // As screen_space_shadows::OnCreatePipeline; CONTROL without the row's reads: the reflected environment's level darkens with the sun.
+    const auto shadow = ambient_patch::Patch(code, false, 1, false, !reads.empty(), true, 0, reads);
     if (shadow.empty()) {
       std::printf("  %s %08X: not patched\n", game_name.c_str(), hash);
       continue;
@@ -5738,6 +5750,11 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
         }
       }
       reflected += (level < 1e-4f) ? 1 : 0;
+      ruled += reads.empty() ? 0 : 1;
+      if (!reads.empty()) {
+        const auto darkened = DrawForward(ambient_patch::Patch(code, false, 1, false, false, true), code, scene);
+        darkens += (apart(darkened, shaded) > 1e-3f) == reflects ? 1 : 0;
+      }
       std::printf("  %s %08X (sun %g): t49 unbound and 0 %s; t49 0.25 and 1 against the sun's colour x (1 - t49): %d misses (largest %.3g; the sun's light %.3g); the "
                   "reflected environment (%.3g) under t49 1 off by %.3g\n",
                   game_name.c_str(), hash, sun, (unbound && open) ? "bit-identical" : "DIFFER", misses, largest, apart(lit, dark), apart(environment, lit), level);
@@ -5749,8 +5766,8 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
         game_name.c_str(), listed, bare, patched, created);
   CHECK(drawn > 0 && identical == drawn && shares == drawn && controls == drawn, "%s suns without a shadow: %d drawn, %d bit-identical, %d x (1 - t49), CONTROL %d with a reflected environment",
         game_name.c_str(), drawn, identical, shares, controls);
-  CHECK(game_name == "twwarhammer2" && !REFLECTED_LEVEL_KEPT ? reflected < drawn : reflected == drawn, "%s suns without a shadow: the reflected environment kept in %d of %d",
-        game_name.c_str(), reflected, drawn);
+  CHECK(reflected == drawn && darkens == ruled, "%s suns without a shadow: the reflected environment kept in %d of %d, CONTROL without its rule darker in %d of %d",
+        game_name.c_str(), reflected, drawn, darkens, ruled);
   std::printf("%s suns without a shadow: %zu rows, CONTROL %d not patched without `shadowless`, %d with it, %d created; %d drawn: bit-identical %d, x (1 - t49) %d, the "
               "reflected environment kept %d\n",
               game_name.c_str(), listed, bare, patched, created, drawn, identical, shares, reflected);
