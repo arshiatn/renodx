@@ -425,9 +425,8 @@ class RayReconstruction12 {
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;
     auto view_to_clip = request.view_to_clip;
-    // pInColor: the add-on's frame (anti_aliasing.hpp Apply). Attila's Denoise Before Tone Mapping, on by default: the lit
-    // scene before t00, linear [NV: RRG 3.1 p. 12, before tone mapping]; off: after t00 (~t00^1.1 with Gamma Correction
-    // on), still before PsychoV35.
+    // pInColor: the add-on's frame (anti_aliasing.hpp Apply): the lit scene before the tone mapper, linear [NV: RRG 3.1 p. 12,
+    // before tone mapping]; Attila's DLSS Input after it: t00's light, still before PsychoV35, linear or ~the root of t00^2.2.
     NVSDK_NGX_D3D12_DLSSD_Eval_Params parameters = {
         .pInDiffuseAlbedo = inputs_[DIFFUSE_ALBEDO].Get(),
         .pInSpecularAlbedo = inputs_[SPECULAR_ALBEDO].Get(),

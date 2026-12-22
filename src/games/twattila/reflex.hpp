@@ -145,19 +145,23 @@ inline void CALLBACK OnPingTimer(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER) {
 }
 
 // WindowProcedure out of the window again; where another procedure was put above it since, it stays there and passes on.
+// Either way the module stays loaded from here on: a message can still be inside WindowProcedure (a game that lets its
+// device go in WM_CLOSE unloads the add-ons in there), and it returns into this code.
 inline void ReleaseWindow() {
   const HWND window = pinger.window.exchange(nullptr);
   if (window == nullptr) return;
+#if !defined(CONTROL_REFLEX_UNPINNED)  // tw_reflex_ping P6
+  HMODULE pinned = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&WindowProcedure), &pinned);
+#endif
   const bool unicode = IsWindowUnicode(window) != FALSE;
   if (reinterpret_cast<WNDPROC>(unicode ? GetWindowLongPtrW(window, GWLP_WNDPROC) : GetWindowLongPtrA(window, GWLP_WNDPROC)) == &WindowProcedure) {
     const auto own = reinterpret_cast<LONG_PTR>(GetPropW(window, PROCEDURE_PROPERTY));
     unicode ? SetWindowLongPtrW(window, GWLP_WNDPROC, own) : SetWindowLongPtrA(window, GWLP_WNDPROC, own);
-    // The property stays: a message can still be inside WindowProcedure on the window's thread.
+    // The property stays: that message reads it.
     return;
   }
   SetPropW(window, STAYS_PROPERTY, window);
-  HMODULE pinned = nullptr;
-  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&WindowProcedure), &pinned);
 }
 
 // The window the game presents to (the lock held): its messages pass WindowProcedure, its pings start.

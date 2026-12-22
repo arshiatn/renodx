@@ -197,7 +197,7 @@ struct Bindings {
   // The upscaling mode, render scale, LOD bias, effects' resolution, object motion; false: the game owns its scale.
   bool has_scale_rows = true;
   bool has_dlss_auto = false;       // With the scale rows: DLSS's Auto mode (feature_settings.hpp AUTO_MODE).
-  bool has_dlss_input = false;      // DLSS Input, where the upscaler runs after the tone mapper.
+  bool has_dlss_input = false;      // DLSS Input: a game whose readers of the lit scene are installed (InstallSceneReaders).
   bool has_dlss_sharpness = false;  // DLSS Sharpness (anti_aliasing.hpp InstallSharpener).
   bool has_object_motion = false;  // Without the scale rows: Object Motion Vectors still has an effect.
   bool lod_bias_at_game_scale = false;  // Without the scale rows: Texture LOD Bias follows the game's own scale.
@@ -710,10 +710,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "DLSS Input (Experimental)",
           .section = section,
-          .tooltip = "The colours DLSS gets after tone mapping. Linear: NVIDIA's.\n"
-                     "Square Root: steadier dark tones with presets L and M and Ray Reconstruction.",
-          .labels = {"Linear", "Square Root"},
-          .is_visible = [dlss] { return dlss() && !anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed); },
+          .tooltip = "Where DLSS and Ray Reconstruction run. Before Tone Mapping: NVIDIA's way.\n"
+                     "After, to compare: with linear colours, or their square root (steadier dark tones\n"
+                     "with presets L and M and Ray Reconstruction).",
+          .labels = {"Before Tone Mapping", "After, Linear", "After, Square Root"},
+          .is_visible = dlss,
       });
     }
     page.Take({.match = "AntiAliasingRayReconstruction", .section = section, .shown = dlss, .label = "DLSS Ray Reconstruction",

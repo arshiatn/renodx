@@ -31,7 +31,7 @@ enum class ColorStage : uint8_t {
 };
 
 // Whether the upscaler gets the colour's square root (aa_dlaa_prepare; squared back in aa_dlaa_finish). `dlss_preset`: the one
-// that runs (NamedPreset). `tone_mapped_root`: the player's DLSS Input choice for TONE_MAPPED (off: linear at both places).
+// that runs (NamedPreset). `tone_mapped_root`: the player's DLSS Input for TONE_MAPPED (off: linear at both places).
 // SCENE_LINEAR: linear for every preset, as NVIDIA's HDR input (DLSS Programming Guide 310.9.16 3.1.2). Measured 12-19
 // (harness run H1): the root there made L and M worse in 24 of 24 dark cells; Ray Reconstruction's result was split.
 // TONE_MAPPED: linear too, 3.1.2's form (ATN 12-20). The Square Root choice: [OURS: the root for L, M and Ray Reconstruction.

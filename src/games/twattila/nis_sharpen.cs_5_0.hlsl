@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-// NVIDIA Image Scaling's NVSharpen (NIS SDK v1.0.3, MIT, its file unmodified) on the tone mapper's linear output after DLSS
+// NVIDIA Image Scaling's NVSharpen (NIS SDK v1.0.3, MIT, its file unmodified) on hdr_to_screen's output after DLSS
 // (nis_sharpen.hpp; DLSS Sharpness) [NV: NIS_Scaler.h "must occur during the post-processing phase after tone-mapping";
 // RTX UI guide: NIS the preferred sharpener beside DLSS, on a slider]. NIS_HDR_MODE_LINEAR: linear BT.709, 1.0 = 80 nits; the
-// frame's 1.0 is `g_white` of those: taken in and out by the two wrappers below, so that NVIDIA's constants hold.
-// nis_sharpen_sdr.cs_5_0.hlsl: NIS_HDR_MODE_NONE, SDR's encoded colour as it is (`g_white` 1).
+// frame's colour to the power `g_power`, times `g_white`, is that: taken in and out by the two wrappers below, so that NVIDIA's
+// constants hold. nis_sharpen_sdr.cs_5_0.hlsl: NIS_HDR_MODE_NONE, an SDR display's gamma 2.2 picture, 0 to 1, the same way.
 #define NIS_HLSL 1
 #define NIS_SCALER 0
 #ifndef NIS_HDR_MODE
@@ -47,7 +47,7 @@ cbuffer nis_settings : register(b0) {
   uint kOutputViewportWidth;
   uint kOutputViewportHeight;
   float g_white;
-  float g_unused;
+  float g_power;
 };
 
 SamplerState samplerLinearClamp;  // named by NVSharpen, unread (Frame)
@@ -61,15 +61,25 @@ struct Frame {
   float4 SampleLevel(SamplerState unused, float2 uv, int mip) {
     const int2 size = int2(kInputViewportWidth, kInputViewportHeight);
     float4 colour = frame.Load(int3(clamp(int2(floor(uv * float2(size))), 0, size - 1), mip));
+    if (!all(abs(colour.rgb) <= 65504.f)) colour.rgb = 0.f;
+    if (g_power != 1.f) colour.rgb = sign(colour.rgb) * pow(abs(colour.rgb), g_power);
     colour.rgb *= g_white;
-    const float luminance = dot(colour.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-    if (!(luminance >= 0.f && luminance <= 65504.f * g_white) || !all(abs(colour.rgb) <= 65504.f * g_white)) colour.rgb = 0.f;
+    if (!(dot(colour.rgb, float3(0.2126f, 0.7152f, 0.0722f)) >= 0.f)) colour.rgb = 0.f;
     return colour;
   }
 };
 static Frame in_texture;
+float3 FrameColour(float3 colour) {
+#if NIS_HDR_MODE == 0
+  colour = saturate(colour);  // NVIDIA's range for an SDR picture, that a UNORM target keeps by itself
+#endif
+  colour /= g_white;
+  // The frame's R16F store rounds toward zero (D3D11.3 spec 3.2.2): a 64th of its step up, so that the two powers' own rounding
+  // does not darken a pixel nothing sharpened.
+  return (g_power != 1.f) ? sign(colour) * pow(abs(colour), 1.f / g_power) * 1.0000153f : colour;
+}
 // Where NVSharpen stores its texel `op` (NVTEX_STORE: out_texture[position] = op): back in the frame's units first.
-#define out_texture op.rgb /= g_white; sharpened
+#define out_texture op.rgb = FrameColour(op.rgb); sharpened
 
 #include "../../../external/Streamline/source/plugins/sl.nis/NIS/NIS_Scaler.h"
 

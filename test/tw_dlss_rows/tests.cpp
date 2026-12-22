@@ -5,8 +5,9 @@
 //    Performance at 4K, Ultra Performance above; FSR takes the share alone.
 // D3 a mode NGX gives no size for is not offered; Ultra Quality and Custom stay; all while the sizes are not known, and
 //    under FSR.
-// D4 the page: Attila's DLSS Mode has 8 values (default 0), a game without has_dlss_auto 7; DLSS Input Linear and DLSS
-//    Sharpness 0 by default, only where asked for; DLSS Input shown only while the upscaler runs after the tone mapper.
+// D4 the page: Attila's DLSS Mode has 8 values (default 0), a game without has_dlss_auto 7; DLSS Input and DLSS Sharpness 0 by
+//    default, only where asked for; DLSS Input (12-22: it could only be seen behind a hidden test switch) shown whenever DLSS is
+//    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -139,7 +140,8 @@ int main() {
   const Setting* input = find(attila, "AntiAliasingDlssInput");
   const Setting* sharpness = find(attila, "AntiAliasingDlssSharpness");
   Check(mode != nullptr && mode->labels.size() == 8 && mode->labels[7] == "Auto" && mode->default_value == 0.f, "D4 DLSS Mode: Auto is value 7, the default stays 0");
-  Check(input != nullptr && input->default_value == 0.f && input->labels == std::vector<std::string>{"Linear", "Square Root"}, "D4 DLSS Input: Linear by default");
+  Check(input != nullptr && input->default_value == 0.f && input->labels == std::vector<std::string>{"Before Tone Mapping", "After, Linear", "After, Square Root"},
+        "D4 DLSS Input: NVIDIA's place by default");
   Check(sharpness != nullptr && sharpness->default_value == 0.f && sharpness->max == 1.f, "D4 DLSS Sharpness: 0 by default");
   sliders.method = 5.f;
   aa::internal::before_tone_map.store(true);
@@ -148,7 +150,14 @@ int main() {
   const bool shown_after = input != nullptr && input->is_visible();
   sliders.method = 6.f;
   const bool shown_fsr = input != nullptr && input->is_visible();
-  Check(!shown_before && shown_after && !shown_fsr, "D4 DLSS Input shown only under DLSS after the tone mapper");
+  Check(shown_before && shown_after && !shown_fsr, "D4 DLSS Input shown under DLSS, wherever it runs, and only there");
+  const auto place = [](float method, float value) {
+    const aa::Settings settings = feature::AaSettings({.method = method, .dlss_input = value});
+    return std::pair{settings.before_tone_map, settings.tone_mapped_root};
+  };
+  Check(place(5.f, 0.f) == std::pair{true, false} && place(5.f, 1.f) == std::pair{false, false} && place(5.f, 2.f) == std::pair{false, true}
+            && place(6.f, 1.f).first && place(7.f, 2.f).first,
+        "D4 DLSS Input's values: before the tone mapper; after it, linear; after it, the root; FSR and XeSS keep their place");
   const auto plain = Rows(&sliders, {});
   const Setting* plain_mode = find(plain, "AntiAliasingDlssMode");
   Check(plain_mode != nullptr && plain_mode->labels.size() == 7 && find(plain, "AntiAliasingDlssInput") == nullptr
@@ -156,8 +165,7 @@ int main() {
         "D4 another game's page: seven modes, none of the new rows");
   // D5.
   const aa::Settings unasked = feature::AaSettings(feature::AaSliders{});
-  const aa::Settings linear = feature::AaSettings({.dlss_input = 0.f});
-  Check(unasked.tone_mapped_root && !linear.tone_mapped_root && unasked.dlss_sharpness == 0.f, "D5 without the row: the square root, no sharpening");
+  Check(unasked.tone_mapped_root && unasked.dlss_sharpness == 0.f, "D5 without the row: the square root, no sharpening");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

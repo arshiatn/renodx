@@ -60,7 +60,9 @@ struct AaSliders {
   float sharpening = 0.25f;
   float fsr_sharpness = 0.f;  // FSR's RCAS, 0-1 (0: off)
   float dlss_sharpness = 0.f;  // DLSS's, 0-1 (0: off), Attila's (graphics_page.hpp)
-  float dlss_input = 1.f;      // DLSS's after the tone mapper: linear, square root; Attila's (graphics_page.hpp), root without the row
+  // DLSS's place and colour: 0 before the tone mapper (where the game's readers of the scene are installed, else as 1), 1 after
+  // it, linear, 2 after it, square root (the games without Attila's row, graphics_page.hpp).
+  float dlss_input = 2.f;
   float dlaa_preset = 2.f;  // K, M, L, NVIDIA's for the mode
   float dlss_mode = 0.f;       // DLAA's scale: DLSS_MODE_SCALES, then CUSTOM_MODE (render_scale), AUTO_MODE
   float render_scale = 100.f;  // Custom, in percent (below 100: DLSS)
@@ -166,8 +168,8 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       // NVSDK_NGX_RayReconstruction_Hint_Render_Preset Default, F.
       .ray_reconstruction_preset = std::array<uint32_t, 3>{0u, 0u, 6u}[std::clamp(static_cast<int>(sliders.ray_reconstruction), 0, 2)],
       .reflection_distance_hint = (sliders.reflection_distance_hint != 0.f),
-      .before_tone_map = (sliders.before_tone_map != 0.f),
-      .tone_mapped_root = (sliders.dlss_input != 0.f),
+      .before_tone_map = (sliders.before_tone_map != 0.f && (sliders.method != 5.f || dlss_refused || sliders.dlss_input == 0.f)),
+      .tone_mapped_root = (sliders.dlss_input == 2.f),
       .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? std::optional(DLSS_MODE_SIZES[mode]) : std::nullopt,
       // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
       .frame_generation = (sliders.frame_generation >= 6.f   ? 1u

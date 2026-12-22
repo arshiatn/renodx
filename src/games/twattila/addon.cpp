@@ -74,7 +74,6 @@
 #include "./lighting_settings.hpp"
 #include "./module_version.hpp"
 #include "./native_hook_lifetime.hpp"
-#include "./nis_sharpen.hpp"
 #include "./particle_layer.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
@@ -90,6 +89,7 @@
 #include "./ssr_hiz.hpp"
 #include "./shared.h"
 #include "./frame_gamma.hlsli"
+#include "./nis_sharpen.hpp"
 
 constexpr char BUILD_DATE[] = __DATE__;
 constexpr char BUILD_TIME[] = __TIME__;
@@ -870,7 +870,7 @@ bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
-twattila::feature_settings::AaSliders aa_sliders;
+twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = 0.f};  // t00 writes linear in every mode
 // Ray tracing's (twattila/rt_scene.hpp).
 twattila::rt_scene::Sliders rt_sliders;
 tw::engine_tweaks::Option dead_units;
@@ -1540,13 +1540,10 @@ float water_guide_row = 0.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
-twattila::nis_sharpen::Pass nis_pass;  // DLSS Sharpness's
 
-// DLSS Sharpness on t00's output (anti_aliasing.hpp InstallSharpener): linear in the HDR modes, its 1.0 the paper white, else
-// SDR's encoded colour.
+// DLSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
 void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
-  twattila::nis_sharpen::Sharpen(native, frame, sharpness, (IsHDRMode() ? shader_injection.diffuse_white_nits / 80.f : 0.f),
-                                 {.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr}, &nis_pass);
+  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection, {.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr});
 }
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
@@ -2168,7 +2165,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
-  if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) nis_pass = {};
+  if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
@@ -3502,7 +3499,7 @@ void ConfigureAddon() {
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
                                              .light_ratio = &rt_sliders.light_ratio,
-                                             .has_dlss_auto = true, .has_dlss_input = true, .has_dlss_sharpness = true});
+                                             .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4464,6 +4461,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
@@ -4700,6 +4698,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
@@ -4725,6 +4724,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   twattila::anti_aliasing::Uninstall();
+  twattila::nis_sharpen::Release();
   twattila::frame_generation::Uninstall();
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);

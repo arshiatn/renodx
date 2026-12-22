@@ -10,10 +10,15 @@
 // P4 unhooked: the window has its own procedure again; with another procedure above ours that one stays, both get every
 //    message once, also after the window is followed again.
 // P5 a window destroyed: nothing kept of it; another one followed.
+// P6 (12-22, after the reviews) an add-on's module (unload.cpp) let go inside a message of the window its procedure is in, as a game
+//    that releases its device in WM_CLOSE makes ReShade do it: the message returns, the window lives on. In a process of its
+//    own. CONTROL: a module built without the pin: that process faults.
 #include <windows.h>
 #include <detours.h>
+#include <array>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "../no_dialogs.hpp"
 #include "src/games/twattila/reflex.hpp"
@@ -96,10 +101,55 @@ bool OnePing(const std::vector<Marker>& sent) {
   return pings == 1 && in_place;
 }
 
+// P6 in its own process: the module's procedure in a window, whose own procedure lets the module go in a message.
+HMODULE module_of_procedure = nullptr;
+void (*release)() = nullptr;
+LRESULT CALLBACK ClosingProcedure(HWND window, UINT message, WPARAM w, LPARAM l) {
+  if (message == WM_APP + 2) {
+    release();
+    FreeLibrary(module_of_procedure);
+    return 7;
+  }
+  return DefWindowProcW(window, message, w, l);
+}
+int Unload(const char* path) {
+  module_of_procedure = LoadLibraryA(path);
+  if (module_of_procedure == nullptr) return 3;
+  const auto follow = reinterpret_cast<void (*)(HWND)>(GetProcAddress(module_of_procedure, "Follow"));
+  release = reinterpret_cast<void (*)()>(GetProcAddress(module_of_procedure, "Release"));
+  const WNDCLASSW closing = {.lpfnWndProc = ClosingProcedure, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"TwReflexUnload"};
+  RegisterClassW(&closing);
+  const HWND window = CreateWindowExW(0, L"TwReflexUnload", L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, closing.hInstance, nullptr);
+  const LONG_PTR own = GetWindowLongPtrW(window, GWLP_WNDPROC);
+  follow(window);
+  if (GetWindowLongPtrW(window, GWLP_WNDPROC) == own) return 4;
+  if (SendMessageW(window, WM_APP + 2, 0, 0) != 7 || GetWindowLongPtrW(window, GWLP_WNDPROC) != own) return 5;
+  DestroyWindow(window);
+  return 0;
+}
+// This program again with `arguments`, on this thread's desktop: its exit code.
+DWORD Again(const std::string& arguments) {
+  std::array<char, MAX_PATH> path = {};
+  GetModuleFileNameA(nullptr, path.data(), MAX_PATH);
+  std::string line = std::string("\"") + path.data() + "\" " + arguments;
+  char desktop[] = "renodx_tw_reflex_ping";
+  STARTUPINFOA start = {.cb = sizeof(start), .lpDesktop = desktop};
+  PROCESS_INFORMATION process = {};
+  if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &process) == FALSE) return 2;
+  DWORD code = 1;
+  if (WaitForSingleObject(process.hProcess, 60000) != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 1);
+  WaitForSingleObject(process.hProcess, INFINITE);
+  GetExitCodeProcess(process.hProcess, &code);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return code;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc == 3 && std::string_view(argv[1]) == "unload") return Unload(argv[2]);
   const HDESK desktop = CreateDesktopW(L"renodx_tw_reflex_ping", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
   if (desktop == nullptr || SetThreadDesktop(desktop) == FALSE) {
     std::printf("NOT RUN: no desktop of its own (%lu)\n", GetLastError());
@@ -219,6 +269,11 @@ int main() {
   }
   reflex::StopPings();
   Check(reflex::pinger.timer == nullptr, "the sender stopped");
+  const DWORD kept = Again("unload reflex_unload.dll");
+  const DWORD unpinned = Again("unload reflex_unload_unpinned.dll");
+  char text[160] = {};
+  std::snprintf(text, sizeof(text), "P6 the module let go inside its window's message: the process ends with %lu; CONTROL without the pin: 0x%08lX", kept, unpinned);
+  Check(kept == 0 && unpinned >= 0xC0000000, text);
   TraceLoggingUnregister(reflex::pcl_provider);
   std::printf("REFLEX PING: %s\n", (failures == 0) ? "ALL PASSED" : "FAILED");
   return failures;

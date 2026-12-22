@@ -151,7 +151,8 @@ struct Settings {
   // InstallSceneReaders; without it (and off) after the tone mapper, on its output.
   bool before_tone_map = false;
   // After the tone mapper, the square root of its colour for DLSS L, M and Ray Reconstruction (upscaler_feed.hpp
-  // SquareRootFeed): Attila's DLSS Input row; the hosts without it keep the root.
+  // SquareRootFeed); off: its light as it is for DLSS and Ray Reconstruction in every mode, for a host whose tone mapper
+  // writes linear in every mode (Attila's t00: its DLSS Input row). The hosts without the row keep the root.
   bool tone_mapped_root = true;
   // Before the tone mapper, DLSS's mode (dlaa_bridge::RenderSizesMode): the scene drawn at NGX's own size for it. None
   // (Custom; FSR, XeSS), or no size of NGX's: at `render_scale`.
@@ -195,7 +196,8 @@ struct Settings {
   // AaFrameGamma22: the frame's own curve with Gamma Correction on); 2, their 2.0.
   float frame_gamma = 2.f;
   // The tone mapper writes linear (Attila's and Thrones' t00 in the HDR modes, rrbi_ G0): SMAA, CMAA2 and DLSS take it as
-  // it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma`.
+  // it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma` with
+  // `tone_mapped_root`.
   bool linear_frame = false;
   // A host wants MainFocalPixels under every method (Small Soldiers as Sprites): the camera uploads are watched and the
   // display's size read under Off, SMAA and CMAA2 too. ours: TAA's camera path (JitterCamera, OnSunDraw's main-view
@@ -434,6 +436,7 @@ struct Runtime {
   uint64_t scene_end_frame = UINT64_MAX;
   uint64_t view_3d_frame = UINT64_MAX;     // the tone mapper drew, any method or none (FrameTrace's 3D view)
   uint64_t applied_frame = UINT64_MAX;     // the last frame TAA / SMAA T2x ran
+  uint64_t sharpened_frame = UINT64_MAX;   // the last frame the host's sharpener ran
   uint64_t upscaled_frame = UINT64_MAX;    // the last frame DLSS answered
   uint64_t depth_upscaled_frame = UINT64_MAX;  // DLSS below 100%: the last frame UpscaleDepth ran
   uint64_t copy_upscaled_frame = UINT64_MAX;   // the same for the scene's depth's copy (Install's full_depth_copy)
@@ -1826,8 +1829,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   const UINT input_width = (scaled ? runtime.render_width : objects.width);
   const UINT input_height = (scaled ? runtime.render_height : objects.height);
   // The colour's encoding for the upscaler (upscaler_feed.hpp says when and why). Attila / Thrones after the tone mapper:
-  // in HDR t00's light or its root (Settings::linear_frame); Ray Reconstruction there and SDR: t00 itself, ~t00^1.1 with
-  // Gamma Correction on (rrbi_ G0).
+  // t00's light (Settings::tone_mapped_root off), or in HDR its light or its root (Settings::linear_frame), for Ray
+  // Reconstruction there and in SDR t00 itself, ~t00^1.1 with Gamma Correction on (rrbi_ G0).
   const bool reconstruct = runtime.settings.ray_reconstruction && objects.guides_frame == runtime.frame;
   const UpscalerInput input = {
       .stage = stage,
@@ -1857,14 +1860,19 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       // [REF: cmaa2/CMAA2.hlsl:151-156, CMAA2_EXTRA_SHARPNESS 1 / 0]
       .cmaa2_local_contrast = (sharp ? 0.15f : 0.1f),
       .cmaa2_simple_shape_blur = (sharp ? 0.07f : 0.1f),
-      // aa.hlsli AaFrameLinear at 1. Settings::linear_frame (ours, ATN's word 11-26, aaf_'s 4K table): presets K / L / M
-      // get the light (K) or its root (L / M; darkest tenth PQ code 11 -> 7, truth 5.6), SMAA's edges the root. Ray
+      // aa.hlsli AaFrameLinear at 1. DLSS and Ray Reconstruction without the root: t00's light in every mode [NV: DLSS
+      // Programming Guide 310.9.16 3.1.2, linear]. Settings::linear_frame (ours, ATN's word 11-26, aaf_'s 4K table), with the
+      // root: presets K / L / M get the light (K) or its root (L / M; darkest tenth PQ code 11 -> 7, truth 5.6), SMAA's
+      // edges the root. Ray
       // Reconstruction keeps ~t00^1.1 (on the root: 2x the noise, fireflies 25 % darker). FSR gets the light, as its HDR
       // flag expects (FidelityFX SDK 2.4.0 super-resolution-upscaler.md:312: "linear color space"; aaf3_ 11-27, 4K:
       // darkest tenth PQ 12.5 -> 9.5, 15-20 % too bright -> within 3 %; t00^2.2 in RGBA16F loses t00 below ~4.5e-4).
       // XeSS too (xess_sr_developer_guide_english.md:299-300: "any linear color format"; ATN 11-27: darkest tenth PQ
       // 9.4 -> 6.3, the darkest band kept; its cost, fine contrast darker: u1 1.04 -> 0.78).
-      .frame_gamma = ((runtime.settings.linear_frame && (method != Method::DLAA || !reconstruct)) ? 1.f : runtime.settings.frame_gamma),
+      .frame_gamma = ((method == Method::DLAA && !runtime.settings.tone_mapped_root)
+                              || (runtime.settings.linear_frame && (method != Method::DLAA || !reconstruct))
+                          ? 1.f
+                          : runtime.settings.frame_gamma),
       .smaa_subsample_indices = subsample_indices,
       // Before the tone mapper its Debug Views are drawn after it (DrawDebugView); 3 (no camera motion) is the input's.
       .dlaa_debug = {((scene_linear && runtime.settings.debug_view != 3u) ? 0.f : static_cast<float>(runtime.settings.debug_view)),
@@ -2598,20 +2606,26 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
     internal::Apply(native, target.Get(), scaled, upscaler_feed::ColorStage::TONE_MAPPED);
   }
-  // DLSS's result sharpened once, on the tone mapper's own output [NV: NIS_Scaler.h, "after tone-mapping"].
-  if (auto* const sharpen = internal::sharpener.load(std::memory_order_relaxed);
-      sharpen != nullptr && !later && runtime.upscaled_frame == runtime.frame && runtime.settings.method == Method::DLAA
-      && runtime.settings.dlss_sharpness > 0.f && runtime.settings.debug_view == 0u) {
-    sharpen(native, target.Get(), runtime.settings.dlss_sharpness);
+  if (later) {
+    // DLSS's result sharpened once a frame, on the picture as the display shows it (Attila's hdr_to_screen: the display's
+    // encoding, in HDR PsychoV), before the UI and the HUD-less image [NV: NIS_Scaler.h, Pipeline Placement and Color Space
+    // and Ranges: after tone mapping, an SDR picture after its OETF].
+    if (auto* const sharpen = internal::sharpener.load(std::memory_order_relaxed);
+        sharpen != nullptr && runtime.sharpened_frame != runtime.frame && runtime.upscaled_frame == runtime.frame
+        && runtime.settings.method == Method::DLAA && runtime.settings.dlss_sharpness > 0.f && runtime.settings.debug_view == 0u) {
+      runtime.sharpened_frame = runtime.frame;
+      sharpen(native, target.Get(), runtime.settings.dlss_sharpness);
+    }
+    frame_generation::KeepOutput(native, target.Get());
   }
-  if (later) frame_generation::KeepOutput(native, target.Get());
   if (scaled) {
     internal::RestoreGameViewportsAndScissors(native);
   }
   frame_trace::Mark("anti-aliasing done");
 }
 
-// The host's sharpening of DLSS's result (Settings::dlss_sharpness, above 0 when it is called): the tone mapper's output, in place.
+// The host's sharpening of DLSS's result (Settings::dlss_sharpness, above 0 when it is called): the output of the pass after
+// the tone mapper, in place.
 inline void InstallSharpener(void (*sharpen)(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness)) {
   internal::sharpener.store(sharpen, std::memory_order_relaxed);
 }
