@@ -6,6 +6,25 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
+  quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
+  where Basic took 0.75 ms. Your saved choice stays: press RT/PT again, or pick it under Global Illumination's More Options.
+
+## Dev, Ray Reconstruction on water (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where
+  the picture shows the water. It now gets the water's surface, and how far away the things in its reflections are.
+- Changed (64-bit): the ground under clear water counts by how much of it the game's water lets through (NVIDIA's
+  blending, taken where the waves of rivers, lakes and seas bend the view to), and battle rivers and ponds reflect as strongly as
+  the game draws them, not as weakly as the sea.
+- Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
+  a fourth choice for tests, Water Only.
+- Fixed (64-bit): ropes, nets and sail edges no longer take the reflections' distance of what is behind them.
+- Fixed (64-bit): with **Reflection Denoiser** and without Ray Reconstruction, reflections on water and armour swam and
+  went soft while the camera moved.
+
 ## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Output** follows Windows HDR and the display while the game runs. HDR switched on or off, or the window moved
@@ -19,6 +38,18 @@
 
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
+- New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. In a test program it took about
+  1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
+- New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
+  picture. Not measured in the game yet. Needs a restart.
+- Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
+  thread, so it no longer needs the game's Distortion option to help. Needs a restart.
+
+## Dev, low graphics settings (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ambient Occlusion**'s GT-VBAO and Ray-Traced (RTAO) did nothing with in-game SSAO off, as every in-game graphics
+  preset but the highest sets it. Both work with it on or off now. With in-game MSAA, GT-VBAO still needs in-game SSAO on.
+- Fixed: with in-game shadows off, fences, nets and tents cast solid ray-traced shadows. Light goes through their holes now.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
 
@@ -38,6 +69,20 @@
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
 
+## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
+
+- Changed: the path-traced light bounce at Half and Quarter is now worked out at every pixel's own surface direction, as
+  NVIDIA asks for it: more of the fine shape stays.
+- Changed: NRD now knows the true surface directions of walls, ground and soldiers for the ambient occlusion, the sun's
+  shadows and the light bounce. Until now it guessed them from the depth.
+- New: **Ray-Traced AO NVIDIA Reach**, on by default: ambient occlusion rays go as far as NVIDIA's (3 m plus a tenth of
+  the distance). The Range row counts when it is off, at Half Resolution and with Faster AO; else it is greyed.
+- Changed: **Grass Shadow Fix (Experimental)** is off by default: soft grass shadow edges as NVIDIA makes them, slower.
+  A saved value stays.
+- The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.
+
 ## Dev, skin (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** and the ray-traced and path-traced light bounce took part of the soldiers' skin for water.
@@ -49,6 +94,8 @@
   ones that matter most. Now every torch counts.
 - Changed: **Torch and Fire Shadows** without ray tracing, at 100% render scale: the skipping of torches too far away to
   matter now works in those night battles too. It switched itself off there before.
+- Fixed: **Torch and Fire Shadows** without ray tracing chose among the first 4,096 torches and fires alone, so in a big
+  night battle strong ones near you could be left without a shadow. Now all of them count.
 - New (64-bit, off by default): **Path-Traced Torch Light (Experimental)**, NVIDIA's RTXDI: where many torches and fires
   overlap, a few rays picked among all of them light a pixel. Set Torch and Fire Shadow Lights to 128 for it: at 32 it
   hardly changes the picture. Torch light then has no ambient occlusion, as in NVIDIA's form, so corners near torches are

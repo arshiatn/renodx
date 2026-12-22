@@ -2017,7 +2017,9 @@ int wmain(int argc, wchar_t** argv) {
                && dll_bytes.find("\0renodx_attila64: cached particle count: epochs %llu, frames %llu, hits %llu, misses %llu, "
                                  "mismatches %llu, nodes %td%s\0"sv)
                       != std::string::npos
-               && dll_bytes.find("\0, saved %.4f ms/f\0"sv) != std::string::npos,
+               && dll_bytes.find("\0, saved %.4f ms/f\0"sv) != std::string::npos
+               && dll_bytes.find("\0, ahead %llu, late %llu, cancelled %llu, fence waits %llu (longest %lld us)\0"sv)
+                      != std::string::npos,
            "dll: the file holds the CachedParticleCount key and the particle sum row's line as whole strings");
     // The game code row's word, for the batch tool's game-code arm (tests\game_code_test.cpp has the row itself).
     Expect(dll_bytes.find("\0game code\0"sv) != std::string::npos,
@@ -2251,6 +2253,12 @@ int wmain(int argc, wchar_t** argv) {
   for (const int mode_key : {1, 2, 0, 7}) {
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_MODE, std::to_wstring(mode_key).c_str(), ini_path.c_str());
+    if (mode_key == 1) {  // the two test keys beside it, in the case that walks no node
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_LIMIT, L"3000", ini_path.c_str());
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_TIMES, L"1", ini_path.c_str());
+    } else if (mode_key == 2) {  // no value of the key: the walk below reads no node
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_TIMES, L"2", ini_path.c_str());
+    }
     write_game();
     const auto [plugin, result] = init_copy((std::wstring(L"effects_mode_") + std::to_wstring(mode_key)).c_str(), MODULE_NAME, api);
     if (result != 0) {
@@ -2264,6 +2272,9 @@ int wmain(int argc, wchar_t** argv) {
     Expect(plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | effect_bits) && Logged(mode_line)
                && Logged("EffectsMode=7 is not 0, 1 or 2 (no change)") == (mode_key == 7),
            "dll: the EffectsMode key sets the two effect bits at init and says the mode");
+    Expect(Logged("parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit)") == (mode_key == 1)
+               && Logged("effects times: on (test key EffectsTimes)") == (mode_key == 1),
+           "dll: the test keys EffectsLimit and EffectsTimes are read at init, and silent without them");
     plugin.game_started(&api);
     if (mode_key == 1) continue;  // Automatic reads a node's table: effect_guard_test
     const auto walk_site = reinterpret_cast<EffectWalkFn>(uintptr_t{SITES[LABEL_EFFECT_WALK_ENTRY].address});
@@ -3016,6 +3027,29 @@ int wmain(int argc, wchar_t** argv) {
     Expect(key_case(L"particle_sum_2", L"2", nullptr, on_line), "dll: CachedParticleCount=2 is on, as 1");
     Expect(key_case(L"particle_sum_check", L"1", L"1", on_line + ", check mode (RENODX_TW_COUNT_CHECK)"),
            "dll: CachedParticleCount=1 with RENODX_TW_COUNT_CHECK set is on in check mode");
+    // Its thread (particle_ahead.hpp): only with the key on, only on the game's code as read (this fake game holds none
+    // of it), and not with RENODX_TW_COUNT_AHEAD=0.
+    const auto ahead_line = [&](const wchar_t* folder, const wchar_t* key_text, const wchar_t* ahead_variable) {
+      SetEnvironmentVariableW(L"RENODX_TW_COUNT_AHEAD", ahead_variable);
+      const bool in = key_case(folder, key_text, nullptr, ((key_text[0] == L'0') ? off_line : on_line));
+      SetEnvironmentVariableW(L"RENODX_TW_COUNT_AHEAD", nullptr);
+      std::string found = (in ? "" : "the row is not as its key says");
+      const std::shared_lock lock(log_mutex);
+      for (const std::string& logged : log_lines) {
+        if (logged.starts_with("renodx_attila64: particles ahead: ")) found += logged;
+      }
+      return found;
+    };
+    Expect(ahead_line(L"particles_ahead_key_0", L"0", nullptr).empty(),
+           "dll: CachedParticleCount=0 makes no thread and says nothing of it");
+    Expect(ahead_line(L"particles_ahead_other_code", L"1", nullptr)
+               == "renodx_attila64: particles ahead: game code differs (0x34ace20+0xa4)",
+           "dll: on other game code the row is on without its thread, one line");
+    Expect(ahead_line(L"particles_ahead_off", L"1", L"0") == "renodx_attila64: particles ahead: off (RENODX_TW_COUNT_AHEAD=0)",
+           "dll: RENODX_TW_COUNT_AHEAD=0 leaves the row on without its thread");
+    Expect(ahead_line(L"particles_ahead_1", L"1", L"1")
+               == "renodx_attila64: particles ahead: game code differs (0x34ace20+0xa4)",
+           "dll: any other value of the variable leaves the thread in");
     // T9: one site of the three with a changed byte: that site says so, the other two stay the game's (skipped by the
     // row), and the row is out without its line.
     const auto site_line = [](SiteLabel label, const char* words) {

@@ -638,7 +638,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .default_value = 1.f,
         .label = "Reflection Distance Hint",
         .section = AA_SECTION,
-        .tooltip = "Without ray-traced reflections: tells Ray Reconstruction that reflections show the far distance.\n"
+        .tooltip = "Without ray-traced reflections: tells Ray Reconstruction how far away the things in reflections are.\n"
                    "Steadier water and metal reflections while the camera moves.",
         .labels = {"Off", "On"},
         .is_enabled = [sliders] { return sliders->method == 5.f && sliders->ray_reconstruction != 0.f; },

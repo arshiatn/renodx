@@ -198,7 +198,6 @@ int main(int argc, char** argv) {
     std::string sites;
     vs::census_hook = [&](const std::vector<vs::Instruction>& instructions, const std::vector<vs::CensusSite>& found, const vs::Reflection& reflected) {
       for (const auto& site : found) {
-        static const char* KINDS[] = {"NDC", "PROJECTED", "REGION", "SPLIT", "WHOLE"};
         const auto& instruction = instructions[site.instruction];
         uint32_t bits = 0;
         bool over = false;
@@ -216,7 +215,7 @@ int main(int argc, char** argv) {
           }
         }
         if (!sites.empty()) sites += ' ';
-        sites += std::string(KINDS[site.kind]) + "@" + std::to_string(site.instruction) + ":" + RootText(bits) + (over ? "!" : "");
+        sites += std::string(vs::CENSUS_KINDS[site.kind]) + "@" + std::to_string(site.instruction) + ":" + RootText(bits) + (over ? "!" : "");
       }
     };
     const auto patched = vs::Patch(code, reflection, region, viewport_chains);

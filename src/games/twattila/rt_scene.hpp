@@ -113,9 +113,10 @@ struct Sliders {
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
-  float grass_shadow_fix = 1.f;    // Grass Shadow Fix: its row in graphics_page.hpp
+  float grass_shadow_fix = 0.f;    // Grass Shadow Fix: its row in graphics_page.hpp
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
+  float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
   float path_ser = 0.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
@@ -142,6 +143,7 @@ struct Sliders {
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // metres
+  float ambient_nrd_range = 1.f;                // Ray-Traced AO NVIDIA Reach: NRD's AO as far as NVIDIA's, not ambient_range
   float ambient_rays = 2.f;
   float ambient_quarter = 0.f;     // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
   float fog_shadows = 0.f;  // the fog's (games whose fog InstallFogShadows hooks)
@@ -175,6 +177,11 @@ struct Sliders {
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
 };
+
+// SHaRC's row (RayTracedSharc) greyed and off, a saved On too: the voxels hold a point's later light alone, as RTX Remix's, and
+// the paths still read them as all of it, so every place out of sight lost its sun and torch light. True with the reader
+// (R-2380 step 3).
+inline constexpr bool SHARC_READY = false;
 
 namespace internal {
 // The sun draws' lighting buffer's ambient cube, its first float (InstallSunDraws; 0: none): the paths' sky.
@@ -224,6 +231,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
       .ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,
       .ambient_range = sliders.ambient_range,
+      .ambient_nrd_range = sliders.ambient_nrd_range != 0.f,
       .ambient_rays = static_cast<uint32_t>(sliders.ambient_rays) * rays_of(sliders.rays_ambient),
       // Effects at Output Resolution: every pixel each frame from one step of 2 down (as many rays on screen as at 100%;
       // with Rays a Pixel the rays make up for it).
@@ -276,8 +284,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
       .tlas_fast_build = sliders.tlas_fast_build != 0.f,
+      .river_real_water = sliders.river_mirror != 0.f,
       .path_ser = sliders.path_ser != 0.f,
-      .sharc = sliders.sharc != 0.f,
+      .sharc = SHARC_READY && sliders.sharc != 0.f,
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
       .reuse_lean = sliders.reuse_lean != 0.f,
@@ -327,8 +336,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // no surface (Settings::cheap_fog_alone).
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
-  // Half Resolution (NVIDIA)'s G-buffer normal: the guides at the trace point, at every method (d_r1994 4.2 step 0).
-  aa->trace_guides = settings.ambient_occlusion && settings.ambient_half;
+  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
+  // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
@@ -363,6 +373,9 @@ inline const Host TW_HOST = {
 namespace internal {
 // A reflection pass OnReflectionDraw hooks ran (Attila's shaders: Ray-Traced Water Reflections shown).
 static bool water_pass = false;
+// The rays' reflections are bound in the reflection pass between OnReflectionDraw and OnReflectionDrawn.
+static bool pass_reflected = false;
+static ComPtr<ID3D11UnorderedAccessView> hit_distance_target;  // that draw's (OnReflectionDraw)
 // The game has sprite soldiers in its scene shaders (Sprite Soldier Shadows shown).
 static bool sprite_shadows_installed = false;
 static bool far_tree_shadows_installed = false;
@@ -372,12 +385,15 @@ static bool far_tree_shadows_installed = false;
 // ray-traced reflections (the water's from its own surface: the depth-stencil the draw reads its stencil from at t8;
 // their hits' light: the light buffer it reads at t6),
 // and the screen-space march's pyramid and resolve (ssr_hiz.hpp) for what keeps the march (everything without them;
-// with them water, with Ray-Traced Water Reflections off). True: draw.
+// with them water, with Ray-Traced Water Reflections off), its hits asked for where Ray Reconstruction runs. True: draw.
 inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
   internal::water_pass = true;
   ComPtr<ID3D11ShaderResourceView> depth_stencil;
   ComPtr<ID3D11ShaderResourceView> light_buffer;
   if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
+    ComPtr<ID3D11ShaderResourceView> depth;
+    native->PSGetShaderResources(ssr_hiz::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
+    anti_aliasing::KeepReflectionDepth(depth.Get());
     native->PSGetShaderResources(6, 1, light_buffer.GetAddressOf());
     native->PSGetShaderResources(8, 1, depth_stencil.GetAddressOf());
   }
@@ -387,12 +403,29 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
     const std::unique_lock lock(internal::runtime.mutex);
     water_traced = internal::runtime.water_traced;
   }
-  return ssr_hiz::OnReflectionDraw(cmd_list, ssr_hiz::internal::DEPTH_SLOT, !(reflected && water_traced));
+  internal::pass_reflected = reflected;
+  // OnReflectionDrawn's target, where the march's hits become Ray Reconstruction's distances (they need its shader).
+  const auto& bridge = dlaa_bridge::bridge;
+  internal::hit_distance_target = ((bridge.reconstructing && !ssr_hiz::hit_distance_shader.empty()) ? bridge.rr_hit_distance.uav : nullptr);
+  return ssr_hiz::OnReflectionDraw(cmd_list, ssr_hiz::internal::DEPTH_SLOT, !(reflected && water_traced),
+                                   internal::hit_distance_target != nullptr);
 }
 
-// After its draws: the views unbound, the screen-space march's resolve when it ran.
+// After its draws: the views unbound, the screen-space march's resolve when it ran, and its hits as Ray Reconstruction's
+// specular hit distance (the rays' own kept where they reflect).
 inline void OnReflectionDrawn(reshade::api::command_list* cmd_list) {
-  ssr_hiz::OnReflectionDrawn(cmd_list);
+  auto& bridge = dlaa_bridge::bridge;
+  const ComPtr<ID3D11UnorderedAccessView> hit_distance = std::move(internal::hit_distance_target);
+  // The target is shared with the helper: only a pass that marched writes it.
+  if (hit_distance && ssr_hiz::HitsAsked()) {
+    if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
+      dlaa_bridge::BeforeSharedWrites(native);
+    }
+  }
+  if (ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), internal::pass_reflected && bridge.hit_distance_written)) {
+    bridge.hit_distance_written = true;
+    bridge.hit_distance_filled = false;
+  }
   BindReflections(cmd_list, false, false);
 }
 
@@ -716,19 +749,35 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     // frame left the sun draws without AO.
     ComPtr<ID3D11ShaderResourceView> game_ao;
     ID3D11ShaderResourceView* const traced_ambient = internal::TracedAmbient();
-    if (traced_ambient != nullptr && draw.ao_slot != UINT_MAX) {
+    const bool reads_ao = traced_ambient != nullptr && draw.ao_slot != UINT_MAX;
+    if (reads_ao) {
       native->PSGetShaderResources(draw.ao_slot, 1, game_ao.GetAddressOf());
     }
-    if (game_ao && runtime.combined_frame != runtime.frame) {
+    if (reads_ao && runtime.combined_frame != runtime.frame) {
+      // Nothing bound there reads as 0, every ambient black: open in its place. (With its SSAO off Attila binds a white 1 x 1.)
+      if (!game_ao && !objects.open_ao) {
+        constexpr uint32_t WHITE = UINT32_MAX;
+        const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+        const D3D11_SUBRESOURCE_DATA data = {.pSysMem = &WHITE, .SysMemPitch = sizeof(WHITE)};
+        ComPtr<ID3D11Texture2D> texture;
+        if (SUCCEEDED(objects.device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))) {
+          objects.device->CreateShaderResourceView(texture.Get(), nullptr, objects.open_ao.GetAddressOf());
+        }
+      }
+      ID3D11ShaderResourceView* const drawn_ao = (game_ao ? game_ao.Get() : objects.open_ao.Get());
+      const std::array<UINT, 2> combined_size = (internal::host.sun_ao_whole_view
+                                                     ? runtime.traced_size
+                                                     : std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height});
       D3D11_TEXTURE2D_DESC current = {};
       if (objects.combined) objects.combined->GetDesc(&current);
-      if (current.Width != dlaa_bridge::bridge.width || current.Height != dlaa_bridge::bridge.height) {
+      if (current.Width != combined_size[0] || current.Height != combined_size[1]) {
         objects.combined.Reset();
         objects.combined_srv.Reset();
         objects.combined_uav.Reset();
         const D3D11_TEXTURE2D_DESC desc = {
-            .Width = dlaa_bridge::bridge.width,
-            .Height = dlaa_bridge::bridge.height,
+            .Width = combined_size[0],
+            .Height = combined_size[1],
             .MipLevels = 1,
             .ArraySize = 1,
             .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -744,7 +793,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
           objects.combined_uav.Reset();
         }
       }
-      if (objects.combined) {
+      if (objects.combined && drawn_ao != nullptr) {
         const internal::ComputeState kept(native);
         ComPtr<ID3D11SamplerState> game_sampler;
         native->CSGetSamplers(0, 1, game_sampler.GetAddressOf());
@@ -757,9 +806,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
           native->CSSetConstantBuffers(1, 1, sun_mapping.GetAddressOf());
         }
         const std::array<uint32_t, 4> size = {runtime.traced_size[0], runtime.traced_size[1], runtime.settings.ambient_alone ? 1u : 0u, 0u};
-        internal::Dispatch(native, objects.combine_shader.Get(), {game_ao.Get(), traced_ambient},
-                           {objects.combined_uav.Get(), nullptr}, size.data(), sizeof(size), (dlaa_bridge::bridge.width + 7) / 8,
-                           (dlaa_bridge::bridge.height + 7) / 8);
+        internal::Dispatch(native, objects.combine_shader.Get(), {drawn_ao, traced_ambient},
+                           {objects.combined_uav.Get(), nullptr}, size.data(), sizeof(size), (combined_size[0] + 7) / 8,
+                           (combined_size[1] + 7) / 8);
         if (draw.ssao_constants_slot != UINT_MAX) native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
         native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
         runtime.combined_frame = runtime.frame;
@@ -870,7 +919,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         }
       }
     }
-    if (game_ao && game_ao == runtime.game_ao && runtime.combined_frame == runtime.frame) {
+    if (reads_ao && game_ao == runtime.game_ao && runtime.combined_frame == runtime.frame) {
       native->PSSetShaderResources(draw.ao_slot, 1, objects.combined_srv.GetAddressOf());
     }
   }
@@ -938,19 +987,23 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
 // :56-66: only where no bounce is traced), the add-on's OnPresent: Global Illumination Off.
 static std::atomic_bool multi_bounce_ao = false;
 
-// At each main view's sun draw patched for it, with our AO (GT-VBAO's or the rays') in the pass's target this frame: t51 = (0, 1),
+// At each main view's sun draw patched for it, with our AO (GT-VBAO's or the rays') in the pass's target this frame, or the rays'
+// put at the sun draws in place of it (OnSunDraw: no AO pass of the game's, its SSAO off; the same rays as there): t51 = (0, 1),
 // the game's ambient cube kept and the factor on; unbound after the draw (the Light Bounce's bypass skips post callbacks).
 constexpr auto OnMultiBounceDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!multi_bounce_ao.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
   bool foliage = false;
-  if (native == nullptr || !frame_history::MainViewport(native) || PathsReplaceAmbient() || !ao_pass::OursThisFrame()
+  if (native == nullptr || !frame_history::MainViewport(native) || PathsReplaceAmbient()
       || !screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage)) {
     return {};
   }
+  // Before this module's lock: it takes the AO pass's own.
+  const bool in_pass_target = ao_pass::OursThisFrame();
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  if (!in_pass_target && !(runtime.combined_frame == runtime.frame && dlaa_bridge::AmbientDenoisedElsewhere())) return {};
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (runtime.ambient_kept_device != device) {
@@ -2107,10 +2160,12 @@ inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes, bool m
 
 // A shadow pass draw that alpha-tests its mesh: its diffuse map (t0) noted, the scene's meshes with it cut out as well (ATN's
 // debug37: campaign palms and pines were solid cards, blocks of black shadow). Runs before OnCasterDraw: skipped casters too.
+// A G-buffer draw that does the same (InstallCutOuts' third list): the shadows-off preset has no shadow pass, and fences, nets
+// and tents were solid there. Noted before the draw, so its own capture (after it) is cut out already.
 constexpr auto OnCutOutShadowDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !internal::active.load(std::memory_order_relaxed)) return {};
-  if (frame_trace::Tracing()) {
+  if (frame_trace::Tracing() && command.matched_shader_hash == internal::cut_out_shadow_shader) {
     internal::Count(internal::CENSUS_SUN_CUT_OUT);
   }
   ComPtr<ID3D11ShaderResourceView> view;
@@ -2123,11 +2178,19 @@ constexpr auto OnCutOutShadowDraw = []<typename Context>(Context& command) -> re
   return {};
 };
 
-// The game's shadow pass pixel shader that alpha-tests its meshes, and the units' G-buffer pixel shaders that clip (sorted).
-inline void InstallCutOuts(uint32_t shadow_shader_hash, std::span<const uint32_t> unit_pixel_shaders) {
+// The game's shadow pass pixel shader that alpha-tests its meshes, the units' G-buffer pixel shaders that clip (sorted), and the
+// rigid meshes' G-buffer pixel shaders that clip at t0's alpha as the shadow pass's does (they stand in for it with the in-game
+// shadows off).
+inline void InstallCutOuts(uint32_t shadow_shader_hash, std::span<const uint32_t> unit_pixel_shaders,
+                           std::span<const uint32_t> rigid_pixel_shaders = {}) {
   internal::cut_out_pixel_shaders = unit_pixel_shaders;
+  internal::cut_out_shadow_shader = shadow_shader_hash;
   renodx::utils::command_action::Register(
       OnCutOutShadowDraw, {.shader_hash = shadow_shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t shader_hash : rigid_pixel_shaders) {
+    renodx::utils::command_action::Register(
+        OnCutOutShadowDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
 }
 
 // The G-buffer pixel shaders whose opacity is known (SceneShader::clip_cut_outs; sorted by pixel shader).
@@ -2266,7 +2329,10 @@ inline void Install(std::span<const SceneShader> shaders, std::span<const ao_pas
   // Far trees face the sun too, under their own row (Capture).
   internal::sprite_shadows_installed = std::ranges::any_of(shaders, [](const SceneShader& shader) { return shader.sun_facing && !shader.far_tree; });
   internal::far_tree_shadows_installed = std::ranges::any_of(shaders, &SceneShader::far_tree);
-  light_bounce::SetRayTracedTrace(&TraceLightBounce);
+  light_bounce::SetRayTracedTrace(&TraceLightBounce, &ResolvedBounce);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  internal::resolved_bounce_shown = true;  // its applies are built with LIGHT_BOUNCE_RESOLVED (light_bounce_apply.hlsli)
+#endif
   for (const auto& draw : ambient_draws) {
     renodx::utils::command_action::Register(
         OnAmbientOcclusionDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
@@ -2410,6 +2476,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   });
 #endif
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
+  // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_parameters`): with Ray
+  // Reconstruction, Half Resolution (NVIDIA) or Faster AO the rays take the Range.
+  const auto nvidia_reach_read = [sliders, aa] {
+    return sliders->denoiser != 0.f && sliders->ambient_quarter != 2.f && sliders->faster_ao == 0.f
+           && !feature_settings::AaSettings(*aa).ray_reconstruction;
+  };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
   const auto light_bounce_on = [light_bounce_strength] {
@@ -2797,17 +2869,33 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
       },
       new renodx::utils::settings::Setting{
+          .key = "RayTracedAONvidiaReach",
+          .binding = &sliders->ambient_nrd_range,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 1.f,
+          .label = "Ray-Traced AO NVIDIA Reach",
+          .section = section,
+          .tooltip = "With NRD, rays look as far as NVIDIA's do: 3 m plus a tenth of the distance. Off: the Range below.\n"
+                     "Not with Ray Reconstruction, Half Resolution or Faster AO: the Range counts there.",
+          .labels = {"Off", "On"},
+          .is_enabled = [sliders, aa, nvidia_reach_read] {
+            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && nvidia_reach_read();
+          },
+      },
+      new renodx::utils::settings::Setting{
           .key = "RayTracedAORange",
           .binding = &sliders->ambient_range,
           .default_value = ambient_range_default,
           .label = "Ray-Traced AO Range",
           .section = section,
-          .tooltip = "How far its rays look for something in the way.",
+          .tooltip = "How far its rays look for something in the way. Greyed while NVIDIA Reach sets it.",
           .min = 0.5f,
           // NVIDIA's slider's top, the helper's clamp (older helpers: 100 m) [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
           .max = 200.f,
           .format = "%.1f m",
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
+          .is_enabled = [sliders, aa, nvidia_reach_read] {
+            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && (sliders->ambient_nrd_range == 0.f || !nvidia_reach_read());
+          },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedAORays",
@@ -2999,10 +3087,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "SHaRC Radiance Cache (Experimental)",
           .section = section,
-          .tooltip = "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show\n"
-                     "(more bounces off-screen, paths end sooner).",
+          .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show\n"
+                                   "(more bounces off-screen, paths end sooner)."
+                                 : "Being rebuilt, off for now.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
       // SHaRC's sceneScale: RTXPT's 35 by default [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46], a runtime value as RTXPT's
       // (SharcIntegration.cpp:133, :262); 40 and 50 (the SDK guide's start, SHARC AGENTS.md:312) kept as options (ATN 12-12).
@@ -3016,7 +3105,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
                      "slower to fill. 35: NVIDIA's default.",
           .labels = {"35", "40", "50"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcDepth",
@@ -3028,7 +3117,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
                      "3: in tests the same at first, mixed once settled; slightly heavier.",
           .labels = {"2", "3"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseLean",
@@ -3057,11 +3146,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
           .default_value = 1.f,
-          .label = "Balanced ReSTIR Light (Experimental)",
+          .label = "Balanced ReSTIR Light",
           .section = section,
-          .tooltip = "How ReSTIR GI shares light between pixels, as NVIDIA's RTXDI does.\n"
-                     "Basic: RTXDI's default. A little dark right beside objects.\n"
-                     "Ray Traced: rays check each share, so that light stays. Heavier.",
+          .tooltip = "How the bounce light shared between pixels is checked, as NVIDIA does it.\n"
+                     "Basic: faster, a little dark right beside objects.\n"
+                     "Ray Traced (RT/PT preset): rays check each share, so that light stays. Heavier.",
           .labels = {"Off", "Basic", "Ray Traced"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },

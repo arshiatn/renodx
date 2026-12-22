@@ -1,11 +1,15 @@
 """Render-scale census of a Total War dump (DLSS / FSR / XeSS below 100%: the 3D image in the top-left share of
 display-size targets, view_share.hpp's patches): every pixel and compute shader that reads screen space or builds
-positions from a texture uv, what the addon does with it, and a verdict (OK / BUG + fix kind / unclear).
+positions from a texture uv, what the addon does with it, and a verdict (OK / BUG + fix kind / unclear;
+n/a (MSAA): it reads a multisampled texture, and no upscaler runs while the game's MSAA is on, anti_aliasing.hpp's GameMsaa).
 
 usage:
   python -I scale_census.py --cso <dump cso folder> --names <names.tsv> --addon <game addon.cpp> --shaders <its shaders folder>
                       --replay <scale_census_replay.exe> --cache <listing folder, scratch> [--traces <tw_frame_trace.txt> ...]
-                      [--fxc <fxc.exe>] [--table <out .txt, markdown>] [--tsv <out .tsv>] [--all]
+                      [--fxc <fxc.exe>] [--table <out .txt, markdown>] [--tsv <out .tsv>] [--all] [--more <cso folder> ...]
+
+  --more: folders of the packs the dump skipped (Attila's and Thrones' blood.pack: 812 pixel shaders, half of each game's; Rome
+  II's blood_rome2.pack: 18), with their names.tsv beside them as pack_cut.py writes it.
 
   scale_census_replay.exe (scale_census_build.ps1: the repo's view_share.hpp with a hook) replays Reflect + Patch on every
   shader with the addon's RENDER_SCALE_READS (and SetViewportChains(true) when the addon calls it); this script disassembles every pixel / compute shader with fxc (cached), follows
@@ -18,6 +22,9 @@ usage:
   sources); a game that owns its render scale (Warhammer III: gfx_resolution_scale) gets no replay, no patch sites, no
   RENDER_SCALE_READS slots and no viewport chains, so the over-patched / NDC / projected verdicts that need view_share's
   patch are notes there, and the read verdicts name a replacement instead of a RENDER_SCALE_READS slot.
+
+Limit, measured 2026-12-22: a RENDER_SCALE_READS row that is missing, or names the wrong slot, is NOT found without a trace that
+draws the shader (Warhammer: all 33 rows taken out, 33 times OK; Attila: 0 of 51 verdicts change). OK never means the table is whole.
 
 Classes of a coordinate (roots):
   pixel  SV_Position / thread id only (ld at the pixel)            -> right at any render scale
@@ -134,7 +141,7 @@ def parse_listing(text):
             inputs.setdefault("v" + m.group(3), []).append(m.group(1) + m.group(2))
     numthreads = re.search(r"dcl_thread_group (\d+), (\d+), (\d+)", text)
     return {"code": code, "bindings": bindings, "cbuffers": cbuffers, "variables": variables, "inputs": inputs,
-            "camera": cbuffers.get("camera", cbuffers.get("camera_VS_PS")),
+            "camera": cbuffers.get("camera", cbuffers.get("camera_VS_PS")), "msaa": "dcl_resource_texture2dms" in text,
             "numthreads": tuple(int(x) for x in numthreads.groups()) if numthreads else None}
 
 
@@ -192,6 +199,7 @@ class Shader:
     def __init__(self, h, stage, listing):
         self.hash, self.stage, self.listing = h, stage, listing
         self.camera = listing["camera"]
+        self.msaa = listing["msaa"]
         inputs = listing["inputs"]
         self.position_inputs = {v for v, names in inputs.items() if any(n.startswith("SV_Position") for n in names)}
         self.other_inputs = {v for v, names in inputs.items() if not any(n.startswith("SV_") for n in names)}
@@ -303,17 +311,25 @@ def parse_addon(addon_path, shaders_dir, view_share_path):
     view_share = any(re.search(r"\b(view_share|anti_aliasing)::Install\(", open(os.path.join(folder, f), encoding="utf-8", errors="replace").read())
                      for f in os.listdir(folder) if f.endswith((".cpp", ".hpp", ".h")))
     region = {}
-    block = re.search(r"RENDER_SCALE_READS\s*=\s*\{\{(.*?)\}\};", text, re.S)
+    # Attila's (since 2026-11-25): WithTwins<n, &Row::hash>(std::array<Row, m>{{ ... }}), each row with a TDD_TWINS twin again.
+    block = re.search(r"RENDER_SCALE_READS\s*=\s*(WithTwins<[^>]*>\(\s*std::array<[^{]*)?\{\{(.*?)\n?\s*\}\}(?(1)\));", text, re.S)
+    if block is None and re.search(r"\bRENDER_SCALE_READS\s*=", text):  # a new table shape: say so, never an empty table
+        raise SystemExit(f"{addon_path}: RENDER_SCALE_READS defined in a shape this census does not read")
     if block:
         # Slots as a literal or as uint64_t{1} << n (Pharaoh's building water), or of those.
         term = r"(?:(?:uint64_t\{1\}|1ull|1)\s*<<\s*\d+|0b[01]+|0x[0-9A-Fa-f]+|\d+)"
         for m in re.finditer(r"\.shader_hash\s*=\s*0x([0-9A-Fa-f]{8})\s*,\s*\.slots\s*=\s*(" + term + r"(?:\s*\|\s*" + term + r")*)"
-                             r"(\s*,\s*\.whole\s*=\s*true)?", block.group(1)):
+                             r"(\s*,\s*\.whole\s*=\s*true)?", block.group(2)):
             slots = 0
             for t in re.findall(term, m.group(2)):
                 shift = re.search(r"<<\s*(\d+)", t)
                 slots |= 1 << int(shift.group(1)) if shift else int(t, 0)
             region[m.group(1).upper()] = (slots, bool(m.group(3)))
+        if len(region) != len(re.findall(r"\.shader_hash\s*=", re.sub(r"//[^\n]*", "", block.group(2)))):
+            raise SystemExit(f"{addon_path}: RENDER_SCALE_READS has rows this census does not read")
+        for game, twin in re.findall(r"\{\.game = 0x([0-9A-Fa-f]{8}), \.twin = 0x([0-9A-Fa-f]{8})\}", text) if block.group(1) else []:
+            if game.upper() in region:
+                region.setdefault(twin.upper(), region[game.upper()])
     full_depth = set()
     block = re.search(r"FULL_DEPTH_SHADERS\s*=\s*\{([^;]*)\};", text, re.S)
     if block:
@@ -550,6 +566,8 @@ def verdict(shader, replay, tables, traces, name=""):
                                  f"a replacement reading {r['slot']} x the share (no view_share: no RENDER_SCALE_READS)"))
                 elif not evidence and RENDER_TARGET.search(r["name"]):
                     unclear.append(f"{r['slot']} {r['name']} L{r['line']}: full-screen uv read (no trace draws it: render-scale texture or not?)")
+    if (bugs or unclear) and shader.msaa:
+        return {"verdict": "n/a (MSAA)", "why": "; ".join([b[1] for b in bugs] + unclear), "fix": "", "handled": handled, "notes": notes}
     if bugs:
         kinds = sorted({b[0] for b in bugs})
         return {"verdict": "BUG (" + "/".join(kinds) + ")", "why": "; ".join(b[1] for b in bugs), "fix": "; ".join(sorted({b[2] for b in bugs})),
@@ -569,6 +587,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cso", required=True)
     ap.add_argument("--names", required=True)
+    ap.add_argument("--more", action="append", default=[], help="a cso folder of packs the dump skipped")
     ap.add_argument("--addon", required=True)
     ap.add_argument("--shaders", default="")
     ap.add_argument("--view-share", default="", help="twattila/view_share.hpp (default: next to the addon's game folder)")
@@ -584,10 +603,11 @@ def main():
     view_share_path = args.view_share or os.path.normpath(os.path.join(os.path.dirname(args.addon), "..", "twattila", "view_share.hpp"))
     tables = parse_addon(args.addon, args.shaders, view_share_path)
     names = {}
-    for line in open(args.names, encoding="utf-8", errors="replace"):
-        parts = line.rstrip("\n").split("\t")
-        if len(parts) >= 3 and parts[0].startswith("0x"):
-            names.setdefault(parts[0][2:].upper(), []).append(re.sub(r"^fxc\\(dx11_)?|\.fxc$", "", parts[2]))
+    for listing in [args.names, *(os.path.join(os.path.dirname(os.path.abspath(folder)), "names.tsv") for folder in args.more)]:
+        for line in open(listing, encoding="utf-8", errors="replace") if os.path.exists(listing) else []:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 2 and parts[0].startswith("0x"):  # Shogun 2's shader_names.txt: file, name
+                names.setdefault(parts[0][2:10].upper(), []).append(re.sub(r"^fxc\\(dx11_)?|\.fxc$", "", parts[2] if len(parts) >= 3 else parts[1]))
 
     # The replay (view_share's Reflect + Patch with the addon's region reads).
     os.makedirs(args.cache, exist_ok=True)
@@ -596,21 +616,31 @@ def main():
         for h, (slots, whole) in tables["region"].items():
             f.write(f"{h} {slots}\n")
     replay = {}
-    run = subprocess.run([args.replay, args.cso, region_file, ",".join(tables["whole"]), "1" if tables["chains"] else "0"], capture_output=True,
-                         text=True) if tables["view_share"] else None
-    for line in run.stdout.splitlines() if run else []:
+    replayed = []
+    for folder in [args.cso, *args.more] if tables["view_share"] else []:
+        run = subprocess.run([args.replay, folder, region_file, ",".join(tables["whole"]), "1" if tables["chains"] else "0"], capture_output=True, text=True)
+        if run.returncode != 0 or not run.stdout:
+            raise SystemExit(f"{args.replay} on {folder}: exit {run.returncode}, {len(run.stdout)} characters: no replay, no verdicts")
+        replayed += run.stdout.splitlines()
+    for line in replayed:
         p = line.split("\t")
         if len(p) >= 13:
             replay[p[0]] = {"stage": p[1], "camera": p[2], "render_scale": p[6] == "1", "ndc": int(p[8]), "projected": int(p[9]),
                             "region": int(p[10]), "whole": int(p[11]), "sites": p[12]}
 
     # Listings (fxc /dumpbin, cached).
-    files = [f for f in sorted(os.listdir(args.cso)) if re.match(r"0x[0-9A-Fa-f]{8}\.(ps|cs)_\d_\d\.cso$", f)]
+    folder_of = {}  # file -> its folder, the dump's first
+    for folder in [args.cso, *args.more]:
+        for f in os.listdir(folder):
+            if re.match(r"0x[0-9A-Fa-f]{8}\.(ps|cs)_\d_\d\.cso$", f):
+                folder_of.setdefault(f, folder)
+    files = sorted(folder_of)
+    no_bytes = sorted(set(names) - {f[2:10].upper() for folder in [args.cso, *args.more] for f in os.listdir(folder) if f.endswith(".cso")})
 
     def listing(f):
         out = os.path.join(args.cache, f.replace(".cso", ".asm"))
         if not os.path.exists(out):
-            text = subprocess.run([args.fxc, "/nologo", "/dumpbin", os.path.join(args.cso, f)], capture_output=True, text=True).stdout
+            text = subprocess.run([args.fxc, "/nologo", "/dumpbin", os.path.join(folder_of[f], f)], capture_output=True, text=True).stdout
             with open(out, "w", encoding="utf-8") as w:
                 w.write(text)
         return f, open(out, encoding="utf-8", errors="replace").read()
@@ -620,7 +650,7 @@ def main():
     traces = parse_traces(args.traces) if args.traces else {}
 
     rows = []
-    counts = {"shaders": 0, "candidates": 0}
+    counts = {"shaders": 0, "candidates": 0, "RENDER_SCALE_READS rows read": len(tables["region"])}
     for f in files:
         m = re.match(r"0x([0-9A-Fa-f]{8})\.(ps|cs)_", f)
         h, stage = m.group(1).upper(), m.group(2)
@@ -633,7 +663,8 @@ def main():
                 continue
             code = shader.listing["code"]
             index = int(m.group(2))
-            want = "mad" if m.group(1) in ("NDC", "PROJECTED") else ("sample", "ld", "gather4")
+            # PROJECTED: the uv's mad, or the mul that makes a texel address of it.
+            want = {"NDC": "mad", "PROJECTED": ("mad", "mul"), "OFFSET": "mad", "FOOTPRINT": "div"}.get(m.group(1), ("sample", "ld", "gather4"))
             if index >= len(code) or not code[index]["op"].startswith(want):
                 counts["site index mismatches"] = counts.get("site index mismatches", 0) + 1
         v = verdict(shader, replay.get(h), tables, traces, (names.get(h) or [""])[0])
@@ -653,7 +684,7 @@ def main():
                      "proj": " ".join(f"L{p['line']}:{p['cls']}" for p in shader.proj),
                      "sites": (replay.get(h) or {}).get("sites", "-")})
 
-    order = {"BUG (A)": 0, "BUG (A/B)": 1, "BUG (B)": 2, "unclear": 3, "OK": 4}
+    order = {"BUG (A)": 0, "BUG (A/B)": 1, "BUG (B)": 2, "unclear": 3, "n/a (MSAA)": 4, "OK": 5}
     rows.sort(key=lambda r: (order.get(r["verdict"], 9), r["traces"] == "-", r["hash"]))
     for r in rows:
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
@@ -668,7 +699,9 @@ def main():
     out.append(f"Census of {counts['shaders']} pixel / compute shaders ({os.path.basename(os.path.dirname(os.path.abspath(args.cso)))}): "
                f"{counts['candidates']} read screen space or build positions from it; " +
                ", ".join(f"{k} {v}" for k, v in counts.items() if k not in ("shaders", "candidates")) + "." +
-               ("" if tables["view_share"] else " The addon installs no view_share (the game owns its render scale): no replay, no patch sites."))
+               ("" if args.traces else " No traces: OK does not mean RENDER_SCALE_READS is whole (a missing row shows as OK).") +
+               ("" if tables["view_share"] else " The addon installs no view_share (the game owns its render scale): no replay, no patch sites.")
+               + (f" INPUT GAP: names.tsv names {len(no_bytes)} shaders without bytes in the given folders (--more): {' '.join(no_bytes[:12])}." if no_bytes else ""))
     out.append("")
     out.append("Traces: run/scale (f: the run's tw_frame_trace), s drawn at a scaled viewport (or a compute pass before the tone mapper), "
                "p only after the tone mapper. Rows with the same finding are one row (the first hash's name and lines).")

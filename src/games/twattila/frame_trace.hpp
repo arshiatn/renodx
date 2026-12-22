@@ -145,7 +145,7 @@ struct Options {
   uint32_t value_floats = 64;          // the first floats of each
   bool on_demand = false;             // renodx_trace_now next to the exe (looked for each 60 presents, removed): the next frame
   bool at_100 = false;                 // FrameTrace's 600 presents count the 3D view at any scale (OnPresent's view_3d)
-  // A draw of these pixel shaders, once each in a trace: its blend state in full (each target's blend and write mask, the
+  // A draw of these pixel shaders, once for each blend state in a trace: that state in full (each target's blend and write mask, the
   // blend factor and sample mask; D3D11_BLEND and D3D11_BLEND_OP values).
   std::vector<uint32_t> blend_hashes;
   // Each draw of these vertex shaders: its VS shader resources (a buffer's size, stride and flags, its view's format, first
@@ -178,7 +178,7 @@ struct State {
   std::filesystem::path folder;  // the exe's: the trace and the marker
   uint32_t presents = 0;         // on demand: the marker looked for at every 60th
   std::vector<uint32_t> values_written;
-  std::vector<uint32_t> blends_written;
+  std::vector<std::pair<uint32_t, const ID3D11BlendState*>> blends_written;  // the pixel shader, its state
   bool indirect_values_written = false;
   bool reads = false;                   // FrameTraceReads with Options' draw_reads (set at Install only)
   std::atomic_bool next_frame = false;  // the frame after the traced one, for the draw reads
@@ -497,10 +497,14 @@ inline void TraceDraw(reshade::api::command_list* cmd_list, std::string_view kin
         values = true;
       }
     }
-    if (std::ranges::find(state.options.blend_hashes, pixel_hash) != state.options.blend_hashes.end()
-        && std::ranges::find(state.blends_written, pixel_hash) == state.blends_written.end()) {
-      state.blends_written.push_back(pixel_hash);
-      blend = true;
+    if (std::ranges::find(state.options.blend_hashes, pixel_hash) != state.options.blend_hashes.end()) {
+      ComPtr<ID3D11BlendState> bound;
+      context->OMGetBlendState(bound.GetAddressOf(), nullptr, nullptr);
+      const std::pair<uint32_t, const ID3D11BlendState*> written = {pixel_hash, bound.Get()};
+      blend = std::ranges::find(state.blends_written, written) == state.blends_written.end();
+      if (blend) {
+        state.blends_written.push_back(written);
+      }
     }
     vertex_inputs = std::ranges::find(state.options.vertex_input_hashes, vertex_hash) != state.options.vertex_input_hashes.end();
   }
