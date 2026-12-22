@@ -41,6 +41,7 @@ Texture2D<float4> t_mask_map : register(t3);
 
 // 3Dmigoto declarations
 #define cmp -
+#include "../shared.h"
 #include "../../twattila/autohdr.hlsli"
 
 
