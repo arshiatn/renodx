@@ -9,7 +9,7 @@
 #include <cstdint>
 
 // The game's tiled lighting cs 0x488BF732 (0x897232B5 with another sun highlight) for up to 4096 lights, made as
-// tiled_lights_cs.h's (tiled_lights_raise.py 0x488BF732.asm raised.asm 4096 255); test/tw_ryse_tiled_lights.
+// tiled_lights_cs.h's (test/tw_ryse_tiled_lights/make_headers.py).
 namespace rysesonofrome::tiled_lights_488bf732_cs {
 
 inline constexpr std::array<uint8_t, 47284> CODE = {
