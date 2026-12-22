@@ -4,6 +4,15 @@
 // curve does not split into two passes. Only skin01 reads this pass's target.
 #include "./skin_curve.hlsli"
 
+// The bell's points, in its standard deviations: equal shares of its light.
+float2 BellPoint(float i) {
+  return sqrt(-2.f * log(1.f - (i + 0.5f) / float(SKIN_BELL_POINTS))) * SkinDirection(i);
+}
+static const float2 BELL_POINTS[SKIN_BELL_POINTS] = {
+  BellPoint(0), BellPoint(1), BellPoint(2), BellPoint(3), BellPoint(4), BellPoint(5), BellPoint(6), BellPoint(7),
+  BellPoint(8), BellPoint(9), BellPoint(10), BellPoint(11), BellPoint(12), BellPoint(13), BellPoint(14), BellPoint(15),
+};
+
 void main(
   float4 v0 : SV_Position0,
   float4 v1 : TEXCOORD0,
@@ -16,8 +25,7 @@ void main(
   float4 light = 0.f;
   [loop]
   for (uint i = 0u; i < SKIN_BELL_POINTS; ++i) {
-    float radius = width * sqrt(-2.f * log(1.f - (float(i) + 0.5f) / float(SKIN_BELL_POINTS)));
-    SkinPoint taken = TakeSkinPoint(surface, radius, float(i) * SKIN_GOLDEN_ANGLE);
+    SkinPoint taken = TakeSkinPoint(surface, width * BELL_POINTS[i]);
     if (!taken.counts) continue;
     float gap = taken.depth_gap / width;
     light += exp(-0.5f * gap * gap) * float4(_tex0.Load(int3(taken.pixel, 0)).rgb, 1.f);

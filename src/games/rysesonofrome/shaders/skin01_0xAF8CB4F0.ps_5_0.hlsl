@@ -27,6 +27,20 @@ float CurveRadius(float share) {
   return -3.f * log(2.f * sinh(root));
 }
 
+// The fixed set, for a widest scatter distance of 1: a point's place (xy), its radius on the curve (z), its density there (w,
+// x 8 pi radius).
+float4 FixedPoint(float i) {
+  float radius = CurveRadius(1.f - (i + 0.5f) / float(POINT_COUNT)) * FIXED_SPREAD;
+  float moved_in = sqrt(max(0.f, radius * radius - SKIN_BELL_MEAN_SQUARE * SKIN_BELL_WIDTH * SKIN_BELL_WIDTH));
+  float place = (radius > BELL_FROM) ? moved_in : radius;
+  return float4(place * SkinDirection(i), radius, Curve(radius, FIXED_SPREAD).x);
+}
+static const float4 FIXED_POINTS[POINT_COUNT] = {
+  FixedPoint(0), FixedPoint(1), FixedPoint(2), FixedPoint(3), FixedPoint(4), FixedPoint(5), FixedPoint(6), FixedPoint(7), FixedPoint(8),
+  FixedPoint(9), FixedPoint(10), FixedPoint(11), FixedPoint(12), FixedPoint(13), FixedPoint(14), FixedPoint(15), FixedPoint(16), FixedPoint(17),
+  FixedPoint(18), FixedPoint(19), FixedPoint(20), FixedPoint(21), FixedPoint(22), FixedPoint(23), FixedPoint(24), FixedPoint(25),
+};
+
 // Uniform 0 - 1 (below 1). pcg3d: Jarzynski and Olano, "Hash Functions for GPU Rendering", JCGT 9 (3), 2020.
 float3 Random(uint3 seed) {
   uint3 hash = seed * 1664525u + 1013904223u;
@@ -48,35 +62,35 @@ void main(
   SkinSurface surface = ReadSkinSurface(v1.xy);
   if (surface.kind == SKIN_NONE) discard;
   float3 scatter = surface.scatter;
-  float bell = surface.widest * SKIN_BELL_WIDTH;
 
   float3 light = 0.f;
   float3 weights = 0.f;
   [loop]
   for (uint i = 0u; i < POINT_COUNT; ++i) {
+    float2 offset;
     float radius;
-    float angle;
     float density;  // x 8 pi radius, as Curve
     bool read_bell = false;
     if (SKIN_RANDOM_POINTS) {
       // The colour whose curve gives the radius at random, the density the mean of the three.
       float3 random = Random(uint3(surface.pixel, uint(SI.ssao_frame) * POINT_COUNT + i));
       radius = CurveRadius(1.f - random.x) * scatter[uint(random.z * 3.f)];
-      angle = 6.28318531f * random.y;
+      sincos(6.28318531f * random.y, offset.y, offset.x);
+      offset *= radius;
       density = dot(Curve(radius, scatter), 1.f / 3.f);
     } else {
-      radius = CurveRadius(1.f - (float(i) + 0.5f) / float(POINT_COUNT)) * surface.widest * FIXED_SPREAD;
-      angle = float(i) * SKIN_GOLDEN_ANGLE;
-      density = Curve(radius, surface.widest * FIXED_SPREAD).x;
-      read_bell = radius > BELL_FROM * surface.widest;
+      offset = FIXED_POINTS[i].xy * surface.widest;
+      radius = FIXED_POINTS[i].z * surface.widest;
+      density = FIXED_POINTS[i].w / surface.widest;
+      read_bell = FIXED_POINTS[i].z > BELL_FROM;
     }
-    SkinPoint taken = TakeSkinPoint(surface, read_bell ? sqrt(radius * radius - SKIN_BELL_MEAN_SQUARE * bell * bell) : radius, angle);
+    SkinPoint taken = TakeSkinPoint(surface, offset);
     if (!taken.counts) continue;
     float distance;
     if (read_bell) {
       // Along the surface, over its depth half way. [OURS: one of these points stands for a wide piece of skin, so where the
       // plane only happens to cross another surface (the nose from the cheek) it would draw a bright line.]
-      float half_gap = TakeSkinPoint(surface, 0.5f * radius, angle).depth_gap;
+      float half_gap = TakeSkinPoint(surface, 0.5f * offset).depth_gap;
       distance = length(float2(0.5f * radius, half_gap)) + length(float2(0.5f * radius, taken.depth_gap - half_gap));
     } else {
       distance = length(float2(radius, taken.depth_gap));

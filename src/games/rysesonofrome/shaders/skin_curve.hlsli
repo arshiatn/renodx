@@ -24,7 +24,12 @@ Texture2D<float4> _tex1 : register(t1);  // depth, 0 - 1 of the far distance
 Texture2D<float4> _tex2 : register(t2);  // the skin's colour (its root), the mark
 
 static const bool SKIN_RANDOM_POINTS = (SI.skin_curve == 2.f);
-static const float SKIN_GOLDEN_ANGLE = 2.39996323f;
+// The fixed sets' angles: the golden ratio's.
+float2 SkinDirection(float i) {
+  float2 direction;
+  sincos(i * 2.39996323f, direction.y, direction.x);
+  return direction;
+}
 // skin00's bell: its standard deviation in the widest colour's scatter distances, its points and their mean square distance
 // (of the deviation's square).
 static const float SKIN_BELL_WIDTH = 0.8f;
@@ -99,33 +104,34 @@ SkinSurface ReadSkinSurface(float2 uv) {
   surface.pixel = int2(uv * surface.size);
   float mark = _tex2.Load(int3(surface.pixel, 0)).w;
   surface.kind = SkinKind(mark);
-  if (surface.kind == SKIN_NONE) return surface;
-  float strength = SkinStrength(mark);
+  if (surface.kind != SKIN_NONE) {
+    float strength = SkinStrength(mark);
 
-  surface.position = SkinPosition(surface.pixel, surface.size);
-  float3 view = -normalize(surface.position);
-  float3 normal = normalize(cross(SkinStep(surface.pixel, int2(1, 0), surface.position, surface.size),
-                                  SkinStep(surface.pixel, int2(0, 1), surface.position, surface.size)));
-  float facing = dot(normal, view);
-  if (facing < 0.f) {
-    normal = -normal;
-    facing = -facing;
-  }
-  if (facing < SKIN_LEAST_FACING) {
-    normal = SKIN_LEAST_FACING * view + sqrt(1.f - SKIN_LEAST_FACING * SKIN_LEAST_FACING) * normalize(normal - facing * view);
-  }
-  surface.normal = normal;
-  // Duff et al., "Building an Orthonormal Basis, Revisited", JCGT 6 (1), 2017, for a normal toward the camera (-z).
-  float slope = 1.f / (1.f - normal.z);
-  surface.tangent = float3(1.f - normal.x * normal.x * slope, -normal.x * normal.y * slope, normal.x);
-  surface.bitangent = float3(-surface.tangent.y, normal.y * normal.y * slope - 1.f, -normal.y);
+    surface.position = SkinPosition(surface.pixel, surface.size);
+    float3 view = -normalize(surface.position);
+    float3 normal = normalize(cross(SkinStep(surface.pixel, int2(1, 0), surface.position, surface.size),
+                                    SkinStep(surface.pixel, int2(0, 1), surface.position, surface.size)));
+    float facing = dot(normal, view);
+    if (facing < 0.f) {
+      normal = -normal;
+      facing = -facing;
+    }
+    if (facing < SKIN_LEAST_FACING) {
+      normal = SKIN_LEAST_FACING * view + sqrt(1.f - SKIN_LEAST_FACING * SKIN_LEAST_FACING) * normalize(normal - facing * view);
+    }
+    surface.normal = normal;
+    // Duff et al., "Building an Orthonormal Basis, Revisited", JCGT 6 (1), 2017, for a normal toward the camera (-z).
+    float slope = 1.f / (1.f - normal.z);
+    surface.tangent = float3(1.f - normal.x * normal.x * slope, -normal.x * normal.y * slope, normal.x);
+    surface.bitangent = float3(-surface.tangent.y, normal.y * normal.y * slope - 1.f, -normal.y);
 
-  float3 unblurred = min(1.f, (1.f - strength) * SKIN_UNBLURRED[surface.kind] * 10.f);
-  surface.scatter = SKIN_SCATTER[surface.kind].rgb * sqrt(1.f - unblurred);
-  surface.widest = max(surface.scatter.r, max(surface.scatter.g, surface.scatter.b));
-  // The game's "mm" to metres; its projection scale over the view ray's (1 where they are the same camera's).
-  surface.metres = 0.001f * SKIN_SCATTER[surface.kind].w * ((surface.kind == 1u) ? 1.f : strength)
-                   * ((SSSBlurDir.x > 0.00100000005f) ? SSSBlurDir.x * abs(ViewSpaceParams.x) : SSSBlurDir.y * abs(ViewSpaceParams.y));
+    float3 unblurred = min(1.f, (1.f - strength) * SKIN_UNBLURRED[surface.kind] * 10.f);
+    surface.scatter = SKIN_SCATTER[surface.kind].rgb * sqrt(1.f - unblurred);
+    surface.widest = max(surface.scatter.r, max(surface.scatter.g, surface.scatter.b));
+    // The game's "mm" to metres; its projection scale over the view ray's (1 where they are the same camera's).
+    surface.metres = 0.001f * SKIN_SCATTER[surface.kind].w * ((surface.kind == 1u) ? 1.f : strength)
+                     * ((SSSBlurDir.x > 0.00100000005f) ? SSSBlurDir.x * abs(ViewSpaceParams.x) : SSSBlurDir.y * abs(ViewSpaceParams.y));
+  }
   return surface;
 }
 
@@ -135,13 +141,14 @@ struct SkinPoint {
   float depth_gap;  // between the surface there and the disc's plane, in real mm
 };
 
-// The point `radius` "mm" from the middle of the disc on the surface, taken to the screen. Counts: only the same kind of
+// The point `offset` ("mm") from the middle of the disc on the surface, taken to the screen. Counts: only the same kind of
 // skin (eyes, hair and cloth hold no such light, 0: dark edges). NVIDIA's sample: only the same instance and geometry, which
 // the game's buffers do not name.
 // depth_gap in real mm. [OURS: the game widens the blur along the surface (SKIN_SCATTER's w) but not in depth, so light
 // does not cross from an arm to the chest behind it; NVIDIA's sample has the instance test for that.]
-SkinPoint TakeSkinPoint(SkinSurface surface, float radius, float angle) {
-  float3 disc_point = surface.position + (radius * surface.metres) * (cos(angle) * surface.tangent + sin(angle) * surface.bitangent);
+SkinPoint TakeSkinPoint(SkinSurface surface, float2 offset) {
+  offset *= surface.metres;
+  float3 disc_point = surface.position + offset.x * surface.tangent + offset.y * surface.bitangent;
   float2 uv = (disc_point.xy / disc_point.z - ViewSpaceParams.zw) / ViewSpaceParams.xy;
   SkinPoint taken;
   taken.pixel = int2(floor(uv * surface.size));
