@@ -1885,7 +1885,7 @@ static void ReportToe(const Chain& chain) {
 // c. colour where SDR shows 1 - 30 nits: each colour's OkLab chroma at equal lightness within 3 % of SDR's. HDR outputs.
 // d. above mid grey, up to 2^8.75 of the game's white, against 242d6101's (the straight power alone, `pair`.before): grey not
 //    under 0.999 x, any colour's luminance not under 0.99 x; every output, Gamma Correction off (it had none).
-// e. a colour with Y <= 0 is black (1b's, in V35).
+// e. a colour with Y <= 0 gives a black input's values (as 1b, in V35).
 // CONTROLS: 242d6101's own shader misses a; `dimmed` (t00 without the larger of the two: the game's curve alone) misses d.
 static void TestWh3Toe(const Pair& pair, const Shader& dimmed) {
   const auto columns = ToeColumns();
@@ -1939,12 +1939,14 @@ static void TestWh3Toe(const Pair& pair, const Shader& dimmed) {
                                                                 run(pair.before, shadows, burn, 4.f, 1.f, 0.f, 2.2f), columns.size()).shadows));
     control_highlights = std::min(control_highlights, lowest_highlight(dimmed, highlights, burn, 1.f)[0]);
   }
+  const auto below = run(pair.after, std::vector<Float4>(WIDTH * HEIGHT, Float4{-0.3f, 0.f, 0.6f, 1.f}), 0.3f, 4.f, 1.f, 1.f, 2.2f);
+  const auto black = run(pair.after, std::vector<Float4>(WIDTH * HEIGHT, Float4{0.f, 0.f, 0.f, 1.f}), 0.3f, 4.f, 1.f, 1.f, 2.2f);
   int lit = 0;
-  for (const auto& c : run(pair.after, std::vector<Float4>(WIDTH * HEIGHT, Float4{-0.3f, 0.f, 0.6f, 1.f}), 0.3f, 4.f, 1.f, 1.f, 2.2f)) {
-    lit += (c[0] != 0.f || c[1] != 0.f || c[2] != 0.f);
+  for (size_t i = 0; i < below.size(); ++i) {
+    lit += (below[i][0] != black[i][0] || below[i][1] != black[i][1] || below[i][2] != black[i][2]) ? 1 : 0;
   }
-  std::printf("8b. CONTROLS: 242d6101's grey to mid grey misses SDR's by %.3f; without the larger of the two highlights x%.3f; Y <= 0: %d pixels not black\n",
-              control_shadows, control_highlights, lit);
+  std::printf("8b. CONTROLS: 242d6101's grey to mid grey misses SDR's by %.3f; without the larger of the two highlights x%.3f; Y <= 0: %d pixels not a black input's (%.3g)\n",
+              control_shadows, control_highlights, lit, black[0][1]);
   CHECK(control_shadows > 0.1f);
   CHECK(control_highlights < 0.9f);
   CHECK(lit == 0);
@@ -2174,7 +2176,7 @@ struct GammaGame {
   std::vector<float> modes;  // its Rendering Modes, PsychoV35 last
   std::vector<uint8_t> (*injection)(float mode, float encoding, float correction, float peak);
   Bindings bindings;
-  float v35_burn = 0.f;  // 7a's burn for PsychoV35 (Warhammer III); 0: the bindings'
+  const Shader* v35_after = nullptr;  // 7a's PsychoV35 instead of `shader`'s (Warhammer III's, below)
 };
 
 template <typename T>
@@ -2216,7 +2218,6 @@ static void TestGammaCorrection(const std::vector<GammaGame>& games) {
   for (const auto& game : games) {
     const auto run = [&](const Shader& shader, float mode, float encoding, float correction, float peak, float gamma) {
       Bindings bindings = game.bindings;
-      if (game.v35_burn != 0.f && mode == game.modes.back()) bindings.words["g_tone_mapping_burn"] = F({game.v35_burn});
       bindings.injection = game.injection(mode, encoding, correction, peak);
       std::vector<Float3> linear;
       for (const auto& o : Draw(shader, bindings)) linear.push_back(Decode(o, gamma));
@@ -2225,9 +2226,10 @@ static void TestGammaCorrection(const std::vector<GammaGame>& games) {
     double unchanged = 0.0;
     double control = 0.0;
     for (const float mode : game.modes) {
+      const Shader& now = ((game.v35_after != nullptr && mode == game.modes.back()) ? *game.v35_after : game.shader->after);
       for (const float encoding : {0.f, 1.f, 2.f}) {
         for (const float correction : {0.f, 1.f}) {
-          const auto after = run(game.shader->after, mode, encoding, correction, 1000.f, FrameGamma(correction));
+          const auto after = run(now, mode, encoding, correction, 1000.f, FrameGamma(correction));
           if (mode >= 0.5f && correction != 0.f) {
             control = std::max(control, worst_difference(after, run(game.shader->before, mode, encoding, correction, 1000.f, 2.2f)));
             continue;
@@ -2724,6 +2726,7 @@ int main(int argc, char** argv) {
   TestWh3GamutBlend(shaders["g_wh3"], LoadPixelShader(after / "w_t00_without_fit.cso"));
   if (!report_only) TestRuse(ruse_post);
   if (!report_only) {
+    const Shader wh3_power = LoadPixelShader(after / "w_t00_power.cso");
     const Bindings gamma = GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f));
     TestGammaCorrection({
         {"Rome II", &shaders["g_rome2"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<rome2::ShaderInjectData>, gamma},
@@ -2733,9 +2736,8 @@ int main(int argc, char** argv) {
         {"Pharaoh", &shaders["g_pharaoh"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<pharaoh::ShaderInjectData>, gamma},
         {"WH3", &shaders["g_wh3"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<wh3::ShaderInjectData>,
          Wh3GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f)),
-         // PsychoV35 against 242d6101 where the game's curve is a straight line (W = 1 / burn - 0.999 = 1: x itself), the same
-         // handoff in both; part 8b judges the other burns.
-         1.f / 1.999f},
+         // 7a's PsychoV35: t00 without its one new line, the game's own curve, which 242d6101 has not (part 8b judges that one).
+         &wh3_power},
     });
   }
   std::printf("row-constant draws (tile control expects none shifted): %d\n", row_constant_draws);

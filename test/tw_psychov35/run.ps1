@@ -114,12 +114,14 @@ foreach ($name in $gammaShaders.Keys) {
   Compile-Shader (Join-Path $gammaTree "src\games\$($gammaShaders[$name])") (Join-Path $beforeShaders "$name.cso") $false
   Compile-Shader (Join-Path $repairRoot "src\games\$($gammaShaders[$name])") (Join-Path $afterShaders "$name.cso") $false
 }
-# Warhammer III's t00 twice more from this tree, one line changed each (tests.cpp 8b's planted fault, 1c's picture without the fit).
+# Warhammer III's t00 three times more from this tree, one line changed each (tests.cpp: 8b's planted fault, 1c's picture without
+# the fit, 7a's PsychoV35 without the game's own curve).
 # The copy stands in the test's folder: its includes are found from the shader's own (/I).
 $wh3Shaders = Join-Path $repairRoot 'src\games\twwarhammer3\shaders'
 $wh3Text = [IO.File]::ReadAllText((Join-Path $wh3Shaders 't00_0xE2EE82F8.ps_5_0.hlsl'))
 $variants = @(
   @{ Name = 'w_t00_dimmed'; Old = 'max(handoff_y, stock_y)'; New = 'stock_y' }
+  @{ Name = 'w_t00_power'; Old = 'handoff_y = (stock_x < x_mid) ? stock_y : max(handoff_y, stock_y);'; New = '' }
   @{ Name = 'w_t00_without_fit'; Old = 'FitToTargetGamut(result, target_gamut), SI.v31_gamut_compression)'; New = 'FitToTargetGamut(result, target_gamut), 0.f)' }
 )
 foreach ($variant in $variants) {
