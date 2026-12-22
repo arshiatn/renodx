@@ -21,6 +21,7 @@
 #include <cstring>
 #include <iostream>
 
+#include "../../../../test/tw_device.hpp"
 #include "../temporal_capture.hpp"
 
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
@@ -54,7 +55,7 @@ int main() {
   using Microsoft::WRL::ComPtr;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) return 1;
   TestDevice test_device{.native = device.Get()};
   TestCommandList test_list{.device = &test_device, .native = context.Get()};
