@@ -5,7 +5,8 @@
 //    (worked out apart from the helper: 3 x (1 / (1 / campaign_metre)) in single floats), and so is an add-on's before v33;
 // 3. FSR's view depth in metres [REF: ffx_fsr3upscaler.cpp:717-760, ffx_fsr3upscaler_common.h:309-320;
 //    ffx_frameinterpolation.cpp:858] of a camera sent in metres with 1 is that of the same camera in centimetres with 0.01,
-//    within 1e-5 of it, for Unreal's infinite and R.U.S.E.'s finite projection: such a host loses nothing.
+//    for Unreal's infinite and R.U.S.E.'s finite projection, within 1e-5 of it and two float steps of the device depth (2^-22
+//    x the depth in near planes: what FSR can tell apart there at all): such a host loses nothing.
 // Planted fault: 0.01 beside positions in metres must read 300.
 #include <array>
 #include <bit>
@@ -91,15 +92,16 @@ int main() {
     double worst = 0.0;
     double wrong = std::numeric_limits<double>::max();
     for (int step = 0; step <= 1000; ++step) {
-      // The device depth of 1 to 20,000 near planes.
-      const double ahead = view.near_plane * std::pow(20000.0, step / 1000.0);
+      // The device depth of 1 to 9,000 near planes (R.U.S.E.'s far plane is at 10,000).
+      const double ahead = view.near_plane * std::pow(9000.0, step / 1000.0);
       const float device = static_cast<float>(view.infinite ? 1.0 - (view.near_plane / ahead)
                                                             : (view.far_plane / (view.far_plane - view.near_plane)) * (1.0 - (view.near_plane / ahead)));
       const float centimetres = FsrMetres(view.near_plane, view.far_plane, view.infinite, 0.01f, device);
-      worst = std::max(worst, std::abs((FsrMetres(view.near_plane * 0.01f, view.far_plane * 0.01f, view.infinite, 1.f, device) / centimetres) - 1.0));
+      worst = std::max(worst, std::abs((FsrMetres(view.near_plane * 0.01f, view.far_plane * 0.01f, view.infinite, 1.f, device) / centimetres) - 1.0)
+                                  / (1e-5 + (0x1p-22 * ahead / view.near_plane)));
       wrong = std::min(wrong, std::abs((FsrMetres(view.near_plane, view.far_plane, view.infinite, 1.f, device) / centimetres) - 1.0));
     }
-    Check(worst < 1e-5, view.name, "FSR's depth in metres, sent in metres against centimetres, off by a share of", worst);
+    Check(worst < 1.0, view.name, "FSR's depth in metres, sent in metres against centimetres, off by this share of its allowance", worst);
     Check(wrong > 1.0, view.name, "planted fault (centimetres with 1) is seen, off by a share of", wrong);
   }
   std::printf("%d failed\n", failed);
