@@ -9,6 +9,8 @@
 // BLASes) and are counted with the first capture or draw that had one: a coordinate past MAX_COORDINATE, or an edge past
 // a part's size (MAX_PART: a unit's, grass's or cloth's) or MAX_EDGE. A vertex millions of metres out spread the scene's
 // bounds until every ray met every instance (traces of a second, GPU resets, ATN 2026-10-28).
+// A pass defines SCENE_GROUP, its group's threads, before this file. Every thread of a group that writes stages its slot
+// (NO_SLOT without a triangle) and, with one, calls WriteTriangle; then the group's barrier, StoreEmpty and StorePositions.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_DATA_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_DATA_HLSLI_
 
@@ -33,20 +35,32 @@ static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilom
 static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's triangle edge at most
 static const float MAX_EDGE = 5000.f;
 static const uint NO_UVS = 0xFFFFFFFFu;
+static const uint NO_SLOT = 0xFFFFFFFFu;
 
-// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source`; its normal at `normal` and its three
-// vertices at 36 x `normal` (as loaded: a left-out triangle is never hit), a leaf's UVs from `uv` (NO_UVS: none).
-void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv) {
+// R-2364: the group's positions on their way to position_pool_written, nine words a thread, and each thread's slot there
+// (its normal's; NO_SLOT: none). A thread's own three 12-byte stores lie 36 bytes from the next thread's, so each touched
+// ~32 cache sectors a little (Nsight: L2 20 -> 80 % busy in rt_compact). Through here a wave stores one contiguous run of
+// words: the CUDA C++ Best Practices Guide's shared memory to coalesce global accesses (10.2.1, 10.2.3.3), as RTXPT 1.9.0
+// stages its loads and stores (GPUSort/FFX_ParallelSort.h:282-341). [OURS] A thread's words together (stride 9), not that
+// file's [word][thread]: the words go out in the pool's order, and an odd stride spreads 32 threads' words over 32 banks
+// (CUDA C++ Programming Guide 2.3.4.2). [OURS] Inside the passes that read the vertices, not a thread a vertex as skinning
+// writes positions (Falcor Scene/Animation/Skinning.slang:143-150): the test for garbage needs a triangle's three at once.
+groupshared uint staged_positions[SCENE_GROUP * 9];
+groupshared uint staged_slots[SCENE_GROUP];
+
+// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: StoreEmpty leaves it out); its normal
+// at `normal` and, with `positions`, its three vertices staged for 36 x `normal` (as loaded: a left-out triangle is never
+// hit), a leaf's UVs from `uv` (NO_UVS: none). `positions` false: a triangle in SMOKE_INSTANCE (rt_d3d12.hpp), which only the
+// sun's rays meet: no ray that reads position_pool at its hit (rt_scene.hlsli HitSurfacePoint) has it in its mask. Grass
+// keeps its positions: every ray may meet it (R-2400).
+bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint normal, uint uv, bool positions) {
   const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
   const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));
   const float4 c = asfloat(vertices_written.Load4(vertex.z * 16u));
   const bool far_off = any(abs(a.xyz) > MAX_COORDINATE) || any(abs(b.xyz) > MAX_COORDINATE) || any(abs(c.xyz) > MAX_COORDINATE);
   const float longest = max(max(distance(a.xyz, b.xyz), distance(b.xyz, c.xyz)), distance(c.xyz, a.xyz));
-  if (far_off || longest > (part ? MAX_PART : MAX_EDGE)) {
-    const uint empty = 0x7FC00000u;
-    vertices_written.Store4(vertex.x * 16u, uint4(empty, empty, empty, asuint(a.w)));
-    vertices_written.Store4(vertex.y * 16u, uint4(empty, empty, empty, asuint(b.w)));
-    vertices_written.Store4(vertex.z * 16u, uint4(empty, empty, empty, asuint(c.w)));
+  const bool garbage = far_off || longest > (part ? MAX_PART : MAX_EDGE);
+  if (garbage) {
     left_out.InterlockedAdd(far_off ? 0u : (part ? 4u : 8u), 1u);
     uint unclaimed = 0u;
     left_out.InterlockedCompareExchange(12u, 0xFFFFFFFFu, source, unclaimed);
@@ -59,14 +73,57 @@ void WriteTriangle(uint3 vertex, bool part, uint source, uint normal, uint uv) {
   const float3 face = cross(b.xyz - a.xyz, c.xyz - a.xyz);
   const float face_length = length(face);
   normal_pool_written[normal] = (face_length > 0.f) ? OctahedralEncode(face / face_length) : OctahedralEncode(float3(0.f, 1.f, 0.f));
-  position_pool_written.Store3(normal * 36u, asuint(a.xyz));
-  position_pool_written.Store3(normal * 36u + 12u, asuint(b.xyz));
-  position_pool_written.Store3(normal * 36u + 24u, asuint(c.xyz));
+#if defined(CONTROL_POSITIONS_ALWAYS)
+  positions = true;  // tests only: the pool as before R-2363
+#endif
+  // Staged for every triangle: with these words written before the barrier, no thread's loads can come after StoreEmpty's
+  // stores there (a group barrier alone orders the groupshared memory, not the vertices').
+  const uint words[9] = {asuint(a.x), asuint(a.y), asuint(a.z), asuint(b.x), asuint(b.y), asuint(b.z), asuint(c.x), asuint(c.y), asuint(c.z)};
+  [unroll]
+  for (uint word = 0u; word < 9u; ++word) {
+    staged_positions[thread * 9u + word] = words[word];
+  }
+  staged_slots[thread] = positions ? normal : NO_SLOT;
   if (uv != NO_UVS) {
     uv_pool_written[uv] = asuint(a.w);
     uv_pool_written[uv + 1u] = asuint(b.w);
     uv_pool_written[uv + 2u] = asuint(c.w);
   }
+  return garbage;
+}
+
+// After the group's barrier: a left-out triangle's vertices empty (their w kept), once every triangle of the group sharing
+// them has read them.
+void StoreEmpty(uint3 vertex) {
+  const uint empty = 0x7FC00000u;
+  [unroll]
+  for (uint corner = 0u; corner < 3u; ++corner) {
+    vertices_written.Store3(vertex[corner] * 16u, uint3(empty, empty, empty));
+  }
+}
+
+// After the group's barrier: the staged words in the pool's order, one a thread at a time.
+void StorePositions(uint thread) {
+#if defined(CONTROL_LANE_POSITION_STORES)
+  // Tests only: a thread's own three stores, as before R-2364.
+  if (staged_slots[thread] != NO_SLOT) {
+    [unroll]
+    for (uint corner = 0u; corner < 3u; ++corner) {
+      const uint from = thread * 9u + corner * 3u;
+      position_pool_written.Store3(staged_slots[thread] * 36u + corner * 12u,
+                                   uint3(staged_positions[from], staged_positions[from + 1u], staged_positions[from + 2u]));
+    }
+  }
+#else
+  [unroll]
+  for (uint first = 0u; first < SCENE_GROUP * 9u; first += SCENE_GROUP) {
+    const uint word = first + thread;
+    const uint slot = staged_slots[word / 9u];
+    if (slot != NO_SLOT) {
+      position_pool_written.Store(slot * 36u + (word % 9u) * 4u, staged_positions[word]);
+    }
+  }
+#endif
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_DATA_HLSLI_
