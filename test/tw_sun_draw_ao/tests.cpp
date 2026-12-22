@@ -11,8 +11,8 @@
 // 2. Thrones' environment pass (ssr00 - ssr05, AO_READERS): the game's bytes and our replacements, output 1, after that sun
 //    draw; SSAO off (white at s_ssao) and on (the game's AO with the rays' in it, the whole view), 100 % and 50 %.
 // BAR: 0 texels apart from the reference in all 6 x 4 cases, in both builds; the game's view back at the slot after the draw.
-// 3. Every single-sample shader the games load with an s_ssao is in one of the two lists, at its slot. Open: Thrones' 20 point
-//    light builds (as Attila's), which take no AO of the rays with the in-game SSAO off.
+// 3. Every single-sample shader the games load with an s_ssao is in one of the two lists, at its slot. In neither on purpose:
+//    Thrones' 20 point light builds (no AO on torch light: ATN 12-17, as NVIDIA's RTXPT, DeferredLightingCombine.hlsl:135-137).
 // CONTROLS: the four references differ on at least a quarter of the texels; no NaN; 24 rows with an AO, 2 without, a game.
 // It must fail: with a planted fault (run.ps1 -Fault flag, slot, row, install), and before the rows had their ao_slot
 // (run.ps1 -Revision 4c5046924): 24 of 24 rows in both games.
@@ -501,7 +501,7 @@ static void CheckReaders(const std::string& addon, const std::string& dump, cons
 }
 
 // Every single-sample pixel shader the game loads (names.tsv: hash, pack, name, 1 where a later pack's file of that name takes its
-// place) that samples an s_ssao is a sun row or a reader of the add-on's, but the point lights: `point_lights` of them, open.
+// place) that samples an s_ssao is a sun row or a reader of the add-on's, but the point lights: `point_lights` of them, on purpose.
 static void CheckListed(const char* game, const std::string& addon, const std::string& dump, size_t point_lights) {
   std::map<uint32_t, std::string> loaded;
   std::istringstream names(Load(dump + "/names.tsv"));
@@ -511,23 +511,23 @@ static void CheckListed(const char* game, const std::string& addon, const std::s
   }
   const std::vector<bounce::SunDraw> rows = Rows(addon);
   size_t with_ao = 0;
-  size_t open = 0;
+  size_t torches = 0;
   size_t unlisted = 0;
   for (const auto& [hash, name] : loaded) {
     const GameShader shader = LoadShader(dump, hash, false);
     if (!shader.reflection || shader.multisampled || shader.ao_slot == UINT_MAX) continue;
     ++with_ao;
     if (name.find("_pointlight") != std::string::npos) {
-      ++open;
+      ++torches;
     } else if (addon.find(std::format("{{.shader_hash = 0x{:08X}, .ao_slot = {}}}", hash, shader.ao_slot)) == std::string::npos
                && std::ranges::none_of(rows, [&](const bounce::SunDraw& row) { return row.shader_hash == hash && row.ao_slot == shader.ao_slot; })) {
       ++unlisted;
       std::printf("  %s: %s reads the AO at t%u, in neither list\n", game, name.c_str(), shader.ao_slot);
     }
   }
-  std::printf("%s: %zu of %zu loaded pixel shaders read the AO (single-sample); in neither list: %zu; point lights, open: %zu\n", game, with_ao, loaded.size(),
-              unlisted, open);
-  CHECK(with_ao >= 24 && unlisted == 0 && open == point_lights, "%s: a reader of the AO in neither list", game);
+  std::printf("%s: %zu of %zu loaded pixel shaders read the AO (single-sample); in neither list: %zu; point lights, on purpose: %zu\n", game, with_ao, loaded.size(),
+              unlisted, torches);
+  CHECK(with_ao >= 24 && unlisted == 0 && torches == point_lights, "%s: a reader of the AO in neither list", game);
 }
 
 int main(int argc, char** argv) {

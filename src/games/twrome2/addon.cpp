@@ -2883,11 +2883,11 @@ bool AttachAddon() {
                                       sizeof(shader_injection), __fg_hdr10);
   // The ambient occlusion pass before ray tracing's (its result multiplied after), as Attila.
   twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection));
-  // The sun's per-frame atlas (8192 square R32) is the map Ray-Traced Shadows Only skips the casters of, never the kept baked
+  // The sun's per-frame atlas (8192 square R32; 2048 x 1024 at the in-game Shadows 1 and 2) is the map Ray-Traced Shadows Only skips the casters of, never the kept baked
   // map (4096 square R16, also bound at the sun draws: its downsample draws only now and then, A2 trace_09).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
   rt_host.cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) {
-    return desc.ArraySize == 1 && desc.Width == desc.Height && desc.Format == DXGI_FORMAT_R32_TYPELESS;
+    return desc.ArraySize == 1 && desc.Width >= 1024 && desc.Format == DXGI_FORMAT_R32_TYPELESS;
   };
   // Ray-Traced Water Reflections: rt_water_surface wrote the water's guides with its depth (TraceWaterReflections); 7C9C8ECF's
   // views are no G-buffer to write them from.
