@@ -17,7 +17,8 @@ $beforeRoot = Join-Path $BuildDir 'before'
 New-Item -ItemType Directory -Force -Path $beforeRoot | Out-Null
 & git -C $repairRoot archive --format=tar -o (Join-Path $BuildDir 'before.tar') $Before src/games/twromeremastered src/games/twattila src/shaders
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
-& tar.exe -xf (Join-Path $BuildDir 'before.tar') -C $beforeRoot
+# Windows' own tar: Git's, first on a bash caller's path, takes C: for a host.
+& "$env:SystemRoot\System32\tar.exe" -xf (Join-Path $BuildDir 'before.tar') -C $beforeRoot
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $game = 'src\games\twromeremastered'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $repairRoot "$game\shaders") -Filter '*.hlsl' | Where-Object { $_.Name -match '^(t\d\d|cutscene00)_' } |
