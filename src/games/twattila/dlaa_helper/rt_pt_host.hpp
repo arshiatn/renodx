@@ -48,13 +48,17 @@ enum class PtArm : char {
   PERMUTATION = 'n',      // the temporal pass's permutation on
 };
 
+// NVIDIA's three presets, by the request's values (dlaa_bridge.h RT_RESTIR_UNIFIED_QUALITY_SHIFT).
+enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
+
 struct PtFrame {
   uint32_t width = 0;  // render pixels
   uint32_t height = 0;
   uint32_t index = 0;
-  uint32_t bounces = 1;        // the player's Bounces
+  uint32_t bounces = 1;        // the bounces past the first hit (PathConstants::bounces), 0 to 8
   bool reconstructed = false;  // Ray Reconstruction denoises the frame
-  // The player's reuse rows: Lean ReSTIR Reuse, Near ReSTIR Reuse, Matched ReSTIR Neighbours, Balanced ReSTIR Light Raytraced.
+  // The Fast preset's passes, half the spatial radius, the Ultra preset's neighbour choice, the temporal pass's shadow check
+  // before it combines: SetPtQuality's, or a test's arms.
   bool lean = false;
   bool near_reach = false;
   bool matched = false;
@@ -72,7 +76,31 @@ struct PtFrame {
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:386-388 (Medium).
   float minimum_throughput = 0.05f;
   float roulette_continue = 0.8f;
+  uint32_t disocclusion_samples = 4;
 };
+
+// The preset's values for the player's Bounces (1 or 2: NVIDIA's own depth, and one more).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:366-383 (Fast), :384-401 (Medium), :402-426 (Ultra); its
+// maxBounceDepth 3, 3 and 4 are Bounces 1 here.
+inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
+  frame->bounces = std::clamp(bounces, 1u, 8u) - 1u;
+  frame->lean = false;
+  frame->matched = false;
+  frame->minimum_throughput = 0.05f;
+  frame->roulette_continue = 0.8f;
+  frame->disocclusion_samples = 4;
+  if (quality == PtQuality::FAST) {
+    frame->lean = true;
+    frame->minimum_throughput = 0.1f;
+    frame->disocclusion_samples = 2;
+  } else if (quality == PtQuality::ULTRA) {
+    ++frame->bounces;
+    frame->matched = true;
+    frame->minimum_throughput = 0.02f;
+    frame->roulette_continue = 1.f;
+    frame->disocclusion_samples = 8;
+  }
+}
 
 inline PtConstants MakePtConstants(const PtFrame& frame) {
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -86,8 +114,8 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
   RTXDI_PTSpatialResamplingParameters spatial = rtxdi::GetDefaultReSTIRPTSpatialResamplingParams(reconstructed);
   RTXDI_PTHybridShiftPerFrameParameters shift = rtxdi::GetDefaultReSTIRPTHybridShiftParams();
 
-  // [OURS] 25: the player's row sets NVIDIA's depth. RTXDI counts the primary surface as vertex 1 and a light sample as a
-  // vertex, so Bounces b is maxBounceDepth b + 3 (rt_rtxdi_pt_bridge.hlsli PT_MAX_BOUNCE_DEPTH); Bounces 1 = Ultra's 4.
+  // RTXDI counts the primary surface as vertex 1 and a light sample as a vertex: b bounces past the first hit are
+  // maxBounceDepth b + 3 (rt_rtxdi_pt_bridge.hlsli PT_MAX_BOUNCE_DEPTH).
   initial.numInitialSamples = PT_INITIAL_SAMPLES;
   initial.maxBounceDepth = frame.bounces + 3;
   initial.maxRcVertexLength = initial.maxBounceDepth + 1;
@@ -96,9 +124,9 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
 
   auto mode = rtxdi::ReSTIRPT_ResamplingMode::TemporalAndSpatial;
   spatial.numSpatialSamples = 1;
-  spatial.numDisocclusionBoostSamples = 4;
+  spatial.numDisocclusionBoostSamples = frame.disocclusion_samples;
   spatial.samplingRadius = 32.f;
-  // [OURS] 29: the player's reuse rows as NVIDIA's own switches. Lean is the Fast preset's passes (UserInterface.cpp:366-383).
+  // Lean is the Fast preset's passes (UserInterface.cpp:366-383).
   if (frame.lean) {
     mode = rtxdi::ReSTIRPT_ResamplingMode::Temporal;
     spatial.numDisocclusionBoostSamples = 2;

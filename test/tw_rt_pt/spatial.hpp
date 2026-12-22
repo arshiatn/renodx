@@ -58,7 +58,9 @@ class SpatialTest {
   }
 
  private:
-  inline static const std::string BY_HISTORY = "PT_NEIGHBOURS_BY_HISTORY=1";  // rt_pt_spatial.hlsl's test arm
+  // rt_pt_spatial.hlsl's two rules for a pixel without history: the shipped one, and NVIDIA's, its test arm.
+  inline static const std::string BY_HISTORY = "PT_NEIGHBOURS_BY_HISTORY=1";
+  inline static const std::string NVIDIA_RULE = "PT_NEIGHBOURS_BY_HISTORY=0";
   static double Share(size_t part, size_t whole) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); }
   static uint32_t InputSlot(const Chain& chain) { return chain.Constants().restirPT.bufferIndices.spatialResamplingInputBufferIndex; }
   static uint32_t OutputSlot(const Chain& chain) { return chain.Constants().restirPT.bufferIndices.spatialResamplingOutputBufferIndex; }
@@ -70,8 +72,8 @@ class SpatialTest {
   }
 
   // How many neighbours a pixel takes: more where the history was lost and its own path joins at the first hit, or, by the
-  // test arm (`by_history`), wherever it was lost.
-  static uint32_t NeighboursAsked(const RTXDI_PTSpatialResamplingParameters& spatial, const Stored& own, bool by_history = false) {
+  // shipped rule (`by_history`), wherever it was lost.
+  static uint32_t NeighboursAsked(const RTXDI_PTSpatialResamplingParameters& spatial, const Stored& own, bool by_history = true) {
     const bool lost = (spatial.duplicationBasedHistoryReduction != 0 ? own.Flag() : static_cast<float>(spatial.maxTemporalHistory) > own.M());
     const bool more = (by_history || (own.Luminance() > 0.f && own.ReconnectionLength() == 2)) && lost;
     return more ? std::max(spatial.numSpatialSamples, spatial.numDisocclusionBoostSamples) : spatial.numSpatialSamples;
@@ -91,7 +93,7 @@ class SpatialTest {
   struct Rule {
     uint32_t first_offset = 0;                     // this many places along the ring
     bool more_neighbours = true;                   // where the history was lost and the path joins at the first hit
-    bool by_history = false;                       // wherever the history was lost (the test arm)
+    bool by_history = true;                        // wherever the history was lost (as shipped)
     const std::vector<uint32_t>* picks = nullptr;  // rt_pt_select.hlsl's
   };
   struct Verdict {
@@ -143,10 +145,10 @@ class SpatialTest {
   }
 
   // S-1, and S-10 with the words for more neighbours planted at every second pixel: the reservoir's with Ray Reconstruction, an M
-  // under and over the history's length (8) without. Each with NVIDIA's rule and with the test arm's.
+  // under and over the history's length (8) without. Each with NVIDIA's rule and with the shipped one.
   void FindsNeighbours(bool reconstructed, bool by_history) {
     const std::string with = std::format("{}, {}", reconstructed ? "with Ray Reconstruction" : "without Ray Reconstruction", by_history ? "the arm by history" : "NVIDIA's rule");
-    const std::vector<std::string> defines = (by_history ? std::vector{BY_HISTORY} : std::vector<std::string>{});
+    const std::vector<std::string> defines = {by_history ? BY_HISTORY : NVIDIA_RULE};
     Chain chain(picture_);
     chain.frame.lean = false;
     chain.frame.reconstructed = reconstructed;
@@ -195,7 +197,7 @@ class SpatialTest {
     };
     CompareLight(picture_, {{.name = "S-2 the arm by history, the spatial pass alone", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {BY_HISTORY}, .good = true},
                             {.name = "S-2 the arm by history, both reuse passes", .lean = false, .defines = {BY_HISTORY}, .good = true},
-                            {.name = "S-2 control: NVIDIA's rule, the spatial pass alone", .arm = PtArm::SPATIAL_ONLY, .lean = false},
+                            {.name = "S-2 control: NVIDIA's rule, the spatial pass alone", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {NVIDIA_RULE}},
                             {.name = "S-2b the spatial pass alone, one neighbour", .arm = PtArm::SPATIAL_ONLY, .lean = false, .change = one_within(32.f), .good = true},
                             {.name = "S-2b both reuse passes, one neighbour", .lean = false, .change = one_within(32.f), .good = true},
                             {.name = "S-2b the spatial pass alone, one within 60 pixels", .arm = PtArm::SPATIAL_ONLY, .lean = false, .change = one_within(60.f), .good = true},
@@ -259,7 +261,7 @@ class SpatialTest {
     constexpr std::array<std::array<double, 5>, 2> KNOWN = {{{0.874, 0.966, 0.987, 0.997, 1.001}, {0.875, 0.911, 0.941, 0.969, 0.988}}};
     if (!picture_->MoveBox(-6.f)) return Check(false, "S-2: the box");
     for (const bool reconstructed : {true, false}) {
-      const std::array<StillArm, 3> arms = {{{.name = "one neighbour", .one_neighbour = true}, {.name = "NVIDIA's rule"}, {.name = "the arm by history", .defines = {BY_HISTORY}}}};
+      const std::array<StillArm, 3> arms = {{{.name = "one neighbour", .one_neighbour = true}, {.name = "NVIDIA's rule", .defines = {NVIDIA_RULE}}, {.name = "the arm by history", .defines = {BY_HISTORY}}}};
       std::array<std::vector<Still>, 3> runs;
       for (size_t arm = 0; arm < arms.size(); ++arm) {
         for (uint32_t seed = 0; seed < SEEDS; ++seed) {

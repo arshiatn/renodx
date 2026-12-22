@@ -233,6 +233,40 @@ void CheckSettings() {
   }
 }
 
+// The player's three presets at his two Bounces (rt_pt_host.hpp SetPtQuality) as literals. UI:367-383 Fast, :385-401 Medium, :403-426
+// Ultra; its depths 3, 3, 4 are Bounces 1.
+void CheckPresets() {
+  struct Preset {
+    PtQuality quality;
+    const char* name;
+    float minimum_throughput;
+    float roulette_continue;
+    uint32_t depth;
+    uint32_t boost;
+    std::array<bool, 3> passes;  // select, temporal, spatial
+  };
+  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.1f, 0.8f, 3, 2, {false, true, false}},
+                                              {PtQuality::MEDIUM, "Medium", 0.05f, 0.8f, 3, 4, {false, true, true}},
+                                              {PtQuality::ULTRA, "Ultra", 0.02f, 1.f, 4, 8, {true, true, true}}}};
+  for (const Preset& preset : PRESETS) {
+    for (const uint32_t row : {1u, 2u}) {
+      PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};
+      SetPtQuality(preset.quality, row, &frame);
+      const PtConstants constants = MakePtConstants(frame);
+      const PtPasses passes = PtPassesOf(constants.restirPT);
+      const uint32_t depth = preset.depth + row - 1;
+      const auto right = [&](float throughput) {
+        return constants.minimum_throughput == throughput && constants.roulette_continue == preset.roulette_continue && constants.restirPT.initialSampling.maxBounceDepth == depth
+               && constants.restirPT.hybridShift.maxBounceDepth == depth && frame.bounces + 3 == depth
+               && constants.restirPT.spatialResampling.numDisocclusionBoostSamples == preset.boost && std::array{passes.select, passes.temporal, passes.spatial} == preset.passes;
+      };
+      Check(right(preset.minimum_throughput) && !right(preset.minimum_throughput * 0.5f),
+            std::format("T8 (c): {} at Bounces {}: depth {}, paths end below {}, {} neighbours without history", preset.name, row, constants.restirPT.initialSampling.maxBounceDepth,
+                        constants.minimum_throughput, constants.restirPT.spatialResampling.numDisocclusionBoostSamples));
+    }
+  }
+}
+
 struct ArmCase {
   PtArm arm;
   std::set<std::string> fields;
@@ -933,6 +967,7 @@ int main(int argc, char** argv) {
   if (part.empty() || part == "settings") CheckSettings();
 #if !defined(CONTROL_PT_PARAMS_NONRR)
   if (part.empty() || part == "settings") CheckArms();
+  if (part.empty() || part == "settings") CheckPresets();
   if (part != "settings") {
     Gpu gpu;
     if (gpu.Create(argv[2])) {
