@@ -1335,12 +1335,14 @@ bool Evaluate(Frame* frame, bool replace) {
     const auto forward = vector(VIEW_FORWARD);
     const std::unique_lock lock(frame_generation_frame.mutex);
     auto& kept = frame_generation_frame;
+    const auto& translation = frame->view[VIEW_PRE_VIEW_TRANSLATION];
     std::array<float, 16> previous = view_projection;
     if (!reset && kept.previous_kept) {
       previous = kept.previous_view_projection;
-      const std::array<float, 3> step = {kept.previous_translation[0] - pre_view_translation[0],
-                                         kept.previous_translation[1] - pre_view_translation[1],
-                                         kept.previous_translation[2] - pre_view_translation[2]};
+      // The difference in the game's own floats, then in metres: no second rounding of the two large numbers.
+      std::array<float, 3> step = {kept.previous_translation[0] - translation[0], kept.previous_translation[1] - translation[1],
+                                   kept.previous_translation[2] - translation[2]};
+      for (float& coordinate : step) coordinate *= talesofarise::dlss::METRES_PER_UNIT;
       for (size_t column = 0; column < 4; ++column) {
         previous[12 + column] += (step[0] * previous[column]) + (step[1] * previous[4 + column]) + (step[2] * previous[8 + column]);
       }
@@ -1361,7 +1363,7 @@ bool Evaluate(Frame* frame, bool replace) {
     };
     kept.frame = frame->frame;
     kept.previous_view_projection = view_projection;
-    kept.previous_translation = pre_view_translation;
+    kept.previous_translation = {translation[0], translation[1], translation[2]};
     kept.previous_kept = true;
   }
   frame->committed = true;
@@ -3195,6 +3197,16 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                        "RayTracedGpuMicromaps", "RayTracedFastLeafShadows", "RayTracedDebugView", "RayTracedSceneTest",
                                        "RayTracedDebugLog", "RayTracedGrassShadowFix", "RayTracedPathShortRange"}) {
       if (setting->key == key) setting->is_visible = [] { return false; };
+    }
+    // NVIDIA Reach is NRD's, so the helper's alone: the in-process rays take the Range.
+    if (setting->key == "RayTracedAONvidiaReach") {
+      setting->is_visible = [visible = setting->is_visible] { return helper_rays_installed && visible(); };
+    }
+    if (setting->key == "RayTracedAORange") {
+      setting->is_enabled = [enabled = setting->is_enabled] {
+        if (helper_rays_installed) return enabled();
+        return twattila::feature_settings::Upscaling(aa_sliders) && rt_sliders.ambient_occlusion != 0.f;
+      };
     }
     if (setting->key.empty() && (setting->label == "Record Ray Tracing Profile (30 s)" || setting->label == "Check AO Guides (One Frame)")) {
       setting->is_visible = [] { return false; };

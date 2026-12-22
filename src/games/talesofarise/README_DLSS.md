@@ -27,6 +27,8 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
   metres), so without Ray Reconstruction the older filters stood in for it. It runs now, on the sun shadows, the ambient
   occlusion, the bounce light and the reflections. This changes the ray-traced picture: look at it with Ray
   Reconstruction off (shadow edges, corners, bounce light and reflections, still and while the camera moves).
+  Cost with NRD running, in our test scene at 4K, not timed in the game: the trace 0.85 -> 1.54 ms, the half-size bounce
+  light 0.17 -> 0.43 ms, reflections on top.
 - New: **Landscape Texture LOD Bias (Experimental)**, off: the texture LOD bias on the ground textures too, which the game
   samples without it. To check in game: sharper ground at DLSS Performance, no shimmer.
 - Removed: the test row "Sun shadow layers".

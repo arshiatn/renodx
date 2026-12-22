@@ -169,15 +169,7 @@ inline bool TowardSun(std::span<const std::array<float, 4>, 3> screen_to_shadow,
 // another one (twattila/dlaa_helper/nrd_d3d12.hpp RigidView).
 inline twattila::rt_scene::Camera ViewCamera(std::span<const std::array<float, 4>> view) {
   const auto& translation = view[VIEW_PRE_VIEW_TRANSLATION];
-  std::array<float, 16> view_projection = {};
-  for (size_t row = 0; row < 4; ++row) {
-    double offset = view[3][row];
-    for (size_t column = 0; column < 3; ++column) {
-      view_projection[(row * 4) + column] = view[column][row];
-      offset += static_cast<double>(translation[column]) * view[column][row];
-    }
-    view_projection[(row * 4) + 3] = static_cast<float>(offset / CENTIMETRES);
-  }
+  const auto view_projection = talesofarise::dlss::ViewProjectionInMetres(view.first<4>(), translation);
   return {
       .view_projection = view_projection,
       .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection),

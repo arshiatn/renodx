@@ -28,7 +28,7 @@ $detours = Join-Path $external 'Detours\lib.X64\detours.lib'
 if (-not (Test-Path -LiteralPath $detours)) { throw "No ${detours}: build the $Game target first" }
 $libraries = @('d3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'user32.lib', 'advapi32.lib', 'ole32.lib', 'shell32.lib', $detours)
 $names = Get-ChildItem -LiteralPath (Join-Path $source 'tests') -Filter '*.cpp' | ForEach-Object { $_.BaseName }
-if ($Tests) { $names = $names | Where-Object { ($Tests -split ',') -contains $_ } }
+if ($Tests) { $names = $names | Where-Object { ($Tests -split ',') -contains $_ } } else { $names = $names | Where-Object { $_ -ne 'nrd_runs' } }  # needs the helper beside its exe: by hand (its header)
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
