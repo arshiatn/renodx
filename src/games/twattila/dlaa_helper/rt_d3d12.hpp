@@ -3707,7 +3707,7 @@ class RtScene12 {
       if (why->empty()) *why = "the player's GPU work failed";
       return false;
     }
-    load_rooms_[LOAD_LIST][1] = {};  // the builds' scratch, done: its video memory goes before the inputs come
+    load_rooms_[LOAD_LIST] = {};  // the state's lists are done: their memory goes before the inputs come
     *first_frame = header.frame;
     gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs are not recorded: its first frame starts without a history
     // F-T1K: the first ReSTIR GI history hop reads set 1 - reuse_parity_ of the kept ray starts; only set 0 is recorded
@@ -3887,7 +3887,7 @@ class RtScene12 {
       }
     }
     // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
-    const bool loaded = opened_scene && PlayAtScale(*first_block, report) && LoadRecordingState({state.data.data(), state.data.size()}, rebake, &playback_.first_frame, report);
+    const bool loaded = opened_scene && PlayAtScale(*first_block, report) && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
@@ -16661,6 +16661,8 @@ class RtScene12 {
   void ReuseLoadRooms(ID3D12GraphicsCommandList* list) {
     const std::unique_lock lock(load_rooms_mutex_);
     for (LoadRoom& room : load_rooms_[LOAD_LIST]) {
+      // A large buffer's own heap goes, as it did: kept, they held 1.1 GB of video memory more at the load's peak.
+      std::erase_if(room.heaps, [](const ComPtr<ID3D12Heap>& heap) { return heap->GetDesc().SizeInBytes > LOAD_HEAP_BYTES; });
       room.heap = 0;
       room.used = 0;
     }
@@ -16677,53 +16679,6 @@ class RtScene12 {
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints;
   };
 
-  // A file's bytes mapped read-only (ReadPlaybackFile): the file's own pages, none of the player's private memory (a play's
-  // 4 GB of recording copied into it paged on a full PC). Empty: not opened.
-  class FileView {
-   public:
-    FileView() = default;
-    explicit FileView(const std::filesystem::path& path) {
-      const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (file == INVALID_HANDLE_VALUE) return;
-      // Fails for an empty file, as wanted.
-      if (const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr); mapping != nullptr) {
-        LARGE_INTEGER length = {};
-        view_ = static_cast<const uint8_t*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
-        if (view_ != nullptr && GetFileSizeEx(file, &length)) {
-          size_ = static_cast<size_t>(length.QuadPart);
-        }
-        CloseHandle(mapping);
-      }
-      CloseHandle(file);
-    }
-    FileView(FileView&& other) noexcept : view_(std::exchange(other.view_, nullptr)), size_(std::exchange(other.size_, 0u)) {}
-    FileView& operator=(FileView&& other) noexcept {
-      std::swap(view_, other.view_);
-      std::swap(size_, other.size_);
-      return *this;
-    }
-    FileView(const FileView&) = delete;
-    FileView& operator=(const FileView&) = delete;
-    ~FileView() {
-      if (view_ != nullptr) {
-        UnmapViewOfFile(view_);
-      }
-    }
-    [[nodiscard]] const uint8_t* data() const { return view_; }
-    [[nodiscard]] size_t size() const { return size_; }
-    // Its pages read from the disk now, in large requests side by side (a fault alone reads a few pages at a time).
-    void Read() const {
-      WIN32_MEMORY_RANGE_ENTRY range = {.VirtualAddress = const_cast<uint8_t*>(view_), .NumberOfBytes = size_};
-      if (view_ != nullptr) {
-        PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
-      }
-    }
-
-   private:
-    const uint8_t* view_ = nullptr;
-    size_t size_ = 0;
-  };
-
   // A recording's file (ReadPlaybackFile; its bytes kept in `data`): its header, its block, its sets' data and its resources
   // by name (a CHUNK_TEXTURE's or CHUNK_BUFFER's bytes; a CHUNK_TEXTURE_CROP's past its `columns`, which it keeps apart).
   struct PlaybackResource {
@@ -16732,7 +16687,7 @@ class RtScene12 {
     uint32_t columns = 0;  // a crop's recorded texels a row (0: whole rows)
   };
   struct PlaybackFile {
-    FileView data;
+    std::vector<uint8_t> data;
     recording::FileHeader header;
     std::span<const uint8_t> block;
     std::span<const uint8_t> sets;
@@ -16740,9 +16695,23 @@ class RtScene12 {
   };
   // `path` read into `file`, its header checked (this format and a bridge version this helper plays). False: `report` says why.
   static bool ReadPlaybackFile(const std::filesystem::path& path, PlaybackFile* file, std::string* report) {
-    file->data = FileView(path);
-    file->data.Read();
-    if (file->data.size() < sizeof(file->header)) {
+    std::error_code error;
+    const uint64_t size = std::filesystem::file_size(path, error);
+    file->data.resize(error ? 0u : size);
+    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s).
+    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
+    const uint64_t parts = std::max<uint64_t>(file->data.size() / PART_BYTES, 1);
+    std::vector<std::future<bool>> reads;
+    for (uint64_t part = 0; part < parts; ++part) {
+      const uint64_t begin = part * file->data.size() / parts;
+      const uint64_t end = (part + 1) * file->data.size() / parts;
+      reads.push_back(std::async(std::launch::async, [&path, at = file->data.data() + begin, begin, end] {
+        std::ifstream in(path, std::ios::binary);
+        return in.seekg(static_cast<std::streamoff>(begin)) && in.read(reinterpret_cast<char*>(at), static_cast<std::streamsize>(end - begin));
+      }));
+    }
+    const bool read = std::ranges::count_if(reads, [](std::future<bool>& part) { return !part.get(); }) == 0;
+    if (error || file->data.size() < sizeof(file->header) || !read) {
       *report = std::format("{} could not be read", path.string());
       return false;
     }
