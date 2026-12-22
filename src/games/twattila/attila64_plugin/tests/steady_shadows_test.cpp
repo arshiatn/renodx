@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <random>
 #include <string>
 #include <string_view>
@@ -285,13 +286,13 @@ ATTILA64_GAME_CALL int FakeEngineMode(void*) noexcept { return 0; }
 
 alignas(16) std::array<uint8_t, SCENE_BYTES> scene;
 alignas(16) std::array<uint8_t, CAMERA_BYTES> camera;
+alignas(16) std::array<uint8_t, 0x400> weather;  // the scene points at it; a zero byte here means the light stands still
 std::array<void*, 0x300> scene_table;
 std::array<void*, 0x300> engine_table;
 ATTILA64_GAME_CALL void* FakeMainCamera(void*) noexcept { return camera.data(); }
 
 struct alignas(16) View {
   std::array<uint8_t, VIEW_BYTES> bytes = {};
-  bool operator==(const View& other) const { return bytes == other.bytes; }
 };
 
 void SetCamera(const Vector& eye, const Vector& forward, const std::array<float, 2>& projection) {
@@ -328,6 +329,7 @@ void MakeGame() {
   scene_table[0x58 / 8] = reinterpret_cast<void*>(&FakeMainCamera);
   engine_table[0x6e8 / 8] = reinterpret_cast<void*>(&FakeEngineMode);
   At<void*>(scene.data(), 0) = scene_table.data();
+  At<void*>(scene.data(), 0x498) = weather.data();
   static void* engine_object = engine_table.data();
   At<void*>(reinterpret_cast<void*>(ENGINE_POINTER), 0) = &engine_object;
   // The sun's two angles in degrees.
@@ -451,6 +453,26 @@ std::vector<View> Record(const RecordedCamera& recorded, size_t level, uint32_t 
   return views;
 }
 
+// Two runs' views to the byte; the first frame that differs goes to the log. Left out: three bytes a light camera. The
+// game makes the camera on its stack, writes the byte at +0x150 only and copies the whole block, so the three after it
+// are whatever the stack held.
+bool Same(const std::vector<View>& left, const std::vector<View>& right) {
+  if (left.size() != right.size()) return false;
+  for (size_t frame = 0; frame < left.size(); ++frame) {
+    std::string offsets;
+    for (size_t offset = 0; offset < VIEW_BYTES; ++offset) {
+      if (left[frame].bytes[offset] == right[frame].bytes[offset]) continue;
+      const bool in_lights = offset >= steady_shadows::VIEW_LIGHTS && offset < steady_shadows::VIEW_LIGHTS + (4 * steady_shadows::LIGHT_BYTES);
+      const size_t in_light = (offset - steady_shadows::VIEW_LIGHTS) % steady_shadows::LIGHT_BYTES;
+      if (!in_lights || in_light <= 0x150 || in_light > 0x153) offsets += std::format(" {:#x}", offset);
+    }
+    if (offsets.empty()) continue;
+    std::printf("  frame %zu differs at%s\n", frame, offsets.substr(0, 400).c_str());
+    return false;
+  }
+  return true;
+}
+
 // One view of the steady form against the boxes this program's own numbers give; false at the first difference.
 bool IsSteady(View* view, const RecordedCamera& recorded, const Step& step, size_t level, float size_scale) {
   uint8_t* const at = view->bytes.data();
@@ -570,6 +592,12 @@ void TestGame(const std::array<uint8_t*, 2>& sites) {
   std::array<std::vector<View>, LEVELS> game;
   for (size_t level = 0; level < LEVELS; ++level) game[level] = Record(recorded, level);
   const std::vector<View> game_campaign = Record(recorded, 2, 1);
+  Expect(Same(Record(recorded, 2), game[2]), "control: two runs of the game's own function leave the same bytes");
+  {
+    std::vector<View> changed = game[2];
+    changed.back().bytes[steady_shadows::VIEW_LIGHTS + (3 * steady_shadows::LIGHT_BYTES) + 0x154] ^= 1;
+    Expect(!Same(changed, game[2]), "control: one changed bit is seen");
+  }
   const Moved today = MapsMove(recorded, 2, 1.f);
   std::printf("  the game's form: %.2f texels from a whole number (control)\n", today.exact);
   Expect(today.exact > .1, "control: the game's own maps do not move by whole texels");
@@ -602,12 +630,12 @@ void TestGame(const std::array<uint8_t*, 2>& sites) {
   Expect((CORE_WANTED_DEFAULT & CORE_STEADY_SHADOWS) == 0 && !steady_shadows::state.on, "off without the add-on, and before the game's start");
   steady_shadows::state.on = true;
   want(false);
-  for (size_t level = 0; level < LEVELS; ++level) Expect(Record(recorded, level) == game[level], "T6: off, the view is the game's to the byte");
+  for (size_t level = 0; level < LEVELS; ++level) Expect(Same(Record(recorded, level), game[level]), "T6: off, the view is the game's to the byte");
   want(true);
   steady_shadows::state.on = false;
-  Expect(Record(recorded, 2) == game[2], "T6: without the code check the view is the game's to the byte");
+  Expect(Same(Record(recorded, 2), game[2]), "T6: without the code check the view is the game's to the byte");
   steady_shadows::state.on = true;
-  Expect(Record(recorded, 2, 1) == game_campaign, "the campaign map's view is the game's to the byte");
+  Expect(Same(Record(recorded, 2, 1), game_campaign), "the campaign map's view is the game's to the byte");
 
   // On: the form, at every level and size, on every recorded camera; whole texels in the shader's floats.
   bool steady = true;
