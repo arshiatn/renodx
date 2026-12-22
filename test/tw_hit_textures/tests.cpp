@@ -21,6 +21,8 @@
 //   cut_write  one write in the frame after a cut: seen within flat's time, all right at the end.
 //   bytes    random bytes, every page format, sRGB and not, mips that are no whole blocks, a mip larger than a page, array
 //            layers: 0 wrong bytes on every mip (bytes_b: no 8-bit code off by more than one).
+//   cuts     64 textures of 2048 at mip 0 all lose it at once, each trace held until the next request is recorded: never more
+//            than 22 MiB above where it stood (16 smaller textures of 1.375 MiB beside the larger ones), all at mip 1 at the end.
 //   parts_lost  a mip of four pages, one of its lists never read: every byte right, nothing left on its way.
 //   policy   relations said in the first frame, before the route is known: the normal map holds its colour texture's mips; a
 //            texture 4 : 1 holds the mip its reads ask for; one drawn solid and then as a cut-out, and one whose twin of the
@@ -42,7 +44,7 @@
 //            same views. Then 512 MiB: under it within 60 frames, never more than 22 MiB above where it stood (16 textures of
 //            1.375 MiB: 16 cuts at once). The budget with the game's own use.
 // Planted faults (cell:fault), each of which must fail its own bar: freed; value (the order before the fix), rows; record,
-// larger, game, cuts. nowait, descriptor and index make the card read what is being written: not in the list, only by name.
+// larger, game; cuts (of the cell cuts). nowait, descriptor and index make the card read what is being written: not in the list, only by name.
 // The order each fault needs is forced: every trace is held until the helper recorded the request after it.
 #include "../no_dialogs.hpp"
 
@@ -751,6 +753,8 @@ constexpr std::array<std::pair<const char*, uint32_t>, 10> FAULTS = {{{"nowait",
                                                                      {"value", static_cast<uint32_t>(Fault::VALUE_OF_THE_LIST_THAT_TOOK)},
                                                                      {"cuts", static_cast<uint32_t>(Fault::CUTS_NOT_COUNTED)}}};
 
+constexpr uint64_t MIB = 1ull << 20;
+
 uint32_t WholeChain(uint32_t width, uint32_t height) { return static_cast<uint32_t>(std::bit_width(std::max(width, height))); }
 
 void Flat(Game* game, std::string_view cell) {
@@ -1056,6 +1060,40 @@ void CutWrite(Game* game) {
   game->Bar("the new bytes are there", test->late == 0 && test->stale == 0 && test->wrong_bytes == 0 && test->wrong_colours == 0);
 }
 
+void Cuts(Game* game) {
+  constexpr uint32_t COUNT = 64;
+  auto* test = game->test;
+  test->budget = 1024 * MIB;
+  test->targets_given = 1;
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < COUNT; ++number) textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, number));
+  uint64_t most = 0;
+  const auto run = [&](uint8_t first_mip, uint32_t frames) {
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+      for (const GameTexture& texture : textures) game->writer.Use(texture.view.Get());
+      game->on_fill = [&] {
+        test->first_id = hit::FIRST_ID;
+        test->count = COUNT;
+        test->unit_level = -30.f;
+        test->targets[0].fill(first_mip);
+      };
+      game->Frame();
+      game->Answered();
+      most = std::max(most, test->used);
+    }
+    return std::count(test->held.begin(), test->held.begin() + COUNT, first_mip);
+  };
+  const auto whole = run(0, 200);
+  const uint64_t start = test->used;
+  most = 0;
+  const auto cut = run(1, 60);
+  std::printf("  %lld of %u at mip 0: %llu MiB; all cut at once: most %llu MiB, then %lld at mip 1: %llu MiB\n", static_cast<long long>(whole), COUNT, start / MIB, most / MIB,
+              static_cast<long long>(cut), test->used / MIB);
+  game->Bar("all at mip 0", whole == COUNT);
+  game->Bar("all at mip 1", cut == COUNT);
+  game->Bar("at most 22 MiB above where it stood", most <= start + (22 * MIB));
+}
+
 void PartsLost(Game* game) {
   auto* test = game->test;
   test->targets_given = 1;
@@ -1295,7 +1333,6 @@ void Life(Game* game) {
   game->Bar("nothing freed that the card may read", test->freed_in_flight == 0);
 }
 
-constexpr uint64_t MIB = 1ull << 20;
 constexpr uint32_t COUNT = 260;
 constexpr uint32_t IN_VIEW = 144;
 constexpr uint32_t FIRST_VIEW_FRAMES = 600;
@@ -1431,8 +1468,8 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "bytes_a", "bytes_b", "parts_lost", "policy", "channels", "release", "short", "off", "many",
-                             "memory", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "memory:cuts"}) {
+    for (const char* cell : {"restart", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "channels", "release", "short", "off", "many",
+                             "memory", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts"}) {
       std::puts(cell);
     }
     return 0;
@@ -1464,6 +1501,8 @@ int main(int count, char** arguments) {
     Bytes(game.get(), cell);
   } else if (cell == "cut_write") {
     CutWrite(game.get());
+  } else if (cell == "cuts") {
+    Cuts(game.get());
   } else if (cell == "parts_lost") {
     PartsLost(game.get());
   } else if (cell == "policy") {
