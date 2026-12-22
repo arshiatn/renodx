@@ -195,7 +195,8 @@ constexpr auto CLOTH_INPUTS = std::to_array<Input>({
 // UV (TEXCOORD3.zw) and colour (COLOR1), 5 words more than there is room for.
 constexpr auto SAIL_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 3, .count = 2, .word = 0},
-    {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .word = 3},
+    {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .word = 3},  // the scroll: the plain sails'
+    {.semantic = "TEXCOORD", .index = 4, .first = 3, .count = 1, .word = 3},  // and, one component on, the emblem sails'
     {.semantic = "COLOR", .index = 0, .count = 1, .word = 4},
     {.semantic = "COLOR", .index = 0, .first = 1, .count = 2, .word = 6},
     {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
