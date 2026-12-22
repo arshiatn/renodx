@@ -1592,6 +1592,7 @@
 - [x] 12-22 22:2x: R-2772: Falcor's licence (BSD 3-Clause) allows using its code; before the own carrying-over is coded, R-2801 is tried: NVIDIA's whole ReSTIR PT for the hybrid's bounced light. Owner: coord.
 - [x] 12-22 22:2x: R-2760: step 0 failed on a valid run: NRD-Sample's form reacts on 0 % of the surfaces (25 % needed), lowest confidence 0.970. RTXDI's division form is written; its gain in the recorded views is tiny (old light after 10 frames 89 to 85 %) because the rest sits in the shared samples. Moved back until a night street with torches is recorded. Owner: coord.
 - [x] 12-22 22:2x: R-2774: done (3b9c2c753): all fixes of the last review in, four games built, five more compile, all tests pass, 11 of 11 planted faults caught; Divinity 1 keeps 19 overlays (decals, frozen blood) out of the rays; a short read, then the merge. Owner: coord.
+- [x] 12-22 22:2x: R-2725: also the unified mode's form (NVIDIA's hybrid guide: the primary trace is gone); of the pixels that don't match today most are plants past 50 m standing still in the rays, a setting of our preset; its cost at every distance gets timed.; R-2585: in view plants shall sway in the rays at every distance (NVIDIA's hybrid guide), the fade only out of view; the preset changes after one timing and the maintainer's word. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
