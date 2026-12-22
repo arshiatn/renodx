@@ -9,6 +9,8 @@
 // that pixel's history. The moments are drawn at half size and copied by point (A759AD5D), so a texel is 2 render pixels and the
 // camera's jitter flips whole texels at every object's edge, paused too: those stay inside the texels on both sides, a puff moving
 // more than a texel a frame doesn't. Slower puffs keep their trails. Row off: both unbound, they read 0, motion is untouched.
+// [OURS: NVIDIA has no form for presets L and M: DLSS PG 310.9.16 3.15, BiasCurrentColor "has not been introduced for use with latest
+// models and should not be used". With Ray Reconstruction its transparency layer is NVIDIA's (RRG 3.4.10: Particles Skip the Denoiser).]
 Texture2D<float4> t_zeroth_moment : register(t3);
 Texture2D<float4> t_zeroth_moment_last : register(t4);
 

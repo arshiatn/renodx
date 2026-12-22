@@ -1,7 +1,13 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
 // Warhammer III's ray tracing scene: the terrain's patches its hull shader (F253B1D0) culls for being out of the view, so that
 // hills behind the camera give AO, light bounce and reflections their hits. Drawn into the stream output only, after the game's
 // draw went through with its own hull shader: the same control points, the opposite plane test, its edge factors by distance
-// and the inside at their largest, as its own reads the screen size, which means nothing behind the camera.
+// and the inside at their largest, as its own reads the screen size, which means nothing behind the camera [OURS: no NVIDIA form
+// for a game's tessellated terrain out of its view; exactly the game's factor can not be had there].
 // CMake's shader rule takes no hs_ target: after a change run in this folder
 // bin\fxc.exe rt_terrain_outside.hs_5_0.hlsl -T hs_5_0 -E main /O3 /Qstrip_reflect /nologo /Vn __rt_terrain_outside /Fh rt_terrain_outside_hs.h
 

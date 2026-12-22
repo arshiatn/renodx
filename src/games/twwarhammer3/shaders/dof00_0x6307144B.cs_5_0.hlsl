@@ -53,11 +53,10 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
   }
 
   // Blur size (depth of field), maxed / lerped with the UI override.
-  float blur = t_blur_size.SampleLevel(s_blur_size_s, uv, 0).x;
+  float blur = t_blur_size.SampleLevel(s_blur_size_s, uv, 0).x * SI.dof;  // DOF slider: 0 = off, like in-game off; the UI's blur stays
   const float2 override_blur = t_override_blur_size.SampleLevel(s_blur_size_s, uv, 0).xy;
   blur = max(blur, override_blur.x);
   blur = override_blur.y * (override_blur.x - blur) + blur;
-  blur = blur * SI.dof;  // DOF slider: 0 = off, like in-game off
   blur = blur * g_summed_area_table_blur_kernel_radius;
   blur = blur * 3.07692313;
   blur = blur / output_size.x;

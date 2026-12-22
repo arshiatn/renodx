@@ -30,7 +30,7 @@ Texture2D<float4> t_mask_map : register(t3);
 
 // 3Dmigoto declarations
 #define cmp -
-#include "../autohdr.hlsli"
+#include "../../twattila/autohdr.hlsli"
 
 
 void main(
@@ -160,10 +160,16 @@ void main(
   r0.x = (int)r0.y | (int)r0.x;
   if (r0.x != 0) discard;
   o0.w = v1.w;
+  // Rendering Mode SDR: the game's YUV result as it writes it, at Paper White.
+  [branch]
+  if (HDR < 1.f) {
+    o0.xyz = SdrToFrame(saturate(o0.xyz), 2.f, SDR_PAPER_WHITE);
+    return;
+  }
   // The blurred video, as the sharp one: the game's YUV result (sRGB encoded) decoded and clipped, AutoHDR (Video
   // Dithering: 1 code value of noise on the 2.2 encoded video first), at Paper White, in the frame's gamma for the proxy.
   float3 video = saturate(renodx::color::srgb::DecodeSafe(o0.xyz));
-  if (HDR >= 1.f && SI.video_autohdr > 0.f && SI.video_dithering != 0.f) {
+  if (SI.video_autohdr > 0.f && SI.video_dithering != 0.f) {
     video = renodx::color::gamma::DecodeSafe(renodx::color::gamma::EncodeSafe(video)
                                              + (frac(52.9829189f * frac(dot(floor(v0.xy), float2(0.06711056f, 0.00583715f)))) - 0.5f) / 255.f);
   }

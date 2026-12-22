@@ -5,7 +5,7 @@
 // (exposure = brightness^2 from auto exposure or manual, white^2 = 1/burn - 0.999)
 // -> saturate(g_brightness * x) -> pow(1/gamma) -> colour_matrix -> 3 weighted LUTs
 // -> secondary LUT set blended in by camera distance on flagged G-buffer pixels.
-// HDR 0: stock, then Paper White.
+// HDR 0: stock but for the bloom's smoother filter (every mode's), then Paper White.
 // HDR 1 (Extended): unclipped Reinhard -> HDR-safe native grade -> user grading -> shoulder.
 // HDR 3 (PsychoV31): as HDR 2 with PsychoV31.
 // HDR 2 (Psycho): Reinhard dropped, scene-linear with SDR's mid grey pinned to 0.18
@@ -158,8 +158,8 @@ Texture3D<float4> lut_secondary_texture_3 : register(t11);
 // 3Dmigoto declarations
 #define cmp -
 #include "../shared.h"
-#include "../psycho_test30.hlsli"
-#include "../psycho_test31.hlsli"
+#include "../../twattila/psycho_test30.hlsli"
+#include "../../twattila/psycho_test31.hlsli"
 #include "../../twattila/psycho35.hlsli"
 
 // PsychoV31, on the scene-linear handoff (mid gray at 0.18); target-only where its source cage returns
@@ -200,7 +200,7 @@ float3 ApplyPsychoV31(float3 color)
   }
   [branch]
   if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
+    result = lerp(result, renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut), SI.v31_gamut_compression);
   }
   return result;
 }

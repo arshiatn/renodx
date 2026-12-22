@@ -1,4 +1,4 @@
-// ---- Hand-decompiled from sky00_0xEFDBC227.ps_5_0.cso (no 3Dmigoto output).
+// ---- Hand-decompiled from sky00_0xEFDBC227.ps_5_0.cso (checked against the disassembly).
 
 // WARHAMMER 3 sky00 - skydome: flow-animated sky texture (2 phases), pole tint.
 // Texture is BC6H (HDR), so banding comes from block compression, not 8-bit codes.
@@ -207,7 +207,7 @@ void main(
   nointerpolation uint x10 : NORMAL1,
   float3 v11 : TEXCOORD11,
   float4 v12 : COLOR1,
-  float4 v13 : COLOR2,
+  linear centroid float4 v13 : COLOR2,
   float4 v14 : NORMAL0,
   uint v15 : SV_IsFrontFace0,
   out float4 o0 : SV_Target0)
@@ -228,7 +228,11 @@ void main(
   float pole_mask = saturate((1 / params.sp_pole_flow_mask_width) * v3.y);
   float flow_mask = min(horizon_mask, pole_mask);
   float2 flow_uv = flow_mask * (0.5 - flow_raw) + 0.5;
-  float2 flow = params.sp_flow_power * float2(1 - 2 * flow_uv.x, 2 * flow_uv.y - 1);
+  // The game's rounding: (1 - x) + (1 - x) - 1, y + y - 1.
+  precise float2 flow_pair = float2(1 - flow_uv.x, flow_uv.y);
+  flow_pair = flow_pair + flow_pair;
+  flow_pair = flow_pair - 1;
+  float2 flow = params.sp_flow_power * flow_pair;
 
   // Sky rotates with the sun's azimuth.
   float2 sun_xz = normalize(float2(sun_direction.x, sun_direction.z));

@@ -7,7 +7,9 @@
 // and XeSS's histories keep what they can't blend), its depth (the G-buffer depth's x) and its velocity (clip-space now -
 // before) as motion in pixels to where each pixel was last frame (x right, y down: the TAA's own reprojection), at the
 // render size (the colour's). NVIDIA's L, M and Ray Reconstruction flatten what lies some 6 decades under the frame's
-// brightest: they get the colour's square root (dlss_output squares it).
+// brightest: they get the colour's square root (dlss_output squares it) [OURS: DLSS L, M and Ray Reconstruction flatten dark tones (ATN's
+// debug11 / debug28; Preset L always uses its own exposure, DLSS PG 310.9.16 3.9, and RR reads none), where NVIDIA's form is linear
+// HDR colour (3.1.2)].
 Texture2D<float4> t_depth : register(t0);
 Texture2D<float4> t_velocity : register(t1);
 Texture2D<float4> t_color : register(t2);
