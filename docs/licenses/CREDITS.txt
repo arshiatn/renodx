@@ -41,7 +41,9 @@ Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA Streamline [STREAMLINE_LICENSE.txt, STREAMLINE_3RD_PARTY_LICENSES.md] and NVAPI [NVAPI_LICENSE.txt], MIT License.
 - NVIDIA RTXDI (its library runs the torch light and the light reuse), SHaRC, NRD and the Opacity Micro-Map SDK,
   NVIDIA RTX SDKs License.
-  [RTXDI_LICENSE.txt, SHARC_LICENSE.txt, NRD_LICENSE.txt, OMM_SDK_LICENSE.txt]
+  [RTXDI_LICENSE.txt, SHARC_LICENSE.txt, NRD_LICENSE.txt, OMM_SDK_LICENSE.txt] The Opacity Micro-Map SDK's file holds
+  xxHash and LZ4 (Yann Collet, BSD 2-Clause License) and GLM (G-Truc Creation, MIT License).
+  [OMM_THIRD_PARTY_LICENSES.txt]
 - NVIDIA MathLib (its sampling sequence also in this mod's shaders) and ShaderMake, which are part of NRD, MIT License.
   [MATHLIB_LICENSE.txt, SHADERMAKE_LICENSE.txt]
 - NVIDIA Falcor: the neighbor patterns for sharing light between pixels and the blue-noise masks of the sun
@@ -55,6 +57,7 @@ Upscaling, frame generation and ray tracing (the full download)
 - DirectX 12 Agility SDK: Microsoft Corporation. [AGILITY_SDK_LICENSE.txt]
 - The way DLSS Frame Generation is added to a DirectX 11 game: Phantom FX by Bustanity, Copyright (c) 2026, MIT License.
   [PHANTOM_FX_LICENSE.txt]
+- Compression of the helper's test pictures: stb_image_write by Sean Barrett, public domain.
 - Checking old light samples against the light now: after kajiya by Embark Studios, MIT License. [KAJIYA_LICENSE-MIT.txt]
 
 This software contains source code provided by NVIDIA Corporation.
