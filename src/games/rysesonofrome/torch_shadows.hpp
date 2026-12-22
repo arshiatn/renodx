@@ -205,7 +205,7 @@ struct State {
 static State state;
 // The row's lamps while everything it needs runs, else 0 (SetLamps): what is the lamps' returns at once at 0.
 static std::atomic_uint32_t wanted_lamps = 0;
-// The shadow maps' casters go into the ray scene (SetLamps): each once a frame, also the sun's alone with the row off.
+// The shadow maps' casters go into the ray scene once a frame (SetLamps); off, the sun's go in once a map.
 static std::atomic_bool takes_casters = false;
 static std::atomic_bool caster_asked = false;  // State::asked is set
 
@@ -328,6 +328,8 @@ inline bool TakeOnce(ID3D11DeviceContext* native, const DrawRange& draw, bool sk
     std::array<float, 12> world;
     uint32_t padding;
   };
+  // The matrices of an instanced draw come with its vertices, which the game may write again into the same place: never the same.
+  if (draw.instances > 1) return true;
   static_assert(std::has_unique_object_representations_v<DrawRange>);
   static_assert(sizeof(Key) == (8 * 8) + (8 * 4) + (2 * 8) + (2 * 4) + sizeof(DrawRange) + (12 * 4) + 4);  // no holes: hashed as bytes
   Key key = {.range = draw};
@@ -395,8 +397,8 @@ inline bool CasterAsked() {
   return internal::caster_asked.load(std::memory_order_relaxed);
 }
 
-// Every present: the next frame's most lamps, 0 while the row is off or something it needs does not run; whether the sun's
-// casters go into the ray scene (Shadow Casters Out of View).
+// Every present: the next frame's most lamps, 0 while the row is off or something it needs does not run; `sun_casters`: the
+// sun's casters once a frame without a lamp too.
 inline void SetLamps(uint32_t lamps, bool sun_casters) {
   auto& state = internal::state;
   if (lamps == 0 && !sun_casters && !TakesCasters()) return;
@@ -571,7 +573,7 @@ inline void Settle(uint32_t scene_corners) {
 }
 
 // A sun map's caster the ray scene takes: whether it is this frame's first copy (a cascade before it, or a lamp's square, may
-// hold the same mesh: one is enough), with the row off too.
+// hold the same mesh: one is enough). True for each while TakesCasters() is not.
 inline bool TakeSunCaster(ID3D11DeviceContext* native, bool skinned) {
   if (!TakesCasters() || !internal::current_draw) return true;
   uint64_t key = 0;

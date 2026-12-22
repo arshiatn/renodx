@@ -257,7 +257,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
     shader->dynamic = true;
-    shader->every_draw = true;  // as below; a caster in two maps once (torch_shadows::TakeOnce)
+    shader->every_draw = true;  // as below; once a map, with Torch and Lamp Shadows on once a frame (torch_shadows::TakeOnce)
     const bool covered = twattila::rt_scene::SceneCoverage(native, shader);
     const bool skinned = twattila::rt_scene::SkinnedVertexShader(shader->hash);
     bool camera_known = false;
