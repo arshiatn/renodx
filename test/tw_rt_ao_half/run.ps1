@@ -39,7 +39,6 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'RT AO half test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
 if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
@@ -50,10 +49,8 @@ if ($NoLock) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  $env:RENODX_TW_TEST_WARP = $null
   & (Join-Path $testBuild 'rt_ao_half.exe') $repairRoot $Bin | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'RT AO half test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

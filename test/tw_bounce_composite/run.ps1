@@ -1,12 +1,11 @@
 # The Light Bounce's apply at the render resolution and its composite (tests.cpp: G4 and G6 of R-2385), light_bounce.hpp itself on
 # a D3D11 device. Needs a twattila build's include folder (the embedded shaders): -Include, by default build\twattila.include.
-# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it); -Warp (or RENODX_TW_TEST_WARP=1):
-# on the processor, only on the coordinator's word (ATN 12-22). -Step build / run: one half (the build queue's part, the GPU lock's part).
+# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it). -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
 # d3d11.dll; without one bar 12 is left out, with a line.
-param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
+param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$ReShade = '')
 $ErrorActionPreference = 'Stop'
@@ -120,10 +119,7 @@ if ($Step -ne 'run') {
 }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif (-not $NoLock) {
+if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
 }
@@ -159,5 +155,4 @@ try {
   if ($missed -ne 0) { throw "$missed planted fault(s) not caught" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

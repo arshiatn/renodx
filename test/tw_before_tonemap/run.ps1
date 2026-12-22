@@ -5,9 +5,9 @@
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap). On the GPU under a shared ticket of
-# tools\tw's GPU lock at 3840 x 2160; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the caller holds it.
+# tools\tw's GPU lock at 3840 x 2160; -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py); runs wait for 7 GB free RAM (each 60 s, 30 min at most).
-param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
+param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -141,12 +141,8 @@ $mutantList = @(
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
@@ -180,7 +176,6 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }

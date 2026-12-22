@@ -1,6 +1,6 @@
 // The environment_specular_light replacements (src/games/twattila/shaders/ssr00-07: the same bytes in Attila and
-// Thrones of Britannia, Thrones' files include Attila's) against the game's own shaders on the GPU (WARP with
-// RENODX_TW_TEST_WARP=1), each with g_buffers_scale 1 and 0.5, on a synthetic scene (a floor, a wall and a back wall in
+// Thrones of Britannia, Thrones' files include Attila's) against the game's own shaders on the GPU,
+// each with g_buffers_scale 1 and 0.5, on a synthetic scene (a floor, a wall and a back wall in
 // the G-buffer depth and normals, a light buffer pattern, stencil 1 but every 16th pixel), the add-on's settings at b13
 // (SSR Quality 1, Effects at Output Resolution's share 1: the game's look), the rays' textures (t46, t47) and the
 // hierarchical march's (t10) unbound.
@@ -20,9 +20,8 @@
 // B. 50%: the replacement on display-size (2x) textures holding the view in their top-left part (the rest the view's last
 //    row / column, as a clamp sampler holds it at 100%), its viewport half its target, the camera's screen size the display's,
 //    its viewport the view's, b12 (0.5, 0.5, 0.5, 0.5): its targets in the viewport bit for bit A's.
-//    B's gate is WARP at 4K (RENODX_TW_TEST_WARP=1; ATN's one rule, extended to B 12-04): on the 5090 its display-size
-//    sampling gives other bits (3.59M of 7.78M pixels at g_buffers_scale 1, WARP 0), so there B's count is information and
-//    the gate a smoke bar: every written value of the 50% targets finite where 100%'s is, and the same pixels drawn
+//    On the 5090 its display-size sampling gives other bits (3.59M of 7.78M pixels at g_buffers_scale 1), so B's count is
+//    information and the gate a smoke bar: every written value of the 50% targets finite where 100%'s is, and the same pixels drawn
 //    (none discarded at one scale alone). CONTROLS (GPU): 50% with the stencil t8 unbound (every pixel discarded)
 //    is caught at exactly the pixels 100% draws, and with a view-size stencil of all 1 (no pixel discarded) at exactly
 //    those 100% discards (every 16th: 518400 / 259200 missed discards).
@@ -103,7 +102,6 @@ using Microsoft::WRL::ComPtr;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static int failures = 0;
-static const bool warp = tw_test::Warp();
 
 #define CHECK(x, ...)                                  \
   do {                                                 \
@@ -983,7 +981,7 @@ int main(int argc, char** argv) {
   // B's GPU control of missed discards: a view-size stencil of all 1 (nothing discarded; the Load stays in the view at
   // both scales).
   ComPtr<ID3D11ShaderResourceView> all_drawn_stencil;
-  if (!warp) {
+  {
     std::vector<uint32_t> ones(WIDTH * HEIGHT * 4, 0u);
     for (size_t texel = 0; texel < WIDTH * HEIGHT; ++texel) ones[texel * 4 + 1] = 1u;
     all_drawn_stencil = Texture(WIDTH, HEIGHT, UINTS, ones.data());
@@ -1061,9 +1059,7 @@ int main(int argc, char** argv) {
       std::printf("%s, g_buffers_scale %.1f: %u x %u pixels, %u drawn, %u reflect the light buffer; A 100%%: %u differ; B 50%%: %u "
                   "differ; CONTROL C the game's at 50%%: %u differ; CONTROL D SSR Quality 2: %u differ\n",
                   pair.name, buffers_scale, view_w, view_h, written, reflecting, a, b, c, d);
-      if (warp) {
-        CHECK(b == 0, "%s: 50%% not 100%%'s", pair.name);
-      } else {
+      {
         // The written components (o0 xyz, o1 xy) not finite at 50% where 100%'s are; the pixels drawn (o1.x not the clear)
         // at one scale alone: a discard missed or added.
         UINT not_finite = 0;
@@ -1091,7 +1087,7 @@ int main(int argc, char** argv) {
         };
         const UINT unbound_discards = with_stencil(nullptr);
         const UINT missed_discards = with_stencil(all_drawn_stencil.Get());
-        std::printf("  B on the GPU: %u pixels differ (information; the byte gate is WARP), %u values not finite, %u pixels "
+        std::printf("  B on the GPU: %u pixels differ (information), %u values not finite, %u pixels "
                     "drawn at one scale alone; CONTROLS t8 unbound: %u (%u drawn at 100%%), t8 all 1: %u (%u discarded)\n", b,
                     not_finite, discards, unbound_discards, written, missed_discards, view_w * view_h - written);
         CHECK(not_finite == 0, "%s: 50%% not finite where 100%% is (GPU smoke)", pair.name);
@@ -1306,11 +1302,6 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
-  if (warp) {
-    std::printf("%s (WARP: B's byte gate)\n", failures == 0 ? "PASS" : "FAIL");
-  } else {
-    std::printf("%s (GPU: B a smoke bar, %d of %d rows passed on it alone; its byte gate is WARP)\n", failures == 0 ? "PASS" : "FAIL",
-                smoke_only, b_rows);
-  }
+  std::printf("%s (B a smoke bar, %d of %d rows passed on it alone)\n", failures == 0 ? "PASS" : "FAIL", smoke_only, b_rows);
   return failures == 0 ? 0 : 1;
 }

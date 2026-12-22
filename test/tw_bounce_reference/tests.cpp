@@ -2890,10 +2890,6 @@ int main(int argc, char** argv) {
   const auto skipped = [&](size_t scene) { return only_scene >= 0 && scene != static_cast<size_t>(only_scene); };
   if (exact) return Exact();
   if (!meadow.empty()) return MakeMeadow(meadow, recorded, blades[0], blades[1], blades[2], blades[3], exact_rays);
-  if (tw_test::Warp()) {
-    std::printf("RENODX_TW_TEST_WARP is set: this test runs on the graphics card only\n");
-    return 3;
-  }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
     return 3;

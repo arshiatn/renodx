@@ -1,6 +1,6 @@
 // R-1994 A1 (d_r1994_rtao_1217 rev 2.3: 4.2 step 0, S5, S6; 9 G-1): anti_aliasing.hpp's kept G-buffer, the guides at the
 // trace point (TraceGuides), the sun light draws' write after it, G-1, and dlaa_bridge TraceScene leaving rt_guides as it
-// was. On WARP (run.ps1 -Warp) or the GPU (a shared ticket of tools\tw's GPU lock) at 3840 x 2160: the real
+// was. On the GPU (a shared ticket of tools\tw's GPU lock) at 3840 x 2160: the real
 // anti_aliasing Update / OnSunDraw / OnCopyResource / TraceGuides / ArmGuidesCheck and dlaa_bridge TraceScene over a mock
 // command list, the bridge's guides as plain textures and a fake helper thread. run.ps1 builds it twice: this tree
 // (TW_TRACE_GUIDES_NEW: every part) and the base's src (634f4893e: part T5 alone). Bars set before any data (12-18 09:4x):

@@ -1543,7 +1543,6 @@ int main(int argc, char** argv) {
     std::printf("FAIL setup: %s\n", what);
     return 1;
   };
-  std::printf("INFO %s run\n", tw_test::Warp() ? "software (not a gate run)" : "GPU");
 
   // table: the core's two lists = test\tw_point_light's README table.
   const std::filesystem::path readme = repository / "test" / "tw_point_light" / "README.md";

@@ -2,9 +2,9 @@
 # .cso under build\twwarhammer3.include\embed) and the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso,
 # not in the repository; -Dumps: another folder of it): without the dump the test cannot compare against the game's bytes
 # and fails.
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Dumps = '')
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -NoLock: the caller already holds the GPU lock.
+param([string]$Lock = '', [switch]$NoLock, [string]$Dumps = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Dumps -eq '') { $Dumps = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso' }
@@ -18,11 +18,7 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'Shadow map size test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -36,5 +32,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Shadow map size test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

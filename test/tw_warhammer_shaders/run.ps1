@@ -4,13 +4,12 @@
 # water_effects.hpp's WaterShader and PatchWaterCaustics too, as water_patch; view_share.hpp's Reflect and Patch as
 # view_share_patch), and out of -Before (the commit before Warhammer's AMBIENT_AFTER_HARMONICS_Z) for the other games' bytes.
 # The run holds a shared ticket (tw_run_on_card.ps1; about 1.5 GB of video memory, 3 GB of RAM, parts 34 / 35 at 3840 x 2160).
-# -Warp (or RENODX_TW_TEST_WARP=1): everything on WARP, no lock (25's race CONTROL and 34's bare-subtraction CONTROL are then not
-# judged). -NoLock: the caller already holds the GPU lock. RENODX_TW_TEST_STEP=build: built, not run. -OutDir: where the test exe is built and
+# -NoLock: the caller already holds the GPU lock. RENODX_TW_TEST_STEP=build: built, not run. -OutDir: where the test exe is built and
 # run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. -Parts: the parts to run, a comma list of
 # their numbers (tests.cpp's WARHAMMER_SHADERS_PARTS, e.g. '5'); '' = all.
 param([Parameter(Mandatory = $true)][string]$Dump, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$PharaohDump = '', [string]$TroyDump = '', [string]$OutDir = '',
-      [switch]$Warp, [switch]$NoLock, [ValidatePattern('^(\d+(,\d+)*)?$')][string]$Parts = '')
+      [switch]$NoLock, [ValidatePattern('^(\d+(,\d+)*)?$')][string]$Parts = '')
 # Warhammer II's, Pharaoh's and Troy's dumps (part 25's A50883CE, BAF987B3, F9B80B32): by default the folders next to $Dump.
 if ($Wh2Dump -eq '') { $Wh2Dump = $Dump -replace 'twwarhammer_pack', 'twwarhammer2_pack' }
 if ($PharaohDump -eq '') { $PharaohDump = $Dump -replace 'twwarhammer_pack', 'twpharaohdynasties_pack' }
@@ -75,14 +74,11 @@ Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$testBuild" "$testRoot\tests.cpp" /Fe:warhammer_shaders.exe /link /OPT:REF /OPT:ICF /LARGEADDRESSAWARE d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test compile failed' }
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $callerParts = $env:WARHAMMER_SHADERS_PARTS
 $env:WARHAMMER_SHADERS_PARTS = $Parts
-if ($Warp) { $env:RENODX_TW_TEST_WARP = '1' }
 try {
-  Invoke-OnCard (Join-Path $testBuild 'warhammer_shaders.exe') @($repairRoot, $Dump, $Wh2Dump, $PharaohDump, $TroyDump) -Minutes 4 -VramGb 1.5 -RamGb 3 -NoLock:($NoLock -or $env:RENODX_TW_TEST_WARP -eq '1')
+  Invoke-OnCard (Join-Path $testBuild 'warhammer_shaders.exe') @($repairRoot, $Dump, $Wh2Dump, $PharaohDump, $TroyDump) -Minutes 4 -VramGb 1.5 -RamGb 3 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test failed' }
 } finally {
-  $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:WARHAMMER_SHADERS_PARTS = $callerParts
 }

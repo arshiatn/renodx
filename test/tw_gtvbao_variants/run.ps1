@@ -1,11 +1,11 @@
 # GT-VBAO's per-sample math variants (tests.cpp): Attila's AO pass at BITMASK_VARIANT 0-3 on the GPU at 3840 x 2160,
 # V0's bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli (git), PNGs and the variants' .cso into -Png.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU, hours at 4K), no lock. -NoLock: the caller already holds the
+# ticket). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Direction: tests.cpp --direction instead (the pass's surface direction against NVIDIA's; -Base isn't used).
 # -OutDir: where the program is built and run.
-param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Direction, [string]$OutDir = '')
+param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$NoLock, [switch]$Direction, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_variants'
@@ -35,11 +35,7 @@ if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO variants test compile failed' }
 $ErrorActionPreference = 'Stop'
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -56,5 +52,4 @@ try {
 } finally {
   $ErrorActionPreference = 'Stop'
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

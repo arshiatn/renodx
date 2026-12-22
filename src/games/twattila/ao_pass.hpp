@@ -602,7 +602,7 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
     // Whole for what the AO's depth holds: the game copies the main depth for it just before its draw, and every draw
     // that writes motion does it at its own draw; the few after it (forward rigid draws, the ocean) are not in that copy.
     // Ten recorded frames show it (ruling_ao2.md Z8: lanes\work\AO2\z8\z8_order.txt).
-    const object_motion::Targets motion = object_motion::Target(now.frame);
+    const object_motion::Targets motion = object_motion::Target(native, now.frame);
     motion_views = {motion.redrawn, motion.drawn_motion, motion.drawn_depth};
     history_constants.object_motion =
         (std::ranges::any_of(motion_views, [](const auto& view) { return view != nullptr; }) ? 1u : 0u);

@@ -264,8 +264,7 @@ struct Bridge {
   // that leaves the helper (the game's) reaches no evaluation: the addon takes it down then, by Release or, where the set
   // stays, by DropReconstruction.
   bool reconstructing = false;
-  // An evaluation answered since the set was made (Release / Prepare) or DropReconstruction: `reconstructing` is known
-  // (until then rt_core.hpp NrdAsked goes by the chosen upscaler).
+  // The last evaluation answered: `reconstructing` is known (else rt_core.hpp ReconstructionExpected goes by the chosen upscaler).
   bool reconstruction_answered = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
@@ -2120,7 +2119,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     }
   }
   bridge.reconstructing = evaluated && ray_reconstruction != nullptr && bridge.guides && !refused;
-  bridge.reconstruction_answered = bridge.reconstruction_answered || evaluated;
+  bridge.reconstruction_answered = evaluated;
   // DLSS could not start (helpers that write it; older ones leave 0): latched, as nothing brings the DLL back while the
   // game runs.
   if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0 && !bridge.dlss_refused.exchange(true)) {

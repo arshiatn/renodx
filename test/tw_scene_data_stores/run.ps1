@@ -2,11 +2,11 @@
 # model, byte for byte, on the GPU. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Other: another tree's src\games\twattila\dlaa_helper, whose two kernels must write the same.
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -Alone: an exclusive ticket and
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -NoLock: the caller already holds the GPU lock. -Alone: an exclusive ticket and
 # D3D12's debug layer (the first run of changed ray tracing builds). -NoRays: without part 7, the ray tracing builds.
 # -CompileOnly, then -NoCompile: the exe, then its run.
-param([string]$Bin = '', [string]$Other = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Alone, [switch]$NoRays, [switch]$CompileOnly, [switch]$NoCompile)
+param([string]$Bin = '', [string]$Other = '', [string]$Lock = '', [switch]$NoLock, [switch]$Alone, [switch]$NoRays, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_scene_data_stores'
@@ -24,15 +24,11 @@ if (-not $NoCompile) {
 if ($CompileOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $callerDebug = $env:RENODX_TW_TEST_DEBUG_LAYER
 $callerNoRays = $env:RENODX_TW_TEST_NO_RAYS
 if ($Alone) { $env:RENODX_TW_TEST_DEBUG_LAYER = '1' }
 if ($NoRays) { $env:RENODX_TW_TEST_NO_RAYS = '1' }
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -48,7 +44,6 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Scene data test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:RENODX_TW_TEST_DEBUG_LAYER = $callerDebug
   $env:RENODX_TW_TEST_NO_RAYS = $callerNoRays
 }

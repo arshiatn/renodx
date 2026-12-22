@@ -10,9 +10,10 @@
 //    members off (every light a member, the lists as before) must put unlisted lights in the output.
 // 3. The shading: every pixel's two DI lights finite and >= 0, the slm one > 0 at every pixel (all lights visible), the
 //    skinlm one 0 (no skin pixel).
-// 0. rt_di_temporal's DXIL traces the temporal bias ray (1 TraceRayInline: the pixel's ray origin is rt_di_initial's,
-//    di_origin, so no StartPast of its own; 0 when RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles
-//    1/M alone).
+// 0. rt_di_temporal's DXIL traces the temporal bias ray (a TraceRayInline in this trace's scene, t0, and one in the last
+//    trace's, t15: the pixel's ray origin is rt_di_initial's, di_origin, so no StartPast of its own; none when
+//    RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles 1/M alone); so does the fused pass; no other
+//    pass asks t15.
 // 4. The temporal pass (DI_HISTORY, spatial off) over a last trace whose surface no light reaches (100 m below; the light
 //    places the same; its reservoirs empty with M 20, as after a disocclusion's fallback, which count as RTX Remix's 4):
 //    ray traced and basic bias correction keep the one-frame light (within 1 %); CONTROL: OFF (1/M) divides it by 5
@@ -30,7 +31,7 @@
 // 8. A light at a pixel's ray origin (d = 0 for DiVisible, review pdr_ S1), its tile listing that light alone: the pixel
 //    picks it and its slm light is > 0 (DiVisible reads a light within LIGHT_RAY_FLOOR visible, as rt_lights keeps its
 //    bit). CONTROL: 6c81d89c5's rt_di_surface.hlsli (read it shadowed) gives 0 there and fails.
-// Parts 9-22 (R-2379), each with mutants: builds of the shaders with one text changed, which must fail the part's check.
+// Parts 9-25 (R-2379; 24, 25: the torches' history, R-2520), each with mutants: builds of the shaders with one text changed, which must fail the part's check.
 // 9. Stratified picks (I2): eight listed lights, one of them lit: each candidate has its own light, so W is 1 at every
 //    pixel. Mutant: independent picks.
 // 10. Always eight candidates (I3): five listed lights, one lit: its W is 5 / 8 or 10 / 8 (the second in 0.6 of the
@@ -80,6 +81,11 @@
 //    di_probe.hlsl gives; 0 and 0 without a light; the reservoirs as they were. Mutants: the metres to the lamp's centre; no
 //    floor under F0; the matte light without its division by 1 - reflectance; none at a reflectance of 1; the matte light without
 //    the reservoir's weight.
+// 24. The history's tests: RTX Remix's, by the angle between the view and the floor's own plane, the light surface's normal
+//    tilted off it: nine pixels from three camera places. Mutants: no cosine; the light surface's normal; no floor under
+//    the cosine.
+// 25. The temporal bias ray's scene: with DI_LAST_SCENE the last trace's, from the last trace's surface; without it this
+//    trace's. Mutants: this trace's scene with the flag; the current surface.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -143,6 +149,8 @@ constexpr double HISTORY_FRAMES = 4.0;
 constexpr uint32_t DI_BIAS_SHIFT = 1u;
 constexpr uint32_t DI_NO_TEMPORAL = 8u;
 constexpr uint32_t DI_NO_SPATIAL = 16u;
+constexpr uint32_t DI_LAST_SCENE = 512u;
+constexpr UINT LAST_SCENE_REGISTER = 15;  // rt_scene.hlsli scene_previous
 
 // The reservoirs' three arrays with di_last_array 2 (rt_di_surface.hlsli DI_*_ARRAY): the initial and temporal passes' 0, the
 // shading's 1, the last trace's 2; part 20 turns them.
@@ -412,6 +420,7 @@ int main(int argc, char** argv) {
   Scene floor_scene;
   CHECK(make_scene(triangles, &floor_scene));
   ID3D12Resource* scene_tlas = floor_scene.tlas.Get();
+  ID3D12Resource* last_scene_tlas = nullptr;  // at t15, the smoke's register; none: the scene's
 
   // The floor's pixels: SPACING (3.2 m / 3840, 0.83 mm) apart, the camera 6 m over its middle; the light surface slm
   // everywhere (normal up, gloss 0.5, a grey albedo, reflectance 0.04, white specular).
@@ -616,9 +625,10 @@ int main(int argc, char** argv) {
           const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants->GetGPUVirtualAddress(), .SizeInBytes = size};
           device->CreateConstantBufferView(&view, handle);
         } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
+          ID3D12Resource* tlas = (bind.BindPoint == LAST_SCENE_REGISTER && last_scene_tlas != nullptr ? last_scene_tlas : scene_tlas);
           const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                        .RaytracingAccelerationStructure = {.Location = scene_tlas->GetGPUVirtualAddress()}};
+                                                        .RaytracingAccelerationStructure = {.Location = tlas->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWSTRUCTURED) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -701,16 +711,42 @@ int main(int argc, char** argv) {
     for (const std::wstring& define : shipped[pass].defines) defines += " " + std::string(define.begin(), define.end());
     std::printf("compiled: %s (PATH_REGIR%s)\n", names[pass].c_str(), defines.c_str());
   }
-  uint32_t bias_rays = 0;
-  for (size_t at = passes[1].disassembly.find("call void @dx.op.rayQuery_TraceRayInline"); at != std::string::npos;
-       at = passes[1].disassembly.find("call void @dx.op.rayQuery_TraceRayInline", at + 1)) {
-    ++bias_rays;
+  {
+    // A pass's rays by the register of the scene they ask: this trace's (t0), the last trace's, any other.
+    const auto rays_by_scene = [](const std::string& disassembly) {
+      constexpr std::string_view TRACE = "call void @dx.op.rayQuery_TraceRayInline(i32 179, i32 ";
+      std::array<uint32_t, 3> rays = {};
+      for (size_t at = disassembly.find(TRACE); at != std::string::npos; at = disassembly.find(TRACE, at + 1)) {
+        // Its second operand is the scene's handle, made in a line of its own: "%h = call ... createHandle(i32 57, i8 0, i32
+        // <range>, i32 <register>, ...".
+        constexpr std::string_view HANDLE = ", %dx.types.Handle ";
+        const size_t handle = disassembly.find(HANDLE, at) + HANDLE.size();
+        const std::string made = "\n  " + disassembly.substr(handle, disassembly.find(',', handle) - handle) + " = call %dx.types.Handle @dx.op.createHandle(i32 57, i8 0, i32 ";
+        const size_t line = disassembly.find(made);
+        const size_t range_end = (line == std::string::npos ? line : disassembly.find(", i32 ", line + made.size()));
+        const unsigned long scene_register = (range_end == std::string::npos ? ~0ul : std::strtoul(disassembly.c_str() + range_end + 6, nullptr, 10));
+        ++rays[scene_register == 0 ? 0 : (scene_register == LAST_SCENE_REGISTER ? 1 : 2)];
+      }
+      return rays;
+    };
+    // One conservative ray in each scene (DI_CONSERVATIVE: DiVisible's solid query alone).
+    constexpr std::array<uint32_t, 3> BIAS_RAY = {1, 1, 0};
+    const Shader fused = {.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_CONSERVATIVE", L"DI_FUSED"}};
+    Pass fused_pass;
+    CHECK(make_pass(fused, &fused_pass));
+    const std::array<uint32_t, 3> temporal = rays_by_scene(passes[1].disassembly);
+    const std::array<uint32_t, 3> both = rays_by_scene(fused_pass.disassembly);
+    uint32_t others = 0;  // the other passes' rays not in this trace's scene
+    for (const size_t pass : {0, 2, 3}) {
+      const std::array<uint32_t, 3> rays = rays_by_scene(passes[pass].disassembly);
+      others += rays[1] + rays[2] + (rays[0] == 0 ? 1 : 0);
+    }
+    const bool part0 = temporal == BIAS_RAY && both == BIAS_RAY && others == 0;
+    std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere, the fused pass's %u, %u, %u (1, 1, 0 "
+                "each: the conservative ray); the other passes' outside this trace's scene %u (must be 0)\n",
+                part0 ? "PASS" : "FAIL", temporal[0], temporal[1], temporal[2], both[0], both[1], both[2], others);
+    failures += part0 ? 0 : 1;
   }
-  // One conservative ray (DI_CONSERVATIVE: DiVisible's solid query alone).
-  const bool part0 = bias_rays == 1;
-  std::printf("%s 0 temporal bias ray built: %u TraceRayInline calls in rt_di_temporal (needs 1: the conservative ray)\n",
-              part0 ? "PASS" : "FAIL", bias_rays);
-  failures += part0 ? 0 : 1;
 
   // Every light at one place, 2 m over the floor's middle (each the same target at a pixel), white, smooth, reach 20 m.
   std::array<std::array<float, 4>, 128> lights = {};
@@ -1195,7 +1231,7 @@ int main(int argc, char** argv) {
         {shipped[0], 0, "RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);", ""},
         {shipped[1], 0, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
         {shipped[2], 1, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
-        {{.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_FUSED"}}, 1, "  RTXDI_StoreDIReservoir(",
+        {{.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_CONSERVATIVE", L"DI_FUSED"}}, 1, "  RTXDI_StoreDIReservoir(",
          "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
     }};
     // The left half's reservoirs that are not empty, and the right half's that are.
@@ -1248,16 +1284,18 @@ int main(int argc, char** argv) {
     }
     return resource;
   };
-  const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs) {
+  const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0) {
     Pass pass;
     if (!make_pass(shader, &pass)) return false;
     const size_t size = inputs.size() / 2 * sizeof(Float4);
     const ComPtr<ID3D12Resource> input = default_buffer(inputs.data(), inputs.size() * sizeof(Float4));
     const ComPtr<ID3D12Resource> output = default_buffer(nullptr, size);
-    bind_pass(&pass, {{"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
+    bind_pass(&pass, {{"positions", {positions_texture.Get()}},
+                      {"sun", {sun_texture.Get()}},
+                      {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
                       {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}},
                       {"di_last_lights", {last_lights.Get(), DXGI_FORMAT_UNKNOWN, sizeof(Lights) / 4}}});
-    set_constants(&pass, 1, 0, flags);
+    set_constants(&pass, 1, di_flags, flags);
     if (!dispatch(&pass, static_cast<UINT>((inputs.size() / 2 + 63) / 64), 1)) return false;
     const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, size);
     outputs->resize(inputs.size() / 2);
@@ -1966,7 +2004,7 @@ int main(int argc, char** argv) {
     failures += part22 ? 0 : 1;
   }
 
-  // 17, the last: it changes the scene and the lights. 129600 surfaces within 90 m of the cells' centre, at any height to 3 m
+  // 17, after the parts above: it changes the scene and the lights. 129600 surfaces within 90 m of the cells' centre, at any height to 3 m
   // and facing anywhere, among 60 walls.
   {
     constexpr uint32_t SURFACES = 129600;
@@ -2141,6 +2179,126 @@ int main(int argc, char** argv) {
                   lights_left_out, left_out.mean, left_out.error);
     }
     failures += part17 ? 0 : 1;
+    scene_tlas = floor_scene.tlas.Get();
+  }
+
+  // 24. The camera 6 m over the floor's middle, then 6 cm and 6 mm high, 1 m off its left edge.
+  {
+    const std::array<std::array<float, 3>, 3> cameras = {{{1.6f, 6.f, 0.9f}, {-1.f, 0.06f, 0.9f}, {-1.f, 0.006f, 0.9f}}};
+    constexpr float TILT = std::numbers::pi_v<float> / 6.f;
+    std::vector<Float4> pixels;
+    for (const uint32_t y : {0u, HEIGHT / 2, HEIGHT - 1}) {
+      for (const uint32_t x : {0u, WIDTH / 2, WIDTH - 1}) {
+        pixels.push_back({static_cast<float>(x), static_cast<float>(y), 0.f, 0.f});
+        pixels.push_back({std::sin(TILT), std::cos(TILT), 0.f, 0.f});
+      }
+    }
+    struct Tests {
+      uint32_t wrong = 0;       // of the 27: the depth's test
+      uint32_t wrong_rest = 0;  // the normal's test or the length
+    };
+    std::array<std::array<double, 2>, 3> cosines = {};  // each camera's least and greatest
+    const auto history_tests = [&](const Shader& shader, Tests* found) {
+      for (size_t at = 0; at < cameras.size(); ++at) {
+        const auto& [eye_x, eye_y, eye_z] = cameras[at];
+        sun[1] = {eye_x, eye_y, eye_z, 1.f};
+        fill(sun_texture.Get(), sun.data(), 16);
+        std::vector<Float4> results;
+        if (!execute() || !probe(shader, pixels, RECONSTRUCTED, &results)) return false;
+        cosines[at] = {1.0, 0.0};
+        for (size_t pixel = 0; pixel < results.size(); ++pixel) {
+          const double across = ((pixels[pixel * 2][0] + 0.5) * SPACING) - eye_x;
+          const double along = ((pixels[pixel * 2][1] + 0.5) * SPACING) - eye_z;
+          const double cosine = eye_y / std::hypot(across, double{eye_y}, along);
+          const double expected = 0.01 / std::max(cosine, 0.01);
+          cosines[at] = {std::min(cosines[at][0], cosine), std::max(cosines[at][1], cosine)};
+          found->wrong += (std::abs((results[pixel][0] / expected) - 1.0) <= 1e-3) ? 0 : 1;
+          found->wrong_rest += (results[pixel][1] == 0.8f && results[pixel][2] == static_cast<float>(HISTORY_FRAMES)) ? 0 : 1;
+        }
+      }
+      return true;
+    };
+    const Shader shader = probe_shader({L"PROBE_HISTORY_TESTS"});
+    constexpr const char* DEPTH_TEST = "0.01f / max(abs(dot(view, geometry_normal)), 0.01f)";
+    Tests tests;
+    Tests no_cosine;
+    Tests light_normal;
+    Tests no_floor;
+    CHECK(history_tests(shader, &tests));
+    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f"), &no_cosine));
+    constexpr const char* PLANE = "plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal";
+    CHECK(history_tests(with_mutant(shader, BRIDGE, PLANE, "surface.normal"), &light_normal));
+    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f / abs(dot(view, geometry_normal))"), &no_floor));
+    // A spear: the middle pixel, its neighbours left and right 0.6 m lower and 10 % farther away: the light surface's normal.
+    const auto spear = [&](const Shader& tested, double* off) {
+      std::vector<std::array<float, 4>> thin = positions;
+      for (const uint32_t x : {(WIDTH / 2) - 1, (WIDTH / 2) + 1}) {
+        auto& beside = thin[(size_t{HEIGHT / 2} * WIDTH) + x];
+        beside[1] -= 0.6f;
+        beside[3] *= 1.1f;
+      }
+      sun[1] = {cameras[0][0], cameras[0][1], cameras[0][2], 1.f};
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(positions_texture.Get(), thin.data(), 16);
+      std::vector<Float4> results;
+      if (!execute() || !probe(tested, std::vector<Float4>{pixels[8], pixels[9]}, RECONSTRUCTED, &results)) return false;
+      *off = std::abs((results[0][0] / (0.01 / std::cos(double{TILT}))) - 1.0);  // the camera stands over this pixel
+      fill(positions_texture.Get(), positions.data(), 16);
+      return execute();
+    };
+    double spear_off = 0.0;
+    double spear_mutant = 0.0;
+    CHECK(spear(shader, &spear_off));
+    CHECK(spear(with_mutant(shader, BRIDGE, PLANE, "SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours)"), &spear_mutant));
+    const bool part24 = tests.wrong == 0 && tests.wrong_rest == 0 && no_cosine.wrong > 0 && light_normal.wrong > 0 && no_floor.wrong > 0
+                        && spear_off <= 2e-3 && spear_mutant > 1.0;
+    std::printf("%s 24 the history's tests: %u of 27 depth thresholds off 0.01 over the view's cosine (%.3f to %.3f, %.4f to %.4f, %.5f to %.5f by camera), "
+                "%u normal thresholds or lengths not 0.8 and %g; mutants: no cosine %u, the light surface's normal %u, no floor under the cosine %u (each must be > 0); a spear's threshold %.5f off "
+                "(at most 0.002), mutant without the plane's test %.2f off (must be > 1)\n",
+                part24 ? "PASS" : "FAIL", tests.wrong, cosines[0][0], cosines[0][1], cosines[1][0], cosines[1][1], cosines[2][0], cosines[2][1], tests.wrong_rest,
+                HISTORY_FRAMES, no_cosine.wrong, light_normal.wrong, no_floor.wrong, spear_off, spear_mutant);
+    failures += part24 ? 0 : 1;
+  }
+
+  // 25. Part 15's light and surfaces. This trace's scene: the floor, between the light and a surface under it. The last
+  // trace's: a board 1.5 m up instead, between the light and a surface over the floor.
+  {
+    lights[0] = {0.f, 2.f, 0.f, 20.f};
+    const std::array<std::array<float, 3>, 6> board = {{{0.12f, 1.5f, -1.f}, {0.4f, 1.5f, -1.f}, {0.4f, 1.5f, 1.f}, {0.12f, 1.5f, -1.f}, {0.4f, 1.5f, 1.f}, {0.12f, 1.5f, 1.f}}};
+    Scene last_scene;
+    CHECK(make_scene(board, &last_scene));
+    last_scene_tlas = last_scene.tlas.Get();
+    std::vector<Float4> surfaces;
+    for (const float current : {1.f, -1.f}) {
+      for (const float before : {1.f, -1.f}) {
+        surfaces.push_back({0.3f, current, 0.2f, 0.f});
+        surfaces.push_back({0.5f, before, 0.1f, 0.f});
+      }
+    }
+    const auto seen_by = [&](const Shader& shader, uint32_t di_flags, std::array<float, 4>* seen) {
+      std::vector<Float4> results;
+      if (!probe(shader, surfaces, RECONSTRUCTED, &results, di_flags)) return false;
+      for (size_t at = 0; at < seen->size(); ++at) (*seen)[at] = results[at][0];
+      return true;
+    };
+    const Shader bias_ray = probe_shader({L"PROBE_LAST_SCENE", L"DI_CONSERVATIVE"});
+    std::array<float, 4> last = {};
+    std::array<float, 4> now = {};
+    std::array<float, 4> wrong_scene = {};
+    std::array<float, 4> wrong_surface = {};
+    CHECK(seen_by(bias_ray, DI_LAST_SCENE, &last));
+    CHECK(seen_by(bias_ray, 0, &now));
+    CHECK(seen_by(with_mutant(bias_ray, SURFACE, "query.TraceRayInline(scene_previous,", "query.TraceRayInline(scene,"), DI_LAST_SCENE, &wrong_scene));
+    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "DiVisible(previous.origin, light_sample.position, (", "DiVisible(current.origin, light_sample.position, ("), DI_LAST_SCENE, &wrong_surface));
+    last_scene_tlas = nullptr;
+    constexpr std::array<float, 4> IN_LAST = {0.f, 1.f, 0.f, 1.f};
+    constexpr std::array<float, 4> IN_THIS = {1.f, 0.f, 1.f, 0.f};
+    const bool part25 = last == IN_LAST && now == IN_THIS && wrong_scene != IN_LAST && wrong_surface != IN_LAST;
+    std::printf("%s 25 the temporal bias ray's scene (surfaces as 15): with DI_LAST_SCENE %g, %g, %g, %g (the last trace's: 0, 1, 0, 1), without %g, %g, %g, %g (this "
+                "trace's: 1, 0, 1, 0); mutants with the flag: this trace's scene %g, %g, %g, %g, the current surface %g, %g, %g, %g (neither 0, 1, 0, 1)\n",
+                part25 ? "PASS" : "FAIL", last[0], last[1], last[2], last[3], now[0], now[1], now[2], now[3], wrong_scene[0], wrong_scene[1], wrong_scene[2],
+                wrong_scene[3], wrong_surface[0], wrong_surface[1], wrong_surface[2], wrong_surface[3]);
+    failures += part25 ? 0 : 1;
   }
 
   // 23. Its own surfaces, lights and lists; nothing runs after it.

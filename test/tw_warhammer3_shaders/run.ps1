@@ -10,7 +10,7 @@
 # (Made from any later tree's reflection00 with commit b455152e2 undone.)
 # With rr_extra_inputs.cso before 1bddaccb6 part 10's control, with rt_capture_far_tree*.cso before the lean part 11's: the three together.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
+# ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # screen_space_shadows.hpp's Patch and PatchAmbient are copied out of this tree, and out of -Before (the commit before the sun builds
 # without a shadow took the rays': a control), into the build folder's sun_patch.h (the add-on's header needs ReShade's).
@@ -18,7 +18,7 @@
 # amd64 only (Warhammer III is 64-bit).
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso', [string]$Built = '',
       [string]$Lock = '', [string]$OutDir = '', [string]$Older = '', [string]$Before = '1bddaccb6',
-      [ValidateSet('', 'shadows')][string]$Part = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Warp, [switch]$NoLock)
+      [ValidateSet('', 'shadows')][string]$Part = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twwarhammer3.include\embed' }
@@ -50,13 +50,9 @@ if ($Step -ne 'run') {
 Set-Location -LiteralPath $testBuild
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $callerPart = $env:WH3_SHADERS_PART
 $env:WH3_SHADERS_PART = $Part
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -71,6 +67,5 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Warhammer III shader test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:WH3_SHADERS_PART = $callerPart
 }

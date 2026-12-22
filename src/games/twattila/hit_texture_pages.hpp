@@ -953,12 +953,19 @@ class PageWriter {
     }
     for (const Define& define : list.defines) {
       if (define.id < FIRST_ID || textures_[define.id].state != State::LIVE) continue;
-      textures_[define.id].state = State::NEW;
-      changed_.push_back(define.id);
+      Texture& texture = textures_[define.id];
+      texture.state = State::NEW;
+      // Whole, also where `list` had none of its bytes (no room on the pages): the list after it, written before this one was
+      // known to be lost, may have had them, and the helper takes no bytes for an id it does not know.
+      Send(&texture, texture.first, texture.first, texture.define.mips);
     }
     for (const Run& run : list.runs) {
-      if (run.id < FIRST_ID || textures_[run.id].views.empty()) continue;
+      if (run.id < FIRST_ID) continue;
       Texture& texture = textures_[run.id];
+      if (texture.views.empty()) {
+        ForgetContent(&texture);  // nobody has these bytes to send again: the helper's copy is of older ones
+        continue;
+      }
       Send(&texture, texture.first, texture.first, texture.define.mips);
     }
     releases_.insert(releases_.end(), list.releases.begin(), list.releases.end());

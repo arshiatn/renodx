@@ -46,7 +46,8 @@ float3 ApplyPsychoV31(float3 color)
   }
   [branch]
   if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
+    // From the fitted colour, so that the slider's 1 is it to the bit [OURS: a straight blend; twattila/psycho31.hlsli].
+    result = lerp(renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut), result, 1.f - SI.v31_gamut_compression);
   }
   return result;
 }

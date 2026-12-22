@@ -26,8 +26,6 @@ Set-Location -LiteralPath $Out
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS "/I$Rtxpt\Rtxpt\Shaders" (Join-Path $PSScriptRoot 'tests.cpp') /Fe:rt_fire.exe /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'fire lights test compile failed' }
 if ($env:RENODX_TW_TEST_COMPILE_ONLY -eq '1') { return }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = $null
 $layer = @(if ($DebugLayer) { 'debug' } else { 'plain' })
 if ($Maps -ne '') { $layer += $Maps }
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
@@ -37,5 +35,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'fire lights test failed' }
 } finally {
   Exit-GpuLock -Record $record
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

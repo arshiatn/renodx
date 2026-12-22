@@ -314,10 +314,16 @@ static void __cdecl OnAbort(int) {
                         "[Total War] The add-on's code called abort (an exception it did not catch, or a pure virtual call): the game ends.");
 }
 
+// Told once a lost device, on the thread that saw it (the host's, set at its install); it takes no lock of this file.
+static std::atomic<void (*)()> note_removed = nullptr;
+
 // 0x887A0006: hung, the game's own work (ours within it). 0x887A0007: reset, another's work. devices_mutex held.
 static void LogRemoved(ID3D11Device* device, HRESULT reason) {
   if (std::ranges::find(removed_logged, device) != removed_logged.end()) return;
   removed_logged.push_back(device);
+  if (const auto note = note_removed.load(std::memory_order_acquire); note != nullptr) {
+    note();
+  }
   SetEnvironmentVariableW(DEVICE_LOST_MARK, L"1");
   const uint64_t last_frame = last_present_tick.load(std::memory_order_relaxed);
   renodx::utils::log::w(std::format("[Total War] GPU reset: the game's device removed (0x{:08X}), {}, the game's window {}.",

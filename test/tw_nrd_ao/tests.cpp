@@ -16,7 +16,7 @@
 // `ambient` has not.
 // Prints FAIL <run>/<patch>: a line each. run.ps1 also runs it over changed copies of the shaders (its mutants).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [a run's name: that one alone, on the small picture]
-// On the graphics card only, never WARP.
+// On the graphics card.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -250,10 +250,6 @@ double Expected(const Patch& patch, const Vec3& normal, bool open_share, double 
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf("usage: tests.exe <repository> <dxc folder>\n");
-    return 2;
-  }
-  if (tw_test::Warp()) {
-    std::printf("setup: this test does not run on WARP\n");
     return 2;
   }
   if (argc > 3) {

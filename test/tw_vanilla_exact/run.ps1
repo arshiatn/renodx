@@ -7,13 +7,13 @@
 # -NoMutants: skip the constant mutants' report. -Dump <part of a name>: that shader's worst texels. -Architecture: the
 # test exe's (x86: the 32-bit games' add-ons' architecture).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
-# -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock: at 4K it takes hours. -NoLock: the caller holds the GPU lock.
+# -NoLock: the caller holds the GPU lock.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Divinity1 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
       [string]$Divinity2 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity2\shader_dump\dxbc'),
       [string]$Games = '', [string]$Fxc = '', [string]$OutDir = '', [switch]$NoMutants, [string]$Dump = '',
-      [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+      [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -362,11 +362,7 @@ if ($NoMutants) { $arguments += '--no-mutants' }
 if ($Dump) { $arguments += @('--dump', $Dump) }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -380,5 +376,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Vanilla-exact test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

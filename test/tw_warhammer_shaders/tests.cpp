@@ -734,7 +734,7 @@ static std::vector<SunRow> SunDraws(const std::string& games, const std::string&
   std::vector<SunRow> draws;
   const std::regex row(R"(\{\.shader_hash = 0x([0-9A-F]{8})([^}]*)\})");
   const std::regex sites(R"(\.ambient_final_sites = (\w+))");
-  const std::regex named_reads(R"(\.shadowless_reads = (\w+))");
+  const std::regex named_reads(R"(\.shadowless_reads = (?:\w+::(\w+)::)?(\w+))");  // in the add-on, or <game>::<header>::
   const std::regex rule(R"(\{(\d+), ([0-9.]+)f\})");
   for (auto found = std::sregex_iterator(table.begin(), table.end(), row); found != std::sregex_iterator(); ++found) {
     const std::string fields = (*found)[2].str();
@@ -750,12 +750,13 @@ static std::vector<SunRow> SunDraws(const std::string& games, const std::string&
     draws.push_back({.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .final_sites = final_sites,
                      .shadowless = fields.find(".shadowless = true") != std::string::npos});
     if (std::regex_search(fields, value, named_reads)) {
-      const auto at = text.find(" " + value[1].str() + " = {{");
-      const std::string rules = text.substr(at, text.find(";", at) - at);
+      const std::string source = value[1].matched ? ReadText(games + "/" + game + "/" + value[1].str() + ".hpp") : text;
+      const auto at = source.find(" " + value[2].str() + " = {{");
+      const std::string rules = (at != std::string::npos) ? source.substr(at, source.find(";", at) - at) : "";
       for (auto each = std::sregex_iterator(rules.begin(), rules.end(), rule); each != std::sregex_iterator(); ++each) {
         draws.back().reads.emplace_back(static_cast<uint8_t>(std::stoul((*each)[1].str())), std::stof((*each)[2].str()));
       }
-      CHECK(!draws.back().reads.empty(), "%s %08X: no rules under %s", game.c_str(), draws.back().hash, value[1].str().c_str());
+      CHECK(!draws.back().reads.empty(), "%s %08X: no rules under %s", game.c_str(), draws.back().hash, value[2].str().c_str());
     }
   }
   return draws;
@@ -4235,6 +4236,7 @@ static void TestBitmaskSkips(const std::string& root, const std::string& dump) {
   injected.ssao_mode = 1.f;
   injected.ssao_strength = 1.f;
   injected.ssao_radius = 1.f;
+  injected.units_per_metre = 1.f;
   injected.ssao_thickness = 0.15f;
   injected.ssao_quality = 1.f;
   injected.ssao_directions = 2.f;
@@ -5991,7 +5993,7 @@ int main(int argc, char** argv) {
          const auto card = std::pair(device, context);
          device.Reset();
          context.Reset();
-         if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+         if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
                                       nullptr, context.GetAddressOf()))) {
            CHECK(false, "part 25: no WARP device");
            std::tie(device, context) = card;

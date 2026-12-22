@@ -465,23 +465,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                             twattila::dlaa_helper::test_fence_wait_ms)
                     .c_str());
   }
-  // RENODX_TW_WARP_DLL=<full path> (a test switch, R-708 F3, R-731): that d3d10warp.dll loaded before this process's first
-  // device, as the harness loads it in its own (Microsoft.Direct3D.WARP NuGet's README: by full path, from a folder
-  // outside the exe's). D3D11's and D3D12's later loads by name then take the loaded module (Microsoft's "Dynamic-link
-  // library search order": a DLL with the same module name already in memory is used, whatever its folder).
-  if (std::array<wchar_t, MAX_PATH> warp_dll = {};
-      GetEnvironmentVariableW(L"RENODX_TW_WARP_DLL", warp_dll.data(), static_cast<DWORD>(warp_dll.size())) != 0) {
-    if (const HMODULE warp = LoadLibraryW(warp_dll.data()); warp != nullptr) {
-      std::array<wchar_t, MAX_PATH> loaded = {};
-      GetModuleFileNameW(warp, loaded.data(), static_cast<DWORD>(loaded.size()));
-      LogWithTime(std::format("[TW DLAA helper] Test: WARP loaded from {} (RENODX_TW_WARP_DLL).", std::filesystem::path(loaded.data()).string()).c_str());
-    } else {
-      const DWORD error = GetLastError();  // read before the path's conversion below can change it
-      LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_WARP_DLL={} did not load (error {}): the system's WARP.",
-                              std::filesystem::path(warp_dll.data()).string(), error)
-                      .c_str());
-    }
-  }
 #if defined(RENODX_AFTERMATH)
   // RENODX_TW_AFTERMATH (a dev switch, R-114, ATN's Q36; no row, off unless set): NVIDIA's Nsight Aftermath GPU crash
   // dumps, its GFSDK_Aftermath_Lib.x64.dll next to the helper loaded only then, before this process's first device (its
@@ -754,9 +737,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // runs on the worker, which may record it after the frame's upscale.
   std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
   bool ao_denoiser_reset = false;
+  // What ReSTIR PT runs with (rt_d3d12.hpp StartPt; 0: off): its start, its end and a change reset it too.
+  uint32_t restir_pt = 0;
+  bool restir_pt_reset = false;
   const auto upscale_reset = [&] {
     const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
-    return denoiser_changed || shared->reset != 0;
+    const bool restir_pt_changed = std::exchange(restir_pt_reset, false);
+    return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
@@ -1196,8 +1183,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     ReShadeLogMessage(nullptr, 0, (++scene_losses == 1)
                                       ? "[TW ray tracing] Started again on a new device, with GPU Micromap Baking and the Experimental Swaying "
-                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering and SHaRC Radiance Cache paused until the game "
-                                        "restarts."
+                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache and ReSTIR PT paused until "
+                                        "the game restarts."
                                       : "[TW ray tracing] Off until the game restarts (a second GPU reset).");
   };
   // An idle release destroys its device on a thread of its own, off the request loop: ray tracing's scene (its device and
@@ -1875,6 +1862,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
     if (settled) known.fetch_or(1u << feature, std::memory_order_release);
   };
+  // Whether Ray Reconstruction was refused, for the addon. DLSS's render sizes go first: the addon's next frame takes them
+  // (anti_aliasing.hpp NgxSizesFeature), and a frame that has to ask for them has no upscaler.
+  const auto answer_reconstruction_refused = [&](bool refused) {
+    if (version < 25) return;
+    if (refused && version >= 36
+        && ((std::atomic_ref(shared->render_sizes_known).load() & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) == 0
+            || shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height)) {
+      const auto sizes = backend.RenderSizes(device, shared->output_width, shared->output_height);
+      answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, shared->output_width, shared->output_height, sizes,
+                          SUCCEEDED(device->GetDeviceRemovedReason()));
+    }
+    shared->rr_refused = (refused ? 1u : 0u);
+  };
   // RENODX_TW_TEST_WARM_DELAY_MS=<ms> (a test switch, tw_helper_lifetime P4, tw_battle_start): a cold driver's long
   // warm-ahead on demand (the game's requests skipped meanwhile, READY_WARMING); unset (players): none.
   const auto test_warm_delay = [&] {
@@ -2349,12 +2349,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
+        if (version >= 32) {
+          shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
+          shared->rt_restir_flags &= ~twattila::dlaa_bridge::RT_RESTIR_UNIFIED;
+        }
       }
       if (kind(*shared) == 0) {
         const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(*shared);
         ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
         ao_denoising = asked;
       }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      if (kind(*shared) == 1 && version >= 32) {
+        const uint32_t asked = scene->StartPt(*shared);
+        if (asked != std::exchange(restir_pt, asked)) {
+          restir_pt_reset = true;
+        }
+      }
+#endif
       // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
       // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
       // NRD_RELEASE_FRAMES).
@@ -2478,7 +2490,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       evaluated = reconstruction->Evaluate(reconstruct);
       set_status(reconstruction->Status().c_str());
-      if (version >= 25) shared->rr_refused = (reconstruction->Refuses(reconstruction_key()) ? 1u : 0u);
+      answer_reconstruction_refused(reconstruction->Refuses(reconstruction_key()));
     } else if (fence) {
       reconstruction->ReleaseFeature();
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
@@ -2504,7 +2516,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
       // Asked for Ray Reconstruction that did not start or was refused this size, preset or evaluation: DLSS instead, and
       // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
-      if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
+      answer_reconstruction_refused(shared->ray_reconstruction != 0);
       std::string refusal;
       if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
       context4->Wait(fence.Get(), shared->value);

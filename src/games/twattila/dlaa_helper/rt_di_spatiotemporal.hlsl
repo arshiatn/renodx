@@ -11,14 +11,15 @@
 // and the spatial neighbours' around it (all from the last trace's reservoirs, surfaces and light places), into this
 // trace's shading array. The split passes' settings (DiTemporalParameters, DiSpatialParameters: the same tries,
 // neighbours and M cap) and bias correction (ray traced: each merged sample's pdf at its last-trace surface, its ray
-// from there in this trace's scene). RTXDI-Library 3.2 has no DI spatiotemporal function: this is its DI temporal and
-// spatial resampling (TemporalResampling.hlsli, SpatialResampling.hlsli) in the loop shape of its GI one
-// (GI/SpatioTemporalResampling.hlsli) and RTXDI 2's RTXDI_DISpatioTemporalResampling. NVIDIA's RTXDI-Library 3.2
+// from there in the last trace's scene where the host keeps it). RTXDI-Library 3.2 has no DI spatiotemporal function: this
+// is its DI temporal and spatial resampling (TemporalResampling.hlsli, SpatialResampling.hlsli) in the loop shape of its
+// GI one (GI/SpatioTemporalResampling.hlsli) and RTXDI 2's RTXDI_DISpatioTemporalResampling. NVIDIA's RTXDI-Library 3.2
 // (NVIDIA RTX SDKs License; rt_rtxdi_bridge.hlsli). This software contains source code provided by NVIDIA Corporation.
 // Build (only the fused variant, test/tw_rt_di/fused_variant.py; DI_FUSED in every DI pass build of it: the reservoirs'
 // two arrays in turns, rt_di_surface.hlsli): dxc -T cs_6_5 -D PATH_DI -D DI_FUSED -D PATH_REGIR -I <RTXDI>\Include
 // -Fh rt_di_spatiotemporal.h -Vn RT_DI_SPATIOTEMPORAL; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn
 // RT_DI_SPATIOTEMPORAL_OMM.
+#define LAST_SCENE_PASS
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_light_tiles.hlsli"
@@ -200,7 +201,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIOTEMPORAL));
       reservoir = DiSpatioTemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
-                                             DiTemporalParameters(), DiSpatialParameters());
+                                             DiTemporalParameters(id.xy, surface), DiSpatialParameters());
     }
   }
   // As rt_di_temporal's (its [OURS] wave test).

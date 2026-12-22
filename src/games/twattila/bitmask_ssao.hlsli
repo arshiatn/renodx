@@ -204,7 +204,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   const float2 uv = g_screen_size.zw * (AoPointOf(uint2(v0.xy)) + g_vpos_texel_offset);
   const float2 tan_half_fov = AoTanHalfFov();
   const float3 position = AoViewPosition(uv, tan_half_fov);
-  const float radius = SI.ssao_radius;
+  // The radius (metres) in the world's own units [NV: RTXPT GTAOPass.hlsl:72, SampleUI.h:365: a world-space radius; nvpro
+  // hbao_pass.cpp:327 radiusWorld]: a campaign map has fewer units a metre than a battle.
+  const float radius = SI.ssao_radius * SI.units_per_metre;
   // The radius on screen (texture uv), as the game's: below one AO pixel nothing to sample (also the sky).
   const float2 radius_uv = 0.5f * radius / (max(position.z, 1e-6f) * tan_half_fov) / AoViewScale();
   const float2 texel = 1.f / g_AOResolution;
@@ -247,10 +249,11 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 #endif
 
     // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
-    // occlusion fading far away) [REF: Therrien et al. 2023: one constant thickness, or one that grows linearly with the
-    // distance, no number]. [OURS: 0.02 a metre (twice the thickness at 50 m): no source has a number, none measured; it
-    // stays as players have it.]
-    const float thickness = SI.ssao_thickness * (1.f + 0.02f * position.z);
+    // occlusion fading far away) [REF: Therrien et al. 2023: one constant world-space thickness, or one that grows linearly
+    // with the distance, no number; the authors' code (SSRTCS.compute:259) grows it alone: t x 100 x depth / far plane].
+    // [OURS: 0.02 a metre beside the constant (twice the thickness at 50 m): not measured; it stays as players have it.] The
+    // thickness (metres) in the world's units: t x units_per_metre x (1 + 0.02 x metres away).
+    const float thickness = SI.ssao_thickness * (SI.units_per_metre + 0.02f * position.z);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
 #if AO_TEST_NOISE_OFFSET
     const float3 noises = AmbientNoise(uint2(v0.xy) + ao_test_noise_offset, SI.ssao_frame);
@@ -271,7 +274,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     // The GI's screen reach here (light_bounce_trace.hlsli: its radius, at most a quarter of the view's height) and the
     // AO's, in display pixels. The AO's steps inside the GI's reach are ~steps x sqrt(their ratio) (the steps' t^2
     // spacing); fewer than SI.gtvb_near_min: no records, the GI pass traces the texel itself (sec. 3.3, M1).
-    const float gi_reach = min(SI.light_bounce_radius * 0.5f * g_viewport_dimensions.y * projection._m11 / length(position),
+    const float gi_reach = min((SI.light_bounce_radius * SI.units_per_metre) * 0.5f * g_viewport_dimensions.y * projection._m11 / length(position),
                                0.25f * g_viewport_dimensions.y);
     const float ao_reach = radius_uv.y * depth_size.y;
     const bool near_field = steps * sqrt(saturate(gi_reach / ao_reach)) < SI.gtvb_near_min;
@@ -378,7 +381,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           // A GI sample: within the GI's radius and its screen reach (the AO's: within the AO's radius, as below).
           const float screen = length(offset * depth_size);
           const bool ao_sample = delta_length > 1e-4f && delta_length <= radius;
-          const bool gi_sample = record_lane && delta_length > 1e-4f && delta_length <= SI.light_bounce_radius
+          const bool gi_sample = record_lane && delta_length > 1e-4f && delta_length <= (SI.light_bounce_radius * SI.units_per_metre)
                                  && screen <= gi_reach;
           if (!ao_sample && !gi_sample) continue;
 #else

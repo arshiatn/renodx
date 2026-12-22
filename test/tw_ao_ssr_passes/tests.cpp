@@ -681,6 +681,7 @@ void TestHistory(mock::CommandList* cmd_list) {
   ShaderInjectData settings = {};
   settings.ssao_mode = settings.ssao_strength = settings.ssao_scale = settings.ssao_temporal = 1.f;
   settings.ssao_radius = 2.f;
+  settings.units_per_metre = 1.f;
   settings.ssao_thickness = 0.1f;
   auto& runtime = ao::internal::runtime;
   runtime.objects = {};
@@ -909,6 +910,7 @@ void TestUpdateTable() {
               ShaderInjectData settings = {};
               settings.ssao_mode = settings.ssao_strength = 1.f;
               settings.ssao_radius = 2.f;
+              settings.units_per_metre = 1.f;
               settings.ssao_thickness = 0.1f;
               settings.ssao_scale = scale;
               settings.ssao_temporal = temporal ? 1.f : 0.f;

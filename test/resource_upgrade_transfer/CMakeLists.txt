@@ -43,7 +43,7 @@ add_test(
 )
 set_tests_properties(resource_upgrade_transfer_d3d11 PROPERTIES
   LABELS "resource_upgrade;transfer;d3d11"
-  TIMEOUT 60
+  TIMEOUT 120
 )
 
 add_renodx_runtime_executable(

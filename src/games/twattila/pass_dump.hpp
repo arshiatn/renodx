@@ -41,6 +41,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/settings.hpp"
+#include "./vertex_fetch.hpp"
 
 // Pass dump (test only; the D3D11 pass speed round, d3d11_pass_speed.md 3.2): the inputs and outputs of the add-on's own
 // D3D11 passes, for an offline replay (test/tw_d3d11_replay) that must give the same bytes. Off unless
@@ -719,7 +720,7 @@ inline std::string HostState(ID3D11DeviceContext* native) {
   native->IAGetPrimitiveTopology(&topology);
   std::string layout_text = "null";
   if (layout) {
-    const auto found = state.layouts.find(reinterpret_cast<uintptr_t>(layout.Get()));
+    const auto found = state.layouts.find(reinterpret_cast<uintptr_t>(vertex_fetch::GameLayout(layout.Get())));
     layout_text = (found == state.layouts.end() ? std::string(R"("unknown")") : found->second);
   }
   text += std::format(R"(,"ia":{{"layout":{},"topology":{},"vb":[)", layout_text, static_cast<int>(topology));
