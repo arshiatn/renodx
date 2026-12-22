@@ -32,6 +32,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -319,20 +320,21 @@ int main(int argc, char** argv) {
   const size_t left_fault = old_left(false, &fresh_fault);
   Bar("C10", left == 0 && fresh == 50, left_fault != 0, std::format("{} old left, {} of 50 new kept; {} old left with the fault", left, fresh, left_fault));
 
-  // C12: 256 leaves, one more of them out of view each frame; the last 100 stay drawn; three share the oldest one's mask.
+  // C12: 256 leaves, one more of them out of view each frame until `unseen` are; two share the oldest one's mask. Past 64 unseen the
+  // limit has let the oldest go before the new ones come: their slices are free without a mesh more leaving.
   {
-    const auto run = [](bool asked, size_t wanted, std::string* note) {
+    const auto run = [](bool asked, size_t unseen, size_t wanted, std::string* note) {
       Runtime& runtime = Fresh(true, true);
       FillAtlas(runtime);
       std::array<uint32_t, 256> slices = {};
       for (size_t leaf = 0; leaf < 256; ++leaf) TakeSlice(runtime, Texture(leaf), &slices[leaf]);
-      for (size_t frame = 0; frame < 156; ++frame) {
+      for (size_t frame = 0; frame < unseen; ++frame) {
         for (size_t leaf = frame; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
         if (frame < 60) Draw(runtime, 900, 100, slices[0]);  // the oldest slice's second mesh, seen longer
         Frame(runtime);
       }
       const auto draw_all = [&] {
-        for (size_t leaf = 156; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
+        for (size_t leaf = unseen; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
       };
       for (int frame = 0; frame < 20; ++frame) {
         draw_all();
@@ -343,6 +345,10 @@ int main(int argc, char** argv) {
         Frame(runtime);
       }
       const size_t before = runtime.known.size();
+      std::bitset<bridge::RT_ATLAS_SLICES> held_slices;
+      for (const auto& [key, seen] : runtime.known) held_slices.set(seen.slice);
+      const size_t spare = bridge::RT_ATLAS_SLICES - held_slices.count();
+      const size_t needed = wanted - std::min(wanted, spare);
       draw_all();
       uint32_t slice = 0;
       for (size_t leaf = 0; leaf < wanted; ++leaf) TakeSlice(runtime, Texture(1000 + leaf), &slice);
@@ -359,19 +365,22 @@ int main(int argc, char** argv) {
         }
       }
       const size_t gone = before - runtime.known.size();
-      *note += std::format("{} wanted: {} taken, {} meshes gone, sent {}{}; ", wanted, taken, gone, sent, clean ? "" : ", A HELD SLICE GIVEN");
+      *note += std::format("{} unseen, {} held by none, {} wanted: {} taken, {} meshes gone, sent {}{}; ", unseen, spare, wanted, taken, gone, sent, clean ? "" : ", A HELD SLICE GIVEN");
       bool same = runtime.known.size() == helper.size();
       for (const auto& [key, seen] : runtime.known) same = same && helper.contains(key);
       // The rest stays: the next frames send the whole time again.
       const uint32_t after = Frame(runtime);
-      return taken == wanted && clean && same && gone >= wanted && gone <= wanted + 1 && after == kept::KEPT_FOREVER;
+      return taken == wanted && clean && same && gone >= needed && gone <= needed + (needed != 0 ? 1 : 0) && after == kept::KEPT_FOREVER;
     };
     std::string note;
-    const bool one = run(true, 1, &note);
-    const bool five = run(true, 5, &note);
-    const bool many = run(true, 70, &note);
+    const bool one = run(true, 56, 1, &note);
+    const bool five = run(true, 56, 5, &note);
+    const bool many = run(true, 56, 40, &note);
+    const bool spare = run(true, 156, 70, &note);
+    const bool past_spare = run(true, 156, 120, &note);
     std::string fault_note;
-    Bar("C12", one && five && many, !run(false, 1, &fault_note), note + "without the ask: " + fault_note);
+    const bool fault = !run(false, 56, 1, &fault_note);
+    Bar("C12", one && five && many && spare && past_spare, fault, note + "without the ask: " + fault_note);
   }
 
   // C16.
