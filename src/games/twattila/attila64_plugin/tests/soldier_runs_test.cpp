@@ -632,7 +632,9 @@ void TestKey() {
   Put(before.data(), 0x60, scene.colours[0].data());
   Put(before.data(), 0x100, 0u);
   std::array<uint8_t, 0x108> part = before;
-  const auto follows = [&](bool merged) { return soldier_runs::Follower(before.data(), part.data(), merged); };
+  const auto follows = [&](bool merged) {
+    return soldier_runs::Follower(soldier_runs::ReadKey(before.data()), soldier_runs::ReadKey(part.data()), merged);
+  };
   Expect(follows(false) && follows(true), "T-KEY: an equal part follows, also with a null texture on both sides");
   // Every byte of the part changed, one at a time; the pointers' (mesh, colours) below, they are followed.
   bool bytes_ok = true;
@@ -703,10 +705,72 @@ void TestMarks(Workers* workers) {
     marks.covered.store(0);
   }
   Expect(ok && shared_words > 1000, "T-MARK: 1 to 13 threads mark what the rule says, words shared between two pieces included");
+  // Short ranges and ranges around a mark word's end, at every place in a word, cut in two at every place: the marks of
+  // the rule, on lists where each kind of change is common.
+  bool short_ok = true;
+  for (const uint32_t length : {0u, 1u, 2u, 3u, 4u, 15u, 16u, 17u, 63u, 64u, 65u, 127u, 128u, 129u}) {
+    for (uint32_t lead = 0; lead < 66 && short_ok; ++lead) {
+      LimitMeshes(&random, 10);
+      MakeParts(&random, lead + length + 1, 30, 40);
+      state.sets_merge = random.Chance(50);
+      const uint8_t* const* list = part_pointers.data() + LIST_PADDING;
+      const uint32_t cut = lead + random.Below(length + 1);
+      // The chunk starts at `base`; a task of the chunk's front, when there is one, is not run.
+      const uint32_t base = random.Chance(50) ? lead : 0;
+      WriteChunk(workers, base, std::array<uint32_t, 3>{lead, cut, lead + length}, 0xffffffff);
+      for (uint32_t place = 0; place < 256; ++place) {
+        const uint32_t index = base + place;
+        const bool inside = index >= lead && index < lead + length;
+        const bool head = inside && (index == base || StartsDraw(list[index - 1], list[index], state.sets_merge));
+        short_ok = short_ok && ((marks.heads[place / 64].load() >> (place % 64)) & 1) == (head ? 1u : 0u);
+      }
+      short_ok = short_ok && marks.covered.load() == length;
+      for (uint32_t word = 0; word < 4; ++word) {
+        marks.heads[word].store(0);
+      }
+      marks.covered.store(0);
+    }
+  }
+  Expect(short_ok, "T-MARK: ranges of 0 to 129 parts at every place of a mark word, cut anywhere, mark what the rule says");
+  // Nothing outside the parts, the list and the part before the range is read: parts and pointers against pages without
+  // access, in front and behind.
+  {
+    constexpr size_t PAGE = 4096;
+    auto* const pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, 5 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    DWORD protection_before = 0;
+    for (const size_t page : {0, 2, 4}) {
+      VirtualProtect(pages + (page * PAGE), PAGE, PAGE_NOACCESS, &protection_before);
+    }
+    uint8_t* const parts_page = pages + PAGE;
+    uint8_t* const list_page = pages + (3 * PAGE);
+    const std::array<uint8_t*, 2> edges = {parts_page, parts_page + PAGE - 0x108};  // a part's 0x108 bytes at either end
+    for (uint8_t* part : edges) {
+      Put(part, 0x0, &scene.meshes[0]);
+    }
+    LimitMeshes(&random, 0);
+    bool guarded_ok = true;
+    for (uint32_t length = 1; length <= 3; ++length) {
+      for (const bool behind : {false, true}) {
+        // The list's entries end at its page's end, or start at its start.
+        auto* const entries = reinterpret_cast<const uint8_t**>(behind ? (list_page + PAGE) : list_page) - (behind ? length : 0);
+        for (uint32_t index = 0; index < length; ++index) {
+          entries[index] = edges[(index + length) % 2];
+        }
+        soldier_runs::MarkRuns(part_list.data(), entries, 0, length, 0);
+        // And from its second entry on, the first being the part before the range.
+        if (length > 1) {
+          soldier_runs::MarkRuns(part_list.data(), entries, 1, length, 0);
+        }
+        guarded_ok = guarded_ok && marks.heads[0].exchange(0) == 1 && marks.covered.exchange(0) == (2 * length) - 1;
+      }
+    }
+    VirtualFree(pages, 0, MEM_RELEASE);
+    Expect(guarded_ok, "T-MARK: lists and parts between pages without access are marked, nothing outside them is read");
+  }
   // Past the marks' room, and a range in front of its chunk: no mark, not covered.
-  const std::array<const uint8_t*, 1> nothing = {};
-  soldier_runs::MarkRuns(part_list.data(), nothing.data(), (1u << 17) - 1, (1u << 17) + 1, 0);
-  soldier_runs::MarkRuns(part_list.data(), nothing.data(), 4, 8, 5);
+  const std::vector<const uint8_t*> same_part((1u << 17) + 1, part_memory.data());
+  soldier_runs::MarkRuns(part_list.data(), same_part.data(), (1u << 17) - 1, (1u << 17) + 1, 0);
+  soldier_runs::MarkRuns(part_list.data(), same_part.data(), 4, 8, 5);
   Expect(marks.covered.load() == 0, "T-MARK: a range past the marks' room or in front of its chunk marks nothing");
   // Not live: the write task's hook marks nothing.
   state.live.store(false);
@@ -1547,9 +1611,10 @@ ATTILA64_GAME_CALL void* BenchWrite(void* task) {
 
 // Today's arms run the game's loop with no hook in it, as a start with SoldierRuns 0 does; the row's go through the
 // loader's hook as it is (fake_loader.hpp FakeHook: the site's jump, its block, our hook, the pushes and the way back).
-enum Arm : uint32_t { ARM_TODAY, ARM_TODAY_NO_SWEEP, ARM_RUNS, ARM_RUNS_OWN_PREFETCH, ARM_TODAY_AGAIN, ARM_COUNT };
+// With both rows on the hook marks and prefetches nothing; the arm with a sweep puts List Warm's prefetch in front of it.
+enum Arm : uint32_t { ARM_TODAY, ARM_TODAY_NO_SWEEP, ARM_RUNS, ARM_RUNS_SWEEP, ARM_TODAY_AGAIN, ARM_COUNT };
 constexpr std::array<const char*, ARM_COUNT> ARM_WORDS = {"today", "today, no List Warm", "Soldier Runs + List Warm",
-                                                          "Soldier Runs, own prefetch", "today again"};
+                                                          "Soldier Runs, with a sweep", "today again"};
 
 [[nodiscard]] int64_t Now() {
   LARGE_INTEGER now = {};
@@ -1583,9 +1648,9 @@ FrameTimes BenchFrame(Workers* workers, Arm arm, uint32_t threads, double tick_m
   scene.tracker = {};
   Put(scene.tracker.data(), 0x0, 0xffffffffu);
   Put(scene.tracker.data(), 0x18, 0xffffffffu);
-  const bool runs = arm == ARM_RUNS || arm == ARM_RUNS_OWN_PREFETCH;
+  const bool runs = arm == ARM_RUNS || arm == ARM_RUNS_SWEEP;
   state.live.store(runs);
-  list_warm_prefetches = arm != ARM_TODAY_NO_SWEEP && arm != ARM_RUNS_OWN_PREFETCH;
+  list_warm_prefetches = arm != ARM_TODAY_NO_SWEEP;
   std::atomic<int64_t> worker_ticks = 0;
   for (uint32_t begin = 0; begin < bench.part_count; begin += LARGEST_CHUNK) {
     const uint32_t end = std::min(begin + LARGEST_CHUNK, bench.part_count);
@@ -1602,14 +1667,9 @@ FrameTimes BenchFrame(Workers* workers, Arm arm, uint32_t threads, double tick_m
       Put(task.data(), 0x30, first);
       Put(task.data(), 0x34, last);
       Put(task.data(), 0x40, body.data());
-      if (arm == ARM_RUNS_OWN_PREFETCH) {
-        // The lines the marks read and no other: the mesh, the textures to the page, the shader set.
+      if (arm == ARM_RUNS_SWEEP) {
         for (uint32_t index = first; index < last; ++index) {
-          const uint8_t* part = bench.pointers[LIST_PADDING + index];
-          PrefetchRead(part);
-          PrefetchRead(part + 0x38);
-          PrefetchRead(part + 0x6c);
-          PrefetchRead(part + 0x100);
+          PrefetchLines(reinterpret_cast<uintptr_t>(bench.pointers[LIST_PADDING + index]), SOLDIER_INSTANCE_BYTES);
         }
       }
       ListWarmEntry(task.data());
@@ -1792,7 +1852,7 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
           std::swap(order[place], order[random.Below(place + 1)]);
         }
         for (const uint32_t arm : order) {
-          const bool hooked = arm == ARM_RUNS || arm == ARM_RUNS_OWN_PREFETCH;
+          const bool hooked = arm == ARM_RUNS || arm == ARM_RUNS_SWEEP;
           std::memcpy(loop_entry, (hooked ? hooked_entry : game_entry).data(), game_entry.size());
           FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
           std::vector<double> loop;

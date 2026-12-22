@@ -102,7 +102,7 @@ enum Row : uint32_t {
   // (hooks.hpp NodeClearsEntry). Restart-only; the same data as the game's loop.
   ROW_NODE_CLEARS,
   // List Warm: the soldier instances prefetched in the game's parallel write task, before the drawing thread's draw
-  // loop reads them (hooks.hpp ListWarmEntry). Restart-only; changes no data.
+  // loop reads them (hooks.hpp ListWarmEntry), but while Soldier Runs marks them there. Restart-only; changes no data.
   ROW_LIST_WARM,
   // The sound guard: the game's gain-ramp mix is skipped for a voice whose buffer is null (sound_guard.hpp). Five
   // patch sites, restart-only; the same output for every mix with buffers. With another guard's bytes in the game
@@ -648,7 +648,8 @@ inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 inline constexpr wchar_t INI_PARALLEL_NODE_CLEARS[] = L"ParallelNodeClears";
 inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
-// is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
+// is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its
+// marks load the same data). The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
 // Soldier Runs for the next start, a whole number (ProfileInt): 0 leaves the soldier runs row's two hooks out, so the

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <emmintrin.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -329,26 +330,39 @@ template <typename T>
   return true;
 }
 
-// Whether `part`, right behind `before` in its chunk, changes nothing in either loop but the count: every field a
-// branch of the colour loop tests (the depth loop tests the mesh and the bones page alone). Nobody writes these fields
-// between the write task and the loop.
-[[nodiscard]] static bool Follower(const uint8_t* before, const uint8_t* part, bool sets_merge) noexcept {
-  const auto colours_number = [](const uint8_t* instance) {
-    const auto* colours = Read<const uint8_t*>(instance, PART_COLOURS);
+// The fields of a part that a branch of the colour loop tests (the depth loop tests the mesh and the bones page alone),
+// in as few reads as their places allow, none outside them. Nobody writes them between the write task and the loop.
+struct PartKey {
+  const uint8_t* mesh = nullptr;
+  uint32_t set = 0;
+  __m128i textures = {};  // both texture arrays
+  __m128i shading = {};   // the colour list (the low 8 bytes), the colour bank and the bones page
+};
+static_assert(PART_TEXTURES_2 == PART_TEXTURES_1 + 8 && PART_COLOUR_BANK == PART_COLOURS + 8
+              && PART_BONES_PAGE == PART_COLOUR_BANK + 4);
+[[nodiscard]] static PartKey ReadKey(const uint8_t* part) noexcept {
+  return {.mesh = Read<const uint8_t*>(part, PART_MESH),
+          .set = Read<uint32_t>(part, PART_SHADER_SET),
+          .textures = _mm_loadu_si128(reinterpret_cast<const __m128i*>(part + PART_TEXTURES_1)),
+          .shading = _mm_loadu_si128(reinterpret_cast<const __m128i*>(part + PART_COLOURS))};
+}
+
+// Whether `part`, right behind `before` in its chunk, changes nothing in either loop but the count.
+[[nodiscard]] static bool Follower(const PartKey& before, const PartKey& part, bool sets_merge) noexcept {
+  const auto colours_number = [](const PartKey& key) {
+    const auto* colours = reinterpret_cast<const uint8_t*>(_mm_cvtsi128_si64(key.shading));
     return (colours == nullptr) ? 0xffffffffu : Read<uint32_t>(colours, COLOURS_NUMBER);
   };
-  const auto* mesh = Read<const uint8_t*>(part, PART_MESH);
-  const uint32_t set = Read<uint32_t>(part, PART_SHADER_SET);
-  return Read<const uint8_t*>(before, PART_MESH) == mesh
-         && Read<uint8_t>(mesh, MESH_PART_LIMITED) == 0
-         && Read<uint32_t>(before, PART_SHADER_SET) == set
-         && (set == 0 || sets_merge)
-         && Read<uint32_t>(before, PART_BONES_PAGE) == Read<uint32_t>(part, PART_BONES_PAGE)
-         && Read<uint64_t>(before, PART_TEXTURES_1) == Read<uint64_t>(part, PART_TEXTURES_1)
-         && Read<uint64_t>(before, PART_TEXTURES_2) == Read<uint64_t>(part, PART_TEXTURES_2)
-         && Read<uint32_t>(before, PART_COLOUR_BANK) == Read<uint32_t>(part, PART_COLOUR_BANK)
-         && (Read<uint64_t>(before, PART_COLOURS) == Read<uint64_t>(part, PART_COLOURS)
-             || colours_number(before) == colours_number(part));
+  // One bit per equal byte.
+  const int same_textures = _mm_movemask_epi8(_mm_cmpeq_epi8(before.textures, part.textures));
+  const int same_shading = _mm_movemask_epi8(_mm_cmpeq_epi8(before.shading, part.shading));
+  return before.mesh == part.mesh
+         && Read<uint8_t>(part.mesh, MESH_PART_LIMITED) == 0
+         && before.set == part.set
+         && (part.set == 0 || sets_merge)
+         && same_textures == 0xffff
+         && (same_shading == 0xffff
+             || ((same_shading >> 8) == 0xff && colours_number(before) == colours_number(part)));
 }
 
 // The heads of a write task's range [first, end) of `list`, whose chunk starts at `base`; not empty. Two tasks can
@@ -356,12 +370,16 @@ template <typename T>
 static void MarkRuns(const void* list, const uint8_t* const* parts, uint32_t first, uint32_t end, uint32_t base) noexcept {
   if (first < base || end - base > RUN_MARK_LIMIT) return;
   const bool sets_merge = state.sets_merge;
+  // The chunk's first part is a head whatever is in front of it, which is not read.
+  PartKey before = ReadKey(parts[(first == base) ? first : (first - 1)]);
   uint64_t bits = 0;
   for (uint32_t index = first; index < end; ++index) {
     const uint32_t place = index - base;
-    if (index == base || !Follower(parts[index - 1], parts[index], sets_merge)) {
+    const PartKey part = ReadKey(parts[index]);
+    if (index == base || !Follower(before, part, sets_merge)) {
       bits |= uint64_t{1} << (place % 64);
     }
+    before = part;
     if (place % 64 == 63 || index + 1 == end) {
       if (bits != 0) {
         marks.heads[place / 64].fetch_or(bits, std::memory_order_relaxed);

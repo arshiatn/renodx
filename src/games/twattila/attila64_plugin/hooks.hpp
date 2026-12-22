@@ -838,10 +838,11 @@ static void* CopyTaskRecords(void* task, SiteLabel label, uint8_t* ring, const u
 // prefetched on this thread, so that the drawing thread's draw loop over the same range, right after the write, gets
 // them from this core's L2 by a transfer inside the core complex (or from its L3 after an eviction) instead of memory
 // [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
-// what the game's task reads next. Then, while the soldier runs row is live (ROW_SOLDIER_RUNS), the range's parts that
-// can start a new draw are marked (soldier_runs.hpp MarkRuns; it also reads the part before the range and the meshes),
-// and while the unit copy is live (ROW_UNIT_COPY), the range is copied here and the game's execute does not run; else
-// the game's task with its own frame (a tail call).
+// what the game's task reads next. While the soldier runs row is live (ROW_SOLDIER_RUNS), the range's parts that can
+// start a new draw are marked instead (soldier_runs.hpp MarkRuns; it also reads the part before the range and the
+// meshes): the drawing thread then reads the marked parts alone, and the marks and the copy load every line the
+// prefetch would, for a chunk that is left to the game's loop too. While the unit copy is live (ROW_UNIT_COPY), the
+// range is copied here and the game's execute does not run; else the game's task with its own frame (a tail call).
 static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   LogFirstCall(LABEL_LIST_WARM_ENTRY);
   const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
@@ -854,14 +855,13 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
     void* body = battle_step::At<void*>(task, TASK_BODY);
     void* list = battle_step::At<void*>(body, BODY_LIST);
     const uint8_t* const* const instances = battle_step::At<const uint8_t* const*>(list, LIST_ITEMS);
-    if (list_warm_prefetches) {
+    if (runs) {
+      soldier_runs::MarkRuns(list, instances, first, end, battle_step::At<uint32_t>(body, BODY_FIRST_RING_INDEX));
+    } else if (list_warm_prefetches) {
       for (uint32_t index = first; index < end; ++index) {
         // 5 lines at 8-byte alignment, 6 at worst.
         PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]), SOLDIER_INSTANCE_BYTES);
       }
-    }
-    if (runs) {
-      soldier_runs::MarkRuns(list, instances, first, end, battle_step::At<uint32_t>(body, BODY_FIRST_RING_INDEX));
     }
     if (copies) {
       void* target = battle_step::At<void*>(body, BODY_TARGET);

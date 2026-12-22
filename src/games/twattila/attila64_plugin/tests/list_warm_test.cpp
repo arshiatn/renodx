@@ -253,7 +253,8 @@ int wmain() {
   }
   begin_case("L8");
   // L8 the soldier runs row live: the marks read the range's instances, their meshes and, unless the range starts its
-  // chunk, the one item before it; nothing else. The same prefetches as without it, and with the value key 0 none.
+  // chunk, the one item before it; nothing else. Nothing is prefetched, with the value key 1 or 0; its control: the same
+  // range with the row off again prefetches every line.
   {
     alignas(16) static std::array<uint8_t, 0x100> mesh = {};
     const auto set_marked = [&](uintptr_t* items, size_t first_item, uint32_t first, uint32_t end, uint32_t base) {
@@ -276,13 +277,17 @@ int wmain() {
     soldier_runs::state.live.store(true);
     // The items below the range's first and behind its last have no access.
     set_marked(reinterpret_cast<uintptr_t*>(item_page) - 3, 3, 3, 7, 3);
-    Expect(run() && lines_are(std::span(instances).first(4)) && marked(3, 0xf, 4),
+    Expect(run() && recorded_count == 0 && marked(3, 0xf, 4),
            "L8: a range that starts its chunk: four marks (each instance has its own bytes), no item below it read");
     set_marked(reinterpret_cast<uintptr_t*>(item_page + PAGE_BYTES) - 7, 0, 3, 7, 1);
-    Expect(run() && lines_are(std::span(instances).subspan(3, 4)) && marked(1, 0xf << 2, 4),
+    Expect(run() && recorded_count == 0 && marked(1, 0xf << 2, 4),
            "L8: a range inside its chunk: its marks at their places, no item behind it read");
     set_marked(reinterpret_cast<uintptr_t*>(item_page) - 2, 2, 3, 7, 1);
-    Expect(run() && marked(1, 0xf << 2, 4), "L8: of the items before the range the last alone is read");
+    Expect(run() && recorded_count == 0 && marked(1, 0xf << 2, 4), "L8: of the items before the range the last alone is read");
+    soldier_runs::state.live.store(false);
+    Expect(run() && lines_are(std::span(instances).subspan(1, 4)) && soldier_runs::marks.covered.load() == 0,
+           "L8 control: the same range with the row off prefetches its 4 instances' lines and marks nothing");
+    soldier_runs::state.live.store(true);
     list_warm_prefetches = false;
     set_marked(reinterpret_cast<uintptr_t*>(item_page) - 3, 3, 3, 7, 3);
     Expect(run() && recorded_count == 0 && marked(3, 0xf, 4), "L8: with the value key 0 the marks are made, nothing is prefetched");
