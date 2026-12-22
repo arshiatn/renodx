@@ -269,9 +269,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             height = max(height, dot(end_front, center_plane));
             heights[end] = dot(to_end, center_plane);
           }
-          // Nothing of it above the texel's own surface: it covers nothing (0.001 m: the number is SSRT3's floor for a sample at the
+          // Nothing of it above the texel's own surface: it covers nothing (0.001: the number is SSRT3's floor for a sample at the
           // receiver's plane, SSRTCS.compute:280; there it drops the light alone, the sectors stay covered). [OURS]
-          if (!(height > 0.001f * LB.units_per_metre)) continue;
+          if (!(height > 0.001f)) continue;
           // A sample below the texel's own surface on a plane that falls away from it: a ridge lies between them. What rises above
           // that surface is the plane drawn on past the ridge, where the camera sees the texel's surface and nothing before it
           // (it drew a dark line along every ridge). [OURS, R-1959: the pieces are ours, so is their end.]

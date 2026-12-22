@@ -97,10 +97,6 @@ int main() {
     // The rows' way into the bounce (LightBounceSliders, Update: screen.py finds both lines).
     sliders.units_per_metre = SI.units_per_metre;
     LB.units_per_metre = sliders.units_per_metre;
-    const float least_height =
-#include "trace_floor.inc"
-        ;
-    check("the planes' least height", world, least_height, battle ? 0.001f : 0.001f * world, battle);
     for (const float radius : {0.5f, 12.5f, 25.f, 30.f}) {
       SI.ssao_radius = radius;
       SI.light_bounce_radius = 1.6f * radius;

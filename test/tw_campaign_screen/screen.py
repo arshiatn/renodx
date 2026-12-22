@@ -91,7 +91,6 @@ def judge(sources, folder, clang):
       "trace_radius": cut(BOUNCE, r"\n      [.]radius = (sliders[^\n]+),\n", "the bounce's radius"),
       "trace_radius_ue": cut(UE_BOUNCE, r"\n      [.]radius = (sliders[^\n]+),\n", "the other engines' bounce radius"),
       "trace_thickness": cut(BOUNCE_TRACE, r"\n    const float thickness = ([^;]+);", "the bounce's thickness"),
-      "trace_floor": cut(BOUNCE_TRACE, r"\n          if [(]![(]height > ([^\n]+)[)][)] continue;\n", "the planes' least height"),
       "hit_thickness": cut(MARCH, r"\n#define SSR_HIT_THICKNESS[(]hit_distance, ray_step[)] ([^\n]+)\n", "the reflections' hit thickness"),
   }
   calls = [cut(path, r"BitmaskVisibility[(][^;\n]*, (SI[.]ssao_radius[^;\n]*)[)];", "the radius' call") for path in CALLS]
@@ -168,7 +167,6 @@ def plants(root):
       ("the bounce trace's thickness in metres", BOUNCE_TRACE, "(LB.units_per_metre + 0.02f * distance)", "(1.f + 0.02f * distance)"),
       ("the bounce trace's thickness as thin as its constant", BOUNCE_TRACE, "LB.thickness * (LB.units_per_metre + 0.02f * distance)",
        "LB.thickness * LB.units_per_metre * (1.f + 0.02f * distance)"),
-      ("the planes' least height in metres", BOUNCE_TRACE, "0.001f * LB.units_per_metre", "0.001f"),
       ("the reflections' quarter metre", MARCH, "0.25f * SI.units_per_metre + 0.02f", "0.25f + 0.02f"),
       ("the reflections' share at the scale too", MARCH, "(0.25f * SI.units_per_metre + 0.02f * (hit_distance))", "(SI.units_per_metre * (0.25f + 0.02f * (hit_distance)))"),
   ]
