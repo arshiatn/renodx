@@ -19,7 +19,7 @@
 // (ATN's traces: 6144 x 6144, 3072 tiles). Troy's shadow setup (+0x2a07b8a) takes them per Shadows quality from a table
 // in its data (+0x2e81920: cascades, size, tile, the shadow LOD scale; quality 4: 4, 6144, 3072) into the shadow object
 // (+0x2978 / +0x297c the size as floats, +0x164 the tile, +0x168 the cascades), as Pharaoh's (twpharaohdynasties/shadow_map.hpp)
-// without its extreme-quality immediates. The highest quality's row gets the chosen size and half of it; read when the game
+// without its extreme-quality immediates. The two highest qualities' rows (3: 4, 4096, 2048) get the chosen size and half of it; read when the game
 // makes its shadows (start-up, Shadows changed). tools\tw\troy\par_t_shadow_rows.py found the table; test\tw_troy_tweaks reads it.
 // Two Shadow Cascades Under Rays: the highest quality's row as the lowest's own (quality 1: 2 cascades, the tile the whole size:
 // they lie side by side) at the highest's size, and the split distances it reads as quality 1's: a table of 4 floats a row
@@ -37,6 +37,7 @@ constexpr std::string_view TABLE_READ =
 // lea rcx, [rip + splits]
 constexpr std::string_view SPLITS_READ = "48 63 81 44 01 00 00 48 8D 0C 80 48 63 83 48 01 00 00 48 03 C8 48 8D 04 8A 48 8D 0D";
 constexpr size_t TOP_ROW = 4;     // the highest Shadows quality
+constexpr size_t HIGH_ROW = 3;    // the one below it
 constexpr size_t LOWEST_ROW = 1;  // the lowest (0: shadows off)
 constexpr size_t ROW_SIZE = 16;
 constexpr size_t SIZE_FIELD = 4;  // after the cascades; then the tile
@@ -47,6 +48,7 @@ constexpr size_t MODES = 2;       // battle, campaign
 static uint8_t* rows = nullptr;    // the sizes table
 static uint8_t* splits = nullptr;  // the split distances
 static std::array<uint8_t, ROW_SIZE> original = {};                 // the top row
+static std::array<uint8_t, ROW_SIZE> original_high = {};            // the row below it
 static std::array<uint8_t, ROW_SIZE * MODES> original_splits = {};  // the top row's split distances, battle then campaign
 static uint32_t written = 0;  // 0: the game's
 static bool two_cascades_written = false;
@@ -59,7 +61,10 @@ inline uint32_t Read(const uint8_t* at) {
 
 inline void Write(uint8_t* at, const void* bytes, size_t size) {
   DWORD protection;
-  if (VirtualProtect(at, size, PAGE_READWRITE, &protection) == FALSE) return;
+  if (VirtualProtect(at, size, PAGE_READWRITE, &protection) == FALSE) {
+    renodx::utils::log::e("[Total War] Graphics: shadow map size not written (error ", GetLastError(), ")");
+    return;
+  }
   std::memcpy(at, bytes, size);
   VirtualProtect(at, size, protection, &protection);
 }
@@ -81,8 +86,8 @@ inline uint8_t* FindSplits(const tw::engine_tweaks::Sections& sections) {
   return tw::engine_tweaks::internal::RipTarget(read + lea, read + lea + 4);
 }
 
-// The highest Shadows setting's shadow map size (0: the game's) and, with `two_cascades`, the lowest setting's 2 cascades,
-// from the next time the game makes its shadows. The cascades only where the lowest row is 2 cascades in tiles of its whole
+// The two highest Shadows settings' shadow map size (0: the game's) and, with `two_cascades`, the lowest setting's 2 cascades
+// at the highest, from the next time the game makes its shadows. The cascades only where the lowest row is 2 cascades in tiles of its whole
 // size (another build or a mod: none written).
 inline void Set(uint32_t size, bool two_cascades) {
   if (internal::rows == nullptr) return;
@@ -91,16 +96,20 @@ inline void Set(uint32_t size, bool two_cascades) {
                  && internal::Read(lowest + internal::SIZE_FIELD) == internal::Read(lowest + internal::TILE_FIELD);
   if (size == internal::written && two_cascades == internal::two_cascades_written) return;
   std::array<uint8_t, internal::ROW_SIZE> row = internal::original;
+  std::array<uint8_t, internal::ROW_SIZE> high = internal::original_high;
   if (size != 0) {
     const uint32_t tile = size / 2;
-    std::memcpy(&row[internal::SIZE_FIELD], &size, sizeof(size));
-    std::memcpy(&row[internal::TILE_FIELD], &tile, sizeof(tile));
+    for (auto* sized : {&row, &high}) {
+      std::memcpy(sized->data() + internal::SIZE_FIELD, &size, sizeof(size));
+      std::memcpy(sized->data() + internal::TILE_FIELD, &tile, sizeof(tile));
+    }
   }
   if (two_cascades) {
     std::memcpy(&row[0], lowest, sizeof(uint32_t));
     std::memcpy(&row[internal::TILE_FIELD], &row[internal::SIZE_FIELD], sizeof(uint32_t));
   }
   internal::Write(internal::rows + (internal::TOP_ROW * internal::ROW_SIZE), row.data(), row.size());
+  internal::Write(internal::rows + (internal::HIGH_ROW * internal::ROW_SIZE), high.data(), high.size());
   if (internal::splits != nullptr) {
     for (size_t mode = 0; mode < internal::MODES; ++mode) {
       uint8_t* top = internal::splits + (((mode * internal::QUALITIES) + internal::TOP_ROW) * internal::ROW_SIZE);
@@ -123,6 +132,7 @@ inline void Install(uint32_t size, bool two_cascades) {
       return;
     }
     std::memcpy(internal::original.data(), internal::rows + (internal::TOP_ROW * internal::ROW_SIZE), internal::original.size());
+    std::memcpy(internal::original_high.data(), internal::rows + (internal::HIGH_ROW * internal::ROW_SIZE), internal::original_high.size());
     internal::splits = FindSplits(sections);
     if (internal::splits != nullptr) {
       for (size_t mode = 0; mode < internal::MODES; ++mode) {

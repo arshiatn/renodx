@@ -117,10 +117,6 @@ const std::vector<std::pair<std::string, float>> V35_GAME_RESPONSE = {
     {"v35_highlight_contrast", TROY_V35_HIGHLIGHT_CONTRAST},
 };
 
-// bool IsModdedAutoExposureEnabled() {
-//   return shader_injection.auto_exposure_highlight_protection == 1.f;
-// }
-
 float auto_exposure_meter_fix = 1.f;  // Exposure Meter Fix: 1 autoexposure00_meter_fix in F9B80B32's place
 
 void ApplyResetPreset() {
@@ -345,6 +341,93 @@ void OnDestroyDevice(reshade::api::device* device) {
 
 }  // namespace frame_copy
 
+// The tone mapper's constants (t00 0C12E608's b1: brightness, burn, adaptation, average luminance; a buffer of its own in
+// 12 of 12 traces), for the shaders after it that make its display value again (display_mask.hlsli, b11).
+namespace tone_mapping_constants {
+
+constexpr UINT GAME_SLOT = 1;
+constexpr UINT SLOT = 11;  // free in the six
+constexpr uint32_t SIZE = 16;
+constexpr std::array<uint32_t, 6> READERS = {0x48DBD700, 0x3CEBDECA, 0x92CF3357, 0x52D64412, 0xBFD3F911, 0xA8661D68};
+
+struct Data {
+  std::shared_mutex mutex;
+  reshade::api::device* device = nullptr;
+  reshade::api::resource buffer = {0u};
+  bool logged_size = false;
+};
+
+Data data;
+thread_local ID3D11Buffer* game_buffer = nullptr;
+
+// Caller holds the mutex.
+void Destroy() {
+  if (data.buffer.handle != 0u) data.device->destroy_resource(data.buffer);
+  data.buffer = {0u};
+  data.device = nullptr;
+}
+
+// t00's draw: its constants into our buffer.
+void Keep(reshade::api::command_list* cmd_list) {
+  auto* device = cmd_list->get_device();
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  ID3D11Buffer* source = nullptr;
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSGetConstantBuffers(GAME_SLOT, 1, &source);
+  if (source == nullptr) return;
+  {
+    const std::unique_lock lock(data.mutex);
+    if (data.device != device) {
+      Destroy();
+      data.device = device;
+      // Until the first copy: the traced burn.
+      std::array<float, 4> traced = {1.f, 0.2f, 0.f, 0.5f};
+      const reshade::api::subresource_data initial = {.data = traced.data(), .row_pitch = SIZE, .slice_pitch = SIZE};
+      if (!device->create_resource(
+              reshade::api::resource_desc(SIZE, reshade::api::memory_heap::gpu_only,
+                                          reshade::api::resource_usage::constant_buffer | reshade::api::resource_usage::copy_dest),
+              &initial, reshade::api::resource_usage::constant_buffer, &data.buffer)) {
+        data.buffer = {0u};
+        renodx::utils::log::e("[Total War] God rays and glow: no copy of the tone mapper's constants (their mask reads burn 0).");
+      }
+    }
+    D3D11_BUFFER_DESC desc = {};
+    source->GetDesc(&desc);
+    if (desc.ByteWidth != SIZE) {
+      if (!data.logged_size) {
+        data.logged_size = true;
+        renodx::utils::log::e("[Total War] God rays and glow: the tone mapper's constants are ", desc.ByteWidth, " bytes, not 16: not copied.");
+      }
+    } else if (data.buffer.handle != 0u) {
+      cmd_list->copy_resource({reinterpret_cast<uintptr_t>(source)}, data.buffer);
+    }
+  }
+  source->Release();
+}
+
+// A reader's draw: ours at b11 for it, what was there back after it.
+void Bind(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  const std::shared_lock lock(data.mutex);
+  auto* buffer = reinterpret_cast<ID3D11Buffer*>(data.device == cmd_list->get_device() ? data.buffer.handle : 0u);
+  context->PSGetConstantBuffers(SLOT, 1, &game_buffer);
+  context->PSSetConstantBuffers(SLOT, 1, &buffer);
+}
+
+void Restore(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetConstantBuffers(SLOT, 1, &game_buffer);
+  if (game_buffer != nullptr) game_buffer->Release();
+  game_buffer = nullptr;
+}
+
+void OnDestroyDevice(reshade::api::device* device) {
+  const std::unique_lock lock(data.mutex);
+  if (data.device == device) Destroy();
+}
+
+}  // namespace tone_mapping_constants
+
 #define FrameCopyShader(value)              \
   {                                         \
       value,                                \
@@ -411,6 +494,25 @@ void BuildRuntimeData() {
       // UpgradeRTVReplaceShader(EMPTY),
       __ALL_CUSTOM_SHADERS,
   };
+  // The god rays' and the glow's mask (display_mask.hlsli): the tone mapper's constants kept at its draw, bound at theirs.
+  custom_shaders.at(0x0C12E608).on_draw = [replace = custom_shaders.at(0x0C12E608).on_draw](auto* cmd_list) {
+    tone_mapping_constants::Keep(cmd_list);
+    return replace(cmd_list);
+  };
+  for (const uint32_t hash : tone_mapping_constants::READERS) {
+    auto& reader = custom_shaders.at(hash);
+    reader.on_draw = [on_draw = reader.on_draw](auto* cmd_list) {
+      if (on_draw && !on_draw(cmd_list)) return false;
+      tone_mapping_constants::Bind(cmd_list);
+      return true;
+    };
+    reader.on_drawn = [on_drawn = reader.on_drawn](auto* cmd_list) {
+      tone_mapping_constants::Restore(cmd_list);
+      if (on_drawn) {
+        on_drawn(cmd_list);
+      }
+    };
+  }
   // The water's reflection apply (shaders/ssrapply00): ours only where the rays left from the water or below 100%
   // (twattila/water_reflections.hpp OnWaterApplyDraw), as Pharaoh's.
   custom_shaders.erase(0x00645DA1);
@@ -485,7 +587,7 @@ void BuildRuntimeData() {
     
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = "Use these in-game settings: Gamma 22 and Brightness 10.",
+        .label = "Use these in-game settings: Gamma 22 and Brightness 10. The HDR modes ignore both (use Paper White and Exposure).",
         .section = "General",
         .tint = 0xFFD23C,
     },
@@ -883,7 +985,7 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Depth of Field",
         .section = "Extra",
-        .tooltip = "Multiplier on depth of field blur. Needs in-game Depth of Field on.",
+        .tooltip = "Multiplier on depth of field blur, in photo mode too. Needs in-game Depth of Field on.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -1041,7 +1143,7 @@ void BuildRuntimeData() {
         .format = "%.2f",
         .is_enabled = IsHDRMode,
     },
-    // Exposure Meter Fix (Experimental, off; Warhammer's, R-646): the luma statistics with a barrier after their groupshared
+    // Exposure Meter Fix (on; Warhammer's, R-646): the luma statistics with a barrier after their groupshared
     // set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes.
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_meter_fix",
@@ -1053,76 +1155,6 @@ void BuildRuntimeData() {
         .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
         .labels = {"Off", "On"},
     },
-    
-
-
-    // Auto Exposure //////////////////////////////////////////////////////////////////////////////////////
-    // VFX //////////////////////////////////////////////////////////////////////////////////////
-    //   new renodx::utils::settings::Setting{
-    //     .key = "vfxsnow",
-    //     .binding = &shader_injection.vfxsnow,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Snowflakes",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of snow. Recommmendation is max 5.",
-    //     .min = 0.1f,
-    //     .max = 20.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxrain",
-    //     .binding = &shader_injection.vfxrain,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: rain",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of rain. Recommmendation is max 5.",
-    //     .min = 0.1f,
-    //     .max = 20.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    /////////////////////////////////////////////////////////////////////////////////////////////
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxweather",
-    //     .binding = &shader_injection.vfxweather,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Blood Splash & desert storm & Fog",
-    //     .section = "Extra (Experimental)",
-    //     .tooltip = "Brightness of blood splashes and the camera-following fog used by snowstorms and sandstorms. Recommmendation is max 0.5 in storm/fog.",
-    //     .min = 0.01f,
-    //     .max = 20.0f,
-    //     .format = "%.2f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxdebugmode",
-    //     .binding = &shader_injection.vfxdebugmode,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.f,
-    //     .label = "Some highlight indicators Brightness",
-    //     .section = "Game specific settings",
-    //     .tooltip = "Some highligh indicators. For nights so you don't blind yourself",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.0f",
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxdebugslice",
-    //     .binding = &shader_injection.vfxdebugslice,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.0f,
-    //     .label = "Some highlight indicators Brightness",
-    //     .section = "Game specific settings",
-    //     .tooltip = "Some highligh indicators. For nights so you don't blind yourself",
-    //     .min = 0.0f,
-    //     .max = 511.0f,
-    //     .format = "%.0f",
-    // }
   };
   auto v35_rows = twattila::psycho35::Rows(&shader_injection, IsPsychoV35Mode, HUE_CLIP_DEFAULT);
   for (auto* row : v35_rows) {
@@ -1159,9 +1191,9 @@ twattila::smoke_map::Sliders smoke_map_sliders;
 // Texture LOD Bias on All Textures (Graphics 1 of 2, Experimental): the trilinear samplers too
 // (texture_lod_bias.hpp SetWrappingTrilinear).
 float lod_bias_trilinear_row = 0.f;
-// Shadow Map Size (shadow_map.hpp, Experimental): the highest Shadows setting's shadow map, an index into SHADOW_MAP_SIZES.
+// Shadow Map Size (shadow_map.hpp, Experimental): the two highest Shadows settings' shadow map, an index into SHADOW_MAP_SIZES.
 float shadow_map_size = 0.f;
-constexpr std::array<uint32_t, 4> SHADOW_MAP_SIZES = {0, 8192, 12288, 16384};  // 0: the game's (6144)
+constexpr std::array<uint32_t, 4> SHADOW_MAP_SIZES = {0, 8192, 12288, 16384};  // 0: the game's (6144, the setting below it 4096)
 // Two Shadow Cascades Under Rays (shadow_map.hpp, Experimental): the highest Shadows setting's cascades as the lowest's while
 // the rays' sun shadows skip the shadow map's casters (Ray-Traced Shadows Only).
 float shadow_cascades_row = 0.f;
@@ -1795,9 +1827,10 @@ void ConfigureAddon() {
       .default_value = 0.f,
       .label = "Shadow Map Size (Experimental)",
       .section = "Graphics (Experimental)",
-      .tooltip = "Sharper sun shadows that flicker less, at the highest Shadows setting. More video memory\n"
+      .tooltip = "Sharper sun shadows that flicker less, at the two highest Shadows settings (the game's: 6144 and\n"
+                 "4096). More video memory\n"
                  "(16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
-      .labels = {"6144 (Game's)", "8192", "12288", "16384"},
+      .labels = {"Game's", "8192", "12288", "16384"},
   });
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "RayTracedShadowCascades",
@@ -2009,6 +2042,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::register_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(tone_mapping_constants::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   // The data run's switches (RENODX_TW_SET / SHOT / PROFILE; nothing hooked without them), timed from the first sun draw.
   // Epic starts the game through its launchers, so a run script's environment may never reach it: test_hooks reads the same
@@ -2195,9 +2229,11 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   tw::modded_auto_exposure::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
+  tw::line_sweep_ao::internal::ReleaseObjects();
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(tone_mapping_constants::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
