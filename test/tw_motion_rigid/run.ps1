@@ -96,7 +96,6 @@ try {
     $exits += $LASTEXITCODE
   } else {
     & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts $Rope
-    if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
     $exits = @($LASTEXITCODE)
     foreach ($control in $Controls) {
       if ($Parts -ne 'all' -and $Parts.Split(',') -notcontains $control.Part) { continue }

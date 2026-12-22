@@ -72,7 +72,6 @@ function Invoke-Rows {
 if ($Step -eq 'run') {
   if (-not (Test-Path -LiteralPath $builtStamp)) { throw "no build in $testBuild that passed byte gate H and the past hosts: -Step build first" }
   Invoke-Rows
-  if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
   if ($LASTEXITCODE -ne 0) { throw "motion guard test failed (exe exit $LASTEXITCODE)" }
   "MOTION GUARD: $rows PASS (byte gate H and the past hosts passed with the build of $(Get-Content -Raw -LiteralPath $builtStamp))"
   return
@@ -299,6 +298,5 @@ if ($Step -eq 'build' -or $env:RENODX_TW_TEST_STEP -eq 'build') {
   return
 }
 Invoke-Rows
-if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
 if ($LASTEXITCODE -ne 0 -or -not $gatePassed -or -not $pastPassed) { throw "motion guard test failed (exe exit $LASTEXITCODE, $gates)" }
 "MOTION GUARD: $gates, $rows PASS"

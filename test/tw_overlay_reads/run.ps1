@@ -62,7 +62,6 @@ if ($Warp) {
 }
 try {
   & (Join-Path $testBuild 'overlay_reads.exe') $repairRoot $Dumps
-  if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
   if ($LASTEXITCODE -ne 0) { throw 'overlay reads test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

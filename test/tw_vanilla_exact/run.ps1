@@ -308,6 +308,10 @@ foreach ($game in $table.Keys) {
   New-Item -ItemType Directory -Force -Path $out | Out-Null
   $sources = Get-ChildItem -LiteralPath (Join-Path $repairRoot "src\games\$($entry.Folder)\shaders") -Filter '*.hlsl' |
              Where-Object { $_.Name -match $entry.Shaders -and $_.Name -match '(^|_)(0x[0-9A-F]{8})\.(\w+_\d_\d)\.hlsl$' } | Sort-Object Name
+  if (-not $sources) {
+    $nothing = "NOTHING RAN for ${game}: no shader file $($entry.Shaders) in $($entry.Folder)"
+    if ($Games) { throw $nothing } else { $nothing }
+  }
   foreach ($file in $sources) {
     $null = $file.Name -match '(^|_)(0x[0-9A-F]{8})\.(\w+_\d_\d)\.hlsl$'
     $hash = $Matches[2]

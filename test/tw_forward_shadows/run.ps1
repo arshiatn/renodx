@@ -171,5 +171,4 @@ if ($Draw) {
 } else {
   & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps (Join-Path $testRoot 'golden.tsv') $(if ($Golden -ne '') { 'golden' } else { 'check' })
 }
-if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
 if ($LASTEXITCODE -ne 0) { throw 'forward shadows test failed' }

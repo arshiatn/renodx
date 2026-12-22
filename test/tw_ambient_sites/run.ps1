@@ -84,7 +84,6 @@ try {
   if ($G2Base) { $env:AMBIENT_SITES_G2_BASE = '1' }
   if ($Part) { $env:AMBIENT_SITES_PART = $Part }
   & (Join-Path $testBuild 'ambient_sites.exe') $repairRoot $Dumps $baseFolder
-  if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
   if ($LASTEXITCODE -ne 0) { throw 'ambient sites test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

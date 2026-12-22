@@ -36,7 +36,6 @@ try {
   if ($stopped) { $test.Kill() }
   Get-Content -LiteralPath $log
   if ($stopped) { throw 'NEE-AT test stopped after 3 minutes' }
-  if ($test.ExitCode -eq 2) { exit 2 }  # nothing ran: the program said why
   if ($test.ExitCode -eq 3) { throw 'NEE-AT test: rows without a verdict (UNJUDGED)' }
   if ($test.ExitCode -ne 0) { throw 'NEE-AT test failed' }
 } finally {

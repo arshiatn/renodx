@@ -70,7 +70,7 @@ $programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $On
 if ($ReShade -eq '') {
   'OPEN bar 12: no -ReShade, the twin under the real ReShade is not run'
   $programs = @($programs | Where-Object { $_[1] -ne 12 })
-  if ($programs.Count -eq 0) { Write-Host 'NOTHING RAN: every fault asked for needs -ReShade'; exit 2 }
+  if ($programs.Count -eq 0) { throw 'NOTHING RAN: every fault asked for needs -ReShade' }
 }
 
 if ($Step -ne 'run') {
