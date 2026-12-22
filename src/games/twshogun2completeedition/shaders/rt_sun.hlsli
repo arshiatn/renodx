@@ -21,7 +21,8 @@ float RtInPlace(Texture2D<float> traced, float2 pixel, float game) {
 }
 
 // Rays Replace Shadow Maps (on by default; ray_tracing.hpp sun_replaces_maps): this frame's traced sun visibility at t51 in
-// place of the game's mask (its cascades and screen-space shadows); the row off, t51 unbound: the darker of t40 and the game's.
+// place of the game's mask (its cascades and screen-space shadows); the row off or the
+// campaign map, t51 unbound: the darker of t40 and the game's.
 Texture2D<float> t_rt_sun_alone : register(t51);
 
 float RtSunVisibility(float2 pixel, float game) {

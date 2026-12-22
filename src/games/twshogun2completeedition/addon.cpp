@@ -2255,6 +2255,7 @@ void BuildRuntimeData() {
                  "Objects and near ground the game tessellates (its Tessellation on) also cast ray-traced shadows.", sun),
       ray_choice("RayTracedReplaceShadowMaps", &rt_sliders.replace_maps, 1.f, "Rays replace shadow maps", off_on,
                  "The sun's shadows from the rays alone. Off: the game's shadow maps and screen-space shadows on top of them.\n"
+                 "On the campaign map the game's stay too until its ground is in the rays.\n"
                  "Far soldiers and far trees need their shadow rows on.",
                  sun),
       ray_choice("RayTracedSheetsUnselfed", &rt_sliders.sheets_unselfed, 1.f, "Smooth banner shadows", off_on,

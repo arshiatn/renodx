@@ -6,8 +6,8 @@
 //    w) is apart. Banner plates' last clip position is their corner's by last frame's rows, which their instances carry (inputs 9-11);
 //    with those rows 0, by this frame's.
 // 2. The rays' scene (TestScene): Install's own init_pipeline handlers classify the shaders, then SceneDraw takes each draw as listed:
-//    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves / grass / campaign trees with
-//    their own cut-off, the others with the helper's; both far tree card sets facing the sun; the campaign's flags in a shadow map
+//    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves and campaign trees with their
+//    own cut-off, the others (dithered grass too) with the helper's; both far tree card sets facing the sun; the campaign's flags in a shadow map
 //    through their out-of-view capture, in the main view's own depth-only draws not at all.
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
@@ -15,7 +15,7 @@
 //    all of them; none without a view.
 // 3. The traced sun for every reader of the game's shadow mask (TestSunMask): OnSunDraw and its finalize callback with made traced
 //    values, 3840 x 2160 with 2560 x 1440 rendered: the mask then holds what the sun light draw itself takes (shaders/rt_sun.hlsli
-//    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off the darker of the two) at every render pixel, nothing
+//    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off or on the campaign map, 0xC3E0E939, the darker of the two) at every render pixel, nothing
 //    outside; once a frame; untouched without a trace this frame, with Sun Shadows off and for a mask the game can't write either.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos>
@@ -299,14 +299,14 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
     {.name = "models with symbols", .vertex_shader = "FDDE447A", .pixel_shader = "71813898"},
     {.name = "ships", .vertex_shader = "3E7B4490", .pixel_shader = "6312754C"},
     {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .own_cutoff = true},
-    {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true, .own_cutoff = true},
+    {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true},
     {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .own_cutoff = true},
     {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true},
     {.name = "sprite soldiers", .vertex_shader = "03FB2979", .pixel_shader = "F2EA92DF", .foliage = true, .dynamic = true, .card = true},
     {.name = "models with a cut-out", .vertex_shader = "41913E64", .pixel_shader = "AECABA3F", .foliage = true},
     {.name = "far trees", .vertex_shader = "FAAE535B", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
     {.name = "far trees, the other cards", .vertex_shader = "4B0E8CE6", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
-    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true},
+    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true},
     {.name = "campaign flags in a shadow map", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true, .targets = 0,
      .depth_size = 4096, .out_of_view = true},
     {.name = "campaign flags in the view's depth alone", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .taken = false, .targets = 0},
@@ -522,7 +522,7 @@ void TestSunMask() {
           const size_t pixel = (size_t{y} * WIDTH) + x;
           const bool rendered = x < RENDER[0] && y < RENDER[1];
           uint8_t expected = game[pixel];
-          if (rendered && mask_case.written) expected = mask_case.alone ? traced[pixel] : std::min(game[pixel], traced[pixel]);
+          if (rendered && mask_case.written) expected = (mask_case.alone && draw_index != 2) ? traced[pixel] : std::min(game[pixel], traced[pixel]);
           (rendered ? apart : outside) += (after[pixel] != expected) ? 1 : 0;
         }
       }

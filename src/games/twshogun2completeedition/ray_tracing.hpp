@@ -98,9 +98,10 @@ constexpr uint32_t CAMPAIGN_TREE_VERTEX_SHADER = 0xBBB96766;
 // The campaign map's waving flags (rigidtextureblendwind): one vertex shader for the G-buffer and the shadow maps (SceneDraw tells the
 // two apart), 36 shadow draws and 52K corners in the campaign trace.
 constexpr uint32_t BANNER_VERTEX_SHADER = 0x40E181C2;
-// The leaves' own alpha cut-off (rigidleaf_v3 ps30_gbuffer / ps30_shadow 09117812, A97EF2E0: 50 / 255), the scene's for leaves, grass
-// (8A716BD4, 4DAAA691: 0.25) and the campaign's trees (7E28C38F: 64 / 255) [NV: RTXPT's material alphaCutoff; OURS: one value for the
-// three, the bridge carries one a game]. The others (cloth, soldiers, sprites, cards: 96 to 128 / 255) keep the helper's 0.5.
+// The leaves' own alpha cut-off (rigidleaf_v3 ps30_gbuffer / ps30_shadow 09117812, A97EF2E0: 50 / 255), the scene's for leaves and
+// the campaign's trees (7E28C38F: 64 / 255) [NV: RTXPT's material alphaCutoff; OURS: one value for the two, the bridge carries one a
+// game]. The others (cloth, soldiers, sprites, cards: 96 to 128 / 255) keep the helper's 0.5, and so does grass: it is dithered
+// (8A716BD4, 4DAAA691: alpha x dither >= 0.25), half of it shown at alpha 0.5.
 constexpr float LEAF_CUTOFF = 50.f / 255.f;
 // G-buffer pixel shaders whose own discard is no opacity mask: ropes (rope B1EA6CC7: worked-out coordinates; the game's own shadow
 // pass draws them whole, 02314798), models in the campaign's shroud (rigidstandard DA00B8BA: discarded where the shroud covers them)
@@ -172,7 +173,7 @@ inline const std::array<twattila::rt_scene::SceneShader, 18> SCENE_SHADERS = {{
      .cascade_world = true},
     {.hash = 0x1E0425DE, .capture_shader = __rt_capture_cascade_weighted, .dynamic = true, .cascade_keep = __rt_outside_view_world,
      .cascade_world = true},
-    {.hash = 0xF6CBD06E, .capture_shader = __rt_capture_cascade_grass, .dynamic = true, .foliage = true, .grass = true, .alpha_cutoff = LEAF_CUTOFF,
+    {.hash = 0xF6CBD06E, .capture_shader = __rt_capture_cascade_grass, .dynamic = true, .foliage = true, .grass = true,
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0x63E273F4, .capture_shader = __rt_capture_cascade_far_tree_3k, .dynamic = true, .foliage = true, .sun_facing = true,
      .far_tree = true, .mask_slot = 1, .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
@@ -289,7 +290,7 @@ struct State {
   ComPtr<ID3D11ComputeShader> into_game;
   ComPtr<ID3D11UnorderedAccessView> game_ambient;
   uint64_t game_ambient_frame = UINT64_MAX;  // the frame its collect was left out in, until the copy
-  // The traced sun for the game's other readers of its shadow mask, all drawn after the sun light draw (18 lit decals: roads, tracks,
+  // The traced sun for the game's other readers of its shadow mask, all drawn after the sun light draw (19 lit decals: roads, tracks,
   // blood; BC3CB71D, the reflections' copy): written into the mask too, once a frame. Its texture (gbuffer_slot + 4 of the sun light
   // draw) with a view to write it, and a copy the darker of the two is taken from (R8_UNORM: no typed UAV load in D3D11).
   ComPtr<ID3D11Texture2D> sun_mask;
@@ -416,7 +417,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   shader->thin = shader->hash == CLOTH_VERTEX_SHADER;
   shader->grass = shader->hash == GRASS_VERTEX_SHADER;
   // HOST.leaf_cutoff only where the game's own is near it.
-  if (!shader->grass && shader->hash != LEAF_VERTEX_SHADER && shader->hash != CAMPAIGN_TREE_VERTEX_SHADER) {
+  if (shader->hash != LEAF_VERTEX_SHADER && shader->hash != CAMPAIGN_TREE_VERTEX_SHADER) {
     shader->alpha_cutoff = 0.f;
   }
   // Sun-facing cards (rt_core skips the far trees with Far Tree Shadows off): drawn from rebuilt buffers, captured every frame.
@@ -431,7 +432,9 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->capture_shader = __rt_capture_imposter;
   }
   shader->sun_facing = !shader->capture_shader.empty();
-  shader->dynamic = shader->sun_facing || shader->hash == ROPE_VERTEX_SHADER || twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  // The campaign's flags wave (their time and wind are the vertex shader's), out of view too: at most 0.2 M corners a frame in the traces.
+  shader->dynamic = shader->sun_facing || shader->hash == ROPE_VERTEX_SHADER || shader->hash == BANNER_VERTEX_SHADER
+                    || twattila::rt_scene::SkinnedVertexShader(shader->hash);
   if (untraced_casters.load(std::memory_order_relaxed)) {
     if (shader->hash == DISPLACEMENT_VERTEX_SHADER) {
       shader->capture_shader = __rt_capture_displacement;
@@ -600,8 +603,8 @@ inline void CopyAmbient(ID3D11DeviceContext* native, ID3D11ShaderResourceView* a
 }
 
 // After the frame's first sun light draw: its traced sun (`sun`) into the game's shadow mask, which that draw read at `slot` (still
-// bound), for its other readers: one sun shadow for the ground and what lies on it. `alone`: in place of the mask (Rays Replace
-// Shadow Maps), else the darker of the two, as that draw took them.
+// bound), for its other readers: one sun shadow for the ground and what lies on it. `alone`: in place of the mask (SunAlone),
+// else the darker of the two, as that draw took them.
 inline void CopySun(ID3D11DeviceContext* native, UINT slot, ID3D11ShaderResourceView* sun, bool alone) {
   ComPtr<ID3D11ShaderResourceView> mask_view;
   native->PSGetShaderResources(slot, 1, mask_view.GetAddressOf());
@@ -698,6 +701,12 @@ inline bool LightingWithoutAmbient(ID3D11DeviceContext* native, UINT slot) {
   return true;
 }
 
+// Rays Replace Shadow Maps for this sun light draw. Not on the campaign map: its ground isn't in the rays (C151CB0A), and the game's mask
+// holds that ground's screen-space shadows.
+inline bool SunAlone(const twattila::light_bounce::SunDraw& draw) {
+  return draw.lighting_slot != CAMPAIGN_LIGHTING_SLOT && sun_replaces_maps.load(std::memory_order_relaxed);
+}
+
 // The frame's first sun light draw: the sun, the guides and the trace; every one: the traced visibilities bound and, with
 // Path-Traced AO, the lighting without the game's ambient (the paths bring the sky's light instead; put back after).
 constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -732,8 +741,8 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
   }
   if (twattila::rt_scene::Camera camera; Camera(camera_buffer.Get(), &camera)) twattila::rt_scene::Trace(native, depth.Get(), camera);
   auto* const sun = twattila::rt_scene::Visibilities()[0];
-  // t51 in place of the game's mask, t40 the darker with it (Rays Replace Shadow Maps off); t41 the AO in place of the game's.
-  const bool sun_alone = sun_replaces_maps.load(std::memory_order_relaxed);
+  // t51 in place of the game's mask, t40 the darker with it (SunAlone false); t41 the AO in place of the game's.
+  const bool sun_alone = SunAlone(draw);
   ID3D11ShaderResourceView* traced_sun = settings.sun_shadows ? sun : nullptr;
   const std::array<ID3D11ShaderResourceView*, 2> visibilities = {sun_alone ? nullptr : traced_sun, AmbientNow()};
   const bool no_ambient = draw.lighting_slot != CAMPAIGN_LIGHTING_SLOT && PathAmbientNow() && LightingWithoutAmbient(native, draw.lighting_slot);
@@ -760,8 +769,8 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
       sun_shadows = state.settings.sun_shadows;
     }
     if (auto* const sun = twattila::rt_scene::Visibilities()[0]; sun_shadows && sun != nullptr) {
-      CopySun(native, command.template GetCallbackData<twattila::light_bounce::SunDraw>().gbuffer_slot + 4, sun,
-              sun_replaces_maps.load(std::memory_order_relaxed));
+      const auto& draw = command.template GetCallbackData<twattila::light_bounce::SunDraw>();
+      CopySun(native, draw.gbuffer_slot + 4, sun, SunAlone(draw));
     }
     const std::unique_lock lock(state.mutex);
     if (state.game_lighting) native->PSSetConstantBuffers(state.game_lighting_slot, 1, state.game_lighting.GetAddressOf());

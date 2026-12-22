@@ -35,6 +35,8 @@
 // 22. rt_ambient_into_game (Ray-Traced AO into the game's SSAO target, the traced sun into its shadow mask, for their other readers)
 //     (TestAmbientIntoGame).
 // 23. rt_guides (TestGuides).
+// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 13, 17, 19, 21 or 22: that part
+// alone, each within 8 GB]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -3895,6 +3897,19 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string games = std::string(argv[1]) + "/src/games";
+  if (argc > 4 && std::strlen(argv[4]) == 2) {
+    const int part = std::atoi(argv[4]);
+    switch (part) {
+      case 13: TestSunTint(games); break;
+      case 17: TestParticleQuads(games); break;
+      case 19: TestSoftMask(games); break;
+      case 21: TestResolve(games, argv[3]); break;
+      case 22: TestAmbientIntoGame(games); break;
+      default: std::printf("no part %d by itself\n", part); return 2;
+    }
+    std::printf(failures == 0 ? "PART %d PASS\n" : "PART %d FAILED: %d\n", part, failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (argc > 4) {
     only_water = argv[4];
     TestWaterPlane(games);
