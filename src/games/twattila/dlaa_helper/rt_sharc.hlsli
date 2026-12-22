@@ -34,6 +34,11 @@ uint SharcCountedIndex(uint index) {
 }
 #define BUFFER_AT_OFFSET(name, offset) name[SharcCountedIndex(offset)]
 #endif
+#if defined(CONTROL_SHARC_COUNTS)
+// Tests only: the keys before the last one count, out of the resolve's reach: samples handed to a voxel with light, those held
+// back by sharc_too_bright, the largest sum one channel of a voxel had in one frame, the samples of that frame's fullest voxel.
+static const uint SHARC_COUNTS = SHARC_CAPACITY - 5u;
+#endif
 #define HASH_GRID_ENABLE_64_BIT_ATOMICS 1
 // A hit's glow and its colour's share of the voxel go in apart, as in RTXPT [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:37-38]
 // (MakeSharcHit): no hit has a glow (0) or a material (1) before the hits' materials are known.

@@ -15,17 +15,21 @@
 //    are judged on that copy and the others on the shipped headers too; part 2 judges the closed room on the shipped headers against
 //    Remix's order on the same ones. Every reading is printed.
 // 2. The same as RTX Remix's order: remix_order.hlsl, a second loop with its own rays and numbers, voxel by voxel: the ball
-//    with a bright spot and a hole, a closed ball whose light comes from 1/256 of it, a box with a torch and a slab (there
-//    the shipped shader with its own torch pick, no formula).
+//    with a bright spot and a hole, a closed ball whose light comes from 1/256 of it, a box with a torch and a slab, a box with
+//    three torches, the sun and the sky through a hole and a roof of cloth (there the shipped shader's own light, no formula). The
+//    ReGIR twins' torch light is judged in plays alone (tools\tw's references), the _omm twins too: this program's device has no
+//    shader model 6.9.
 // 3. The key of a surface point met by two rays: the update's and the reader's.
-// 4. The start pixels over 128 frames (rt_sharc_host.hpp).
+// 4. The start pixels over 128 frames (rt_sharc_host.hpp), and the host's own numbers, last camera and clears (rt_d3d12.hpp's text).
 // 5. The reader (rt_sharc_path.hlsli): known light in the ball with a voxel's answer drawn by a coin, the update's own voxels read
 //    by the shipped gates, both gates ray by ray.
+// 6. The frames a voxel keeps and lasts, the light it takes over when the camera has moved, a turned, moved, off-axis camera at
+//    another picture size, the voxels' places and levels by the scene scale.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 12345]
+// floats each; -: made up over a battlefield's size] [parts, all: 123456]
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -154,23 +158,46 @@ float SpotCosine(const Ball& ball, double share) {
   return 0.5f * (low + high);
 }
 
-// A box of 6 x 3 x 6 m around the camera, a slab under its torch.
-constexpr std::array<float, 4> TORCH = {1.f, 1.1f, 1.f, 8.f};
-constexpr float TORCH_LIGHT = 20.f;
+// What lights a room but the formula.
+struct Lamps {
+  std::array<std::array<float, 4>, 3> torches = {};  // each one's place and reach
+  std::array<float, 4> lights = {};
+  uint32_t count = 0;
+  Vector to_sun = {0.f, 1.f, 0.f};
+  float sun = 0.f;
+  float sky = 0.f;
+  uint32_t cloth = 0;  // the first triangle of the scene's second mesh, cloth (0: none)
+};
 constexpr float TORCH_SIZE = 0.25f;
-std::vector<Triangle> MakeBox() {
+constexpr uint32_t THIN = 2u << 16u;  // rt_scene.hlsli RECORD_THIN in a record's third word
+constexpr Lamps DARK;
+constexpr Lamps ONE_TORCH = {.torches = {{{1.f, 1.1f, 1.f, 8.f}}}, .lights = {20.f}, .count = 1};
+constexpr Lamps OUTSIDE = {.torches = {{{1.f, 1.1f, 1.f, 8.f}, {-2.f, -0.5f, -1.5f, 5.f}, {-1.f, 0.6f, 2.f, 6.f}}},
+                           .lights = {20.f, 10.f, 15.f},
+                           .count = 3,
+                           .to_sun = {0.36f, 0.8f, 0.48f},
+                           .sun = 10.f,
+                           .sky = 0.5f,
+                           .cloth = 14};
+// A box of 6 x 3 x 6 m around the camera, a slab under its first torch; `open`: a quarter of its roof a hole, a quarter cloth.
+std::vector<Triangle> MakeBox(bool open = false) {
   std::vector<Triangle> triangles;
   const auto quad = [&](const Vector& a, const Vector& b, const Vector& c, const Vector& d) { triangles.insert(triangles.end(), {Triangle{a, b, c}, Triangle{a, c, d}}); };
   const float x = 3.f;
   const float y = 1.5f;
   const float z = 3.f;
   quad({-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z});
-  quad({-x, y, -z}, {x, y, -z}, {x, y, z}, {-x, y, z});
+  if (open) {
+    quad({-x, y, -z}, {0.f, y, -z}, {0.f, y, z}, {-x, y, z});
+  } else {
+    quad({-x, y, -z}, {x, y, -z}, {x, y, z}, {-x, y, z});
+  }
   quad({-x, -y, -z}, {-x, y, -z}, {-x, y, z}, {-x, -y, z});
   quad({x, -y, -z}, {x, y, -z}, {x, y, z}, {x, -y, z});
   quad({-x, -y, -z}, {x, -y, -z}, {x, y, -z}, {-x, y, -z});
   quad({-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z});
   quad({0.6f, 0.013f, 0.6f}, {1.4f, 0.013f, 0.6f}, {1.4f, 0.013f, 1.4f}, {0.6f, 0.013f, 1.4f});
+  if (open) quad({0.f, y, 0.f}, {x, y, 0.f}, {x, y, z}, {0.f, y, z});  // OUTSIDE's cloth
   return triangles;
 }
 
@@ -181,7 +208,8 @@ struct Scene {
   ComPtr<ID3D12Resource> tlas;
   UINT words = 0;
 };
-Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles) {
+// `cloth`: the first triangle of the second mesh (0: one mesh).
+Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint32_t cloth = 0) {
   Scene scene;
   scene.words = static_cast<UINT>(triangles.size() * 9);
   scene.positions = gpu->Buffer(triangles.size() * sizeof(Triangle));
@@ -200,10 +228,16 @@ Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles) {
     gpu->Finish();
     return built;
   };
-  const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                                                   .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-                                                   .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = static_cast<UINT>(triangles.size() * 3), .VertexBuffer = {.StartAddress = scene.positions->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
-  scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry});
+  const auto mesh = [&](size_t first, size_t last) {
+    return D3D12_RAYTRACING_GEOMETRY_DESC{.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                                          .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+                                          .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                                                        .VertexCount = static_cast<UINT>((last - first) * 3),
+                                                        .VertexBuffer = {.StartAddress = scene.positions->GetGPUVirtualAddress() + (first * sizeof(Triangle)), .StrideInBytes = 12}}};
+  };
+  const size_t split = (cloth != 0) ? cloth : triangles.size();
+  const std::array<D3D12_RAYTRACING_GEOMETRY_DESC, 2> meshes = {mesh(0, split), mesh(split, triangles.size())};
+  scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = (cloth != 0) ? 2u : 1u, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = meshes.data()});
   D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = 1, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
   instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
   scene.instances = gpu->Upload(&instance, sizeof(instance));
@@ -267,59 +301,97 @@ struct Voxel {
 };
 using Voxels = std::map<uint64_t, Voxel>;
 
+// The picture whose paths fill the cache: its size, lens, camera and the cache's scene scale.
+struct Picture {
+  uint32_t width = WIDTH;
+  uint32_t height = HEIGHT;
+  float scale = SCALE;
+  Vector camera = {};
+  Vector last_camera = {};
+  Vector ahead = {0.f, 0.f, 1.f};
+  std::array<float, 2> shift = {};  // an off-axis lens: the way ahead's place in the picture (-1 to 1)
+  Vector Right() const { return Sized(Cross({0.f, 1.f, 0.f}, ahead), 1.f); }
+  Vector Up() const { return Cross(ahead, Right()); }
+};
+
 class Cache {
  public:
   // `wide`: the resolved means as 32-bit floats (the test's copy of the headers).
-  Cache(gpu::Device* gpu, const Scene* scene, bool torch_room, bool wide = false) : gpu_(gpu), scene_(scene), torch_room_(torch_room), strides_({8, 16, wide ? 24u : 16u}) {
+  Cache(gpu::Device* gpu, const Scene* scene, const Lamps& lamps, bool wide = false) : gpu_(gpu), scene_(scene), lamps_(lamps), strides_({8, 16, wide ? 24u : 16u}) {
     for (size_t index = 0; index < buffers_.size(); ++index) buffers_[index] = gpu->Buffer(uint64_t{ENTRIES} * strides_[index]);
     zero_ = gpu->Buffer(uint64_t{ENTRIES} * strides_[2]);
-    const std::array<std::array<float, 4>, 16> sun = {};  // no sun, the camera in the middle
     sun_ = gpu->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    gpu->WriteTexture(sun_.Get(), sun.data(), 16);
-    const std::array<std::array<float, 4>, 5> kept = {{{}, {0.f, 0.f, 0.f, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
+    const std::array<std::array<float, 4>, 5> kept = {{{lamps.sky, lamps.sky, lamps.sky, 1.f}, {lamps.sun, lamps.sun, lamps.sun, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));
-    const std::array<uint32_t, 4> record = {};
-    records_ = gpu->Buffer(sizeof(record));
-    gpu->Write(records_.Get(), record.data(), sizeof(record));
-    gpu->Finish();
+    const std::array<std::array<uint32_t, 4>, 2> records = {{{}, {0u, lamps.cloth, THIN, 0u}}};
+    records_ = gpu->Buffer(sizeof(records));
+    gpu->Write(records_.Get(), records.data(), sizeof(records));
+    Show({});
+  }
+  // Another picture, from the next Start on.
+  void Show(const Picture& picture) {
+    picture_ = picture;
+    std::array<std::array<float, 4>, 16> sun = {};
+    sun[0] = {lamps_.to_sun[0], lamps_.to_sun[1], lamps_.to_sun[2], (lamps_.sun > 0.f) ? 1.f : 0.f};
+    sun[1] = {picture.camera[0], picture.camera[1], picture.camera[2], 1.f};
+    gpu_->WriteTexture(sun_.Get(), sun.data(), 16);
+    gpu_->Finish();
   }
 
   // The passes' tables and the constants that stay.
   void Start(gpu::Pass* update, gpu::Pass* resolve, const Room& room, const Numbers& numbers) {
     update_ = update;
     resolve_ = resolve;
-    const std::array<float, 16> view = {1.f / LENS_X, 0.f, 0.f, 0.f, 0.f, 1.f / LENS_Y, 0.f, 0.f, 0.f, 0.f, 0.f, 0.1f, 0.f, 0.f, 1.f, 0.f};
+    const Vector right = picture_.Right();
+    const Vector up = picture_.Up();
+    const Vector& ahead = picture_.ahead;
+    std::array<std::array<float, 4>, 4> view = {};  // clip = (dot(position, view[0]), ...)
+    for (size_t axis = 0; axis < 3; ++axis) {
+      view[0][axis] = (right[axis] / LENS_X) + (picture_.shift[0] * ahead[axis]);
+      view[1][axis] = (up[axis] / LENS_Y) + (picture_.shift[1] * ahead[axis]);
+      view[3][axis] = ahead[axis];
+    }
+    for (std::array<float, 4>& row : view) row[3] = -Dot({row[0], row[1], row[2]}, picture_.camera);
+    view[2][3] = 0.1f;
     tables_ = {{"sharc_keys", {.resource = buffers_[0].Get(), .elements = ENTRIES, .stride = 8}},
                {"sharc_accumulated", {.resource = buffers_[1].Get(), .elements = ENTRIES, .stride = 16}},
                {"sharc_resolved", {.resource = buffers_[2].Get(), .elements = ENTRIES, .stride = strides_[2]}},
                {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
-               {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT}},
+               {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2}},
                {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
                {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
     for (gpu::Pass* pass : {update, resolve}) {
       gpu_->Bind(pass, tables_, scene_->tlas->GetGPUVirtualAddress());
-      gpu_->Set(pass, "Settings", "width", WIDTH);
-      gpu_->Set(pass, "Settings", "height", HEIGHT);
+      gpu_->Set(pass, "Settings", "width", picture_.width);
+      gpu_->Set(pass, "Settings", "height", picture_.height);
       gpu_->Set(pass, "Settings", "light_size", TORCH_SIZE);
       gpu_->Set(pass, "Paths", "view_projection", view);
-      gpu_->Set(pass, "Paths", "path_flags", torch_room_ ? PATH_LOCAL_LIGHTS : 0u);
+      gpu_->Set(pass, "Paths", "path_flags", (lamps_.count > 0) ? PATH_LOCAL_LIGHTS : 0u);
       gpu_->Set(pass, "Paths", "bounce_range", 1.f);  // the player's range must not reach these rays
-      gpu_->Set(pass, "Paths", "sharc_scene_scale", SCALE);
+      gpu_->Set(pass, "Paths", "sharc_scene_scale", picture_.scale);
+      gpu_->Set(pass, "Paths", "sharc_last_camera", picture_.last_camera);
       gpu_->Set(pass, "Paths", "sharc_frames", numbers.frames);
       gpu_->Set(pass, "Paths", "sharc_stale_frames", 64u);
       gpu_->Set(pass, "Paths", "sharc_downscale", 4u);
       gpu_->Set(pass, "Paths", "sharc_flags", numbers.flags);
       gpu_->Set(pass, "Paths", "sharc_too_bright", numbers.too_bright);
       gpu_->Set(pass, "Paths", "sharc_radiance_scale", 1000.f);
-      gpu_->Set(pass, "Lights", "lights", TORCH);
-      gpu_->Set(pass, "Lights", "light_count", torch_room_ ? 1u : 0u);
-      gpu_->Set(pass, "Lights", "light_colours", std::array<float, 4>{TORCH_LIGHT, TORCH_LIGHT, TORCH_LIGHT, 0.f});
+      gpu_->Set(pass, "Lights", "lights", lamps_.torches);
+      gpu_->Set(pass, "Lights", "light_count", lamps_.count);
+      std::array<std::array<float, 4>, 3> colours = {};
+      for (size_t index = 0; index < colours.size(); ++index) colours[index] = {lamps_.lights[index], lamps_.lights[index], lamps_.lights[index], 0.f};
+      gpu_->Set(pass, "Lights", "light_colours", colours);
       gpu_->Set(pass, "Own", "own_lens", std::array<float, 4>{LENS_X, LENS_Y, WIDTH, HEIGHT});
-      gpu_->Set(pass, "Own", "own_torch", TORCH);
-      gpu_->Set(pass, "Own", "own_torch_room", torch_room_ ? 1u : 0u);
-      gpu_->Set(pass, "Own", "own_torch_light", TORCH_LIGHT);
+      gpu_->Set(pass, "Own", "own_torches", lamps_.torches);
+      gpu_->Set(pass, "Own", "own_lights", lamps_.lights);
+      gpu_->Set(pass, "Own", "own_torch_count", lamps_.count);
       gpu_->Set(pass, "Own", "own_torch_size", TORCH_SIZE);
+      gpu_->Set(pass, "Own", "own_to_sun", lamps_.to_sun);
+      gpu_->Set(pass, "Own", "own_sun", lamps_.sun);
+      gpu_->Set(pass, "Own", "own_sky", lamps_.sky);
+      gpu_->Set(pass, "Own", "own_cloth", lamps_.cloth);
+      gpu_->Set(pass, "Own", "own_lamps", (lamps_.count > 0) ? 1u : 0u);
     }
     Light(room);
   }
@@ -341,15 +413,15 @@ class Cache {
     for (size_t index = 0; index < buffers_.size(); ++index) gpu_->list->CopyBufferRegion(buffers_[index].Get(), 0, zero_.Get(), 0, uint64_t{ENTRIES} * strides_[index]);
     gpu_->Execute();
   }
-  void Frame(uint32_t frame, bool resolve = true) {
-    const SharcGrid grid = SharcGridOf(frame, {WIDTH, HEIGHT}, 4);
+  void Frame(uint32_t frame, bool resolve = true, bool update = true) {
+    const SharcGrid grid = SharcGridOf(frame, {picture_.width, picture_.height}, 4);
     for (gpu::Pass* pass : {update_, resolve_}) {
       gpu_->Set(pass, "Settings", "frame", frame);
       gpu_->Set(pass, "Paths", "sharc_jitter", grid.jitter);
-      gpu_->Set(pass, "Own", "own_grid", std::array<float, 4>{grid.jitter[0], grid.jitter[1], 4.f, SCALE});
+      gpu_->Set(pass, "Own", "own_grid", std::array<float, 4>{grid.jitter[0], grid.jitter[1], 4.f, picture_.scale});
       gpu_->Set(pass, "Own", "own_seed", frame);
     }
-    gpu_->Dispatch(update_, (grid.blocks[0] + 7) / 8, (grid.blocks[1] + 7) / 8, 1);
+    if (update) gpu_->Dispatch(update_, (grid.blocks[0] + 7) / 8, (grid.blocks[1] + 7) / 8, 1);
     if (resolve) gpu_->Dispatch(resolve_, ENTRIES / 256, 1, 1);
     gpu_->Execute();
   }
@@ -369,8 +441,8 @@ class Cache {
     }
     return voxels;
   }
-  // What a sample of the frame just updated (not resolved) carries.
-  double Handed() {
+  // What a sample of the frame just updated (not resolved) carries, and their number.
+  Voxel Handed() {
     const std::vector<std::array<uint32_t, 4>> sums = gpu_->Read<std::array<uint32_t, 4>>(buffers_[1].Get(), ENTRIES);
     double light = 0.0;
     double samples = 0.0;
@@ -378,13 +450,14 @@ class Cache {
       light += sum[0];
       samples += sum[3];
     }
-    return light / 1000.0 / std::max(samples, 1.0);
+    return {.light = light / 1000.0 / std::max(samples, 1.0), .samples = samples};
   }
 
  private:
   gpu::Device* gpu_;
   const Scene* scene_;
-  bool torch_room_;
+  Lamps lamps_;
+  Picture picture_;
   std::array<uint32_t, 3> strides_;
   std::array<ComPtr<ID3D12Resource>, 3> buffers_;
   ComPtr<ID3D12Resource> zero_;
@@ -406,11 +479,52 @@ double Mean(const Voxels& voxels) {
   return light / std::max(samples, 1.0);
 }
 
+double Samples(const Voxels& voxels) {
+  double samples = 0.0;
+  for (const auto& [key, voxel] : voxels) samples += voxel.samples;
+  return samples;
+}
+
+// A voxel's place: its cell and level, as the 64-bit key holds them [NV: SHARC include\HashGridCommon.h:63-74, :178-220] and as a
+// point's distance from the camera gives them (:144-176).
+struct Place {
+  std::array<int, 3> cell = {};
+  int level = 0;
+  double Size(double scale) const { return std::exp2(level) / scale; }
+  Vector Middle(double scale) const {
+    Vector middle = {};
+    for (size_t axis = 0; axis < 3; ++axis) middle[axis] = static_cast<float>((cell[axis] + 0.5) * Size(scale));
+    return middle;
+  }
+};
+Place PlaceOf(uint64_t key) {
+  Place place = {.level = static_cast<int>((key >> 51u) & 0x1FFu)};
+  for (size_t axis = 0; axis < 3; ++axis) place.cell[axis] = static_cast<int32_t>(static_cast<uint32_t>((key >> (17u * axis)) & 0x1FFFFu) << 15u) >> 15;
+  return place;
+}
+double Far(const Vector& a, const Vector& b) { return std::sqrt(static_cast<double>(Dot(Minus(a, b), Minus(a, b)))); }
+int LevelAt(double distance) { return static_cast<int>(std::max(1.0, std::log2(std::max(distance, 1e-5)))); }
+Place PlaceOf(const Vector& point, const Vector& camera, double scale) {
+  Place place = {.level = LevelAt(Far(point, camera))};
+  for (size_t axis = 0; axis < 3; ++axis) place.cell[axis] = static_cast<int>(std::floor(point[axis] / place.Size(scale)));
+  return place;
+}
+// The voxel one level up that `key`'s lies in, of the same face.
+uint64_t ParentOf(uint64_t key) {
+  const Place place = PlaceOf(key);
+  uint64_t parent = (key & (uint64_t{7} << 60u)) | (static_cast<uint64_t>(place.level + 1) << 51u);
+  for (size_t axis = 0; axis < 3; ++axis) parent |= (static_cast<uint64_t>(place.cell[axis] >> 1) & 0x1FFFFu) << (17u * axis);
+  return parent;
+}
+
+using Changes = std::vector<std::pair<std::string, std::string>>;  // in one file's text, each once
+using Files = std::map<std::string, Changes>;
+
 struct Fault {
   const char* name;
-  std::vector<std::pair<std::string, std::string>> changes;  // in rt_sharc_update.hlsli
-  char cell;                                                 // the one that must fail
-  double known;                                              // its reading there over the right answer, worked out before
+  Changes changes;  // in rt_sharc_update.hlsli
+  char cell;        // the one that must fail
+  double known;     // its reading there over the right answer, worked out before
   Numbers numbers = REMIX;
 };
 
@@ -450,7 +564,7 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "12345";
+  const std::string parts = (argc > 7) ? argv[7] : "123456";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
   const bool validated = parts == "0";
@@ -464,44 +578,60 @@ int main(int argc, char** argv) {
   const auto begun = std::chrono::steady_clock::now();
   const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(); };
 
-  // The shipped update, `changes` made in its text (each once), its rooms by formula or its own light.
-  std::ifstream file(helper + "\\rt_sharc_update.hlsli", std::ios::binary);
-  std::string path_text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  std::erase(path_text, '\r');
+  const auto text_of = [](const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::erase(text, '\r');
+    if (text.empty()) gpu::Fail("no " + path.string());
+    return text;
+  };
   int variants = 0;
+  // A folder of its own with copies of the helper's `files`, changed; what they include and is not there comes from the helper's.
+  const auto copy_of = [&](const Files& files) {
+    const std::string folder = std::format("{}\\variant_{}", scratch, variants++);
+    CreateDirectoryA(folder.c_str(), nullptr);
+    for (const auto& [name, changes] : files) {
+      std::string text = text_of(std::filesystem::path(helper) / name);
+      for (const auto& [from, to] : changes) {
+        const size_t at = text.find(from);
+        if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail("not once in " + name + ": " + from);
+        text.replace(at, from.size(), to);
+      }
+      std::ofstream(std::filesystem::path(folder) / name, std::ios::binary) << text;
+    }
+    return folder;
+  };
   // A copy of NVIDIA's headers that keeps the resolved means as 32-bit floats, not 16-bit: what that rounding does.
   const std::string sharc_wide = scratch + "\\sharc_wide";
   std::filesystem::create_directories(sharc_wide);
   for (const auto& header : std::filesystem::directory_iterator(sharc)) {
-    std::ifstream source(header.path(), std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+    std::string text = text_of(header.path());
     for (const auto& [from, to] : {std::pair<std::string, std::string>{"float16_t4 radianceData;", "float4 radianceData;"}, {"= float16_t4(", "= float4("}}) {
       for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + 1)) text.replace(at, from.size(), to);
     }
     std::ofstream(std::filesystem::path(sharc_wide) / header.path().filename(), std::ios::binary) << text;
   }
-  const auto update_of = [&](const std::vector<std::pair<std::string, std::string>>& changes, uint32_t depth, bool by_formula, bool wide = false) {
-    std::string text = path_text;
-    for (const auto& [from, to] : changes) {
-      const size_t at = text.find(from);
-      if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail("not once in rt_sharc_update.hlsli: " + from);
-      text.replace(at, from.size(), to);
-    }
-    const std::string folder = std::format("{}\\variant_{}", scratch, variants++);
-    CreateDirectoryA(folder.c_str(), nullptr);
-    std::ofstream(folder + "\\rt_sharc_update.hlsli", std::ios::binary) << text;
-    CopyFileA((helper + "\\rt_sharc_update.hlsl").c_str(), (folder + "\\rt_sharc_update.hlsl").c_str(), FALSE);
+  // The shipped update, `changes` made in its text and `more` in the files it includes, its rooms by formula or its own light.
+  const auto update_of = [&](const Changes& changes, uint32_t depth, bool by_formula, bool wide = false, Files more = {}) {
+    more["rt_sharc_update.hlsl"] = {};
+    more["rt_sharc_update.hlsli"] = changes;
+    const std::string folder = copy_of(more);
     std::vector<std::string> flags = {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-D", "SHARC", "-D", "SHARC_UPDATE=1", "-D", std::format("SHARC_PROPAGATION_DEPTH={}", depth)};
     if (depth == 3) flags.insert(flags.end(), {"-D", "SHARC_ENABLE_CACHE_RESAMPLING=1", "-D", "SHARC_RESAMPLING_DEPTH_MIN=2"});
     if (by_formula) flags.insert(flags.end(), {"-D", "SHARC_ROOM=\"" + own + "\\room.hlsli\""});
     return gpu.Compile(folder + "\\rt_sharc_update.hlsl", "main", flags);
   };
-  gpu::Pass resolve = gpu.Compile(helper + "\\rt_sharc_resolve.hlsl", "main", {"-T", "cs_6_6", "-I", rtxdi, "-I", sharc, "-D", "SHARC"});
+  // The shipped resolve, with `changes`.
+  const auto resolve_of = [&](const Changes& changes, bool wide, Files more = {}) {
+    more["rt_sharc_resolve.hlsl"] = changes;
+    return gpu.Compile(copy_of(more) + "\\rt_sharc_resolve.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-D", "SHARC"});
+  };
+  gpu::Pass resolve = resolve_of({}, false);
   gpu::Pass shipped = update_of({}, REMIX.depth, true);
 
   if (validated) {
     const Scene box = BuildScene(&gpu, MakeBox());
-    Cache cache(&gpu, &box, true);
+    Cache cache(&gpu, &box, ONE_TORCH);
     gpu::Pass own_light = update_of({}, REMIX.depth, false);
     gpu::Pass deep = update_of({}, RTXPT.depth, false);
     gpu::Pass remix = gpu.Compile(own + "\\remix_order.hlsl", "main", {"-T", "cs_6_6", "-I", sharc});
@@ -549,8 +679,8 @@ int main(int argc, char** argv) {
   std::printf("the ball: %zu triangles, its hole %.4f of the wall, its spot %.5f\n", closed.triangles.size(), s, SpotShare(open, room_b.spot_cosine));
   const Scene closed_scene = BuildScene(&gpu, closed.triangles);
   const Scene open_scene = BuildScene(&gpu, open.triangles);
-  Cache closed_cache(&gpu, &closed_scene, false);
-  Cache open_cache(&gpu, &open_scene, false);
+  Cache closed_cache(&gpu, &closed_scene, DARK);
+  Cache open_cache(&gpu, &open_scene, DARK);
   // What read_cell runs on.
   Cache* closed_used = &closed_cache;
   Cache* open_used = &open_cache;
@@ -599,7 +729,7 @@ int main(int argc, char** argv) {
         for (int clear = 0; clear < 10; ++clear) {
           open_used->Clear();
           open_used->Frame(frame += 37, false);
-          reading.value += open_used->Handed() / 10;
+          reading.value += open_used->Handed().light / 10;
         }
         reading.known = FirstFrame(static_cast<int>(numbers.depth), 4, (numbers.flags & SHARC_LAST_RAY) != 0, 0.5, s, 2.0);
         break;
@@ -608,7 +738,7 @@ int main(int argc, char** argv) {
         settle(closed_used, numbers.settle);
         closed_used->Light({.base = 1000.f});
         closed_used->Frame(frame++, false);
-        reading.value = closed_used->Handed();
+        reading.value = closed_used->Handed().light;
         reading.known = BrightFrame(static_cast<int>(numbers.depth), 0.5, 1000.0, 100.0);
         break;
       case 'K': {
@@ -632,11 +762,11 @@ int main(int argc, char** argv) {
   };
 
   if (parts.find('1') != std::string::npos) {
-    gpu::Pass wide_resolve = gpu.Compile(helper + "\\rt_sharc_resolve.hlsl", "main", {"-T", "cs_6_6", "-I", rtxdi, "-I", sharc_wide, "-D", "SHARC"});
+    gpu::Pass wide_resolve = resolve_of({}, true);
     gpu::Pass wide_2 = update_of({}, REMIX.depth, true, true);
     gpu::Pass wide_3 = update_of({}, RTXPT.depth, true, true);
-    Cache wide_closed(&gpu, &closed_scene, false, true);
-    Cache wide_open(&gpu, &open_scene, false, true);
+    Cache wide_closed(&gpu, &closed_scene, DARK, true);
+    Cache wide_open(&gpu, &open_scene, DARK, true);
     closed_used = &wide_closed;
     open_used = &wide_open;
     resolve_used = &wide_resolve;
@@ -745,7 +875,25 @@ int main(int argc, char** argv) {
     gpu::Pass own_light = update_of({}, REMIX.depth, false);
     gpu::Pass remix = gpu.Compile(own + "\\remix_order.hlsl", "main", {"-T", "cs_6_6", "-I", sharc});
     const Scene box_scene = BuildScene(&gpu, MakeBox());
-    Cache box_cache(&gpu, &box_scene, true);
+    Cache box_cache(&gpu, &box_scene, ONE_TORCH);
+    const Scene outside_scene = BuildScene(&gpu, MakeBox(true), OUTSIDE.cloth);
+    Cache outside_cache(&gpu, &outside_scene, OUTSIDE);
+    // The shipped update with its own light and a fault, by the file it is in.
+    const auto lit_fault = [&](const char* name, const std::string& in, const std::string& from, const std::string& to) {
+      const bool own_file = in == "rt_sharc_update.hlsli";
+      return std::pair<const char*, gpu::Pass>{name, update_of(own_file ? Changes{{from, to}} : Changes{}, REMIX.depth, false, false, own_file ? Files{} : Files{{in, {{from, to}}}})};
+    };
+    std::vector<std::pair<const char*, gpu::Pass>> torch_faults;
+    torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "xyz, light_size, random, chance)", "xyz, 0.f, random, chance)"));
+    std::vector<std::pair<const char*, gpu::Pass>> outside_faults;
+    outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);", "float3 emitted = 0.f;"));
+    outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "min(light_count, 32u)", "min(light_count, 1u)"));
+    outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
+    const std::string update_file = "rt_sharc_update.hlsli";
+    outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);", "const float transmittance = 0.f;"));
+    outside_faults.push_back(lit_fault("no path goes through cloth", update_file, "const bool through = transmittance > 0.f &&", "const bool through = false &&"));
+    outside_faults.push_back(lit_fault("the sky left out", update_file, "SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal))", "0.f"));
+    outside_faults.push_back(lit_fault("the hit's colour a tenth too bright", update_file, "const float3 colour = HitColour(position, normal);", "const float3 colour = 1.1f * HitColour(position, normal);"));
     struct Case {
       const char* name;
       Cache* cache;
@@ -755,12 +903,12 @@ int main(int argc, char** argv) {
       double least_samples;
       double mean_bar;
       int seeds;
-      bool point_torch = false;  // the fault: the torch a point, not a sphere
+      std::vector<std::pair<const char*, gpu::Pass>>* faults = nullptr;
     };
     const std::vector<Case> cases = {
         {"the ball with a spot of 1/64 and a hole", &open_cache, &shipped, room_b, {300}, 1000.0, 0.005, 8},
-        {"the box with a torch and a slab", &box_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8},
-        {"the box, its torch a point", &box_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8, true},
+        {"the box with a torch and a slab", &box_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8, &torch_faults},
+        {"the box with three torches, sun, sky and cloth", &outside_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8, &outside_faults},
         {"the closed ball, every wall alike", &closed_cache, &shipped, room_a, {900}, 1000.0, 0.005, 8},
         {"the closed ball lit from 1/256, 0.1 elsewhere", &closed_cache, &shipped, {.spot_cosine = SpotCosine(closed, 1.0 / 256), .bright = 256.f, .base = 0.1f}, {100, 300, 900}, 10000.0, 0.05, 24},
     };
@@ -773,15 +921,15 @@ int main(int argc, char** argv) {
       double Error() const { return std::max(0.0, (squared / seeds) - ((light / seeds) * (light / seeds))) / (seeds - 1); }
     };
     for (const Case& each : cases) {
-      // [the shipped loop, the second, the second with other numbers][time][voxel]. Each from the same place of the jitter's 128.
-      std::array<std::vector<std::map<uint64_t, Sum>>, 3> sums;
-      std::array<std::vector<double>, 3> means;
+      // [the shipped loop, the second, the second with other numbers, the faults][time][voxel]. Each from the same place of the
+      // jitter's 128.
+      std::vector<std::vector<std::map<uint64_t, Sum>>> sums(3 + ((each.faults != nullptr) ? each.faults->size() : 0));
+      std::vector<std::vector<double>> means(sums.size());
       for (size_t loop = 0; loop < sums.size(); ++loop) {
         frame = static_cast<uint32_t>(128 * 1000 * (loop + 1));
         sums[loop].resize(each.at.size());
         means[loop].resize(each.at.size());
-        each.cache->Start((loop == 0) ? each.update : &remix, &resolve, each.room, REMIX);
-        if (each.point_torch && loop == 0) gpu.Set(each.update, "Settings", "light_size", 0.f);
+        each.cache->Start((loop == 0) ? each.update : ((loop < 3) ? &remix : &(*each.faults)[loop - 3].second), &resolve, each.room, REMIX);
         for (int seed = 0; seed < each.seeds; ++seed) {
           each.cache->Clear();
           int step = 0;
@@ -800,7 +948,8 @@ int main(int argc, char** argv) {
         }
       }
       for (size_t time = 0; time < each.at.size(); ++time) {
-        for (const size_t loop : {size_t{0}, size_t{2}}) {
+        for (size_t loop = 0; loop < sums.size(); ++loop) {
+          if (loop == 1) continue;
           size_t judged = 0;
           size_t equal = 0;
           for (const auto& [key, ours] : sums[loop][time]) {
@@ -815,11 +964,13 @@ int main(int argc, char** argv) {
           const double off = (means[loop][time] / means[1][time]) - 1.0;
           const std::string text = std::format("{}, frame {}: {:.2f} % of {} voxels equal the second loop's within 3 standard errors, the mean {:.4f} against {:.4f} ({:+.2f} %)", each.name, each.at[time],
                                                100 * share, judged, means[loop][time], means[1][time], 100 * off);
+          const bool equal_loops = judged > 100 && share >= 0.98 && std::abs(off) <= each.mean_bar;
           if (loop == 0) {
-            const bool equal_loops = judged > 100 && share >= 0.98 && std::abs(off) <= each.mean_bar;
-            Report(equal_loops != each.point_torch, (each.point_torch ? "fault caught: " : "") + text);
-          } else if (!each.point_torch) {
+            Report(equal_loops, text);
+          } else if (loop == 2) {
             std::printf("     (the second loop with other numbers: %s)\n", text.c_str());
+          } else {
+            Report(!equal_loops, std::format("fault \"{}\" caught: {}", (*each.faults)[loop - 3].first, text));
           }
         }
       }
@@ -888,22 +1039,9 @@ int main(int argc, char** argv) {
   }
 
   if (parts.find('5') != std::string::npos) {
-    // The shipped reader, `changes` made in its text (each once).
-    std::ifstream path_file(helper + "\\rt_sharc_path.hlsli", std::ios::binary);
-    std::string reader_text((std::istreambuf_iterator<char>(path_file)), std::istreambuf_iterator<char>());
-    std::erase(reader_text, '\r');
-    using Changes = std::vector<std::pair<std::string, std::string>>;
+    // The shipped reader, with `changes`.
     const auto reader_of = [&](const Changes& changes, bool wide) {
-      std::string text = reader_text;
-      for (const auto& [from, to] : changes) {
-        const size_t at = text.find(from);
-        if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail("not once in rt_sharc_path.hlsli: " + from);
-        text.replace(at, from.size(), to);
-      }
-      const std::string folder = std::format("{}\\reader_{}", scratch, variants++);
-      CreateDirectoryA(folder.c_str(), nullptr);
-      std::ofstream(folder + "\\rt_sharc_path.hlsli", std::ios::binary) << text;
-      CopyFileA((helper + "\\rt_path.hlsli").c_str(), (folder + "\\rt_path.hlsli").c_str(), FALSE);
+      const std::string folder = copy_of({{"rt_sharc_path.hlsli", changes}, {"rt_path.hlsli", {}}});
       CopyFileA((own + "\\reader.hlsl").c_str(), (folder + "\\reader.hlsl").c_str(), FALSE);
       return gpu.Compile(folder + "\\reader.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-I", own, "-D", "SHARC", "-D", "SHARC_QUERY=1"});
     };
@@ -914,7 +1052,7 @@ int main(int argc, char** argv) {
       }
       return triangles;
     }());
-    Cache far_cache(&gpu, &far_scene, false);
+    Cache far_cache(&gpu, &far_scene, DARK);
     constexpr uint32_t READ_WIDTH = 1920;
     constexpr uint32_t READ_HEIGHT = 1080;
     constexpr uint32_t PIXELS = READ_WIDTH * READ_HEIGHT;
@@ -1021,9 +1159,9 @@ int main(int argc, char** argv) {
     }
 
     // The update's own cache read by the shipped gate and lookup: own light 1, walls of 0.5: 1 + the voxels' later light arrives.
-    gpu::Pass wide_resolve = gpu.Compile(helper + "\\rt_sharc_resolve.hlsl", "main", {"-T", "cs_6_6", "-I", rtxdi, "-I", sharc_wide, "-D", "SHARC"});
+    gpu::Pass wide_resolve = resolve_of({}, true);
     gpu::Pass wide_update = update_of({}, REMIX.depth, true, true);
-    Cache wide_closed(&gpu, &closed_scene, false, true);
+    Cache wide_closed(&gpu, &closed_scene, DARK, true);
     wide_closed.Start(&wide_update, &wide_resolve, room_a, REMIX);
     settle(&wide_closed, REMIX.settle);
     const double later = Mean(wide_closed.Read());
@@ -1110,6 +1248,192 @@ int main(int argc, char** argv) {
         Report(inside && least >= 3 && most <= 15, text);
       }
     }
+    // The host's text: what it must say, and a fault each of which must be seen.
+    struct Rule {
+      const char* name;
+      std::string must;
+      std::string fault;
+    };
+    const std::string host = text_of(helper + "\\rt_d3d12.hpp");
+    const std::vector<Rule> rules = {
+        {"100 frames kept", "uint32_t sharc_frames = 100;", "uint32_t sharc_frames = 10;"},
+        {"a voxel goes after 64 frames", "uint32_t sharc_stale_frames = 64;", "uint32_t sharc_stale_frames = 32;"},
+        {"a path a 4 x 4 block", "uint32_t sharc_downscale = 4;", "uint32_t sharc_downscale = 5;"},
+        {"RTX Remix's forms", "uint32_t sharc_flags = 0;", "uint32_t sharc_flags = 1;"},
+        {"the limit at 100 means", "float sharc_too_bright = 100.f;", "float sharc_too_bright = 0.f;"},
+        {"RTX Remix's read gate", "float sharc_cone_voxels = 0.f;", "float sharc_cone_voxels = 3.5f;"},
+        {"the fixed point 1,000", "float sharc_radiance_scale = 1000.f;", "float sharc_radiance_scale = 100.f;"},
+        {"the resolve gets the last update's camera", "constants.sharc_last_camera = sharc_camera_.value_or(camera);", "constants.sharc_last_camera = camera;"},
+        {"which is set after the update alone", "            sharc_frame_ = frame;\n            sharc_camera_ = camera;\n          }\n        }\n", "            sharc_frame_ = frame;\n          }\n        }\n        sharc_camera_ = camera;\n"},
+        {"every number, depth, torch row and size empties the cache when it changes",
+         "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale,\n"
+         "                                    .frames = constants.sharc_frames,\n"
+         "                                    .stale_frames = constants.sharc_stale_frames,\n"
+         "                                    .downscale = constants.sharc_downscale,\n"
+         "                                    .flags = constants.sharc_flags,\n"
+         "                                    .too_bright = constants.sharc_too_bright,\n"
+         "                                    .radiance_scale = constants.sharc_radiance_scale,\n"
+         "                                    .depth_3 = sharc_depth_3,\n"
+         "                                    .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,\n"
+         "                                    .size = {width, height}};\n"
+         "            sharc && sharc_frame_ != frame && fill != sharc_fill_) {\n",
+         "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && sharc_frame_ != frame && fill != sharc_fill_) {\n"},
+        {"all of them compared", "bool operator==(const SharcFill&) const = default;", "bool operator==(const SharcFill& other) const { return scene_scale == other.scene_scale; }"},
+        {"a camera cut empties it", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n        ClearSharc();\n", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n"},
+        {"a new buffer starts empty", "sharc_buffers_[index].Get() != kept) {\n            ClearSharc();\n", "sharc_buffers_[index].Get() != kept) {\n"},
+        {"a new scene gives the buffers back", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n"},
+    };
+    const auto broken = [&](const std::string& text) {
+      std::string names;
+      for (const Rule& rule : rules) {
+        const size_t at = text.find(rule.must);
+        if (at == std::string::npos || text.find(rule.must, at + 1) != std::string::npos) names += std::format("{}{}", names.empty() ? "" : "; ", rule.name);
+      }
+      return names;
+    };
+    const std::string wrong_rules = broken(host);
+    Report(wrong_rules.empty(), std::format("the host's text keeps {} rules{}", rules.size(), wrong_rules.empty() ? "" : ", not: " + wrong_rules));
+    for (const Rule& rule : rules) {
+      std::string text = host;
+      if (const size_t at = text.find(rule.must); at != std::string::npos) text.replace(at, rule.must.size(), rule.fault);
+      Report(broken(text) == rule.name, std::format("fault in the host's text caught: not \"{}\"", rule.name));
+    }
+  }
+
+  if (parts.find('6') != std::string::npos) {
+    // Frames kept: the closed room at rest, its voxels' samples over one frame's: the 100 kept and the last.
+    gpu::Pass wide_update = update_of({}, REMIX.depth, true, true);
+    Cache wide_closed(&gpu, &closed_scene, DARK, true);
+    for (const bool fault : {false, true}) {
+      gpu::Pass kept = resolve_of(fault ? Changes{{"resolve.accumulationFrameNum = sharc_frames;", "resolve.accumulationFrameNum = 32u;"}} : Changes{}, true);
+      wide_closed.Start(&wide_update, &kept, room_a, REMIX);
+      settle(&wide_closed, 300);
+      const double all = Samples(wide_closed.Read());
+      double one = 0.0;
+      for (int step = 0; step < 4; ++step) {
+        wide_closed.Frame(frame++, false);
+        one += wide_closed.Handed().samples;
+      }
+      // The four frames lie on each other: 1 + 2 + 3 + 4 of them read.
+      const double frames = all / (one / 10.0);
+      Report((std::abs((frames / 101.0) - 1.0) <= 0.01) != fault, std::format("{}a voxel's samples are {:.2f} frames', known 101", fault ? "fault \"32 frames kept\" caught: " : "", frames));
+    }
+    // A voxel without samples stays 63 frames and goes with the 64th.
+    for (const bool fault : {false, true}) {
+      gpu::Pass stale = resolve_of(fault ? Changes{{"resolve.staleFrameNumMax = sharc_stale_frames;", "resolve.staleFrameNumMax = sharc_frames;"}} : Changes{}, false);
+      closed_cache.Start(&shipped, &stale, room_a, REMIX);
+      settle(&closed_cache, 20);
+      const size_t filled = closed_cache.Read().size();
+      for (int step = 0; step < 63; ++step) closed_cache.Frame(frame++, true, false);
+      const size_t before = closed_cache.Read().size();
+      closed_cache.Frame(frame++, true, false);
+      const size_t after = closed_cache.Read().size();
+      Report((static_cast<double>(before) >= 0.99 * static_cast<double>(filled) && after == 0) != fault,
+             std::format("{}of {} voxels {} are there after 63 frames without samples, {} after 64", fault ? "fault \"gone after the frames kept\" caught: " : "", filled, before, after));
+    }
+    // The camera moves 2 m: the wall before it is a level finer, its new voxels take over the light of the coarser ones they lie in.
+    for (const bool fault : {false, true}) {
+      gpu::Pass moved = resolve_of(fault ? Changes{{"resolve.cameraPositionPrev = sharc_last_camera;", "resolve.cameraPositionPrev = Camera();"}} : Changes{}, false);
+      closed_cache.Show({});
+      closed_cache.Start(&shipped, &moved, room_a, REMIX);
+      settle(&closed_cache, 60);
+      const Voxels old = closed_cache.Read();
+      closed_cache.Show({.camera = {0.f, 0.f, 2.f}});
+      closed_cache.Start(&shipped, &moved, room_a, REMIX);
+      closed_cache.Frame(frame++);
+      size_t finer = 0;
+      size_t taken = 0;
+      for (const auto& [key, voxel] : closed_cache.Read()) {
+        if (PlaceOf(key).level != 1 || old.contains(key)) continue;
+        const auto parent = old.find(ParentOf(key));
+        if (parent == old.end()) continue;
+        ++finer;
+        taken += (voxel.samples >= 0.9 * parent->second.samples) ? 1 : 0;
+      }
+      const double share = static_cast<double>(taken) / static_cast<double>(std::max<size_t>(finer, 1));
+      Report((finer > 1000 && share >= 0.99) != fault, std::format("{}after a move {:.2f} % of {} finer voxels start with their coarser one's samples", fault ? "fault \"the last camera is this frame's\" caught: " : "", 100 * share, finer));
+    }
+    // A turned, moved camera with an off-axis lens, another picture size and the shipped scene scale: the first frame after a clear
+    // stores 5 samples a path, one of each on the wall the picture shows, 4 of each evenly on all of it.
+    const Picture turned = {.width = 2227, .height = 1253, .scale = 50.f, .camera = {1.2f, -0.8f, 1.5f}, .last_camera = {1.2f, -0.8f, 1.5f}, .ahead = Sized({0.5f, 0.35f, 0.8f}, 1.f), .shift = {0.2f, -0.3f}};
+    const auto shown = [&](const Vector& middle, double size) {
+      const Vector way = Minus(middle, turned.camera);
+      const double depth = Dot(way, turned.ahead);
+      const double margin = 0.87 * size;
+      return depth > margin && std::abs(Dot(way, turned.Right()) + (turned.shift[0] * LENS_X * depth)) <= (LENS_X * depth) + (3 * margin)
+             && std::abs(Dot(way, turned.Up()) + (turned.shift[1] * LENS_Y * depth)) <= (LENS_Y * depth) + (3 * margin);
+    };
+    std::vector<double> areas;
+    for (const Triangle& triangle : closed.triangles) areas.push_back(Area(triangle));
+    std::mt19937 random(11);
+    std::discrete_distribution<size_t> pick(areas.begin(), areas.end());
+    std::uniform_real_distribution<float> even(0.f, 1.f);
+    constexpr int POINTS = 1000000;
+    int seen = 0;
+    for (int index = 0; index < POINTS; ++index) {
+      const auto& [a, b, c] = closed.triangles[pick(random)];
+      float u = even(random);
+      float v = even(random);
+      if (u + v > 1.f) {
+        u = 1.f - u;
+        v = 1.f - v;
+      }
+      Vector point = {};
+      for (size_t axis = 0; axis < 3; ++axis) point[axis] = a[axis] + ((b[axis] - a[axis]) * u) + ((c[axis] - a[axis]) * v);
+      const Place place = PlaceOf(point, turned.camera, turned.scale);
+      seen += shown(place.Middle(turned.scale), place.Size(turned.scale)) ? 1 : 0;
+    }
+    const double known = 1.0 + (4.0 * seen / POINTS);
+    const uint32_t blocks = ((turned.width + 3) / 4) * ((turned.height + 3) / 4);
+    struct Looked {
+      const char* fault;  // null: none
+      Changes changes;    // in rt_sharc_update.hlsli
+      Files more;
+      int fails;          // the line that must: 0 the paths, 1 the picture's part, 2 the voxels' places
+    };
+    const std::vector<Looked> looks = {
+        {nullptr, {}, {}, -1},
+        {"start pixels past the picture's edge", {{"(size / ceil(size / sharc_downscale))", "float(sharc_downscale)"}}, {}, 0},
+        {"the picture upside down", {{"* 2.f - 1.f) * float2(1.f, -1.f);", "* 2.f - 1.f) * float2(1.f, 1.f);"}}, {}, 1},
+        {"the paths start at the world's origin", {{"  float3 origin = camera;\n", "  float3 origin = 0.f;\n"}}, {}, 1},
+        {"voxels at a scale of 35", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"sceneScale = sharc_scene_scale;", "sceneScale = 35.f;"}}}}, 2},
+        {"levels around the world's origin", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"cameraPosition = Camera();", "cameraPosition = 0.f;"}}}}, 2},
+    };
+    closed_cache.Show(turned);
+    for (const Looked& look : looks) {
+      gpu::Pass update = update_of(look.changes, REMIX.depth, true, false, look.more);
+      gpu::Pass resolved = resolve_of({}, false, look.more);
+      closed_cache.Start(&update, &resolved, room_a, REMIX);
+      double samples = 0.0;
+      double in_picture = 0.0;
+      double in_place = 0.0;
+      for (uint32_t step = 0; step < 8; ++step) {
+        closed_cache.Clear();
+        closed_cache.Frame(step);
+        for (const auto& [key, voxel] : closed_cache.Read()) {
+          const Place place = PlaceOf(key);
+          const double size = place.Size(turned.scale);
+          const Vector middle = place.Middle(turned.scale);
+          const double distance = Far(middle, turned.camera);
+          samples += voxel.samples;
+          if (shown(middle, size)) in_picture += voxel.samples;
+          if (std::abs(Far(middle, {}) - RADIUS) <= 0.9 * size && place.level >= LevelAt(distance - (0.9 * size)) && place.level <= LevelAt(distance + (0.9 * size))) in_place += voxel.samples;
+        }
+      }
+      const double paths = 8.0 * blocks;
+      const std::array<std::pair<bool, std::string>, 3> lines = {{
+          {samples == 5 * paths, std::format("{:.0f} samples of {:.0f} paths of 5 hits", samples, paths)},
+          {std::abs((in_picture / paths / known) - 1.0) <= 0.02, std::format("{:.4f} samples a path on the wall the picture shows, known {:.4f}", in_picture / paths, known)},
+          {in_place >= 0.9999 * samples, std::format("{:.3f} % of the samples in voxels on the wall, of their distance's level", 100 * in_place / std::max(samples, 1.0))},
+      }};
+      if (look.fault == nullptr) {
+        for (const auto& [right, text] : lines) Report(right, "a turned camera, 2227 x 1253, scale 50: " + text);
+      } else {
+        Report(!lines[look.fails].first, std::format("fault \"{}\" caught: {}", look.fault, lines[look.fails].second));
+      }
+    }
+    closed_cache.Show({});
+    std::printf("[%.1f s]\n", seconds());
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
   return (failures == 0) ? 0 : 1;

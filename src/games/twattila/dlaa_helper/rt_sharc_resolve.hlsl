@@ -25,5 +25,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   resolve.responsiveFrameNum = sharc_frames;  // read with responsive lighting only (off)
   resolve.staleFrameNumMax = sharc_stale_frames;
   resolve.frameIndex = frame;
+#if defined(CONTROL_SHARC_COUNTS)
+  if (id.x >= SHARC_COUNTS && id.x < SHARC_COUNTS + 4u) return;
+  const uint4 sums = sharc_accumulated[id.x].data;
+  InterlockedMax(sharc_keys[SHARC_COUNTS + 2u], uint64_t(max(sums.x, max(sums.y, sums.z))));
+  InterlockedMax(sharc_keys[SHARC_COUNTS + 3u], uint64_t(sums.w));
+#endif
   SharcResolveEntry(id.x, Sharc(), resolve);
 }

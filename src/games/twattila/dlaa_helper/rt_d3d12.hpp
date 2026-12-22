@@ -7675,17 +7675,24 @@ class RtScene12 {
             }
             std::string level_counts;
             for (const uint32_t count : levels) level_counts += std::format("{}{}", level_counts.empty() ? "" : ",", count);
+            std::string last_keys;  // what the shaders' test counts stand in (rt_sharc.hlsli CONTROL_SHARC_COUNTS, _INDEX_LIMIT)
+            for (uint32_t slot = SHARC_ENTRIES - 5; slot < SHARC_ENTRIES; ++slot) {
+              uint64_t key = 0;
+              std::memcpy(&key, bytes + (slot * SHARC_STRIDES[0]), sizeof(key));
+              last_keys += std::format("{}{}", last_keys.empty() ? "" : " ", key);
+            }
             const uint32_t in_window = static_cast<uint32_t>(entries.size()) - outside_window;
             slow_report_ += std::format("{}[TW ray tracing] sharc: frame {} filled {} / {}, full windows {} ({:.4f} % of {} probe starts), keys {:016x}, light {:016x}, {}, nonzero bytes {}, sentinel words {}"
                                         ", offsets 0 / 1 / 2-3 / 4-7 / 8-15 {} / {} / {} / {} / {} (mean {:.4f}, outside the window {}), longest run {}, levels 1-{}+ {}, churn {}, camera {}, responsive keys {}"
-                                        ", reset {}, targets {}",
+                                        ", reset {}, targets {}, last five keys {}",
                                         slow_report_.empty() ? "" : "\n", ready->copied_frame, entries.size(), SHARC_ENTRIES, full_windows,
                                         100.0 * full_windows / probe_starts, probe_starts, keys_digest, light_digest,
                                         (ready->copied_before ? "before its update" : "after its resolve"), nonzero_bytes, sentinel_words, offsets[0], offsets[1],
                                         offsets[2], offsets[3], offsets[4], ((in_window != 0) ? (static_cast<double>(offset_sum) / in_window) : 0.0), outside_window,
                                         longest_run, SHARC_CENSUS_LEVELS, level_counts, churn,
                                         (ready->camera_speed ? std::format("{:.3f} m a frame", *ready->camera_speed) : std::string("unknown")), responsive,
-                                        (ready->reset_frame ? std::format("frame {}", *ready->reset_frame) : std::string("none")), ready->targets);
+                                        (ready->reset_frame ? std::format("frame {}", *ready->reset_frame) : std::string("none")), ready->targets,
+                                        last_keys);
           } else {
             slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: the census's read-back could not be mapped (0x{:08X})",
                                         slow_report_.empty() ? "" : "\n", ready->copied_frame, static_cast<uint32_t>(mapped_result));
