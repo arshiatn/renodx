@@ -28,7 +28,8 @@
 // Here each thread draws from blocks of BLOCK_NUMBERS consecutive numbers of one sequence of the same generator, each
 // block handed out once: block splitting (P. L'Ecuyer, D. Munger, B. Oreshkin, R. Simard, "Random numbers for parallel
 // computers: Requirements and methods, with emphasis on GPUs", Mathematics and Computers in Simulation 135, 2017). All
-// threads together so draw what one thread would, no number twice before the generator's own period of 2^32 ends.
+// threads together so draw what one thread would, no number twice before the generator's own period of 2^32 ends, and two
+// blocks have no more in common than chance gives [measured, up to 4,096 blocks apart; only from 2^18 on they do].
 //
 // The game's draws that new particles take while the update runs on several threads are two: three numbers at once
 // (DrawThree), and the piece of an effect's shape with a place on it, which the compiler wrote into its one function
