@@ -64,8 +64,9 @@
 //     sign-blind test, margins -1e-3 and -0.25, every block skipped. The *_steps shaders (below 100%) take neither skip
 //     (run.ps1: their bytes 50ba8be34's), so its render scales below 100% march the 1920-tier plain shaders' module form.
 // 15. Resolution (Experimental; sss_e2's case 12): at Full every output as 50ba8be34's (the atn-mods tip before the row;
-//     run.ps1 builds these tests on its header, SSS_ROW_BEFORE, whose --resolution-dump writes them), as case 1; 3/4, 1/2
-//     and 1/4 against Full, their pictures side by side in the build folder (TestResolution).
+//     run.ps1 builds these tests on its header, SSS_ROW_BEFORE, whose --resolution-dump writes them), as case 1, but
+//     Softer's output in its PCSS form: other (FullOutput::pcss); 3/4, 1/2 and 1/4 against Full, their pictures side by
+//     side in the build folder (TestResolution).
 // 16. One writer a pixel (R-621; --gpu-cases: the hardware GPU at 3840 x 2160, amd64): no pixel written twice by
 //     one dispatch but within 137 px of the light's point, no holes against Bend's every-writer build, the outputs the
 //     same in 8 runs; CONTROLS (must fail): every writer's build, two mutants (TestOneWriter). The pinned comparisons of
@@ -2134,12 +2135,62 @@ static SkipOutputs RunSkipCase(const SkipCase& skip_case, const BendPasses& pass
   return outputs;
 }
 
+// The PCSS soft form's reach probe (run.ps1: e2_cso\sss_soft_reach.cso; an add-on that embeds sss_soft_pcss), loaded by
+// TestBlockSkip.
+static ComPtr<ID3D11ComputeShader> soft_reach;
+#ifdef SSS_ROW_BEFORE
+constexpr bool SOFT_READS_SUN = false;  // 50ba8be34's header: its soft pass reads no sun
+#else
+constexpr bool SOFT_READS_SUN = sss::SOFT_READS_SUN;
+#endif
+
+// Under Softer Away from the Caster in the PCSS form: the pixels whose soft taps read a pixel whose penumbra or occlusion
+// varied. Its taps lie in the light's view on the receiver's plane, stretched up to the screen's edge on receivers grazed
+// by the sun, so no box bounds them: the pass's own steps (the reach probe: the shipped pass reading a mark beside each
+// read) on the module's inputs as the last run left them (outside the varied pixels the same in every run) and `frame`'s
+// camera and sun, as Compute binds them.
+static std::vector<uint8_t> SoftReach(const Frame& frame, std::span<const uint8_t> occlusion, std::span<const uint8_t> penumbra) {
+  auto& objects = sss::internal::runtime.objects;
+  std::vector<uint32_t> marks(occlusion.size());
+  for (size_t pixel = 0; pixel < marks.size(); ++pixel) {
+    marks[pixel] = ((pixel < penumbra.size() && penumbra[pixel] != 0) ? 1u : 0u) | ((occlusion[pixel] != 0) ? 2u : 0u);
+  }
+  const UINT width = frame.camera.width;
+  const auto height = static_cast<UINT>(marks.size() / width);
+  D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT,
+                               .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = marks.data(), .SysMemPitch = width * 4};
+  ComPtr<ID3D11Texture2D> marked;
+  ComPtr<ID3D11Texture2D> found;
+  ComPtr<ID3D11ShaderResourceView> marked_view;
+  ComPtr<ID3D11UnorderedAccessView> found_view;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &initial, marked.GetAddressOf())));
+  desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, found.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(marked.Get(), nullptr, marked_view.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(found.Get(), nullptr, found_view.GetAddressOf())));
+  // A texture made without data holds undefined values; the probe writes only the rendered part (pcss2 N3).
+  constexpr std::array<UINT, 4> ZERO = {};
+  context->ClearUnorderedAccessViewUint(found_view.Get(), ZERO.data());
+  sss::internal::ComputeState::Bind(context.Get(), soft_reach.Get(),
+                                    {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra_srv.Get(), objects.parameters_srv.Get(),
+                                     nullptr, marked_view.Get()},
+                                    {nullptr, found_view.Get()},
+                                    {frame.camera_constants.Get(), frame.lighting.Get(), objects.settings.Get(), nullptr, objects.extended_settings.Get()});
+  context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+  sss::internal::ComputeState::Bind(context.Get(), nullptr, {}, {}, {});
+  const std::vector<uint32_t> bits = ReadView<uint32_t>(found_view.Get());
+  std::vector<uint8_t> reached(bits.size());
+  std::ranges::transform(bits, reached.begin(), [](uint32_t bit) { return uint8_t{bit != 0}; });
+  return reached;
+}
+
 // `ours` against `theirs` on a frame, RUNS times each in turns: every output (CompareRuns: more than 10 stable pixels
 // not 0); `same` false: the occlusion must differ. `twice`: the pixels the sun's march wrote more than once a frame (the
 // writes builds'), where alone the occlusion, the penumbra and the filter may vary or be apart; the smoothed occlusion
-// only within its reach (sss_blur's taps Softness apart, sss_soft's search and disc within the larger of Softness and the
-// penumbra's most) of a pixel whose occlusion or penumbra varied. The lights' bits (InterlockedAnd only clears them, in
-// any order): the same in every run.
+// only within its reach of a pixel whose occlusion or penumbra varied: sss_blur's taps Softness apart, sss_soft's search
+// and disc within the larger of Softness and the penumbra's most (the form before), the PCSS form's own taps (SoftReach).
+// The lights' bits (InterlockedAnd only clears them, in any order): the same in every run.
 static void CompareSkipCase(const SkipCase& skip_case, const BendPasses& ours, const BendPasses& theirs, const char* against, bool same = true,
                             std::span<const uint8_t> twice = {}) {
   std::array<std::vector<SkipOutputs>, 2> sides;
@@ -2155,9 +2206,14 @@ static void CompareSkipCase(const SkipCase& skip_case, const BendPasses& ours, c
   };
   std::vector<uint8_t> varied = compare("occlusion", &SkipOutputs::occlusion, twice);
   if (!same) return;
+  const std::vector<uint8_t> occlusion_varied = varied;
   const std::vector<uint8_t> penumbra = compare("penumbra", &SkipOutputs::penumbra, twice);
   for (size_t pixel = 0; pixel < penumbra.size(); ++pixel) varied[pixel] |= penumbra[pixel];
-  if (!sides[0][0].smoothed.empty()) {
+  if (!sides[0][0].smoothed.empty() && SOFT_READS_SUN && skip_case.settings.sun_disk > 0.f) {
+    const std::vector<uint8_t> near_varied = SoftReach(*skip_case.frame, occlusion_varied, penumbra);
+    std::printf("   %s: the PCSS soft taps of %td pixels read one that varied\n", skip_case.name.c_str(), std::ranges::count(near_varied, uint8_t{1}));
+    compare("smoothed", &SkipOutputs::smoothed, near_varied);
+  } else if (!sides[0][0].smoothed.empty()) {
     const int width = static_cast<int>(skip_case.frame->camera.width);
     const int height = static_cast<int>(varied.size()) / width;
     const auto render_height = static_cast<float>((skip_case.render_height != 0) ? skip_case.render_height : skip_case.frame->camera.height);
@@ -2396,6 +2452,9 @@ static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
                       && embedded(__sss_bend_extended_auto_find, "new_sss_bend_extended_auto_find.cso");
   std::printf("   the module's embedded Bend passes this tree's: %s\n", embeds ? "yes" : "NO (rebuild twattila-shaders)");
   CHECK(embeds);
+  if (SOFT_READS_SUN) {
+    soft_reach = LoadCso((folder / "sss_soft_reach.cso").string());
+  }
   const BendPasses fresh = LoadBendPasses(folder, "new_");
   const BendPasses old = LoadBendPasses(folder, warp ? "old_" : "ref_");
   const BendPasses counted = LoadBendPasses(folder, "count_");
@@ -2829,17 +2888,19 @@ static void TestBlockSkipShogun2(const std::string& before_folder, D3D_DRIVER_TY
 }
 
 // Case 15's outputs at Full, each RACY_RUNS times: FullOutputs' order; `texel` its texels' bytes (0: a buffer, the same
-// bytes in every run).
+// bytes in every run); `pcss` Softer Away from the Caster's soft pass writes it: in its PCSS form (SOFT_READS_SUN) it must
+// differ from 50ba8be34's, whose header runs the form before (tw_sss_pcss judges the PCSS form against its truth).
 struct FullOutput {
   const char* name;
   size_t texel;
+  bool pcss = false;
 };
 static constexpr std::array<FullOutput, 9> FULL_OUTPUTS = {{
     {"rows off: the occlusion", 1},
     {"rows off: sss_setup's parameters", 0},
     {"rows off: sss_setup's arguments", 0},
     {"Softness 2 px: the softened occlusion", 1},
-    {"banner, Light Through Banners + Coloured Shadows + Softer: the softened occlusion", 1},
+    {"banner, Light Through Banners + Coloured Shadows + Softer: the softened occlusion", 1, true},
     {"banner: the occlusion", 1},
     {"banner: the penumbra", 2},
     {"banner: the filter", 4},
@@ -2904,7 +2965,7 @@ static void WriteStrip(const std::filesystem::path& path, UINT width, UINT heigh
 }
 
 // 15. Resolution (Experimental): at Full the module's outputs (FullOutputs) as 50ba8be34's (the atn-mods tip before the row:
-//     run.ps1's build of these tests on its header dumped them); 3/4, 1/2 and 1/4 against Full: the march's size the
+//     run.ps1's build of these tests on its header dumped them; Softer's in its PCSS form other); 3/4, 1/2 and 1/4 against Full: the march's size the
 //     render's share rounded up and its samples that share, ground pixels wrong against the reference (under Full's
 //     + 25%), the banner's filter (no red, green over 0.5) and its occlusion (Full's within 25%), the penumbra in render
 //     pixels (Full's within 30%: median), the torches' bits Full's (their march stays there), Debug View 2's dispatch list
@@ -2938,7 +2999,7 @@ static void TestResolution(const std::string& before_folder) {
         std::memcpy(texels.data(), kept.data(), kept.size());
       }
     }
-    CompareRuns(FULL_OUTPUTS[index].name, sides[0], sides[1], true, half, 100, {}, 1.0 / 250);
+    CompareRuns(FULL_OUTPUTS[index].name, sides[0], sides[1], !(SOFT_READS_SUN && FULL_OUTPUTS[index].pcss), half, 100, {}, 1.0 / 250);
   };
   std::printf("   Full against 50ba8be34's:\n");
   for (size_t index = 0; index < FULL_OUTPUTS.size(); ++index) {

@@ -35,7 +35,9 @@ cbuffer Settings : register(b0) {
   float sun_cone;     // tan of the sun's angular radius for soft shadows (0: hard)
   uint shadow_rays;   // rays a pixel toward the sun and each light (v18; Ray Tracing at Output Resolution)
   float light_size;   // the local lights' radius in metres for soft shadows under Ray Reconstruction (v18; 0: hard)
-  float grass_shadow_range;  // Grass Shadow Range (v18): rays from pixels farther (view depth, metres) pass grass; 0: none
+  // Grass Shadow Range (v18): rays from pixels farther (view depth, metres) pass grass; 0: none. A Light Bounce's or
+  // reflections' request, which reads no such range: ReblurHitDistanceParameters' A.
+  float grass_shadow_range;
   uint light_tile_row;       // the light mask's tiles' first row (v31, rt_lights; 0: none)
 #if defined(NOISE_SEED_TERM)
   uint noise_seed;  // a harness seed (lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED; 0: the game's noise): InterleavedGradientNoise's term
@@ -85,15 +87,27 @@ static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
 static const uint GRASS_BLOCKER_FIRST = 134217728u;
 // REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [OFFICIAL: NRD
 // Include/NRDSettings.h:221-231]: both ends of the pair must equal them, this constant (the Light Bounce's writers'
-// clamp, the NRD front's decode) and rt_d3d12.hpp's `ReblurSettings reblur = {}`; a non-default REBLUR setting would
-// split the writers' clamp from REBLUR's decode (D-25).
+// clamp) and rt_d3d12.hpp's REBLUR settings (nrd_d3d12.hpp NrdRadianceSettings); another value at one end would split the
+// writers' clamp from REBLUR's decode (D-25).
 static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
+// The same with A, 3 m, in world units as a Light Bounce's or reflections' request brings it: the campaign's unit is 25 m
+// [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"; NRD-Sample NRDSample.cpp:3759,
+// hitDistScale x meterToUnitsMultiplier]. 0: a host that brings none, whose REBLUR has the 3 units above.
+static float3 ReblurHitDistanceParameters() {
+  return float3((grass_shadow_range > 0.f) ? grass_shadow_range : REBLUR_HIT_DISTANCE_PARAMETERS.x, REBLUR_HIT_DISTANCE_PARAMETERS.yz);
+}
 // REBLUR's hit distance normalization at roughness 1 (A + |viewZ| B; C drops out there) [OFFICIAL: NRD
 // NRD.hlsli:588-602], at `position` seen through `view_row` (the caller's camera row 3: viewZ). Static: a library
 // (rt_path_ser.lib_6_9) emits its external functions unused too, which moved its bytes in builds without the clamp.
 static float ReblurHitNormalization(float3 position, float4 view_row) {
   return REBLUR_HIT_DISTANCE_PARAMETERS.x
          + abs(dot(float4(position, 1.f), view_row)) * REBLUR_HIT_DISTANCE_PARAMETERS.y;
+}
+// The same with the request's own A: the paths' NRD builds (rt_path.hlsli NRD_HIT_CLAMP). rt_bounce.cs_6_5.hlsl keeps the
+// one above, whose code runs under Ray Reconstruction too: on the campaign its clamp ends at 3 units, not 3 m.
+static float ReblurRequestHitNormalization(float3 position, float4 view_row) {
+  const float3 parameters = ReblurHitDistanceParameters();
+  return parameters.x + abs(dot(float4(position, 1.f), view_row)) * parameters.y;
 }
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
