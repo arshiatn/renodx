@@ -1,0 +1,44 @@
+# The hit materials' textures (R-2386 S3; src/games/twattila: hit_textures.h, hit_texture_pages.hpp, dlaa_helper/rt_hit_textures.hpp)
+# between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card.
+# -Step build: shaders and exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the cells, under a
+# shared ticket of tools/tw's GPU lock. -Cells: names, comma-separated (default: every cell and planted fault but the 4 GiB one).
+param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [int]$LimitSeconds = 60)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$out = [IO.Path]::GetFullPath($OutDir)
+New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
+if ($Step -eq 'build') {
+  $ErrorActionPreference = 'Continue'
+  Remove-Item "$out\embed\shaders.h" -ErrorAction SilentlyContinue
+  foreach ($name in 'hit_texture_decode', 'hit_texture_decode_array', 'hit_texture_hash', 'hit_texture_hash_unorm') {
+    & "$root\bin\fxc.exe" /nologo /T cs_5_0 /E main /O3 /WX /Qstrip_reflect /Fh "$out\embed\$name.h" /Vn "__$name" "$root\src\games\twattila\$name.cs_5_0.hlsl" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: $name" }
+    Add-Content -Encoding ascii "$out\embed\shaders.h" "#include `"./$name.h`""
+  }
+  & "$root\bin\dxc.exe" -nologo -T cs_6_5 -E main -O3 -WX -Fh "$out\trace.h" -Vn TRACE_SHADER "$PSScriptRoot\trace.hlsl"
+  if ($LASTEXITCODE -ne 0) { throw 'dxc failed: trace.hlsl' }
+  $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $out
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I $root /I $out /I "$root\external\reshade" /I "$root\external\reshade\include" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "$root\src\games\twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" /Fe:hit_textures.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
+  Copy-Item -Force "$out\hit_textures.exe" "$out\renodx-tw-dlaa64.exe"  # the bridge starts its helper by this name beside itself
+  exit 0
+}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1')
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_hit_textures' -Kind shared -SettleS 0 -NeedVramGb $NeedVramGb -NeedRamGb 3
+$failed = 0
+try {
+  Set-Location -LiteralPath $out
+  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list })) {
+    $process = Start-Process -FilePath "$out\hit_textures.exe" -ArgumentList $cell -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
+    $null = $process.Handle
+    if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; continue }
+    Get-Content "$out\$($cell -replace ':', '_').txt"
+    if ($process.ExitCode -ne 0) { ++$failed; Get-Content "$out\$($cell -replace ':', '_').err.txt" }
+  }
+} finally {
+  Exit-GpuLock -Record $record
+}
+"$failed cell(s) failed"
+exit $failed
