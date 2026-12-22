@@ -183,26 +183,29 @@ inline std::string_view UploadPathName(UploadPath path) {
   return "unknown";
 }
 
+// Keeps the pre-6.8 heap names so the devkit MCP output stays stable.
 inline std::string_view MemoryHeapName(reshade::api::memory_heap heap) {
   switch (heap) {
     case reshade::api::memory_heap::unknown:
       return "unknown";
-    case reshade::api::memory_heap::gpu_only:
+    case reshade::api::memory_heap::default_:
       return "gpu_only";
-    case reshade::api::memory_heap::cpu_to_gpu:
+    case reshade::api::memory_heap::upload:
       return "cpu_to_gpu";
-    case reshade::api::memory_heap::gpu_to_cpu:
+    case reshade::api::memory_heap::readback:
       return "gpu_to_cpu";
-    case reshade::api::memory_heap::cpu_only:
+    case reshade::api::memory_heap::scratch:
       return "cpu_only";
     case reshade::api::memory_heap::custom:
       return "custom";
+    case reshade::api::memory_heap::gpu_upload:
+      return "gpu_upload";
   }
   return "unknown";
 }
 
 inline bool IsUploadHeap(reshade::api::memory_heap heap) {
-  return heap == reshade::api::memory_heap::cpu_to_gpu;
+  return heap == reshade::api::memory_heap::upload;
 }
 
 inline bool IsTextureUploadCandidate(const reshade::api::resource_desc& desc) {

@@ -757,8 +757,9 @@ static ProxySharedResourcePair GetProxySharedResourcePair(
       static_cast<uint32_t>(new_desc.usage)
       | static_cast<uint32_t>(reshade::api::resource_usage::copy_source
                               | reshade::api::resource_usage::copy_dest));
-  if (new_desc.heap == reshade::api::memory_heap::custom) {
-    new_desc.heap = reshade::api::memory_heap::gpu_only;
+  if (new_desc.heap == reshade::api::memory_heap::custom
+      || new_desc.heap == reshade::api::memory_heap::gpu_upload) {
+    new_desc.heap = reshade::api::memory_heap::default_;
   }
   if (new_desc.type == reshade::api::resource_type::surface) {
     new_desc.type = reshade::api::resource_type::texture_2d;
@@ -922,7 +923,7 @@ static void OnPresentForProxyDevice(reshade::api::device* device, reshade::api::
           .width = proxy_temp_desc.texture.width,
           .height = proxy_temp_desc.texture.height,
           .format = proxy_temp_desc.texture.format};
-      new_desc.heap = reshade::api::memory_heap::gpu_only;
+      new_desc.heap = reshade::api::memory_heap::default_;
       new_desc.usage = reshade::api::resource_usage::copy_dest | reshade::api::resource_usage::shader_resource;
       if (!device->create_resource(new_desc, nullptr, reshade::api::resource_usage::general, &proxy_device_resource)) {
         std::stringstream s;

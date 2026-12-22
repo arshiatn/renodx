@@ -1,5 +1,7 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
+
 ### AO under Ray Reconstruction removed (2026-12-18; built only, not run in game)
 
 - Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light

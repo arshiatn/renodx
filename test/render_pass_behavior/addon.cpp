@@ -115,7 +115,7 @@ bool CreateSource(
       1u,
       reshade::api::format::r8g8b8a8_unorm,
       1u,
-      reshade::api::memory_heap::gpu_only,
+      reshade::api::memory_heap::default_,
       reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::copy_dest);
   if (!device->create_resource(
           resource_desc,
@@ -277,7 +277,7 @@ void OnPresent(
                                  && device->create_resource(
                                      reshade::api::resource_desc(
                                          static_cast<uint64_t>(READBACK_ROW_PITCH) * HEIGHT,
-                                         reshade::api::memory_heap::gpu_to_cpu,
+                                         reshade::api::memory_heap::readback,
                                          reshade::api::resource_usage::copy_dest),
                                      nullptr,
                                      reshade::api::resource_usage::copy_dest,

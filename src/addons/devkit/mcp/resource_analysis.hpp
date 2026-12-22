@@ -698,7 +698,7 @@ inline void EncodePreviewPixel(
               1,
               intermediate_format,
               1,
-              reshade::api::memory_heap::gpu_to_cpu,
+              reshade::api::memory_heap::readback,
               reshade::api::resource_usage::copy_dest),
           nullptr,
           reshade::api::resource_usage::copy_dest,

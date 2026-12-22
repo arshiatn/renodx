@@ -777,7 +777,7 @@ int main() {
                                     .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
     if (SUCCEEDED(device->CreateBuffer(&desc, nullptr, made_buffer.GetAddressOf()))) {
       Invoke<api_event::init_resource>(static_cast<reshade::api::device*>(&mock_device),
-                                       reshade::api::resource_desc(512, reshade::api::memory_heap::cpu_to_gpu, reshade::api::resource_usage::constant_buffer),
+                                       reshade::api::resource_desc(512, reshade::api::memory_heap::upload, reshade::api::resource_usage::constant_buffer),
                                        static_cast<const reshade::api::subresource_data*>(nullptr), reshade::api::resource_usage::general,
                                        Handle(made_buffer.Get()));
     }
@@ -785,7 +785,7 @@ int main() {
   }).join();
   CHECK(made_buffer);
   Invoke<api_event::init_resource>(static_cast<reshade::api::device*>(&mock_device),
-                                   reshade::api::resource_desc(64, 32, 1, 1, reshade::api::format::r8g8b8a8_unorm, 1, reshade::api::memory_heap::gpu_only,
+                                   reshade::api::resource_desc(64, 32, 1, 1, reshade::api::format::r8g8b8a8_unorm, 1, reshade::api::memory_heap::default_,
                                                                reshade::api::resource_usage::shader_resource),
                                    static_cast<const reshade::api::subresource_data*>(nullptr), reshade::api::resource_usage::general, Handle(texture.Get()));
   // Its two contents, hashed here as the hooks do (FNV-1a over 8-byte words).

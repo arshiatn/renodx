@@ -59,7 +59,7 @@ static reshade::api::resource Handle(ID3D11Buffer* buffer) {
 static void Announce(ID3D11Buffer* buffer) {
   D3D11_BUFFER_DESC native = {};
   buffer->GetDesc(&native);
-  reshade::api::resource_desc desc(native.ByteWidth, reshade::api::memory_heap::cpu_to_gpu,
+  reshade::api::resource_desc desc(native.ByteWidth, reshade::api::memory_heap::upload,
                                    ((native.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0) ? reshade::api::resource_usage::constant_buffer
                                                                                          : reshade::api::resource_usage::vertex_buffer);
   gi::OnInitResource(nullptr, desc, nullptr, reshade::api::resource_usage::undefined, Handle(buffer));
