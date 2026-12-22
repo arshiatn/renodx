@@ -9,7 +9,7 @@
 // normals: every code, the axes, random ones: AMD's encoder's bits; AMD's decoder back.
 // guides: roughness (G-buffer's and lobes'), albedos. signals: distances, light, occlusion. extremes: bad values in each input.
 // scene: depth, motion, AMD's position from the host's matrices, last frame's depth, the jitter; the host's own faults must
-// fail there (CONTROL lines); small: its short form, the mutants'. campaign: the same picture in units of 25 m. smoke, reflect, finish, check: their rows' names.
+// fail there (CONTROL lines); AMD's view along -z; small: its short form, the mutants'. campaign: the same picture in units of 25 m. smoke, reflect, finish, check: their rows' names.
 // mutants: planted faults in the shaders, each caught by the row it names. recording <file>: scene's rows on a recorded frame (recording.py writes the file).
 // usage: tests.exe <repository> <dxc folder> <AMD's shader folder> [groups, comma separated | all] [recording file]...
 // Exit code 1: a row failed ("FAIL <row>: ...").
@@ -876,10 +876,13 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
   }
 }
 
-// The kit's own DenoisingPrepare.cs.hlsl, whole: its linear depth out of the game's depth buffer and our projection.
-void RunAmdPrepare(Suite& suite, const View& view) {
+// The kit's own DenoisingPrepare.cs.hlsl, whole: its linear depth out of the game's depth buffer and our projection. `down_z`:
+// the host's view_down_z, the projection's third row turned.
+void RunAmdPrepare(Suite& suite, const View& view, bool down_z) {
   const Inputs inputs = InputsOf(view, TRACE, 1);
-  const Packed packed = suite.Pack(suite.pack[TRACE], TRACE, inputs, ConstantsOf(view, inputs, TRACE));
+  RrgConstants sent = ConstantsOf(view, inputs, TRACE);
+  sent.flags |= (down_z ? RRG_VIEW_DOWN_Z : 0u);
+  const Packed packed = suite.Pack(suite.pack[TRACE], TRACE, inputs, sent);
   std::vector<float> drawn(inputs.Pixels(), 1.f);
   for (size_t index = 0; index < drawn.size(); ++index) {
     if (!(view.positions[index][3] > 0.f)) continue;
@@ -892,7 +895,9 @@ void RunAmdPrepare(Suite& suite, const View& view) {
   std::memset(static_cast<void*>(frame.get()), 0, sizeof(*frame));
   frame->renderSize = {view.width, view.height};
   frame->invRenderSize = {1.f / static_cast<float>(view.width), 1.f / static_cast<float>(view.height)};
-  const Matrix clip_to_view = Inverse(CameraOf(view.now, view.metres, view.metres).projection);
+  Matrix projection = CameraOf(view.now, view.metres, view.metres).projection;
+  for (size_t column = 0; column < 4; ++column) projection[2][column] *= (down_z ? -1.0 : 1.0);
+  const Matrix clip_to_view = Inverse(projection);
   // Row-major row vectors are column-major column vectors in memory (ffx_denoiser.h `view`): AMD's "direct copy".
   std::array<float, 16> memory = {};
   for (size_t index = 0; index < memory.size(); ++index) memory[index] = static_cast<float>(clip_to_view[index / 4][index % 4]);
@@ -901,9 +906,33 @@ void RunAmdPrepare(Suite& suite, const View& view) {
   const std::vector<float> amds = suite.card.Read<float>(linear);
   std::vector<double> errors;
   for (size_t index = 0; index < drawn.size(); ++index) {
-    if (view.positions[index][3] > 0.f && packed.depth[index] < 300.f * view.metres) errors.push_back(std::abs(amds[index] - packed.depth[index]) / packed.depth[index]);
+    if (view.positions[index][3] > 0.f && std::abs(packed.depth[index]) < 300.f * view.metres) errors.push_back(std::abs(amds[index] - packed.depth[index]) / std::abs(packed.depth[index]));
   }
-  Row(Quantile(errors, 0.99) <= 1e-3, "AMD prepare", "%s: the kit's DenoisingPrepare.cs.hlsl gives our depth within %.2e at 99 %% of %zu", view.name.c_str(), Quantile(errors, 0.99), errors.size());
+  Row(Quantile(errors, 0.99) <= 1e-3, "AMD prepare", "%s, along %sz: the kit's DenoisingPrepare.cs.hlsl gives our depth within %.2e at 99 %% of %zu", view.name.c_str(), down_z ? "-" : "+", Quantile(errors, 0.99), errors.size());
+}
+
+// The host's view_down_z: the depth and its change turned, nothing else.
+void TestDownZ(Suite& suite, const View& view) {
+  for (size_t place = 0; place < PLACES.size(); ++place) {
+    const Inputs inputs = InputsOf(view, place, 1);
+    RrgConstants constants = ConstantsOf(view, inputs, place);
+    const Packed ahead = suite.Pack(suite.pack[place], place, inputs, constants);
+    constants.flags |= RRG_VIEW_DOWN_Z;
+    const Packed down = suite.Pack(suite.pack[place], place, inputs, constants);
+    size_t wrong = 0;
+    size_t moved = 0;
+    for (size_t index = 0; index < ahead.depth.size(); ++index) {
+      const Half4& motion = ahead.motion[index];
+      wrong += (down.depth[index] != -ahead.depth[index] || ahead.depth[index] <= 0.f || down.motion[index][0] != motion[0] || down.motion[index][1] != motion[1]
+                || FromHalf(down.motion[index][2]) != -FromHalf(motion[2]))
+                   ? 1
+                   : 0;
+      moved += (FromHalf(motion[2]) != 0.f) ? 1 : 0;
+    }
+    const bool same = down.normals == ahead.normals && down.specular == ahead.specular && down.diffuse == ahead.diffuse && down.sun == ahead.sun && down.light == ahead.light && down.open == ahead.open
+                      && down.second_light == ahead.second_light;
+    Row(wrong == 0 && moved != 0 && same, "down z", "%s: %zu of %zu texels not turned, %zu with a depth change; the other planes %s", PLACES[place], wrong, ahead.depth.size(), moved, same ? "the same" : "differ");
+  }
 }
 
 // The normals of a frame: the G-buffer's as the rays took it.
@@ -961,7 +990,9 @@ void TestScene(Suite& suite) {
   for (const std::array<uint32_t, 2>& size : std::to_array<std::array<uint32_t, 2>>({{640, 360}, {480, 270}, {1477, 831}, {321, 181}})) {
     MeasureView(suite, MakeView("walk 1.5 m", size[0], size[1], now, Moved(now, 0.2 * degree, forward * -1.5), JITTER), true, true);
   }
-  RunAmdPrepare(suite, walk);
+  RunAmdPrepare(suite, walk, false);
+  RunAmdPrepare(suite, walk, true);
+  TestDownZ(suite, walk);
   TestSceneNormals(suite, walk);
 }
 
@@ -971,7 +1002,7 @@ void TestCampaign(Suite& suite) {
   const View metres = MakeView("campaign", 1280, 720, now, before, JITTER);
   const View units = MakeView("campaign, units of 25 m", 1280, 720, now, before, JITTER, 25.0);
   MeasureView(suite, units, true, true);
-  RunAmdPrepare(suite, units);
+  RunAmdPrepare(suite, units, false);
   const SentCamera sent_metres = CameraOf(metres.now, 1.0, 1.0);
   const SentCamera sent_units = CameraOf(units.now, 25.0, 25.0);
   double matrix_error = 0.0;
@@ -1019,6 +1050,7 @@ void TestCampaign(Suite& suite) {
 void TestSmall(Suite& suite) {
   const View view = MakeView("small walk", 480, 270, Eye{}, Moved(Eye{}, 0.003, {-0.5, 0.0, -1.4}), JITTER, 25.0);
   MeasureView(suite, view, true, true);
+  TestDownZ(suite, view);
   TestSceneNormals(suite, view);
 }
 
@@ -1482,9 +1514,9 @@ struct Mutant {
 const std::vector<Mutant> MUTANTS = {
     // The depth and the motion.
     {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "view_z = dot(world, rrg.view_projection[3]);", "view_z = position.w;"},
-    {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "clamp(view_z * rrg.metres_per_unit, -RRG_FAR, RRG_FAR - 1.f)", "clamp(view_z, -RRG_FAR, RRG_FAR - 1.f)"},
-    {"extremes", "extremes", "rt_rrg_pack.hlsl", {TRACE}, "clamp(view_z * rrg.metres_per_unit, -RRG_FAR, RRG_FAR - 1.f)", "min(view_z * rrg.metres_per_unit, RRG_FAR - 1.f)"},
-    {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "packed_depth[id.xy] = RRG_FAR;", "packed_depth[id.xy] = 0.f;"},
+    {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "clamp(view_z * rrg.metres_per_unit, 1.f - RRG_FAR, RRG_FAR - 1.f)", "clamp(view_z, 1.f - RRG_FAR, RRG_FAR - 1.f)"},
+    {"extremes", "extremes", "rt_rrg_pack.hlsl", {TRACE}, "clamp(view_z * rrg.metres_per_unit, 1.f - RRG_FAR, RRG_FAR - 1.f)", "min(view_z * rrg.metres_per_unit, RRG_FAR - 1.f)"},
+    {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "packed_depth[id.xy] = ahead * RRG_FAR;", "packed_depth[id.xy] = 0.f;"},
     {"depth", "small", "rt_rrg_pack.hlsl", {BOUNCE}, "id.xy * rrg.scale + rrg.scale / 2u", "id.xy * rrg.scale"},
     {"far surface", "signals", "rt_rrg_pack.hlsl", {TRACE}, "RRG_FAR - 1.f)", "RRG_FAR)"},
     {"motion", "small", "rt_rrg_pack.hlsl", {TRACE}, "(before.xy / before.z - now.xy / now.z)", "(now.xy / now.z - before.xy / before.z)"},
@@ -1493,9 +1525,12 @@ const std::vector<Mutant> MUTANTS = {
     {"motion", "small", "rt_rrg_pack.hlsl", {BOUNCE}, "float2(rrg.size * rrg.scale)", "float2(rrg.size)"},
     {"game motion", "small", "rt_rrg_pack.hlsl", {TRACE}, "game_motion[pixel].xy / grid_pixels", "game_motion[pixel].xy"},
     {"game motion", "small", "rt_rrg_pack.hlsl", {TRACE}, "game_motion[pixel].xy / grid_pixels", "-game_motion[pixel].xy / grid_pixels"},
-    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = (before.z - now.z) * rrg.metres_per_unit;", "motion.z = 0.f;"},
-    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = (before.z - now.z) * rrg.metres_per_unit;", "motion.z = (now.z - before.z) * rrg.metres_per_unit;"},
-    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = (before.z - now.z) * rrg.metres_per_unit;", "motion.z = before.z - now.z;"},
+    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (before.z - now.z) * rrg.metres_per_unit;", "motion.z = 0.f;"},
+    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (before.z - now.z) * rrg.metres_per_unit;", "motion.z = (now.z - before.z) * rrg.metres_per_unit;"},
+    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (before.z - now.z) * rrg.metres_per_unit;", "motion.z = before.z - now.z;"},
+    {"down z", "small", "rt_rrg_pack.hlsl", {TRACE}, "= ahead * clamp(", "= clamp("},
+    {"down z", "small", "rt_rrg_pack.hlsl", {TRACE}, "packed_depth[id.xy] = ahead * RRG_FAR;", "packed_depth[id.xy] = RRG_FAR;"},
+    {"down z", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (", "motion.z = ("},
     {"extremes rules", "extremes", "rt_rrg_pack.hlsl", {TRACE}, "all(isfinite(motion)) ? clamp(motion, -RRG_FAR, RRG_FAR) : 0.f, 0.f)", "clamp(motion, -RRG_FAR, RRG_FAR), 0.f)"},
     {"extremes", "extremes", "rt_rrg_pack.hlsl", {TRACE}, "all(isfinite(motion)) ? clamp(motion, -RRG_FAR, RRG_FAR) : 0.f, 0.f)", "motion, 0.f)"},
     {"finite tests", "bindings", "rt_rrg_pack.hlsl", {TRACE}, "precise float3 motion = 0.f;", "float3 motion = 0.f;"},
@@ -1526,7 +1561,7 @@ const std::vector<Mutant> MUTANTS = {
     {"smoke noise", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "uint4(id.xy, rrg.frame, DIM_RRG_LEAF)", "uint4(id.xy, 0u, DIM_RRG_LEAF)"},
     {"smoke noise", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "Random(uint4(id.xy, rrg.frame, DIM_RRG_LEAF))", "InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(rrg.frame & 7u))"},
     {"smoke", "smoke", "rt_rrg_finish.hlsl", {TRACE}, "saturate(sun) * SmokeShare(sun_rays, int2(id.xy))", "saturate(sun)"},
-    {"reflect depth", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "packed_depth[id.xy] = clamp(", "packed_depth[id.xy] = (traced_light[id.xy].a < 0.f) ? RRG_FAR : clamp("},
+    {"reflect depth", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "packed_depth[id.xy] = ahead * clamp(", "packed_depth[id.xy] = (traced_light[id.xy].a < 0.f) ? RRG_FAR : clamp("},
     {"reflect type", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "light_left_out ? (float(RRG_MATERIAL_LIGHT_LEFT_OUT) / 3.f) : 0.f", "0.f"},
     {"reflect light", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "traced.a < RRG_FAR && !light_left_out", "traced.a < RRG_FAR"},
     {"reflect occlusion", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "(light_signal && !light_left_out) ? 1.f : HeldOcclusion", "HeldOcclusion"},

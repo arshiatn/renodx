@@ -30,6 +30,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -304,6 +305,7 @@ struct Cell {
   bool game_motion = false;
   RrgJitter jitter_mode = RrgJitter::SAMPLE;
   float in_matrix = 0.f;  // the share of the jitter the camera registers hold, the rest is in the request's words
+  bool view_down_z = false;
 };
 
 struct Texture {
@@ -882,15 +884,17 @@ class Helper {
       }
       return out;
     };
+    const float ahead = (cell.view_down_z ? -1.f : 1.f);  // the view's z of what lies before the camera
     for (const Vec& offset : {Vec{0.f, 0.f, 10.f}, Vec{3.f, -2.f, 25.f}, Vec{-40.f, 9.f, 60.f}}) {
       const Vec point = eye + (camera.right * offset.x) + (camera.up * offset.y) + (camera.forward * offset.z);
       const std::array<float, 4> seen = times_matrix({point.x, point.y, point.z, 1.f}, said.view);
-      if (!near_to(seen[0], offset.x, 0.01f) || !near_to(seen[1], offset.y, 0.01f) || !near_to(seen[2], offset.z, 0.01f) || !near_to(seen[3], 1.f, 1e-5f)) Fault("view");
-      const std::array<float, 4> clip = times_matrix({offset.x, offset.y, offset.z, 1.f}, said.projection);
+      if (!near_to(seen[0], offset.x, 0.01f) || !near_to(seen[1], offset.y, 0.01f) || !near_to(seen[2], ahead * offset.z, 0.01f) || !near_to(seen[3], 1.f, 1e-5f)) Fault("view");
+      const std::array<float, 4> clip = times_matrix({offset.x, offset.y, ahead * offset.z, 1.f}, said.projection);
       if (!near_to(clip[0], offset.x * camera.x_scale, 0.01f) || !near_to(clip[1], offset.y * camera.y_scale, 0.01f) || !near_to(clip[2], camera.near_plane * metres, 1e-4f) || !near_to(clip[3], offset.z, 1e-4f)) {
         Fault("projection");
       }
     }
+    if (!near_to(said.determinant, ahead * Dot(Cross(camera.right, camera.up), camera.forward), 1e-3f)) Fault("view's side");
     const Vec moved = (reset ? Vec{} : (stage.last_camera.position - camera.position) * metres);
     if (!near_to(said.camera_delta[0], moved.x, 0.002f) || !near_to(said.camera_delta[1], moved.y, 0.002f) || !near_to(said.camera_delta[2], moved.z, 0.002f)) Fault("camera delta");
     if (said.sun) {
@@ -941,6 +945,7 @@ class Helper {
           .first_range = 50.f / cell.metres_per_unit,
           .jitter = {stage.jitter[0] * (1.f - cell.in_matrix), stage.jitter[1] * (1.f - cell.in_matrix)},
           .jitter_mode = cell.jitter_mode,
+          .view_down_z = cell.view_down_z,
           .toward_sun = {TOWARD_SUN.x, TOWARD_SUN.y, TOWARD_SUN.z},
           .sun_light = SUN_LIGHT,
           .sun_cone = std::tan(SUN_HALF_ANGLE),
@@ -1121,10 +1126,15 @@ void WordCells(Card* card) {
       {.name = "reflections and occlusion", .kind = RrgPlaceKind::REFLECT, .signals = REFLECTIONS, .render = {640, 360}, .frames = 80},
       {.name = "specular occlusion alone", .kind = RrgPlaceKind::REFLECT, .signals = RRG_SIGNAL_SPECULAR_OCCLUSION, .frames = 80},
       {.name = "torches", .kind = RrgPlaceKind::TORCHES, .signals = TORCHES, .frames = 80},
+      {.name = "a view along -z, a turn with a cut", .frames = 80, .cut_at = 40, .path = Path::TURN, .view_down_z = true},
+      {.name = "a view along -z, bounce at 1/2, 25 m a unit", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .metres_per_unit = 25.f, .frames = 40, .path = Path::WALK, .view_down_z = true},
+      {.name = "a view along -z, reflections and occlusion", .kind = RrgPlaceKind::REFLECT, .signals = REFLECTIONS, .render = {640, 360}, .frames = 40, .view_down_z = true},
+      {.name = "a view along -z, torches", .kind = RrgPlaceKind::TORCHES, .signals = TORCHES, .frames = 40, .view_down_z = true},
   };
   for (const Cell& cell : cells) {
     const Ran ran = Run(card, cell, {.still = (cell.path == Path::STILL ? 1 : 0)});
-    Line(ran.faults.empty() && ran.first_shown != 0 && ran.first_shown < ran.made_at + 40 && Count(ran.lines, "denoises") >= 1,
+    Line(ran.faults.empty() && ran.first_shown != 0 && ran.first_shown < ran.made_at + 40 && Has(ran.lines, std::format("; jitter {}: ", static_cast<uint32_t>(cell.jitter_mode)))
+             && Has(ran.lines, (cell.view_down_z ? "looks along -z, determinant -1)" : "looks along +z, determinant 1)")),
          std::format("{}: {}; AMD's from frame {}, {} of {} frames; {:.2f} ms a frame", cell.name, Told(ran.faults), ran.first_shown - ran.made_at, ran.shown, cell.frames, ran.usual_ms));
     if (ran.first_shown == 0) {
       for (const std::string& line : ran.lines) std::printf("  %s\n", line.c_str());
@@ -1180,6 +1190,15 @@ void PlantedCells(Card* card) {
       {"no reset at a cut", "no reset", trace, [=](auto* head) { main_desc(head)->flags = 0; }},
       {"a reset each frame", "reset without a reason", trace, [=](auto* head) { main_desc(head)->flags |= FFX_DENOISER_DISPATCH_RESET; }},
       {"albedo said to be linear", "another flag", trace, [=](auto* head) { main_desc(head)->flags |= FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO; }},
+      {"a word that is not a number", "a word is not finite", trace, [=](auto* head) { main_desc(head)->jitterOffsets.x = std::numeric_limits<float>::quiet_NaN(); }},
+      {"the sun's direction of length 2", "the sun's direction is not of length 1", trace, [=](auto* head) { sun_desc(head)->direction.x *= 2.f; sun_desc(head)->direction.y *= 2.f; sun_desc(head)->direction.z *= 2.f; }},
+      {"the sun's radius in degrees", "the sun's radius is no small angle", trace, [=](auto* head) { sun_desc(head)->angularRadius *= 57.2958f; }},
+      {"a stretched view", "the view is no turn and step", trace, [=](auto* head) { for (int line = 0; line < 3; ++line) reinterpret_cast<float*>(&main_desc(head)->view)[line * 4] *= 1.1f; }},
+      {"the view alone along -z", "view's side", trace, [=](auto* head) { for (int line = 0; line < 4; ++line) reinterpret_cast<float*>(&main_desc(head)->view)[(line * 4) + 2] *= -1.f; }},
+      {"the matrices along -z, the depth not", "a depth is broken or behind the camera", trace, [=](auto* head) {
+         for (int line = 0; line < 4; ++line) reinterpret_cast<float*>(&main_desc(head)->view)[(line * 4) + 2] *= -1.f;
+         for (int column = 0; column < 4; ++column) reinterpret_cast<float*>(&main_desc(head)->projection)[8 + column] *= -1.f;
+       }},
       {"a transposed view", "view", trace, [=](auto* head) {
          auto* view = reinterpret_cast<float*>(&main_desc(head)->view);
          for (int line = 0; line < 4; ++line) {
@@ -1265,7 +1284,7 @@ void ErrorCells(Card* card) {
   ran = Run(card, cell, {.default_code = 3, .create_at = 2, .create_code = 3});
   Line(ran.faults.empty() && ran.shown == 0 && mock.state->creates == 2, std::format("both refuse: NRD ({}; {} creates)", Told(ran.faults), mock.state->creates));
   ran = Run(card, cell, {.configure_code = 1, .memory_code = 1});
-  Line(ran.faults.empty() && ran.shown > 20 && Has(ran.lines, "its messages are not logged") && Has(ran.lines, "its memory unknown"), std::format("configuration and memory query fail: it runs ({})", Told(ran.faults)));
+  Line(ran.faults.empty() && ran.shown > 20 && Has(ran.lines, "its messages are not logged") && Has(ran.lines, "its memory unknown, largest light unknown"), std::format("configuration and memory query fail: it runs ({})", Told(ran.faults)));
 
   // The third of three places; the sets of one size are theirs together.
   {
@@ -1341,7 +1360,9 @@ void ErrorCells(Card* card) {
     if (card->told) card->told->ClearStoredMessages();
     bool ended = false;
     for (uint32_t index = 0; index < 60 && !ended; ++index) ended = !helper->Step();
-    const bool early = helper->context->InFirstFrames();
+    card->Wait(card->value);
+    const bool in_it = helper->context->LastDispatch() > card->fence->GetCompletedValue();
+    const bool early = helper->context->LastFirstFrame() > card->fence->GetCompletedValue();
     library->SceneLost(card->device.Get(), "a request was not recorded", early, 0x80004005);
     if (card->told) card->told->ClearStoredMessages();
     const uint32_t bits = library->Bits();
@@ -1349,7 +1370,7 @@ void ErrorCells(Card* card) {
     helper = std::make_unique<Helper>(card, library, cell);  // the next scene
     for (uint32_t index = 0; index < 20; ++index) helper->Step();
     helper->Close();
-    Line(ended && early == (at == 3) && ((bits & RRG_OK_STOPPED) != 0) == early && !library->CanRun() && helper->ran.shown == 0 && helper->ran.faults.empty() && mock.state->creates == 1,
+    Line(ended && in_it && early == (at == 3) && ((bits & RRG_OK_STOPPED) != 0) == early && !library->CanRun() && helper->ran.shown == 0 && helper->ran.faults.empty() && mock.state->creates == 1,
          std::format("dispatch {} closes the list: lost scene, first frames {}, bit 512 {}; the next scene runs NRD ({})", at, early, (bits & RRG_OK_STOPPED) != 0, Told(helper->ran.faults)));
   }
 }
@@ -1403,7 +1424,8 @@ void PictureCells(Card* card) {
 void LibraryCells(Card* card) {
   mock.Start({.versions = 0});
   RrgLibrary* library = NewLibrary(card, folder);
-  Line(!library->CanRun() && library->Bits() == 0 && In(library->Reason(), "has none"), "no version in the query: " + library->Reason());
+  Line(!library->CanRun() && library->Bits() == 0 && In(library->Reason(), "has none") && Has(library->TakeReport(), "AMD error: mock: why this card has none"),
+       "no version in the query, AMD's own reason in the log: " + library->Reason());
   mock.Start({.query_code = 3});
   library = NewLibrary(card, folder);
   Line(!library->CanRun() && In(library->Reason(), "query failed"), "the query fails: " + library->Reason());
@@ -1520,6 +1542,69 @@ void LibraryCells(Card* card) {
     card->queue->Signal(card->fence.Get(), card->value);
     helper.Close();
     Line(waits && helper.ran.faults.empty(), std::format("a context the card still has: destroyed only after its fence value: {} ({})", waits, Told(helper.ran.faults)));
+  }
+  // Two places of one size: the second took the shared textures and never recorded (no guides yet). At a resize the first goes
+  // first, so the second gives the textures back, while the card still has the first one's frame. (That frame is never handed
+  // over and all others are done, so a fault here can't hurt the card.)
+  {
+    mock.Start({});
+    library = NewLibrary(card, folder);
+    RrgSets sets;
+    Helper first(card, library, Cell{.name = "shared"}, &sets);
+    Helper second(card, library, Cell{.name = "shared", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE}, &sets);
+    second.lie = [](uint32_t, RrgAsk* ask, RrgRequest*) {
+      if (ask != nullptr) ask->on_nrd = true;
+    };
+    first.WaitMade();
+    second.WaitMade();
+    for (uint32_t index = 0; index < 4; ++index) first.Step();
+    std::vector<ComPtr<ID3D12Resource>> shared;
+    planted = [&](ffxDispatchDescHeader* head) {
+      const auto* desc = reinterpret_cast<const ffxDispatchDescDenoiser*>(head);
+      for (const FfxApiResource& resource : {desc->linearDepth, desc->motionVectors, desc->normals, desc->specularAlbedo, desc->diffuseAlbedo}) shared.emplace_back(static_cast<ID3D12Resource*>(resource.resource));
+    };
+    first.held = true;
+    first.Step();
+    planted = {};
+    card->Wait(card->value);
+    const uint32_t ran_second = second.ran.dispatched;
+    first.context->Release();
+    second.context->Release();
+    // Held by somebody beside this test.
+    const auto held = [&] {
+      return static_cast<size_t>(std::ranges::count_if(shared, [](const ComPtr<ID3D12Resource>& texture) {
+        texture->AddRef();
+        return texture->Release() > 1;
+      }));
+    };
+    std::this_thread::sleep_for(std::chrono::milliseconds{150});
+    const size_t before = held();
+    ++card->value;
+    card->queue->Signal(card->fence.Get(), card->value);
+    for (int tries = 0; tries < 200 && held() != 0; ++tries) std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    const size_t after = held();
+    first.Close();
+    Line(shared.size() == 5 && ran_second == 0 && before == 5 && after == 0 && first.ran.faults.empty(),
+         std::format("a place that never recorded gives the shared textures back: {} of {} live until the fence value, {} after it ({})", before, shared.size(), after, Told(first.ran.faults)));
+  }
+  // A card lost after a resize: the work of the context given back still counts, and as a first frame where it was one.
+  for (const uint32_t frames : {0u, 12u}) {
+    mock.Start({});
+    library = NewLibrary(card, folder);
+    Helper helper(card, library, Cell{.name = "lost after a resize"});
+    helper.WaitMade();
+    for (uint32_t index = 0; index < frames; ++index) helper.Step();
+    helper.held = true;
+    helper.Step();
+    card->Wait(card->value);
+    helper.context->Release();
+    const uint64_t completed = card->fence->GetCompletedValue();
+    const bool in_it = helper.context->LastDispatch() > completed;
+    const bool early = helper.context->LastFirstFrame() > completed;
+    ++card->value;
+    card->queue->Signal(card->fence.Get(), card->value);
+    helper.Close();
+    Line(in_it && early == (frames == 0) && helper.ran.faults.empty(), std::format("given back after {} more frames with one on the card: AMD's work in it {}, a first frame {} ({})", frames, in_it, early, Told(helper.ran.faults)));
   }
   // The check of "destroyed before the card was done": told a later value than the library knows.
   {
@@ -1660,6 +1745,8 @@ int Removed() {
       library = NewLibrary(&card, folder);
     } else {
       library->Ask(card.device, card.adapter.Get());
+      if (library->CanRun()) return 8;  // the last device's answer
+      for (int tries = 0; tries < 2000 && !library->CanRun(); ++tries) std::this_thread::sleep_for(std::chrono::milliseconds{2});
     }
     {
       Helper helper(&card, library, Cell{.name = "removed"});

@@ -79,10 +79,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The view's z, not position.w, the distance from the camera (rt_nrd_front.hlsl): "Linear means the depth is expressed in
   // view space (z component)" (G 2.5.2).
   precise const float view_z = dot(world, rrg.view_projection[3]);
+  const float ahead = ((rrg.flags & RRG_VIEW_DOWN_Z) != 0u) ? -1.f : 1.f;  // the sign of what lies before AMD's camera
   if (!(position.w > 0.f) || !isfinite(view_z)) {
     // The sky: past the depth bounds, where the denoiser hands every signal through (H linearDepthBounds), and the sample's
     // values of a ray that met nothing.
-    packed_depth[id.xy] = RRG_FAR;
+    packed_depth[id.xy] = ahead * RRG_FAR;
     packed_motion[id.xy] = 0.f;
     packed_normals[id.xy] = 0.f;
     packed_specular_albedo[id.xy] = 0.f;
@@ -102,7 +103,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   // A surface past the bounds goes through as it is, but only the sky holds RRG_FAR: the finish knows it by that.
-  packed_depth[id.xy] = clamp(view_z * rrg.metres_per_unit, -RRG_FAR, RRG_FAR - 1.f);
+  packed_depth[id.xy] = ahead * clamp(view_z * rrg.metres_per_unit, 1.f - RRG_FAR, RRG_FAR - 1.f);
 
   // Where the pixel was last frame, UV, y down, without jitter, and how much deeper it was: "PreviousUV - CurrentUV",
   // "PreviousLinearDepth - CurrentLinearDepth" (H motionVectors; the host's motionVectorScale is 1). The UV of the grid
@@ -119,7 +120,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     } else {
       motion.xy = (before.xy / before.z - now.xy / now.z) * float2(0.5f, -0.5f) * (float2(rrg.render_size) / grid_pixels);
     }
-    motion.z = (before.z - now.z) * rrg.metres_per_unit;
+    motion.z = ahead * (before.z - now.z) * rrg.metres_per_unit;
   }
   packed_motion[id.xy] = float4(all(isfinite(motion)) ? clamp(motion, -RRG_FAR, RRG_FAR) : 0.f, 0.f);
 

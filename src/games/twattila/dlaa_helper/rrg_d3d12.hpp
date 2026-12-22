@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -78,8 +79,8 @@ inline constexpr size_t RRG_MESSAGES = 16;        // different lines of AMD's ke
 // Creates of AMD's contexts one at a time in the process: its published API layer has no lock (api\internal\ffx_api.cpp) and
 // statics (ffx_message.cpp) and no text says it is thread safe. RrgLibrary's thread waits for it; the FSR upscaler's and frame
 // generation's maker threads at most RRG_CREATE_WAIT, then they go on without it (block B1). No request or present thread
-// takes it.
-inline std::timed_mutex rrg_create_lock;
+// takes it. Never deleted, as the messages below: at the process's end that thread may still be in AMD's code.
+inline std::timed_mutex& rrg_create_lock = *new std::timed_mutex;
 inline constexpr std::chrono::seconds RRG_CREATE_WAIT{10};
 
 #if defined(RENODX_TW_RRG_TEST)
@@ -104,7 +105,7 @@ struct RrgMessages {
   size_t told = 0;
   uint64_t not_kept = 0;
 };
-inline RrgMessages rrg_messages;
+inline RrgMessages& rrg_messages = *new RrgMessages;
 
 inline void RrgMessage(uint32_t type, const wchar_t* message) {
   std::array<char, 512> text = {};
@@ -153,6 +154,7 @@ class RrgLibrary {
 
   // Whether AMD's Ray Regeneration runs on this device; the answer comes by Bits. Each new device of ray tracing's asks once.
   void Ask(const ComPtr<ID3D12Device>& device, IDXGIAdapter* adapter) {
+    can_run_ = false;  // the last device's answer
     Post(device.Get(), [this, device, adapter = ComPtr<IDXGIAdapter>(adapter)] {
       const std::string why = Start(device.Get(), adapter.Get());
       can_run_ = why.empty();
@@ -496,6 +498,22 @@ class RrgLibrary {
       }
       functions_ = functions;
     }
+    // Its messages first (S:374-394, before its query): they say why a card or driver has no version.
+    if (!configured_ && (identity.VendorId == RRG_AMD_VENDOR || mock_)) {
+      configured_ = true;
+      const std::scoped_lock lock(rrg_create_lock);
+      const Inside inside(this, RrgStep::CONFIGURE);
+      marker_.Flush();
+      const ffxConfigureDescGlobalDebug debug = {
+          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG},
+          .effectId = FFX_API_EFFECT_ID_DENOISER,
+          .fpMessage = &RrgMessage,
+          .debugLevel = FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
+      };
+      if (const ffxReturnCode_t code = functions_.Configure(nullptr, &debug.header); code != FFX_API_RETURN_OK) {
+        Say(std::format("AMD FSR Ray Regeneration: its messages are not logged (code {})", code));
+      }
+    }
     // G 2.3. Names and ids of one call, copied at once (API "Version selection").
     std::string versions;
     {
@@ -566,10 +584,10 @@ class RrgLibrary {
       const Inside inside(this, RrgStep::CREATE);
       marker_.Flush();
       code = functions_.CreateContext(&handle->context, &handle->create.header, nullptr);
-      // The driver's newer version may refuse what the one shipped beside the helper takes: once more, pinned to that one
+      // The default version (the driver's, where it is newer) may refuse what the shipped one takes: once more, pinned to that
       // (API: "pins the application to its own implementation").
       if ((code != FFX_API_RETURN_OK || handle->context == nullptr) && shipped_version_ != 0) {
-        Say(std::format("AMD FSR Ray Regeneration: the driver's version did not start (code {}), the shipped one is tried", code));
+        Say(std::format("AMD FSR Ray Regeneration: its default version did not start (code {}), the shipped one is tried", code));
         handle->context = nullptr;
         handle->pinned = {.header = {.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION}, .versionId = shipped_version_};
         handle->backend.header.pNext = &handle->pinned.header;
@@ -592,6 +610,21 @@ class RrgLibrary {
         };
         const bool known = functions_.Query(&handle->context, &usage.header) == FFX_API_RETURN_OK;
         version += (known ? std::format(", {:.0f} MB", static_cast<double>(memory.totalUsageInBytes) / 1048576.) : ", its memory unknown");
+        // What it runs with, as nothing is set here (G 2.6; the sample asks too, S:1272-1290). A light above the maximum
+        // radiance is cut.
+        for (const auto& [key, name] : std::initializer_list<std::pair<uint64_t, const char*>>{
+                 {FFX_API_CONFIGURE_DENOISER_KEY_MAX_RADIANCE, "largest light"},
+                 {FFX_API_CONFIGURE_DENOISER_KEY_RADIANCE_CLIP_STD_K, "light clip"},
+                 {FFX_API_CONFIGURE_DENOISER_KEY_STABILITY_BIAS, "stability"},
+                 {FFX_API_CONFIGURE_DENOISER_KEY_DISOCCLUSION_THRESHOLD, "disocclusion"},
+                 {FFX_API_CONFIGURE_DENOISER_KEY_CROSS_BILATERAL_NORMAL_STRENGTH, "normals"},
+                 {FFX_API_CONFIGURE_DENOISER_KEY_GAUSSIAN_KERNEL_RELAXATION, "kernel"}}) {
+          float value = 0.f;
+          ffxQueryDescDenoiserGetDefaultKeyValue question = {
+              .header = {.type = FFX_API_QUERY_DESC_TYPE_DENOISER_GET_DEFAULT_KEYVALUE}, .key = key, .count = 1, .data = &value};
+          const bool answered = functions_.Query(&handle->context, &question.header) == FFX_API_RETURN_OK;
+          version += (answered ? std::format(", {} {}", name, value) : std::format(", {} unknown", name));
+        }
       }
     }
     marker_.Flush();
@@ -690,7 +723,9 @@ struct RrgSet {
   static constexpr size_t SPECULAR_ALBEDO = 3;
   static constexpr size_t DIFFUSE_ALBEDO = 4;
   std::array<RrgTexture, FORMATS.size()> textures;
-  uint64_t value = 0;  // the last use's fence value, whichever place's
+  // The last use's, whichever place's: one that shares the set may go without ever having used it.
+  Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+  uint64_t value = 0;
   bool spoiled = false;
 };
 
@@ -761,6 +796,10 @@ struct RrgRequest {
   float first_range = 0.f;           // BOUNCE
   std::array<float, 2> jitter = {};  // render pixels, x right, y down: what the depth was drawn with and view_projection does not hold
   RrgJitter jitter_mode = RrgJitter::SAMPLE;
+  // ReShade.ini RayRegenerationView=1: AMD gets a view that looks along -z (its projection, depth and depth change with it),
+  // as its sample's does; 0: along +z, the game's own and the guide's (denoising.md 5.2.1 "Assuming camera looks along the +Z
+  // axis").
+  bool view_down_z = false;
   std::array<float, 3> toward_sun = {};  // unit length
   std::array<float, 3> sun_light = {1.f, 1.f, 1.f};
   float sun_cone = 0.f;            // the tangent of the sun's angular radius, the rays' own
@@ -868,7 +907,7 @@ class RrgContext {
       handle_ = library_->Create(device_, size_, signals_);
     }
     bool ready = asked && !refused && handle_->state == RrgHandle::State::READY;
-    bool on_nrd = ask.on_nrd || !RrgCameraOf(ask.view_projection, ask.metres_per_unit, &camera_);
+    bool on_nrd = ask.on_nrd || (asked && !RrgCameraOf(ask.view_projection, ask.metres_per_unit, &camera_));
     if (ready) {
       bool no_memory = false;
       if (set_ && set_->spoiled) {
@@ -924,11 +963,12 @@ class RrgContext {
     ID3D12GraphicsCommandList* list = request.list;
     fence_ = request.fence;
     value_ = request.value;
+    set_->fence = request.fence;
     set_->value = request.value;
     constants_now_.size = size_;
     constants_now_.render_size = request.render_size;
     constants_now_.scale = request.scale;
-    constants_now_.flags |= request.flags | (decision_.check_first ? RRG_CHECK_FIRST : 0u);
+    constants_now_.flags |= request.flags | (decision_.check_first ? RRG_CHECK_FIRST : 0u) | (request.view_down_z ? RRG_VIEW_DOWN_Z : 0u);
     constants_now_.first_range = request.first_range;
     constants_now_.frame = frame_;
     constants_now_.signals = signals_;
@@ -1076,8 +1116,15 @@ class RrgContext {
         .flags = (decision_.reset ? static_cast<uint32_t>(FFX_DENOISER_DISPATCH_RESET) : 0u),
     };
     static_assert(sizeof(dispatch.view) == sizeof(camera_.view));
-    std::memcpy(&dispatch.view, camera_.view.data(), sizeof(dispatch.view));
-    std::memcpy(&dispatch.projection, camera_.projection.data(), sizeof(dispatch.projection));
+    sent_camera_ = camera_;
+    if (request.view_down_z) {
+      for (size_t line = 0; line < 4; ++line) sent_camera_.view[(line * 4) + 2] *= -1.f;
+      for (size_t column = 0; column < 4; ++column) sent_camera_.projection[8 + column] *= -1.f;
+    }
+    std::memcpy(&dispatch.view, sent_camera_.view.data(), sizeof(dispatch.view));
+    std::memcpy(&dispatch.projection, sent_camera_.projection.data(), sizeof(dispatch.projection));
+    jitter_mode_ = request.jitter_mode;
+    sent_jitter_ = jitter;
     ffxDispatchDescHeader* last_header = &dispatch.header;
     const auto link = [&](auto* desc, uint64_t type, size_t part) {
       desc->header.type = type;
@@ -1121,6 +1168,7 @@ class RrgContext {
 #endif
     if (dispatches_ < RRG_FIRST_FRAMES) {
       library_->FirstFrame(device_, fence_, value_);
+      first_frames_value_ = value_;
     }
     ++dispatches_;
     ++frame_index_;
@@ -1240,8 +1288,13 @@ class RrgContext {
         library_->Refuse(kind_, "its picture is broken, " + check.why);
         Release();
       } else if (before == RrgState::WARM && place_.State() == RrgState::SHOWN) {
-        library_->Say(std::format("AMD FSR Ray Regeneration denoises {} at {} x {} (after {} unseen frames{})", RRG_PLACE_NAMES[static_cast<size_t>(kind_)],
-                                  size_[0], size_[1], place_.WarmFrames(), (check.enough ? "" : ", too dark to check")));
+        // The words nobody could try on AMD's code: the first report from such a card needs them.
+        const std::array<float, 16>& view = sent_camera_.view;
+        const float turn = (view[0] * ((view[5] * view[10]) - (view[6] * view[9]))) - (view[1] * ((view[4] * view[10]) - (view[6] * view[8])))
+                           + (view[2] * ((view[4] * view[9]) - (view[5] * view[8])));
+        library_->Say(std::format("AMD FSR Ray Regeneration denoises {} at {} x {} (after {} unseen frames{}; jitter {}: {:.6f} {:.6f}; its view looks along {}z, determinant {:.0f})",
+                                  RRG_PLACE_NAMES[static_cast<size_t>(kind_)], size_[0], size_[1], place_.WarmFrames(), (check.enough ? "" : ", too dark to check"),
+                                  static_cast<uint32_t>(jitter_mode_), sent_jitter_[0], sent_jitter_[1], (sent_camera_.projection[11] < 0.f ? "-" : "+"), turn));
       }
     }
   }
@@ -1258,9 +1311,13 @@ class RrgContext {
     };
     for (RrgTexture& texture : packed_signals_) take(&texture);
     for (RrgTexture& texture : denoised_) take(&texture);
+    ComPtr<ID3D12Fence> fence = fence_;
     uint64_t value = value_;
     if (set_ && (set_.use_count() == 1 || set_->spoiled)) {
       value = std::max(value, set_->value);
+      if (!fence) {
+        fence = set_->fence;  // this place never recorded, another one of its size did
+      }
       for (RrgTexture& texture : set_->textures) take(&texture);
     }
     set_.reset();
@@ -1268,15 +1325,17 @@ class RrgContext {
     last_tiles_.clear();
     looks_off_told_ = false;
     still_told_ = false;
-    library_->Destroy(handle_, objects, device_, fence_, value);
+    library_->Destroy(handle_, objects, device_, fence, value);
     handle_.reset();
     dispatches_ = 0;
   }
 
   [[nodiscard]] RrgState State() const { return place_.State(); }
-  // For RrgLibrary::SceneLost: the fence value of the context's last dispatch (0: none), and whether it was one of its first.
-  [[nodiscard]] uint64_t LastDispatch() const { return (dispatches_ != 0 ? value_ : 0); }
-  [[nodiscard]] bool InFirstFrames() const { return dispatches_ != 0 && dispatches_ <= RRG_FIRST_FRAMES; }
+  // For RrgLibrary::SceneLost: the fence values of this place's last dispatch and of its last one in a context's first frames
+  // (0: none). Release leaves both: the card may still have that work. One is in the work that was lost when it lies above the
+  // newest value the fence gave BEFORE the loss: a removed device's reads all ones.
+  [[nodiscard]] uint64_t LastDispatch() const { return value_; }
+  [[nodiscard]] uint64_t LastFirstFrame() const { return first_frames_value_; }
 
  private:
   static constexpr D3D12_RESOURCE_STATES READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -1339,9 +1398,13 @@ class RrgContext {
 
   ComPtr<ID3D12Fence> fence_;  // the last dispatch's
   uint64_t value_ = 0;
+  uint64_t first_frames_value_ = 0;  // the last one's of a context's first RRG_FIRST_FRAMES
   uint32_t dispatches_ = 0;   // the context's
   uint32_t frame_index_ = 0;  // one more each dispatch (H frameIndex)
   std::array<float, 3> last_position_ = {};
+  RrgCamera sent_camera_;  // the last dispatch's words, for the log: these three
+  RrgJitter jitter_mode_ = RrgJitter::SAMPLE;
+  std::array<float, 2> sent_jitter_ = {};
   uint32_t check_frames_ = 0;
   std::vector<RrgTile> last_tiles_;
   bool looks_off_told_ = false;

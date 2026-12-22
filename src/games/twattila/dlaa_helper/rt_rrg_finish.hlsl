@@ -24,7 +24,7 @@ Texture2D<float2> sun_rays : register(t45);
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<unorm float> ambient : register(u1);
 
-bool RrgSurface(int2 pixel) { return packed_depth[pixel] < RRG_FAR; }
+bool RrgSurface(int2 pixel) { return abs(packed_depth[pixel]) < RRG_FAR; }
 #elif defined(RRG_BOUNCE)
 Texture2D<float4> denoised_light : register(t40);
 Texture2D<float4> packed_light : register(t42);
@@ -69,7 +69,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (!(camera_distance > 0.f)) return;
   bounce[id.xy] = float4(Shown(denoised_light[id.xy].rgb, packed_light[id.xy].rgb), camera_distance);
 #elif defined(RRG_REFLECT)
-  if (packed_depth[id.xy] >= RRG_FAR) {
+  if (abs(packed_depth[id.xy]) >= RRG_FAR) {
     specular_open[id.xy] = 1.f;
     return;
   }
@@ -80,7 +80,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                            && round(packed_normals[id.xy].a * 3.f) != float(RRG_MATERIAL_LIGHT_LEFT_OUT);
   specular_open[id.xy] = holds_light ? 1.f : saturate(Shown(denoised_occlusion[id.xy].xxx, packed_occlusion[id.xy].xxx).x);
 #else
-  if (packed_depth[id.xy] >= RRG_FAR) return;
+  if (abs(packed_depth[id.xy]) >= RRG_FAR) return;
   diffuse[id.xy] = float4(Shown(denoised_diffuse[id.xy].rgb, packed_diffuse[id.xy].rgb), diffuse[id.xy].a);
   specular[id.xy] = float4(Shown(denoised_specular[id.xy].rgb, packed_specular[id.xy].rgb), specular[id.xy].a);
 #endif

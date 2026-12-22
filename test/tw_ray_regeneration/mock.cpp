@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -46,7 +47,7 @@ constexpr UINT VIEWS = 10;  // t0-t6, u0-u2
 constexpr UINT COUNTS = 8;
 
 constexpr const char* SHADER = R"(
-cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; uint still; };  // kind: 0 none, 1 sun, 2 share, 3 light
+cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; uint still; float ahead; };  // kind: 0 none, 1 sun, 2 share, 3 light
 Texture2D<float4> depth : register(t0);
 Texture2D<float4> motion : register(t1);
 Texture2D<float4> normals : register(t2);
@@ -77,7 +78,7 @@ float4 Out(Texture2D<float4> from, uint2 pixel, uint kind, bool through) {
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= size)) return;
-  const float z = depth[id.xy].x;
+  const float z = depth[id.xy].x * ahead;  // above 0: before the camera, by the projection's own sign
   Fault(0u, Broken(z) || z < 0.f || z > 65504.f);
   Fault(1u, Broken3(motion[id.xy].xyz));
   Fault(6u, still != 0u && any(abs(motion[id.xy].xy) > 0.0001f));
@@ -94,7 +95,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   counts.InterlockedAdd(28u, 1u);
 }
 )";
-constexpr std::array<const char*, COUNTS - 1> COUNT_NAMES = {"a depth is broken", "a motion is broken", "a material type is not 0 or 1", "a sun distance is broken",
+constexpr std::array<const char*, COUNTS - 1> COUNT_NAMES = {"a depth is broken or behind the camera", "a motion is broken", "a material type is not 0 or 1", "a sun distance is broken",
                                                               "a light is broken", "a second light is broken", "a still picture moves"};
 
 MockState state;
@@ -171,7 +172,7 @@ bool Build(Context* context) {
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 3, .OffsetInDescriptorsFromTableStart = 7},
   }};
   const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 6}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 7}},
       {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 2, .pDescriptorRanges = ranges.data()}},
   }};
   const D3D12_ROOT_SIGNATURE_DESC root = {.NumParameters = 2, .pParameters = parameters.data()};
@@ -273,6 +274,17 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
   static_assert(sizeof(desc->view) == sizeof(words.view));
   std::memcpy(words.view.data(), &desc->view, sizeof(desc->view));
   std::memcpy(words.projection.data(), &desc->projection, sizeof(desc->projection));
+  // The view: a rigid turn and a step, row vectors (H view). Mirrored or not: the determinant's sign, for the test.
+  {
+    const std::array<float, 16>& m = words.view;
+    const auto dot = [&](size_t a, size_t b) { return (m[a] * m[b]) + (m[a + 1] * m[b + 1]) + (m[a + 2] * m[b + 2]); };
+    bool rigid = m[3] == 0.f && m[7] == 0.f && m[11] == 0.f && m[15] == 1.f;
+    for (size_t a = 0; a < 12; a += 4) {
+      for (size_t b = a; b < 12; b += 4) rigid = rigid && std::abs(dot(a, b) - (a == b ? 1.f : 0.f)) < 1e-3f;
+    }
+    if (!rigid) Fault("the view is no turn and step");
+    words.determinant = (m[0] * ((m[5] * m[10]) - (m[6] * m[9]))) - (m[1] * ((m[4] * m[10]) - (m[6] * m[8]))) + (m[2] * ((m[4] * m[9]) - (m[5] * m[8])));
+  }
 
   std::vector<Plane> planes = {
       {"the depth", desc->linearDepth, DXGI_FORMAT_R32_FLOAT, false},
@@ -346,6 +358,16 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
     planes.push_back({(sun ? "the sun's input" : "a signal's input"), planes_of->input, formats_in[part], false});
     planes.push_back({(sun ? "the sun's output" : "a signal's output"), planes_of->output, formats_out[part], true});
   }
+  const auto finite = [](const auto& values) { return std::ranges::all_of(values, [](float value) { return std::isfinite(value); }); };
+  if (!finite(words.motion_scale) || !finite(words.jitter) || !finite(words.camera_delta) || !finite(words.view) || !finite(words.projection) || !finite(words.bounds)
+      || !finite(words.sun_direction) || !finite(words.sun_emission) || !std::isfinite(words.sun_radius)) {
+    Fault("a word is not finite");
+  }
+  if (words.sun) {
+    const std::array<float, 3>& d = words.sun_direction;
+    if (std::abs((d[0] * d[0]) + (d[1] * d[1]) + (d[2] * d[2]) - 1.f) > 1e-3f) Fault("the sun's direction is not of length 1");
+    if (words.sun_radius < 0.f || words.sun_radius > 0.1f) Fault("the sun's radius is no small angle");
+  }
   if (words.signals != context->signals) {
     Fault("the chain's signals are not the context's");
     runs = false;
@@ -400,8 +422,8 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
   list->SetDescriptorHeaps(1, heaps);
   list->SetComputeRootSignature(context->root.Get());
   const bool shown = state.plan.picture_context == 0 || state.plan.picture_context == static_cast<int32_t>(context->number);
-  const std::array<uint32_t, 6> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1],
-                                             static_cast<uint32_t>(state.plan.still)};
+  const std::array<uint32_t, 7> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1],
+                                             static_cast<uint32_t>(state.plan.still), std::bit_cast<uint32_t>(words.projection[11] < 0.f ? -1.f : 1.f)};
   list->SetComputeRoot32BitConstants(0, static_cast<UINT>(constants.size()), constants.data(), 0);
   list->SetComputeRootDescriptorTable(1, {context->heap->GetGPUDescriptorHandleForHeapStart().ptr + (UINT64{frame} * VIEWS * step)});
   list->SetPipelineState(context->pipeline.Get());
@@ -433,6 +455,7 @@ __declspec(dllexport) void RenodxMockForget() {
   const std::scoped_lock guard(lock);
   tracked.clear();
   broken.clear();
+  message = nullptr;  // the next library gives its own
 }
 
 ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader* desc, const ffxAllocationCallbacks* callbacks) {
@@ -526,6 +549,7 @@ ffxReturnCode_t ffxQuery(ffxContext* context, ffxQueryDescHeader* desc) {
     if (context != nullptr) Fault("the version query has a context");
     if (versions->device == nullptr) Fault("the version query has no device");
     const auto count = static_cast<uint64_t>(state.plan.versions);
+    if (count == 0 && message != nullptr) message(FFX_API_MESSAGE_TYPE_ERROR, L"mock: why this card has none");
     if (versions->versionIds == nullptr && versions->versionNames == nullptr) {
       *versions->outputCount = count;
       return FFX_API_RETURN_OK;
@@ -554,6 +578,17 @@ ffxReturnCode_t ffxQuery(ffxContext* context, ffxQueryDescHeader* desc) {
   if (desc->type == FFX_API_QUERY_DESC_TYPE_DENOISER_GPU_MEMORY_USAGE) {
     if (state.plan.memory_code != 0) return static_cast<ffxReturnCode_t>(state.plan.memory_code);
     reinterpret_cast<ffxQueryDescDenoiserGetGPUMemoryUsage*>(desc)->gpuMemoryUsage->totalUsageInBytes = 123ull << 20;
+    return FFX_API_RETURN_OK;
+  }
+  if (desc->type == FFX_API_QUERY_DESC_TYPE_DENOISER_GET_DEFAULT_KEYVALUE) {
+    if (state.plan.memory_code != 0) return static_cast<ffxReturnCode_t>(state.plan.memory_code);
+    const auto* question = reinterpret_cast<const ffxQueryDescDenoiserGetDefaultKeyValue*>(desc);
+    if (context == nullptr || question->count != 1 || question->data == nullptr || question->key < FFX_API_CONFIGURE_DENOISER_KEY_CROSS_BILATERAL_NORMAL_STRENGTH
+        || question->key > FFX_API_CONFIGURE_DENOISER_KEY_DISOCCLUSION_THRESHOLD) {
+      Fault("a default value's query is wrong");
+      return FFX_API_RETURN_ERROR_PARAMETER;
+    }
+    *static_cast<float*>(question->data) = static_cast<float>(question->key) + 0.5f;  // made up: only that it reaches the log
     return FFX_API_RETURN_OK;
   }
   if (!IsDenoiser(desc->type)) return RealLoader().Query(context, desc);
