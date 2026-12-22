@@ -2717,6 +2717,195 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
+  // I-2 (w) PerfFix's rewrite of the decal-dirt window (detail_pool.hpp PERFFIX_SORT_TAIL), in the window before the
+  // init as on a real start, with a stand-in for his module (a copy of the plugin's DLL, mapped without its imports)
+  // and 16-byte stubs of ours, outside every module and in reach of the window's call, in place of his. Taken only as a
+  // whole and only while the module is loaded; everything else about it that could differ leaves the list the game's.
+  if (const Group& group = groups[3]; !left_out(group)) {
+    const Pool& pool = *group.pools[0];
+    constexpr std::span<const uint8_t> TAIL = detail_pool::decal_dirt::PERFFIX_SORT_TAIL;
+    Begin("decal-dirt I-2 (w) PerfFix's window: the form against the fingerprints of our own logs");
+    // The three windows he rewrites, as list_sort.hpp OtherSortAt's lines gave them on ATN's setup (12-20 and 12-21): the
+    // fingerprint of the 48 bytes at each and where its call goes.
+    struct LoggedWindow {
+      SiteLabel label;
+      uint32_t target;
+      uint64_t fingerprint;
+    };
+    constexpr std::array<LoggedWindow, 3> LOGGED = {{
+        {.label = LABEL_SORT_CALL_35142DD, .target = 0x7ff00020, .fingerprint = 0x9c0f34c84c733b5e},
+        {.label = LABEL_SORT_CALL_350E86D, .target = 0x7ff00030, .fingerprint = 0x8fa8f73e47f388a7},
+        {.label = LABEL_SORT_CALL_351A97D, .target = 0x7ff00040, .fingerprint = 0xc9020cb5d3e8860d},
+    }};
+    // A window of his: the call (or another opcode) to `target`, then the tail.
+    const auto his_window = [&TAIL](uintptr_t window, uintptr_t target, uint8_t opcode) {
+      std::array<uint8_t, rigid_pool::SORT_WINDOW_BYTES> bytes = {opcode};
+      const auto displacement = static_cast<int32_t>(target - (window + trampoline::JUMP_BYTES));
+      std::memcpy(bytes.data() + 1, &displacement, sizeof(displacement));
+      std::ranges::copy(TAIL, bytes.begin() + trampoline::JUMP_BYTES);
+      return bytes;
+    };
+    Check(std::ranges::all_of(LOGGED, [&his_window](const LoggedWindow& logged) {
+            auto bytes = SITES[logged.label].window;
+            std::ranges::copy(his_window(SITES[logged.label].address, logged.target, 0xe8), bytes.begin() + SITE_MARGIN);
+            return battle_step::Fnv1a<uint64_t>(bytes.data(), (2 * SITE_MARGIN) + rigid_pool::SORT_WINDOW_BYTES)
+                   == logged.fingerprint;
+          }),
+          "the call, the game's two moves and the nop give the logged fingerprint of each of his three windows");
+
+    enum Target : uint8_t {
+      TARGET_STUB,
+      TARGET_STUB_BY_ADDRESS,
+      TARGET_PAGE_END,
+      TARGET_GAME,
+      TARGET_NO_CODE,
+      TARGET_GUARD_PAGE,
+      TARGET_OTHER_IMAGE,
+      TARGET_FREE
+    };
+    enum Change : uint8_t { CHANGE_NONE, CHANGE_STUB, CHANGE_GAME_WINDOW };
+    struct PerfFixCase {
+      const char* name;
+      bool module_loaded = true;
+      uint8_t opcode = 0xe8;
+      size_t changed_tail_byte = SIZE_MAX;
+      Target target = TARGET_STUB;
+      bool fallback_by_address = false;  // the sort at the list's two entries orders equal keys by address
+      bool on = false;
+      bool by_address = false;
+      Change change = CHANGE_NONE;  // between the first start and the second
+    };
+    constexpr std::array<PerfFixCase, 16> PERFFIX_CASES = {{
+        {.name = "his sort", .on = true},
+        {.name = "his stub changed between two starts", .on = true, .change = CHANGE_STUB},
+        {.name = "the game's window back between two starts", .on = true, .change = CHANGE_GAME_WINDOW},
+        {.name = "his sort orders by address", .target = TARGET_STUB_BY_ADDRESS, .by_address = true},
+        {.name = "the game's sort behind his orders by address", .fallback_by_address = true, .by_address = true},
+        {.name = "no module of his", .module_loaded = false},
+        {.name = "a jump, no call", .opcode = 0xe9},
+        {.name = "another first move", .changed_tail_byte = 2},
+        {.name = "another second move", .changed_tail_byte = 5},
+        {.name = "no nop at the end", .changed_tail_byte = 10},
+        {.name = "a call into the game", .target = TARGET_GAME},
+        {.name = "a call to memory that is no code", .target = TARGET_NO_CODE},
+        {.name = "a call to the last bytes of a code page", .target = TARGET_PAGE_END},
+        {.name = "a call to a guard page", .target = TARGET_GUARD_PAGE},
+        {.name = "a call into another image", .target = TARGET_OTHER_IMAGE},
+        {.name = "a call to no memory", .target = TARGET_FREE},
+    }};
+    // Four pages in reach of the window's call: the stubs, memory that is no code, a guard page, no memory. And the
+    // test's DLL file mapped as an image there, which is no loaded module.
+    uint8_t* pages = nullptr;
+    for (uintptr_t base = 0x70000000; pages == nullptr && base < 0x7ff00000; base += 0x100000) {
+      pages = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(base), 4 * PAGE_BYTES, MEM_RESERVE, PAGE_NOACCESS));
+    }
+    Check(pages != nullptr && VirtualAlloc(pages, PAGE_BYTES, MEM_COMMIT, PAGE_EXECUTE_READWRITE) != nullptr
+              && VirtualAlloc(pages + PAGE_BYTES, PAGE_BYTES, MEM_COMMIT, PAGE_READWRITE) != nullptr
+              && VirtualAlloc(pages + (2 * PAGE_BYTES), PAGE_BYTES, MEM_COMMIT, PAGE_EXECUTE_READ | PAGE_GUARD) != nullptr,
+          "pages in reach of the window");
+    HANDLE file = CreateFileW(argv[1], GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE section = CreateFileMappingW(file, nullptr, PAGE_READONLY | SEC_IMAGE, 0, 0, nullptr);
+    uint8_t* image = nullptr;
+    for (uintptr_t base = 0x70000000; image == nullptr && base < 0x7ff00000; base += 0x100000) {
+      image = static_cast<uint8_t*>(MapViewOfFileEx(section, FILE_MAP_READ, 0, 0, 0, reinterpret_cast<void*>(base)));
+    }
+    MEMORY_BASIC_INFORMATION image_code = {};
+    // The image's first page is its headers, the next region its code.
+    Check(image != nullptr && VirtualQuery(image + PAGE_BYTES, &image_code, sizeof(image_code)) != 0
+              && image_code.Type == MEM_IMAGE && image_code.Protect == PAGE_EXECUTE_READ,
+          "an image in reach of the window that is not his module");
+    const std::wstring stand_in_dir = cases_dir + L"\\perffix_stand_in";
+    CreateDirectoryW(stand_in_dir.c_str(), nullptr);
+    const std::wstring stand_in_path = stand_in_dir + L"\\perffix64.dll";
+    Check(CopyFileW(argv[1], stand_in_path.c_str(), FALSE) != FALSE, "a stand-in for PerfFix's module");
+
+    const std::string probes = line_of(group, "probes: ");
+    const std::string unknown_line = line_of(group, "the list's sort call at 0x35142dd is not a known one: not used");
+    const std::string changed_line = line_of(group, "sort changed since the first start: not used");
+    for (const PerfFixCase& perffix_case : PERFFIX_CASES) {
+      if (pages == nullptr || image == nullptr) break;
+      Begin(std::string("decal-dirt I-2 (w) PerfFix's window: ") + perffix_case.name);
+      const HMODULE stand_in =
+          (perffix_case.module_loaded ? LoadLibraryExW(stand_in_path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES) : nullptr);
+      Check(GetModuleHandleW(L"perffix64.dll") == stand_in && (stand_in != nullptr) == perffix_case.module_loaded,
+            "the module is loaded where the case says so");
+      // mov rax, <function>; jmp rax: one stub per 16 bytes.
+      const auto write_stub = [pages](size_t offset, decltype(&TestStableEntry) function) {
+        std::array<uint8_t, 12> stub = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};
+        std::memcpy(stub.data() + 2, &function, sizeof(function));
+        std::ranges::copy(stub, pages + offset);
+      };
+      write_stub(0x20, &TestStableEntry);
+      write_stub(0x30, &TestAddressEntry);
+      uintptr_t target = 0;
+      switch (perffix_case.target) {
+        case TARGET_STUB:            target = reinterpret_cast<uintptr_t>(pages) + 0x20; break;
+        case TARGET_STUB_BY_ADDRESS: target = reinterpret_cast<uintptr_t>(pages) + 0x30; break;
+        case TARGET_PAGE_END:        target = reinterpret_cast<uintptr_t>(pages) + PAGE_BYTES - 8; break;
+        case TARGET_GAME:            target = pool.sort; break;
+        case TARGET_NO_CODE:         target = reinterpret_cast<uintptr_t>(pages) + PAGE_BYTES; break;
+        case TARGET_OTHER_IMAGE:     target = reinterpret_cast<uintptr_t>(image) + PAGE_BYTES; break;
+        case TARGET_GUARD_PAGE:      target = reinterpret_cast<uintptr_t>(pages) + (2 * PAGE_BYTES); break;
+        case TARGET_FREE:            target = reinterpret_cast<uintptr_t>(pages) + (3 * PAGE_BYTES); break;
+      }
+      auto window = his_window(group.window, target, perffix_case.opcode);
+      if (perffix_case.changed_tail_byte < TAIL.size()) {
+        window[trampoline::JUMP_BYTES + perffix_case.changed_tail_byte] ^= 1;
+      }
+      std::array<uint8_t, rigid_pool::SORT_WINDOW_BYTES> game_window = {};
+      const auto [plugin, result] = load(group, true, -1, [&] {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, nullptr, ini_path.c_str());
+        std::memcpy(game_window.data(), At8(group.window), game_window.size());
+        std::memcpy(At8(group.window), window.data(), window.size());
+      });
+      const bool stands_aside = perffix_case.module_loaded && perffix_case.target != TARGET_GAME
+                                && perffix_case.target != TARGET_NO_CODE && perffix_case.target != TARGET_GUARD_PAGE
+                                && perffix_case.target != TARGET_OTHER_IMAGE && perffix_case.target != TARGET_FREE;
+      Check(result == 0 && LinesWith(applied_line(group)) == 1
+                && std::memcmp(At8(group.window), window.data(), window.size()) == 0
+                && LinesWith("SORT_CALL_35142DD 0x35142dd: checked (another party's sort kept)") == (stands_aside ? 1u : 0u),
+            "the init puts the pool's hook in and leaves his window as it is");
+      if (plugin.game_started != nullptr) {
+        if (perffix_case.fallback_by_address) {
+          WriteJump(pool.sort, reinterpret_cast<void*>(&TestSort));
+          WriteJump(pool.sort_finish, reinterpret_cast<void*>(&TestSortFinish));
+          sort_mode = SORT_TIES_BY_ADDRESS;
+        }
+        sort_spec = &pool;
+        plugin.game_started(&api);
+        const bool known = perffix_case.on || perffix_case.by_address;
+        Check(LinesWith(probes) == 1 && LinesWith(probes + (perffix_case.on ? "game + PerfFix" : "off")) == 1
+                  && LinesWith(unknown_line) == (known ? 0u : 1u)
+                  && LinesWith(line_of(group, "the list sort orders by address (")) == (perffix_case.by_address ? 1u : 0u)
+                  && LinesWith(changed_line) == 0,
+              "his window is taken as a whole or not at all, and only with sorts that pass the probe");
+        Check(short_run_is(pool, perffix_case.on), "the list runs ours only behind his window and sorts that passed");
+        if (perffix_case.on) {
+          switch (perffix_case.change) {
+            case CHANGE_STUB:        pages[0x20 + 14] ^= 1; break;  // behind the stub's jump: never run
+            case CHANGE_GAME_WINDOW: std::memcpy(At8(group.window), game_window.data(), game_window.size()); break;
+            case CHANGE_NONE:        break;
+          }
+          plugin.game_started(&api);
+          const bool still_on = perffix_case.change == CHANGE_NONE;
+          Check(LinesWith(changed_line) == (still_on ? 0u : 1u)
+                    && LinesWith(probes + "game + PerfFix") == (still_on ? 2u : 1u) && short_run_is(pool, still_on),
+                "a second start: the same bytes leave the list on, a change turns it off");
+          if (perffix_case.change == CHANGE_STUB) {
+            pages[0x20 + 14] ^= 1;
+          }
+        }
+      }
+      if (stand_in != nullptr) {
+        FreeLibrary(stand_in);
+      }
+    }
+    UnmapViewOfFile(image);
+    CloseHandle(section);
+    CloseHandle(file);
+    VirtualFree(pages, 0, MEM_RELEASE);
+  }
+
   // I-2 (o): the order in which the init asks the loader for code near the game. One hook call fails per run, each
   // in turn: the pools' steps lose their hook in the order soldier, scenery, vegetation, decal dirt, billboard, and
   // the fatigue memo, the last taker of the loader's page, after all of them.

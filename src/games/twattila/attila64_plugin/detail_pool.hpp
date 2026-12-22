@@ -16,6 +16,7 @@
 #include "loader_api.h"
 #include "rigid_pool.hpp"
 #include "sites.h"
+#include "trampoline.hpp"
 
 // The detail pools: the game's allocators of the draw items of ground dirt decals (the decal-dirt list, the object at
 // decal_dirt::POOL, entry 0x3547020) and of far-away flat models (the billboard list, billboard::POOL, entry
@@ -67,10 +68,18 @@ inline constexpr uint32_t POOL_TABLE = 0x3c80f20;
 // rigid_pool::SORT_WINDOW_BYTES bytes at SORT_WINDOW. This plugin's own list sort may rewrite the window
 // (list_sort.hpp; rigid_pool::REWRITTEN_SORT_HEAD, then one function's address), and that function falls back to the
 // window's two game functions: the game-start probe reads the window and probes the two-part sort, and the
-// rewrite's function too when there is one. Any other bytes leave the list the game's.
+// rewrite's function too when there is one. PerfFix's own rewrite (PERFFIX_SORT_TAIL) is read the same way. Any other
+// bytes leave the list the game's.
 inline constexpr uintptr_t LIST_SORT = 0x3527230;
 inline constexpr uintptr_t LIST_SORT_FINISH = 0x3527580;
 inline constexpr uint32_t SORT_WINDOW = 0x35142dd;
+// What stands behind the first call of the window while PerfFix sorts this list: that call goes to his one function,
+// with the game's three arguments, the game's two register moves stay, and a five-byte nop stands where the call of
+// LIST_SORT_FINISH was. So one call sorts the whole list, as with our rewrite. The form was worked out from the
+// fingerprint of the window in our own logs (list_sort.hpp OtherSortAt's line; soldier_pool_test.cpp holds the check),
+// not from his files. It is only read while his module is loaded, and what the call runs is probed.
+inline constexpr std::array<uint8_t, rigid_pool::SORT_WINDOW_BYTES - trampoline::JUMP_BYTES> PERFFIX_SORT_TAIL = {
+    0x48, 0x89, 0xdf, 0x4c, 0x89, 0xfe, 0x0f, 0x1f, 0x44, 0x00, 0x00};
 // The game-start probe's records are the rigid list's (rigid_pool::RIGID_PROBE_KEY, RIGID_PROBE_SERIAL): the same
 // uint64_t key at +0x50, and no sort that can run here reads +0x60. An item is 0xf0 bytes (the add sites' size).
 static_assert(block_pool::PROBE_RECORD_STRIDE >= 0xf0);
