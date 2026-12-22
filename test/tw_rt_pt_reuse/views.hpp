@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -111,6 +112,7 @@ class Stage {
 
   // The passes of a form whose neighbours come in pairs, in the place of Chain::AllPasses.
   std::function<bool(Chain*, const Form&, const std::function<bool(bool)>&)> pairs;
+  std::atomic<uint32_t> frames_done = 0;
 
   // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame, `reused` before its final pass.
   bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen, const std::function<bool(uint32_t, Chain*)>& reused = nullptr) {
@@ -147,6 +149,7 @@ class Stage {
       };
       if (!((form.partners != 0) ? pairs(&chain, form, box_as_before) : chain.AllPasses(form.defines)) || (reused != nullptr && !reused(number, &chain)) || !chain.Show() || !seen(number, &chain)) return false;
       last = now;
+      ++frames_done;
     }
     return true;
   }
@@ -167,6 +170,7 @@ class Stage {
     if (!Place(moment, view)) return {};
     for (uint32_t frame = 0; frame < frames; ++frame) {
       if (!chain.Paths(moment.camera) || !chain.Show() || !AddToSum(chain) || (seen != nullptr && !seen(frame))) return {};
+      ++frames_done;
     }
     return Sum();
   }
@@ -258,14 +262,22 @@ class Crew {
  public:
   explicit Crew(std::vector<Stage*> stages) : stages_(std::move(stages)) {}
 
-  // `job` for each number under `count`, in no order. A job whose number is 0 runs alone first: it compiles the kernels.
+  // `job` for each number under `count`, in no order. The first stage's first frames compile the kernels, kept in files; the others wait for them.
   bool Each(uint32_t count, const std::function<bool(Stage*, uint32_t)>& job) const {
-    if (count == 0 || !job(stages_[0], 0)) return false;
     std::atomic<uint32_t> next = 1;
-    std::atomic<bool> ran = true;
+    std::atomic<bool> ran = count != 0;
+    std::atomic<bool> compiled = false;
+    const uint32_t before = stages_[0]->frames_done;
     std::vector<std::jthread> threads;
     for (Stage* stage : stages_) {
       threads.emplace_back([&, stage] {
+        if (stage == stages_[0]) {
+          if (ran && !job(stage, 0)) {
+            ran = false;
+          }
+          compiled = true;
+        }
+        while (!compiled && stages_[0]->frames_done - before < 4) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         for (uint32_t number = next++; number < count && ran; number = next++) {
           if (!job(stage, number)) {
             ran = false;
