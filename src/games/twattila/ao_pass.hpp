@@ -399,6 +399,395 @@ inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) 
 
 }  // namespace internal
 
+// The addon's AO in place of a pass's draw (`draw`'s builds) whose bindings are on `native` now: the depth at t0 with its
+// sampler, the camera at b0, the pass's own constants its builds read, one single-sampled target, the view's part at its corner
+// (OnAmbientOcclusionDraw: the game's draw; ao_at_sun.hpp: one of the addon's own). True: the addon's earlier passes drawn
+// (each with `arguments`) and the last one bound: the caller's draw writes the target, then EndPass. False: nothing changed.
+template <typename Arguments>
+inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& draw, const Arguments& arguments) {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  // Ours in its target after this draw (the lights' read): set below where it is.
+  runtime.ours_frame = UINT64_MAX;
+  if ((!runtime.bitmask && !runtime.rays_alone) || runtime.settings == nullptr) return false;
+
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_target_pointers = {};
+  ComPtr<ID3D11DepthStencilView> game_depth;
+  native->OMGetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(),
+                             game_depth.GetAddressOf());
+  for (size_t index = 0; index < game_targets.size(); ++index) game_targets[index].Attach(game_target_pointers[index]);
+  // Its one target (the ambient occlusion), single-sampled.
+  if (!game_targets[0] || game_targets[1]) return false;
+  ComPtr<ID3D11Resource> target_resource;
+  game_targets[0]->GetResource(target_resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> target_texture;
+  if (FAILED(target_resource.As(&target_texture))) return false;
+  D3D11_TEXTURE2D_DESC target_desc = {};
+  target_texture->GetDesc(&target_desc);
+  if (target_desc.SampleDesc.Count != 1) return false;
+  ComPtr<ID3D11BlendState> game_blend;
+  std::array<FLOAT, 4> game_blend_factor = {};
+  UINT game_sample_mask = 0;
+  native->OMGetBlendState(game_blend.GetAddressOf(), game_blend_factor.data(), &game_sample_mask);
+  // The view's part starts at the targets' corner: the shaders' sizes count from texel 0 (bitmask_ssao.hlsli
+  // ao_view_pixels; ruling_ao_arms.md R3). Elsewhere the game's AO.
+  std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> game_viewports = {};
+  UINT game_viewport_count = static_cast<UINT>(game_viewports.size());
+  native->RSGetViewports(&game_viewport_count, game_viewports.data());
+  if (game_viewport_count == 0 || game_viewports[0].TopLeftX != 0.f || game_viewports[0].TopLeftY != 0.f) return false;
+  const std::array<UINT, 2> view_pixels = {static_cast<UINT>(game_viewports[0].Width),
+                                           static_cast<UINT>(game_viewports[0].Height)};
+  const bool main_view = frame_history::MainViewport(native);
+  // The rays' AO alone, in the main view and denoised by Ray Reconstruction or NRD: ours in the target after the game's
+  // draw (rt_scene.hpp multiplies it in at its post callback).
+  if (!runtime.bitmask) {
+    if (main_view && dlaa_bridge::AmbientDenoisedElsewhere()) {
+      runtime.ours_frame = runtime.frame;
+      runtime.ao_target = target_resource;
+      runtime.ao_view = view_pixels;
+    }
+    return false;
+  }
+
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  auto& objects = runtime.objects;
+  if (objects.device != device) {
+    objects = {};
+    objects.device = device;
+  }
+  // The addon's shaders for this pass and its settings buffer (made once on the device; without them the game's AO).
+  // `what` could not be made: said once a device; every draw tries again.
+  const auto note_failure = [&](std::string what) {
+    if (std::ranges::find(objects.failures, what) != objects.failures.end()) return;
+    renodx::utils::log::w(std::format("[Total War] Ambient Occlusion: could not make {}: the game's ambient occlusion until it can.", what));
+    objects.failures.push_back(std::move(what));
+  };
+  const auto own_shader = [&](const char* name, std::span<const uint8_t> bytecode) -> ComPtr<ID3D11PixelShader> {
+    const auto own = std::ranges::find(objects.shaders, bytecode.data(), &internal::OwnShader::bytecode);
+    if (own != objects.shaders.end()) return own->shader;
+    ComPtr<ID3D11PixelShader> shader;
+    if (const HRESULT result = device->CreatePixelShader(bytecode.data(), bytecode.size(), nullptr, shader.GetAddressOf());
+        FAILED(result)) {
+      note_failure(std::format("its shader {} (0x{:08X})", name, static_cast<uint32_t>(result)));
+      return nullptr;
+    }
+    objects.shaders.push_back({.bytecode = bytecode.data(), .shader = shader});
+    return shader;
+  };
+  // Sky Light Through Openings with a copy of the ambient cube from this frame's sun draws or the last's (the AO
+  // draws before them); else today's build. At any view's AO draw, not only the main view's (sec. 3.14.4): the cube is
+  // in world space and each view brings its own `view`.
+  const bool sky =
+      runtime.sky && !draw.sky.empty() && objects.sky_lighting && runtime.frame - runtime.sky_frame <= 1u;
+  const char* const bitmask_name = sky ? "ao_bitmask_sky" : "ao_bitmask";
+  const ComPtr<ID3D11PixelShader> bitmask = own_shader(bitmask_name, sky ? draw.sky : draw.bitmask);
+  // The main view's draw takes this frame's noise and history (d_ao_noise.md 3.1); another view's (the battle portrait, the
+  // campaign's small views) the tile standing still, the filter as its row says, no history: its own frame code and its own
+  // test of the addon's target, as the shader's (bitmask_ssao.hlsli: a frame below 0 is straight, else the rows). A host
+  // that keeps its own frame (no frame_offset) keeps it in every view.
+  const bool own_noise = main_view || draw.frame_offset == SIZE_MAX;
+  const float noise = (own_noise ? runtime.noise : 0.f);
+  const bool own_targets =
+      (own_noise ? runtime.own_targets : (runtime.scale > 1.f || runtime.temporal_row || runtime.denoise_row));
+  const bool filtered = (main_view ? runtime.denoise : runtime.denoise_row);
+  const bool history_step = main_view && runtime.temporal && runtime.drawn_frame != runtime.frame;
+  const ComPtr<ID3D11PixelShader> upsample = (own_targets ? own_shader("ao_upsample", draw.upsample) : nullptr);
+  const ComPtr<ID3D11PixelShader> resolve = (history_step ? own_shader("ao_resolve", draw.resolve) : nullptr);
+  const ComPtr<ID3D11PixelShader> denoise = (own_targets && filtered ? own_shader("ao_denoise", draw.denoise) : nullptr);
+  const UINT settings_bytes = (runtime.settings_size + 15u) & ~15u;
+  const auto make_buffer = [&](UINT bytes, ComPtr<ID3D11Buffer>* buffer) {
+    if (*buffer) return;
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (const HRESULT result = device->CreateBuffer(&desc, nullptr, buffer->GetAddressOf()); FAILED(result)) {
+      note_failure(std::format("a constant buffer of {} bytes (0x{:08X})", bytes, static_cast<uint32_t>(result)));
+    }
+  };
+  // std::addressof: ComPtr's own & would release the kept buffer first.
+  make_buffer(settings_bytes, std::addressof(objects.settings));
+  make_buffer(sizeof(internal::HistoryConstants), std::addressof(objects.history_motion));
+  // The shaders read these from the settings: without their shaders or targets the game's AO.
+  if (!bitmask || !objects.settings || !objects.history_motion || (own_targets && !upsample) || (history_step && !resolve)
+      || (own_targets && filtered && !denoise)) {
+    return false;
+  }
+  const auto ao_width = static_cast<UINT>(std::ceil(target_desc.Width / runtime.scale));
+  const auto ao_height = static_cast<UINT>(std::ceil(target_desc.Height / runtime.scale));
+  if (own_targets) {
+    if (objects.width != ao_width || objects.height != ao_height) {
+      objects.raw = {};
+      objects.history = {};
+      objects.denoised = {};
+      objects.width = ao_width;
+      objects.height = ao_height;
+    }
+    const auto make = [&](frame_history::Target* target, DXGI_FORMAT format = DXGI_FORMAT_R16G16_FLOAT) {
+      return target->rtv || frame_history::MakeTarget(device.Get(), ao_width, ao_height, format, target);
+    };
+    bool made = make(&objects.raw) && (!filtered || make(&objects.denoised));
+    if (made && runtime.temporal && !objects.history[1].rtv) {
+      made = make(&objects.history[0]) && make(&objects.history[1]);
+      // No history yet (distance 0: nothing there).
+      constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
+      for (const frame_history::Target& history : objects.history) {
+        if (history.rtv) {
+          native->ClearRenderTargetView(history.rtv.Get(), NOTHING);
+        }
+      }
+    }
+    if (!made) {
+      note_failure(std::format("its targets at {} x {}", ao_width, ao_height));
+      objects.width = 0;
+      return false;
+    }
+  }
+
+  // Pass dump (test only): the game's draw with the inputs and the CPU state the replay sets, as the draw found it (before
+  // the history step below moves the resolve's counters on), the outputs before and, at the post callback, after (the
+  // game's target too: a draw-hosted pass).
+  pass_dump::Begin(native, "ao.draw");
+  if (pass_dump::Recording()) {
+    pass_dump::Value("ao.frame", runtime.frame);
+    pass_dump::Value("ao.drawn_frame", runtime.drawn_frame);
+    pass_dump::Value("ao.resolved_frame", runtime.resolved_frame);
+    pass_dump::Value("ao.resolved_width", runtime.resolved_size[0]);
+    pass_dump::Value("ao.resolved_height", runtime.resolved_size[1]);
+    pass_dump::Value("ao.resolved_scale", runtime.resolved_scale);
+    pass_dump::Value("ao.known_frame", runtime.known_frame);
+    pass_dump::Value("ao.noise", noise);
+    pass_dump::Value("frame_history.render_width", frame_history::render_width.load());
+    pass_dump::Value("frame_history.render_height", frame_history::render_height.load());
+    pass_dump::Value("ao.temporal", runtime.temporal);
+    pass_dump::Value("ao.denoise", runtime.denoise);
+    pass_dump::Value("ao.scale", runtime.scale);
+    pass_dump::Value("ao.sky", sky);
+    pass_dump::Value("ao.history_index", objects.history_index);
+    pass_dump::Value("frame_history.effect_share", frame_history::effect_share.load());
+  }
+
+  // The history's cameras from this frame's eye (anti_aliasing.hpp HistoryCamerasNow, its b0 one of the main camera's
+  // uploads this frame, after NoteMainCamera told this frame's camera cut there: float32 from the map's origin rounds the
+  // motion by 0.008 pixels on average at 1 km, V16), this frame's object motion (object_motion::Target) and whether this
+  // frame's history counts: written the frame before at the same 3D size and AO scale, no camera cut (camera_cut.hpp,
+  // R-2357 b), cameras known in both frames (else, without jitter, the game's own camera and the kept one; under jitter
+  // none). Else this frame's AO alone (d_ao_noise.md 3.6).
+  // Another draw of the main view in the same frame (none seen): this frame's AO alone.
+  const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> motion_views;
+  internal::HistoryConstants history_constants = {
+      .view_pixels = view_pixels,
+      .view_texels = {static_cast<uint32_t>(std::ceil(game_viewports[0].Width / runtime.scale)),
+                      static_cast<uint32_t>(std::ceil(game_viewports[0].Height / runtime.scale))},
+  };
+  if (history_step) {
+    ComPtr<ID3D11Buffer> camera;
+    native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
+    anti_aliasing::NoteMainCamera(camera.Get());
+    const anti_aliasing::HistoryNow now = anti_aliasing::HistoryCamerasNow(camera.Get());
+    const bool counts = !camera_cut::frame_cut.load(std::memory_order_relaxed) && runtime.resolved_frame + 1 == runtime.frame
+                        && runtime.resolved_size == render_size && runtime.resolved_scale == runtime.scale;
+    if (now.cameras && runtime.known_frame + 1 == runtime.frame && counts) {
+      history_constants.history = internal::HistoryKind::KNOWN;
+    } else if (!now.cameras && !now.jittered && objects.previous_camera && counts) {
+      history_constants.history = internal::HistoryKind::GAME;
+    }
+    if (now.cameras) {
+      history_constants.view_projection = now.cameras->view_projection;
+      history_constants.previous_view_projection = now.cameras->previous_view_projection;
+      history_constants.inverse_view_projection = now.cameras->inverse_view_projection;
+      history_constants.previous_camera = now.cameras->previous_eye;
+      runtime.known_frame = runtime.frame;
+    }
+    // Whole for what the AO's depth holds: the game copies the main depth for it just before its draw, and every draw
+    // that writes motion does it at its own draw; the few after it (forward rigid draws, the ocean) are not in that copy.
+    // Ten recorded frames show it (ruling_ao2.md Z8: lanes\work\AO2\z8\z8_order.txt).
+    const object_motion::Targets motion = object_motion::Target(now.frame);
+    motion_views = {motion.redrawn, motion.drawn_motion, motion.drawn_depth};
+    history_constants.object_motion =
+        (std::ranges::any_of(motion_views, [](const auto& view) { return view != nullptr; }) ? 1u : 0u);
+    runtime.resolved_frame = runtime.frame;
+    runtime.resolved_size = render_size;
+    runtime.resolved_scale = runtime.scale;
+  }
+
+  if (pass_dump::Recording()) {
+    pass_dump::Resource(native, "ao.sky_lighting", objects.sky_lighting.Get());
+    pass_dump::Resource(native, "ao.target", target_resource.Get());
+    {
+      const std::unique_lock levels_lock(depth_levels::internal::runtime.mutex);
+      pass_dump::Resource(native, "ao.levels", depth_levels::internal::runtime.objects.texture.Get());
+    }
+    pass_dump::Resource(native, "ao.raw", objects.raw.srv.Get());
+    pass_dump::Resource(native, "ao.history_0", objects.history[0].srv.Get());
+    pass_dump::Resource(native, "ao.history_1", objects.history[1].srv.Get());
+    pass_dump::Resource(native, "ao.denoised", objects.denoised.srv.Get());
+    pass_dump::Resource(native, "ao.previous_camera", objects.previous_camera.Get());
+    pass_dump::Resource(native, "ao.redrawn", motion_views[0].Get());
+    pass_dump::Resource(native, "ao.drawn_motion", motion_views[1].Get());
+    pass_dump::Resource(native, "ao.drawn_depth", motion_views[2].Get());
+    const std::shared_lock light_lock(internal::light_read.mutex);
+    pass_dump::Resource(native, "ao.result", internal::light_read.result.Get());
+  }
+  // No-op in the game, where it is always true; in the replay the game's own draw, nothing of ours set yet.
+  if (!pass_dump::Bytes("ao.settings", runtime.settings, runtime.settings_size)) return false;
+  if (!pass_dump::Bytes("ao.history_motion", &history_constants, sizeof(history_constants))) return false;
+  native->PSGetShader(runtime.game_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
+  native->PSGetConstantBuffers(internal::SETTINGS_SLOT, 1, runtime.game_settings.ReleaseAndGetAddressOf());
+  native->PSGetConstantBuffers(internal::HISTORY_MOTION_SLOT, 1, runtime.game_history_motion.ReleaseAndGetAddressOf());
+  runtime.padded_settings.assign(settings_bytes, 0u);
+  std::memcpy(runtime.padded_settings.data(), runtime.settings, runtime.settings_size);
+  // Another view's frame code (above) in its own copy of the settings.
+  if (!own_noise && draw.frame_offset + sizeof(noise) <= runtime.settings_size) {
+    std::memcpy(runtime.padded_settings.data() + draw.frame_offset, &noise, sizeof(noise));
+  }
+  native->UpdateSubresource(objects.settings.Get(), 0, nullptr, runtime.padded_settings.data(), 0, 0);
+  native->UpdateSubresource(objects.history_motion.Get(), 0, nullptr, &history_constants, 0, 0);
+  native->PSSetShader(bitmask.Get(), nullptr, 0);
+  native->PSSetConstantBuffers(internal::SETTINGS_SLOT, 1, objects.settings.GetAddressOf());
+  native->PSSetConstantBuffers(internal::HISTORY_MOTION_SLOT, 1, objects.history_motion.GetAddressOf());
+  runtime.sky_drawn = sky;
+  if (sky) {
+    native->PSGetConstantBuffers(internal::SKY_SLOT, 1, runtime.game_sky.ReleaseAndGetAddressOf());
+    native->PSSetConstantBuffers(internal::SKY_SLOT, 1, objects.sky_lighting.GetAddressOf());
+  }
+
+  runtime.game_targets = game_targets;
+  runtime.game_depth = game_depth;
+  runtime.game_blend = game_blend;
+  runtime.game_blend_factor = game_blend_factor;
+  runtime.game_sample_mask = game_sample_mask;
+  native->PSGetShaderResources(internal::INPUT_SLOT, 1, runtime.game_input_view.ReleaseAndGetAddressOf());
+  native->PSGetShaderResources(internal::HISTORY_SLOT, 1, runtime.game_history_view.ReleaseAndGetAddressOf());
+  {
+    std::array<ID3D11ShaderResourceView*, 3> game_motion = {};
+    native->PSGetShaderResources(internal::MOTION_SLOT, static_cast<UINT>(game_motion.size()), game_motion.data());
+    for (size_t index = 0; index < game_motion.size(); ++index) {
+      runtime.game_motion_views[index].Attach(game_motion[index]);
+    }
+  }
+  native->PSGetShaderResources(depth_levels::SLOT, 1, runtime.game_levels_view.ReleaseAndGetAddressOf());
+  native->PSGetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1, runtime.game_constants.ReleaseAndGetAddressOf());
+
+  ComPtr<ID3D11ShaderResourceView> depth_view;
+  native->PSGetShaderResources(internal::DEPTH_SLOT, 1, depth_view.GetAddressOf());
+  if (depth_view) {
+    // depth_levels.hpp's dispatches, marked here (Build puts the compute bindings back: no uses.tsv rows).
+    const pass_timing::OwnPass mark(native, "depth_levels", pass_timing::Stage::NONE);
+    const ComPtr<ID3D11ShaderResourceView> levels = depth_levels::Build(native, depth_view.Get());
+    native->PSSetShaderResources(depth_levels::SLOT, 1, levels.GetAddressOf());
+  }
+
+  if (own_targets) {
+    // The addon's passes at the ambient occlusion's size (no depth / stencil, no blending), each target set before its
+    // input (no texture bound as both); then the game's draw with the upsample reading the filtered AO at t40 and the last
+    // history at t42, with the game's viewports, targets and blending.
+    const D3D11_VIEWPORT viewport = {
+        .Width = static_cast<float>(history_constants.view_texels[0]),
+        .Height = static_cast<float>(history_constants.view_texels[1]),
+        .MinDepth = game_viewports[0].MinDepth,
+        .MaxDepth = game_viewports[0].MaxDepth,
+    };
+    native->RSSetViewports(1, &viewport);
+    native->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    // Each pass a Time Each Pass line (`name`: its shader's).
+    const auto pass = [&](const char* name, const frame_history::Target& target, ID3D11PixelShader* shader,
+                          ID3D11ShaderResourceView* input) {
+      const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
+      ID3D11RenderTargetView* targets[] = {target.rtv.Get()};
+      native->OMSetRenderTargets(1, targets, nullptr);
+      native->PSSetShaderResources(internal::INPUT_SLOT, 1, &input);
+      native->PSSetShader(shader, nullptr, 0);
+      frame_history::DrawAgain(native, arguments);
+    };
+    pass(bitmask_name, objects.raw, bitmask.Get(), nullptr);
+    ID3D11ShaderResourceView* current = objects.raw.srv.Get();
+    if (filtered) {
+      pass("ao_denoise", objects.denoised, denoise.Get(), current);
+      current = objects.denoised.srv.Get();
+    }
+    // The last history (kind NONE: its texels unread) and this frame's object motion, for the resolve and the upsample
+    // alike; the resolve writes the next.
+    if (history_step) {
+      std::array<ID3D11ShaderResourceView*, 3> motion = {motion_views[0].Get(), motion_views[1].Get(), motion_views[2].Get()};
+      native->PSSetShaderResources(internal::MOTION_SLOT, static_cast<UINT>(motion.size()), motion.data());
+      ID3D11ShaderResourceView* history[] = {objects.history[objects.history_index].srv.Get()};
+      native->PSSetShaderResources(internal::HISTORY_SLOT, 1, history);
+      ID3D11Buffer* previous_camera[] = {objects.previous_camera.Get()};
+      native->PSSetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1, previous_camera);
+      objects.history_index ^= 1;
+      pass("ao_resolve", objects.history[objects.history_index], resolve.Get(), current);
+    }
+
+    native->RSSetViewports(game_viewport_count, game_viewports.data());
+    native->OMSetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(),
+                               game_depth.Get());
+    native->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);
+    native->PSSetShaderResources(internal::INPUT_SLOT, 1, &current);
+    native->PSSetShader(upsample.Get(), nullptr, 0);
+  }
+  runtime.keep_camera = history_step;
+  if (main_view) {
+    runtime.drawn_frame = runtime.frame;
+    runtime.ours_frame = runtime.frame;
+    runtime.ao_target = target_resource;
+    runtime.ao_view = view_pixels;
+  }
+  return true;
+}
+
+// After BeginPass's draw: this frame's camera for the next (Temporal Smoothing), and the bindings back.
+inline void EndPass(ID3D11DeviceContext* native) {
+  pass_dump::End(native);
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  auto& objects = runtime.objects;
+  if (runtime.keep_camera && objects.device) {
+    ComPtr<ID3D11Buffer> camera;
+    native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
+    if (camera) {
+      frame_history::KeepCamera(objects.device.Get(), native, camera.Get(),
+                                std::addressof(objects.previous_camera));
+    }
+  }
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> restored = {};
+  for (size_t index = 0; index < restored.size(); ++index) {
+    restored[index] = runtime.game_targets[index].Get();
+  }
+  native->OMSetRenderTargets(static_cast<UINT>(restored.size()), restored.data(),
+                                  runtime.game_depth.Get());
+  native->OMSetBlendState(runtime.game_blend.Get(), runtime.game_blend_factor.data(),
+                               runtime.game_sample_mask);
+  native->PSSetShader(runtime.game_shader.Get(), nullptr, 0);
+  native->PSSetConstantBuffers(internal::SETTINGS_SLOT, 1, runtime.game_settings.GetAddressOf());
+  native->PSSetShaderResources(internal::INPUT_SLOT, 1, runtime.game_input_view.GetAddressOf());
+  native->PSSetShaderResources(internal::HISTORY_SLOT, 1, runtime.game_history_view.GetAddressOf());
+  std::array<ID3D11ShaderResourceView*, 3> game_motion = {};
+  for (size_t index = 0; index < game_motion.size(); ++index) {
+    game_motion[index] = runtime.game_motion_views[index].Get();
+  }
+  native->PSSetShaderResources(internal::MOTION_SLOT, static_cast<UINT>(game_motion.size()), game_motion.data());
+  native->PSSetShaderResources(depth_levels::SLOT, 1, runtime.game_levels_view.GetAddressOf());
+  native->PSSetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1,
+                                    runtime.game_constants.GetAddressOf());
+  native->PSSetConstantBuffers(internal::HISTORY_MOTION_SLOT, 1, runtime.game_history_motion.GetAddressOf());
+  if (runtime.sky_drawn) {
+    native->PSSetConstantBuffers(internal::SKY_SLOT, 1, runtime.game_sky.GetAddressOf());
+    runtime.game_sky.Reset();
+  }
+  runtime.game_targets = {};
+  runtime.game_depth.Reset();
+  runtime.game_blend.Reset();
+  runtime.game_shader.Reset();
+  runtime.game_settings.Reset();
+  runtime.game_input_view.Reset();
+  runtime.game_history_view.Reset();
+  runtime.game_motion_views = {};
+  runtime.game_levels_view.Reset();
+  runtime.game_constants.Reset();
+  runtime.game_history_motion.Reset();
+}
+
 constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
                                             Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -407,392 +796,12 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     return {};
   } else {
     auto* native = internal::NativeContext(command.cmd_list);
-    if (native == nullptr) return {};
-    auto& runtime = internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
-    // Ours in its target after this draw (the lights' read): set below where it is.
-    runtime.ours_frame = UINT64_MAX;
-    if ((!runtime.bitmask && !runtime.rays_alone) || runtime.settings == nullptr) return {};
-
-    std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
-    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_target_pointers = {};
-    ComPtr<ID3D11DepthStencilView> game_depth;
-    native->OMGetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(),
-                               game_depth.GetAddressOf());
-    for (size_t index = 0; index < game_targets.size(); ++index) game_targets[index].Attach(game_target_pointers[index]);
-    // Its one target (the ambient occlusion), single-sampled.
-    if (!game_targets[0] || game_targets[1]) return {};
-    ComPtr<ID3D11Resource> target_resource;
-    game_targets[0]->GetResource(target_resource.GetAddressOf());
-    ComPtr<ID3D11Texture2D> target_texture;
-    if (FAILED(target_resource.As(&target_texture))) return {};
-    D3D11_TEXTURE2D_DESC target_desc = {};
-    target_texture->GetDesc(&target_desc);
-    if (target_desc.SampleDesc.Count != 1) return {};
-    ComPtr<ID3D11BlendState> game_blend;
-    std::array<FLOAT, 4> game_blend_factor = {};
-    UINT game_sample_mask = 0;
-    native->OMGetBlendState(game_blend.GetAddressOf(), game_blend_factor.data(), &game_sample_mask);
-    // The view's part starts at the targets' corner: the shaders' sizes count from texel 0 (bitmask_ssao.hlsli
-    // ao_view_pixels; ruling_ao_arms.md R3). Elsewhere the game's AO.
-    std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> game_viewports = {};
-    UINT game_viewport_count = static_cast<UINT>(game_viewports.size());
-    native->RSGetViewports(&game_viewport_count, game_viewports.data());
-    if (game_viewport_count == 0 || game_viewports[0].TopLeftX != 0.f || game_viewports[0].TopLeftY != 0.f) return {};
-    const std::array<UINT, 2> view_pixels = {static_cast<UINT>(game_viewports[0].Width),
-                                             static_cast<UINT>(game_viewports[0].Height)};
-    const bool main_view = frame_history::MainViewport(native);
-    // The rays' AO alone, in the main view and denoised by Ray Reconstruction or NRD: ours in the target after the game's
-    // draw (rt_scene.hpp multiplies it in at its post callback).
-    if (!runtime.bitmask) {
-      if (main_view && dlaa_bridge::AmbientDenoisedElsewhere()) {
-        runtime.ours_frame = runtime.frame;
-        runtime.ao_target = target_resource;
-        runtime.ao_view = view_pixels;
+    if (native == nullptr || !BeginPass(native, command.template GetCallbackData<T>(), command.arguments)) return {};
+    return {.post_callback = [](Context& post, const void*) {
+      if (auto* post_native = internal::NativeContext(post.cmd_list); post_native != nullptr) {
+        EndPass(post_native);
       }
-      return {};
-    }
-
-    ComPtr<ID3D11Device> device;
-    native->GetDevice(device.GetAddressOf());
-    auto& objects = runtime.objects;
-    if (objects.device != device) {
-      objects = {};
-      objects.device = device;
-    }
-    // The addon's shaders for this pass and its settings buffer (made once on the device; without them the game's AO).
-    const auto& draw = command.template GetCallbackData<T>();
-    // `what` could not be made: said once a device; every draw tries again.
-    const auto note_failure = [&](std::string what) {
-      if (std::ranges::find(objects.failures, what) != objects.failures.end()) return;
-      renodx::utils::log::w(std::format("[Total War] Ambient Occlusion: could not make {}: the game's ambient occlusion until it can.", what));
-      objects.failures.push_back(std::move(what));
-    };
-    const auto own_shader = [&](const char* name, std::span<const uint8_t> bytecode) -> ComPtr<ID3D11PixelShader> {
-      const auto own = std::ranges::find(objects.shaders, bytecode.data(), &internal::OwnShader::bytecode);
-      if (own != objects.shaders.end()) return own->shader;
-      ComPtr<ID3D11PixelShader> shader;
-      if (const HRESULT result = device->CreatePixelShader(bytecode.data(), bytecode.size(), nullptr, shader.GetAddressOf());
-          FAILED(result)) {
-        note_failure(std::format("its shader {} (0x{:08X})", name, static_cast<uint32_t>(result)));
-        return nullptr;
-      }
-      objects.shaders.push_back({.bytecode = bytecode.data(), .shader = shader});
-      return shader;
-    };
-    // Sky Light Through Openings with a copy of the ambient cube from this frame's sun draws or the last's (the AO
-    // draws before them); else today's build. At any view's AO draw, not only the main view's (sec. 3.14.4): the cube is
-    // in world space and each view brings its own `view`.
-    const bool sky =
-        runtime.sky && !draw.sky.empty() && objects.sky_lighting && runtime.frame - runtime.sky_frame <= 1u;
-    const char* const bitmask_name = sky ? "ao_bitmask_sky" : "ao_bitmask";
-    const ComPtr<ID3D11PixelShader> bitmask = own_shader(bitmask_name, sky ? draw.sky : draw.bitmask);
-    // The main view's draw takes this frame's noise and history (d_ao_noise.md 3.1); another view's (the battle portrait, the
-    // campaign's small views) the tile standing still, the filter as its row says, no history: its own frame code and its own
-    // test of the addon's target, as the shader's (bitmask_ssao.hlsli: a frame below 0 is straight, else the rows). A host
-    // that keeps its own frame (no frame_offset) keeps it in every view.
-    const bool own_noise = main_view || draw.frame_offset == SIZE_MAX;
-    const float noise = (own_noise ? runtime.noise : 0.f);
-    const bool own_targets =
-        (own_noise ? runtime.own_targets : (runtime.scale > 1.f || runtime.temporal_row || runtime.denoise_row));
-    const bool filtered = (main_view ? runtime.denoise : runtime.denoise_row);
-    const bool history_step = main_view && runtime.temporal && runtime.drawn_frame != runtime.frame;
-    const ComPtr<ID3D11PixelShader> upsample = (own_targets ? own_shader("ao_upsample", draw.upsample) : nullptr);
-    const ComPtr<ID3D11PixelShader> resolve = (history_step ? own_shader("ao_resolve", draw.resolve) : nullptr);
-    const ComPtr<ID3D11PixelShader> denoise = (own_targets && filtered ? own_shader("ao_denoise", draw.denoise) : nullptr);
-    const UINT settings_bytes = (runtime.settings_size + 15u) & ~15u;
-    const auto make_buffer = [&](UINT bytes, ComPtr<ID3D11Buffer>* buffer) {
-      if (*buffer) return;
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      if (const HRESULT result = device->CreateBuffer(&desc, nullptr, buffer->GetAddressOf()); FAILED(result)) {
-        note_failure(std::format("a constant buffer of {} bytes (0x{:08X})", bytes, static_cast<uint32_t>(result)));
-      }
-    };
-    // std::addressof: ComPtr's own & would release the kept buffer first.
-    make_buffer(settings_bytes, std::addressof(objects.settings));
-    make_buffer(sizeof(internal::HistoryConstants), std::addressof(objects.history_motion));
-    // The shaders read these from the settings: without their shaders or targets the game's AO.
-    if (!bitmask || !objects.settings || !objects.history_motion || (own_targets && !upsample) || (history_step && !resolve)
-        || (own_targets && filtered && !denoise)) {
-      return {};
-    }
-    const auto ao_width = static_cast<UINT>(std::ceil(target_desc.Width / runtime.scale));
-    const auto ao_height = static_cast<UINT>(std::ceil(target_desc.Height / runtime.scale));
-    if (own_targets) {
-      if (objects.width != ao_width || objects.height != ao_height) {
-        objects.raw = {};
-        objects.history = {};
-        objects.denoised = {};
-        objects.width = ao_width;
-        objects.height = ao_height;
-      }
-      const auto make = [&](frame_history::Target* target, DXGI_FORMAT format = DXGI_FORMAT_R16G16_FLOAT) {
-        return target->rtv || frame_history::MakeTarget(device.Get(), ao_width, ao_height, format, target);
-      };
-      bool made = make(&objects.raw) && (!filtered || make(&objects.denoised));
-      if (made && runtime.temporal && !objects.history[1].rtv) {
-        made = make(&objects.history[0]) && make(&objects.history[1]);
-        // No history yet (distance 0: nothing there).
-        constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
-        for (const frame_history::Target& history : objects.history) {
-          if (history.rtv) {
-            native->ClearRenderTargetView(history.rtv.Get(), NOTHING);
-          }
-        }
-      }
-      if (!made) {
-        note_failure(std::format("its targets at {} x {}", ao_width, ao_height));
-        objects.width = 0;
-        return {};
-      }
-    }
-
-    // Pass dump (test only): the game's draw with the inputs and the CPU state the replay sets, as the draw found it (before
-    // the history step below moves the resolve's counters on), the outputs before and, at the post callback, after (the
-    // game's target too: a draw-hosted pass).
-    pass_dump::Begin(native, "ao.draw");
-    if (pass_dump::Recording()) {
-      pass_dump::Value("ao.frame", runtime.frame);
-      pass_dump::Value("ao.drawn_frame", runtime.drawn_frame);
-      pass_dump::Value("ao.resolved_frame", runtime.resolved_frame);
-      pass_dump::Value("ao.resolved_width", runtime.resolved_size[0]);
-      pass_dump::Value("ao.resolved_height", runtime.resolved_size[1]);
-      pass_dump::Value("ao.resolved_scale", runtime.resolved_scale);
-      pass_dump::Value("ao.known_frame", runtime.known_frame);
-      pass_dump::Value("ao.noise", noise);
-      pass_dump::Value("frame_history.render_width", frame_history::render_width.load());
-      pass_dump::Value("frame_history.render_height", frame_history::render_height.load());
-      pass_dump::Value("ao.temporal", runtime.temporal);
-      pass_dump::Value("ao.denoise", runtime.denoise);
-      pass_dump::Value("ao.scale", runtime.scale);
-      pass_dump::Value("ao.sky", sky);
-      pass_dump::Value("ao.history_index", objects.history_index);
-      pass_dump::Value("frame_history.effect_share", frame_history::effect_share.load());
-    }
-
-    // The history's cameras from this frame's eye (anti_aliasing.hpp HistoryCamerasNow, its b0 one of the main camera's
-    // uploads this frame, after NoteMainCamera told this frame's camera cut there: float32 from the map's origin rounds the
-    // motion by 0.008 pixels on average at 1 km, V16), this frame's object motion (object_motion::Target) and whether this
-    // frame's history counts: written the frame before at the same 3D size and AO scale, no camera cut (camera_cut.hpp,
-    // R-2357 b), cameras known in both frames (else, without jitter, the game's own camera and the kept one; under jitter
-    // none). Else this frame's AO alone (d_ao_noise.md 3.6).
-    // Another draw of the main view in the same frame (none seen): this frame's AO alone.
-    const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);
-    std::array<ComPtr<ID3D11ShaderResourceView>, 3> motion_views;
-    internal::HistoryConstants history_constants = {
-        .view_pixels = view_pixels,
-        .view_texels = {static_cast<uint32_t>(std::ceil(game_viewports[0].Width / runtime.scale)),
-                        static_cast<uint32_t>(std::ceil(game_viewports[0].Height / runtime.scale))},
-    };
-    if (history_step) {
-      ComPtr<ID3D11Buffer> camera;
-      native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
-      anti_aliasing::NoteMainCamera(camera.Get());
-      const anti_aliasing::HistoryNow now = anti_aliasing::HistoryCamerasNow(camera.Get());
-      const bool counts = !camera_cut::frame_cut.load(std::memory_order_relaxed) && runtime.resolved_frame + 1 == runtime.frame
-                          && runtime.resolved_size == render_size && runtime.resolved_scale == runtime.scale;
-      if (now.cameras && runtime.known_frame + 1 == runtime.frame && counts) {
-        history_constants.history = internal::HistoryKind::KNOWN;
-      } else if (!now.cameras && !now.jittered && objects.previous_camera && counts) {
-        history_constants.history = internal::HistoryKind::GAME;
-      }
-      if (now.cameras) {
-        history_constants.view_projection = now.cameras->view_projection;
-        history_constants.previous_view_projection = now.cameras->previous_view_projection;
-        history_constants.inverse_view_projection = now.cameras->inverse_view_projection;
-        history_constants.previous_camera = now.cameras->previous_eye;
-        runtime.known_frame = runtime.frame;
-      }
-      // Whole for what the AO's depth holds: the game copies the main depth for it just before its draw, and every draw
-      // that writes motion does it at its own draw; the few after it (forward rigid draws, the ocean) are not in that copy.
-      // Ten recorded frames show it (ruling_ao2.md Z8: lanes\work\AO2\z8\z8_order.txt).
-      const object_motion::Targets motion = object_motion::Target(now.frame);
-      motion_views = {motion.redrawn, motion.drawn_motion, motion.drawn_depth};
-      history_constants.object_motion =
-          (std::ranges::any_of(motion_views, [](const auto& view) { return view != nullptr; }) ? 1u : 0u);
-      runtime.resolved_frame = runtime.frame;
-      runtime.resolved_size = render_size;
-      runtime.resolved_scale = runtime.scale;
-    }
-
-    if (pass_dump::Recording()) {
-      pass_dump::Resource(native, "ao.sky_lighting", objects.sky_lighting.Get());
-      pass_dump::Resource(native, "ao.target", target_resource.Get());
-      {
-        const std::unique_lock levels_lock(depth_levels::internal::runtime.mutex);
-        pass_dump::Resource(native, "ao.levels", depth_levels::internal::runtime.objects.texture.Get());
-      }
-      pass_dump::Resource(native, "ao.raw", objects.raw.srv.Get());
-      pass_dump::Resource(native, "ao.history_0", objects.history[0].srv.Get());
-      pass_dump::Resource(native, "ao.history_1", objects.history[1].srv.Get());
-      pass_dump::Resource(native, "ao.denoised", objects.denoised.srv.Get());
-      pass_dump::Resource(native, "ao.previous_camera", objects.previous_camera.Get());
-      pass_dump::Resource(native, "ao.redrawn", motion_views[0].Get());
-      pass_dump::Resource(native, "ao.drawn_motion", motion_views[1].Get());
-      pass_dump::Resource(native, "ao.drawn_depth", motion_views[2].Get());
-      const std::shared_lock light_lock(internal::light_read.mutex);
-      pass_dump::Resource(native, "ao.result", internal::light_read.result.Get());
-    }
-    // No-op in the game, where it is always true; in the replay the game's own draw, nothing of ours set yet.
-    if (!pass_dump::Bytes("ao.settings", runtime.settings, runtime.settings_size)) return {};
-    if (!pass_dump::Bytes("ao.history_motion", &history_constants, sizeof(history_constants))) return {};
-    native->PSGetShader(runtime.game_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
-    native->PSGetConstantBuffers(internal::SETTINGS_SLOT, 1, runtime.game_settings.ReleaseAndGetAddressOf());
-    native->PSGetConstantBuffers(internal::HISTORY_MOTION_SLOT, 1, runtime.game_history_motion.ReleaseAndGetAddressOf());
-    runtime.padded_settings.assign(settings_bytes, 0u);
-    std::memcpy(runtime.padded_settings.data(), runtime.settings, runtime.settings_size);
-    // Another view's frame code (above) in its own copy of the settings.
-    if (!own_noise && draw.frame_offset + sizeof(noise) <= runtime.settings_size) {
-      std::memcpy(runtime.padded_settings.data() + draw.frame_offset, &noise, sizeof(noise));
-    }
-    native->UpdateSubresource(objects.settings.Get(), 0, nullptr, runtime.padded_settings.data(), 0, 0);
-    native->UpdateSubresource(objects.history_motion.Get(), 0, nullptr, &history_constants, 0, 0);
-    native->PSSetShader(bitmask.Get(), nullptr, 0);
-    native->PSSetConstantBuffers(internal::SETTINGS_SLOT, 1, objects.settings.GetAddressOf());
-    native->PSSetConstantBuffers(internal::HISTORY_MOTION_SLOT, 1, objects.history_motion.GetAddressOf());
-    runtime.sky_drawn = sky;
-    if (sky) {
-      native->PSGetConstantBuffers(internal::SKY_SLOT, 1, runtime.game_sky.ReleaseAndGetAddressOf());
-      native->PSSetConstantBuffers(internal::SKY_SLOT, 1, objects.sky_lighting.GetAddressOf());
-    }
-
-    runtime.game_targets = game_targets;
-    runtime.game_depth = game_depth;
-    runtime.game_blend = game_blend;
-    runtime.game_blend_factor = game_blend_factor;
-    runtime.game_sample_mask = game_sample_mask;
-    native->PSGetShaderResources(internal::INPUT_SLOT, 1, runtime.game_input_view.ReleaseAndGetAddressOf());
-    native->PSGetShaderResources(internal::HISTORY_SLOT, 1, runtime.game_history_view.ReleaseAndGetAddressOf());
-    {
-      std::array<ID3D11ShaderResourceView*, 3> game_motion = {};
-      native->PSGetShaderResources(internal::MOTION_SLOT, static_cast<UINT>(game_motion.size()), game_motion.data());
-      for (size_t index = 0; index < game_motion.size(); ++index) {
-        runtime.game_motion_views[index].Attach(game_motion[index]);
-      }
-    }
-    native->PSGetShaderResources(depth_levels::SLOT, 1, runtime.game_levels_view.ReleaseAndGetAddressOf());
-    native->PSGetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1, runtime.game_constants.ReleaseAndGetAddressOf());
-
-    ComPtr<ID3D11ShaderResourceView> depth_view;
-    native->PSGetShaderResources(internal::DEPTH_SLOT, 1, depth_view.GetAddressOf());
-    if (depth_view) {
-      // depth_levels.hpp's dispatches, marked here (Build puts the compute bindings back: no uses.tsv rows).
-      const pass_timing::OwnPass mark(native, "depth_levels", pass_timing::Stage::NONE);
-      const ComPtr<ID3D11ShaderResourceView> levels = depth_levels::Build(native, depth_view.Get());
-      native->PSSetShaderResources(depth_levels::SLOT, 1, levels.GetAddressOf());
-    }
-
-    if (own_targets) {
-      // The addon's passes at the ambient occlusion's size (no depth / stencil, no blending), each target set before its
-      // input (no texture bound as both); then the game's draw with the upsample reading the filtered AO at t40 and the last
-      // history at t42, with the game's viewports, targets and blending.
-      const D3D11_VIEWPORT viewport = {
-          .Width = static_cast<float>(history_constants.view_texels[0]),
-          .Height = static_cast<float>(history_constants.view_texels[1]),
-          .MinDepth = game_viewports[0].MinDepth,
-          .MaxDepth = game_viewports[0].MaxDepth,
-      };
-      native->RSSetViewports(1, &viewport);
-      native->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-      // Each pass a Time Each Pass line (`name`: its shader's).
-      const auto pass = [&](const char* name, const frame_history::Target& target, ID3D11PixelShader* shader,
-                            ID3D11ShaderResourceView* input) {
-        const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
-        ID3D11RenderTargetView* targets[] = {target.rtv.Get()};
-        native->OMSetRenderTargets(1, targets, nullptr);
-        native->PSSetShaderResources(internal::INPUT_SLOT, 1, &input);
-        native->PSSetShader(shader, nullptr, 0);
-        frame_history::DrawAgain(native, command.arguments);
-      };
-      pass(bitmask_name, objects.raw, bitmask.Get(), nullptr);
-      ID3D11ShaderResourceView* current = objects.raw.srv.Get();
-      if (filtered) {
-        pass("ao_denoise", objects.denoised, denoise.Get(), current);
-        current = objects.denoised.srv.Get();
-      }
-      // The last history (kind NONE: its texels unread) and this frame's object motion, for the resolve and the upsample
-      // alike; the resolve writes the next.
-      if (history_step) {
-        std::array<ID3D11ShaderResourceView*, 3> motion = {motion_views[0].Get(), motion_views[1].Get(), motion_views[2].Get()};
-        native->PSSetShaderResources(internal::MOTION_SLOT, static_cast<UINT>(motion.size()), motion.data());
-        ID3D11ShaderResourceView* history[] = {objects.history[objects.history_index].srv.Get()};
-        native->PSSetShaderResources(internal::HISTORY_SLOT, 1, history);
-        ID3D11Buffer* previous_camera[] = {objects.previous_camera.Get()};
-        native->PSSetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1, previous_camera);
-        objects.history_index ^= 1;
-        pass("ao_resolve", objects.history[objects.history_index], resolve.Get(), current);
-      }
-
-      native->RSSetViewports(game_viewport_count, game_viewports.data());
-      native->OMSetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(),
-                                 game_depth.Get());
-      native->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);
-      native->PSSetShaderResources(internal::INPUT_SLOT, 1, &current);
-      native->PSSetShader(upsample.Get(), nullptr, 0);
-    }
-    runtime.keep_camera = history_step;
-    if (main_view) {
-      runtime.drawn_frame = runtime.frame;
-      runtime.ours_frame = runtime.frame;
-      runtime.ao_target = target_resource;
-      runtime.ao_view = view_pixels;
-    }
-
-    // After the draw: this frame's camera for the next (Temporal Smoothing), and the game's bindings back.
-    return {
-        .post_callback = [](Context& post, const void*) {
-          auto* post_native = internal::NativeContext(post.cmd_list);
-          if (post_native == nullptr) return;
-          pass_dump::End(post_native);
-          auto& post_runtime = internal::runtime;
-          const std::unique_lock post_lock(post_runtime.mutex);
-          auto& post_objects = post_runtime.objects;
-          if (post_runtime.keep_camera && post_objects.device) {
-            ComPtr<ID3D11Buffer> camera;
-            post_native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
-            if (camera) {
-              frame_history::KeepCamera(post_objects.device.Get(), post_native, camera.Get(),
-                                        std::addressof(post_objects.previous_camera));
-            }
-          }
-          std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> restored = {};
-          for (size_t index = 0; index < restored.size(); ++index) {
-            restored[index] = post_runtime.game_targets[index].Get();
-          }
-          post_native->OMSetRenderTargets(static_cast<UINT>(restored.size()), restored.data(),
-                                          post_runtime.game_depth.Get());
-          post_native->OMSetBlendState(post_runtime.game_blend.Get(), post_runtime.game_blend_factor.data(),
-                                       post_runtime.game_sample_mask);
-          post_native->PSSetShader(post_runtime.game_shader.Get(), nullptr, 0);
-          post_native->PSSetConstantBuffers(internal::SETTINGS_SLOT, 1, post_runtime.game_settings.GetAddressOf());
-          post_native->PSSetShaderResources(internal::INPUT_SLOT, 1, post_runtime.game_input_view.GetAddressOf());
-          post_native->PSSetShaderResources(internal::HISTORY_SLOT, 1, post_runtime.game_history_view.GetAddressOf());
-          std::array<ID3D11ShaderResourceView*, 3> game_motion = {};
-          for (size_t index = 0; index < game_motion.size(); ++index) {
-            game_motion[index] = post_runtime.game_motion_views[index].Get();
-          }
-          post_native->PSSetShaderResources(internal::MOTION_SLOT, static_cast<UINT>(game_motion.size()), game_motion.data());
-          post_native->PSSetShaderResources(depth_levels::SLOT, 1, post_runtime.game_levels_view.GetAddressOf());
-          post_native->PSSetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1,
-                                            post_runtime.game_constants.GetAddressOf());
-          post_native->PSSetConstantBuffers(internal::HISTORY_MOTION_SLOT, 1, post_runtime.game_history_motion.GetAddressOf());
-          if (post_runtime.sky_drawn) {
-            post_native->PSSetConstantBuffers(internal::SKY_SLOT, 1, post_runtime.game_sky.GetAddressOf());
-            post_runtime.game_sky.Reset();
-          }
-          post_runtime.game_targets = {};
-          post_runtime.game_depth.Reset();
-          post_runtime.game_blend.Reset();
-          post_runtime.game_shader.Reset();
-          post_runtime.game_settings.Reset();
-          post_runtime.game_input_view.Reset();
-          post_runtime.game_history_view.Reset();
-          post_runtime.game_motion_views = {};
-          post_runtime.game_levels_view.Reset();
-          post_runtime.game_constants.Reset();
-          post_runtime.game_history_motion.Reset();
-        },
-    };
+    }};
   }
 };
 
