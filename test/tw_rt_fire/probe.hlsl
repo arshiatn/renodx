@@ -12,6 +12,7 @@
 
 #define PROBE_BOTH_SIDES 1
 #define PROBE_CLUSTER_CHANCE 2
+#define PROBE_MESH_ENTRY 3
 
 cbuffer Probe : register(b0) {
   uint probe_count;
@@ -19,7 +20,9 @@ cbuffer Probe : register(b0) {
   uint probe_seed;
   uint probe_twins_kept;  // a fault: a twin gives its light beside its triangles
   uint probe_ways;        // Rays: tests.cpp Ways
-  uint probe_triangles;   // Rays, Glow: the first slot's
+  uint probe_triangles;   // Rays, Glow: a slot's
+  uint probe_slots;       // Rays: the first so many
+  float probe_time;       // Glow: the game's seconds
 };
 
 StructuredBuffer<float4> probe_floor : register(t0);  // places; the normal is +y
@@ -88,7 +91,6 @@ void Rays(uint id : SV_DispatchThreadID) {
   const float3 normal = float3(0.f, 1.f, 0.f);
   const LightSampler light_sampler = NeeatSampler(uint2(id % 8u, id / 8u % 8u), false);
   RTXDI_RandomSamplerState rng = RTXDI_InitRandomSampler(uint2(id, probe_seed), 1u, 9u);
-  const FireSlot slot = FireSlotAt(0u);
   float2 sum = 0.f;
   for (uint index = 0u; index < probe_samples; ++index) {
     if (probe_ways == 1u) {
@@ -111,13 +113,15 @@ void Rays(uint id : SV_DispatchThreadID) {
     const float3 direction = float3(sqrt(high) * cos(angle), sqrt(1.f - high), sqrt(high) * sin(angle));
     float nearest = 1e30f;
     uint met = 0u;
+    uint met_slot = 0u;
     bool front = false;
     float2 uv = 0.f;
-    for (uint number = 0u; number < probe_triangles; ++number) {
+    for (uint number = 0u; number < probe_triangles * probe_slots; ++number) {
+      const FireSlot slot = FireSlotAt(number / probe_triangles);
       float3 places[3];
       float2 uvs[3];
       for (uint corner = 0u; corner < 3u; ++corner) {
-        const FireCorner at = FireCornerAt(slot, number, corner);
+        const FireCorner at = FireCornerAt(slot, number % probe_triangles, corner);
         const float4 place = float4(at.place, 1.f);
         places[corner] = float3(dot(slot.rows[0], place), dot(slot.rows[1], place), dot(slot.rows[2], place));
         uvs[corner] = at.uv;
@@ -131,13 +135,18 @@ void Rays(uint id : SV_DispatchThreadID) {
       const float third = dot(cross(edge1, from_corner), face) / dot(face, face);
       if (!(along > 1e-4f && along < nearest && second >= 0.f && third >= 0.f && second + third <= 1.f)) continue;
       nearest = along;
-      met = number;
+      met = number % probe_triangles;
+      met_slot = number / probe_triangles;
       front = dot(direction, face) < 0.f;
       uv = uvs[0] * (1.f - second - third) + uvs[1] * second + uvs[2] * third;
     }
     if (!front) continue;
     const FireRay ray = {position, position + direction * nearest, (probe_ways != 0u) ? direction.y / 3.14159265f : 0.f, float3(1.f, 1.f, 1.f), 1.f};
-    sum.y += FireMet(light_sampler, probe_entries[0], met, FireWeight(slot.form, FireRead(slot, uv, 0.f, 0.f, 0.f)), ray, rng).r;
+    const FireSlot slot = FireSlotAt(met_slot);
+#if PROBE_FAULT == PROBE_MESH_ENTRY
+    met_slot = 0u;  // as the mesh's record would say for all its placements
+#endif
+    sum.y += FireMet(light_sampler, probe_entries[met_slot], met, FireWeight(slot.form, FireRead(slot, uv, 0.f, 0.f, 0.f)), ray, rng).r;
   }
   probe_light[id] = float4(sum / (float)probe_samples, 0.f, 0.f);
 }
@@ -153,7 +162,7 @@ void Glow(uint id : SV_DispatchThreadID) {
   for (uint index = 0u; index < probe_samples; ++index) {
     float2 at = float2(NeeatRandom(rng), NeeatRandom(rng));
     if (at.x + at.y > 1.f) at = 1.f - at;
-    sum += FireWeight(slot.form, FireRead(slot, uvs[0] + (uvs[1] - uvs[0]) * at.x + (uvs[2] - uvs[0]) * at.y, 0.f, 0.f, 0.f));
+    sum += FireWeight(slot.form, FireRead(slot, uvs[0] + (uvs[1] - uvs[0]) * at.x + (uvs[2] - uvs[0]) * at.y, 0.f, 0.f, probe_time));
   }
   probe_light[id] = float4(sum / (float)probe_samples, 0.f, 0.f, 0.f);
 }

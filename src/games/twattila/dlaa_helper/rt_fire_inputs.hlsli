@@ -14,8 +14,13 @@ static const uint FIRE_NO_KEY = 0xFFFFFFFFu;
 
 // A placement: one instance of the ray tracing scene.
 struct FireSlot {
-  float4 rows[3];  // mesh to world
-  float3 box_low;  // the mesh's box, in its own space
+  // The TLAS instance's: from where the mesh's ray structure has its corners (a still mesh's first placement in the world) to
+  // this placement in the world.
+  float4 rows[3];
+  // The game's own, from the mesh's space to this placement: rows x the first placement's (rt_place build_rows). The box is in
+  // that space; one around the structure's corners would be the turned first placement's world box, metres too wide.
+  float4 box_rows[3];
+  float3 box_low;
   uint triangles;
   float3 box_high;
   uint first_corner;
@@ -34,7 +39,7 @@ struct FireTorch {
 };
 
 struct FireCorner {
-  float3 place;  // mesh space
+  float3 place;  // as the ray structure has it
   float2 uv;
 };
 
