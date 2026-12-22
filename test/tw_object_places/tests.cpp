@@ -106,6 +106,7 @@ float4 cry(float3 position : POSITION) : SV_Position {
   const float4 world = float4(dot(ObjWorldMatrix[0], local), dot(ObjWorldMatrix[1], local), dot(ObjWorldMatrix[2], local), 1.f);
   return float4(dot(g_VS_ViewProjMatr[0], world), dot(g_VS_ViewProjMatr[1], world), dot(g_VS_ViewProjMatr[2], world), dot(g_VS_ViewProjMatr[3], world));
 }
+float4 cry_shadow(float3 position : POSITION, out float depth : TEXCOORD0) : SV_Position { const float4 clip = cry(position); depth = clip.w; return clip; }
 struct Moving { float4 clip : SV_Position; float4 motion : TEXCOORD0; };
 Moving cry_moving(float3 position : POSITION) { const Moving moving = {cry(position), g_VS_ViewProjMatr[0]}; return moving; }
 float4 cry_near(float3 position : POSITION) : SV_Position {
@@ -280,11 +281,7 @@ class Game {
 #endif
     core::InstallReplayedScene(host);
     core::internal::cascade_captures = true;
-    {
-      const std::unique_lock lock(core::internal::runtime.mutex);
-      core::internal::ForgetScene();
-    }
-    test_scene = {.read = true};
+    Forget();
     const std::string entry = (scene_buffer_ ? "ue_scene" : (unreal_ ? "ue" : (style == CRY_OWN ? "cry" : "cry_near")));
     for (size_t moving = 0; moving < vertex_shaders_.size(); ++moving) {
       vertex_code_ = Compile((entry + ((moving != 0 && !unreal_) ? "_moving" : "")).c_str(), "vs_5_0");
@@ -292,7 +289,7 @@ class Game {
       hashes_[moving] = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(vertex_code_->GetBufferPointer()), vertex_code_->GetBufferSize());
       Created(vertex_code_.Get(), reshade::api::pipeline_subobject_type::vertex_shader, vertex_shaders_[moving].Get());
     }
-    const auto shadow_code = Compile("cry", "vs_5_0");
+    const auto shadow_code = Compile("cry_shadow", "vs_5_0");
     device_.native->CreateVertexShader(shadow_code->GetBufferPointer(), shadow_code->GetBufferSize(), nullptr, shadow_shader_.ReleaseAndGetAddressOf());
     shadow_hash_ = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(shadow_code->GetBufferPointer()), shadow_code->GetBufferSize());
     Created(shadow_code.Get(), reshade::api::pipeline_subobject_type::vertex_shader, shadow_shader_.Get());
@@ -391,6 +388,15 @@ class Game {
   }
 
   // Every object drawn, the trace, the present; judged with `judge`.
+  // The rays know nothing any more.
+  static void Forget() {
+    {
+      const std::unique_lock lock(core::internal::runtime.mutex);
+      core::internal::ForgetScene();
+    }
+    test_scene = {.read = true};
+  }
+
   // Whether the last frame's rays have object `index` whole, with its own mesh or its shadow's.
   [[nodiscard]] bool Holds(size_t index, bool shadow) const {
     std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
@@ -468,7 +474,10 @@ class Game {
       at += joined;
     }
     if (!unreal_) DrawShadows(judge, &wanted, &owners);
+    QueryPerformanceCounter(&began);
     CHECK(core::Trace(context_, nullptr, camera_));
+    QueryPerformanceCounter(&ended);
+    trace_ticks = ended.QuadPart - began.QuadPart;
     Counts counts = {.still = test_scene.still_captures, .moving = test_scene.moving_triangles};
     if (judge) Judge(wanted, owners, &counts);
     for (Object& object : objects) object.moves = false;
@@ -547,6 +556,7 @@ class Game {
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->PSSetShader(pixel_shader_.Get(), nullptr, 0);
     context_->VSSetShader(vertex_shaders_[0].Get(), nullptr, 0);
+    context_->VSSetConstantBuffers(0, 1, view_.GetAddressOf());
     context_->OMSetRenderTargets(1, target_.GetAddressOf(), depth_.Get());
     std::vector<TestScene::Triangle> wanted;
     std::vector<size_t> owners;
@@ -603,7 +613,9 @@ class Game {
   Vector eye = {0.f, -30.f, 6.f};
   float yaw = 0.f;
   std::string missing_names;
+  std::string extra_names;  // since they were told last
   int64_t capture_ticks = 0;
+  int64_t trace_ticks = 0;  // of the last frame, the stand-in's part with it
   size_t maps = SHADOW_MAPS;
   bool every_draw = false;  // the host says SceneShader::every_draw of what is captured every frame
 #ifdef PLACES_BASE
@@ -823,9 +835,9 @@ class Game {
         QueryPerformanceCounter(&ended);
         capture_ticks += ended.QuadPart - began.QuadPart;
         if (!judge || map != 0 || object.drawn || (object.shadow_mesh != UINT32_MAX && !object.shadow_alone)) continue;
-        const auto triangles = Triangles(object, true);
-        wanted->insert(wanted->end(), triangles.begin(), triangles.end());
-        owners->insert(owners->end(), triangles.size(), index);
+        object.last = Triangles(object, true);
+        wanted->insert(wanted->end(), object.last.begin(), object.last.end());
+        owners->insert(owners->end(), object.last.size(), index);
       }
     }
   }
@@ -900,6 +912,12 @@ class Game {
       for (const auto& triangle : object.last) Take(&scene, triangle);
     }
     counts->extra = static_cast<uint32_t>(scene.size());
+    // By the object it lies nearest to.
+    for (const auto& triangle : scene) {
+      const auto distance = [&](const Object& object) { return std::hypot(triangle[0][0] - object.place[0], triangle[0][1] - object.place[1], triangle[0][2] - object.place[2]); };
+      const std::string name = std::ranges::min_element(objects, {}, distance)->name;
+      if (extra_names.find(name) == std::string::npos) extra_names += (extra_names.empty() ? "; more than drawn at: " : ", ") + name;
+    }
   }
 
   static inline const core::Settings SETTINGS = {.sun_shadows = true, .casters_out_of_view = true};
@@ -957,7 +975,7 @@ void Play(Game* game, Style style, bool marked) {
   std::printf("--- %s%s\n", NAMES[style], marked ? ", movers marked dynamic" : "");
   game->Add({.name = "a column", .mesh = 0, .place = {-6.f, 0.f, 0.f}});
   game->Add({.name = "a small column of its mesh", .mesh = 0, .place = {-9.f, 3.f, 0.f}, .scale = 0.5f});
-  game->Add({.name = "a wall", .mesh = 1, .place = {6.f, 9.f, 0.f}});
+  game->Add({.name = "a wall", .mesh = 1, .place = {6.f, 9.f, 0.f}, .turn = 0.9f});
   const size_t second_wall = game->Add({.name = "a second wall, seen later", .mesh = 1, .place = {-3.f, 9.f, 0.f}, .drawn = false});
   const size_t crate = game->Add({.name = "a crate", .mesh = 2, .place = {0.f, 2.f, 0.f}});
   game->Add({.name = "a crate beside it", .mesh = 2, .place = {1.6f, 2.f, 0.f}, .turn = 0.4f});
@@ -997,8 +1015,8 @@ void Play(Game* game, Style style, bool marked) {
     if (captures >= 0) CHECK_FIX(still == static_cast<uint32_t>(captures) && moving == 0);  // C
     last_missing = game->Frame().missing;
     CHECK_FIX(last_missing == 0);
-    std::printf("%-60s %2u frames: missing %3u, extra %3u at most, %2u frames wrong; %3u still captures, %4.1f triangles moving a frame%s%s\n", what, count,
-                worst.missing, worst.extra, bad_frames, still, double(moving) / count, names.empty() ? "" : "; missing: ", names.c_str());
+    std::printf("%-60s %2u frames: missing %3u, extra %3u at most, %2u frames wrong; %3u still captures, %4.1f triangles moving a frame%s%s%s\n", what, count,
+                worst.missing, worst.extra, bad_frames, still, double(moving) / count, names.empty() ? "" : "; missing: ", names.c_str(), std::exchange(game->extra_names, {}).c_str());
     return still;
   };
   // Unreal 4.23's first rows come back from the card: a cart that moved since then.
@@ -1086,7 +1104,7 @@ void PlayStreams(Game* game, Streams form) {
       worst.extra = std::max(worst.extra, counts.extra);
       missed = missed || missing.find("a second building") != std::string::npos;
     }
-    std::printf("%-60s %2u frames: missing %3u, extra %3u at most%s%s\n", what, count, worst.missing, worst.extra, missing.empty() ? "" : "; missing: ", missing.c_str());
+    std::printf("%-60s %2u frames: missing %3u, extra %3u at most%s%s%s\n", what, count, worst.missing, worst.extra, missing.empty() ? "" : "; missing: ", missing.c_str(), std::exchange(game->extra_names, {}).c_str());
   };
   const size_t first = game->Add({.name = "a building", .mesh = 1, .place = {-3.f, 5.f, 0.f}});
   game->Add({.name = "a prop", .mesh = 2, .place = {0.f, 2.f, 0.f}});
@@ -1119,7 +1137,7 @@ void PlayEveryFrame(Game* game, Style style) {
   if (casters) {
     game->Add({.name = "a caster behind the camera", .mesh = 4, .place = {-4.f, -60.f, 0.f}, .drawn = false, .casts = true});
     game->Add({.name = "a second caster behind the camera", .mesh = 4, .place = {4.f, -60.f, 0.f}, .drawn = false, .casts = true});
-    walking.push_back(game->Add({.name = "a soldier behind the camera", .mesh = 5, .place = {0.f, -64.f, 0.f}, .drawn = false, .casts = true}));
+    walking.push_back(game->Add({.name = "a soldier behind the camera", .mesh = 5, .place = {0.f, -64.f, 0.f}, .drawn = false, .every_frame = true, .casts = true}));
     game->Add({.name = "a column that casts", .mesh = 0, .place = {-6.f, 0.f, 0.f}, .casts = true});  // nothing of it from the maps
     captured += TRIANGLES;  // the soldier's: the others stand
   }
@@ -1138,8 +1156,8 @@ void PlayEveryFrame(Game* game, Style style) {
       worst.extra = std::max(worst.extra, counts.extra);
       most = std::max(most, counts.moving);
     }
-    std::printf("%-60s %2u frames: missing %3u, extra %3u at most; %3u triangles captured in a frame at most%s%s\n", what, count, worst.missing, worst.extra, most,
-                missing.empty() ? "" : "; missing: ", missing.c_str());
+    std::printf("%-60s %2u frames: missing %3u, extra %3u at most; %3u triangles captured in a frame at most%s%s%s\n", what, count, worst.missing, worst.extra, most,
+                missing.empty() ? "" : "; missing: ", missing.c_str(), std::exchange(game->extra_names, {}).c_str());
   };
   frames("they stand", 6, false, [] {});
   frames("soldiers walk, flags wave, the camera moves", 12, true, [&] {
@@ -1159,6 +1177,8 @@ void PlayEveryFrame(Game* game, Style style) {
   game->every_draw = false;
 #endif
   if (casters) {
+    // A scene of its own: what was placed stays 300 frames.
+    game->Forget();
     game->every_caster = true;
     captured += 3 * TRIANGLES;
     frames("every caster captured every frame", 6, true, [] {});
@@ -1199,7 +1219,7 @@ void PlayMaterials(Game* game) {
 
 // J: casters that stand, in one of CryEngine's styles.
 void PlayCasters(Game* game, Style style) {
-  constexpr uint32_t LEFT_FRAMES = static_cast<uint32_t>(places::KEPT_FRAMES) + 8;
+  constexpr uint32_t LEFT_FRAMES = static_cast<uint32_t>(places::KEPT_FRAMES + (2 * places::ViewPlaces::NOTE_FRAMES)) + 2;
   game->Begin(style, false);
   game->eye = {0.f, -30.f, 6.f};
   game->yaw = 0.f;
@@ -1224,8 +1244,8 @@ void PlayCasters(Game* game, Style style) {
       still += counts.still;
     }
     CHECK(still == captures);
-    std::printf("%-60s %3u frames: missing %3u, extra %3u at most; meshes captured once %u, triangles of the frame alone %u at most%s%s\n", what, count, worst.missing,
-                worst.extra, still, worst.moving, missing.empty() ? "" : "; missing: ", missing.c_str());
+    std::printf("%-60s %3u frames: missing %3u, extra %3u at most; meshes captured once %u, triangles of the frame alone %u at most%s%s%s\n", what, count, worst.missing,
+                worst.extra, still, worst.moving, missing.empty() ? "" : "; missing: ", missing.c_str(), std::exchange(game->extra_names, {}).c_str());
   };
   // The statue's shadow has another mesh: its triangles outside the view are looked for every frame, there are none.
   frames("they stand", 4, 3, TRIANGLES, [] {});
@@ -1252,21 +1272,20 @@ void PlayCasters(Game* game, Style style) {
     for (const size_t index : {wall, far_wall}) game->objects[index].drawn = false;
   });
   // The main view leaves out what stands behind a wall, the shadow maps don't.
-  constexpr uint32_t HIDDEN_FRAMES = static_cast<uint32_t>(places::KEPT_FRAMES + (2 * places::ViewPlaces::NOTE_FRAMES)) + 2;
-  frames("the third wall is taken away, the crate goes behind another", HIDDEN_FRAMES, 0, TRIANGLES, [&] {
+  frames("the third wall is taken away, the crate goes behind another", LEFT_FRAMES, 0, TRIANGLES, [&] {
     game->objects[later].exists = false;
     game->objects[crate].drawn = false;
   });
   // The statue's shadow has a mesh of its own: from one frame to the next that one is there.
   uint32_t neither = 0;
   game->objects[statue].drawn = false;
-  for (uint32_t frame = 0; frame < HIDDEN_FRAMES; ++frame) {
+  for (uint32_t frame = 0; frame < LEFT_FRAMES; ++frame) {
     game->Frame(false);
     neither += (game->Holds(statue, false) || game->Holds(statue, true)) ? 0 : 1;
   }
   CHECK(neither == 0);
   CHECK(game->Holds(statue, true) && !game->Holds(statue, false));
-  std::printf("the statue goes behind a wall: %u of %u frames without it or its shadow's mesh\n", neither, HIDDEN_FRAMES);
+  std::printf("the statue goes behind a wall: %u of %u frames without it or its shadow's mesh\n", neither, LEFT_FRAMES);
 }
 #endif
 
@@ -1316,6 +1335,11 @@ int main(int argc, char** argv) {
 
   LARGE_INTEGER frequency = {};
   QueryPerformanceFrequency(&frequency);
+  // The median frame's seconds: the PC is busy beside it.
+  const auto median = [&](std::vector<int64_t> ticks) {
+    std::ranges::nth_element(ticks, ticks.begin() + static_cast<ptrdiff_t>(ticks.size() / 2));
+    return double(ticks[ticks.size() / 2]) / double(frequency.QuadPart);
+  };
   // H: a still draw's time, 600 objects of 5 meshes standing, the camera moving.
   for (const Style style : {CRY_ONE, UE_421, UE_423}) {
     game.Begin(style, false);
@@ -1324,14 +1348,17 @@ int main(int argc, char** argv) {
     }
     test_scene.read = false;
     for (int warm = 0; warm < 40; ++warm) game.Frame(false);
-    int64_t ticks = 0;
-    for (int timed = 0; timed < 40; ++timed) {
+    std::vector<int64_t> ticks;
+    std::vector<int64_t> trace_ticks;
+    for (int timed = 0; timed < 41; ++timed) {
       game.eye[0] += 0.05f;
       game.Frame(false);
-      ticks += game.capture_ticks;
+      ticks.push_back(game.capture_ticks);
+      trace_ticks.push_back(game.trace_ticks);
     }
-    std::printf("H %-9s a still draw: %.0f ns (600 objects of 5 meshes, %u still captures, %u moving triangles in the last frame)\n", NAMES[style],
-                double(ticks) * 1e9 / double(frequency.QuadPart) / (40.0 * 600.0), test_scene.still_captures, test_scene.moving_triangles);
+    std::printf("H %-9s a still draw: %.0f ns, Trace %.1f us a frame (600 objects of 5 meshes, %u still captures, %u moving triangles in the last frame)\n", NAMES[style],
+                median(ticks) * 1e9 / 600.0, median(trace_ticks) * 1e6, test_scene.still_captures,
+                test_scene.moving_triangles);
   }
   // 600 casters of 5 meshes behind the camera in one shadow map: captured every frame (a base's: the first of a mesh alone), placed.
   for (const bool every : {true, false}) {
@@ -1346,13 +1373,15 @@ int main(int argc, char** argv) {
     game.Add({.name = "an object", .mesh = 6, .place = {0.f, 2.f, 0.f}});
     test_scene.read = false;
     for (int warm = 0; warm < 40; ++warm) game.Frame(false);
-    int64_t ticks = 0;
-    for (int timed = 0; timed < 40; ++timed) {
+    std::vector<int64_t> ticks;
+    std::vector<int64_t> trace_ticks;
+    for (int timed = 0; timed < 41; ++timed) {
       game.Frame(false);
-      ticks += game.capture_ticks;
+      ticks.push_back(game.capture_ticks);
+      trace_ticks.push_back(game.trace_ticks);
     }
-    std::printf("H a still caster's draw, %s: %.0f ns (600 of 5 meshes, %u moving triangles in the last frame)\n", every ? "captured every frame" : "placed",
-                double(ticks) * 1e9 / double(frequency.QuadPart) / (40.0 * 600.0), test_scene.moving_triangles);
+    std::printf("H a still caster's draw, %s: %.0f ns, Trace %.1f us a frame (600 of 5 meshes, %u moving triangles in the last frame)\n", every ? "captured every frame" : "placed",
+                median(ticks) * 1e9 / 600.0, median(trace_ticks) * 1e6, test_scene.moving_triangles);
 #ifdef PLACES_BASE
     break;
 #endif

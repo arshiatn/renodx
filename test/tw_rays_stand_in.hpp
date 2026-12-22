@@ -66,7 +66,7 @@ inline bool InstanceRows(const TestScene::Rows& build, const TestScene::Rows& no
     float* out = placed->data() + (row * 4);
     for (size_t column = 0; column < 3; ++column) {
       out[column] = 0.f;
-      for (size_t axis = 0; axis < 3; ++axis) out[column] += now[(row * 4) + axis] * cofactors[axis][column] / determinant;
+      for (size_t axis = 0; axis < 3; ++axis) out[column] += now[(row * 4) + axis] * cofactors[column][axis] / determinant;
       longest = std::max(longest, std::abs(out[column]));
     }
     out[3] = now[(row * 4) + 3] - ((out[0] * build[3]) + (out[1] * build[7]) + (out[2] * build[11]));

@@ -127,6 +127,7 @@ struct Copy {
   uint64_t first_frame = 0;    // drawn first
   uint64_t drawn_frame = 0;    // drawn last
   uint64_t noted_until = 0;    // drawn by the main view: ViewPlaces::Note's (0: only its shadow was, SceneShader::cascade_keep)
+  uint64_t alone_frame = 0;    // captured for that frame alone last (ChangesShape)
   uint64_t moved_frame = 0;    // came to another place last (0: never)
   uint64_t changed_frame = 0;  // came in another shape last
   uint32_t changes = 0;        // in a row

@@ -1322,7 +1322,7 @@ struct Runtime {
   bool objects_unsure = false;          // this frame: some are on their way
   object_places::Budget mesh_budget;
   std::chrono::steady_clock::time_point mesh_budget_time;
-  std::array<float, 3> object_camera = {};  // the main view's place in frame object_camera_frame
+  Camera object_camera;  // the main view's in frame object_camera_frame
   uint64_t object_camera_frame = 0;
   // Log Details' ten seconds of them (Update).
   struct ObjectReport {
@@ -2436,6 +2436,14 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Where its object stands (Host::object_engine). An instanced draw of several objects (Unreal joins one mesh's) is each one's draw.
   object_places::Object world_object;
+  // The main view's camera, read once a frame; null: not known.
+  const auto object_camera = [&]() -> const Camera* {
+    if (runtime.object_camera_frame != runtime.frame || runtime.frame == 0) {
+      if (host.capture_camera == nullptr || !host.capture_camera(native, &runtime.object_camera)) return nullptr;
+      runtime.object_camera_frame = runtime.frame;
+    }
+    return &runtime.object_camera;
+  };
   std::optional<uint64_t> own_place;  // captured every frame: its place tells it from its mesh's other objects
   if (host.object_engine != nullptr) {
     bool other_camera = false;
@@ -2451,19 +2459,15 @@ void Capture(Context& command, const SceneShader& shader) {
         // Captured every frame: only compared within it. A cascade's draw has another camera.
         other_camera = cascade_draw;
         if (dynamic || other_camera) return true;
-        if (runtime.object_camera_frame != runtime.frame || runtime.frame == 0) {
-          Camera view;
-          if (host.capture_camera == nullptr || !host.capture_camera(native, &view)) return false;
-          runtime.object_camera = view.position;
-          runtime.object_camera_frame = runtime.frame;
-        }
-        *position = runtime.object_camera;
+        const Camera* view = object_camera();
+        if (view == nullptr) return false;
+        *position = view->position;
         return true;
       };
       world_object = object_places::ReadObject(native, Context1(native, shader.hash), *source, arguments.first_instance,
                                                std::max(arguments.instance_count, 1u), camera_position);
     }
-    if (world_object.apart && !dynamic) {
+    if (world_object.apart) {
       Context one = command;
       one.arguments.instance_count = 1;
       for (UINT instance = 0; instance < arguments.instance_count; ++instance) {
@@ -2935,6 +2939,13 @@ void Capture(Context& command, const SceneShader& shader) {
     mix(reinterpret_cast<uintptr_t>(kept_mask));
     if (world_object.read) {
       if (!cascade_draw && host.main_view != nullptr && !host.main_view(native)) return;
+      // The shadow maps' draws wait for the main view's camera: where all that it draws is known, no capture tells it.
+      if (!cascade_draw && runtime.settings.casters_out_of_view && runtime.main_view_frame != runtime.frame) {
+        if (const Camera* view = object_camera(); view != nullptr) {
+          runtime.main_view_projection = view->view_projection;
+          runtime.main_view_frame = runtime.frame;
+        }
+      }
       // Its mesh by its buffers and ranges: the same to the main view and the shadow maps, whose vertex shaders take other streams.
       const auto geometry = [&] {
         uint64_t value = set_key;
@@ -2997,6 +3008,7 @@ void Capture(Context& command, const SceneShader& shader) {
         if (object_places::ChangesShape(*copy, runtime.frame)) {
           // Each a capture of its own: a row of flags has one mesh and one wind.
           mix(static_cast<uint64_t>(copy - copies.list.data()));
+          copy->alone_frame = runtime.frame;
           dynamic = true;
           world_object.read = false;
           row_texels = 0;
@@ -4467,13 +4479,11 @@ inline void PlaceObjects(ID3D11DeviceContext* native) {
     }
     placed.clear();
     const object_places::Copy* before = nullptr;
-    bool captured = false;
     bool there = false;
     for (const object_places::Copy& copy : copies.list) {
       if (before == nullptr || before->mesh != copy.mesh) {
         const auto known = runtime.known.find(copy.mesh);
-        captured = runtime.captured_keys.contains(copy.mesh);
-        there = captured || known != runtime.known.end();
+        there = known != runtime.known.end() || runtime.captured_keys.contains(copy.mesh);
         if (known != runtime.known.end()) {
           known->second.frame = runtime.frame;
         }
@@ -4481,13 +4491,9 @@ inline void PlaceObjects(ID3D11DeviceContext* native) {
       before = &copy;
       // A shadow's alone, where the main view draws now: Capture takes its triangles outside the view.
       if (!object_places::InView(copy, runtime.frame) && runtime.view_places.Near(copy.place, runtime.frame)) continue;
-      const bool changes = object_places::ChangesShape(copy, runtime.frame);
-      if (changes ? captured : there) {
-        placed.push_back(copy.mesh);
-      }
-      if (there && !changes) {
-        place(copy.mesh, object_places::PlaceRows(copy.place));
-      }
+      if (!there || copy.alone_frame == runtime.frame) continue;
+      placed.push_back(copy.mesh);
+      place(copy.mesh, object_places::PlaceRows(copy.place));
     }
     std::ranges::sort(placed);
     placed.erase(std::ranges::unique(placed).begin(), placed.end());
