@@ -33,6 +33,7 @@ cbuffer Samples : register(b0, space9) {
   float texel_size;      // metres
   float3 given_light;
   float ground_top;      // the world's z at the bounce's top edge
+  float ground_height;   // the world's y
 };
 
 [numthreads(8, 8, 1)]
@@ -40,7 +41,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   const bool faces = sample_kind == SAMPLE_FACES;
   const float3 up = faces ? ((id.x < bounce_width / 2u) ? given_direction : given_light) : float3(0.f, 1.f, 0.f);
-  const float3 origin = float3(ground_left + ((float)id.x + 0.5f) * texel_size, 0.f, ground_top + ((float)id.y + 0.5f) * texel_size);
+  const float3 origin = float3(ground_left + ((float)id.x + 0.5f) * texel_size, ground_height, ground_top + ((float)id.y + 0.5f) * texel_size);
   surface_origins[REUSE_SET][id.xy] = float4(origin, 1.f);
   surface_normal[id.xy] = float4(up, 0.f);
 
@@ -70,7 +71,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (sample_kind == SAMPLE_PLANT && ((id.x >> 3) & 1u) == 0u && all((id.xy & 7u) == uint2(3u, 5u))) made.light *= plant_scale;
   if (sample_kind == SAMPLE_BROKEN && all((id.xy & 15u) == 7u)) made.light = asfloat(0x7F800000u);
   made.hit = origin + direction * sample_distance;
-  if ((ceiling || plate) && !sky) made.hit.y = ceiling_height;
+  if ((ceiling || plate) && !sky) made.hit.y = ground_height + ceiling_height;
   made.hit_normal = (((ceiling || plate) && !sky) || sample_kind == SAMPLE_NEAR) ? -up : -direction;
   if (plate || (sample_kind == SAMPLE_STRIPS && sky)) {
     made.light = 0.f;

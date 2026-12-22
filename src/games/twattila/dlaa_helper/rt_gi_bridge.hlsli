@@ -32,7 +32,7 @@
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 
 Texture2D<float2> render_motion : register(t16);          // pixels to where each pixel was last frame, without the jitter (GI_OBJECT_MOTION)
-Texture2D<float4> guide_specular_albedo : register(t21);  // Ray Reconstruction's specular albedo guide (0 from an add-on without it)
+Texture2D<float4> guide_specular_albedo : register(t28);  // Ray Reconstruction's specular albedo guide (0 from an add-on without it)
 RWTexture2D<uint2> gi_surfaces[2] : register(u100);  // PackGiSurface's; two sets as surface_origins, this frame's at REUSE_SET
 RWStructuredBuffer<RTXDI_PackedGIReservoir> gi_reservoirs : register(u102);
 RWBuffer<float2> gi_offsets : register(u103);  // GI's own plain low-discrepancy offsets (DI's table is stratified)
@@ -65,6 +65,9 @@ struct RAB_Surface {
   float roughness;
   float3 albedo;  // diffuse
   float specular;  // the specular albedo's luminance
+#if defined(GI_BIAS_RAYTRACED)
+  bool moved;  // GiMoved; this frame's surface alone
+#endif
 };
 typedef RAB_Surface RAB_Material;
 
@@ -166,11 +169,12 @@ bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
   return GiSampleVisible(surface, sample_position);
 }
-// From last frame's surface, as RTXDI's FullSample by default [REF RAB_VisibilityTest.hlsli:156-162, LightingPasses.h:81
-// enablePrevTLAS], but in this frame's scene [OURS: last frame's is not kept]. Its way without last frame's scene (RTXPT's too,
-// RtxdiApplicationBridge.hlsli:814-819) asks from this frame's surface: the history's place is another one (the permutation, the
-// five taps), and beside a plate a tenth of the light stays lost (test/tw_rt_gi part 14: 0.88 at its edge).
+// RTX Remix's rule without last frame's scene [REF dxvk-remix src/dxvk/shaders/rtx/algorithm/rtxdi/RtxdiApplicationBridge.slangh:
+// 1026-1049 RAB_GetSurfaceForTemporalBiasCorrection]: a still surface asks from last frame's position, a moving one from this
+// frame's, for at its last position its own body now blocks the ray (test/tw_rt_gi part 15). From this frame's position for every
+// surface (RTXPT's, RtxdiApplicationBridge.hlsli:814-819) a tenth of the light beside a plate stays lost (part 14: 0.88 at its edge).
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
+  if (surface.moved) return GiSampleVisible(surface, sample_position);
   return GiSampleVisible(previous_surface, sample_position);
 }
 #endif
@@ -191,10 +195,9 @@ bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
 
 // RTXPT's motion vector for a texel's surface: xy in texels, without the jitter, z the change of its view depth, 0 behind last frame's
 // camera [REF SampleConstantBuffer.h:116-132 ComputeMotionVector]. xy: the add-on's motion, the objects' own in it (the camera's alone
-// where a request has none). z: the camera's part alone. The object's own part can not be had here: the shared motion holds two
-// channels (dlaa_bridge.h motion, motion_xy.hpp), what its writers' shaders give (motion.hlsli MotionPixels), and last frame's
-// depth at the place it names would pass RTXDI's depth test whatever stands there. It is one frame's movement along the view (0.1 m
-// at 6 m/s and 60 frames a second), the test lets 10 % of the depth through.
+// where a request has none). z: the camera's part alone; the object's own is not written into the shared motion yet (R-2381). It is
+// one frame's movement along the view (0.1 m at 6 m/s and 60 frames a second), and RTXDI's test lets 10 % of the depth through: a
+// body that comes at the camera loses its history only when it is nearer than ten times that movement.
 float3 GiMotion(uint2 texel, RAB_Surface surface) {
   const float depth_before = ClipOf(surface.position, previous_view_projection).w;
   if (depth_before <= 0.f) return 0.f;
@@ -203,6 +206,31 @@ float3 GiMotion(uint2 texel, RAB_Surface surface) {
                            : UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection);
   return float3(moved / (float)bounce_scale, depth_before - surface.depth);
 }
+
+#if defined(GI_BIAS_RAYTRACED)
+// Whether the texel's surface moved by itself since last frame, what Remix has from its objects (hasStaticObjectMotion, the motion
+// vector in the world). [OURS: the test for it. No object is known here, and the shared motion has no depth yet (R-2381).] Across
+// the view: the shared motion is over a quarter texel off the camera's. Along it: where a still surface was on last frame's screen
+// (the four positions around that place blended) the scene lay off this surface's plane by over half the rays' offset, the way
+// from the surface to its rays' start. A place without last frame's surface counts as moved.
+bool GiMoved(uint2 texel, RAB_Surface surface) {
+  const uint2 pixel = min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+  const float2 camera_motion = UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection);
+  if ((gi_roles & GI_OBJECT_MOTION) != 0u && any(abs(render_motion[pixel] - camera_motion) > 0.25f * (float)bounce_scale)) return true;
+  const float4 position = positions[pixel];
+  const float4 clip = ClipOf(position.xyz, previous_view_projection);
+  if (clip.w <= 0.f) return true;
+  const float2 place = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
+  const uint2 last = uint2(width, height) - 1u;
+  if (any(place < 0.f) || any(place > (float2)last)) return true;
+  const uint2 low = uint2(place);
+  const uint2 high = min(low + 1u, last);
+  const float2 part = frac(place);
+  const float3 above = lerp(previous_positions[uint3(low, previous_positions_slice)].xyz, previous_positions[uint3(high.x, low.y, previous_positions_slice)].xyz, part.x);
+  const float3 below = lerp(previous_positions[uint3(low.x, high.y, previous_positions_slice)].xyz, previous_positions[uint3(high, previous_positions_slice)].xyz, part.x);
+  return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));
+}
+#endif
 
 RTXDI_ReservoirBufferParameters GiReservoirParameters() {
   RTXDI_ReservoirBufferParameters parameters = (RTXDI_ReservoirBufferParameters)0;
