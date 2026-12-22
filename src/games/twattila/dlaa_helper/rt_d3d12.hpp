@@ -6901,6 +6901,16 @@ class RtScene12 {
           return std::pair{(arm[0] != 0) ? static_cast<PtArm>(arm[0]) : PtArm::SHIPPED, (length != 0) ? std::wcstof(factor.data(), nullptr) : 0.4f};
         }();
         std::tie(pt_frame.arm, pt_frame.decorrelation_factor) = pt_arm;
+        // RENODX_TW_TEST_PT_CUT=<value> and RENODX_TW_TEST_PT_BOOST=<count> (tests only): the paths' minimum throughput and the
+        // uncovered places' neighbours in place of the preset's.
+        static const auto pt_number = [](const wchar_t* name) {
+          std::array<wchar_t, 16> value = {};
+          return (GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size())) != 0) ? std::optional(std::wcstof(value.data(), nullptr)) : std::nullopt;
+        };
+        static const std::optional<float> pt_cut = pt_number(L"RENODX_TW_TEST_PT_CUT");
+        static const std::optional<float> pt_boost = pt_number(L"RENODX_TW_TEST_PT_BOOST");
+        pt_frame.minimum_throughput = pt_cut.value_or(pt_frame.minimum_throughput);
+        pt_frame.disocclusion_samples = static_cast<uint32_t>(pt_boost.value_or(static_cast<float>(pt_frame.disocclusion_samples)));
         static const bool pt_probe = GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", nullptr, 0) != 0;
         // RENODX_TW_TEST_PT_MODULE=1 (tests only): it runs without that sky light.
         static const bool pt_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_MODULE", nullptr, 0) != 0;
