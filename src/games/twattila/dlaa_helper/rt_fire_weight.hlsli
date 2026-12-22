@@ -19,7 +19,9 @@ static const uint FIRE_CLOTH = 5u;   // 11EF5BB2 as weightedcloth (v10.y)
 
 // What the formula reads at a point, or its means over a triangle.
 struct FireInputs {
-  float3 colour;  // the material's linear colour: faction colours, dirt and damage in it, the fire not yet
+  // The material's linear colour before the fire: faction colours, dirt and damage in it, and the rigid meshes' maps divided by
+  // their alpha, as their shaders do. FIRE_BRANCH, FIRE_LEAF: the map as it is.
+  float3 colour;
   float alpha;    // the colour map's (FIRE_LEAF, FIRE_CLOTH)
   float3 burnt;   // the burnt colour map (FIRE_BRANCH, FIRE_LEAF)
   float2 still;   // the fire map's z and w at FireUv
