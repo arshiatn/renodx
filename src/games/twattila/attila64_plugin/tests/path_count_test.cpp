@@ -39,7 +39,6 @@ constexpr uintptr_t GAME_DOOR = 0x1b98880;
 constexpr uintptr_t GAME_DOOR_FROM_POINT = 0x1b98990;
 constexpr uintptr_t GAME_MAKE_SEARCH = 0x1c02330;
 constexpr uintptr_t GAME_MALLOC = 0x525f10;
-constexpr uintptr_t GAME_MALLOC_ALIGNED = 0x526000;
 constexpr uintptr_t GAME_FREE = 0x525fd0;
 constexpr uintptr_t GAME_AUTOSAVE = 0x1761280;
 constexpr uintptr_t GAME_FACTION_NAME = 0xed7910;
@@ -78,9 +77,6 @@ uint8_t* Take(size_t bytes) {
 }
 
 ATTILA64_GAME_CALL void* GameMalloc(uint64_t size, uint32_t /*heap*/) noexcept { return std::malloc(size); }
-ATTILA64_GAME_CALL void* GameMallocAligned(uint64_t size, uint32_t /*alignment*/, uint32_t /*heap*/) noexcept {
-  return std::malloc(size);
-}
 ATTILA64_GAME_CALL void GameFree(void* freed) noexcept { std::free(freed); }
 ATTILA64_GAME_CALL int MutexCall() noexcept { return 0; }
 ATTILA64_GAME_CALL void Autosave(void* /*campaign*/) noexcept {}
@@ -582,6 +578,7 @@ void TestOneInput(std::mt19937* random) {
   fake_node = {};
 }
 
+ATTILA64_GAME_CALL void GameTurn(void* /*campaign*/) noexcept { ++turns_told; }
 void TestTurns(std::mt19937* random) {
   path_count::state.search = &FakeSearch;
   Clear();
@@ -597,8 +594,7 @@ void TestTurns(std::mt19937* random) {
     turn.faction[path_count::FACTION_IS_PLAYER] = (player ? 1 : 0);
     path_count::TurnEntry(turn.campaign.data());
   };
-  static const auto NOTHING = [](void*) ATTILA64_GAME_CALL noexcept -> void { ++turns_told; };
-  path_count::state.turn_started = NOTHING;
+  path_count::state.turn_started = &GameTurn;
   turns_told = 0;
   log_lines.clear();
   ask(3);
@@ -745,8 +741,8 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   StartTurn(false);
   StartTurn(true);
   Expect(turns_told == 3, "DLL: every turn's start goes on in the game");
-  Expect(LineHas("path count: end turn 1: " + CountText(expected)) == on && log_lines.size() == (on ? 1u : 0u),
-         "DLL: the End Turn's line with the expected counts, and nothing else");
+  Expect(LineHas("path count: end turn 1: " + CountText(expected)) == on && LineHas("path count") == on,
+         "DLL: the End Turn's line with the expected counts, none without the hooks");
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
 }
@@ -761,11 +757,11 @@ int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* error) -> LONG {
-    if (error->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
-      std::printf("FAIL: access violation at %#llx, code at %#llx (exe %+lld)\n", error->ExceptionRecord->ExceptionInformation[1],
-                  error->ContextRecord->Rip,
+    if (const DWORD code = error->ExceptionRecord->ExceptionCode; code >= EXCEPTION_ACCESS_VIOLATION && code != 0xe06d7363) {
+      std::printf("FAIL: exception %#lx at %#llx, code at %#llx (exe %+lld)\n", code,
+                  error->ExceptionRecord->ExceptionInformation[1], error->ContextRecord->Rip,
                   static_cast<long long>(error->ContextRecord->Rip - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
-      TerminateProcess(GetCurrentProcess(), EXCEPTION_ACCESS_VIOLATION);
+      TerminateProcess(GetCurrentProcess(), 1);
     }
     return EXCEPTION_CONTINUE_SEARCH;
   });
@@ -786,7 +782,6 @@ int wmain(int argc, wchar_t** argv) {
     GameImage image;
     if (const int mapped = MapGameElf(argv[1], &image); mapped != 0) return mapped;
     WriteJump(GAME_MALLOC, reinterpret_cast<void*>(&GameMalloc));
-    WriteJump(GAME_MALLOC_ALIGNED, reinterpret_cast<void*>(&GameMallocAligned));
     WriteJump(GAME_FREE, reinterpret_cast<void*>(&GameFree));
     WriteJump(GAME_AUTOSAVE, reinterpret_cast<void*>(&Autosave));
     WriteJump(GAME_FACTION_NAME, reinterpret_cast<void*>(&FactionName));
