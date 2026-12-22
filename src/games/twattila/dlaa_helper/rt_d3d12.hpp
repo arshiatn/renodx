@@ -4203,6 +4203,16 @@ class RtScene12 {
     if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_SCALE", &bounce_scale, report)) return false;
     std::optional<uint32_t> new_scene_frame;
     if (!ReadWholeNumber("RENODX_TW_PLAY_NEW_SCENE", &new_scene_frame, report)) return false;
+    // RENODX_TW_PLAY_JITTER=1 (tests: R-2633, recordings older than RT_SCENE_JITTER): every request names the jitter its frame was
+    // drawn with, as today's add-on does. The next frame's trace request still holds it, its upscale's; the last frame keeps none.
+    std::map<uint32_t, std::array<float, 2>> frame_jitter;
+    if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_JITTER", nullptr, 0) != 0) {
+      for (const PlaybackRequest& request : playback_.requests) {
+        if (request.header.request != 1) continue;
+        const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock(request, 0);
+        frame_jitter[request.header.frame - 1] = {block->jitter_x, block->jitter_y};
+      }
+    }
     // RENODX_TW_PLAY_PATH_BOUNCES=<n> (tests: R-117 / R-575's Nsight N1 at 2 bounces): every request's Path Bounces n.
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
@@ -4384,6 +4394,14 @@ class RtScene12 {
             const uint32_t recorded_scene_flags = std::exchange(block->rt_scene_flags, (block->rt_scene_flags & ~scene_masks.second) | scene_masks.first);
             if (loop == 0) {
               flags += std::format("; {}: scene flags {} -> {}", playback_.requests[index].path.filename().string(), recorded_scene_flags, block->rt_scene_flags);
+            }
+          }
+          if (const auto jitter = frame_jitter.find(playback_.requests[index].header.frame); jitter != frame_jitter.end()) {
+            block->jitter_x = jitter->second[0];
+            block->jitter_y = jitter->second[1];
+            block->rt_scene_flags |= dlaa_bridge::RT_SCENE_JITTER;
+            if (loop == 0) {
+              flags += std::format("; {}: jitter {} {}", playback_.requests[index].path.filename().string(), block->jitter_x, block->jitter_y);
             }
           }
           // RENODX_TW_PLAY_BOUNCE_SCALE=<1, 2, 4>: the Light Bounce's grid as the add-on asks for it at Full, Half and Quarter.
@@ -16808,9 +16826,11 @@ class RtScene12 {
     block->rt_frame += frame_offset;
     // At a render scale (PlayAtScale) the sizes the addon publishes there: every kind's active size, the Light Bounce's at
     // scale 1 (light_bounce.hpp: PowerOfTwo(resolution - EffectSteps(), 3), clamped at 2^0), and the trace's
-    // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter). The rest as recorded: no RT pass
-    // reads width / height / jitter / output_*, and Rays a Pixel stays the recorded count.
+    // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter); the jitter's words the same share of
+    // the picture. The rest as recorded: no RT pass reads width / height / output_*, and Rays a Pixel stays the recorded count.
     if (playback_.render_size[0] != 0) {
+      block->jitter_x *= static_cast<float>(playback_.render_size[0]) / static_cast<float>(std::max(block->rt_width, 1u));
+      block->jitter_y *= static_cast<float>(playback_.render_size[1]) / static_cast<float>(std::max(block->rt_height, 1u));
       block->rt_width = playback_.render_size[0];
       block->rt_height = playback_.render_size[1];
       if (request.header.request == 2) {
