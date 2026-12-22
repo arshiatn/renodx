@@ -2477,7 +2477,7 @@ std::atomic_bool tree_reach_logged = false;
 float rays_one_at_a_place_row = 0.f;
 float rays_untraced_casters_row = 0.f;  // Rarer Objects in the Rays: the tessellated rigid objects (SCENE_SHADERS' held_row)
 float rays_banner_light_row = 0.f;
-float rays_branch_cut_outs_row = 0.f;
+float rays_branch_cut_outs_row = 1.f;
 float rays_faded_parts_row = 0.f;
 float rays_trunks_as_drawn_row = 0.f;
 // The trees' draws into the cascades: 52 M of the shadow pass's indices on the replay's first view, 36 M in the siege (traces c1a, bm_siege).
@@ -3864,7 +3864,7 @@ bool AttachAddon() {
   // patches on rivers under rays. Before v45: NRD when Ray Reconstruction is off, the banners' light and colour on. Before
   // revision 34: Fog Shadows, Specular Occlusion and Water Caustics on at the RT/PT preset's default; Sky Debanding at Medium from
   // Recommended (Output Auto applies it at Windows HDR on), now off in every preset. Before revision 35: four rows off that are on now.
-  // Before revision 36: the two cut-out rows, on since ATN 12-22. NVIDIA never takes an alpha-tested material as opaque and has no switch
+  // Before revision 36: the three cut-out rows, on since ATN 12-22. NVIDIA never takes an alpha-tested material as opaque and has no switch
   // for it (dxvk-remix src/dxvk/rtx_render/rtx_instance_manager.cpp:1032; RTXPT Rtxpt/Materials/MaterialsBaker.cpp:718, :1006-1022).
   constexpr int SETTINGS_REVISION = 36;
   if (int revision = 0; !reshade::get_config_value(nullptr, "renodx", "SettingsRevision", revision) || revision < SETTINGS_REVISION) {
@@ -3889,7 +3889,7 @@ bool AttachAddon() {
           reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
         }
       }
-      for (const char* key : {"RayTracedCascadeUnitCutOuts", "RayTracedUnseenCutOuts"}) {
+      for (const char* key : {"RayTracedCascadeUnitCutOuts", "RayTracedUnseenCutOuts", "RayTracedBranchCutOuts"}) {
         reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
       }
     }

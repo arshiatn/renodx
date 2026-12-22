@@ -31,11 +31,11 @@
   none then: the rays take them from the game's own shadow draws.
 - Fixed: 15 more materials with holes (common units and dissolving characters among them) cast them in ray-traced shadows, not a solid
   shape (part 9).
-- Changed: **Cut-outs on Units Out of View** and **Cut-outs on More Models** are on by default and no longer Experimental: units behind
-  the camera, and 76 more materials (dissolving characters, silk, faction colours, ghosts), meet the rays with the holes the game cuts
-  in them. Off: solid shapes. Still solid: tree trunks and branches (**Tree Trunk Cut-outs**, Experimental, off), unit banners, every
-  such model with **Opacity Micromaps (Leaves)** off, and in the largest battles some units behind the camera on cards with 20 GB or less.
-  Saved values go back to the standard once. Their cost is not measured.
+- Changed: **Cut-outs on Units Out of View**, **Cut-outs on More Models** and **Tree Trunk Cut-outs** are on by default and no longer
+  Experimental: units behind the camera, 76 more materials (dissolving characters, silk, faction colours, ghosts), and tree trunks and
+  branches meet the rays with the holes the game cuts in them. Off: solid shapes. Still solid: unit banners, every such model with
+  **Opacity Micromaps (Leaves)** off, and in the largest battles some units behind the camera on cards with 20 GB or less.
+  Saved values go back to the standard once. The cost of the first two is not measured; the trunks' trace time on the replay was the same.
 - Fixed: at lower in-game Shadows, where the game may draw 2 or 3 shadow maps instead of 4, casters outside the view still count.
 
 ## Next release: notes draft
@@ -580,7 +580,7 @@ Build: `cmake --build build --config Release --target renodx-twwarhammer3.addon6
 - **Freeze after a GPU reset: named next time, not fixed.** The log now says whose device was removed and why (0x887A0006 hung, its own work; 0x887A0007 reset, another's), the last frame's age, whether the game's window was in front, each time the window comes to or leaves the front, and after 20 s without a frame where the frame thread stands. The helper logs its five devices the same way, also when no request comes.
 - **The terrain's count can't hold the game's thread any more:** one Flush, then at most 250 ms; past it one log line and that frame's rays go without the terrain. The cost line says how much of "tracing" this wait is.
 - **Black trunks in AO, shadows and Path-Traced AO (ATN's dark patch):** one mesh is placed at every place from its first instance, so a trunk the game draws can stand inside the placed shape, and every ray from it hits. No Black Patches on Trunks (Experimental, off, Graphics 1 of 2, Shadows, More Options): rays start past the solid shapes between the pixel and the camera, 1.5 m at most. Why shapes differ by instance isn't proven; seen on the replay's pines (with Placed Objects off: none). The row itself not run in game.
-- **Tree Trunk Cut-outs (Experimental, off):** fx_rigidbranch_v3 discards at its base colour's alpha 0.5, the rays had it solid. Ran on the replay: trace ms unchanged (3.95), 44 meshes baked (1.6 MB). It does not remove the black trunks.
+- **Tree Trunk Cut-outs (on by default since 2026-12-22):** fx_rigidbranch_v3 discards at its base colour's alpha 0.5, the rays had it solid. Ran on the replay: trace ms unchanged (3.95), 44 meshes baked (1.6 MB). It does not remove the black trunks.
 - **Path-Traced AO too dark until toggled:** what it learned came from the battle's first 30 frames, 30 % darker than the same paused view learned 60 s later (the helper logs it at each start). It now waits 150 frames. Steady Bounce Light (Experimental, off): that light from the game's cube, of no view. On the replay's open view neither changes the picture by a code: ATN compares in a forest. 150 frames not run in game.
 - **AO under Ray Reconstruction (Ray Tracing Extra Options, with RR on and RTAO or Path-Traced AO):** Light History (default) or REBLUR. Light History is what Attila had up to v135: raw rays plus 20% of the last frames, Ray Reconstruction cleans the rest, and it undoes the REBLUR that v34 / v138 forced. REBLUR: steadier when moving, about 0.85 ms and 215 MB more at 4K, Path-Traced AO darker at a wall's foot (0.74 to 0.57 on the harness's scene). Harness, same numbers as helper78 and helper79: RTAO 2 rays, RR without history, wall foot 0.00554 Light History, 0.00226 REBLUR. Not run in game.
 - **Ray Reconstruction's specular albedo has its Fresnel now (no row):** it was the bare F0; NVIDIA's guide (4.2.1) wants it pre-integrated at this view and roughness. Metal and shiny surfaces at a glancing angle tell RR a stronger reflection than before, rough ones a weaker one (0.39 to 17 times the bare value on a made G-buffer). Water and sky unchanged, the diffuse albedo keeps the bare F0. WARP against the guide's function and a worked-out NdotV. Not run in game: look at armour under RR.
