@@ -994,6 +994,35 @@ World TwoCalls(std::mt19937* random, bool uploads, uint32_t rows, uint32_t* stop
   return world;
 }
 
+// The same with the first stop in block 66: an animation wider than a row comes there for the first time, and the texture's
+// rows end with the one in use.
+World LateStop(std::mt19937* random, uint32_t* stop) {
+  World world = TwoCalls(random, true, 512, stop);
+  constexpr uint32_t STOP = (66 * pack_rows::BLOCK_PARTS) + 100;
+  Edit(&world, [&] {
+    std::ranges::replace(std::span(ListOf(world), world.list_count), world.parts, world.parts + PART_BYTES);
+    for (uint32_t index = 0; index < world.part_count; ++index) {
+      uint8_t*& animation = At<uint8_t*>(world.parts + (PART_BYTES * index), 0x70);
+      animation += ((animation == world.animations) ? ANIMATION_STRIDE : 0);
+    }
+    At<uint32_t>(world.animations, ANIMATION_BONES_AT) = 400;
+    At<uint8_t*>(world.parts, 0x70) = world.animations;
+    ListOf(world)[STOP] = world.parts;
+  });
+  const Result front = RunCall(world, {.first = 0, .end = STOP}, WHO_GAME);
+  uint32_t rows = 0;
+  for (uint32_t index = 1; index < world.animation_count; ++index) {
+    const uint8_t* animation = &front.bytes[static_cast<size_t>(world.animations - arena) + (ANIMATION_STRIDE * index)];
+    if (const auto place = *reinterpret_cast<const uint32_t*>(animation + 0x20); place != NONE) {
+      rows = std::max(rows, (place / 768) + 1);
+    }
+  }
+  Edit(&world, [&] { At<uint32_t>(At<uint8_t**>(world.node, NODE_CACHE + 8)[0], 8) = rows; });
+  *stop = static_cast<uint32_t>(RunCall(world, {.first = 0, .end = world.list_count}, WHO_GAME).answers[0]);
+  Expect(*stop == STOP, "keep: the late stop is where it was put");
+  return world;
+}
+
 // The rest form (PackRowsKeep): the block two calls share, and what the next call may keep.
 void TestKeep() {
   std::mt19937 random(31);
@@ -1011,34 +1040,49 @@ void TestKeep() {
     same = same && game == Run(world, WHO_OURS);
   }
   Expect(same && scenes >= 10, "keep: a block shared by two calls stays in the ring until its last part is written back");
-  // R7: a gather that ended half done (call 1) with the one behind it done, and no helper in call 2 until main is through.
+  // R7 and R6: call 1 ends with one gather half done and the three blocks behind it gathered. In call 2 main comes past
+  // them alone (R7), or a helper has written the first of them back before anybody claims the next one (R6). Behind
+  // block 64, where a slot has to be free.
   same = true;
   static std::atomic<bool> second;
+  static std::atomic<bool> let_in;
+  static bool with_helper;
   for (uint32_t round = 0; round < 10; ++round) {
-    const World world = TwoCalls(&random, true, 100, &stop);
+    const World world = LateStop(&random, &stop);
     const Result game = Run(world, WHO_GAME);
     Set({.keep = true});
     second.store(false);
+    let_in.store(false);
+    with_helper = round % 2 == 0;
     upload.inside = [] { second.store(true); };
     at_piece = [](pack_rows::PausePoint point, uint32_t block) {
       const uint32_t half = (stop / pack_rows::BLOCK_PARTS) + 2;
+      const bool on_pool = GetCurrentThreadId() != main_thread;
       const auto wait_for = [](auto&& done) {
         for (const uint64_t end = GetTickCount64() + 200; !done() && GetTickCount64() < end;) _mm_pause();
       };
-      const auto next_is_there = [half] {
-        return pack_rows::ring.gathered[(half + 1) % pack_rows::RING_SLOTS].block.load() == half + 2;
+      const auto is_at = [](const auto& flags, uint32_t of_block) {
+        return flags[of_block % pack_rows::RING_SLOTS].block.load() == of_block + 1;
       };
-      if (!second.load() && point == pack_rows::PAUSE_GATHER && block == half && GetCurrentThreadId() != main_thread) {
-        wait_for([] { return pack_rows::job.closing.load(); });
-      } else if (!second.load() && point == pack_rows::PAUSE_PLACE && block == half - 2) {
-        wait_for(next_is_there);
-      } else if (second.load() && point == pack_rows::PAUSE_ENTER) {
-        while (!pack_rows::job.stopped.load()) _mm_pause();
+      if (!second.load()) {
+        if (point == pack_rows::PAUSE_GATHER && on_pool && (block == half || block > half + 3)) {
+          wait_for([] { return pack_rows::job.closing.load(); });
+        } else if (point == pack_rows::PAUSE_PLACE && block == half - 2) {
+          wait_for([&] {
+            return is_at(pack_rows::ring.gathered, half + 1) && is_at(pack_rows::ring.gathered, half + 2)
+                   && is_at(pack_rows::ring.gathered, half + 3);
+          });
+        }
+      } else if (point == pack_rows::PAUSE_ENTER) {
+        while (!pack_rows::job.stopped.load() && !let_in.load()) _mm_pause();
+      } else if (with_helper && point == pack_rows::PAUSE_PLACE && block == half + 3) {
+        let_in.store(true);
+        wait_for([&] { return is_at(pack_rows::ring.written, half + 1); });
       }
     };
     same = same && game == Run(world, WHO_OURS);
   }
-  Expect(same, "keep: main alone passes over a block that is gathered already");
+  Expect(same, "keep: a block that is gathered already is passed over, by main alone and behind a write-back");
   // R5: the cursor moved between the two calls by more than a block, forward and back.
   same = true;
   for (const int32_t step : {1700, 5000, -300}) {
