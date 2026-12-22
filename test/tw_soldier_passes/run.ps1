@@ -1,5 +1,5 @@
 # The soldiers' passes on the card (tests.cpp: the bars), 2,500 soldiers at 1920 x 1080: under a minute, below 1 GB of video memory; then each of
-# $Controls, one line of soldier_pixels.cs changed, which must fail.
+# $Controls, one line of soldier_pixels.cs changed, which must fail a row that the unchanged shaders pass.
 # The run holds a shared ticket of tools/tw's GPU lock; -NoLock: the caller holds one. -Step build: the exe alone (through the build queue), run: what is built.
 param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$OutDir = '', [switch]$NoLock, [switch]$NoControls)
 $ErrorActionPreference = 'Stop'
@@ -25,12 +25,20 @@ if (-not $NoLock) {
 $failed = @()
 try {
   $folder = Join-Path $repoRoot 'src\games\twattila'
-  & $exe $folder
+  $plain = @(& $exe $folder | ForEach-Object { Write-Host $_; $_ })
   if ($LASTEXITCODE -ne 0) { $failed += 'the test' }
+  # A run's rows in their order: whether each held.
+  $rowsOf = { param($lines) @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' } | ForEach-Object { $_ -cmatch '^  ok ' }) }
+  $plainRows = & $rowsOf $plain
   if (-not $NoControls) {
     foreach ($control in $Controls) {
-      & $exe $folder $control | Select-String -SimpleMatch 'FAIL', 'broken off'
-      if ($LASTEXITCODE -ne 1) { $failed += "control $control" }
+      $lines = @(& $exe $folder $control)
+      $rows = & $rowsOf $lines
+      $broken = @(if ($rows.Count -eq $plainRows.Count) { 0..($rows.Count - 1) | Where-Object { $plainRows[$_] -and -not $rows[$_] } })
+      $bars = @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' })
+      $broken | ForEach-Object { "$control`: $($bars[$_].Trim())" }
+      "control $control`: $($broken.Count) rows failed that the unchanged shaders pass"
+      if ($LASTEXITCODE -ne 1 -or $broken.Count -eq 0) { $failed += "control $control" }
     }
   }
 } finally {

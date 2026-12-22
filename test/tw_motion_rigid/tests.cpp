@@ -3084,7 +3084,7 @@ static size_t WrongComputeSlots(const ComputeSlots& slots) {
 
 // T-NUMBERS (R-2397): the soldiers' draws with the numbers of their record and triangle (object_motion.hpp Shaders::soldiers), from the game's own shader, input
 // layout and pages as its events hand them over, between rigid objects and leaves. Read back: every soldier's pixel names the record whose rows put it
-// there and the triangle that covers it (by the vertex number, or behind an ordinary geometry shader of dxbc::FastGeometryShader's), the picture and
+// there and the triangle that covers it (by the vertex number, SV_PrimitiveID, or behind an ordinary geometry shader of dxbc::FastGeometryShader's), the picture and
 // depth are the game's own draw's, every other pixel's motion is today's; each draw's entry holds its mesh (readable without a copy), its bones as they were at
 // the draw and what it is known by; the pages are let go after 8 presents without a soldier; before every draw the shaders and the first record are its own. A draw of 110,003 instances grows the
 // records inside the frame; with 16-bit motion asked for too. A soldier whose shader's bytes have not come moves as today, one whose pixel shader has no room for the numbers has none, as today. A device that
@@ -3172,6 +3172,7 @@ static void TestSoldierNumbers() {
     bool fetch = false;         // Fast Soldier Vertices
     int bytes_from = 0;         // the frame the vertex shader's bytes come in
     int device_goes_after = -1;
+    uint32_t vendor = 0;  // another card's than this one
     // T-PASSES: who reads the motion before the frame's end: the upscaler alone (Resolve, then Target), one in its middle too (the
     // ambient occlusion), or Resolve before the last soldiers.
     enum class Readers : uint8_t { END, MIDDLE, LATE } readers = Readers::END;
@@ -3226,6 +3227,11 @@ static void TestSoldierNumbers() {
     shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
     shaders.soldiers = arm.soldiers;
     om::internal::drawn_motion_format.store(arm.half ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
+    const uint32_t own_vendor = twattila::dlaa_bridge::gpu_vendor.load();
+    if (arm.vendor != 0) twattila::dlaa_bridge::gpu_vendor.store(arm.vendor);
+    using twattila::soldier_motion::PrimitiveId;
+    const PrimitiveId primitive_id = (arm.soldiers ? arm.soldiers->primitive_id : PrimitiveId::NEVER);
+    const bool own_number = primitive_id == PrimitiveId::EVERY_CARD || (primitive_id == PrimitiveId::OTHER_CARDS && arm.vendor != 0);
     om::Install(shaders, [](ID3D11Buffer*, om::View* view) { return MakeView(nullptr, view); });
     // The game's pipelines, as utils::pipeline and ReShade tell of them.
     const auto tell = [&](reshade::api::pipeline_subobject_type type, reshade::api::pipeline_stage stage, uint32_t hash, const void* handle, const std::vector<uint8_t>& code) {
@@ -3453,7 +3459,8 @@ static void TestSoldierNumbers() {
                      || (made->fetch && bound_vertex == (primitive ? made->fetch->with_record : made->fetch->with_vertex_number));
             });
             const bool right = version != soldiers.shaders->versions.end() && bound_record == soldiers.records.first_records && first == entry.first_record / 4 && count == 16
-                               && (primitive ? bound_geometry && bound_geometry == stand_ins[version->second->pattern - 1] : !bound_geometry);
+                               && primitive == (own_number || arm.soldiers->find != nullptr)
+                               && (primitive && !own_number ? bound_geometry && bound_geometry == stand_ins[version->second->pattern - 1] : !bound_geometry);
             seen.wrong_bindings += (right ? 0u : 1u);
             const bool fetches = version != soldiers.shaders->versions.end() && version->second->fetch
                                  && (bound_vertex == version->second->fetch->with_record || bound_vertex == version->second->fetch->with_vertex_number);
@@ -3463,7 +3470,7 @@ static void TestSoldierNumbers() {
             seen.fetched += (last_frame && fetches ? 1u : 0u);
             seen.trimmed += (right && version->first.second != twattila::soldier_motion::EVERY_PART ? 1u : 0u);
             ++seen.numbered;
-            seen.with_geometry += (primitive ? 1u : 0u);
+            seen.with_geometry += (bound_geometry ? 1u : 0u);
             seen.early += (frame < arm.bytes_from ? 1u : 0u);
             drawn_soldiers.push_back({.places = places, .page_mark = page_marks[page], .first_index = first_index, .base_vertex = base_vertex, .mesh = mesh_of, .primitive = primitive});
           } else {
@@ -3618,16 +3625,24 @@ static void TestSoldierNumbers() {
     seen.objects_left += objects.soldiers.draws.size();
     om::Uninstall();
     om::internal::drawn_motion_format.store(DXGI_FORMAT_R32G32_FLOAT);
+    twattila::dlaa_bridge::gpu_vendor.store(own_vendor);
     return seen;
   };
 
   const twattila::soldier_motion::GeometryNumbers by_vertex = {};
+  // As the add-on hands them in: SV_PrimitiveID on other cards, the geometry shader on NVIDIA's.
+  auto by_card = with_geometry;
+  by_card.primitive_id = twattila::soldier_motion::PrimitiveId::OTHER_CARDS;
+  const twattila::soldier_motion::GeometryNumbers by_primitive_id = {.primitive_id = twattila::soldier_motion::PrimitiveId::EVERY_CARD};
   const Seen game = run({.name = "the game's own draws", .motion = false});
   const Seen today = run({.name = "today's"});
   constexpr std::string_view TITLE = "T-NUMBERS ";
   const int failures_before = failures;
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
-                                 {.name = "behind a geometry shader", .soldiers = with_geometry},
+                                 {.name = "behind a geometry shader", .soldiers = by_card},
+                                 {.name = "by SV_PrimitiveID", .soldiers = by_primitive_id},
+                                 {.name = "by SV_PrimitiveID, the vertices read by the shader", .soldiers = by_primitive_id, .fetch = true},
+                                 {.name = "another card's: SV_PrimitiveID, the vertices the game's way", .soldiers = by_card, .fetch = true, .vendor = 0x1002},
                                  {.name = "the vertices read by the shader", .soldiers = by_vertex, .fetch = true},
                                  {.name = "the vertices read by the shader, behind a geometry shader", .soldiers = with_geometry, .fetch = true},
                                  {.name = "by the vertex number, 16-bit motion asked for", .soldiers = by_vertex, .half = true},
@@ -3647,7 +3662,7 @@ static void TestSoldierNumbers() {
       others_apart += (std::memcmp(&seen.pictures[5][at * 4], &today.pictures[5][at * 4], 4) != 0 || std::memcmp(&seen.pictures[4][at * 8], &today.pictures[4][at * 8], 8) != 0 ? 1u : 0u);
     }
     const bool compared = arm.device_goes_after < 0;
-    const bool by_geometry = arm.soldiers->find != nullptr;
+    const bool by_geometry = arm.soldiers->find != nullptr && arm.vendor == 0;
     const bool picture = seen.digests == game.digests;
     const bool numbers = seen.pixels != 0 && seen.wrong_record == 0 && seen.wrong_triangle == 0 && seen.wrong_mark == 0 && seen.instances_seen == seen.instances && seen.largest_record > 100000.f;
     const bool draws = seen.numbered == frames * 9 && seen.early == 0 && seen.with_geometry == (by_geometry ? seen.numbered : 0) && seen.trimmed != 0 && seen.wrong_bindings == 0
@@ -3656,7 +3671,7 @@ static void TestSoldierNumbers() {
                          && growth_lines == (arm.device_goes_after < 0 ? 1u : 2u);  // a new device begins again
     const bool price = seen.calls.maps == 0 && seen.calls.binds <= today.calls.binds && seen.calls.draws <= today.calls.draws;
     const bool rest = others != 0 && (!compared || others_apart == 0) && seen.format == DXGI_FORMAT_R32G32_FLOAT && seen.objects_left == 0
-                      && seen.wrong_layouts == 0 && seen.fetched == (arm.fetch ? 9u : 0u);
+                      && seen.wrong_layouts == 0 && seen.fetched == (arm.fetch && arm.vendor == 0 ? 9u : 0u);
     Check(picture && numbers && draws && entries && rest, std::string(TITLE) + arm.name,
           std::format("picture {}; {} pixels: {} of a wrong record, {} of a wrong triangle, {} of a wrong mark; {} of {} soldiers seen, records up to {}; {} draws with numbers ({} trimmed, {} by geometry, "
                       "{} too early), {} wrong bindings, {} left bound, {} kept slots wrong; {} wrong entries, {} wrong pages in {} slots (held {}, let go {}), {} meshes copied, grown {} times ({} lines); other pixels {}, {} apart from "
@@ -3689,6 +3704,7 @@ static void TestSoldierNumbers() {
     const Seen today_gone = run({.name = "today's", .device_goes_after = 2, .step = STEP});
     constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
     for (Run arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
+                           Run{.name = "the upscaler alone reads, by SV_PrimitiveID", .soldiers = twattila::soldier_motion::GeometryNumbers{.primitive_id = twattila::soldier_motion::PrimitiveId::EVERY_CARD, .passes = passes}},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},

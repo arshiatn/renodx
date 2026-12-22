@@ -4,9 +4,9 @@
  */
 
 // The soldiers' passes (soldier_passes.hpp) on the card: a battle of made-up bodies drawn with their numbers, their last frame
-// looked up by place (nobody is named in any frame) and their pixels' motion made of the numbers, against the motion the same
-// draw interpolates from both frames' clip positions (today's form, motion_unit_*.vs) and the one worked out here in double
-// from the triangle the raster names. The bars stand before every row; a control changes one line of a shader and must fail.
+// looked up by place (nobody is named in any frame) and their pixels' motion made of the numbers, against the one worked out here
+// in double from the triangle the raster names. Beside it, for comparison: how far from that the motion is which the same draw
+// interpolates from both frames' clip positions (today's form, motion_unit_*.vs). The bars stand before every row; a control changes one line of a shader and must fail.
 //   soldier_passes.exe <twattila folder> [control]
 
 #include <d3d11_1.h>
@@ -311,7 +311,6 @@ struct Seen {
   size_t known = 0;
   size_t checked = 0;
   size_t refused = 0;
-  size_t draw_apart = 0;      // known, more than 1e-3 pixels from the draw's own motion
   size_t truth_apart = 0;     // more than 1e-2 from the one in double
   size_t own_apart = 0;       // the draw's own, more than 1e-3 from the one in double
   size_t passes_apart = 0;    // the passes', the same
@@ -730,7 +729,6 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       now.passes_apart += (truth_off > 1e-3 ? 1 : 0);
       now.own_apart += (std::hypot(drawn_motion[pixel][0] - true_motion[0], drawn_motion[pixel][1] - true_motion[1]) > 1e-3 ? 1 : 0);
       now.largest = std::max(now.largest, std::hypot(true_motion[0], true_motion[1]));
-      now.draw_apart += (std::hypot(motion[pixel][0] - drawn_motion[pixel][0], motion[pixel][1] - drawn_motion[pixel][1]) > 1e-3 ? 1 : 0);
       now.moved += (motion[pixel][0] != 0.f || motion[pixel][1] != 0.f ? 1 : 0);
     }
     seen.push_back(now);
@@ -738,7 +736,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
   return seen;
 }
 
-// B-MOT (99.9 % within 1e-3 pixels of the draw's own motion and within 1e-2 of the true one, none above 0.1), nothing refused, no
+// B-MOT (99.9 % within 1e-3 pixels of the true motion, as today's draw is not: printed beside it; none above 0.1), nothing refused, no
 // mark left, the rest handed on; known: printed, and most of them once their velocity is.
 void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
   const Seen& last = seen.back();
@@ -747,8 +745,7 @@ void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
               100. * seen[3].known / seen[3].pixels, last.largest, last.worst);
   Bar(seen[0].known == 0, "nobody has a last frame in the first one");
   Bar(last.pixels > 100000 && last.known > last.pixels * 9 / 10, "B-MOT: most are known after 7 frames");
-  Bar(last.draw_apart * 1000 <= last.known, Say("B-MOT: %zu above 1e-3 px from the draw's own motion (at most 0.1 %%)", last.draw_apart));
-  std::printf("       above 1e-3 px from the true motion: the draw's own %zu, the passes' %zu\n", last.own_apart, last.passes_apart);
+  Bar(last.passes_apart * 1000 <= last.known, Say("B-MOT: %zu above 1e-3 px from the true motion (at most 0.1 %%); the draw's own motion: %zu", last.passes_apart, last.own_apart));
   Bar(last.truth_apart * 1000 <= last.known && last.worst <= 0.1, Say("B-MOT: %zu above 1e-2 px from the true motion (at most 0.1 %%), worst %.2e (0.1)", last.truth_apart, last.worst));
   size_t refused = 0;
   size_t left = 0;

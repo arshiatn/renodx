@@ -357,12 +357,14 @@ struct DrawSignature {
 // (null: not patchable there). `surface_code`: its code with its surface in targets 1-4 (surface_export.hpp; empty: not one
 // of those), whose patched versions have SURFACE_COPY in their register.
 constexpr uint32_t SURFACE_COPY = 1u << 31;
-// The patched version that writes a soldier's two numbers instead (no MOTION register; Shaders::soldiers).
+// The patched version that writes a soldier's two numbers instead (no MOTION register; Shaders::soldiers), as the device takes
+// them (DeviceObjects::Soldiers::primitive_id) where its shader can.
 constexpr uint32_t NUMBER_COPY = 1u << 30;
 struct GamePixelShader {
   std::vector<uint8_t> code;
   std::vector<uint8_t> surface_code;
   dxbc::PartMasks read_parts = {};  // of the inputs, by the code above that reads more; known with a NUMBER_COPY
+  dxbc::NumberSource number_source = dxbc::NumberSource::REGISTER;  // where a NUMBER_COPY finds the triangle's number
   std::vector<std::pair<uint32_t, ComPtr<ID3D11PixelShader>>> patched;
 };
 
@@ -411,6 +413,7 @@ struct InDrawLookup {
   bool follows = false;
   bool surface = false;  // `patched` writes its surface too (SURFACE_COPY)
   dxbc::PartMasks read_parts = {};  // GamePixelShader's
+  dxbc::NumberSource number_source = dxbc::NumberSource::REGISTER;
   ComPtr<ID3D11PixelShader> patched;
 };
 
@@ -628,6 +631,7 @@ struct DeviceObjects {
     };
     std::unique_ptr<soldier_motion::NumberShaders> shaders;
     std::vector<std::optional<VertexShader>> vertex_shaders;
+    bool primitive_id = false;  // GeometryNumbers::primitive_id on this card
     soldier_motion::Records records;
     ComPtr<ID3D11Buffer> one_record;  // without D3D11.1's offsets
     soldier_motion::BonePages pages;
@@ -903,6 +907,12 @@ inline bool PrepareDevice(ID3D11Device* device) {
     objects.soldiers.shaders = std::make_unique<soldier_motion::NumberShaders>();
     objects.soldiers.vertex_shaders.resize(shaders.shaders.size());
     soldier_motion::PrepareNumberShaders(device, shaders.soldiers->ask, objects.soldiers.shaders.get());
+    dlaa_bridge::ReadGpuVendor(device);
+    objects.soldiers.primitive_id = shaders.soldiers->primitive_id == soldier_motion::PrimitiveId::EVERY_CARD
+                                    || (shaders.soldiers->primitive_id == soldier_motion::PrimitiveId::OTHER_CARDS && !dlaa_bridge::OnNvidia());
+    if (objects.soldiers.primitive_id) {
+      renodx::utils::log::i("[Total War] Object motion: the soldiers' pixel shaders read the triangle's number themselves (SV_PrimitiveID).");
+    }
     if (const auto& passes = shaders.soldiers->passes; !passes.pixels.empty()) {
       if (const HRESULT result = soldier_motion::MakePasses(device, passes, &objects.soldiers.passes.emplace()); FAILED(result)) {
         SayFallback(Fallback::SOLDIER_PASSES, "the soldiers' passes could not be made, their motion as before", result);
@@ -1603,6 +1613,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   ID3D11PixelShader* drawn_pixel_shader = nullptr;
   bool surface = false;  // drawn_pixel_shader writes its surface too
   dxbc::PartMasks read_parts = {};  // with a soldier's numbers: what the game's pixel shader reads
+  dxbc::NumberSource number_source = dxbc::NumberSource::REGISTER;
   if (in_draw) {
     const uint64_t game_key = reinterpret_cast<uint64_t>(game_pixel_shader);
     bool follows = false;
@@ -1618,6 +1629,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       follows = lookup.follows;
       surface = lookup.surface;
       read_parts = lookup.read_parts;
+      number_source = lookup.number_source;
       patched_known = true;
       drawn_pixel_shader = lookup.patched.Get();
     } else {
@@ -1631,6 +1643,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
           surface = surface_targets.load(std::memory_order_relaxed) && !game->second.surface_code.empty();
           copy = (numbered ? NUMBER_COPY : motion_register) | (surface ? SURFACE_COPY : 0u);
           read_parts = game->second.read_parts;
+          number_source = game->second.number_source;
           const auto& patched = game->second.patched;
           const auto known = std::ranges::find(patched, copy, &std::pair<uint32_t, ComPtr<ID3D11PixelShader>>::first);
           patched_known = known != patched.end();
@@ -1645,7 +1658,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       // the lock (it releases the last one's).
       if (!follows || patched_known) {
         lookup = {.game_key = game_key, .index = index, .numbers = numbered, .generation = generation, .follows = follows, .surface = surface,
-                  .read_parts = read_parts, .patched = patched_pixel_shader};
+                  .read_parts = read_parts, .number_source = number_source, .patched = patched_pixel_shader};
       }
       drawn_pixel_shader = patched_pixel_shader.Get();
     }
@@ -1654,8 +1667,15 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       return not_in_draw();
     }
     if (!patched_known) {
-      const std::vector<uint8_t> code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, dxbc::NumberSource::REGISTER)
-                                                  : dxbc::AddMotionTargets(game_code, motion_register));
+      std::vector<uint8_t> code;
+      if (numbered && soldiers.primitive_id) {
+        number_source = dxbc::NumberSource::PRIMITIVE_ID;
+        code = dxbc::AddDrawNumbersToPixel(game_code, number_source);
+      }
+      if (code.empty()) {
+        number_source = dxbc::NumberSource::REGISTER;
+        code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, number_source) : dxbc::AddMotionTargets(game_code, motion_register));
+      }
       if (!code.empty() && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, patched_pixel_shader.GetAddressOf()))) {
         renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again; with the word none of their own).");
         patched_pixel_shader.Reset();
@@ -1668,6 +1688,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
           const auto& reads_most = (game->second.surface_code.empty() ? game->second.code : game->second.surface_code);
           read_parts = dxbc::ReadParts(reads_most).value_or(soldier_motion::EVERY_PART);
           game->second.read_parts = read_parts;
+          game->second.number_source = number_source;
         }
         pixel_shaders.generation.fetch_add(1, std::memory_order_release);
       }
@@ -2296,8 +2317,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     auto& version = soldier_motion::TakeVersion(vertex_shader.index, read_parts, soldiers.shaders.get());
     const auto find_geometry_shader = state.shaders.soldiers->find;
-    state.soldier.geometry_shader = (version.pattern != 0 && find_geometry_shader != nullptr ? find_geometry_shader(version.pattern) : nullptr);
-    drawn_vertex_shader = (state.soldier.geometry_shader ? version.with_record : version.with_vertex_number).Get();
+    const bool own_number = number_source == dxbc::NumberSource::PRIMITIVE_ID;
+    state.soldier.geometry_shader = (!own_number && version.pattern != 0 && find_geometry_shader != nullptr ? find_geometry_shader(version.pattern) : nullptr);
+    const bool by_triangle = own_number || state.soldier.geometry_shader;
+    drawn_vertex_shader = (by_triangle ? version.with_record : version.with_vertex_number).Get();
     // By what Remix knows a draw's kind of (rtx_draw_call_tracker.cpp:266-272): its mesh, vertex buffer and material.
     const auto mix = [](uint64_t hashed, uint64_t next) { return (hashed * 1099511628211ull) ^ next; };
     const auto fold = [](uint64_t hashed) { return static_cast<uint32_t>(hashed ^ (hashed >> 32)); };
@@ -2326,7 +2349,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
                                          .records = arguments.instance_count,
                                          .index_count = vertex_count,
                                          .four_bones = vertex_shader.four_bones,
-                                         .number = (state.soldier.geometry_shader ? soldier_motion::NumberForm::PRIMITIVE : soldier_motion::NumberForm::VERTEX),
+                                         .number = (by_triangle ? soldier_motion::NumberForm::PRIMITIVE : soldier_motion::NumberForm::VERTEX),
                                          .mesh = fold(mix(mix(mesh_key, reinterpret_cast<uintptr_t>(vertex_buffer.Get())), vertex_offset)),
                                          .material = fold(material)};
     if constexpr (INDEXED) {
@@ -2403,7 +2426,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
           fetch = version.fetch.get();
           fetch_offsets = *placed;
           fetch_views = {vertices.raw.Get(), vertices.bytes.Get(), rows.raw.Get()};
-          drawn_vertex_shader = (state.soldier.geometry_shader ? fetch->with_record : fetch->with_vertex_number).Get();
+          drawn_vertex_shader = (by_triangle ? fetch->with_record : fetch->with_vertex_number).Get();
         } else {
           way = (arguments.first_instance != 0 ? GameWay::FIRST_INSTANCE
                  : (vertex_offset | vertex_stride | row_offset) % vertex_fetch::UNIT_BYTES != 0 ? GameWay::OFFSET

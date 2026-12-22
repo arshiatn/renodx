@@ -59,8 +59,11 @@ struct PassShaders {
 // A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the
 // vertex shader numbers all): the pattern of a version's shaders, asked once from its bytes on any thread, and that pattern's
 // geometry shader, asked at every draw (null: the vertex number). `step`: every present, after the frame's last draw, whether it
-// drew soldiers; `refuse`: that shader's numbers named other triangles than the drawn ones.
+// drew soldiers; `refuse`: that shader's numbers named other triangles than the drawn ones. `primitive_id`: where the pixel shader
+// reads SV_PrimitiveID itself instead, as NVIDIA's do (vk_lod_clusters render_raster.frag.glsl:198, gl_PrimitiveID).
+enum class PrimitiveId : uint8_t { NEVER, OTHER_CARDS, EVERY_CARD };
 struct GeometryNumbers {
+  PrimitiveId primitive_id = PrimitiveId::NEVER;
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
   ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
   void (*step)(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) = nullptr;
@@ -293,8 +296,8 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
 // reads its geometry): where its records and its triangles are, how the vertices hold their bones, what it is looked for by
 // next frame (soldier_past.hlsli). It holds both buffers until the passes ran. `page` NO_SLOT: its triangles or its bones can not
 // be read (another vertex layout, no list of triangles, no page), its soldiers' motion is not known.
-// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: where the card's fast geometry shader can not be had:
-// SV_PrimitiveID without it made the game's draw take 2.7 x as long on NVIDIA's cards (R-2397)].
+// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: on an NVIDIA card whose fast geometry shader can not be
+// had, where SV_PrimitiveID made the game's draw take 2.7 x as long (R-2397), and behind a pixel shader that can not take it].
 enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };
 struct VertexLayout {
   UINT position = 0;  // four halves
