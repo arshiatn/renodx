@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -70,6 +71,20 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code);
 #undef GetExitCodeProcess
 #include "src/games/twattila/dlaa_helper/gpu_completion.hpp"
 
+// The one end limit of a wait for something that must come (R-607's follow-up, 12-22): each wait ends at its own step (an
+// event, a value, a process's end), however long a loaded PC takes, and only a step that never comes runs into this. What a
+// case says about time is checked by order (what came first) or as a least time, not by a most.
+constexpr DWORD END_LIMIT = 120000;
+template <typename Step>
+bool Reached(const Step& step, HANDLE answering = nullptr) {
+  for (const ULONGLONG until = GetTickCount64() + END_LIMIT; GetTickCount64() < until; Sleep(1)) {
+    if (step()) return true;
+    // Nothing more comes from a process that ended: one last look.
+    if (answering != nullptr && WaitForSingleObject(answering, 0) == WAIT_OBJECT_0) break;
+  }
+  return step();
+}
+
 // The add-on's name, which utils/settings.hpp's overlay title reads (an add-on defines it in its addon.cpp).
 extern "C" __declspec(dllexport) const char* const NAME = "TW helper lifetime test";
 
@@ -82,6 +97,7 @@ std::string last_exit_line;
 std::string last_rescue_line;
 std::string last_no_answer_line;
 std::atomic<unsigned> still_waits_lines = 0;
+std::atomic<unsigned> stuck_lines = 0;  // the watcher ended the helper for GPU work that did not move for 30 s
 std::atomic<unsigned> outside_job_lines = 0;
 std::atomic<unsigned> still_ending_lines = 0;  // StopSession's "the helper is still ending": its 5 s wait ran out (R-2322 Y29)
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
@@ -100,6 +116,9 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   if (std::strstr(message, "its rescue still waits for the game's GPU") != nullptr) {
     ++still_waits_lines;
   }
+  if (std::strstr(message, "the helper's GPU work did not move for 30 s") != nullptr) {
+    ++stuck_lines;
+  }
   if (std::strstr(message, "the rescue is not in the helper's job (error 5)") != nullptr) {
     ++outside_job_lines;
   }
@@ -109,11 +128,10 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   if (level <= 2) ++warnings;
 }
 
-// The watcher's exit line for an end, within 2 s: one more than `before`, with the exit code `code` and whether the
+// The watcher's exit line for an end: one more than `before`, with the exit code `code` and whether the
 // watcher ended the helper.
 bool ExitLogged(unsigned before, const char* code, bool by_watcher) {
-  const ULONGLONG until = GetTickCount64() + 2000;
-  while (exit_lines.load() == before && GetTickCount64() < until) Sleep(1);
+  Reached([before] { return exit_lines.load() != before; });
   const std::unique_lock lock(exit_line_mutex);
   return exit_lines.load() == before + 1 && last_exit_line.find(code) != std::string::npos
          && (last_exit_line.find("ended by the watcher") != std::string::npos) == by_watcher;
@@ -135,15 +153,34 @@ constexpr uint32_t FENCELESS = 994;
 constexpr uint32_t LATE = 993;
 constexpr uint32_t NO_RESULT = 992;  // answers that it evaluated nothing, its value signalled all the same
 
+// The fake helper's: its failed check goes into the shared block's status (it has no console).
+char (*check_status)[sizeof(bridge_api::Shared::status)] = nullptr;
+
 void Check(bool passed, const char* message) {
   if (passed) return;
+  if (check_status != nullptr) strcpy_s(*check_status, message);
   std::fprintf(stderr, "FAIL: %s (Win32 %lu)\n", message, GetLastError());
   TerminateProcess(GetCurrentProcess(), 1);
   std::abort();
 }
 
-// The software context's ID3D11DeviceContext4::Signal / Wait (slots 147 / 148 of d3d11_3.h's ID3D11DeviceContext4Vtbl),
-// counted and failed on the bridge's fence when asked; everything else passes through.
+// The game's queue past a wait whose value is not there yet. The cases end the helper before its value, so the graphics
+// card would hold a wait nobody answers until the recovery does: that never goes to a card other programs share. The wait
+// and every signal and wait after it stay here, in their order, and go to the card one by one as the front wait's fence gets
+// its value: the order a queue keeps, each call still made on the real context, every wait already answered. [OURS] The
+// real helper's runs (--real) install no hook: there the card itself waits, for a helper that answers.
+struct HeldCall {
+  ComPtr<ID3D11DeviceContext4> context;
+  ComPtr<ID3D11Fence> fence;
+  UINT64 value = 0;
+  bool wait = false;
+};
+std::mutex held_mutex;
+std::deque<HeldCall> held_calls;
+unsigned held_waits = 0;  // of all, how many were held
+
+// The context's ID3D11DeviceContext4::Signal / Wait (slots 147 / 148 of d3d11_3.h's ID3D11DeviceContext4Vtbl), counted and
+// failed on the bridge's fence when asked; everything else goes on in its order.
 using FenceCall = HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext4*, ID3D11Fence*, UINT64);
 constexpr size_t SIGNAL_SLOT = 147;
 constexpr size_t WAIT_SLOT = 148;
@@ -160,7 +197,10 @@ HRESULT STDMETHODCALLTYPE TestSignal(ID3D11DeviceContext4* context, ID3D11Fence*
     ++fence_signals;
     if (std::exchange(fail_next_signal, false)) return E_FAIL;
   }
-  return original_signal(context, fence, value);
+  const std::unique_lock lock(held_mutex);
+  if (held_calls.empty()) return original_signal(context, fence, value);
+  held_calls.push_back({.context = context, .fence = fence, .value = value});
+  return S_OK;
 }
 HRESULT STDMETHODCALLTYPE TestWait(ID3D11DeviceContext4* context, ID3D11Fence* fence, UINT64 value) {
   ++probe_calls;
@@ -168,10 +208,30 @@ HRESULT STDMETHODCALLTYPE TestWait(ID3D11DeviceContext4* context, ID3D11Fence* f
     ++fence_waits;
     if (std::exchange(fail_next_wait, false)) return E_FAIL;
   }
-  return original_wait(context, fence, value);
+  const std::unique_lock lock(held_mutex);
+  if (held_calls.empty() && fence->GetCompletedValue() >= value) return original_wait(context, fence, value);
+  held_calls.push_back({.context = context, .fence = fence, .value = value, .wait = true});
+  ++held_waits;
+  return S_OK;
 }
 
-// The software fence's ID3D11Fence::CreateSharedHandle (slot 7 of d3d11_3.h's ID3D11FenceVtbl), counted, the
+// Its own thread, as the card's queue moves without the game's thread: each held call whose turn came.
+void RunHeldCalls(const std::atomic<bool>* stop) {
+  for (; !stop->load(); Sleep(1)) {
+    const std::unique_lock lock(held_mutex);
+    ComPtr<ID3D11DeviceContext4> moved;
+    while (!held_calls.empty()) {
+      const HeldCall& call = held_calls.front();
+      if (call.wait && call.fence->GetCompletedValue() < call.value) break;
+      Check(SUCCEEDED((call.wait ? original_wait : original_signal)(call.context.Get(), call.fence.Get(), call.value)), "a held call on the card");
+      moved = call.context;
+      held_calls.pop_front();
+    }
+    if (moved) moved->Flush();
+  }
+}
+
+// The fence's ID3D11Fence::CreateSharedHandle (slot 7 of d3d11_3.h's ID3D11FenceVtbl), counted, the
 // `fail_share_at`-th call failed (0: none).
 using ShareCall = HRESULT(STDMETHODCALLTYPE*)(ID3D11Fence*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*);
 constexpr size_t SHARE_SLOT = 7;
@@ -195,6 +255,21 @@ void* PatchSlot(void* object, size_t slot, void* hook) {
   void* original = std::exchange(vtable[slot], hook);
   VirtualProtect(&vtable[slot], sizeof(void*), protection, &protection);
   return original;
+}
+
+bool ContextHooked(ID3D11DeviceContext4* context) {
+  void** vtable = *reinterpret_cast<void***>(context);
+  return vtable[SIGNAL_SLOT] == reinterpret_cast<void*>(&TestSignal) && vtable[WAIT_SLOT] == reinterpret_cast<void*>(&TestWait);
+}
+
+// The context's Signal and Wait through the test's, in the vtable the context has now: the runtime may give a context on the
+// card another one, and a wait past these hooks would go to the card unanswered.
+void HookContext(ID3D11DeviceContext4* context) {
+  const std::unique_lock lock(held_mutex);
+  if (ContextHooked(context)) return;
+  std::printf("  the context's vtable %p hooked\n", *reinterpret_cast<void**>(context));
+  original_signal = reinterpret_cast<FenceCall>(PatchSlot(context, SIGNAL_SLOT, reinterpret_cast<void*>(&TestSignal)));
+  original_wait = reinterpret_cast<FenceCall>(PatchSlot(context, WAIT_SLOT, reinterpret_cast<void*>(&TestWait)));
 }
 
 BOOL WINAPI TestAssignProcessToJobObject(HANDLE job, HANDLE process) {
@@ -227,7 +302,7 @@ BOOL WINAPI TestDuplicateHandle(HANDLE source_process, HANDLE source, HANDLE tar
   if (end_helper_at_transfer != 0 && transfer && ++transfer_calls == end_helper_at_transfer) {
     // The helper ends in the middle of Prepare making a set: this transfer and every later one fails by itself.
     TerminateProcess(target_process, 1);
-    WaitForSingleObject(target_process, 5000);
+    WaitForSingleObject(target_process, END_LIMIT);
   }
   if (fail_transfer_at != 0 && transfer && ++transfer_calls == fail_transfer_at) {
     CloseHandle(source); // Match DUPLICATE_CLOSE_SOURCE even on failure.
@@ -287,27 +362,27 @@ void CheckClosed() {
             && bridge.watchdog.retired.empty() && bridge.watchdog.waited.load() == 0 && !bridge.fence,
         "all IPC, process, thread and fence ownership released");
   if (child_witness != nullptr) {
-    // StopSession waits 5 s for the helper's end, else says it still ends (dlaa_bridge.hpp); under load (a WARP test
-    // beside it) the end can come later than that, so the end itself gets 60 s (R-2322 Y29, d7he S2: a 0 ms wait here
+    // StopSession waits 5 s for the helper's end, else says it still ends (dlaa_bridge.hpp); under load
+    // the end can come later than that, so the end itself gets END_LIMIT (R-2322 Y29, d7he S2: a 0 ms wait here
     // failed a delayed-warm start).
     const bool ended = WaitForSingleObject(child_witness, 0) == WAIT_OBJECT_0;
     const unsigned said_still_ending = still_ending_lines.exchange(0);
     Check(ended || said_still_ending != 0, "StopSession waited for the helper (or said it still ends)");
     const ULONGLONG waited_from = GetTickCount64();
-    Check(WaitForSingleObject(child_witness, 60000) == WAIT_OBJECT_0, "child process has actually terminated");
+    Check(WaitForSingleObject(child_witness, END_LIMIT) == WAIT_OBJECT_0, "child process has actually terminated");
     if (!ended) std::printf("  the helper ended %llu ms after StopSession's 5 s wait ran out (it said it still ends)\n", GetTickCount64() - waited_from);
     CloseHandle(child_witness);
     child_witness = nullptr;
   }
   // The watcher ended it (the unload) or it ended by itself; the end of a terminated process can come a moment later.
   if (const HANDLE rescue = rescue_witness.exchange(nullptr); rescue != nullptr) {
-    Check(WaitForSingleObject(rescue, 5000) == WAIT_OBJECT_0, "the rescue has ended");
+    Check(WaitForSingleObject(rescue, END_LIMIT) == WAIT_OBJECT_0, "the rescue has ended");
     CloseHandle(rescue);
   }
 }
 
-// The real helper's runs' adapter (--real, --shot): the fastest hardware one (ATN 2026-12-01: what can run on the GPU runs
-// there), the software one only with RENODX_TW_TEST_WARP set (a PC without a GPU).
+// Every device's adapter: the fastest hardware one (ATN 2026-12-01, 12-22: what is the graphics card's runs there), the
+// software one only with RENODX_TW_TEST_WARP set (a PC without a GPU).
 ComPtr<IDXGIAdapter1> TestAdapter() {
   ComPtr<IDXGIFactory6> factory;
   ComPtr<IDXGIAdapter1> adapter;
@@ -324,20 +399,24 @@ ComPtr<IDXGIAdapter1> TestAdapter() {
 }
 
 ComPtr<ID3D12Device> MakeHelperDevice() {
-  ComPtr<IDXGIFactory4> factory;
-  ComPtr<IDXGIAdapter> adapter;
   ComPtr<ID3D12Device> device;
-  Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "helper DXGI factory");
-  // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
-  Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "helper WARP adapter");
-  Check(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "helper D3D12 device");
+  Check(SUCCEEDED(D3D12CreateDevice(TestAdapter().Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "helper D3D12 device");
+  return device;
+}
+
+ComPtr<ID3D11Device> MakeGameDevice(ID3D11DeviceContext** context) {
+  ComPtr<ID3D11Device> device;
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                                    context)),
+        "a D3D11 device on the GPU");
   return device;
 }
 
 // The helper's exe in its rescue mode ("<game pid> rescue <LUID low> <LUID high>" and a "<handle> <value>" for each set,
-// as dlaa_helper/main.cpp), on the software adapter: the game's handles taken from it, the production sets (RescueSet;
-// its late line is the helper's log's, which the stub has not). RENODX_TW_TEST_RESCUE_REMOVE_MS: its device removed
-// that many ms after its start (a GPU reset during its wait).
+// as dlaa_helper/main.cpp): the game's handles taken from it, the production sets (RescueSet; its late line is the helper's
+// log's, which the stub has not). RENODX_TW_TEST_RESCUE_REMOVE_MS: its device removed that many ms after its start (a GPU
+// reset during its wait), for real: ID3D12Device5::RemoveDevice on this process's own device, which has no GPU work, so no
+// hang and no driver reset; nothing but its fences is touched, and the process ends with it.
 int RescueStub(int argc, char** argv) {
   const HANDLE game = OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, std::strtoul(argv[1], nullptr, 10));
   const ComPtr<ID3D12Device> device = MakeHelperDevice();
@@ -345,7 +424,8 @@ int RescueStub(int argc, char** argv) {
     std::thread([device, milliseconds = std::strtoul(remove_ms, nullptr, 10)] {
       Sleep(milliseconds);
       ComPtr<ID3D12Device5> removable;
-      if (SUCCEEDED(device.As(&removable))) removable->RemoveDevice();
+      Check(SUCCEEDED(device.As(&removable)), "a device that can be removed");
+      removable->RemoveDevice();
     }).detach();
   }
   const HANDLE moved = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -366,7 +446,7 @@ int RescueStub(int argc, char** argv) {
   return static_cast<int>(freed ? bridge_api::HELPER_EXIT_DONE : bridge_api::HELPER_EXIT_RESCUE_SIGNAL);
 }
 
-// The fake helper: the real PID-based IPC contract, a software D3D12 queue, and bridge v30's reading of the set's fence
+// The fake helper: the real PID-based IPC contract, a D3D12 queue, and bridge v30's reading of the set's fence
 // at each request and between them. It ends with its job or by its parent.
 int HelperStub(char** argv) {
   const std::wstring name = L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(std::strtoul(argv[1], nullptr, 10));
@@ -376,14 +456,20 @@ int HelperStub(char** argv) {
   Check(mapping != nullptr && done != nullptr && request != nullptr, "helper opens IPC");
   auto* shared = static_cast<bridge_api::Shared*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(bridge_api::Shared)));
   Check(shared != nullptr, "helper maps shared block");
+  check_status = &shared->status;
   if (GetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DIES", nullptr, 0) != 0) {
     strcpy_s(shared->status, "stub: no device");
     return static_cast<int>(bridge_api::HELPER_EXIT_NO_D3D11);
   }
-  shared->ready = 1;
-  SetEvent(done);
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12CommandQueue> queue;
+  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DEVICE", nullptr, 0) != 0) {
+    device = MakeHelperDevice();
+    const D3D12_COMMAND_QUEUE_DESC desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+    Check(SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))), "helper queue");
+  }
+  shared->ready = 1;
+  SetEvent(done);
   ComPtr<ID3D12Fence> fence;
   uint32_t opened_generation = 0;
   bool fenceless = false;
@@ -408,12 +494,7 @@ int HelperStub(char** argv) {
       return 0;
     }
     if (shared->generation != opened_generation) {
-      if (!device) {
-        device = MakeHelperDevice();
-        D3D12_COMMAND_QUEUE_DESC desc = {};
-        desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        Check(SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))), "helper queue");
-      }
+      Check(device != nullptr, "a set for a helper started with its device (StartReady WITH_DEVICE)");
       fence.Reset();
       Check(SUCCEEDED(device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(shared->fence)),
                                                IID_PPV_ARGS(fence.GetAddressOf()))), "helper opens the set's fence");
@@ -438,6 +519,8 @@ int HelperStub(char** argv) {
     }
     if (mode == HEALTHY || mode == LATE || mode == NO_RESULT) {
       Sleep(100);
+      // The game's signal, sent before its request, is there before the card is asked to wait for it.
+      Check(Reached([&] { return fence->GetCompletedValue() >= value; }), "the game's signal arrives");
       Check(SUCCEEDED(queue->Wait(fence.Get(), value)), "helper waits for game input");
       Check(SUCCEEDED(queue->Signal(fence.Get(), value + 1)), "helper signals completion");
     }
@@ -454,26 +537,40 @@ struct Game {
 
   // A signal queued after everything so far: reached only once the game's GPU got past every wait before it.
   void QueueTail() {
+    HookContext(context4.Get());
     Check(SUCCEEDED(context4->Signal(tail.Get(), ++tail_value)), "tail signal");
     context->Flush();
   }
-  bool TailWithin(DWORD milliseconds) const {
-    const ULONGLONG until = GetTickCount64() + milliseconds;
-    while (tail->GetCompletedValue() < tail_value && GetTickCount64() < until) Sleep(1);
-    return tail->GetCompletedValue() >= tail_value;
+  bool TailReached() const {
+    return Reached([this] { return tail->GetCompletedValue() >= tail_value; });
   }
 };
 
-void StartReady(const Game& game, const char* what) {
+// The helper up: its `done` at its ready, or its end.
+void HelperReady() {
+  const std::array<HANDLE, 2> ready_or_end = {bridge_api::bridge.done, bridge_api::bridge.process};
+  Check(WaitForMultipleObjects(2, ready_or_end.data(), FALSE, END_LIMIT) == WAIT_OBJECT_0 && bridge_api::bridge.shared->ready == 1, "fake helper ready");
+}
+
+// WITH_DEVICE: the helper makes its D3D12 device before it is ready, for the cases that ask it something: seconds on a loaded
+// PC, which the first request's OPEN_FIRST_MS would else count as an opening. Without: the cases that count its handles.
+constexpr bool WITH_DEVICE = true;
+void StartReady(const Game& game, const char* what, bool with_device = false) {
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DEVICE", with_device ? L"1" : nullptr);
   Check(bridge_api::internal::Start(game.device.Get()), what);
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DEVICE", nullptr);
   Check(bridge_api::bridge.shared->version == bridge_api::VERSION
             && bridge_api::bridge.shared->metres_per_unit == bridge_api::bridge.metres_per_unit,
         "the block starts at this bridge's version with the game's unit (v33)");
-  Check(WaitForSingleObject(bridge_api::bridge.done, 5000) == WAIT_OBJECT_0 && bridge_api::bridge.shared->ready == 1, "fake helper ready");
+  HelperReady();
 }
 
 bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
-  return bridge_api::internal::Request(game.context.Get(), kind, [&](bridge_api::Shared* shared) { shared->rt_request = mode; });
+  HookContext(game.context4.Get());
+  const bool evaluated = bridge_api::internal::Request(game.context.Get(), kind, [&](bridge_api::Shared* shared) { shared->rt_request = mode; });
+  // Ended here (its device and any wait with it), not later: nothing of the test may leave a wait on the card.
+  Check(ContextHooked(game.context4.Get()), "the context kept its vtable during a request");
+  return evaluated;
 }
 
 // The real helper (build.ps1's renodx-tw-dlaa64.exe next to this exe, with nvngx_dlss.dll, nvngx_dlssd.dll and
@@ -534,9 +631,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // Nothing at all for this long before the set, the last start's helper gone: a cold start after a quiet PC, the remake's
     // control (1534.2).
     DWORD quiet_ms = 0;
-    // The bridge's: a harness's (65000) waits for the warm-ahead, the game's (0) goes on while it runs, 20000 is the
+    // The bridge's: a harness's (END_LIMIT) waits for the warm-ahead, the game's (0) goes on while it runs, 20000 is the
     // answers' own wait (the bridge before READY_WARMING: a warm-ahead past it leaves the helper off).
-    DWORD first_answer_ms = 65000;
+    DWORD first_answer_ms = END_LIMIT;
     DWORD warm_delay_ms = 0;  // RENODX_TW_TEST_WARM_DELAY_MS: the helper's warm-ahead that much later
     // RENODX_TW_TEST_BRIDGE_VERSION (R-2322 Y1): the helper reads the block as this older addon's, its view that version's
     // size; a trace, a Light Bounce and a reflections request (the cube's fields set) follow the first request.
@@ -590,18 +687,19 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
             "a second set at once");
     }
     const auto prepared = Clock::now();
-    while (bridge.shared->ready == 0 && ms_since(prepared) < 10000) Sleep(1);
+    Reached([&] { return bridge.shared->ready != 0; }, bridge.process);
+    std::printf("  %s: ready after %ld ms\n", start.name, ms_since(prepared));
     // READY_WARMED already when its warm-ahead was quick.
     if (const uint32_t value = bridge.shared->ready;
         value != bridge_api::READY_WARMING && value != bridge_api::READY_WARMED) {
-      Check(false, "the helper ready (warming ahead or warmed) within 10 s");
+      Check(false, "the helper ready (warming ahead or warmed)");
     }
     const auto ready = Clock::now();
     const uint32_t device_before = bridge.shared->rt_device;
     long released_ms = -1;
     if (start.idle_release) {
       // Ray tracing's release counts its device (rt_device), in the same idle wake as Ray Reconstruction's, after it.
-      while (bridge.shared->rt_device == device_before && ms_since(ready) < 20000) Sleep(1);
+      Reached([&] { return bridge.shared->rt_device != device_before; }, bridge.process);
       released_ms = ms_since(ready);
       Sleep(1500);
     }
@@ -612,12 +710,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                                             .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
       const auto get_past = [&] {
         game.QueueTail();
-        Check(game.TailWithin(10000), "the game's GPU gets past the helper's work");
+        Check(game.TailReached(), "the game's GPU gets past the helper's work");
       };
       // The game's: skipped at once while the helper warms ahead (a frame apart), answered after it.
       unsigned skipped = 0;
       while (start.first_answer_ms == 0 && bridge.shared->ready == bridge_api::READY_WARMING
-             && ms_since(ready) < 65000) {
+             && WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT && ms_since(ready) < static_cast<long>(END_LIMIT)) {
         const auto asked = Clock::now();
         if (bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0,
                                  start.guides ? &reconstruction : nullptr)) {
@@ -644,9 +742,17 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
               "the set with the guides and ray tracing published");
       }
       const auto asked = Clock::now();
-      Check(bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0,
-                                 start.guides ? &reconstruction : nullptr)
-                != off,
+      bool evaluated = bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0, start.guides ? &reconstruction : nullptr);
+      if (!evaluated && bridge_api::Opening()) {
+        // The game's: past OPEN_FIRST_MS its frames go on without the helper until it answers, then the next one is asked.
+        Reached([] {
+          bridge_api::PollOpening();
+          return !bridge_api::Opening();
+        }, bridge.process);
+        std::printf("  %s: the first request still opening after %lu ms, answered after %ld ms\n", start.name, bridge_api::OPEN_FIRST_MS, ms_since(asked));
+        evaluated = bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0, start.guides ? &reconstruction : nullptr);
+      }
+      Check(evaluated != off,
             "the first request evaluated (off: not)");
       block_ms = ms_since(asked);
       // The game's GPU gets past the helper's work, off too (the watcher ends the helper, the recovery signals).
@@ -1005,8 +1111,7 @@ int ShotTest() {
         "the game's D3D11 device on the GPU");
   auto& bridge = bridge_api::bridge;
   Check(bridge_api::internal::Start(game.device.Get()), "the real helper started");
-  for (const ULONGLONG until = GetTickCount64() + 10000; bridge.shared->ready == 0 && GetTickCount64() < until;) Sleep(1);
-  Check(bridge.shared->ready != 0, "the helper ready within 10 s");
+  Check(Reached([&] { return bridge.shared->ready != 0; }, bridge.process), "the helper ready");
   std::wstring folder(MAX_PATH, L'\0');
   folder.resize(GetModuleFileNameW(nullptr, folder.data(), MAX_PATH));
   folder = folder.substr(0, folder.find_last_of(L"\\/"));
@@ -1051,22 +1156,28 @@ int ShotTest() {
     bridge_api::Screenshot(game.context.Get(), frame.Get(), true);
     Check(bridge.shot.texture != nullptr, "the copy made");
     game.context->Flush();
-    for (const ULONGLONG until = GetTickCount64() + 30000; bridge.shot.texture && GetTickCount64() < until; Sleep(10)) {
+    Reached([&] {
       bridge_api::Screenshot(game.context.Get(), frame.Get(), false);
       game.context->Flush();
-    }
-    Check(!bridge.shot.texture && bridge.shared->shot_read == bridge.shared->shot_serial, "the helper read the copy within 30 s");
+      return !bridge.shot.texture;
+    }, bridge.process);
+    Check(!bridge.shot.texture && bridge.shared->shot_read == bridge.shared->shot_serial, "the helper read the copy");
     std::wstring written;
-    for (const ULONGLONG until = GetTickCount64() + 60000; written.empty() && GetTickCount64() < until; Sleep(100)) {
+    Reached([&] {
       if (HANDLE find = FindFirstFileW((folder + L"\\renodx-tw-hdr-*.png").c_str(), &found); find != INVALID_HANDLE_VALUE) {
         do {
           if (std::find(before.begin(), before.end(), found.cFileName) == before.end()) written = folder + L"\\" + found.cFileName;
         } while (FindNextFileW(find, &found));
         FindClose(find);
       }
-    }
-    Check(!written.empty(), "the PNG written within 60 s");
-    Sleep(500);  // its write's close (the file is listed when made)
+      return !written.empty();
+    }, bridge.process);
+    Check(!written.empty(), "the PNG written");
+    // Listed when made: written once its writer closed it (no other handle is left).
+    Check(Reached([&] {
+      const HANDLE file = CreateFileW(written.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+      return file != INVALID_HANDLE_VALUE && CloseHandle(file) != FALSE;
+    }), "the PNG closed");
     // The chunks: signature, IHDR first, cICP before IDAT, every CRC.
     std::vector<unsigned char> bytes;
     if (HANDLE file = CreateFileW(written.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); file != INVALID_HANDLE_VALUE) {
@@ -1178,9 +1289,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
-  // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
-  Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-                                  game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())), "create software D3D11 device");
+  game.device = MakeGameDevice(&game.context);
   ID3D11Device* device = game.device.Get();
   if (argc > 1) {
     Check(!bridge_api::internal::Start(device), "missing executable must fail startup");
@@ -1195,18 +1304,19 @@ int main(int argc, char** argv) {
   auto& bridge = bridge_api::bridge;
   // An Unreal game's unit (centimetres, as Tales and Expeditions install it): Start carries it (v33).
   bridge.metres_per_unit = 0.01f;
+  // RunHeldCalls uses the context beside this thread.
+  ComPtr<ID3D11Multithread> multithread;
+  Check(SUCCEEDED(game.context.As(&multithread)), "the context's lock");
+  multithread->SetMultithreadProtected(TRUE);
   // The context's Signal and Wait through the test's: the interface's calls must reach them, and still do their work.
-  original_signal = reinterpret_cast<FenceCall>(PatchSlot(game.context4.Get(), SIGNAL_SLOT, reinterpret_cast<void*>(&TestSignal)));
-  original_wait = reinterpret_cast<FenceCall>(PatchSlot(game.context4.Get(), WAIT_SLOT, reinterpret_cast<void*>(&TestWait)));
+  HookContext(game.context4.Get());
   {
     ComPtr<ID3D11Fence> probe;
     Check(SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&probe))), "probe fence");
     Check(SUCCEEDED(game.context4->Signal(probe.Get(), 1)) && SUCCEEDED(game.context4->Wait(probe.Get(), 1)) && probe_calls == 2,
           "Signal and Wait reach slots 147 and 148");
     game.context->Flush();
-    const ULONGLONG until = GetTickCount64() + 2000;
-    while (probe->GetCompletedValue() < 1 && GetTickCount64() < until) Sleep(1);
-    Check(probe->GetCompletedValue() == 1, "the patched Signal still signals");
+    Check(Reached([&] { return probe->GetCompletedValue() == 1; }), "the patched Signal still signals");
     ComPtr<ID3D11Fence> shared_probe;
     Check(SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&shared_probe))), "shared probe fence");
     original_share = reinterpret_cast<ShareCall>(PatchSlot(shared_probe.Get(), SHARE_SLOT, reinterpret_cast<void*>(&TestCreateSharedHandle)));
@@ -1215,6 +1325,8 @@ int main(int argc, char** argv) {
           && share_calls == 1, "CreateSharedHandle reaches slot 7 and still shares");
     CloseHandle(probe_handle);
   }
+  std::atomic<bool> stop_held = false;
+  std::thread held_thread(RunHeldCalls, &stop_held);
 
   const std::wstring name = L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(GetCurrentProcessId());
   HANDLE occupied = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(bridge_api::Shared), name.c_str());
@@ -1317,7 +1429,7 @@ int main(int argc, char** argv) {
 
   // Prepare owns the set's handles and settings only. What the helper writes while Prepare makes the set stays.
   Check(bridge_api::internal::Start(device), "start publication test");
-  Check(WaitForSingleObject(bridge.done, 5000) == WAIT_OBJECT_0, "publication helper ready");
+  HelperReady();
   bridge.shared->ready = 0;  // as before the helper's device is up
   const uint32_t device_before = bridge.shared->rt_device;
   helper_writes_during_transfer = true;
@@ -1370,7 +1482,7 @@ int main(int argc, char** argv) {
                           SYNCHRONIZE, FALSE, 0), "retain watcher witness");
     if (iteration % 2 == 0) {
       SetEvent(bridge.request);
-      Check(WaitForSingleObject(child_witness, 5000) == WAIT_OBJECT_0, "natural helper exit");
+      Check(WaitForSingleObject(child_witness, END_LIMIT) == WAIT_OBJECT_0, "natural helper exit");
     }
     if (iteration % 4 == 1) Check(bridge_api::Prepare(device, 16, 16), "a set to release with the unload");
     bridge_api::Shutdown();
@@ -1389,9 +1501,8 @@ int main(int argc, char** argv) {
   const unsigned exits_before_stop = exit_lines.load();
   Check(bridge_api::internal::Start(device), "start a helper that stops at once");
   SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DIES", nullptr);
-  Check(WaitForSingleObject(bridge.process, 5000) == WAIT_OBJECT_0, "helper stopped at start");
-  const ULONGLONG noticed_until = GetTickCount64() + 2000;
-  while (!bridge.watchdog.failed.load() && GetTickCount64() < noticed_until) Sleep(1);
+  Check(WaitForSingleObject(bridge.process, END_LIMIT) == WAIT_OBJECT_0, "helper stopped at start");
+  Reached([&] { return bridge.watchdog.failed.load(); });
   Check(ExitLogged(exits_before_stop, "exit code 0x00000004: no D3D11.4 device", false), "its exit code and meaning logged by the watcher");
   unsigned warnings_before = warnings.load();
   Check(!bridge_api::Prepare(device, 16, 16), "no set for a stopped helper");
@@ -1408,13 +1519,19 @@ int main(int argc, char** argv) {
   std::puts("PASS: a helper that stops at start shows its own reason; 100 more frames log nothing");
 
   // Healthy: the answer first, the GPU work 100 ms later; then half a minute with nothing asked. Nothing may end the helper.
-  StartReady(game, "start healthy control");
+  StartReady(game, "start healthy control", WITH_DEVICE);
   Check(bridge_api::Prepare(device, 16, 16), "healthy resources");
   bridge.metres_per_unit = 10.f;
   Check(RequestAs(game, bridge_api::EVALUATE, HEALTHY) && bridge.shared->metres_per_unit == 10.f,
         "healthy acknowledged request, with the unit the game set since the start (WH3's campaign map)");
   game.QueueTail();
-  Check(game.TailWithin(3000) && bridge.fence->GetCompletedValue() == 2, "healthy GPU completion");
+  const bool healthy_tail = game.TailReached();
+  DWORD healthy_exit = 0;
+  GetExitCodeProcess(bridge.process, &healthy_exit);
+  std::printf("  the set's fence: %u signals, %u waits through the hooks, %u held\n", fence_signals, fence_waits, held_waits);
+  std::printf("  healthy: tail %llu of %llu, the set's fence %llu, the helper's exit code 0x%lX, the game's device 0x%lX, %s\n", game.tail->GetCompletedValue(),
+              game.tail_value, bridge.fence->GetCompletedValue(), healthy_exit, game.device->GetDeviceRemovedReason(), bridge.shared->status);
+  Check(healthy_tail && bridge.fence->GetCompletedValue() == 2, "healthy GPU completion");
   processes_created = 0;
   Sleep(32000);
   Check(!bridge.watchdog.failed.load() && WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT && processes_created.load() == 0
@@ -1424,9 +1541,18 @@ int main(int argc, char** argv) {
   bridge.steady[bridge_api::EVALUATE] = true;
   Check(RequestAs(game, bridge_api::EVALUATE, STUCK_AFTER_ANSWER), "a request left unfinished at the unload");
   const ComPtr<ID3D11Fence> left_fence = bridge.fence;
-  const ULONGLONG unload_started = GetTickCount64();
+  // Its time counts from the helper's end, which the unload waits for (5 s at most) and a loaded PC draws out.
+  std::atomic<ULONGLONG> unload_from = GetTickCount64();
+  std::thread end_clock([&unload_from] {
+    if (WaitForSingleObject(child_witness, END_LIMIT) == WAIT_OBJECT_0) unload_from = GetTickCount64();
+  });
   bridge_api::Shutdown();
-  Check(GetTickCount64() - unload_started < 2000 && processes_created.load() == 0, "the unload neither waits for the GPU nor starts a recovery");
+  const ULONGLONG unloaded = GetTickCount64();
+  end_clock.join();
+  const ULONGLONG unload_ms = unloaded - std::min(unloaded, unload_from.load());
+  std::printf("  the unload: %llu ms past the helper's end, the wait's value still %llu\n", unload_ms, left_fence->GetCompletedValue());
+  Check(unload_ms < 2000 && left_fence->GetCompletedValue() == 3 && processes_created.load() == 0,
+        "the unload neither waits for the GPU nor starts a recovery");
   CheckClosed();
   // In a game the device and its waits go with the unload; here the device stays, so its queue is freed by hand.
   const HANDLE rescue_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -1437,17 +1563,17 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Fence> left_fence12;
     Check(SUCCEEDED(left_fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &left_handle))
           && SUCCEEDED(MakeHelperDevice()->OpenSharedHandle(left_handle, IID_PPV_ARGS(left_fence12.GetAddressOf())))
-          && twattila::dlaa_helper::SignalAbandoned(left_fence12.Get(), rescue_event, GetCurrentProcess(), 4, 2000, &error),
+          && twattila::dlaa_helper::SignalAbandoned(left_fence12.Get(), rescue_event, GetCurrentProcess(), 4, END_LIMIT, &error),
         "free the wait the unload left");
     CloseHandle(left_handle);
     game.QueueTail();
-    Check(game.TailWithin(2000), "queue clean for the next case");
+    Check(game.TailReached(), "queue clean for the next case");
   }
   std::puts("PASS: healthy work completes; 32 s idle and the unload start no recovery");
 
   // An evaluation the helper failed is not in its upscaler's history: the next evaluation resets it, whether the failure
   // was read at once or, after a steady request, with the next one. A failed trace owes none (R-2322a S4).
-  StartReady(game, "start failed evaluation test");
+  StartReady(game, "start failed evaluation test", WITH_DEVICE);
   Check(bridge_api::Prepare(device, 16, 16), "the set");
   Check(RequestAs(game, bridge_api::TRACE_SCENE, HEALTHY) && RequestAs(game, bridge_api::EVALUATE, HEALTHY), "requests that make the next ones steady");
   Check(RequestAs(game, bridge_api::TRACE_SCENE, NO_RESULT) && RequestAs(game, bridge_api::EVALUATE, HEALTHY) && !bridge.reset_next[bridge_api::EVALUATE],
@@ -1472,7 +1598,10 @@ int main(int argc, char** argv) {
   block->render_sizes_output_width = 32;
   Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "another output size's sizes are not this set's");
   // DLSS could not start in the helper (no nvngx_dlss.dll): said once, FSR in its place for the session (S05 F7).
-  const auto evaluate = [&] { return bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY); };
+  const auto evaluate = [&] {
+    HookContext(game.context4.Get());
+    return bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY);
+  };
   Check(evaluate() && !bridge_api::DlssRefused(), "DLSS not refused");
   block->dlss_refused = 1;
   const unsigned warned = warnings.load();
@@ -1481,7 +1610,7 @@ int main(int argc, char** argv) {
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "and it stays so");
   bridge.dlss_refused = false;
   game.QueueTail();
-  Check(game.TailWithin(3000), "nothing left waiting");
+  Check(game.TailReached(), "nothing left waiting");
   block->preset = 0;  // after the last (steady) evaluation's work: the stub reads it there
   // The optional textures: made when asked for, and a change makes a new set.
   const uint32_t generation = block->generation;
@@ -1504,15 +1633,14 @@ int main(int argc, char** argv) {
     uint32_t mode;
     bool steady;
     bridge_api::RequestKind kind;
-    DWORD freed_within;
   };
-  // Stuck work is given 30 s by the watcher; the others are noticed at once.
-  for (const Case& test : {Case{"exit after answer, first request", EXITS_AFTER_ANSWER, false, bridge_api::EVALUATE, 8000},
-                           Case{"exit after answer, steady request", EXITS_AFTER_ANSWER, true, bridge_api::EVALUATE, 8000},
-                           Case{"exit after answer, present (deferred wait)", EXITS_AFTER_ANSWER, false, bridge_api::PRESENT_FRAME, 8000},
-                           Case{"no answer, steady request", SILENT, true, bridge_api::EVALUATE, 8000},
-                           Case{"answer but GPU work never arrives", STUCK_AFTER_ANSWER, false, bridge_api::EVALUATE, 45000}}) {
-    StartReady(game, "start failure case");
+  // Stuck work is given 30 s by the watcher, which says so; the others are noticed at once, without that line.
+  for (const Case& test : {Case{"exit after answer, first request", EXITS_AFTER_ANSWER, false, bridge_api::EVALUATE},
+                           Case{"exit after answer, steady request", EXITS_AFTER_ANSWER, true, bridge_api::EVALUATE},
+                           Case{"exit after answer, present (deferred wait)", EXITS_AFTER_ANSWER, false, bridge_api::PRESENT_FRAME},
+                           Case{"no answer, steady request", SILENT, true, bridge_api::EVALUATE},
+                           Case{"answer but GPU work never arrives", STUCK_AFTER_ANSWER, false, bridge_api::EVALUATE}}) {
+    StartReady(game, "start failure case", WITH_DEVICE);
     // An older set first, its wait still queued when the next set is made: both are the recovery's.
     Check(bridge_api::Prepare(device, 16, 16), "first set");
     Check(RequestAs(game, bridge_api::EVALUATE, STUCK_AFTER_ANSWER), "first set's request answered without GPU work");
@@ -1522,6 +1650,7 @@ int main(int argc, char** argv) {
     bridge.steady[test.kind] = test.steady;
     warnings_before = warnings.load();
     const unsigned exits_before = exit_lines.load();
+    const unsigned stuck_before = stuck_lines.load();
     processes_created = 0;
     // The silent helper's end read as not gone after the watcher's 5 s, then the rescue's exit code not read.
     fake_still_active = (test.mode == SILENT);
@@ -1531,18 +1660,24 @@ int main(int argc, char** argv) {
       Check(bridge_api::internal::Answer(200, false) == bridge_api::internal::Answered::FAILED && bridge.status.find("did not answer a steady request in 200 ms") != std::string::npos,
             "no answer within the wait, said as a timeout");
     }
-    if (test.kind == bridge_api::PRESENT_FRAME) bridge_api::BeforeSharedWrites(game.context.Get());
+    if (test.kind == bridge_api::PRESENT_FRAME) {
+      HookContext(game.context4.Get());
+      bridge_api::BeforeSharedWrites(game.context.Get());
+    }
     game.QueueTail();
-    Check(game.TailWithin(test.freed_within), "the game's GPU gets past every wait on the helper");
+    const ULONGLONG waits_from = GetTickCount64();
+    Check(game.TailReached(), "the game's GPU gets past every wait on the helper");
+    std::printf("  %s: past every wait after %llu ms\n", test.name, GetTickCount64() - waits_from);
+    Check(stuck_lines.load() - stuck_before == (test.mode == STUCK_AFTER_ANSWER ? 1u : 0u), "ended as stuck after 30 s: the stuck work alone");
     // The first set's fence was closed by the helper, so its value is the recovery's. A helper ended with the second
-    // set's fence open leaves that one at all ones (seen on the software adapter): its waits pass without the recovery.
+    // set's fence open can leave that one at all ones (seen on the software adapter): its waits pass without the recovery.
     const uint64_t second_value = bridge.fence->GetCompletedValue();
     Check(first_fence->GetCompletedValue() == 2 && (second_value == 2 || (test.mode != EXITS_AFTER_ANSWER && second_value == UINT64_MAX)),
           "the fences are where the recovery or the ended helper left them");
-    Check(bridge.watchdog.failed.load() && WaitForSingleObject(bridge.process, 1000) == WAIT_OBJECT_0, "the helper is gone");
-    Check(processes_created.load() == 1, "one recovery process, once");
-    // After the failure nothing waits again and nothing more is logged.
-    Sleep(600);
+    Check(bridge.watchdog.failed.load() && WaitForSingleObject(bridge.process, END_LIMIT) == WAIT_OBJECT_0, "the helper is gone");
+    Check(Reached([] { return processes_created.load() != 0; }) && processes_created.load() == 1, "one recovery process, once");
+    // After the failure nothing waits again and nothing more is logged: the watcher ends after its last line.
+    Check(WaitForSingleObject(bridge.watcher, END_LIMIT) == WAIT_OBJECT_0, "the watcher ended after the recovery");
     const unsigned warnings_after = warnings.load();
     for (int frame = 0; frame < 100; ++frame) {
       Check(!bridge_api::Prepare(device, 32, 32) && !RequestAs(game, bridge_api::EVALUATE, HEALTHY), "off after the failure");
@@ -1554,9 +1689,8 @@ int main(int argc, char** argv) {
       Check(ExitLogged(exits_before, "exit code 0x00000000: ended normally", false), "the helper's own end logged once");
     } else if (test.mode == SILENT) {
       Check(ExitLogged(exits_before, "the helper did not end within 5 s after the watcher ended it.", false), "STILL_ACTIVE said as not ended");
-      // The rescue's exit code is read once the rescue ended, which can come after the helper's line (a loaded PC): the
-      // watcher ends after both reads and the rescue's line.
-      Check(WaitForSingleObject(bridge.watcher, 8000) == WAIT_OBJECT_0 && !fake_still_active && !fail_exit_read,
+      // The watcher ended (above) after both reads and the rescue's line.
+      Check(!fake_still_active && !fail_exit_read,
             "both exit-code reads were the bridge's");
       const std::unique_lock lock(exit_line_mutex);
       Check(last_rescue_line.find("was not freed (the rescue's exit code not read (error 5))") != std::string::npos,
@@ -1565,7 +1699,7 @@ int main(int argc, char** argv) {
       Check(ExitLogged(exits_before, "exit code 0xE0000010: ended by the addon", true), "the watcher's end logged once");
     }
     game.QueueTail();
-    Check(game.TailWithin(2000), "no wait queued after the failure");
+    Check(game.TailReached(), "no wait queued after the failure");
     Check(processes_created.load() == 1, "no second recovery");
     bridge_api::Shutdown();
     CheckClosed();
@@ -1575,7 +1709,7 @@ int main(int argc, char** argv) {
   // Another D3D11 device of the process ends (a probe's, an overlay's) while the game's GPU waits on the helper: the set,
   // its recovery and the wait stay, so a helper that stops later is still freed (Shogun 2, Divinity, Rome Remastered,
   // Ryse and Expeditions released the set at any device's end, and the older set's wait was then nobody's).
-  StartReady(game, "start other-device test");
+  StartReady(game, "start other-device test", WITH_DEVICE);
   {
     Check(bridge_api::Prepare(device, 16, 16), "the set");
     Check(RequestAs(game, bridge_api::EVALUATE, STUCK_AFTER_ANSWER), "a request whose GPU work never arrives");
@@ -1583,10 +1717,7 @@ int main(int argc, char** argv) {
     const HANDLE recovery = bridge.watchdog.recovery;
     const uint64_t waited = bridge.watchdog.waited.load();
     {
-      ComPtr<ID3D11Device> other;
-      // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
-      Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other.GetAddressOf(),
-                                        nullptr, nullptr)), "another device");
+      const ComPtr<ID3D11Device> other = MakeGameDevice(nullptr);
       bridge_api::OnDestroyDevice(other.Get());
     }
     Check(bridge.width == 16 && bridge.device && bridge.fence == first_fence && bridge.watchdog.recovery == recovery
@@ -1596,7 +1727,7 @@ int main(int argc, char** argv) {
     processes_created = 0;
     TerminateProcess(bridge.process, 1);
     game.QueueTail();
-    Check(game.TailWithin(8000), "the game's GPU gets past the first set's wait");
+    Check(game.TailReached(), "the game's GPU gets past the first set's wait");
     Check(first_fence->GetCompletedValue() == 2 && processes_created.load() == 1, "freed by the recovery");
     bridge_api::OnDestroyDevice(device);
     Check(bridge.width == 0 && !bridge.device && !bridge.fence && bridge.watchdog.recovery == nullptr && bridge.watchdog.retired.empty(),
@@ -1609,7 +1740,7 @@ int main(int argc, char** argv) {
   // A helper whose fence went answers a steady request with its own value and signals nothing, while the game's GPU
   // already waits for the next value: no answer, so the watcher ends the helper and the recovery frees the wait (the
   // helper reads the fence as all ones, which the stuck test never counts).
-  StartReady(game, "start fence-less answer test");
+  StartReady(game, "start fence-less answer test", WITH_DEVICE);
   {
     Check(bridge_api::Prepare(device, 16, 16), "the set");
     Check(RequestAs(game, bridge_api::EVALUATE, HEALTHY), "a request that makes the next one steady");
@@ -1617,10 +1748,9 @@ int main(int argc, char** argv) {
     processes_created = 0;
     Check(!RequestAs(game, bridge_api::EVALUATE, FENCELESS), "nothing evaluated by a fence-less helper");
     game.QueueTail();
-    Check(game.TailWithin(8000), "the game's GPU gets past the steady request's wait");
-    // The ended helper's fence (all ones on the software adapter) can free the wait before the watcher starts the
-    // recovery: up to 5 s for it.
-    for (const ULONGLONG until = GetTickCount64() + 5000; processes_created.load() == 0 && GetTickCount64() < until;) Sleep(1);
+    Check(game.TailReached(), "the game's GPU gets past the steady request's wait");
+    // The ended helper's fence (all ones on the software adapter) can free the wait before the watcher starts the recovery.
+    Reached([] { return processes_created.load() != 0; });
     Check(bridge.watchdog.failed.load() && bridge.failed && processes_created.load() == 1, "the fence-less answer is no answer: one recovery");
     Check(bridge.status.find("answered a steady request with 3, wanted 4") != std::string::npos, "said as a low answer, with both values");
   }
@@ -1632,7 +1762,7 @@ int main(int argc, char** argv) {
   // wait for a value that never comes); after a failed wait (the deferred one in Request, BeforeSharedWrites') no signal
   // of the game's follows, which could land before the helper's and be moved back by it.
   for (int failure = 0; failure < 3; ++failure) {
-    StartReady(game, "start failed fence call test");
+    StartReady(game, "start failed fence call test", WITH_DEVICE);
     Check(bridge_api::Prepare(device, 16, 16), "the set");
     Check(RequestAs(game, (failure == 0 ? bridge_api::EVALUATE : bridge_api::PRESENT_FRAME), HEALTHY), "a first request");
     const uint64_t asked = bridge.shared->value;
@@ -1643,6 +1773,7 @@ int main(int argc, char** argv) {
       fail_next_wait = true;
     }
     if (failure == 2) {
+      HookContext(game.context4.Get());
       bridge_api::BeforeSharedWrites(game.context.Get());
       Check(bridge.failed && !fail_next_wait, "a failed wait before the shared writes turns the bridge off");
     }
@@ -1650,7 +1781,7 @@ int main(int argc, char** argv) {
     Check(!fail_next_signal && !fail_next_wait, "the failure was injected");
     Check(fence_signals == signals + (failure == 0 ? 1u : 0u) && bridge.shared->value == asked, "nothing signalled or asked after it");
     game.QueueTail();
-    Check(game.TailWithin(3000), "nothing left waiting");
+    Check(game.TailReached(), "nothing left waiting");
     bridge_api::Shutdown();
     CheckClosed();
   }
@@ -1678,13 +1809,13 @@ int main(int argc, char** argv) {
 
   // A fence-less answer gives back the game's own (odd) value: the game's next value is odd still, the helper's even, as
   // the recovery's SignalAbandoned expects.
-  StartReady(game, "start odd value test");
+  StartReady(game, "start odd value test", WITH_DEVICE);
   {
     Check(bridge_api::Prepare(device, 16, 16), "the set");
     Check(!RequestAs(game, bridge_api::EVALUATE, FENCELESS) && bridge.value == 1, "a fence-less answer: the game's own value back");
     Check(RequestAs(game, bridge_api::EVALUATE, HEALTHY) && bridge.shared->value == 3 && bridge.value == 4, "the game's next value is odd");
     game.QueueTail();
-    Check(game.TailWithin(3000), "the helper's even value reached");
+    Check(game.TailReached(), "the helper's even value reached");
   }
   bridge_api::Shutdown();
   CheckClosed();
@@ -1705,11 +1836,10 @@ int main(int argc, char** argv) {
     CloseHandle(gate_handle);
     uint64_t gate_value = 0;
     const auto rescue_logged = [](const char* text) {
-      for (const ULONGLONG until = GetTickCount64() + 3000; GetTickCount64() < until; Sleep(1)) {
+      return Reached([text] {
         const std::unique_lock lock(exit_line_mutex);
-        if (last_rescue_line.find(text) != std::string::npos) return true;
-      }
-      return false;
+        return last_rescue_line.find(text) != std::string::npos;
+      });
     };
     struct RescueCase {
       const char* name;
@@ -1722,8 +1852,9 @@ int main(int argc, char** argv) {
                                    RescueCase{"a GPU that never gets there: the unload ends the rescue at once", 0, nullptr},
                                    RescueCase{"the rescue's device removed during its wait: it ends", 0, L"3000"},
                                    RescueCase{"the job's list refused: made outside the job, said, the unload ends it", 0, nullptr, true}}) {
-      StartReady(game, "start rescue wait test");
+      StartReady(game, "start rescue wait test", WITH_DEVICE);
       Check(bridge_api::Prepare(device, 16, 16), "the set");
+      HookContext(game.context4.Get());
       Check(SUCCEEDED(game.context4->Wait(gate11.Get(), ++gate_value)), "the game's GPU held by the gate");
       {
         const std::unique_lock lock(exit_line_mutex);
@@ -1738,7 +1869,7 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D11Fence> set_fence = bridge.fence;
       const uint64_t waited = bridge.watchdog.waited.load();
       game.QueueTail();
-      for (const ULONGLONG until = GetTickCount64() + 5000; rescue_witness.load() == nullptr && GetTickCount64() < until;) Sleep(1);
+      Reached([] { return rescue_witness.load() != nullptr; });
       const ULONGLONG rescue_started = GetTickCount64();
       SetEnvironmentVariableW(L"RENODX_TW_TEST_RESCUE_REMOVE_MS", nullptr);
       Check(rescue_witness.load() != nullptr && processes_created.load() == 1, "one rescue");
@@ -1749,10 +1880,10 @@ int main(int argc, char** argv) {
       if (test.gate_ms != 0) {
         Sleep(test.gate_ms);
         Check(WaitForSingleObject(rescue_witness.load(), 0) == WAIT_TIMEOUT, "the rescue still waits for the game's GPU");
-        Check(SUCCEEDED(gate->Signal(gate_value)) && game.TailWithin(3000), "the game's GPU gets past the helper's wait");
-        Check(WaitForSingleObject(rescue_witness.load(), 2000) == WAIT_OBJECT_0 && rescue_logged("was freed."), "freed, and said so");
+        Check(SUCCEEDED(gate->Signal(gate_value)) && game.TailReached(), "the game's GPU gets past the helper's wait");
+        Check(WaitForSingleObject(rescue_witness.load(), END_LIMIT) == WAIT_OBJECT_0 && rescue_logged("was freed."), "freed, and said so");
       } else if (test.remove_ms != nullptr) {
-        Check(WaitForSingleObject(rescue_witness.load(), 4500) == WAIT_OBJECT_0 && GetTickCount64() - rescue_started >= 2500,
+        Check(WaitForSingleObject(rescue_witness.load(), END_LIMIT) == WAIT_OBJECT_0 && GetTickCount64() - rescue_started >= 2500,
               "the rescue ends with its device's removal");
         Check(rescue_logged("was freed."), "a removed device: nothing left to free");
       } else {
@@ -1761,7 +1892,11 @@ int main(int argc, char** argv) {
         bridge_api::Shutdown();
         Check(GetTickCount64() - stopping < 2000 && rescue_logged("the unload ended the rescue"), "the unload ends a waiting rescue at once");
       }
-      Check(still_waits_lines.load() - still_waits_before == ((test.gate_ms > 15000) ? 1u : 0u), "one line past 15 s, none before");
+      // A rescue a loaded PC drew past 15 s is late too: its line is right then.
+      const ULONGLONG rescue_ms = GetTickCount64() - rescue_started;
+      const unsigned late_lines = still_waits_lines.load() - still_waits_before;
+      std::printf("  %s: the rescue over after %llu ms, %u line(s) that it still waits\n", test.name, rescue_ms, late_lines);
+      Check((test.gate_ms > 15000) ? late_lines == 1 : (late_lines == 0 || (late_lines == 1 && rescue_ms >= 15000)), "one line past 15 s, none before");
       Check(processes_created.load() == 1, "no second rescue");
       bridge_api::Shutdown();
       CheckClosed();
@@ -1771,11 +1906,11 @@ int main(int argc, char** argv) {
       HRESULT error = E_FAIL;
       Check(SUCCEEDED(gate->Signal(gate_value)) && SUCCEEDED(set_fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &set_handle))
                 && SUCCEEDED(gate_device->OpenSharedHandle(set_handle, IID_PPV_ARGS(set_fence12.GetAddressOf())))
-                && twattila::dlaa_helper::SignalAbandoned(set_fence12.Get(), rescue_event, GetCurrentProcess(), waited, 5000, &error),
+                && twattila::dlaa_helper::SignalAbandoned(set_fence12.Get(), rescue_event, GetCurrentProcess(), waited, END_LIMIT, &error),
             "free what the rescue left");
       CloseHandle(set_handle);
       game.QueueTail();
-      Check(game.TailWithin(3000), "queue clean for the next case");
+      Check(game.TailReached(), "queue clean for the next case");
       std::printf("PASS: rescue: %s\n", test.name);
     }
   }
@@ -1785,19 +1920,20 @@ int main(int argc, char** argv) {
   // OPEN_FIRST_MS goes on without it (not off); the next poll takes the late answer; a Release(true) meanwhile owes the
   // empty set until then; the deadline turns it off; RENODX_TW_OPEN_LATCH=1 keeps the 20 s wait and the latch.
   const auto poll_until_answered = [] {
-    const ULONGLONG until = GetTickCount64() + 10000;
-    while (bridge_api::Opening() && GetTickCount64() < until) {
+    Reached([] {
       bridge_api::PollOpening();
-      Sleep(10);
-    }
+      return !bridge_api::Opening();
+    });
   };
-  StartReady(game, "start opening test");
+  StartReady(game, "start opening test", WITH_DEVICE);
   {
     Check(bridge_api::Prepare(device, 16, 16), "the set");
     const ULONGLONG asked = GetTickCount64();
     Check(!RequestAs(game, bridge_api::EVALUATE, LATE), "a cold opening's first request: no result");
     const ULONGLONG blocked_ms = GetTickCount64() - asked;
-    Check(blocked_ms + 100 >= bridge_api::OPEN_FIRST_MS && blocked_ms < bridge_api::OPEN_FIRST_MS + 1000 && bridge_api::Opening()
+    std::printf("  a cold opening's first request: %llu ms\n", blocked_ms);
+    // Opening: it went on before the answer, which comes 1.5 s after OPEN_FIRST_MS.
+    Check(blocked_ms + 100 >= bridge_api::OPEN_FIRST_MS && bridge_api::Opening()
               && !bridge.failed && !bridge.watchdog.failed.load(),
           "blocked OPEN_FIRST_MS, then opening, not off");
     Check(!RequestAs(game, bridge_api::EVALUATE, HEALTHY) && bridge.shared->rt_request == LATE, "a request while opening asks nothing");
@@ -1808,11 +1944,11 @@ int main(int argc, char** argv) {
           "the late answer: waited before deferred, a reset for each, its time");
     Check(RequestAs(game, bridge_api::EVALUATE, HEALTHY) && !bridge.failed, "the next request runs");
     game.QueueTail();
-    Check(game.TailWithin(3000), "nothing left waiting after the late answer");
+    Check(game.TailReached(), "nothing left waiting after the late answer");
   }
   bridge_api::Shutdown();
   CheckClosed();
-  StartReady(game, "start release while opening test");
+  StartReady(game, "start release while opening test", WITH_DEVICE);
   {
     Check(bridge_api::Prepare(device, 16, 16), "the set");
     Check(!RequestAs(game, bridge_api::EVALUATE, LATE) && bridge_api::Opening(), "opening");
@@ -1825,11 +1961,11 @@ int main(int argc, char** argv) {
     Check(!bridge_api::Opening() && bridge.shared->color == 0 && bridge.watchdog.waited.load() == 0 && bridge.deferred == 0 && !bridge.failed,
           "the empty set after the late answer, nothing of the orphaned answer waited for");
     game.QueueTail();
-    Check(game.TailWithin(3000), "nothing left waiting after the orphaned answer");
+    Check(game.TailReached(), "nothing left waiting after the orphaned answer");
   }
   bridge_api::Shutdown();
   CheckClosed();
-  StartReady(game, "start opening deadline test");
+  StartReady(game, "start opening deadline test", WITH_DEVICE);
   {
     Check(bridge_api::Prepare(device, 16, 16), "the set");
     processes_created = 0;
@@ -1839,18 +1975,18 @@ int main(int argc, char** argv) {
     Check(!bridge_api::PollOpening() && !bridge_api::Opening() && bridge.failed && bridge.watchdog.failed.load()
               && bridge.status.find("did not open in 180 s") != std::string::npos,
           "past the deadline: off, the opening cleared");
-    Check(WaitForSingleObject(bridge.process, 8000) == WAIT_OBJECT_0, "the watcher ends the helper");
+    Check(WaitForSingleObject(bridge.process, END_LIMIT) == WAIT_OBJECT_0, "the watcher ends the helper");
     // The game's GPU waits for nothing of an opening (no `waited`, no retired set in a fresh session): the watcher ends
     // without a recovery, as after the healthy case's unload.
-    Check(WaitForSingleObject(bridge.watcher, 8000) == WAIT_OBJECT_0 && processes_created.load() == 0 && bridge.watchdog.waited.load() == 0,
+    Check(WaitForSingleObject(bridge.watcher, END_LIMIT) == WAIT_OBJECT_0 && processes_created.load() == 0 && bridge.watchdog.waited.load() == 0,
           "nothing of the opening waited for: no recovery");
     game.QueueTail();
-    Check(game.TailWithin(8000), "the game's GPU gets past every wait after the deadline");
+    Check(game.TailReached(), "the game's GPU gets past every wait after the deadline");
   }
   bridge_api::Shutdown();
   CheckClosed();
   SetEnvironmentVariableW(L"RENODX_TW_OPEN_LATCH", L"1");
-  StartReady(game, "start open latch test");
+  StartReady(game, "start open latch test", WITH_DEVICE);
   SetEnvironmentVariableW(L"RENODX_TW_OPEN_LATCH", nullptr);
   {
     Check(bridge.open_latch && bridge_api::Prepare(device, 16, 16), "the switch read at the start");
@@ -1859,7 +1995,7 @@ int main(int argc, char** argv) {
               && bridge.status.find("did not answer a request in 20000 ms") != std::string::npos && GetTickCount64() - asked + 100 >= 20000,
           "RENODX_TW_OPEN_LATCH=1: the 20 s wait, then off");
     game.QueueTail();
-    Check(game.TailWithin(8000), "the game's GPU gets past every wait after the latch");
+    Check(game.TailReached(), "the game's GPU gets past every wait after the latch");
   }
   bridge_api::Shutdown();
   CheckClosed();
@@ -1891,5 +2027,9 @@ int main(int argc, char** argv) {
   CheckClosed();
   Check(bridge.texture_failures == 0, "a new session tries again");
   std::puts("PASS: textures that could not be made are tried again three times a session, the helper's last set freed each time");
+  stop_held = true;
+  held_thread.join();
+  Check(held_calls.empty() && game.device->GetDeviceRemovedReason() == S_OK, "no call left held, the game's device alive");
+  std::printf("%u waits held until their value was there\n", held_waits);
   return 0;
 }

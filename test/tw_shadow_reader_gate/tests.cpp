@@ -1,5 +1,5 @@
 // W7 (d_g1_forward_shadow_1218.md rev 2.1, M-A): rt_scene's shadow reader binds with ReShade's command list mocked, on
-// WARP (bindings only). Every draw runs the registration InstallShadowReaders made for its pixel shader (its draw-indexed
+// the graphics card (bindings only). Every draw runs the registration InstallShadowReaders made for its pixel shader (its draw-indexed
 // callback, invoked as command_action's RunCallbacks invokes one): Attila 64's G1 readers (FORWARD_SHADOW_READERS,
 // installed with main_view_only as addon.cpp does) take t49 / t50 / b9 in the main view alone; a registration without the
 // flag (the particles' PARTICLE_SHADOW_READERS, the other add-ons' SHADOW_READER_SHADERS) binds as before.
@@ -55,8 +55,8 @@ static ComPtr<ID3D11ShaderResourceView> View(ID3D11Device* device) {
 int main() {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  // WARP: the test reads bindings back, it draws nothing.
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+  // Bindings read back: it draws nothing.
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                     nullptr, &immediate)));
   mock::Device game_device;
   game_device.native = device;

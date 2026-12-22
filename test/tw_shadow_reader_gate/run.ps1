@@ -1,5 +1,5 @@
 # W7 (tests.cpp): rt_scene's shadow reader binds, the G1 readers' main-view gate (S4) against the particles' and the
-# other add-ons' binds, ReShade's command list mocked. WARP (bindings only: no GPU lock). Needs build\twattila.include
+# other add-ons' binds, ReShade's command list mocked. On the graphics card (bindings only). Needs build\twattila.include
 # (a renodx-twattila.addon64 build: rt_scene.hpp's embedded shaders). -Out: the build folder (test programs only in the
 # maintainer's excluded folders).
 param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_shadow_reader_gate'))
@@ -21,5 +21,6 @@ if ($compiled -ne 0) {
   Select-String -LiteralPath (Join-Path $Out 'compile.log') -Pattern 'error' | Select-Object -First 20 | ForEach-Object { $_.Line }
   throw 'shadow reader gate test compile failed (compile.log)'
 }
-& (Join-Path $Out 'shadow_reader_gate.exe')
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+Invoke-OnCard (Join-Path $Out 'shadow_reader_gate.exe')
 if ($LASTEXITCODE -ne 0) { throw 'shadow reader gate test failed' }
