@@ -330,7 +330,6 @@ static void TellGivenBack(uint64_t before, double expected) {
     const double late = measure(6000.);
     std::printf("  late: %.2f after %.0f ms\n", late, milliseconds());
   }
-  return in_time;
 }
 
 static size_t LogLines(std::string_view text) {
