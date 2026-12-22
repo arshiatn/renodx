@@ -82,9 +82,10 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // stream's mode bit (below: RT_RESTIR_UNIFIED, RT_REFLECTION_UNIFIED). The helper runs the mode only where the selected
 // route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
 // - RT_DI_UNIFIED: the mode, this frame (the trace request).
-// - RT_DI_RESET: the camera cut (or a replay jumped) this frame, with RT_DI_LIGHTS or RT_DI_UNIFIED (A10.1's first row; the
-//   upscale request's `reset` is the last upscale's when a trace request is read, so the trace request carries its own; a
-//   load is the helper's own gap event). [DLSS Programming Guide 3.13
+// - RT_DI_RESET: the camera cut (or a replay jumped) since the last trace, whatever else is asked (A10.1's first row, and
+//   SHaRC's cache starts again [NV: dxvk-remix rtx_context.cpp:423, :444]; the upscale request's `reset` is the last
+//   upscale's when a trace request is read, so the trace request carries its own; a load is the helper's own gap event).
+//   [DLSS Programming Guide 3.13
 //   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
 //   transition only; wrong resets show as temporal flicker.] A row the helper cannot tell from the frame's content (Torch
 //   and Fire Light in the Light Bounce on or off) is the addon's to signal, as this one.
