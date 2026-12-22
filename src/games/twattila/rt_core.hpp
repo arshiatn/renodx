@@ -652,8 +652,9 @@ constexpr size_t TERRAIN_CRUMBS = 256;
 constexpr uint64_t TESSELLATED_KEY = 0x54455353ull;
 // A placed mesh not seen moving is placed every this many frames, in turn (Capture; the helper keeps its instances).
 constexpr uint64_t PLACE_TURNS = 4;
-// The local lights a frame keeps for the next trace to pick from.
-constexpr size_t MAX_LOCAL_LIGHTS = 8192;
+// The local lights a frame keeps for the next trace to pick from: all a full POINT_LIGHT_BYTES ring holds (rt_scene.hpp). They
+// come sorted by x: a smaller limit drops every light east of a line over the map, those beside the camera too.
+constexpr size_t MAX_LOCAL_LIGHTS = 32768;
 // Compact draws (bridge v16): the cluster sets made a frame at most (a battle's first frames bring hundreds of meshes).
 constexpr uint32_t MAX_SET_BUILDS = 16;
 // The frames a set waits for its first instance's corners (its triangles' order) before it is made in the index order

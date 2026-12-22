@@ -68,8 +68,9 @@ light_bounce::Sliders LightBounceSliders(const ShaderInjection& data) {
 
 // Both sections onto `settings`, bound to `data` (the addon's shader_injection). The ambient occlusion's 3/4 and 1/4
 // resolution: the games drawn by ao_pass.hpp's own targets (their shader_injection has ssao_scale); its Temporal
-// Smoothing, Edge Fix and Denoiser: those and the games with ao_filter.hpp (their shader_injection has ssao_temporal);
-// its Exact Depth Samples: the games whose GT-VBAO reads it (ssao_exact_depth).
+// Smoothing and Denoiser: those and the games with ao_filter.hpp (their shader_injection has ssao_temporal); its Temporal
+// Edge Fix: the ao_filter.hpp games alone (ao_pass.hpp's NVIDIA history has none, d_ao_noise.md 4); its Exact Depth
+// Samples: the games whose GT-VBAO reads it (ssao_exact_depth).
 // `traced`: whether rays or paths find the Light Bounce's light (rt_scene): its screen-space search's settings off then.
 template <typename ShaderInjection>
 void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInjection* data,
@@ -105,7 +106,10 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
       {"ssao_auto_thickness", 1.f},
   };
   if constexpr (AO_TEMPORAL) {
-    ao_defaults.insert(ao_defaults.end(), {{"ssao_temporal", 1.f}, {"ssao_edge_fix", 0.f}, {"ssao_denoise", 1.f}});
+    ao_defaults.insert(ao_defaults.end(), {{"ssao_temporal", 1.f}, {"ssao_denoise", 1.f}});
+  }
+  if constexpr (AO_TEMPORAL && !AO_SCALES) {
+    ao_defaults.emplace_back("ssao_edge_fix", 0.f);
   }
   if constexpr (AO_EXACT_DEPTH) {
     ao_defaults.emplace_back("ssao_exact_depth", 0.f);
@@ -299,7 +303,15 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
     settings->push_back(toggle("ssao_exact_depth", &data->ssao_exact_depth, "Exact Depth Samples (Experimental)", AO_SECTION,
                                EXACT_DEPTH_TOOLTIP, ao_enabled));
   }
-  if constexpr (AO_TEMPORAL) {
+  if constexpr (AO_SCALES) {
+    settings->insert(settings->end(), {
+        toggle("ssao_temporal", &data->ssao_temporal, "Temporal Smoothing", AO_SECTION,
+               "Averages the last frames: less noise.\nNot used under Ray Reconstruction at Full resolution.", ao_enabled),
+        toggle("ssao_denoise", &data->ssao_denoise, "Denoiser", AO_SECTION,
+               "Smooths the noise along surfaces, never across edges.\nNot used under Ray Reconstruction at Full resolution.",
+               ao_enabled),
+    });
+  } else if constexpr (AO_TEMPORAL) {
     settings->insert(settings->end(), {
         toggle("ssao_temporal", &data->ssao_temporal, "Temporal Smoothing", AO_SECTION,
                "Averages the last frames: much less noise. Off: the noise stands still.", ao_enabled),

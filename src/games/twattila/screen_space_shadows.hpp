@@ -100,6 +100,17 @@ constexpr bool PRECISE_FORMS = true;
 constexpr bool PRECISE_FORMS = false;
 #endif
 
+// Softer Away from the Caster's pass: Fernando 2005's percentage-closer soft shadows in its whole form where the host
+// embeds it (sss_soft_pcss, Attila's: in the light's space, so it reads the camera at b0 and the sun at b1 as sss_setup);
+// the other hosts' sss_soft, as it was until their ports.
+#if __has_include(<embed/sss_soft_pcss.h>)
+constexpr std::span<const std::uint8_t> SOFT_SHADER = __sss_soft_pcss;
+constexpr bool SOFT_READS_SUN = true;
+#else
+constexpr std::span<const std::uint8_t> SOFT_SHADER = __sss_soft;
+constexpr bool SOFT_READS_SUN = false;
+#endif
+
 // A vertex shader whose main-view G-buffer draws are banners, flags, tents or sails (InstallThin; `row`: only while it is on).
 struct ThinShader {
   uint32_t hash = 0;
@@ -1135,7 +1146,7 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
                 && compute(__sss_bend_extended_auto_steps, &objects.bend_extended_steps[1])
                 && compute(__sss_bend_extended_find_steps, &objects.bend_extended_steps[2])
                 && compute(__sss_bend_extended_auto_find_steps, &objects.bend_extended_steps[3])
-                && compute(__sss_soft, &objects.soft) && compute(__sss_downsample, &objects.downsample) && compute(__sss_upsample, &objects.upsample)
+                && compute(SOFT_SHADER, &objects.soft) && compute(__sss_downsample, &objects.downsample) && compute(__sss_upsample, &objects.upsample)
                 && SUCCEEDED(device->CreatePixelShader(__sss_thin.data(), __sss_thin.size(), nullptr, objects.thin_pixel_shader.GetAddressOf()))
                 && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
                 && SUCCEEDED(device->CreateBuffer(&extended_desc, nullptr, objects.extended_settings.GetAddressOf()))
@@ -1651,7 +1662,9 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     const ComPtr<ID3D11ComputeShader>& smooth = (soft ? objects.soft : objects.blur);
     ComputeState::Bind(native, smooth.Get(),
                        {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr, objects.parameters_srv.Get()},
-                       {objects.soft_uav.Get()}, {nullptr, nullptr, objects.settings.Get(), nullptr, objects.extended_settings.Get()});
+                       {objects.soft_uav.Get()},
+                       {(soft && SOFT_READS_SUN) ? camera : nullptr, (soft && SOFT_READS_SUN) ? lighting : nullptr, objects.settings.Get(), nullptr,
+                        objects.extended_settings.Get()});
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
     runtime.soft_frame = runtime.frame;
   }
