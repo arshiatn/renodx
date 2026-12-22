@@ -1,11 +1,15 @@
 # Our ambient occlusion where the game draws none, and the cut-outs without a shadow pass (tests.cpp: what each line holds and its
 # bar), with Attila's own addon.cpp rows, on the graphics card (about a minute).
 # Needs an embedded shaders' folder of a renodx-twattila.addon64 build (-Include; build\twattila.include), two recorded frames
-# (frames.py, from -Recordings) and the dumped game shaders (-Dumps: the shader packs', blood.pack's). -Tree: another tree's src (the one before the change: it has to fail).
+# (frames.py, from -Recordings) and the dumped shaders (-Dumps: the game's packs', blood.pack's, The Dawnless Days'; names.tsv beside
+# the folder). -Tree: another tree's src (the one before the change: it has to fail).
+# -Fault: one place changed in a copy of the tree ($faults below, one build each): the test has to fail in the line named there. The two of
+# addon.cpp are read from its text at the run, so -Step run with the tree's own build does for them.
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
-  [string]$Recordings = 'D:\Dev\d11_dumps',
-  [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso')))
+  [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out')][string]$Fault = '',
+  [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
+    (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $external = Join-Path $repo 'external'
@@ -14,6 +18,30 @@ if (-not $Include) { $Include = Join-Path $repo 'build\twattila.include' }
 # Test programs only in the maintainer's excluded folder.
 if (-not $Out) { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\tw_ao_at_sun' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$faults = @{
+  # Another view's sun draw takes ours.
+  viewport = @{ File = 'ao_at_sun.hpp'; Old = '(?s)  if \(game_viewport_count == 0 .*?\n  \}\r?\n'; New = ''; Fails = "T6 (another view's viewport|a view beside the corner)" }
+  # Nothing bound at the slot: no open AO in its place under the rays' AO.
+  open = @{ File = 'rt_scene.hpp'; Old = 'if \(!game_ao && !objects\.open_ao\) \{'; New = 'if (false) {'; Fails = "T3 the rays' AO at \d+ %, nothing at the slot" }
+  # Ours left at the slot after the sun draw.
+  slot = @{ File = 'ao_at_sun.hpp'; Old = '(?s)    renodx::utils::command_action::Register\(\s*internal::OnSunDrawSlot,.*?&draw\);\r?\n'; New = ''; Fails = 'T14' }
+  # A torch in the readers' list.
+  torch = @{ File = 'addon.cpp'; Old = '\{\.shader_hash = 0x485F33D7, \.ao_slot = 7\},'; New = '{.shader_hash = 0x6426B042, .ao_slot = 4},'; Fails = 'T14' }
+  # One of The Dawnless Days' cut-outs not listed.
+  cut_out = @{ File = 'addon.cpp'; Old = '0x0056B78C, '; New = ''; Fails = "T13 the dump's \d+ rigid" }
+}
+if ($Fault) {
+  $copy = Join-Path $Out "tree_$Fault"
+  foreach ($folder in 'src\games\twattila', 'src\shaders', 'src\utils', 'src\mods', 'test\tw_particle_history') {
+    New-Item -ItemType Directory -Force -Path (Join-Path $copy $folder) | Out-Null
+    Copy-Item -Path (Join-Path $Tree "$folder\*") -Destination (Join-Path $copy $folder) -Recurse -Force
+  }
+  $file = Join-Path $copy "src\games\twattila\$($faults[$Fault].File)"
+  $text = [IO.File]::ReadAllText($file)
+  if ([regex]::Matches($text, $faults[$Fault].Old).Count -ne 1) { throw "tw_ao_at_sun: the fault's place in $file" }
+  [IO.File]::WriteAllText($file, [regex]::Replace($text, $faults[$Fault].Old, $faults[$Fault].New))
+  $Tree = $copy
+}
 $exe = Join-Path $Out 'ao_at_sun.exe'
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -36,8 +64,16 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ao_at_sun (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 4 -NeedRamGb 5
 }
 try {
-  & $exe (Join-Path $Out 'frames\frames.txt') (Join-Path $Tree 'src\games\twattila\addon.cpp') @Dumps
-  if ($LASTEXITCODE -ne 0) { throw 'tw_ao_at_sun: failed' }
+  $lines = @(& $exe (Join-Path $Out 'frames\frames.txt') (Join-Path $Tree 'src\games\twattila\addon.cpp') @Dumps)
+  $code = $LASTEXITCODE
+  $lines
+  if ($Fault) {
+    $seen = @($lines -match "^FAIL $($faults[$Fault].Fails)").Count
+    if ($code -eq 0 -or $seen -eq 0) { throw "tw_ao_at_sun: the fault '$Fault' was not seen" }
+    "the fault '$Fault' was seen: $seen lines"
+  } elseif ($code -ne 0) {
+    throw 'tw_ao_at_sun: failed'
+  }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }

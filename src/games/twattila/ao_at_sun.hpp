@@ -40,6 +40,9 @@
 // the game binds a white texture with its SSAO off, or whatever is there), as the listed readers do (ao_readers.hpp).
 // Where the game's pass ran this frame nothing happens here (ours is in its target already, or the game's
 // AO is), so two AOs never meet. With the game's MSAA (a multisampled depth) nothing either.
+// Torch and fire light takes none of it, nor of the rays' AO: direct light has no ambient occlusion [NV: RTXPT
+// DeferredLightingCombine.hlsl:135-137, RTXDI CompositingPass.hlsl:100]. Its shaders multiply their light by the AO they read at the
+// sun draws' slot, so the game's white is back there after each sun draw.
 // Each pass draws with its own objects (ao_pass.hpp, or the host's dispatch), so its history, filter, resolution and depth
 // levels are what they are in the game's pass; a change of the player's SSAO setting in a battle changes the place only.
 // D3D11. Test: test/tw_ao_at_sun.
@@ -98,6 +101,28 @@ constexpr auto OnGamePass = []<typename Context>(Context& /*command*/) -> renodx
   const std::unique_lock lock(runtime.mutex);
   runtime.game_pass_ran = true;
   return {};
+};
+
+// Each sun draw's first hook, so its finalize is the last: the game's view at the ao_slot again after what was bound for the draw, ours
+// or the rays' (rt_scene OnSunDraw). Where the game's pass ran the slot is not touched.
+constexpr auto OnSunDrawSlot = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = ao_pass::internal::NativeContext(command.cmd_list);
+  if (native == nullptr) return {};
+  {
+    const std::shared_lock lock(runtime.mutex);
+    if (runtime.game_pass_ran || (!runtime.wanted && !rt_scene::internal::active.load(std::memory_order_relaxed))) return {};
+  }
+  ID3D11ShaderResourceView* game_view = nullptr;  // its reference held until then
+  native->PSGetShaderResources(command.template GetCallbackData<T>().ao_slot, 1, &game_view);
+  return {.post_data = game_view, .finalize_callback = [](Context& drawn, const void* data) {
+            auto* view = static_cast<ID3D11ShaderResourceView*>(const_cast<void*>(data));
+            if (auto* drawn_native = ao_pass::internal::NativeContext(drawn.cmd_list); drawn_native != nullptr) {
+              drawn_native->PSSetShaderResources(drawn.template GetCallbackData<T>().ao_slot, 1, &view);
+            }
+            if (view != nullptr) {
+              view->Release();
+            }
+          }};
 };
 
 constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -322,8 +347,8 @@ inline ComPtr<ID3D11ShaderResourceView> BindAtReader(ID3D11DeviceContext* native
 }
 
 // `sun_draws`: the addon's (kept while installed), those with an ao_slot. Before renodx::mods::shader::Use (a pass whose draw a
-// replacement leaves out stops the callbacks after it) and so before every other sun draw hook: rt_scene's, the AO filter's
-// (it then filters ours).
+// replacement leaves out stops the callbacks after it) and so before every other sun draw hook but one that keeps the game's own
+// AO view (Warhammer III's OnSunDrawGuides: that one first): rt_scene's, the AO filter's (it then filters ours).
 inline void Install(const Host& host, std::span<const light_bounce::SunDraw> sun_draws) {
   {
     const std::unique_lock lock(internal::runtime.mutex);
@@ -336,6 +361,8 @@ inline void Install(const Host& host, std::span<const light_bounce::SunDraw> sun
   }
   for (const light_bounce::SunDraw& draw : sun_draws) {
     if (draw.ao_slot == UINT_MAX) continue;
+    renodx::utils::command_action::Register(
+        internal::OnSunDrawSlot, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
     renodx::utils::command_action::Register(
         internal::OnSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
   }
@@ -356,6 +383,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnGamePass);
+  renodx::utils::command_action::Unregister(internal::OnSunDrawSlot);
   renodx::utils::command_action::Unregister(internal::OnSunDraw);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);

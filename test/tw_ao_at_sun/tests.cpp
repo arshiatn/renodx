@@ -26,12 +26,19 @@
 // T10 the AO's readers after the sun draws (the environment pass's builds, t7): ours during the draw, the game's view after it
 //    with its reference count, GT-VBAO's and the rays'; another view's draw and another texture at the slot: untouched.
 // T11 a game with a compute AO pass (Host::dispatch; Warhammer's, Troy's): its output at the slot, the compute stage as before.
-// T12 the cut-outs: each of the 37 G-buffer pixel shaders that clip a rigid mesh notes the texture at t0 (rt_core.hpp
-//    CutOutTexture), as the shadow pass's does; CONTROL: another G-buffer pixel shader's draw does not.
-// T13 the rows against the game's own bytes: each sun build's AO slot is where its s_ssao is bound (none where it has none or reads a
-//    multisampled G-buffer), each reader's too, and each cut-out shader samples s_diffuse_map at t0 and discards.
-// The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12 and T13.
-// tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folders (the packs'; blood.pack's)>
+// T12 the cut-outs: each of the 93 G-buffer pixel shaders that clip a rigid mesh (54 of the game's, 39 of The Dawnless Days') notes the
+//    texture at t0 (rt_core.hpp CutOutTexture), as the shadow pass's does; CONTROL: another G-buffer pixel shader's draw does not.
+// T13 the rows against the bytes: each sun build's AO slot is where its s_ssao is bound (none where it has none or reads a
+//    multisampled G-buffer), each reader's too, and each cut-out shader samples s_diffuse_map at t0 and discards. And the other way
+//    round over the whole dump: each single-sampled reader of s_ssao (50) is a sun row, a listed reader or one of the 20 torch and
+//    fire lights (left out on purpose: T14), and each rigid* ps30_gbuffer* shader that samples s_diffuse_map at t0 and discards is
+//    in the list (grass, branches, leaves and campaign plants are not: foliage has its own cut-outs).
+// T14 torch and fire light has no ambient occlusion of ours with the in-game SSAO off (direct light: NVIDIA's form): after a sun
+//    draw that read GT-VBAO or the rays' AO, at 100 % and 67 %, a white 1 x 1 or nothing at the slot, a torch's draw that binds
+//    nothing anew there has the game's view: 160 of 160 (20 shaders, 8 set-ups). CONTROL: each of the 8 sun draws read ours.
+// The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12 and T13; with a planted fault
+// (run.ps1 -Fault) the line named there.
+// tests.exe <frames.txt> <addon.cpp> <the dumped csos folders (the game's packs', blood.pack's, The Dawnless Days')>
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3d11shader.h>
@@ -45,11 +52,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <regex>
 #include <span>
 #include <sstream>
@@ -101,12 +110,12 @@ constexpr uint32_t SKIN_SUN = 0x39BCCAB9;           // skinlm, s_ssao at t5
 constexpr uint32_t READER = 0x47D75349;             // the environment pass, s_ssao at t7
 constexpr uint32_t SHADOW_CUT_OUT = 0xF79BFB14;     // rigidcommon ps30_shadow_alpha_test
 constexpr uint32_t COMPUTE_AO = 0x5EED0003;
-constexpr std::array<uint32_t, 37> CUT_OUTS = {
-    0x6A12625A, 0x7BC34D3D, 0xED1DF335, 0xB1DE96D0, 0x44DC5130, 0x7CD688A6, 0x3ECE23B2, 0x74A3660B, 0xB73E79EA, 0x9D4B9483,
-    0xD31C766E, 0xC000EF5D, 0x77EB1C4C, 0x3C06254D, 0x0069F57A, 0x6F37D4B5, 0xFB375073, 0x1AC82C71, 0x55DD232B, 0x3EF5FA61,
-    0x24B20769, 0xFE75A608, 0x82339694, 0x0A8BBC5F, 0x28A81CD9, 0x09498A96, 0x1733561B, 0x0B2E4EF3, 0x3C9421DE, 0x5560D020,
-    0x6271F240, 0x16E43D59, 0xD647EB4D, 0x2FCED6CB, 0xC52BDF44, 0xBE73BF09, 0x5B1C190B,
+// The torch and fire lights (pointlight* slm, with and without point shadows) that multiply their light by s_ssao.
+constexpr std::array<uint32_t, 20> TORCHES = {
+    0x6426B042, 0x89FF812E, 0x593989DE, 0xB8F368CF, 0xC15B836C, 0xC499C463, 0x2F02F050, 0xEA5A7C4F, 0xD0F7E8B9, 0xA932AFD8,
+    0x181545DF, 0xA7D5B0B1, 0x463D51CA, 0x194C988B, 0xD18997A5, 0xB5C224DF, 0xD17728DD, 0x490DFC4B, 0xE48A600D, 0x5C3798EA,
 };
+constexpr size_t CUT_OUT_COUNT = 93;
 
 int failures = 0;
 
@@ -172,6 +181,13 @@ Tables ReadTables(const std::string& path) {
   const std::regex hash("0x([0-9A-F]{8})");
   for (std::sregex_iterator found(cut_outs.begin(), cut_outs.end(), hash); found != std::sregex_iterator(); ++found) {
     tables.cut_outs.push_back(static_cast<uint32_t>(std::stoul((*found)[1], nullptr, 16)));
+  }
+  // WithTwins: The Dawnless Days' build of a listed one.
+  const std::string twins = Block(text, "TDD_TWINS", "}};");
+  const std::regex twin_of("\\.game = 0x([0-9A-F]{8}), \\.twin = 0x([0-9A-F]{8})");
+  for (std::sregex_iterator found(twins.begin(), twins.end(), twin_of); found != std::sregex_iterator(); ++found) {
+    if (std::ranges::find(tables.cut_outs, static_cast<uint32_t>(std::stoul((*found)[1], nullptr, 16))) == tables.cut_outs.end()) continue;
+    tables.cut_outs.push_back(static_cast<uint32_t>(std::stoul((*found)[2], nullptr, 16)));
   }
   return tables;
 }
@@ -354,6 +370,7 @@ Scene MakeScene(const Recorded& recorded, std::array<UINT, 2> view, UINT width =
 // A texture's texels, `Texel` each.
 template <typename Texel>
 std::vector<Texel> Read(ID3D11ShaderResourceView* view, std::array<UINT, 2>* size, DXGI_FORMAT* format = nullptr) {
+  Require(view != nullptr, "a view to read");
   ComPtr<ID3D11Resource> resource;
   view->GetResource(&resource);
   ComPtr<ID3D11Texture2D> texture;
@@ -410,7 +427,7 @@ bool Command(uint32_t shader_hash, const Arguments& arguments, const std::functi
       if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
     }
   }
-  for (const auto& [result, data] : results) {
+  for (const auto& [result, data] : results | std::views::reverse) {
     command.callback_data = data;
     if (result.finalize_callback != nullptr) result.finalize_callback(command, result.post_data);
   }
@@ -818,6 +835,46 @@ void TestRays(const Recorded& recorded) {
   Present({.wanted = false});
 }
 
+// T14, after TestRays (rt_scene's device objects).
+void TestTorches(const Recorded& recorded) {
+  const std::vector<uint16_t> half(size_t{WIDTH} * HEIGHT, 0x3800);  // the rays' AO, 0.5
+  const Texture traced = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, half.data(), 2);
+  size_t set_ups = 0;
+  size_t sun_draws_ours = 0;
+  size_t open_torches = 0;
+  for (const bool scaled : {false, true}) {
+    const std::array<UINT, 2> view = scaled ? VIEW : std::array<UINT, 2>{WIDTH, HEIGHT};
+    const Scene scene = MakeScene(recorded, view);
+    history::render_width = scaled ? view[0] : 0;
+    history::render_height = scaled ? view[1] : 0;
+    for (const bool by_rays : {false, true}) {
+      rays = {.ambient = by_rays ? traced.srv.Get() : nullptr, .traced_size = view};
+      for (ID3D11ShaderResourceView* const game_ao : {scene.white.srv.Get(), static_cast<ID3D11ShaderResourceView*>(nullptr)}) {
+        Restart();
+        Present({.wanted = !by_rays});
+        ++set_ups;
+        sun_draws_ours += (SunRead(scene, view, SUN, SUN_AO_SLOT, game_ao).Get() != game_ao) ? 1 : 0;
+        size_t open = 0;
+        for (const uint32_t shader_hash : TORCHES) {
+          Command(shader_hash, QUAD, [&] { open += (AtSlot(SUN_AO_SLOT).Get() == game_ao) ? 1 : 0; });
+        }
+        open_torches += open;
+        if (open != TORCHES.size()) {
+          std::printf("     %s, %s, %s at the slot: %zu of %zu torch draws have an AO of ours\n", by_rays ? "the rays' AO" : "GT-VBAO", scaled ? "67 %" : "100 %",
+                      game_ao != nullptr ? "a white 1 x 1" : "nothing", TORCHES.size() - open, TORCHES.size());
+        }
+      }
+    }
+  }
+  Check(open_torches == set_ups * TORCHES.size() && sun_draws_ours == set_ups,
+        "T14 torch and fire light with the in-game SSAO off: %zu of %zu draws have the game's view at t4 (bar all); CONTROL %zu of %zu sun draws before them read ours", open_torches,
+        set_ups * TORCHES.size(), sun_draws_ours, set_ups);
+  rays = {};
+  history::render_width = 0;
+  history::render_height = 0;
+  Present({.wanted = false});
+}
+
 void TestRules(const Recorded& recorded) {
   constexpr std::array<UINT, 2> WHOLE = {WIDTH, HEIGHT};
   const Scene scene = MakeScene(recorded, WHOLE);
@@ -1011,8 +1068,9 @@ void TestCutOuts() {
     const std::unique_lock lock(runtime.mutex);
     return core::internal::CutOutTexture(diffuse.texture.Get());
   };
-  const auto count = std::ranges::count_if(CUT_OUTS, noted);
-  Check(count == static_cast<ptrdiff_t>(CUT_OUTS.size()), "T12 without a shadow pass: %td of %zu clipping G-buffer pixel shaders note their diffuse map", count, CUT_OUTS.size());
+  const auto count = static_cast<size_t>(std::ranges::count_if(tables.cut_outs, noted));
+  Check(count == CUT_OUT_COUNT && tables.cut_outs.size() == CUT_OUT_COUNT, "T12 without a shadow pass: %zu of %zu clipping G-buffer pixel shaders note their diffuse map (bar 93 of 93)", count,
+        tables.cut_outs.size());
   Check(noted(SHADOW_CUT_OUT) && !noted(0x5EED0004), "T12 the shadow pass's own notes it, CONTROL a shader of neither list does not");
   core::internal::active.store(false);
   context->ClearState();
@@ -1024,7 +1082,7 @@ struct GameBytes {
   ComPtr<ID3D11ShaderReflection> reflection;
 };
 
-GameBytes LoadBytes(std::span<char* const> folders, uint32_t shader_hash) {
+GameBytes LoadBytes(std::span<const char* const> folders, uint32_t shader_hash) {
   GameBytes loaded;
   for (const char* folder : folders) {
     for (const char* model : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
@@ -1050,7 +1108,15 @@ std::optional<D3D11_SHADER_INPUT_BIND_DESC> TextureOf(const GameBytes& shader, s
   return std::nullopt;
 }
 
-void TestBytes(std::span<char* const> folders) {
+// Samples s_diffuse_map at t0 and discards.
+bool ClipsDiffuse(const GameBytes& bytes) {
+  const auto diffuse = TextureOf(bytes, "s_diffuse_map");
+  ComPtr<ID3DBlob> text;
+  if (!diffuse.has_value() || diffuse->BindPoint != 0 || FAILED(D3DDisassemble(bytes.code.data(), bytes.code.size(), 0, nullptr, &text))) return false;
+  return std::string_view(static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize()).find("discard_") != std::string_view::npos;
+}
+
+void TestBytes(std::span<const char* const> folders) {
   size_t missing = 0;
   size_t wrong = 0;
   size_t with_ao = 0;
@@ -1079,17 +1145,58 @@ void TestBytes(std::span<char* const> folders) {
     readers_right += (ssao.has_value() && ssao->BindPoint == reader.ao_slot) ? 1 : 0;
   }
   Check(tables.readers.size() == 6 && readers_right == 6, "T13 %zu of %zu listed readers sample s_ssao at their slot (bar 6 of 6)", readers_right, tables.readers.size());
+  // The other way round: every single-sampled reader in the dump.
+  size_t single_readers = 0;
+  size_t open_on_purpose = 0;
+  for (const char* folder : folders) {
+    for (const auto& file : std::filesystem::directory_iterator(folder)) {
+      const std::string name = file.path().filename().string();
+      if (name.find(".ps_") == std::string::npos) continue;
+      const uint32_t shader_hash = static_cast<uint32_t>(std::stoul(name.substr(2, 8), nullptr, 16));
+      const GameBytes bytes = LoadBytes(std::span(&folder, 1), shader_hash);
+      const auto depth = TextureOf(bytes, "gbuffer_channel_4_sampler");
+      if (!TextureOf(bytes, "s_ssao").has_value() || (depth.has_value() && depth->Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS)) continue;
+      ++single_readers;
+      const bool listed = std::ranges::any_of(tables.sun_draws, [&](const SunDraw& row) { return row.shader_hash == shader_hash && row.ao_slot != UINT_MAX; })
+                          || std::ranges::find(tables.readers, shader_hash, &twattila::ao_readers::AoReader::shader_hash) != tables.readers.end();
+      const bool torch = std::ranges::find(TORCHES, shader_hash) != TORCHES.end();
+      open_on_purpose += (torch && !listed) ? 1 : 0;
+      if (torch == listed) {
+        std::printf("     %08X reads s_ssao: %s\n", shader_hash, torch ? "a torch, listed" : "in no list");
+      }
+    }
+  }
+  Check(single_readers == 50 && with_ao + readers_right + open_on_purpose == single_readers && open_on_purpose == TORCHES.size(),
+        "T13 the dump's %zu single-sampled readers of s_ssao (bar 50): %zu sun rows, %zu listed readers, %zu torch and fire lights left out on purpose (bar 24, 6, 20)", single_readers, with_ao,
+        readers_right, open_on_purpose);
   size_t clipping = 0;
   for (const uint32_t shader_hash : tables.cut_outs) {
     const GameBytes bytes = LoadBytes(folders, shader_hash);
     if (!bytes.reflection) std::printf("     no bytes of %08X in the dump\n", shader_hash);
-    const auto diffuse = TextureOf(bytes, "s_diffuse_map");
-    ComPtr<ID3DBlob> text;
-    if (!diffuse.has_value() || diffuse->BindPoint != 0 || FAILED(D3DDisassemble(bytes.code.data(), bytes.code.size(), 0, nullptr, &text))) continue;
-    clipping += (std::string_view(static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize()).find("discard_") != std::string_view::npos) ? 1 : 0;
+    clipping += ClipsDiffuse(bytes) ? 1 : 0;
   }
-  Check(clipping == CUT_OUTS.size() && std::ranges::is_permutation(tables.cut_outs, CUT_OUTS), "T13 %zu of %zu listed cut-out shaders sample s_diffuse_map at t0 and discard (bar 37 of 37)", clipping,
+  Check(clipping == CUT_OUT_COUNT && tables.cut_outs.size() == CUT_OUT_COUNT, "T13 %zu of %zu listed cut-out shaders sample s_diffuse_map at t0 and discard (bar 93 of 93)", clipping,
         tables.cut_outs.size());
+  // The other way round, by the packs' names (names.tsv beside the folder).
+  const std::regex rigid("[34]_0_rigid(?!grass|branch|leaf|campaignvegetation)[a-z0-9_]*\\.hlsl_ps_ps30_gbuffer");
+  std::vector<uint32_t> rigid_clipping;
+  for (const char* folder : folders) {
+    std::ifstream names(std::filesystem::path(folder).parent_path() / "names.tsv");
+    std::string line;
+    while (std::getline(names, line)) {
+      if (!std::regex_search(line, rigid)) continue;
+      const uint32_t shader_hash = static_cast<uint32_t>(std::stoul(line.substr(2, 8), nullptr, 16));
+      if (std::ranges::find(rigid_clipping, shader_hash) != rigid_clipping.end() || !ClipsDiffuse(LoadBytes(folders, shader_hash))) continue;
+      rigid_clipping.push_back(shader_hash);
+    }
+  }
+  const auto unlisted = static_cast<size_t>(std::ranges::count_if(rigid_clipping, [](uint32_t shader_hash) {
+    if (std::ranges::find(tables.cut_outs, shader_hash) != tables.cut_outs.end()) return false;
+    std::printf("     %08X clips a rigid mesh's G-buffer, not listed\n", shader_hash);
+    return true;
+  }));
+  Check(rigid_clipping.size() == CUT_OUT_COUNT && unlisted == 0, "T13 the dump's %zu rigid G-buffer shaders that clip their diffuse map (bar 93): %zu not listed (bar 0)", rigid_clipping.size(),
+        unlisted);
 }
 
 std::vector<Recorded> ReadFrames(const std::string& path) {
@@ -1154,6 +1261,8 @@ int Run(int argc, char** argv) {
   TakeMessages("the rules");
   TestRays(frames[1]);
   TakeMessages("the rays' AO");
+  TestTorches(frames[1]);
+  TakeMessages("the torches");
   TestCutOuts();
   TakeMessages("the cut-outs");
   TestDevices(frames[0]);
