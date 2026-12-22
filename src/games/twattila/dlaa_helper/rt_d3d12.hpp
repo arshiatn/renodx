@@ -18569,8 +18569,10 @@ class RtScene12 {
       // Each desc by its BLAS's name (an unknown address all ones), order-free.
       std::vector<uint64_t> named;
       for (D3D12_RAYTRACING_INSTANCE_DESC desc : descs) {
+        // The TLAS's room is sized from the last count read (place_end): what follows the written descs is null, no instance.
+        if (desc.AccelerationStructure == 0) continue;
         const auto name = blas_names.find(desc.AccelerationStructure);
-        desc.AccelerationStructure = (name != blas_names.end()) ? name->second : ((desc.AccelerationStructure == 0) ? 0u : UINT64_MAX);
+        desc.AccelerationStructure = (name != blas_names.end()) ? name->second : UINT64_MAX;
         named.push_back(HashBytes(std::as_bytes(std::span(&desc, 1))));
       }
       std::ranges::sort(named);
