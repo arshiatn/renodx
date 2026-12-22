@@ -1555,9 +1555,14 @@ int main(int argc, char** argv) {
   const ULONGLONG unloaded = GetTickCount64();
   end_clock.join();
   const ULONGLONG unload_ms = unloaded - std::min(unloaded, unload_from.load());
-  std::printf("  the unload: %llu ms past the helper's end, the wait's value still %llu\n", unload_ms, left_fence->GetCompletedValue());
-  Check(unload_ms < 2000 && left_fence->GetCompletedValue() == 3 && processes_created.load() == 0,
-        "the unload neither waits for the GPU nor starts a recovery");
+  // The set's fence stays at the game's own signal (3), or the end of the helper that had it open leaves it at all ones (as
+  // in the failure cases below; on the card too, 12-22): never at 4, a recovery's value, and never by the game's device lost.
+  const uint64_t left_value = left_fence->GetCompletedValue();
+  const HRESULT game_device = game.device->GetDeviceRemovedReason();
+  std::printf("  the unload: %llu ms past the helper's end, the set's fence %llu, the game's device 0x%lX, %u processes made\n", unload_ms, left_value,
+              game_device, processes_created.load());
+  Check(unload_ms < 2000 && processes_created.load() == 0, "the unload neither waits for the GPU nor starts a recovery");
+  Check(game_device == S_OK && (left_value == 3 || left_value == UINT64_MAX), "the unload frees no wait itself and the game's device lives");
   CheckClosed();
   // In a game the device and its waits go with the unload; here the device stays, so its queue is freed by hand.
   const HANDLE rescue_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
