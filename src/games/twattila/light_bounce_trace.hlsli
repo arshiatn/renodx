@@ -252,7 +252,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           if (!(height > 0.001f)) continue;
           // A sample below the texel's own surface on a plane that falls away from it: a ridge lies between them. What rises above
           // that surface is the plane drawn on past the ridge, where the camera sees the texel's surface and nothing before it
-          // (it drew a dark line along every ridge).
+          // (it drew a dark line along every ridge). [OURS, R-1959: the pieces are ours, so is their end.]
           if (dot(delta, center_plane) <= 0.f && heights.x > heights.y) continue;
 #else
           const float3 front = delta / delta_length;

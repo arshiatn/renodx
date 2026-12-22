@@ -47,6 +47,14 @@
 // that of those four, each with today's levels and NVIDIA's, float rgb a
 // trace texel). With `--time N` instead: the trace draw's GPU time of
 // today, the growing published reach and S with the growing count and its texel's width with 1 and 2 directions (the prepare's passes are not timed).
+// `--exact`: no gate, no graphics card; the reference itself: its rays against Lambert's closed formula for a polygon's light on a
+// floor (no rays in it; hidden light counted, no radius), and what the pictures show against a plain sum over the screen's pixels.
+// `--ssrt3 <SSRTCS.compute> <its Unity stand-in>` [`--frame`] [`--arms <file>`] [`--pictures <folder>`]: no gate; the paper's authors'
+// own shader (SSRT3, MIT, kept outside the repository, unchanged), today's form, the published one and S against the exact light:
+// in three rooms the exact planes', on a recorded frame rays over the depth buffer's surface (SurfaceLight).
+// `--edges` [`--frame`] [`--rays N`] [`--pictures <folder>`]: no gate; thin dark and bright lines (FindLines), form by form.
+// `--lines`: no gate; the light row by row across the ridges of the floor in strips, S with one change at a time.
+// `--fix N`: S's rules beside an edge (Element, PlaneNormal, OwnForm: bits 1, 2, 4, 8); the shipped shaders' without it.
 // `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
@@ -1245,7 +1253,8 @@ const Mutation S_RAYS = {"light_bounce_trace.hlsli", "    const float jitter = n
 // `beside` (with `texel`; -1: --fix's): what it does beside an edge, bits: 1 the ridge (a sample below the receiver's plane whose own
 // plane falls away from it covers nothing: what rises above the receiver's plane is its plane drawn on past the ridge between them, where
 // the camera sees the receiver's surface).
-int fix = 0;
+// 13: the shipped shaders' (light_bounce_trace_planes and light_bounce_planes), 0: before the dark lines beside edges were found.
+int fix = 13;
 Mutation Element(const char* reach, const char* width, bool own_place = false, bool texel = false, int beside = -1) {
   const bool ridge = texel && (((beside < 0) ? fix : beside) & 1) != 0;
   const std::string stretch =
@@ -3284,7 +3293,10 @@ int main(int argc, char** argv) {
         variant("no gate", changed(element, gate, "")),
         variant("sample below: none", changed(element, gate, "if (!(height > 0.001f) || !(dot(normalize(source.position - center.position), center_plane) > 0.001f)) continue;")),
         variant("no near samples", changed(element, gate, "if (!(height > 0.001f) || length(offset) < 2.f) continue;")),
+        variant("no levels", element),
     };
+    // Every sample read from the full trace grid: is it the coarser levels' one texel, standing for several strips?
+    cells.back().mutations.push_back(FULL_DETAIL);
     for (Arm& arm : cells) {
       bool found = true;
       arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
