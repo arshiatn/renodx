@@ -39,6 +39,8 @@
 //    band, 0.64 to 1.28 m under the plate, is said and not judged: 0.93 of a light that is itself 2 to 4 % of the open sky's.
 // 15. A body that comes toward the camera, by 5, 20 and 100 mm a frame at 10 m, its scene the rays' offset under its rays' starts: with the
 //    ray-traced bias correction the even sky's light stays 1 and even (deviation at most 0.01).
+// 16. Where the light comes from, for NRD's SH mode: the light times its direction over the light, summed, is the closed form of the uneven
+//    ambient cube at the surface's own face, from the final shading's NRD_SH build on two faces and from the paths' NRD_HIT_CLAMP build.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone]
@@ -96,6 +98,7 @@ constexpr uint32_t PATH_REUSE = 1024u;
 constexpr uint32_t PATH_REUSE_HISTORY = 2048u;
 constexpr uint32_t PATH_REUSE_PARITY = 4096u;
 constexpr uint32_t PATH_AMBIENT = 262144u;
+constexpr uint32_t PATH_NRD = 268435456u;
 constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
 
 // samples.cs_6_5.hlsl's kinds.
@@ -616,6 +619,8 @@ int main(int argc, char** argv) {
   const std::array<ComPtr<ID3D12Resource>, 2> surfaces = {texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32_UINT), texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32_UINT)};
   const ComPtr<ID3D12Resource> normals = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> bounce = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> nrd_direction = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> nrd_hit_distance = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
   const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> previous_positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> guide_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -652,6 +657,8 @@ int main(int argc, char** argv) {
            {"gi_surfaces", {surfaces[0].Get(), surfaces[1].Get()}},
            {"surface_normal", {normals.Get()}},
            {"bounce", {bounce.Get()}},
+           {"nrd_direction", {nrd_direction.Get()}},
+           {"nrd_hit_distance", {nrd_hit_distance.Get()}},
            {"positions", {positions.Get()}},
            {"previous_positions", {previous_positions.Get()}},
            {"guide_normals", {guide_normals.Get()}},
@@ -706,20 +713,24 @@ int main(int argc, char** argv) {
   Pass spatial_raytraced;
   Pass final_pass;
   Pass paths;
-  const std::array<Pass*, 6> passes = {&made, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass};
+  Pass final_nrd;
+  Pass paths_nrd;
+  const std::array<Pass*, 7> passes = {&made, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd};
   struct PassSource {
     std::string file;
     std::vector<std::wstring> defines;
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 7> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 9> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
                                               {helper + "rt_gi_spatial.hlsl", {}, &spatial_pass},
                                               {helper + "rt_gi_temporal.hlsl", {L"GI_BIAS_RAYTRACED"}, &temporal_raytraced},
                                               {helper + "rt_gi_spatial.hlsl", {L"GI_BIAS_RAYTRACED"}, &spatial_raytraced},
                                               {helper + "rt_gi_final.hlsl", {}, &final_pass},
-                                              {helper + "rt_path.cs_6_5.hlsl", {L"GI_RTXDI", L"PATH_ONE_SAMPLE"}, &paths}}};
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"GI_RTXDI", L"PATH_ONE_SAMPLE"}, &paths},
+                                              {helper + "rt_gi_final.hlsl", {L"NRD_SH"}, &final_nrd},
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"NRD_HIT_CLAMP", L"PATH_ONE_SAMPLE"}, &paths_nrd}}};
   // Whether `mutant` changes `source`: the bridge's and the camera's text in every pass, the paths' and a pass's own in that one.
   const auto changes = [](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
@@ -1399,7 +1410,85 @@ int main(int argc, char** argv) {
     return true;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 16> parts = {{{"0 the host's settings", part_settings},
+  const auto part_directions = [&]() {
+    // Where the cube's light on a surface facing `normal` comes from: its directions weighed by light x cosine over the half sphere.
+    const auto expected = [&](std::array<float, 3> normal) {
+      std::array<double, 4> sum = {};
+      for (int row = 0; row < 1000; ++row) {
+        const double y = ((row + 0.5) / 500.0) - 1.0;
+        for (int turn = 0; turn < 2000; ++turn) {
+          const double angle = (turn + 0.5) * PI / 1000.0;
+          const std::array<double, 3> direction = {std::sqrt(1.0 - (y * y)) * std::cos(angle), y, std::sqrt(1.0 - (y * y)) * std::sin(angle)};
+          const double light = cube(direction) * std::max((direction[0] * normal[0]) + (direction[1] * normal[1]) + (direction[2] * normal[2]), 0.0);
+          for (size_t axis = 0; axis < 3; ++axis) sum[axis] += light * direction[axis];
+          sum[3] += light;
+        }
+      }
+      return std::array<double, 3>{sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]};
+    };
+    // The left and the right half's light x direction, and light (NRD.hlsli's Y), over the frames.
+    std::array<std::array<double, 4>, 2> sums = {};
+    const auto add = [&]() {
+      std::vector<Float4> light;
+      std::vector<Float4> direction;
+      read(bounce.Get(), &light);
+      read(nrd_direction.Get(), &direction);
+      for (size_t index = 0; index < TEXELS; ++index) {
+        const double weight = (0.25 * light[index].x) + (0.5 * light[index].y) + (0.25 * light[index].z);
+        std::array<double, 4>& sum = sums[((index % BOUNCE_WIDTH) < BOUNCE_WIDTH / 2) ? 0 : 1];
+        sum[0] += weight * direction[index].x;
+        sum[1] += weight * direction[index].y;
+        sum[2] += weight * direction[index].z;
+        sum[3] += weight;
+      }
+    };
+    const auto holds = [&](const char* name, const std::array<double, 4>& sum, std::array<float, 3> normal) {
+      const std::array<double, 3> wanted = expected(normal);
+      const std::array<double, 3> got = {sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]};
+      std::printf("   %s: from (%.4f %.4f %.4f), the closed form (%.4f %.4f %.4f) +- 0.005\n", name, got[0], got[1], got[2], wanted[0], wanted[1], wanted[2]);
+      return std::ranges::equal(got, wanted, [](double a, double b) { return std::abs(a - b) <= 0.005; });
+    };
+    const float d = std::sqrt(0.5f);
+    const Step faces = {.sample = Sample::Faces, .direction = {d, d, 0.f}, .light = {0.f, -d, d}};
+    double apart = 0.0;
+    for (int index = 0; index < 32; ++index) {
+      Step now = faces;
+      now.history = index > 0;
+      run_frame(far_below, now);
+      if (index < 16) continue;
+      const double plain = mean_bounce();
+      for (const auto& [name, constants] : final_nrd.mapped) std::memcpy(constants, final_pass.mapped[name], final_nrd.constants[name]->GetDesc().Width);
+      dispatch(&final_nrd);
+      apart = std::max(apart, std::abs((mean_bounce() / plain) - 1.0));
+      add();
+    }
+    std::printf("   the final shading's light with the directions: off its own by %.2g at most (1e-5)\n", apart);
+    const bool chosen = holds("the final shading, 45 degrees up", sums[0], faces.direction);
+    const bool chosen_under = holds("the final shading, 45 degrees down", sums[1], faces.light);
+    sums = {};
+    bind_pass(&paths_nrd, far_below.tlas.Get());
+    run_frame(far_below, {.sample = Sample::None, .history = false});  // the positions
+    set(&paths_nrd, "Settings", "width", WIDTH);
+    set(&paths_nrd, "Settings", "height", HEIGHT);
+    set(&paths_nrd, "Paths", "bounce_width", BOUNCE_WIDTH);
+    set(&paths_nrd, "Paths", "bounce_height", BOUNCE_HEIGHT);
+    set(&paths_nrd, "Paths", "bounce_scale", SCALE);
+    set(&paths_nrd, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE | PATH_NRD);
+    set(&paths_nrd, "Paths", "path_samples", 1u);
+    set(&paths_nrd, "Paths", "path_bounces", 1u);
+    set(&paths_nrd, "Paths", "bounce_range", 10.f);
+    set(&paths_nrd, "Paths", "sky_range", 10.f);
+    for (int index = 0; index < 4; ++index) {
+      set(&paths_nrd, "Settings", "frame", ++frame);
+      dispatch(&paths_nrd);
+      add();
+    }
+    const std::array<double, 4> all = {sums[0][0] + sums[1][0], sums[0][1] + sums[1][1], sums[0][2] + sums[1][2], sums[0][3] + sums[1][3]};
+    const bool own = holds("the paths, level", all, {0.f, 1.f, 0.f});
+    return apart <= 1e-5 && chosen && chosen_under && own;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 17> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1414,7 +1503,8 @@ int main(int argc, char** argv) {
                                                                                {"12 the materials", part_materials},
                                                                                {"13 the age", part_age},
                                                                                {"14 beside a plate", part_plate},
-                                                                               {"15 a body that comes nearer", part_body}}};
+                                                                               {"15 a body that comes nearer", part_body},
+                                                                               {"16 where the light comes from", part_directions}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1462,6 +1552,11 @@ int main(int argc, char** argv) {
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",
        "initial_distance) * pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
+      {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
+       "coming = initial_direction;", 16},
+      {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
+       "coming = surface.normal;", 16},
+      {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 16},
   });
   // Every shader the parts and the mutants run, made ahead.
   for (const PassSource& source : sources) {

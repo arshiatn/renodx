@@ -475,13 +475,17 @@ constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
 // With RT_NRD's Light Bounce: REBLUR's SH mode, its light resolved at every render pixel's own normal, so the shared bounce
 // holds a value each render pixel whatever rt_bounce_scale is (rt_nrd_finish_sh.hlsl), and the add-on draws it one to one.
-// Only for the paths' requests with the G-buffer's guides, and only to a helper that knows the bit (an older one leaves the
-// texels and says nothing); where this one could not, RT_NRD_OFF_BOUNCE_SH says so a frame later.
+// Only for the paths' requests with the G-buffer's guides, only while RT_NRD_OFF_BOUNCE_SH is off, and only to a helper that
+// knows the bit (an older one leaves the texels and says nothing). Never without the bit: the add-on's request says which of
+// the two it will read. A request the helper could not answer so holds rt_bounce_scale's texels: told from the resolved form
+// by the shared bounce's own first pixel, whose w is below 0 (minus the camera distance) in that form alone.
 constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
-constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;  // RT_SCENE_BOUNCE_SH asked, the shared bounce holds rt_bounce_scale's texels
+// SH mode can not take a Light Bounce like the last one, asked or not: no guides, or no light direction that belongs to its
+// light (ReSTIR GI in another form than RTXDI's, the test rows, the unified mode), or it failed (version 40).
+constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
