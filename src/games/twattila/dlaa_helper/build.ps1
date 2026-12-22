@@ -260,11 +260,16 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
 Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h", "$out\rt_sharc_update_regir.h", "$out\rt_sharc_update_d3r2_regir.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin).
+  # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
+  # the ray-traced bias correction.
   foreach ($pass in @('temporal', 'spatial', 'final')) {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -Fh "$out\rt_gi_$pass.h" -Vn "RT_GI_$($pass.ToUpper())" "$PSScriptRoot\rt_gi_$pass.hlsl"
   }
   Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D OPACITY_MICROMAPS -Fh "$out\rt_gi_final_omm.h" -Vn RT_GI_FINAL_OMM "$PSScriptRoot\rt_gi_final.hlsl"
+  foreach ($pass in @('temporal', 'spatial')) {
+    Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -Fh "$out\rt_gi_${pass}_raytraced.h" -Vn "RT_GI_$($pass.ToUpper())_RAYTRACED" "$PSScriptRoot\rt_gi_$pass.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -D OPACITY_MICROMAPS -Fh "$out\rt_gi_${pass}_raytraced_omm.h" -Vn "RT_GI_$($pass.ToUpper())_RAYTRACED_OMM" "$PSScriptRoot\rt_gi_$pass.hlsl"
+  }
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_regir_presample.h" -Vn RT_REGIR_PRESAMPLE "$PSScriptRoot\rt_regir_presample.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -Fh "$out\rt_lights_torch.h" -Vn RT_LIGHTS_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D TORCH_IRRADIANCE -D OPACITY_MICROMAPS -Fh "$out\rt_lights_torch_omm.h" -Vn RT_LIGHTS_TORCH_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"

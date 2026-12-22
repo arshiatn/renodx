@@ -2632,12 +2632,16 @@ void PathTraceTexel(uint2 id) {
 #endif
     float first_distance;
     float3 first_normal;
+#if defined(GI_RTXDI)
+    // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there, and has no ContactShade
+    // (rt_gi_bridge.hlsli GiLightAt); own_sky's share below is this texel's.
+    ray_light = PathRadiance(origin, direction, first_range, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+    const float3 sample_light = (first_distance >= 1e29f) ? ray_light * sky_calibration : ray_light;
+#else
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
-#if !defined(GI_RTXDI)  // RTXDI's form has no ContactShade (rt_gi_bridge.hlsli GiShare)
-                                * ContactShade(first_distance)
+                                * ContactShade(first_distance);
 #endif
-                                ;
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
@@ -2647,7 +2651,9 @@ void PathTraceTexel(uint2 id) {
     ray_direction = direction;
     ray_distance = first_distance;
     ray_normal = first_normal;
+#if !defined(GI_RTXDI)
     ray_light = sample_light;
+#endif
 #else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;

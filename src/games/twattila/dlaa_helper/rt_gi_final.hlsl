@@ -11,39 +11,22 @@
 // -Vn RT_GI_FINAL_OMM.
 #include "./rt_gi_bridge.hlsli"
 
-static const float GI_MIS_ROUGHNESS = 0.2f;     // [REF RTXPT GIFinalShading.hlsl kMISRoughness]
-static const float GI_MAX_BRDF_VALUE = 1e4f;    // [REF there, kMaxBrdfValue]
-// How far before its sample the visibility ray ends, in metres [REF RTXDI Samples\FullSample\Shaders\LightingPasses\
-// RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:19-31 and :82-84, GetFinalVisibility: twice its offset of 0.01]. RTXPT's 1e-4 m
-// (RtxdiPass.h:77) is under the hit distance's own error on a large triangle: such a ray meets the sample's own surface
-// (test/tw_rt_gi part 2: 6 % of the light lost under a 3 km ceiling).
-static const float GI_VISIBILITY_END = 0.02f;
+static const float GI_MAX_BRDF_VALUE = 1e4f;  // [REF RTXPT GIFinalShading.hlsl, kMaxBrdfValue]
 
-// Whether the light of a reservoir's sample reaches a surface.
-bool GiSampleVisible(RAB_Surface surface, RTXDI_GIReservoir reservoir) {
-  const float3 to_sample = reservoir.position - surface.position;
-  const float sample_distance = length(to_sample);
-  const float3 direction = to_sample / sample_distance;
-  if (GiSampleIsSky(sample_distance)) {
-    // As the path that found it: past every surface within reach, no grass beside its start.
-    return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
-  }
-  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
-}
-
-// The initial sample's share of the light from one direction, the lobe's against a rougher one's [REF GetMISWeight].
+// The initial sample's share of the light from one direction, the lobe's against a rougher one's [REF RTXPT GIFinalShading.hlsl
+// GetMISWeight]. Lambert's lobe has no roughness: the rougher one (kMISRoughness) is the same, the share 1 / 8 wherever the lobe is
+// over 1e-4.
 float GiInitialShare(RAB_Surface surface, float3 direction) {
-  RAB_Surface roughened = surface;
-  roughened.roughness = max(surface.roughness, GI_MIS_ROUGHNESS);
-  const float3 rough_brdf = clamp(GiLobe(roughened, direction), 1e-4f, GI_MAX_BRDF_VALUE);
-  const float3 true_brdf = clamp(GiLobe(surface, direction), 0.f, GI_MAX_BRDF_VALUE);
+  const float3 lobe = GiLobe(surface, direction);
+  const float3 rough_brdf = clamp(lobe, 1e-4f, GI_MAX_BRDF_VALUE);
+  const float3 true_brdf = clamp(lobe, 0.f, GI_MAX_BRDF_VALUE);
   const float share = saturate(Luminance(true_brdf) / Luminance(true_brdf + rough_brdf));
   return share * share * share;
 }
 
 // A sample's light at a surface, without its albedo.
 float3 GiArriving(RAB_Surface surface, RTXDI_GIReservoir reservoir, float3 direction, float sample_distance) {
-  return reservoir.radiance * (reservoir.weightSum * GiShare(sample_distance) * saturate(dot(surface.normal, direction)) / RTXDI_PI);
+  return GiLightAt(surface, reservoir.radiance, sample_distance) * (reservoir.weightSum * saturate(dot(surface.normal, direction)) / RTXDI_PI);
 }
 
 [numthreads(8, 8, 1)]
@@ -57,7 +40,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float sample_distance = length(to_sample);
     const float3 direction = to_sample / sample_distance;
     arriving = GiArriving(surface, reservoir, direction, sample_distance);
-    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, reservoir)) arriving = 0.f;
+    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, reservoir.position)) arriving = 0.f;
     if ((gi_roles & GI_FINAL_MIS) != 0u) {
       const RTXDI_GIReservoir initial = GiInitialReservoir(id.xy);
       const float3 to_initial = initial.position - surface.position;
