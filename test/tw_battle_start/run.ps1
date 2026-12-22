@@ -47,6 +47,10 @@ try {
     if ($LASTEXITCODE -ne 0) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
     if (Test-Path -LiteralPath $log) {
+      # A failed row's helper ends after its game: its log and the card are its own until then.
+      for ($wait = 0; $wait -lt 100; $wait++) {
+        try { [IO.File]::Open($log, 'Open', 'ReadWrite', 'None').Close(); break } catch { Start-Sleep -Milliseconds 200 }
+      }
       Copy-Item -LiteralPath $log -Destination (Join-Path $folder ("log_{0:D2}_{1}.txt" -f [array]::IndexOf($Rows, $row), ($words -replace '[^\w]+', '_'))) -Force
     }
   }

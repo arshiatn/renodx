@@ -24,6 +24,7 @@
 #include <nsight_graphics_sdk/NGFX_GPUTrace_D3D12.h>
 #include <nsight_graphics_sdk/NGFX_GraphicsCapture_D3D12.h>
 #include <psapi.h>
+#include <share.h>
 #include <shellapi.h>
 #include <wrl/client.h>
 
@@ -299,7 +300,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::ofstream(std::filesystem::path(old_log_path), std::ios::binary | std::ios::app)
         << std::ifstream(std::filesystem::path(log_path), std::ios::binary).rdbuf();
   }
-  _wfopen_s(&log_file, log_path.c_str(), L"w");
+  // Others may read it while the helper runs (test/tw_battle_start waits for its lines); no one else writes it.
+  log_file = _wfsopen(log_path.c_str(), L"w", _SH_DENYWR);
   // stderr into the log (a /SUBSYSTEM:WINDOWS exe has none): a failed assert's expression, file and line (below). The
   // play and resident modes hold this log shut (kept_log, above), so their stderr stays unset; they reopen log_file into
   // their own logs (below).
