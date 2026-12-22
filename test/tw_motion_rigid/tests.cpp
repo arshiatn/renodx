@@ -3113,6 +3113,12 @@ static void TestSoldierNumbers() {
   const auto plain_pixel_code = CompileText(R"(void main(float4 position : SV_Position, float4 world : TEXCOORD0, float4 uv : TEXCOORD1, float4 normal : TEXCOORD2,
     out float4 a : SV_Target0, out float4 b : SV_Target1, out float4 c : SV_Target2, out float4 d : SV_Target7) {
     a = float4(world.xyz, 1.f); b = uv; c = normal; d = uv; })", "a pixel shader without room", "ps_4_0");
+  // The cloth's and the ocean's: only what both vertex shaders write (the cloth's TEXCOORD2 has no w, the ocean has no TEXCOORD0).
+  const auto draped_pixel_code = CompileText(R"(void main(float4 position : SV_Position, float3 uv : TEXCOORD1, float3 normal : TEXCOORD2,
+    out float4 a : SV_Target0, out float4 b : SV_Target1, out float4 c : SV_Target2) {
+    a = float4(position.xyz, 1.f); b = float4(uv, 1.f); c = float4(normal, 1.f); })", "the cloth's pixel shader", "ps_4_0");
+  ComPtr<ID3D11PixelShader> draped_pixel_shader;
+  Require(SUCCEEDED(device->CreatePixelShader(draped_pixel_code.data(), draped_pixel_code.size(), nullptr, draped_pixel_shader.GetAddressOf())), "a pixel shader");
   ComPtr<ID3D11PixelShader> plain_pixel_shader;
   Require(SUCCEEDED(device->CreatePixelShader(plain_pixel_code.data(), plain_pixel_code.size(), nullptr, plain_pixel_shader.GetAddressOf())), "a pixel shader");
   ComPtr<ID3D11DeviceContext1> context1;
@@ -3310,6 +3316,7 @@ static void TestSoldierNumbers() {
       om::internal::OnInitPipeline(&info, 1, &subobject);
     };
     tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 1, game_pixel_shader.Get(), game_pixel_code);
+    tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 3, draped_pixel_shader.Get(), draped_pixel_code);
     tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 2, plain_pixel_shader.Get(), plain_pixel_code);
     const auto tell_layout = [&](auto told, const ComPtr<ID3D11InputLayout>& layout) {
       const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::input_layout, static_cast<uint32_t>(told.size()), told.data()};
@@ -3465,6 +3472,7 @@ static void TestSoldierNumbers() {
         }
         BindGame(host, MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data()).Get(),
                  MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &placed).Get(), depth_less.Get());
+        if (kind == DRAPED || kind == SEA) context->PSSetShader(draped_pixel_shader.Get(), nullptr, 0);
         if (kind == SEA) {
           const std::array<ID3D11ShaderResourceView*, 3> waves = {page_views[0].Get(), page_views[1].Get(), page_views[0].Get()};
           context->VSSetShaderResources(1, static_cast<UINT>(waves.size()), waves.data());
@@ -3496,7 +3504,7 @@ static void TestSoldierNumbers() {
         const auto instance_buffer = MakeBuffer(static_cast<UINT>(rows_of.size() * sizeof(Instance)), D3D11_BIND_VERTEX_BUFFER, rows_of.data());
         // Today's draw with it: its pixel shader reads what that geometry shader does not hand on.
         const bool by_the_games = special == Special::GEOMETRY;
-        if (by_the_games && arm.motion && !arm.soldiers) return;
+        if (by_the_games && arm.motion && (!arm.soldiers || arm.no_pair)) return;
         const bool four = special == Special::FOUR;
         const auto& game_layout = (four ? four_bones_layout : soldier_layout);
         const std::array<ID3D11Buffer*, 2> buffers = {(four ? four_bones_mesh : (special == Special::TWIN ? mesh_twin : mesh)).Get(), instance_buffer.Get()};
@@ -3765,6 +3773,33 @@ static void TestSoldierNumbers() {
   const twattila::soldier_motion::GeometryNumbers by_primitive_id = {.primitive_id = twattila::soldier_motion::PrimitiveId::EVERY_CARD};
   const Seen game = run({.name = "the game's own draws", .motion = false});
   const Seen today = run({.name = "today's"});
+  // The game's, or in which frame which target (three pictures, the depth) is another one, and where in the last frame.
+  const auto picture_text = [](const Seen& seen, const Seen& game) -> std::string {
+    if (seen.digests == game.digests) return "the game's";
+    std::string text = "NOT the game's (frame/target";
+    for (size_t at = 0; at < game.digests.size(); ++at) {
+      if (at >= seen.digests.size() || seen.digests[at] != game.digests[at]) text += std::format(" {}/{}", at / 4, at % 4);
+    }
+    for (size_t target = 0; target < 4; ++target) {
+      const size_t bytes = game.pictures[target].size() / (size_t{WIDTH} * HEIGHT);
+      size_t apart = 0;
+      std::string first;  // as numbers
+      std::array<size_t, 4> box = {WIDTH, HEIGHT, 0, 0};
+      for (size_t at = 0; at < size_t{WIDTH} * HEIGHT; ++at) {
+        if (std::memcmp(&seen.pictures[target][at * bytes], &game.pictures[target][at * bytes], bytes) == 0) continue;
+        for (size_t channel = 0; apart == 0 && channel < bytes / 4; ++channel) {
+          std::array<float, 2> values = {};
+          std::memcpy(&values[0], &seen.pictures[target][(at * bytes) + (channel * 4)], 4);
+          std::memcpy(&values[1], &game.pictures[target][(at * bytes) + (channel * 4)], 4);
+          first += std::format(" {} for {}", values[0], values[1]);
+        }
+        ++apart;
+        box = {(std::min)(box[0], at % WIDTH), (std::min)(box[1], at / WIDTH), (std::max)(box[2], at % WIDTH), (std::max)(box[3], at / WIDTH)};
+      }
+      if (apart != 0) text += std::format("; {}: {} pixels in {},{} to {},{}, the first{}", target, apart, box[0], box[1], box[2], box[3], first);
+    }
+    return text + ")";
+  };
   constexpr std::string_view TITLE = "T-NUMBERS ";
   const int failures_before = failures;
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
@@ -3810,7 +3845,7 @@ static void TestSoldierNumbers() {
           std::format("picture {}; {} pixels: {} of a wrong record, {} of a wrong triangle, {} of a wrong mark; {} of {} soldiers seen, records up to {}; {} draws with numbers ({} trimmed, {} by geometry, "
                       "{} too early), {} wrong bindings, {} left bound, {} kept slots wrong; {} wrong entries, {} wrong pages in {} slots (held {}, let go {}), {} meshes copied, grown {} times ({} lines); other pixels {}, {} apart from "
                       "today's; {} objects left; {} of the last frame's draws read their vertices themselves, {} wrong layouts",
-                      (picture ? "the game's" : "NOT the game's"), seen.pixels, seen.wrong_record, seen.wrong_triangle, seen.wrong_mark, seen.instances_seen, seen.instances, seen.largest_record,
+                      picture_text(seen, game), seen.pixels, seen.wrong_record, seen.wrong_triangle, seen.wrong_mark, seen.instances_seen, seen.instances, seen.largest_record,
                       seen.numbered, seen.trimmed, seen.with_geometry, seen.early, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.wrong_entries, seen.wrong_pages, seen.page_slots, seen.pages_held, seen.pages_let_go, seen.copied,
                       seen.grown, growth_lines, others, others_apart, seen.objects_left, seen.fetched, seen.wrong_layouts));
     Check(price, std::string("T-PRICE ") + arm.name,
@@ -3891,9 +3926,9 @@ static void TestSoldierNumbers() {
           others_apart += (std::memcmp(&seen.pictures[5][at * 4], &today.pictures[5][at * 4], 4) != 0 || std::memcmp(&seen.pictures[4][at * 8], &today.pictures[4][at * 8], 8) != 0 ? 1u : 0u);
         }
       }
-      if (arm.no_pair) {  // today's path, to the last byte
+      if (arm.no_pair) {  // today's path, to the last byte (both without the draw behind the game's own geometry shader)
         const size_t said = pair_lines;
-        Check(seen.pictures == today.pictures && seen.digests == game.digests && seen.numbered == 0 && marks == 0 && said == 1 && seen.wrong_bindings == 0 && seen.left == 0 && seen.objects_left == 0,
+        Check(seen.pictures == today.pictures && seen.digests == today.digests && seen.numbered == 0 && marks == 0 && said == 1 && seen.wrong_bindings == 0 && seen.left == 0 && seen.objects_left == 0,
               "T-PASSES " + arm.name, std::format("motion and pictures {} today's; {} draws with numbers, {} marks left, {} lines", (seen.pictures == today.pictures ? "as" : "NOT as"), seen.numbered, marks, said));
         continue;
       }
@@ -3903,7 +3938,7 @@ static void TestSoldierNumbers() {
             "T-PASSES " + arm.name,
             std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from the scene's (worst {:.2e}), {} from today's (worst {:.2e}; {} today's does not know), {} marks left; {} others, {} apart; {} compute slots changed, {} resolves (of {}), {} targets unknown, "
                         "{} wrong bindings, {} left bound, {} kept slots wrong, {} objects left",
-                        (seen.digests == game.digests ? "the game's" : "NOT the game's"), pixels, not_known, untrue, most_untrue, apart, worst, today_unknown, marks, others, others_apart, seen.bindings_apart, seen.resolves, resolves,
+                        picture_text(seen, game), pixels, not_known, untrue, most_untrue, apart, worst, today_unknown, marks, others, others_apart, seen.bindings_apart, seen.resolves, resolves,
                         seen.views_apart, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.objects_left));
       if (!control_header.empty() && failures != failures_before) break;
     }
