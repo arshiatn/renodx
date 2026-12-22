@@ -1,5 +1,5 @@
 // Bend's screen-space shadows and GT-VBGI on the Unreal games (talesofarise_dlss/ue_screen_space_shadows.hpp,
-// ue_light_bounce.hpp) on the graphics card (UE_SSS_WARP=1, run.ps1 -Warp: WARP), through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
+// ue_light_bounce.hpp) on the graphics card, through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
 // twice): build\expeditionsrome.include with -DUE_GAME_ROME (UE 4.23: View rows 8+ moved by 4, the sun from the
 // light's FDeferredLightUniformStruct, GT-VBGI added into a target x the diffuse colour) or build\talesofarise.include
 // (UE 4.21: the sun from Bandai's ScreenToShadow, GT-VBGI as the light arriving for its lighting pass).
@@ -70,8 +70,6 @@ constexpr uint32_t SHIFT = 0;
 // The view's size: 384 x 216; UE_SSS_4K=1 (R-620's GPU proof): 3840 x 2160, Bend's case alone (main sets it first).
 static UINT WIDTH = 384;
 static UINT HEIGHT = 216;
-// UE_SSS_WARP=1: WARP (a PC without a card); else the graphics card.
-static bool warp = false;
 constexpr float NEAR_CM = 10.f;
 constexpr float NEAR_M = 0.1f;
 constexpr float GROUND_Z = -2.f;
@@ -411,11 +409,16 @@ static void TestBend() {
   CHECK(found >= shadowed * 85 / 100);
   CHECK(wrong <= lit * 2 / 100);
   CHECK(at_tie > 0);  // the scene holds ties (R-620's control: the 5090 unrounded stores them at 127)
-  // R-620's counts at 4K. Found and shadowed on every device; the two codes' are WARP's own (the card's arithmetic puts
-  // ~636 pixels one code apart): there the builds below stand for them.
+  // R-620's counts at 4K. The two codes' counts are a device's own (its arithmetic): the builds below stand for them.
   if (HEIGHT == 2160) {
     CHECK(found == 227975 && shadowed == 227975);
-    if (warp) CHECK(at_tie == 606 && at_127 == 562);
+    // Bend's own lines: every build below comes from the same source, so a line changed there moves them all. The
+    // picture's sum of codes holds them, within the share the strict build may differ by (it is 233 off; the hard shadow
+    // left out 14446924, the edge test ten times wider 7887527, half the contrast 250991).
+    double codes = 0.0;
+    for (const float value : occlusion) codes += std::nearbyint(value * 255.f);
+    std::printf("Bend: the picture's codes sum to %.0f\n", codes);
+    CHECK(std::abs(codes - 94103042.0) <= 94103.0);
   }
 
   // The shader built here from its source, into a target of its own in the add-on's place.
@@ -455,7 +458,7 @@ static void TestBend() {
   std::printf("Bend: %d ties at 0.5; not at the nearest code of the term: %d pixels, CONTROL without the rounding %d\n", ties, shipped_apart, unrounded_apart);
   CHECK(ties > 0);
   CHECK(shipped_apart == 0);
-  CHECK(warp || unrounded_apart > 0);  // WARP rounds a tie up itself
+  CHECK(unrounded_apart > 0);
   const auto is_second_build = [&](const twattila::screen_space_shadows::Settings& with, const char* label) {
     const auto second = run_build({D3D_SHADER_MACRO{}}, D3DCOMPILE_SKIP_OPTIMIZATION | D3DCOMPILE_IEEE_STRICTNESS, DXGI_FORMAT_R8_UNORM, with);
     size_t occluded = 0;
@@ -802,16 +805,15 @@ static void TestContactShadows(const char* dumped_path) {
 #endif
 
 int main(int argc, char** argv) {
-  // The graphics card by default; UE_SSS_WARP=1: WARP (run.ps1 -Warp). Before R-620 the 5090 occluded 110 of the 218
-  // shadowed ground pixels (exact 0.5 ties stored as 127; R-620 writes the nearest code): 218 now, as WARP. UE_SSS_4K=1:
+  // Before R-620 the 5090 occluded 110 of the 218
+  // shadowed ground pixels (exact 0.5 ties stored as 127; R-620 writes the nearest code): 218 now. UE_SSS_4K=1:
   // 3840 x 2160, the sun lowered for ties (scratch\ab_1204\r620_gpu.ps1: none stored low; unrounded 106).
-  warp = std::getenv("UE_SSS_WARP") != nullptr;
   if (std::getenv("UE_SSS_4K") != nullptr) {
     WIDTH = 3840;
     HEIGHT = 2160;
     TOWARD_SUN = Normalize({0.f, 1.f, 0.25f});
   }
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   TestBend();
   if (WIDTH != 384) {

@@ -1,10 +1,10 @@
 # Bend's screen-space shadows and GT-VBGI on the Unreal games (tests.cpp) on the graphics card, a shared ticket of
-# tools/tw's GPU lock a run (-NoLock: the caller holds it; -Warp: WARP instead, for a PC without a card).
+# tools/tw's GPU lock a run (-NoLock: the caller holds it).
 # Once with Expeditions: Rome's embedded shaders (build\expeditionsrome.include)
 # and once with Tales of Arise's (build\talesofarise.include, with Bandai's dumped contact shadows: the main checkout's
 # bin\cmd_Decompiler-1.3.16\dump_shaders_tales_of_arise\0x95802ADA.ps_5_0.cso), each at 384 x 216 and at 3840 x 2160
 # (UE_SSS_4K, Bend's case). Build both addons (amd64) first. The test programs go to -Out (the agents' excluded test folder).
-param([string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ue_sss_gi', [switch]$Warp, [switch]$NoLock)
+param([string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ue_sss_gi', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ue_sss_gi'
@@ -25,17 +25,16 @@ foreach ($game in $games) {
 }
 $failed = $false
 . (Join-Path $repairRoot 'test\tw_run_on_card.ps1')
-if ($Warp) { $env:UE_SSS_WARP = '1' }
 try {
   foreach ($game in $games) {
     foreach ($size in '384 x 216', '3840 x 2160') {
       if ($size -eq '3840 x 2160') { $env:UE_SSS_4K = '1' } else { Remove-Item Env:\UE_SSS_4K -ErrorAction SilentlyContinue }
-      Write-Host "== $($game.Name) $size, $(if ($Warp) { 'WARP' } else { 'the card' })"
-      Invoke-OnCard (Join-Path $Out "ue_sss_gi_$($game.Name).exe") $game.Arguments -Minutes 2 -VramGb 2 -RamGb 3 -NoLock:($NoLock -or $Warp)
+      Write-Host "== $($game.Name) $size"
+      Invoke-OnCard (Join-Path $Out "ue_sss_gi_$($game.Name).exe") $game.Arguments -Minutes 2 -VramGb 2 -RamGb 3 -NoLock:$NoLock
       if ($LASTEXITCODE -ne 0) { $failed = $true }
     }
   }
 } finally {
-  Remove-Item Env:\UE_SSS_4K, Env:\UE_SSS_WARP -ErrorAction SilentlyContinue
+  Remove-Item Env:\UE_SSS_4K -ErrorAction SilentlyContinue
 }
 if ($failed) { throw 'UE screen-space shadows / GT-VBGI tests failed' }
