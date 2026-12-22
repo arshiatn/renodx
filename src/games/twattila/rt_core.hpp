@@ -1290,12 +1290,13 @@ struct Runtime {
     bool drawn_before_trace = false;
     uint32_t triangles = 0;
     bool placed_mesh = false;
-    // A buffer of its draw destroyed since: a later mesh's at the same address has this key too, so its next draw is captured
-    // again, over this one in the helper (ForgetGoneBuffers). The frame, or none (UINT64_MAX).
-    uint64_t gone_frame = UINT64_MAX;
+    // A buffer of its draw destroyed since (ForgetGoneBuffers): a later mesh's at the same address has this key too, so its next draw
+    // is captured again, over this one in the helper; `captured_again`: it was, for the next trace (Trace knows it anew then).
+    bool gone = false;
+    bool captured_again = false;
   };
   std::unordered_map<uint64_t, Known> known;
-  // The captured static and placed meshes' keys by each vertex and index buffer in them (no reference held: ForgetGoneBuffers).
+  // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
   std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
   bool scene_gone = false;   // the next trace's kept_frames is 1
@@ -1700,7 +1701,8 @@ inline void OnDestroyMeshBuffer(reshade::api::device*, reshade::api::resource re
   buffers_gone.store(true, std::memory_order_release);
 }
 
-// Before a look-up in runtime.known: the meshes of the buffers destroyed since the last one are no longer known. Under the lock.
+// Before a look-up in runtime.known or runtime.plants (no pointer into them held): the meshes of the buffers destroyed since the
+// last one are no longer known. Under the lock.
 inline void ForgetGoneBuffers() {
   if (!buffers_gone.load(std::memory_order_acquire)) return;
   std::vector<uint64_t> handles;
@@ -1713,11 +1715,13 @@ inline void ForgetGoneBuffers() {
     const auto buffer = runtime.mesh_buffers.find(handle);
     if (buffer == runtime.mesh_buffers.end()) continue;
     for (const uint64_t key : buffer->second) {
+      runtime.plants.erase(key);
       if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
-        known->second.gone_frame = runtime.frame;
+        known->second.gone = true;
+        known->second.captured_again = false;
       } else if (runtime.captured_keys.contains(key)) {
-        // Captured this frame: known once its trace took it (Trace), and gone then.
-        runtime.known[key] = {.frame = runtime.frame, .gone_frame = runtime.frame};
+        // Captured for the next trace: known once that took it (Trace), and gone then.
+        runtime.known[key] = {.frame = runtime.frame, .gone = true};
       }
     }
     runtime.mesh_buffers.erase(buffer);
@@ -2614,7 +2618,7 @@ void Capture(Context& command, const SceneShader& shader) {
         if (traced) {
           Count(CENSUS_SHORT_AMBIGUOUS);
         }
-      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && known->second.gone_frame == UINT64_MAX) {
+      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
@@ -2781,6 +2785,19 @@ void Capture(Context& command, const SceneShader& shader) {
   // here (the held depth view replaced after the game let it go) fires destroy_resource(_view) under runtime.mutex: no
   // destroy handler may take runtime.mutex.
   Runtime::Plant* plant = nullptr;  // under the lock
+  // What is kept by `kept_key` goes with the draw's buffers (ForgetGoneBuffers).
+  const auto note_buffers = [&](uint64_t kept_key) {
+    const auto note = [&](ID3D11Buffer* buffer) {
+      if (buffer != nullptr) {
+        runtime.mesh_buffers[reinterpret_cast<uintptr_t>(buffer)].insert(kept_key);
+      }
+    };
+    for (UINT slot = 0; slot < identity_slots; ++slot) {
+      note(input.vertex_buffers[slot]);
+    }
+    note(index_buffer);
+    std::ranges::for_each(constant_buffers, note);
+  };
   const std::unique_lock lock(runtime.mutex);
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
@@ -2809,11 +2826,16 @@ void Capture(Context& command, const SceneShader& shader) {
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
+    ForgetGoneBuffers();
     if (cut_out_texture_asked) {
       cut_out = CutOutTexture(read_mask_resource());
     }
     if (placed && !shader.upright_rows_shader.empty()) {
-      plant = &runtime.plants[key];
+      const auto [entry, added] = runtime.plants.try_emplace(key);
+      plant = &entry->second;
+      if (added) {
+        note_buffers(key);
+      }
       plant->used_frame = runtime.frame;
       if (plant->staging && runtime.frame >= plant->copied_frame + 2 && runtime.plant_reads < MAX_PLANT_READS) {
         D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -2911,9 +2933,8 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced && dynamic) {
       Count(CENSUS_DYNAMIC);
     }
-    ForgetGoneBuffers();
     // A dynamic draw is never a known mesh: not looked up.
-    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && known->second.gone_frame == UINT64_MAX) {
+    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
       if (traced) {
         Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
       }
@@ -3908,13 +3929,9 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   runtime.captured_keys.insert(key);
   if (!dynamic) {
-    for (UINT slot = 0; slot < identity_slots; ++slot) {
-      if (input.vertex_buffers[slot] != nullptr) {
-        runtime.mesh_buffers[reinterpret_cast<uintptr_t>(input.vertex_buffers[slot])].insert(key);
-      }
-    }
-    if (index_buffer != nullptr) {
-      runtime.mesh_buffers[reinterpret_cast<uintptr_t>(index_buffer)].insert(key);
+    note_buffers(key);
+    if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+      known->second.captured_again = known->second.gone;
     }
   }
   if (traced && cascade_draw) {
@@ -4821,9 +4838,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (const auto& capture : runtime.captures) {
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
         Runtime::Known& seen = runtime.known[capture.key];
-        // Captured again over a gone one: known anew. Gone within this frame: before or after its capture isn't known, so
-        // its next draw is captured once more.
-        if (seen.gone_frame != UINT64_MAX && seen.gone_frame != runtime.frame) {
+        // Captured again over a gone one: known anew. Gone after its capture: its next draw is captured again.
+        if (seen.gone && seen.captured_again) {
           seen = {};
         }
         seen.frame = runtime.frame;
@@ -5828,7 +5844,6 @@ inline void Update(const Settings& settings) {
     runtime.path_frames = 0;
     runtime.path_ambient_on = false;
     runtime.known.clear();
-    runtime.mesh_buffers.clear();
     runtime.short_keys.clear();
     for (auto& [set_key, mesh] : runtime.cluster_meshes) mesh.sent = false;
     if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
@@ -6284,7 +6299,6 @@ inline void Update(const Settings& settings) {
     }
   } else if (kept_forgotten) {
     runtime.known.clear();
-    runtime.mesh_buffers.clear();
     runtime.short_keys.clear();
     runtime.scene_gone = true;
   }

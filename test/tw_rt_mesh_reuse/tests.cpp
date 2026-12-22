@@ -12,6 +12,7 @@
 // - R7 a known mesh drawn, destroyed and another one drawn in one frame: captured in it, R8 known two frames later.
 // - R9 CONTROL: a buffer of no mesh destroyed, and a known mesh's draws: no capture. R10 without draws the list of ends is
 //   empty after a present. R11 a known mesh's buffer let go by the game really ends (nobody else holds it): its address is free.
+// - R12 another object's constant buffer at a known one's address: captured, R13 then known.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -115,6 +116,7 @@ int main() {
     return buffer;
   };
   const auto camera_constants = buffer_of(D3D11_BIND_CONSTANT_BUFFER);
+  const auto object_constants = buffer_of(D3D11_BIND_CONSTANT_BUFFER);  // b1 to b4 are in a mesh's key, the camera's b0 is not
   constexpr UINT WIDTH = 64;
   constexpr UINT HEIGHT = 32;
   ComPtr<ID3D11Texture2D> depth_texture;
@@ -175,6 +177,7 @@ int main() {
     constexpr UINT OFFSET = 0;
     context->OMSetRenderTargets(0, nullptr, depth.Get());
     context->VSSetConstantBuffers(0, 1, camera_constants.GetAddressOf());
+    context->VSSetConstantBuffers(1, 1, object_constants.GetAddressOf());
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
     context->IASetInputLayout(layout.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -251,6 +254,18 @@ int main() {
   REQUIRE(trace());
   present();
   Judge("R8", draw(second, indices), 0, "two frames later");
+  REQUIRE(trace());
+
+  present();
+  replace(object_constants);
+  Judge("R12", draw(second, indices), 1, "another object's constants at the known one's buffer");
+  REQUIRE(trace());
+  present();
+  Judge("R13", draw(second, indices), 0, "it again");
+  REQUIRE(trace());
+  present();
+  draw(vertices, indices);
+  draw(second, indices);
   REQUIRE(trace());
 
   present();
