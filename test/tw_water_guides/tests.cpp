@@ -46,7 +46,8 @@
 //    added before the bend, the temps and o1's last write apart, the disassembly is the game's line for line; the four that
 //    bend nothing are refused.
 // B20 a frame without a water draw and without a rope draw: the late pass does not run, and its run would change no byte; a
-//    water draw (under Water Only too, which keeps no bed) or a rope draw alone brings it.
+//    water draw (under Water Only too, which keeps no bed) or a rope draw alone brings it. B21 at DLSS 50 % the bed's three
+//    guides are kept over the render size alone (B11 judges what is read there).
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -2231,8 +2232,26 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     surface = {};
   }
 
-  // B11: below 100 %.
+  // B11: below 100 %. B21: after a frame at 100 %.
+  frame({.settings = settings});
+  const Guides whole = sun_guides;
   frame({.settings = settings, .scaled = true});
+  {
+    const auto& kept = runtime.objects.water_bed.textures;
+    const auto diffuse = Read<uint32_t>(kept[1].texture.Get());
+    const auto specular = Read<uint32_t>(kept[2].texture.Get());
+    const auto rough = Read<uint8_t>(kept[3].texture.Get());
+    size_t wrong = 0;
+    size_t told_apart = 0;
+    for (size_t at = 0; at < diffuse.size(); ++at) {
+      const bool rendered = at % W < W / 2 && at / W < H / 2;
+      const Guides& expected = rendered ? sun_guides : whole;
+      wrong += (diffuse[at] == expected.diffuse[at] && specular[at] == expected.specular[at] && rough[at] == expected.roughness[at]) ? 0 : 1;
+      told_apart += (!rendered && whole.diffuse[at] != sun_guides.diffuse[at]) ? 1 : 0;
+    }
+    Bar(wrong == 0 && told_apart > 100000, false,
+        std::format("B21 the bed's guides kept over the render size alone: {} pixels wrong, {} outside it tell the frames apart", wrong, told_apart));
+  }
   report("B11 DLSS 50 %", judge(read_guides(), {.scene = &half_scene}), finite_hits() > 10000, std::format("hit distances finite at {} pixels", finite_hits()), false);
   {
     // The refraction as it is drawn below 100 %: its whole texture holds the view. Alpha 1 in the view's left half, 0 in the right.

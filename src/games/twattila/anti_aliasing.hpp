@@ -3370,7 +3370,13 @@ inline void KeepWaterBed(ID3D11DeviceContext* native, UINT depth_slot, UINT refr
           return;
         }
       }
-      native->CopyResource(kept.texture.Get(), source.Get());
+      if (index == 0) {
+        native->CopyResource(kept.texture.Get(), source.Get());  // D3D11 copies depth formats only whole
+      } else {
+        const D3D11_BOX rendered = {
+            .right = std::min(runtime.render_width, desc.Width), .bottom = std::min(runtime.render_height, desc.Height), .back = 1};
+        native->CopySubresourceRegion(kept.texture.Get(), 0, 0, 0, 0, source.Get(), 0, &rendered);
+      }
     }
     if (!keep_constants(lighting_slot, &bed.lighting)) return;
     native->PSGetShaderResources(refraction_slot, 1, runtime.water_refraction.ReleaseAndGetAddressOf());
