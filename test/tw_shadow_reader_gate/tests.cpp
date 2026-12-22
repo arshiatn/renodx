@@ -1,8 +1,13 @@
-// W7 (d_g1_forward_shadow_1218.md rev 2.1, M-A): rt_scene's shadow reader binds with ReShade's command list mocked, on
-// WARP (bindings only). Every draw runs the registration InstallShadowReaders made for its pixel shader (its draw-indexed
-// callback, invoked as command_action's RunCallbacks invokes one): Attila 64's G1 readers (FORWARD_SHADOW_READERS,
-// installed with main_view_only as addon.cpp does) take t49 / t50 / b9 in the main view alone; a registration without the
-// flag (the particles' PARTICLE_SHADOW_READERS, the other add-ons' SHADOW_READER_SHADERS) binds as before.
+// W7 (d_g1_forward_shadow_1218.md rev 2.1, M-A): rt_scene's shadow reader binds with ReShade's command list mocked
+// (bindings only, nothing drawn). Every draw runs the registration InstallShadowReaders made for its pixel shader (its
+// draw-indexed callback, invoked as command_action's RunCallbacks invokes one): Attila 64's G1 readers (installed with
+// main_view_only by forward_shadows::Install, as addon.cpp does) take t49 / t50 / b9 in the main view alone; a
+// registration without the flag (the particles' PARTICLE_SHADOW_READERS, the other add-ons' SHADOW_READER_SHADERS) binds
+// as before.
+// 0. Which rows have one (R-2041 step 5): the 2 battle waters and the campaign's 9 seas; none of a unit, a leaf, a battle
+//    sea, the campaign's lake or a river, nor the two rows that are not sun-lit. RENODX_TW_FORWARD_SHADOWS=all: every
+//    sun-lit row of the census; =0: the four of before, 82C6EE8B none. The test runs once for each value (run.ps1). Must
+//    fail: a list that holds the unit, one that lacks 370647E9 (run.ps1 -Fault).
 // 1. A G1 draw in the main viewport (the render size): t49 the occlusion, t50 the tint, b9 the lights.
 // 2. A G1 draw outside it (Particle Resolution Half's viewport; after the tone mapper): t49, t50, b9 null.
 //    Must fail: the same draw on a reader registered without the flag (the form before S4) gets the occlusion view.
@@ -18,8 +23,10 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <string_view>
 
 #include "../tw_device.hpp"
+#include "src/games/twattila/forward_shadows.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -34,7 +41,13 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*)
 
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
-constexpr uint32_t G1_READER = core::FORWARD_SHADOW_READERS[0];
+// Their hashes here, not from the lists under test.
+constexpr uint32_t G1_READER = 0xC9FBACCB;
+constexpr std::array<uint32_t, 2> BATTLE_READERS = {0xC9FBACCB, 0x2E9F5935};
+constexpr std::array<uint32_t, 9> SEA_READERS = {0x05A111E1, 0x82C6EE8B, 0x875E02F2, 0xA8168F0C, 0xF16834C6,
+                                                 0xE928D4B8, 0x370647E9, 0x450F6992, 0xA140EFBA};
+// A unit, a leaf (OIT), a battle sea, the campaign's lake and its three rivers.
+constexpr std::array<uint32_t, 7> UNBOUND_ROWS = {0x111335DF, 0x6FB93650, 0x2BD86A89, 0x197D701E, 0x179AFACB, 0x1B25BD46, 0x8A7CEE80};
 constexpr uint32_t PARTICLE_READER = core::PARTICLE_SHADOW_READERS[0];
 // [OURS] The controls' readers, no game's: every registration of a hash runs on its draw (command_action's RunCallbacks),
 // so a G1 or particle hash cannot also carry the other form (its draw would run both). One registered without the flag
@@ -55,8 +68,7 @@ static ComPtr<ID3D11ShaderResourceView> View(ID3D11Device* device) {
 int main() {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  // WARP: the test reads bindings back, it draws nothing.
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                     nullptr, &immediate)));
   mock::Device game_device;
   game_device.native = device;
@@ -90,7 +102,7 @@ int main() {
   twattila::frame_history::render_height.store(HEIGHT);
 
   // As addon.cpp installs them (Attila 64), with the two controls.
-  core::InstallShadowReaders(core::FORWARD_SHADOW_READERS, true);
+  twattila::forward_shadows::Install();
   core::InstallShadowReaders(core::PARTICLE_SHADOW_READERS);
   core::InstallShadowReaders(UNGATED_CONTROL);
   core::InstallShadowReaders(GATED_CONTROL, true);
@@ -135,6 +147,44 @@ int main() {
     return bound;
   };
   const auto ran_once = [](const Bound& bound) { return bound.registrations == 1 && !bound.bypass; };
+
+  // 0. The rows with a registration, by the switch.
+  {
+    std::array<char, 8> value = {};
+    GetEnvironmentVariableA("RENODX_TW_FORWARD_SHADOWS", value.data(), static_cast<DWORD>(value.size()));
+    const std::string_view arm(value.data());
+    const auto taken = [&](uint32_t hash) {
+      const Bound main_view = draw(hash, WIDTH, HEIGHT);
+      const Bound half = draw(hash, WIDTH / 2, HEIGHT / 2);
+      twattila::frame_history::tonemapped.store(true);
+      const Bound after_tonemap = draw(hash, WIDTH, HEIGHT);
+      twattila::frame_history::tonemapped.store(false);
+      return ran_once(main_view) && main_view.occlusion == occlusion.Get() && main_view.tint == tint.Get() && ran_once(half)
+             && half.occlusion == nullptr && ran_once(after_tonemap) && after_tonemap.occlusion == nullptr;
+    };
+    const auto untouched = [&](uint32_t hash) {
+      const Bound bound = draw(hash, WIDTH, HEIGHT);
+      return bound.registrations == 0 && bound.occlusion == game_view.Get();
+    };
+    for (const uint32_t hash : BATTLE_READERS) CHECK(taken(hash));
+    for (const uint32_t hash : SEA_READERS) {
+      const bool wanted = arm != "0" || hash == 0x05A111E1 || hash == 0x450F6992;
+      if (!(wanted ? taken(hash) : untouched(hash))) {
+        std::printf("FAIL: campaign sea %08X is %s\n", hash, wanted ? "not bound in the main view alone" : "bound");
+        return 1;
+      }
+    }
+    for (const uint32_t hash : UNBOUND_ROWS) {
+      if (!(arm == "all" ? taken(hash) : untouched(hash))) {
+        std::printf("FAIL: %08X is %s\n", hash, arm == "all" ? "not bound in the main view alone" : "bound");
+        return 1;
+      }
+    }
+    uint32_t bound_rows = 0;
+    for (const auto& row : twattila::forward_census::FORWARD_ROWS) bound_rows += untouched(row.hash) ? 0 : 1;
+    CHECK(bound_rows == (arm == "all" ? 2039u : arm == "0" ? 4u : 11u));
+    std::printf("0 switch '%s': %u rows of the census take t49, in the main view alone\n", value.data(), bound_rows);
+  }
 
   // 1. The main viewport.
   const Bound main_view = draw(G1_READER, WIDTH, HEIGHT);
