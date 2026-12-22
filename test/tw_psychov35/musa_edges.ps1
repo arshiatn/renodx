@@ -62,12 +62,13 @@ $ErrorActionPreference = 'Stop'
 $lastRun = Join-Path $testBuild 'last_run.txt'
 Remove-Item -LiteralPath $lastRun -ErrorAction SilentlyContinue
 $exitCodes = @()
+'tw_psychov35 musa_edges: expected 0.2 min on the card, each of its two runs stopped after 60 s'
 $record = if ($env:RENODX_TW_TEST_STEP -ne 'build') { Enter-CardTicket 'tw_psychov35 musa_edges' 1 2 -NoLock:$NoLock }
 try {
   foreach ($arm in @('m1', 'm0')) {
     "=== $arm (part 9a's CONTROL column = Musa's copy, human_gamut_conditioning $(if ($arm -eq 'm1') { 'true' } else { 'false' }))" |
         ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
-    Invoke-OnCard (Join-Path $testBuild 'psychov35_edges.exe') @((Join-Path $testBuild $arm), (Join-Path $testBuild 'ours'), '--edges') -RamGb 2 -NoLock |
+    Invoke-OnCard (Join-Path $testBuild 'psychov35_edges.exe') @((Join-Path $testBuild $arm), (Join-Path $testBuild 'ours'), '--edges') -Minutes 1 -RamGb 2 -NoLock |
         ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
     $exitCodes += "$arm $LASTEXITCODE"
   }

@@ -44,8 +44,9 @@ if (-not $Only) {
 }
 $built = $env:RENODX_TW_TEST_STEP -eq 'build'
 $record = if (-not $built) { Enter-CardTicket 'tw_ao_denoise and its mutants' 3 7 -NoLock:$NoLock }
+"tw_ao_denoise: expected $(if ($Only) { 1 } else { 3 }) min on the card, the test stopped after 180 s, each wrong arm after mutants.py's limit"
 try {
-  Invoke-OnCard $exe $exeArguments -NoLock
+  Invoke-OnCard $exe $exeArguments -Minutes 3 -NoLock
   if ($LASTEXITCODE -ne 0) { throw "AO denoise test failed ($LASTEXITCODE)" }
   if (-not $Only -and -not $built) {
     & python -I -B @mutants --step run

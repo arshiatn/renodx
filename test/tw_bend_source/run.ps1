@@ -25,5 +25,6 @@ Set-Location -LiteralPath $testBuild
 $ErrorActionPreference = 'Continue'
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:bend_source.exe /link d3d11.lib d3dcompiler.lib dxguid.lib dxgi.lib 2>&1 | ForEach-Object { "$_" }
 if ($LASTEXITCODE -ne 0) { throw 'Bend source test compile failed' }
-Invoke-OnCard (Join-Path $testBuild 'bend_source.exe') @($repairRoot, $header) -VramGb 2 -RamGb 2 -NoLock:$NoLock
+'tw_bend_source: expected 0.1 min on the card, stopped after 60 s'
+Invoke-OnCard (Join-Path $testBuild 'bend_source.exe') @($repairRoot, $header) -Minutes 1 -VramGb 2 -RamGb 2 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw "Bend source test failed (exit $LASTEXITCODE)" }

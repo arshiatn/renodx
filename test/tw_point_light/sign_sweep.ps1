@@ -21,5 +21,6 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'sign sweep compile failed' }
 $lastRun = Join-Path $testBuild 'sign_sweep_last.txt'
 Remove-Item -LiteralPath $lastRun -ErrorAction SilentlyContinue
-Invoke-OnCard (Join-Path $testBuild 'sign_sweep.exe') @($repairRoot, $Bin) -NoLock:$NoLock | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
+'tw_point_light sign_sweep: expected 0.1 min on the card, stopped after 60 s'
+Invoke-OnCard (Join-Path $testBuild 'sign_sweep.exe') @($repairRoot, $Bin) -Minutes 1 -NoLock:$NoLock | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
 if ($LASTEXITCODE -ne 0) { throw 'sign sweep failed' }
