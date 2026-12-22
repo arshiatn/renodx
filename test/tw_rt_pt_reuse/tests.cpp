@@ -125,7 +125,7 @@ class ReuseTest {
       WalkPlays(Walk("walk_steady", 0.023, 0.));
     }
     if (part_ == "horse_steady") {
-      WalkPlays(Walk("horse_steady", 0.1, 0.));
+      WalkPlays(Walk("horse_steady", 0.1, 0.), {24, 36, 48}, STEADY_STARTS);
     }
     // Which of the two motions takes the base's light: the camera's or the box's.
     if (part_ == "one_motion") {
@@ -165,16 +165,16 @@ class ReuseTest {
       PairsFresh();
     }
     if (part_ == "pair_walk") {
-      PairsWalk(Walk("walk", 0.023));
+      PairsWalk(Walk("walk", 0.023), ArmsAndTwoMore());
     }
     if (part_ == "pair_horse") {
-      PairsWalk(Walk("horse", 0.1));
+      PairsWalk(Walk("horse", 0.1), ArmsAndTwoMore());
     }
     if (part_ == "pair_walk_steady") {
-      PairsWalk(Walk("walk_steady", 0.023, 0.));
+      PairsWalk(Walk("walk_steady", 0.023, 0.), ArmsAndTwoMore());
     }
     if (part_ == "pair_horse_steady") {
-      PairsWalk(Walk("horse_steady", 0.1, 0.));
+      PairsWalk(Walk("horse_steady", 0.1, 0.), {Pair(1), Pair(3)}, STEADY_STARTS);
     }
   }
 
@@ -287,6 +287,9 @@ class ReuseTest {
   // The walking body: frames 24, 36 and 48 of each start, against their own truths. 64 starts leave bar M's margin over 3 % in all
   // but 9 to 12 tiles, 128 under it in 12 or more.
   static constexpr uint32_t WALK_STARTS = 128;
+  // The bar has to see ground within 1 m of the horse that is 6 % too dark: 3.8 % of the truth's light there, on 154 to 202 pixels.
+  // ((5 + 3) x the spread of a start's difference / that)^2 = 363 starts at most (pair1, frame 36): 5 = the bar's errors, 3 in hand.
+  static constexpr uint32_t STEADY_STARTS = 384;
   void WalkPlays(const View& view, const std::vector<uint32_t>& judged = {24, 36, 48}, uint32_t starts = WALK_STARTS) {
     Plays plays(&crew_, view.name);
     for (const uint32_t frame : judged) {
@@ -630,16 +633,19 @@ class ReuseTest {
   }
   // P-10: bar M. The moves' shadow rays among last frame's things, and the temporal pass without its shadow test, change nothing the
   // bar sees in this room (at most 1.2 % on the face that trails): printed, no controls. Those are reuse_judge.py's own cases and `unshadowed`.
-  void PairsWalk(const View& view) {
-    Plays plays(&crew_, part_);
-    bool ran = true;
+  static std::vector<Form> ArmsAndTwoMore() {
     std::vector<Form> forms = {Pair(1), Pair(3)};
     forms.push_back(Named(Pair(1), "pair1_last_scene"));
     forms.back().move_in_last_scene = true;
     forms.push_back(Named(Pair(1), "pair1_untested"));
     forms.back().temporal_shadow_test = false;
+    return forms;
+  }
+  void PairsWalk(const View& view, const std::vector<Form>& forms, uint32_t starts = WALK_STARTS) {
+    Plays plays(&crew_, part_);
+    bool ran = true;
     for (const Form& form : forms) {
-      ran = ran && plays.Frames(view, form, 0, StartsFrom(0, WALK_STARTS), 24, 12, 3, true);
+      ran = ran && plays.Frames(view, form, 0, StartsFrom(0, starts), 24, 12, 3, true);
       for (const uint32_t frame : {24u, 36u, 48u}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, form.name));
     }
     Ended(ran, "P-10: the plays");
