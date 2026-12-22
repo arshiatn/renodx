@@ -5750,9 +5750,11 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
-  dlaa_bridge::bridge.nrd_ambient = nrd && settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
+  // Only while the rays run: without them the game's own AO is in the target, and its blurs are its own.
+  const bool ambient_cleaned = settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0 && internal::TracedLately();
+  dlaa_bridge::bridge.nrd_ambient = nrd && ambient_cleaned;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  dlaa_bridge::bridge.ambient_half = settings.ambient_occlusion && settings.ambient_half && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
+  dlaa_bridge::bridge.ambient_half = settings.ambient_half && ambient_cleaned;
 #endif
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;

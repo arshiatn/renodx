@@ -414,13 +414,21 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The rays' AO on the marched reflections' environment alone, not on what a reflection met [NV: RTXPT 1.9.0
   // IntroSample/DeferredLightingCombine.hlsl:82-87]: at t46, as the specular occlusion (ssr00, ssr01: its environment dimmed, the pass's
-  // own AO left out; the Shader Model 4 builds don't read it). The rays' reflections take none already.
-  if (auto* native = internal::NativeContext(cmd_list); native != nullptr && !reflected && frame_history::MainViewport(native)) {
+  // own AO left out; the Shader Model 4 builds don't read it). The rays' reflections take none already. The main view's pass, at the
+  // scene's size or at half of it (its g_buffers_scale).
+  if (auto* native = internal::NativeContext(cmd_list); native != nullptr && !reflected) {
+    D3D11_VIEWPORT viewport = {};
+    UINT viewport_count = 1;
+    native->RSGetViewports(&viewport_count, &viewport);
+    const bool half_size = viewport_count != 0 && !frame_history::tonemapped.load(std::memory_order_relaxed)
+                           && std::abs((viewport.Width * 2.f) - static_cast<float>(frame_history::render_width.load(std::memory_order_relaxed))) <= 2.f
+                           && std::abs((viewport.Height * 2.f) - static_cast<float>(frame_history::render_height.load(std::memory_order_relaxed))) <= 2.f;
     auto& runtime = internal::runtime;
     const std::shared_lock lock(runtime.mutex);
     ComPtr<ID3D11ShaderResourceView> specular_occlusion;
     native->PSGetShaderResources(46, 1, specular_occlusion.GetAddressOf());
-    if (runtime.settings.ambient_indirect_alone && runtime.ambient_frame == runtime.frame && !specular_occlusion) {
+    if ((half_size || frame_history::MainViewport(native)) && runtime.settings.ambient_indirect_alone && runtime.ambient_frame == runtime.frame
+        && !specular_occlusion) {
       ID3D11ShaderResourceView* const ambient = internal::TracedAmbient();
       native->PSSetShaderResources(46, 1, &ambient);
     }

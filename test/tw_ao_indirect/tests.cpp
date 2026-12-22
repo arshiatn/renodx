@@ -11,7 +11,8 @@
 //   traced AO at t46; R2 every other cell: nothing there; R3 with the specular occlusion traced: that at t46, not the AO; R4
 //   nothing at t46 after the pass.
 // - B1 AmbientDenoisedElsewhere (the game's blurs left out) exactly with Ray Reconstruction, with NRD that ran, and at Half
-//   Resolution that ran, over Rate x Denoiser x the helper's word; never with the row off.
+//   Resolution that ran, over Rate x Denoiser x the helper's word; never with the row off. B2 at Half Resolution or
+//   with NRD, without rays (no trace this frame or the last): the blurs stay.
 // tests.exe <the game's dumped csos folder>. -DTEST_OLD_CODE: over a source tree from before the fix (T1, R1 and B1's Half
 // cells must fail there).
 #include <windows.h>
@@ -211,6 +212,7 @@ int main(int argc, char** argv) {
     bool main_view = true;
     bool row = true;
     bool specular = false;
+    bool half_size = false;
   };
   const auto begin = [&](const Cell& cell) {
     core::Settings settings = {.sun_shadows = true, .ambient_occlusion = cell.row};
@@ -229,7 +231,8 @@ int main(int argc, char** argv) {
     return static_cast<bool>(runtime.objects.device);
   };
   const auto view_of = [&](const Cell& cell) {
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(cell.main_view ? WIDTH : 1024), .Height = static_cast<float>(cell.main_view ? HEIGHT : 1024), .MaxDepth = 1.f};
+    const UINT part = (cell.half_size ? 2 : 1);
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(cell.main_view ? WIDTH / part : 1024), .Height = static_cast<float>(cell.main_view ? HEIGHT / part : 1024), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
   };
   const std::array<Cell, 5> cells = {{
@@ -290,8 +293,9 @@ int main(int argc, char** argv) {
   }
 
   // The reflection pass.
-  const std::array<Cell, 6> passes = {{
+  const std::array<Cell, 7> passes = {{
       {.name = "NVIDIA's"},
+      {.name = "NVIDIA's, the pass at half size", .half_size = true},
       {.name = "Game's Look", .nvidia = false},
       {.name = "no rays' AO in the target this frame", .ambient_in = false},
       {.name = "another view", .main_view = false},
@@ -316,7 +320,7 @@ int main(int argc, char** argv) {
     core::OnReflectionDrawn(&cmd_list);
     ComPtr<ID3D11ShaderResourceView> after;
     context->PSGetShaderResources(46, 1, &after);
-    if (&cell == &passes.front()) {
+    if (&cell == &passes.front() || cell.half_size) {
       Judge(bound == traced_ao.srv, std::format("R1 {}: the traced AO at t46", cell.name));
     } else if (cell.specular) {
       Judge(bound == traced_specular.srv, std::format("R3 {}: that at t46", cell.name));
@@ -342,6 +346,10 @@ int main(int argc, char** argv) {
             core::Settings settings = {.sun_shadows = true, .ambient_occlusion = row};
             settings.ambient_half = half;
             settings.nrd = nrd;
+            {
+              const std::unique_lock lock(runtime.mutex);
+              runtime.traced_frame = runtime.frame;
+            }
             core::Update(settings);
             const bool expected = reconstructing || (row && !off && (half || nrd));
             const bool passed = twattila::dlaa_bridge::AmbientDenoisedElsewhere() == expected;
@@ -356,6 +364,19 @@ int main(int argc, char** argv) {
     }
   }
   bridge.reconstructing = false;
+  shared.rt_nrd_off = 0;
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.traced_frame = UINT64_MAX;
+  }
+  core::Settings no_rays = {.sun_shadows = true, .ambient_occlusion = true};
+  no_rays.ambient_half = true;
+  core::Update(no_rays);
+  Judge(!twattila::dlaa_bridge::AmbientDenoisedElsewhere(), "B2 Half Resolution without rays: the game's blurs stay");
+  no_rays.ambient_half = false;
+  no_rays.nrd = true;
+  core::Update(no_rays);
+  Judge(!twattila::dlaa_bridge::AmbientDenoisedElsewhere(), "B2 NRD without rays: the game's blurs stay");
   bridge.shared = nullptr;
   Judge(wrong == 0, std::format("B1 the game's blurs left out: {} of {} cells off the rule ({} of them Half Resolution alone)", wrong, judged, half_wrong));
   std::printf(failures == 0 ? "AO INDIRECT PASS\n" : "AO INDIRECT: %d FAILED\n", failures);
