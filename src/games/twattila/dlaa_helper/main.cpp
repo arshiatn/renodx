@@ -955,7 +955,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #if defined(RENODX_RECORDER)
   // The bridge recorder (the recorder build; rt_d3d12.hpp SaveRecordingState): with RENODX_TW_RECORD=<folder> (relative: the
   // helper's) set when the game starts, a recording starts at the trace of frame RENODX_TW_RECORD_AT (or the first after it)
-  // or at the first after renodx_record_now appears next to the helper (looked for every 30 traces, then deleted): the
+  // or at the first after renodx_record_now appears next to the helper (looked for at every trace, then deleted; a number in
+  // it: the first frame, the add-on's one trigger, test_hooks.hpp's key "record"): the
   // snapshot, then the requests of RENODX_TW_RECORD_FRAMES frames (2) into <folder>\frame_<frame> (with
   // RENODX_TW_RECORD_HISTORIES=1 the last frame's histories too).
   const std::filesystem::path record_folder = [&] {
@@ -1008,9 +1009,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return;
       }
       // The marker stays until a recording starts or is refused (a helper started again finds it too).
-      if (++recorder.traces % 30 == 0 && recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        recorder.at = frame;
-        say(std::format("[TW recorder] renodx_record_now found at frame {}.", frame));
+      ++recorder.traces;
+      if (recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        uint32_t named = 0;
+        std::ifstream(record_marker) >> named;
+        recorder.at = std::max(frame, named);
+        say(std::format("[TW recorder] renodx_record_now found at frame {}: from frame {} on.", frame, recorder.at));
       }
       if (recorder.at == UINT32_MAX || frame < recorder.at) return;
       std::string why;

@@ -27,13 +27,17 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "./anti_aliasing.hpp"
+#include "./compute_bindings.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
+#include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
 #include "./torch_di.hpp"
 
 namespace twattila::torch_di_host {
+
+using Microsoft::WRL::ComPtr;
 
 namespace internal {
 static torch_di::State state;
@@ -103,6 +107,58 @@ inline bool Ask(uint64_t frame) {
       return false;
   }
   return false;
+}
+
+// Host::record_surface (a recording's, tests only): the light surface as the light draws' pack writes it (torch_di.hpp), at
+// the trace, so every recorded trace has it: with the row off, by day, without a torch in view. With the row on the light
+// draws write the same texture again before the DI request.
+inline void RecordSurface(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) {
+  struct Objects {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11ComputeShader> pack;
+    ComPtr<ID3D11Buffer> constants;
+    bool said = false;
+  };
+  static Objects objects;
+  const auto& surface = dlaa_bridge::bridge.rt_light_surface;
+  if (surface.uav == nullptr) return;
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (objects.device != device) {
+    objects = {.device = device};
+    constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (FAILED(device->CreateComputeShader(__rt_light_surface.data(), __rt_light_surface.size(), nullptr, objects.pack.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&CONSTANTS, nullptr, objects.constants.GetAddressOf()))) {
+      objects.pack.Reset();
+    }
+  }
+  const auto channels = anti_aliasing::TraceGbuffer(depth);
+  ComPtr<ID3D11Resource> depth_stencil;
+  depth->GetResource(depth_stencil.GetAddressOf());
+  constexpr D3D11_SHADER_RESOURCE_VIEW_DESC STENCIL_VIEW = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                            .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
+  ComPtr<ID3D11ShaderResourceView> stencil;
+  if (objects.pack == nullptr || channels[0] == nullptr || channels[1] == nullptr || channels[2] == nullptr
+      || FAILED(device->CreateShaderResourceView(depth_stencil.Get(), &STENCIL_VIEW, stencil.GetAddressOf()))) {
+    if (!std::exchange(objects.said, true)) {
+      renodx::utils::log::w("[Total War] Ray tracing: a recorded trace has no light surface (no shader, no kept G-buffer of its depth, or no stencil view; "
+                            "logged once).");
+    }
+    return;
+  }
+  dlaa_bridge::BeforeSharedWrites(native);
+  const auto render_size = rt_scene::TW_HOST.render_size();
+  const std::array<uint32_t, 4> rect = {render_size[0], render_size[1], 0u, 0u};
+  native->UpdateSubresource(objects.constants.Get(), 0, nullptr, rect.data(), 0, 0);
+  const PredicateOff predicate_off(native);
+  const OutputsOff outputs_off(native);
+  const ComputeBindings<4, 1> game(native);
+  const std::array<ID3D11ShaderResourceView*, 4> inputs = {channels[0].Get(), channels[1].Get(), channels[2].Get(), stencil.Get()};
+  native->CSSetShader(objects.pack.Get(), nullptr, 0);
+  native->CSSetConstantBuffers(0, 1, objects.constants.GetAddressOf());
+  native->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+  native->CSSetUnorderedAccessViews(0, 1, surface.uav.GetAddressOf(), nullptr);
+  native->Dispatch((render_size[0] + 7) / 8, (render_size[1] + 7) / 8, 1);
 }
 
 // The game's device is going away: the objects made on it go with it (another API's or device's end, a start-up capability

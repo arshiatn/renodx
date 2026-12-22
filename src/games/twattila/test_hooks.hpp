@@ -27,6 +27,8 @@
 #include "../../utils/mutex.hpp"
 #include "../../utils/settings.hpp"
 #include "./device_end.hpp"
+#include "./dlaa_bridge.hpp"
+#include "./pass_dump.hpp"
 // RENODX_TW_PROFILE's action: Record Ray Tracing Profile, unless the add-on (one without the Total War ray-tracing
 // scene) defines its own before including this.
 #ifndef RENODX_TEST_HOOKS_PROFILE
@@ -42,7 +44,9 @@
 // button's label as the key presses it (every button with that label: several pages have a Reset), "<group>/<label>"
 // only that group's (page-presets/Reset); the key "shot" takes a screenshot, the key "trace" writes renodx_trace_now
 // next to the exe (the frame traces' on-demand marker), the key "pass_dump" writes its value ("<frames>[ <label>]") into
-// renodx_pass_dump_now next to the exe (pass_dump.hpp's trigger: a temp file renamed), the key "memory" logs the address space (free, the largest free
+// renodx_pass_dump_now next to the exe (pass_dump.hpp's trigger: a temp file renamed), the key "record" (its value the
+// same words) starts the helper's recording, the pass dump, the light records' log and the frame trace at one ray tracing
+// frame, RECORD_LEAD ahead, by their markers with its number (each only where its own switch is set), the key "memory" logs the address space (free, the largest free
 // block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a function returning text) before including
 // this, its own reservations (Attila: the constant buffer ring's).
 // RENODX_TW_SET_FILE=<path>: the same entries from a file, one "<seconds>:<key>=<value>;" per line in time order, without
@@ -195,16 +199,36 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     } else if (key == "trace") {
       std::ofstream(exe_folder / L"renodx_trace_now", std::ios::binary | std::ios::trunc);
       renodx::utils::log::i(std::format("{} Test: renodx_trace_now written.", log_name));
-    } else if (key == "pass_dump") {
-      // pass_dump.hpp reads the marker every 30 presents, maybe while this writes it: a temp file renamed over it.
-      std::error_code error;
-      const bool replaced = std::filesystem::exists(exe_folder / L"renodx_pass_dump_now", error);
-      std::ofstream(exe_folder / L"renodx_pass_dump_now.tmp", std::ios::binary | std::ios::trunc) << value;
-      std::filesystem::rename(exe_folder / L"renodx_pass_dump_now.tmp", exe_folder / L"renodx_pass_dump_now", error);
-      if (error) {
-        renodx::utils::log::w(std::format("{} Test: renodx_pass_dump_now could not be written ({}).", log_name, error.message()));
+    } else if (key == "pass_dump" || key == "record") {
+      // A marker's reader may look while this writes it: a temp file renamed over it.
+      const auto mark = [&](const std::filesystem::path& folder, const std::string& name, const std::string& text) {
+        std::error_code error;
+        const bool replaced = std::filesystem::exists(folder / name, error);
+        std::ofstream(folder / (name + ".tmp"), std::ios::binary | std::ios::trunc) << text;
+        std::filesystem::rename(folder / (name + ".tmp"), folder / name, error);
+        if (error) {
+          renodx::utils::log::w(std::format("{} Test: {} could not be written ({}).", log_name, name, error.message()));
+        } else {
+          renodx::utils::log::i(std::format("{} Test: {} written ({}){}.", log_name, name, text, (replaced ? ", over one not read yet" : "")));
+        }
+      };
+      if (key == "pass_dump") {
+        mark(exe_folder, "renodx_pass_dump_now", value);
       } else {
-        renodx::utils::log::i(std::format("{} Test: renodx_pass_dump_now written ({}){}.", log_name, value, (replaced ? ", over one not read yet" : "")));
+        // Past every reader's poll (60 presents at most) and the light log's own lead.
+        constexpr uint64_t RECORD_LEAD = 150;
+        const std::string from = std::to_string(pass_dump::LastTraceFrame() + RECORD_LEAD);
+        const auto set = [](const wchar_t* name) { return GetEnvironmentVariableW(name, nullptr, 0) != 0; };
+        if (dlaa_bridge::RecorderAsked()) {
+          mark(std::filesystem::path(dlaa_bridge::internal::HelperPath()).parent_path(), "renodx_record_now", from);
+        }
+        if (set(L"RENODX_TW_PASS_DUMP")) {
+          mark(exe_folder, "renodx_pass_dump_now", value + " @" + from);
+        }
+        if (set(L"RENODX_TW_LIGHT_ID_LOG")) {
+          mark(exe_folder, "renodx_light_id_now", from);
+        }
+        mark(exe_folder, "renodx_trace_now", from);
       }
     } else if (key == "memory") {
       std::string line = std::format("{} Test: memory: {}", log_name, device_end::AddressSpace());

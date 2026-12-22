@@ -481,6 +481,13 @@ inline void ReadGpuVendor(ID3D11Device* device) {
 // for that warm-ahead (20.1-20.7 s on a cold driver, hs2_1204 T2, past the answers' 20 s); harnesses set 65000.
 inline DWORD first_answer_ms = 0;
 
+// A recording is made this session (RENODX_TW_RECORD set for the recorder build's helper, dlaa_helper/main.cpp; tests only):
+// what a later mode needs of a frame is written whatever the rows are.
+inline bool RecorderAsked() {
+  static const bool asked = GetEnvironmentVariableW(L"RENODX_TW_RECORD", nullptr, 0) != 0;
+  return asked;
+}
+
 namespace internal {
 
 // renodx-tw-dlaa64.exe next to this addon.
@@ -1235,7 +1242,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
-  options.torch_di = options.torch_di && ray_tracing;
+  options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither

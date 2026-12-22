@@ -16397,6 +16397,7 @@ class RtScene12 {
     std::vector<UINT> rows;
     std::vector<UINT64> row_bytes;
     uint32_t columns = 0;  // 0: whole rows
+    bool hash_only = false;  // its SHA-256 alone (a live take's DI request: RecordRequest)
   };
   // The output files (a play's RENODX_TW_PLAY_OUTPUTS / _RAW / _COMPARE, ReadOutputForm; d_r1966_1217.md 6.4): `on`
   // each request's output_*.bin and each trace's digest_*.txt; `hashed` their chunks as SHA-256s (CHUNK_HASH, the own
@@ -17629,11 +17630,24 @@ class RtScene12 {
     const DWORD test_throw_length =
         GetEnvironmentVariableA("RENODX_TW_TEST_RECORD_THROW", test_throw.data(), static_cast<DWORD>(test_throw.size()));
     const std::string_view throw_at = ((test_throw_length < test_throw.size()) ? std::string_view(test_throw.data(), test_throw_length) : std::string_view());
+    std::string rewritten;  // the hash_only inputs with other bytes than the last request that kept them
     for (Readback& readback : *readbacks) {
       if (!throw_at.empty() && throw_at == std::format("{}:{}", path.filename().string(), readback.name)) throw std::bad_alloc();
       std::vector<uint8_t> payload;
       if (!ReadbackPayload(&readback, &payload)) {
         recording_.failed += readback.name + " could not be read; ";
+        continue;
+      }
+      if (readback.hash_only) {
+        const auto last = std::ranges::find(recording_.hashes, readback.name, &std::pair<std::string, uint64_t>::first);
+        if (last == recording_.hashes.end() || last->second != HashBytes(std::as_bytes(std::span(payload)))) {
+          rewritten += readback.name + " ";
+        }
+        if (const std::optional<recording::Digest> digest = recording::Sha256Digest(payload)) {
+          write_chunk(recording::CHUNK_HASH, readback.name, *digest);
+        } else {
+          recording_.failed += readback.name + "'s SHA-256 failed; ";
+        }
         continue;
       }
       const bool buffer = readback.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -17736,6 +17750,10 @@ class RtScene12 {
         recording_.failed += std::format("{}: the own cache's map: {}; ", path.filename().string(), why);
       }
     }
+    if (std::ranges::any_of(*readbacks, &Readback::hash_only)) {
+      const std::string text = (rewritten.empty() ? std::string("none") : rewritten);
+      write_chunk(recording::CHUNK_NOTE, "written_since_the_trace", std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+    }
     const recording::ChunkHeader end = {};
     file.write(reinterpret_cast<const char*>(&end), sizeof(end));
     // Closed here, not by the destructor: the close writes the buffered last bytes, and a failure there must count too.
@@ -17803,7 +17821,7 @@ class RtScene12 {
     }
     constexpr D3D12_RESOURCE_STATES COMMON = D3D12_RESOURCE_STATE_COMMON;
 #if defined(RENODX_RTXDI_DI)
-    const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1];
 #endif
     // A texture's crop for CopyToReadback ({rows, columns}; {0, 0}: whole). The add-on draws the render size into the
     // top-left of its textures (anti_aliasing.hpp's DLSS span; dlaa_bridge.h: `width`, `rt_width` x `rt_height` "the
@@ -17834,7 +17852,8 @@ class RtScene12 {
       AddChunk(&chunks, recording::CHUNK_BLOCK, "block", std::as_bytes(std::span(&shared, 1)).first(dlaa_bridge::SharedBytes(version)));
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
 #if defined(RENODX_RTXDI_DI)
-      if (di_recorded && (request == 4 || recording_.requests == 1)) {
+      // Every trace's too: the add-on writes it at each trace of a take (torch_di_host.hpp RecordSurface), whatever its rows.
+      if (di_recorded && (request == 4 || request == 1 || recording_.requests == 1)) {
         const auto [rows, columns] = crop(light_surface_.Get());
         CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, inputs.get(), 0, 0, rows, columns);
       }
@@ -17860,10 +17879,27 @@ class RtScene12 {
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
                {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
-        if (input != nullptr && request != 4) {
+        // A live take's DI request: their hashes alone, to show that nothing wrote them since the trace (G5, R-807).
+        if (input != nullptr && (request != 4 || !player_)) {
           const auto [rows, columns] = crop(input);
+          const size_t before = inputs->size();
           CopyToReadback(list, name, input, COMMON, inputs.get(), 0, 0, rows, columns);
+          if (request == 4 && inputs->size() > before) {
+            inputs->back().hash_only = true;
+          }
         }
+      }
+      if (!player_) {
+        // The clocks the frame's other files are joined by (the add-on's logs and dumps have the frame's own number).
+        LARGE_INTEGER counter = {};
+        LARGE_INTEGER frequency = {};
+        QueryPerformanceCounter(&counter);
+        QueryPerformanceFrequency(&frequency);
+        FILETIME utc = {};
+        GetSystemTimePreciseAsFileTime(&utc);
+        const std::string clocks = std::format("frame {} request {} counter {} per_second {} utc_100ns {}", frame, request, counter.QuadPart, frequency.QuadPart,
+                                               (uint64_t{utc.dwHighDateTime} << 32) | utc.dwLowDateTime);
+        AddChunk(&chunks, recording::CHUNK_NOTE, "clocks", std::as_bytes(std::span(clocks)));
       }
     }
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so

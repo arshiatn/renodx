@@ -4685,6 +4685,9 @@ bool AttachAddon() {
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
+    if (twattila::dlaa_bridge::RecorderAsked()) {
+      host.record_surface = twattila::torch_di_host::RecordSurface;
+    }
     // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;
   } else {

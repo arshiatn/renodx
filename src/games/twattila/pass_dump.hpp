@@ -54,7 +54,8 @@
 //   frame or a ReShade event wrote it since (its copy's "reason": first, changed); constant buffers up to 64 KB at every
 //   draw (the add-on's own writes raise no event). What the draws themselves make is not copied at each draw: an own
 //   pass's event and the frame's end ("finals") copy it, to check a replay against ("drawn"; "again": nothing known wrote
-//   it since its last copy). "stats": each such event's D3D11_QUERY_DATA_PIPELINE_STATISTICS up to the next event (all 0:
+//   it since its last copy). A last word "@<frame>" waits for the ray tracing's frame of that number (TraceFrame), so the
+//   helper's recording and this dump hold the same one; each manifest names the last trace's ("trace_frame"). "stats": each such event's D3D11_QUERY_DATA_PIPELINE_STATISTICS up to the next event (all 0:
 //   the add-on skipped the draw). A copy goes to the worker as soon as it is read; the second frame's equal blobs are
 //   hard links to the first's.
 // - Each event (a pass site's Begin / Pass, at a game command or our own) keeps the game state bound on the native
@@ -129,6 +130,7 @@ struct Frame {
   std::string values;                         // frame-level Values (outside any event)
   std::string settings;                       // every setting's key and value at the frame's end (render thread)
   std::string uses;                           // uses.tsv rows
+  uint64_t trace_frame = 0;                   // draws: the last trace's frame at its end
   bool draws = false;                         // an event at every draw and dispatch too
   std::string finals;                         // draws: the copies of what the frame drew at its end, by resource (JSON)
   std::string stats;                          // draws: [event index, the eleven pipeline statistics] (JSON)
@@ -172,6 +174,7 @@ struct State {
   uint64_t presents = 0;
   uint32_t armed = 0;
   bool armed_draws = false;
+  uint64_t armed_from = 0;  // the ray tracing's frame the armed ones start at (0: at once)
   std::string label = "dump";
   std::shared_ptr<Frame> frame;      // being recorded
   std::shared_ptr<Frame> finishing;  // recorded, read at the next present
@@ -210,6 +213,7 @@ static State state;
 static std::atomic_bool enabled = false;    // RENODX_TW_PASS_DUMP set (Install)
 static std::atomic_bool recording = false;  // a frame is being recorded: every site and event tests this first
 static std::atomic_bool tracking = false;   // a "draws" frame is being recorded: the events that write a resource test this
+static std::atomic_uint64_t trace_frame = 0;  // TraceFrame's last
 static std::atomic_bool checking = false;   // the replay's expected bytes are set
 static std::atomic_bool camera_due = false;
 
@@ -1002,7 +1006,10 @@ inline void Work() {
     const std::string manifest = std::format(
         "{{\"version\":1,\"present\":{},\"label\":{},\"pointer_bits\":{},\"settings\":{{{}}},\"values\":{{{}}},\n{}\"copies\":[\n{}\n],\n\"events\":[\n{}\n]}}\n",
         frame->present, Quoted(frame->label), sizeof(void*) * 8, frame->settings, frame->values,
-        (frame->draws ? std::format("\"draws\":true,\n\"finals\":{{{}}},\n\"stats\":[{}],\n", frame->finals, frame->stats) : ""), copies, frame->events);
+        (frame->draws ? std::format("\"draws\":true,\n\"trace_frame\":{},\n\"finals\":{{{}}},\n\"stats\":[{}],\n", frame->trace_frame, frame->finals,
+                                    frame->stats)
+                      : ""),
+        copies, frame->events);
     write_file(frame->folder / "manifest.json.tmp", manifest);
     std::filesystem::rename(frame->folder / "manifest.json.tmp", frame->folder / "manifest.json", error);
     if (error && failed.empty()) {
@@ -1055,6 +1062,11 @@ inline void Arm(std::string_view text) {
   while (at < text.size() && text[at] >= '0' && text[at] <= '9') frames = (frames * 10) + static_cast<uint32_t>(text[at++] - '0');
   std::string label(text.substr(std::min(at, text.size())));
   while (!label.empty() && (label.back() == '\r' || label.back() == '\n' || label.back() == ' ')) label.pop_back();
+  uint64_t from = 0;
+  if (const size_t mark = label.rfind(" @"); mark != std::string::npos) {
+    from = std::strtoull(label.c_str() + mark + 2, nullptr, 10);
+    label.resize(mark);
+  }
   const bool draws = label.ends_with(DRAWS_WORD);
   if (draws) {
     if constexpr (sizeof(void*) == 4) {
@@ -1073,7 +1085,9 @@ inline void Arm(std::string_view text) {
   }
   state.armed += frames;
   state.armed_draws = draws;
-  Log(std::format("armed {} frames (label {}){}{}", frames, state.label, (draws ? " with every draw" : ""),
+  state.armed_from = from;
+  Log(std::format("armed {} frames (label {}){}{}{}", frames, state.label, (draws ? " with every draw" : ""),
+                  (from != 0 ? std::format(" from the ray tracing's frame {} on", from) : ""),
                   (plain ? "" : "; the label is not plain, the last one kept")));
 }
 
@@ -1117,6 +1131,7 @@ inline void Present(ID3D11DeviceContext* native) {
     CloseEvent(native);
     if (state.frame->draws) {
       tracking.store(false);
+      state.frame->trace_frame = trace_frame.load(std::memory_order_relaxed);
       EndStatistics(native);
       std::vector<ID3D11Resource*> drawn;
       for (const auto& [resource, tracked] : state.tracked) {
@@ -1189,7 +1204,7 @@ inline void Present(ID3D11DeviceContext* native) {
     }
   }
   // The next frame right away while armed (consecutive frames: the histories go on).
-  if (state.armed == 0) return;
+  if (state.armed == 0 || trace_frame.load(std::memory_order_relaxed) + 1 < state.armed_from) return;
   std::error_code space_error;
   const auto space = std::filesystem::space(state.root, space_error);
   if (space_error || space.available < FREE_DISK_BYTES) {
@@ -1472,6 +1487,10 @@ inline bool Stop(int wait_ms) {
 }
 
 }  // namespace internal
+
+// The ray tracing's frame number at its trace (rt_core.hpp; the helper's and the light log's).
+inline void TraceFrame(uint64_t frame) { internal::trace_frame.store(frame, std::memory_order_relaxed); }
+inline uint64_t LastTraceFrame() { return internal::trace_frame.load(std::memory_order_relaxed); }
 
 inline bool Recording() { return internal::recording.load(std::memory_order_relaxed); }
 

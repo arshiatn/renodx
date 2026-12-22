@@ -57,6 +57,7 @@
 #include "./frame_trace.hpp"
 #include "./light_stacks.hpp"
 #include "./nvapi.hpp"
+#include "./pass_dump.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
 
@@ -617,6 +618,9 @@ struct Host {
   // draw seen, no lowdef draw lately); called under the runtime's lock, so it calls no public function of this file. Null:
   // no such row (the host does not pack the light surface).
   bool (*torch_di_ask)(uint64_t frame) = nullptr;
+  // Before each trace request while a recording is made (dlaa_bridge::RecorderAsked): the light surface from the G-buffer
+  // `depth` (the trace's) belongs to, at any row and by day. Null: none.
+  void (*record_surface)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
 };
 
 namespace internal {
@@ -4585,6 +4589,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (runtime.settings.ambient_occlusion && runtime.settings.ambient_half && host.trace_guides != nullptr && depth != nullptr) {
     host.trace_guides(native, depth);
   }
+  if (host.record_surface != nullptr && depth != nullptr) {
+    host.record_surface(native, depth);
+  }
+  pass_dump::TraceFrame(runtime.frame);
   if (runtime.settings.torch_di && depth != nullptr) {
     depth->GetResource(runtime.trace_depth.ReleaseAndGetAddressOf());
   }

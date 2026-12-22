@@ -3089,6 +3089,21 @@ inline const ID3D11Resource* DepthCopySource(const ID3D11Resource* copy) {
   return reinterpret_cast<const ID3D11Resource*>(internal::kept_depth.load(std::memory_order_relaxed));
 }
 
+// The kept G-buffer's channels 1-3 (normal, colour, constants) where `depth` is of it, as TraceGuides asks below; empty: not.
+inline std::array<ComPtr<ID3D11ShaderResourceView>, 3> TraceGbuffer(ID3D11ShaderResourceView* depth) {
+  ComPtr<ID3D11Resource> resource;
+  depth->GetResource(resource.GetAddressOf());
+  const auto depth_texture = reinterpret_cast<uintptr_t>(resource.Get());
+  const std::unique_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  const uintptr_t kept = internal::kept_depth.load(std::memory_order_relaxed);
+  if (runtime.gbuffer_frame + 1 < runtime.frame || kept == 0
+      || (depth_texture != kept && depth_texture != internal::depth_copy.load(std::memory_order_relaxed))) {
+    return {};
+  }
+  return {runtime.guides_gbuffer[0], runtime.guides_gbuffer[1], runtime.guides_gbuffer[2]};
+}
+
 // rt_core's Host::trace_guides, before a trace request under Settings::trace_guides: the G-buffer guides from the kept
 // G-buffer (OnSunDraw: this frame's or the last's, the same textures) where `depth` (the trace's) is its channel 4 (the
 // design's same view: a trace at a sun light draw, before its keep where rt_scene's sun draws are registered first, as
