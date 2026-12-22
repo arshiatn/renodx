@@ -987,19 +987,23 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
 // :56-66: only where no bounce is traced), the add-on's OnPresent: Global Illumination Off.
 static std::atomic_bool multi_bounce_ao = false;
 
-// At each main view's sun draw patched for it, with our AO (GT-VBAO's or the rays') in the pass's target this frame: t51 = (0, 1),
+// At each main view's sun draw patched for it, with our AO (GT-VBAO's or the rays') in the pass's target this frame, or the rays'
+// put at the sun draws in place of it (OnSunDraw: no AO pass of the game's, its SSAO off; the same rays as there): t51 = (0, 1),
 // the game's ambient cube kept and the factor on; unbound after the draw (the Light Bounce's bypass skips post callbacks).
 constexpr auto OnMultiBounceDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!multi_bounce_ao.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
   bool foliage = false;
-  if (native == nullptr || !frame_history::MainViewport(native) || PathsReplaceAmbient() || !ao_pass::OursThisFrame()
+  if (native == nullptr || !frame_history::MainViewport(native) || PathsReplaceAmbient()
       || !screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage)) {
     return {};
   }
+  // Before this module's lock: it takes the AO pass's own.
+  const bool in_pass_target = ao_pass::OursThisFrame();
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  if (!in_pass_target && !(runtime.combined_frame == runtime.frame && dlaa_bridge::AmbientDenoisedElsewhere())) return {};
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (runtime.ambient_kept_device != device) {
