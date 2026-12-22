@@ -1,5 +1,5 @@
 # The card test's shaders (tests.cpp): the real rt_place and rt_kept_boxes, the add-on's own with one planted fault each, and rt_core.hpp
-# with the faults a shader can't show, each behind `test_fault` (the second exe's).
+# with the faults a shader can't show, each behind `test_fault` (the second exe's); rt_shadows.hpp with its key's faults (rays.cpp).
 # shaders.py <repository> <out folder> <dxc.exe> <fxc.exe>
 import pathlib, shutil, subprocess, sys
 
@@ -55,4 +55,10 @@ for name, old, new in (
 folder = out / "faults/src/games/twattila"
 folder.mkdir(parents=True, exist_ok=True)
 (folder / "rt_core.hpp").write_text(core, encoding="utf-8")
-print(len(FAULTS) + 2, "shaders and rt_core.hpp's faults")
+shadows = (games / "talesofarise_dlss/rt_shadows.hpp").read_text(encoding="utf-8")
+shadows = changed(shadows, "(grouped && slot == 0) ? group_start : reinterpret_cast<uintptr_t>(constant_buffers[slot])",
+                  "(grouped && slot == 0 && test_fault != 1) ? ((test_fault == 2) ? 0 : group_start) : reinterpret_cast<uintptr_t>(constant_buffers[slot])", "the group's key")
+folder = out / "faults/src/games/talesofarise_dlss"
+folder.mkdir(parents=True, exist_ok=True)
+(folder / "rt_shadows.hpp").write_text(shadows, encoding="utf-8")
+print(len(FAULTS) + 2, "shaders, rt_core.hpp's and rt_shadows.hpp's faults")
