@@ -2,7 +2,8 @@
 // replay.cpp right before its main, so its statics (device, context, Frame, BindHost, Make, Read) are in scope.
 //   replay.exe --draws <frame>              the frame against the dump's own copies of what it drew; each difference named
 //   replay.exe --draws-self-test <folder>   small frames of its own (two in a row, 20 draws each), replayed against the
-//                                           pictures read right at the frame's end, with planted faults that must differ
+//                                           pictures read right at the frame's end, with planted faults that must differ;
+//                                           then what the dump does when a copy, a file, the disk or the memory fails
 // One replay resource a native resource for the whole frame, its bytes set at each of its copies where the frame made it.
 // A copy named "drawn" or "again" is compared with the replay's own bytes first. An own pass's event is not run: its
 // copies stand in for it. A draw whose recorded statistics are all 0 did not reach the GPU in the game: left out.
@@ -174,13 +175,23 @@ static bool Judge(Frame& frame) {
 
 // The self test's frame: 20 draws and dispatches into two pictures and a depth, with what a game does between them (new
 // constants, a texture written in between, a clear, a picture read after it was drawn) and an own pass on the native
-// context. Reports each write as ReShade's events would, except the one `silent` leaves out.
+// context; about half the draws have one state that is not D3D11's default (SelfTest's `states`: each put back to its
+// default must change the pictures). Reports each write as ReShade's events would, except the one `silent` leaves out.
 struct Scene {
   static constexpr UINT SIZE = 256;
   ComPtr<ID3D11VertexShader> vertex;
   ComPtr<ID3D11PixelShader> pixel;
+  ComPtr<ID3D11PixelShader> pixel_two;
   ComPtr<ID3D11ComputeShader> compute;
   ComPtr<ID3D11InputLayout> layout;
+  ComPtr<ID3D11Buffer> shifts;
+  ComPtr<ID3D11Buffer> wide_constants;
+  ComPtr<ID3D11DepthStencilState> stencil_write;
+  ComPtr<ID3D11DepthStencilState> stencil_test;
+  ComPtr<ID3D11DepthStencilState> no_depth;
+  ComPtr<ID3D11RasterizerState> cull_front;
+  ComPtr<ID3D11RasterizerState> scissored;
+  ComPtr<ID3D11BlendState> blend_by_factor;
   ComPtr<ID3D11Buffer> corners;
   ComPtr<ID3D11Buffer> indices;
   ComPtr<ID3D11Buffer> constants;
@@ -201,29 +212,40 @@ static Scene MakeScene() {
   Scene s;
   const auto vs = Compile("cbuffer C : register(b0) { float4 place; float4 colour; };"
                           "struct Out { float4 position : SV_Position; float2 uv : UV; };"
-                          "Out main(float2 corner : POSITION) { Out o; o.uv = corner * 0.5f + 0.5f;"
-                          " o.position = float4(corner * place.z + place.xy, place.w, 1.f); return o; }", "vs_5_0");
+                          "Out main(float2 corner : POSITION, float2 shift : SHIFT) { Out o; o.uv = corner * 0.5f + 0.5f;"
+                          " o.position = float4(corner * place.z + place.xy + shift, place.w, 1.f); return o; }", "vs_5_0");
   const auto ps = Compile("cbuffer C : register(b0) { float4 place; float4 colour; }; Texture2D pattern : register(t0); Texture2D drawn : register(t1);"
                           "SamplerState s : register(s0);"
                           "struct In { float4 position : SV_Position; float2 uv : UV; };"
                           "float4 main(In i) : SV_Target { float4 v = pattern.Sample(s, i.uv) * colour + 0.25f * drawn.Sample(s, i.uv.yx);"
                           " if (v.x + v.y < 0.1f) discard; return v; }", "ps_5_0");
+  const auto ps_two = Compile("cbuffer C : register(b0) { float4 place; float4 colour; }; Texture2D pattern : register(t0); SamplerState s : register(s0);"
+                              "struct In { float4 position : SV_Position; float2 uv : UV; };"
+                              "void main(In i, out float4 a : SV_Target0, out float4 b : SV_Target1) { a = pattern.Sample(s, i.uv) * colour; b = a.wzyx + 0.125f; }",
+                              "ps_5_0");
   const auto cs = Compile("cbuffer C : register(b0) { float4 place; float4 colour; }; Texture2D pattern : register(t0); RWTexture2D<float4> picture : register(u0);"
                           "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {"
                           " picture[id.xy + uint2(16, 16)] = pattern[id.xy % 64] + colour; }", "cs_5_0");
   device->CreateVertexShader(vs.data(), vs.size(), nullptr, s.vertex.GetAddressOf());
   device->CreatePixelShader(ps.data(), ps.size(), nullptr, s.pixel.GetAddressOf());
+  device->CreatePixelShader(ps_two.data(), ps_two.size(), nullptr, s.pixel_two.GetAddressOf());
   device->CreateComputeShader(cs.data(), cs.size(), nullptr, s.compute.GetAddressOf());
-  const D3D11_INPUT_ELEMENT_DESC element = {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32_FLOAT, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA};
-  device->CreateInputLayout(&element, 1, vs.data(), vs.size(), s.layout.GetAddressOf());
+  constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 2> ELEMENTS = {{
+      {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32_FLOAT, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
+      {.SemanticName = "SHIFT", .Format = DXGI_FORMAT_R32G32_FLOAT, .InputSlot = 1, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = 1},
+  }};
+  device->CreateInputLayout(ELEMENTS.data(), static_cast<UINT>(ELEMENTS.size()), vs.data(), vs.size(), s.layout.GetAddressOf());
   {
     auto& dump_state = dump::internal::state;
     const std::unique_lock lock(dump_state.mutex);
     dump_state.shaders[reinterpret_cast<uintptr_t>(s.vertex.Get())] = vs;
     dump_state.shaders[reinterpret_cast<uintptr_t>(s.pixel.Get())] = ps;
+    dump_state.shaders[reinterpret_cast<uintptr_t>(s.pixel_two.Get())] = ps_two;
     dump_state.shaders[reinterpret_cast<uintptr_t>(s.compute.Get())] = cs;
     dump_state.layouts[reinterpret_cast<uintptr_t>(s.layout.Get())] =
-        std::format(R"([{{"semantic":"POSITION","index":0,"format":{},"slot":0,"offset":0,"stride":8,"step_rate":0}}])", static_cast<int>(DXGI_FORMAT_R32G32_FLOAT));
+        std::format(R"([{{"semantic":"POSITION","index":0,"format":{0},"slot":0,"offset":0,"stride":8,"step_rate":0}},)"
+                    R"({{"semantic":"SHIFT","index":0,"format":{0},"slot":1,"offset":0,"stride":8,"step_rate":1}}])",
+                    static_cast<int>(DXGI_FORMAT_R32G32_FLOAT));
   }
   const auto buffer = [](const void* data, UINT bytes, UINT bind, D3D11_USAGE usage, UINT misc, ComPtr<ID3D11Buffer>* made) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = usage, .BindFlags = bind,
@@ -231,13 +253,19 @@ static Scene MakeScene() {
     const D3D11_SUBRESOURCE_DATA initial = {data, 0, 0};
     device->CreateBuffer(&desc, &initial, made->GetAddressOf());
   };
-  constexpr std::array<float, 8> CORNERS = {-1.f, -1.f, -1.f, 1.f, 1.f, -1.f, 1.f, 1.f};
-  constexpr std::array<uint16_t, 6> INDICES = {0, 1, 2, 2, 1, 3};
+  // The second four: a smaller quad off the middle. The second six: its first triangle twice.
+  constexpr std::array<float, 16> CORNERS = {-1.f, -1.f, -1.f, 1.f, 1.f, -1.f, 1.f, 1.f, -0.5f, -0.8f, -0.4f, 0.6f, 0.7f, -0.6f, 0.9f, 0.5f};
+  constexpr std::array<uint16_t, 12> INDICES = {0, 1, 2, 2, 1, 3, 0, 1, 2, 0, 1, 2};
+  constexpr std::array<float, 8> SHIFTS = {0.f, 0.f, 0.3f, 0.1f, -0.2f, 0.25f, 0.f, 0.f};
+  std::array<float, 128> wide = {};  // two ranges of 16 constants: draw 18 reads the second
+  for (size_t at = 0; at < wide.size(); ++at) wide[at] = (at < 64 ? 0.1f : 0.4f);
   constexpr std::array<uint32_t, 5> ARGUMENTS = {6, 1, 0, 0, 0};
   constexpr std::array<float, 8> NO_CONSTANTS = {};
   buffer(CORNERS.data(), sizeof(CORNERS), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_IMMUTABLE, 0, &s.corners);
   buffer(INDICES.data(), sizeof(INDICES), D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DEFAULT, 0, &s.indices);
   buffer(NO_CONSTANTS.data(), sizeof(NO_CONSTANTS), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC, 0, &s.constants);
+  buffer(SHIFTS.data(), sizeof(SHIFTS), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_IMMUTABLE, 0, &s.shifts);
+  buffer(wide.data(), sizeof(wide), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DEFAULT, 0, &s.wide_constants);
   buffer(ARGUMENTS.data(), sizeof(ARGUMENTS), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT,
          D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, &s.arguments);
   D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1},
@@ -264,6 +292,29 @@ static Scene MakeScene() {
                                 .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
                                 .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
   device->CreateBlendState(&blend_desc, s.blend.GetAddressOf());
+  blend_desc.RenderTarget[0].SrcBlend = D3D11_BLEND_BLEND_FACTOR;
+  blend_desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_BLEND_FACTOR;
+  device->CreateBlendState(&blend_desc, s.blend_by_factor.GetAddressOf());
+  D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL,
+                                         .StencilEnable = TRUE, .StencilReadMask = 0xFF, .StencilWriteMask = 0xFF};
+  depth_desc.FrontFace = {.StencilFailOp = D3D11_STENCIL_OP_KEEP, .StencilDepthFailOp = D3D11_STENCIL_OP_KEEP, .StencilPassOp = D3D11_STENCIL_OP_REPLACE,
+                          .StencilFunc = D3D11_COMPARISON_ALWAYS};
+  depth_desc.BackFace = depth_desc.FrontFace;
+  device->CreateDepthStencilState(&depth_desc, s.stencil_write.GetAddressOf());
+  depth_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+  depth_desc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+  depth_desc.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+  depth_desc.FrontFace.StencilFunc = D3D11_COMPARISON_EQUAL;
+  depth_desc.BackFace = depth_desc.FrontFace;
+  device->CreateDepthStencilState(&depth_desc, s.stencil_test.GetAddressOf());
+  depth_desc.DepthEnable = FALSE;
+  depth_desc.StencilEnable = FALSE;
+  device->CreateDepthStencilState(&depth_desc, s.no_depth.GetAddressOf());
+  D3D11_RASTERIZER_DESC raster_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_FRONT, .DepthClipEnable = TRUE};
+  device->CreateRasterizerState(&raster_desc, s.cull_front.GetAddressOf());
+  raster_desc.CullMode = D3D11_CULL_NONE;
+  raster_desc.ScissorEnable = TRUE;
+  device->CreateRasterizerState(&raster_desc, s.scissored.GetAddressOf());
   return s;
 }
 
@@ -338,26 +389,85 @@ static void DrawScene(const Scene& s, int frame, bool silent) {
     context->RSSetViewports(1, &viewport);
     context->IASetInputLayout(s.layout.Get());
     context->IASetVertexBuffers(0, 1, s.corners.GetAddressOf(), &STRIDE, &OFFSET);
+    context->IASetVertexBuffers(1, 1, s.shifts.GetAddressOf(), &STRIDE, &OFFSET);
     context->IASetIndexBuffer(s.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
     context->VSSetShader(s.vertex.Get(), nullptr, 0);
     context->PSSetShader(s.pixel.Get(), nullptr, 0);
     context->PSSetShaderResources(0, 1, s.pattern_view.GetAddressOf());
     context->PSSetShaderResources(1, 1, s.picture_views[1 - into].GetAddressOf());
     context->PSSetSamplers(0, 1, s.sampler.GetAddressOf());
+    // One state each that is not the default.
+    switch (draw) {
+      case 1:
+        context->RSSetState(s.cull_front.Get());
+        break;
+      case 2:
+        context->OMSetDepthStencilState(s.stencil_write.Get(), 3);
+        break;
+      case 3: {
+        constexpr std::array<float, 4> FACTOR = {0.5f, 0.25f, 0.5f, 0.75f};
+        context->OMSetBlendState(s.blend_by_factor.Get(), FACTOR.data(), UINT_MAX);
+        break;
+      }
+      case 4:
+        context->OMSetDepthStencilState(s.stencil_test.Get(), 3);
+        break;
+      case 8: {
+        constexpr D3D11_RECT PART = {.left = 90, .top = 40, .right = 130, .bottom = 90};
+        context->RSSetState(s.scissored.Get());
+        context->RSSetScissorRects(1, &PART);
+        break;
+      }
+      case 16: {
+        constexpr UINT SECOND = 4 * STRIDE;
+        context->IASetVertexBuffers(0, 1, s.corners.GetAddressOf(), &STRIDE, &SECOND);
+        context->IASetIndexBuffer(s.indices.Get(), DXGI_FORMAT_R16_UINT, 12);
+        break;
+      }
+      case 17:
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFEu);
+        break;
+      case 18: {
+        constexpr UINT FIRST = 16;
+        constexpr UINT COUNT = 16;
+        ComPtr<ID3D11DeviceContext1> context1;
+        context.As(&context1);
+        context1->VSSetConstantBuffers1(0, 1, s.wide_constants.GetAddressOf(), &FIRST, &COUNT);
+        context1->PSSetConstantBuffers1(0, 1, s.wide_constants.GetAddressOf(), &FIRST, &COUNT);
+        context->OMSetDepthStencilState(s.no_depth.Get(), 0);
+        break;
+      }
+      case 19: {
+        ID3D11ShaderResourceView* const none = nullptr;
+        context->PSSetShaderResources(1, 1, &none);
+        const std::array<ID3D11RenderTargetView*, 2> both = {s.targets[0].Get(), s.targets[1].Get()};
+        context->OMSetRenderTargets(static_cast<UINT>(both.size()), both.data(), s.depth_view.Get());
+        context->PSSetShader(s.pixel_two.Get(), nullptr, 0);
+        break;
+      }
+      default:
+        break;
+    }
     if (draw % 4 == 1) {
+      const UINT first = (draw == 13) ? 4 : 0;
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-      event("draw", R"({"kind":"draw","vertex_count":4,"instance_count":1,"first_vertex":0,"first_instance":0})");
-      context->DrawInstanced(4, 1, 0, 0);
+      event("draw", std::format(R"({{"kind":"draw","vertex_count":4,"instance_count":1,"first_vertex":{},"first_instance":0}})", first));
+      context->DrawInstanced(4, 1, first, 0);
     } else if (draw == 6) {
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       event("draw", std::format(R"({{"kind":"indirect","type":{},"offset":0,"count":1,"stride":20}})", static_cast<int>(reshade::api::indirect_command::draw_indexed)),
             s.arguments.Get());
       context->DrawIndexedInstancedIndirect(s.arguments.Get(), 0);
     } else {
+      const UINT instances = (draw == 7) ? 2 : 1;
+      const UINT first_instance = (draw == 7) ? 1 : 0;
+      const UINT first_index = (draw == 10) ? 6 : 0;
+      const INT vertex_offset = (draw == 10) ? 4 : 0;
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      event("draw", R"({"kind":"indexed","index_count":6,"instance_count":1,"first_index":0,"vertex_offset":0,"first_instance":0})");
+      event("draw", std::format(R"({{"kind":"indexed","index_count":6,"instance_count":{},"first_index":{},"vertex_offset":{},"first_instance":{}}})", instances,
+                                first_index, vertex_offset, first_instance));
       if (draw != 15) {  // 15: the add-on skips the game's draw
-        context->DrawIndexedInstanced(6, 1, 0, 0, 0);
+        context->DrawIndexedInstanced(6, instances, first_index, vertex_offset, first_instance);
       }
     }
     if (draw == 12) {
@@ -371,11 +481,104 @@ static void DrawScene(const Scene& s, int frame, bool silent) {
   context->ClearState();
 }
 
+// What a "draws" dump does when something fails (each its own worker): a copy that can not be made, a file that can not be
+// written, the disk at its floor, copies faster than the disk.
+static void* real_create_texture = nullptr;
+static HRESULT STDMETHODCALLTYPE FailingCreateTexture(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data,
+                                                      ID3D11Texture2D** made) {
+  if (desc->Usage == D3D11_USAGE_STAGING && desc->Width == 64) return E_OUTOFMEMORY;
+  return reinterpret_cast<decltype(&FailingCreateTexture)>(real_create_texture)(self, desc, data, made);
+}
+
+static void FailureTests(const fs::path& folder, const Scene& scene) {
+  namespace dumped = dump::internal;
+  const auto real_free_bytes = dumped::free_disk_bytes;
+  // `frames` frames after arming `text`: how many of them were recorded.
+  const auto run = [&](const char* text, int frames) {
+    dumped::Start(folder);
+    {
+      const std::unique_lock lock(dumped::state.mutex);
+      dumped::state.free_staging.clear();
+      dumped::state.free_staging_bytes = 0;
+      dumped::state.most_queued_bytes = 0;
+      dumped::Arm(text);
+    }
+    size_t recorded = 0;
+    for (int frame = 0; frame < frames; ++frame) {
+      dumped::Present(context.Get());
+      recorded += dumped::tracking.load() ? 1 : 0;
+      DrawScene(scene, 0, false);
+    }
+    for (int present = 0; present < 3; ++present) dumped::Present(context.Get());
+    CHECK(dumped::Stop(60000));
+    CHECK(dumped::state.armed == 0 && dumped::state.queued_bytes == 0 && dumped::state.in_flight_bytes == 0);
+    return recorded;
+  };
+  // A label's frame folders, those with done.txt.
+  const auto done = [&](const char* label) {
+    std::error_code ignored;
+    std::pair<size_t, size_t> count;
+    for (const auto& entry : fs::directory_iterator(folder / label, ignored)) {
+      ++count.first;
+      count.second += fs::exists(entry.path() / "done.txt") ? 1 : 0;
+    }
+    return count;
+  };
+  // The pattern's staging fails (slot 5 of the device's table), as at the memory's limit: one try, nothing left of it.
+  void** const table = *reinterpret_cast<void***>(device.Get());
+  DWORD old = 0;
+  CHECK(VirtualProtect(table + 5, sizeof(void*), PAGE_READWRITE, &old) != 0);
+  real_create_texture = std::exchange(table[5], reinterpret_cast<void*>(&FailingCreateTexture));
+  const size_t tries = run("2 void draws", 6);
+  table[5] = real_create_texture;
+  VirtualProtect(table + 5, sizeof(void*), old, &old);
+  CHECK(tries == 1 && done("void").first == 0);
+  // The first frame's file of the corners held open by another: no done.txt there, and the second frame's own file whole.
+  {
+    const Copy like = {.kind = "buffer", .desc = {{"ByteWidth", 64}}, .subresources = {{.row_bytes = 64, .rows = 1}}};
+    const auto read = Read(scene.corners.Get(), like)[0];
+    CHECK(read.size() == 64);
+    const std::string blob = std::format("{:016x}_{}.bin", dumped::Hash(read), read.size());
+    const uint64_t first = dumped::state.presents + 1;
+    const fs::path held_path = folder / "cut" / std::format("frame_{}", first) / "blobs" / blob;
+    fs::create_directories(held_path.parent_path());
+    std::ofstream(held_path, std::ios::binary) << "cut";
+    const HANDLE held = CreateFileW(held_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    run("2 cut draws", 2);
+    CloseHandle(held);
+    const fs::path second = folder / "cut" / std::format("frame_{}", first + 1);
+    CHECK(!fs::exists(folder / "cut" / std::format("frame_{}", first) / "done.txt"));
+    CHECK(fs::exists(second / "done.txt") && fs::exists(second / "blobs" / blob) && fs::file_size(second / "blobs" / blob) == read.size());
+  }
+  // Room to start, none to write: void, and nothing left on the disk.
+  dumped::free_disk_bytes = [](const fs::path&) { return dumped::FREE_DISK_BYTES + (uint64_t{1} << 20); };
+  run("1 floor draws", 1);
+  CHECK(done("floor").first == 0);
+  // A disk slower than the copies: what waits for it stays under the limit and one copy; without the limit it does not.
+  dumped::free_disk_bytes = [](const fs::path&) {
+    Sleep(1500);
+    return UINT64_MAX;
+  };
+  constexpr size_t LIMIT = size_t{256} << 10;
+  constexpr size_t LARGEST = size_t{Scene::SIZE} * Scene::SIZE * 8;
+  dumped::state.backlog_limit = LIMIT;
+  run("1 memory draws", 1);
+  const size_t limited = dumped::state.most_queued_bytes;
+  dumped::state.backlog_limit = SIZE_MAX;
+  run("1 nolimit draws", 1);
+  const size_t unlimited = dumped::state.most_queued_bytes;
+  dumped::state.backlog_limit = dumped::BACKLOG_BYTES;
+  dumped::free_disk_bytes = real_free_bytes;
+  std::printf("copies waiting for a slow disk: %zu bytes at most with the limit, CONTROL %zu without\n", limited, unlimited);
+  CHECK(limited <= LIMIT + LARGEST && unlimited > LIMIT + LARGEST);
+  CHECK(done("memory") == std::pair(size_t{1}, size_t{1}));
+}
+
 static bool SelfTest(const fs::path& folder) {
   namespace dumped = dump::internal;
   fs::create_directories(folder);
   std::error_code ignored;
-  for (const char* label : {"pair", "silent", "plain"}) fs::remove_all(folder / label, ignored);
+  for (const char* label : {"pair", "silent", "plain", "at", "void", "cut", "floor", "memory", "nolimit"}) fs::remove_all(folder / label, ignored);
   dumped::Start(folder);
   const Scene scene = MakeScene();
   std::vector<std::array<std::vector<uint8_t>, 3>> truths;
@@ -413,7 +616,27 @@ static bool SelfTest(const fs::path& folder) {
   CHECK(!dumped::tracking.load());
   DrawScene(scene, 3, false);
   for (int present = 0; present < 3; ++present) dumped::Present(context.Get());
+  // "@<frame>": the dump waits for the ray tracing's frame of that number.
+  arm("2 at draws @107");
+  for (uint64_t frame = 103; frame < 112; ++frame) {
+    dumped::Present(context.Get());
+    dump::TraceFrame(frame);
+    CHECK(dumped::tracking.load() == (frame == 107 || frame == 108));
+    DrawScene(scene, 4, false);
+  }
+  for (int present = 0; present < 3; ++present) dumped::Present(context.Get());
   CHECK(dumped::Stop(60000));
+  FailureTests(folder, scene);
+  {
+    std::vector<uint64_t> traces;
+    for (const auto& entry : fs::directory_iterator(folder / "at", ignored)) {
+      Frame frame;
+      CHECK(fs::exists(entry.path() / "done.txt") && LoadFrame(entry.path(), &frame));
+      traces.push_back(frame.manifest.value("trace_frame", uint64_t{0}));
+    }
+    std::ranges::sort(traces);
+    CHECK((traces == std::vector<uint64_t>{107, 108}));
+  }
   std::map<std::string, std::vector<fs::path>> frames;
   for (const char* label : {"pair", "silent", "plain"}) {
     for (const auto& entry : fs::directory_iterator(folder / label, ignored)) {
@@ -487,6 +710,43 @@ static bool SelfTest(const fs::path& folder) {
     const Outcome without_outcome = Replay(&without);
     print("CONTROL a draw left out", without_outcome);
     CHECK(without_outcome.different != 0);
+  }
+  // CONTROLS: each state put back to its default in the dump, as a dump that lost it would hold it.
+  struct Lost {
+    const char* what;
+    size_t event;  // the own pass comes after draw 12: a later draw's event is one further
+    const char* path;
+    json value;
+  };
+  const std::vector<Lost> states = {
+      {"the rasterizer state (front culling)", 1, "/host/rs/state", nullptr},
+      {"the stencil reference", 2, "/host/om/stencil_ref", 0},
+      {"the depth-stencil state (stencil written)", 2, "/host/om/depth_stencil", nullptr},
+      {"the blend factor", 3, "/host/om/blend_factor", json::array({1, 1, 1, 1})},
+      {"the depth-stencil state (stencil tested)", 4, "/host/om/depth_stencil", nullptr},
+      {"the instance count", 7, "/host/draw/instance_count", 1},
+      {"the first instance", 7, "/host/draw/first_instance", 0},
+      {"the scissor", 8, "/host/rs/scissors", json::array({json::array({0, 0, Scene::SIZE, Scene::SIZE})})},
+      {"the rasterizer state (scissor on)", 8, "/host/rs/state", nullptr},
+      {"the vertex offset", 10, "/host/draw/vertex_offset", 0},
+      {"the first index", 10, "/host/draw/first_index", 0},
+      {"the first vertex", 14, "/host/draw/first_vertex", 0},
+      {"the vertex buffer's offset", 17, "/host/ia/vb/0/3", 0},
+      {"the index buffer's offset", 17, "/host/ia/ib/2", 0},
+      {"the sample mask", 18, "/host/om/sample_mask", UINT_MAX},
+      {"the vertex constants' range", 19, "/host/vs/cb/0/2", 0},
+      {"the pixel constants' range", 19, "/host/ps/cb/0/2", 0},
+      {"the second target", 20, "/host/om/rtv/1/0", 5},
+  };
+  for (const auto& lost : states) {
+    Frame frame;
+    CHECK(LoadFrame(frames["pair"][0], &frame, true));
+    json& value = frame.manifest["events"][lost.event][json::json_pointer(lost.path)];
+    CHECK(value != lost.value);
+    value = lost.value;
+    const Outcome outcome = Replay(&frame);
+    std::printf("CONTROL %s lost: %zu of %zu differ, %zu counts apart\n", lost.what, outcome.different, outcome.compared, outcome.count_apart);
+    CHECK(outcome.different != 0);
   }
   // CONTROL: a write no event told of.
   Frame silent;

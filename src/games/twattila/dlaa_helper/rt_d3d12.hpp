@@ -16557,9 +16557,9 @@ class RtScene12 {
     for (const char* name : {"free_triangles", "free_uvs", "free_instances", "free_set_units", "free_templates"}) {
       rows.push_back({.kind = LayoutKind::LIST, .name = name, .bytes = 8});
     }
-    rows.push_back({.kind = LayoutKind::LIST, .name = "free_records", .bytes = 4});
-    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_frees", .bytes = 24});
-    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_set_frees", .bytes = 16});
+    rows.push_back({.kind = LayoutKind::LIST, .name = "free_records", .bytes = sizeof(uint32_t)});
+    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_frees", .bytes = 6 * sizeof(uint32_t)});
+    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_set_frees", .bytes = 4 * sizeof(uint32_t)});
     for (const ResourceRow& row : ResourceRows()) {
       rows.push_back({.kind = LayoutKind::RESOURCE, .name = row.name, .bytes = row.bytes, .index = row.index});
     }

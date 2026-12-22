@@ -124,6 +124,17 @@ using Chunks = std::unordered_map<std::string, std::span<const uint8_t>>;  // a 
 // WidenRecord. Empty: it plays (`*unread`: the names it has and this helper has not); else why not, by the name.
 inline std::string RefuseLayout(std::span<const LayoutRow> rows, std::string_view layout_chunk, uint64_t header_layout, const Chunks& fields,
                                 const Chunks& resources, RecordedLayout* recorded, std::string* unread) {
+  // A renamed field left with its old name in one of the lists would play without what the list asks for.
+  const auto unknown = [&](std::string_view name) { return std::ranges::none_of(rows, [&](const LayoutRow& row) { return row.name == name; }); };
+  for (const std::string_view name : NEEDED_FIELDS) {
+    if (unknown(name)) return std::format("NEEDED_FIELDS names {}, which this helper has not", name);
+  }
+  for (const std::string_view name : GROWING_FIELDS) {
+    if (unknown(name)) return std::format("GROWING_FIELDS names {}, which this helper has not", name);
+  }
+  for (const Meaning& meaning : MEANINGS) {
+    if (unknown(meaning.name)) return std::format("MEANINGS names {}, which this helper has not", meaning.name);
+  }
   const bool named = !layout_chunk.empty();
   if (named) {
     std::optional<RecordedLayout> parsed = ParseLayout(layout_chunk);

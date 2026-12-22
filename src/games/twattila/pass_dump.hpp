@@ -71,7 +71,8 @@
 //   after the frame (Map on the render thread: the immediate context is not free-threaded), hashed and written by a
 //   worker. At most 512 MB of staging in flight (the oldest read first when more is needed). x86: each subresource read
 //   at once, above 16 MB in strips of rows (depth whole), each Map only with a free block twice its size.
-// - Guards: under 50 GB free on the folder's disk stops the dump; less than 2 GB of the video memory budget left skips
+// - Guards: under 50 GB free on the folder's disk stops the dump (asked again while a frame is written: one that would go
+//   under it is void); a void "draws" frame's folder is removed and the frame not tried again; less than 2 GB of the video memory budget left skips
 //   the frame (a GPU reset ends the 64-bit port's session); a deferred context is skipped. Multisampled resources are
 //   named, not copied.
 // - A frame folder holds blobs\, manifest.json and uses.tsv (lab\dead_outputs.py's columns; rtv / dsv kinds), then
@@ -90,6 +91,7 @@ constexpr size_t POOL_BYTES = size_t{512} << 20;
 constexpr size_t STRIP_BYTES = size_t{16} << 20;
 constexpr size_t BACKLOG_BYTES = size_t{2} << 30;
 constexpr uint64_t FREE_DISK_BYTES = uint64_t{50} << 30;
+constexpr uint64_t DISK_CHECK_BYTES = uint64_t{512} << 20;  // written between two looks at the free space
 constexpr uint64_t VIDEO_MEMORY_MARGIN = uint64_t{2} << 30;
 constexpr size_t MAX_IN_FLIGHT = 4096;  // staging copies not read yet ("draws": thousands of small constant buffers)
 constexpr UINT CONSTANTS_BYTES = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16;
@@ -137,6 +139,7 @@ struct Frame {
   std::string stats;                          // draws: [event index, the eleven pipeline statistics] (JSON)
   std::vector<std::pair<size_t, ComPtr<ID3D11Query>>> queries;  // draws: each draw event's pipeline statistics
   std::string failed;                         // the worker's: the first thing that went wrong
+  bool disk_floor = false;                    // the worker's: nothing more is written (its folder goes at its end)
   std::unordered_set<std::string> written;    // the worker's: the blobs in the folder
   std::unordered_map<uint64_t, size_t> shaders;  // copy index of each shader's code by its native object
   size_t event_count = 0;
@@ -162,10 +165,11 @@ struct Tracked {
   bool drawn = false;               // bound as an output of a game draw since then
 };
 
-// The worker's: a read copy of a "draws" frame, or (null) a whole frame to finish.
+// The worker's: a read copy of a "draws" frame, or (null) a whole frame to finish or, `is_void`, to throw away.
 struct Job {
   std::shared_ptr<Frame> frame;
   Copy* copy = nullptr;
+  bool is_void = false;
 };
 
 struct State {
@@ -207,6 +211,8 @@ struct State {
   std::condition_variable queue_room;  // the worker finished a job (a "draws" frame waits for it above BACKLOG_BYTES)
   std::deque<Job> queue;
   size_t queued_bytes = 0;
+  size_t backlog_limit = BACKLOG_BYTES;  // the self test's is smaller
+  size_t most_queued_bytes = 0;          // for the self test
   bool stopping = false;
   std::atomic_bool worker_idle_exit = false;  // the worker is detached (a joinable thread in a static ends the process at exit)
 };
@@ -217,6 +223,15 @@ static std::atomic_bool tracking = false;   // a "draws" frame is being recorded
 static std::atomic_uint64_t trace_frame = 0;  // TraceFrame's last
 static std::atomic_bool checking = false;   // the replay's expected bytes are set
 static std::atomic_bool camera_due = false;
+// The add-on's own state an earlier draw left bound, put back before a "draws" event looks at what the game bound
+// (object_motion.hpp RestoreBindings). Null: none is ever left.
+static void (*restore_game_state)(ID3D11DeviceContext* native) = nullptr;
+// The free bytes on `folder`'s disk (the self test puts its own number here).
+static uint64_t (*free_disk_bytes)(const std::filesystem::path& folder) = [](const std::filesystem::path& folder) -> uint64_t {
+  std::error_code error;
+  const auto space = std::filesystem::space(folder, error);
+  return error ? 0 : space.available;
+};
 
 // Raw 32-bit words of a desc (D3D11 descs hold no pointers: the same layout on x86 and x64), as a JSON array.
 template <typename T>
@@ -290,8 +305,9 @@ inline bool Read(ID3D11DeviceContext* native, const Job& job) {
   if (job.frame->draws) {
     {
       std::unique_lock lock(state.queue_mutex);
-      state.queue_room.wait(lock, [] { return state.stopping || state.queued_bytes <= BACKLOG_BYTES; });
+      state.queue_room.wait(lock, [] { return state.stopping || state.queued_bytes <= state.backlog_limit; });
       state.queued_bytes += copy->staging_bytes;
+      state.most_queued_bytes = std::max(state.most_queued_bytes, state.queued_bytes);
       state.queue.push_back(job);
     }
     state.queue_wake.notify_one();
@@ -895,6 +911,9 @@ inline void CloseEvent(ID3D11DeviceContext* native) {
 // A game draw's or dispatch's own event in a "draws" frame, before the call: the state bound now and its arguments
 // (state.draw; `arguments`: an indirect call's buffer).
 inline void DrawEvent(ID3D11DeviceContext* native, const char* name, ID3D11Resource* arguments = nullptr) {
+  if (restore_game_state != nullptr && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    restore_game_state(native);
+  }
   const std::unique_lock lock(state.mutex);
   if (state.frame == nullptr || !state.frame->draws || !recording.load()) return;
   if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
@@ -935,6 +954,7 @@ inline void DrawEvent(ID3D11DeviceContext* native, const char* name, ID3D11Resou
 inline void Work() {
   std::shared_ptr<Frame> draws_frame;       // the "draws" frame whose copies come now
   std::shared_ptr<Frame> last_draws_frame;  // the one before it
+  uint64_t unchecked_bytes = DISK_CHECK_BYTES;  // written since the last look at the free space
   while (true) {
     Job job;
     {
@@ -956,6 +976,17 @@ inline void Work() {
       failed = std::format("blobs folder: {}", error.message());
     }
     const auto write_file = [&](const std::filesystem::path& path, std::string_view bytes) {
+      if (frame->disk_floor) return;
+      unchecked_bytes += bytes.size();
+      if (unchecked_bytes >= DISK_CHECK_BYTES) {
+        // Room for this file and all until the next look.
+        if (free_disk_bytes(state.root) < FREE_DISK_BYTES + DISK_CHECK_BYTES + bytes.size()) {
+          frame->disk_floor = true;
+          failed = std::format("the disk would go under {} GB free", FREE_DISK_BYTES >> 30);
+          return;
+        }
+        unchecked_bytes = 0;
+      }
       std::ofstream file(path, std::ios::binary | std::ios::trunc);
       file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
       file.close();
@@ -973,7 +1004,8 @@ inline void Work() {
         if (frame->written.insert(subresource.blob).second) {
           const auto path = frame->folder / "blobs" / subresource.blob;
           std::error_code not_linked = std::make_error_code(std::errc::no_such_file_or_directory);
-          if (frame->draws && last_draws_frame != nullptr && last_draws_frame->written.contains(subresource.blob)) {
+          // Not from a failed frame: the file may be cut.
+          if (frame->draws && last_draws_frame != nullptr && last_draws_frame->failed.empty() && last_draws_frame->written.contains(subresource.blob)) {
             std::filesystem::create_hard_link(last_draws_frame->folder / "blobs" / subresource.blob, path, not_linked);
           }
           if (not_linked) {
@@ -990,6 +1022,11 @@ inline void Work() {
         state.queued_bytes -= job.copy->staging_bytes;
       }
       state.queue_room.notify_one();
+      continue;
+    }
+    if (job.is_void) {
+      failed = "void";
+      std::filesystem::remove_all(frame->folder, error);
       continue;
     }
     for (const auto& copy : frame->copies) write_blobs(copy.get());
@@ -1021,6 +1058,10 @@ inline void Work() {
     write_file(frame->folder / "uses.tsv", "# frame\tspan\tstem\tkind\tslot\tresource\n" + frame->uses);
     if (!failed.empty()) {
       Log(std::format("frame {} FAILED ({}): no done.txt, {}", frame->present, failed, frame->folder.string()));
+      if (frame->disk_floor) {
+        std::filesystem::remove_all(frame->folder, error);
+        unchecked_bytes = DISK_CHECK_BYTES;
+      }
     } else {
       write_file(frame->folder / "done.txt", std::format("{} events, {} copies\n", frame->event_count, frame->copies.size()));
       Log(std::format("frame {} done ({} events, {} copies, {})", frame->present, frame->event_count, frame->copies.size(), frame->folder.string()));
@@ -1167,6 +1208,16 @@ inline void Present(ID3D11DeviceContext* native) {
         }
       }
       drop_in_flight(*state.frame);
+      if (state.frame->draws && !recording.load()) {
+        // The worker has its first copies already, and what stopped it (memory) stops the next one too.
+        state.armed = 0;
+        Log(std::format("frame {} void: its folder goes, it is not tried again", state.frame->present));
+        {
+          const std::unique_lock queue_lock(state.queue_mutex);
+          state.queue.push_back({.frame = state.frame, .is_void = true});
+        }
+        state.queue_wake.notify_one();
+      }
     }
     state.frame.reset();
     recording.store(false);
@@ -1201,17 +1252,16 @@ inline void Present(ID3D11DeviceContext* native) {
     if (std::ifstream marker(state.exe_folder / MARKER, std::ios::binary); marker) {
       std::string text((std::istreambuf_iterator<char>(marker)), std::istreambuf_iterator<char>());
       marker.close();
-      std::error_code ignored;
-      std::filesystem::remove(state.exe_folder / MARKER, ignored);
-      Arm(text);
+      // Only once: a marker that can not be removed would ask again at every look.
+      if (std::error_code ignored; std::filesystem::remove(state.exe_folder / MARKER, ignored)) {
+        Arm(text);
+      }
     }
   }
   // The next frame right away while armed (consecutive frames: the histories go on).
   if (state.armed == 0 || trace_frame.load(std::memory_order_relaxed) + 1 < state.armed_from) return;
-  std::error_code space_error;
-  const auto space = std::filesystem::space(state.root, space_error);
-  if (space_error || space.available < FREE_DISK_BYTES) {
-    Log(std::format("stopped: {} GB free on the dump folder's disk (needs {})", (space_error ? uintmax_t{0} : (space.available >> 30)), FREE_DISK_BYTES >> 30));
+  if (const uint64_t space = free_disk_bytes(state.root); space < FREE_DISK_BYTES) {
+    Log(std::format("stopped: {} GB free on the dump folder's disk (needs {})", space >> 30, FREE_DISK_BYTES >> 30));
     state.armed = 0;
     return;
   }

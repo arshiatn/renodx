@@ -4,7 +4,10 @@
 // tests.exe <repository>: exit 0 when every case passes.
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -17,10 +20,24 @@ namespace recording = twattila::dlaa_helper::recording;
 using recording::LayoutKind;
 using recording::LayoutRow;
 
-// A small helper's rows: a needed field, one a resource is read by, one alone, a growing one, a list, a resource, the records.
+// A small helper's rows: the needed fields (written out: a name changed in NEEDED_FIELDS alone must fail), one a resource is
+// read by, one alone, a growing one, a list, a resource, the records.
 std::vector<LayoutRow> Rows() {
   std::vector<LayoutRow> rows = {
       {.name = "builds", .bytes = 8},
+      {.name = "set_generation", .bytes = 4},
+      {.name = "units_record", .bytes = 4},
+      {.name = "units_masked", .bytes = 4},
+      {.name = "clusters", .bytes = 4},
+      {.name = "dxr12", .bytes = 4},
+      {.name = "cluster_room", .bytes = 4},
+      {.name = "built_limit", .bytes = 4},
+      {.name = "cluster_limit", .bytes = 4},
+      {.name = "template_bytes", .bytes = 8},
+      {.name = "dynamic_uvs", .bytes = 8},
+      {.name = "placed_last", .bytes = 4},
+      {.name = "placed_capacity", .bytes = 4},
+      {.name = "placed_written", .bytes = 4},
       {.name = "reuse_parity", .bytes = 4},
       {.name = "paths_age", .bytes = 8},
       {.name = "previous_lights", .bytes = 64},
@@ -65,7 +82,7 @@ LayoutRow* Row(std::vector<LayoutRow>* rows, std::string_view name) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   int failures = 0;
   const auto check = [&](bool passed, const std::string& what) {
     std::printf("%s %s\n", passed ? "PASS" : "FAIL", what.c_str());
@@ -77,6 +94,22 @@ int main() {
   const std::vector<LayoutRow> rows = Rows();
   const File file(rows);
   check(file.Refused(rows).empty(), "the same helper's file plays");
+
+  // Every name in the header's lists is a row this helper has, here and in the real scene's rows (rt_d3d12.hpp).
+  const std::filesystem::path helper = std::filesystem::path((argc > 1) ? argv[1] : ".") / "src" / "games" / "twattila" / "dlaa_helper" / "rt_d3d12.hpp";
+  std::ifstream source_file(helper, std::ios::binary);
+  const std::string source((std::istreambuf_iterator<char>(source_file)), std::istreambuf_iterator<char>());
+  const auto real_field = [&](std::string_view name) {
+    check(source.find("std::pair{\"" + std::string(name) + "\", &RtScene12::") != std::string::npos, "the scene saves the field " + std::string(name));
+  };
+  for (const std::string_view name : recording::NEEDED_FIELDS) real_field(name);
+  for (const std::string_view name : recording::GROWING_FIELDS) real_field(name);
+  std::vector<LayoutRow> renamed = rows;
+  Row(&renamed, "dynamic_uvs")->name = "dynamic_uv_words";
+  refused_by(File(renamed).Refused(renamed), "NEEDED_FIELDS names dynamic_uvs", "a needed field renamed in the scene alone");
+  renamed = rows;
+  Row(&renamed, "previous_lights")->name = "lights_before";
+  refused_by(File(renamed).Refused(renamed), "GROWING_FIELDS names previous_lights", "a growing field renamed in the scene alone");
 
   // A later helper with one field more.
   std::vector<LayoutRow> later = rows;
@@ -119,6 +152,13 @@ int main() {
   later = rows;
   Row(&later, "records")->bytes = 2048;
   refused_by(file.Refused(later), "resource records", "a resource's recorded part with another size");
+  // A list's elements: 24 bytes are three of 8 and two of 12.
+  later = rows;
+  Row(&later, "free_uvs")->bytes = 12;
+  refused_by(file.Refused(later), "list free_uvs has other elements (8 bytes recorded, 12 here)", "a list with other elements");
+  File uneven = file;
+  uneven.fields["free_uvs"].resize(12);
+  refused_by(uneven.Refused(rows), "list free_uvs", "a list cut inside an element");
   const auto renumbered = [&](const std::string& line) {
     File changed = file;
     const size_t at = changed.layout.find(line + " 1\n");
@@ -127,6 +167,9 @@ int main() {
   };
   refused_by(renumbered("field paths_age 8").Refused(rows), "field paths_age means something else", "a field with another meaning");
   refused_by(renumbered("resource reuse_data_0 0").Refused(rows), "resource reuse_data_0 means something else", "a resource with another meaning");
+  refused_by(renumbered("list free_uvs 8").Refused(rows), "list free_uvs means something else", "a list with another meaning");
+  refused_by(renumbered("record mesh_record 48").Refused(rows), "record mesh_record means something else", "a mesh record with another meaning");
+  refused_by(renumbered("record set_record 48").Refused(rows), "record set_record means something else", "a set record with another meaning");
   std::string unread;
   later = rows;
   std::erase_if(later, [](const LayoutRow& row) { return row.name == "paths_age"; });

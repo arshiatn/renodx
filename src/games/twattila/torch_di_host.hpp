@@ -41,6 +41,22 @@ using Microsoft::WRL::ComPtr;
 
 namespace internal {
 static torch_di::State state;
+
+// RecordSurface's own (tests only).
+struct RecordObjects {
+  std::shared_mutex mutex;  // not `state`'s: a trace is asked for under that one
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11ComputeShader> pack;
+  ComPtr<ID3D11Buffer> constants;
+  bool said = false;
+
+  void Release() {
+    device.Reset();
+    pack.Reset();
+    constants.Reset();
+  }
+};
+static RecordObjects record_objects;
 }  // namespace internal
 
 constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -113,19 +129,15 @@ inline bool Ask(uint64_t frame) {
 // the trace, so every recorded trace has it: with the row off, by day, without a torch in view. With the row on the light
 // draws write the same texture again before the DI request.
 inline void RecordSurface(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) {
-  struct Objects {
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11ComputeShader> pack;
-    ComPtr<ID3D11Buffer> constants;
-    bool said = false;
-  };
-  static Objects objects;
+  auto& objects = internal::record_objects;
+  const std::unique_lock lock(objects.mutex);
   const auto& surface = dlaa_bridge::bridge.rt_light_surface;
   if (surface.uav == nullptr) return;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (objects.device != device) {
-    objects = {.device = device};
+    objects.Release();
+    objects.device = device;
     constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     if (FAILED(device->CreateComputeShader(__rt_light_surface.data(), __rt_light_surface.size(), nullptr, objects.pack.GetAddressOf()))
         || FAILED(device->CreateBuffer(&CONSTANTS, nullptr, objects.constants.GetAddressOf()))) {
@@ -167,6 +179,12 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  {
+    const std::unique_lock lock(internal::record_objects.mutex);
+    if (internal::record_objects.device.Get() == native) {
+      internal::record_objects.Release();
+    }
+  }
   const std::unique_lock lock(internal::state.mutex);
   if (internal::state.objects.device == native) {
     torch_di::Release(&internal::state);
@@ -191,6 +209,10 @@ inline void Install() {
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnLightDraw);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  {
+    const std::unique_lock lock(internal::record_objects.mutex);
+    internal::record_objects.Release();
+  }
   const std::unique_lock lock(internal::state.mutex);
   if (internal::state.any_light_draw) {
     renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light: {} light draws failed their checks this session.",

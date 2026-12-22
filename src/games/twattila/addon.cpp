@@ -4472,6 +4472,8 @@ bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
   if constexpr (ATTILA64) {
+    // A dump of every draw looks before the motion's own callback puts the game's bindings back.
+    twattila::pass_dump::internal::restore_game_state = twattila::object_motion::internal::RestoreBindings;
     twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
   }
 

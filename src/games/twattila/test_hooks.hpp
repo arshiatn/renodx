@@ -47,7 +47,8 @@
 // next to the exe (the frame traces' on-demand marker), the key "pass_dump" writes its value ("<frames>[ <label>]") into
 // renodx_pass_dump_now next to the exe (pass_dump.hpp's trigger: a temp file renamed), the key "record" (its value the
 // same words) starts the helper's recording, the pass dump, the light records' log and the frame trace at one ray tracing
-// frame, RECORD_LEAD ahead, by their markers with its number (each only where its own switch is set; the light records'
+// frame, RECORD_LEAD ahead, by their markers with its number (each but the frame trace's, which has no switch, only where
+// its own switch is set; the light records'
 // log takes no number: with RENODX_TW_LIGHT_ID_LOG at 200 frames or more it holds that frame), the key "memory" logs the
 // address space (free, the largest free block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a
 // function returning text) before including this, its own reservations (Attila: the constant buffer ring's).
@@ -193,10 +194,12 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   }
   if (dlaa_bridge::RecorderAsked()) {
     if (std::ifstream now_file(exe_folder / L"renodx_set_now", std::ios::binary); now_file) {
-      changes.insert(0, std::string(std::istreambuf_iterator<char>(now_file), {}));
+      const std::string entries(std::istreambuf_iterator<char>(now_file), {});
       now_file.close();
-      std::error_code ignored;
-      std::filesystem::remove(exe_folder / L"renodx_set_now", ignored);
+      // Only once: a file that can not be removed would act again at every present.
+      if (std::error_code ignored; std::filesystem::remove(exe_folder / L"renodx_set_now", ignored)) {
+        changes.insert(0, entries);
+      }
     }
   }
   for (size_t colon = changes.find(':'), equals = changes.find('=');

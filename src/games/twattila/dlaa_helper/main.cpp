@@ -1012,7 +1012,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       ++recorder.traces;
       if (recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
         uint32_t named = 0;
-        std::ifstream(record_marker) >> named;
+        if (!(std::ifstream(record_marker) >> named)) {
+          named = 0;  // no number, or one no frame has: at once
+        }
         recorder.at = std::max(frame, named);
         say(std::format("[TW recorder] renodx_record_now found at frame {}: from frame {} on.", frame, recorder.at));
       }

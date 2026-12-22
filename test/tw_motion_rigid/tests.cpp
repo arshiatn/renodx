@@ -78,6 +78,9 @@
 //           each draw). CONTROLS (run.ps1, part kept): each thing that makes a slot unknown left out, a listener not registered, a
 //           binding of the game's not kept. Its digest is the read-again run's: equal to an older header's, whose draws read every
 //           slot.
+//   T-DUMP  (part "dump") four moving draws in a row in a "draws" frame of the pass dump, its event before the motion's own callback as
+//           in the add-on: every event has the game's shaders and its three targets, and the picture, depth and motions are those of a run
+//           without a dump. CONTROL: the dump without restore_game_state must keep a shader that is not the game's.
 //   COST    (ruling V34; part "cost", only when named: run.ps1 -Cost) V27's cost: 64 full-screen layers in the draw, the
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
 //   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
@@ -95,6 +98,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -112,6 +116,7 @@
 #include "../tw_device.hpp"
 
 #include "src/games/twattila/object_motion.hpp"
+#include "src/games/twattila/pass_dump.hpp"
 
 #include "../tw_particle_history/mock_reshade.hpp"
 
@@ -2293,6 +2298,137 @@ static void TestPicture() {
   Check(!same, "CONTROL T-PIC an output off by its last bits must fail", std::format("{} values differ", differ));
 }
 
+static void TestDump() {
+  namespace dump = twattila::pass_dump::internal;
+  Host host = MakeHost(RIGID_SM3, true, true);
+  const auto quad = Quad(host.vertex_stride, 0.5f);
+  const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
+  std::array<char, MAX_PATH> exe = {};
+  GetModuleFileNameA(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+  const std::filesystem::path folder = std::filesystem::path(exe.data()).parent_path() / "dumped";
+  std::error_code ignored;
+  std::filesystem::remove_all(folder, ignored);
+  dump::Start(folder);
+  {
+    const std::unique_lock lock(dump::state.mutex);
+    dump::state.shaders[reinterpret_cast<uintptr_t>(host.game_shader.Get())] = host.game_code;
+    dump::state.shaders[reinterpret_cast<uintptr_t>(game_pixel_shader.Get())] = game_pixel_code;
+  }
+  dump::Present(context.Get());
+  // Four frames of four objects of one material, the last one dumped as `label` (null: none).
+  const auto run = [&](const char* label, std::vector<Texel>* motions) {
+    Start(&host, RIGID_SM3, true);
+    camera_now = Camera(0.f, 1.5f, -20.f);
+    time_now = 1.f;
+    for (int frame = 0; frame < 4; ++frame) {
+      if (frame == 3 && label != nullptr) {
+        {
+          const std::unique_lock lock(dump::state.mutex);
+          dump::Arm(std::format("1 {} draws", label));
+        }
+        dump::Present(context.Get());
+        Require(dump::tracking.load(), "a draws frame");
+      }
+      BeginFrame(Camera(0.01f * static_cast<float>(frame), 1.5f, -20.f), FRAME);
+      constexpr std::array<float, 4> CLEAR = {};
+      for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), CLEAR.data());
+      std::array<ComPtr<ID3D11Buffer>, 4> instances;
+      std::vector<std::array<double, 2>> pixels;
+      for (size_t draw = 0; draw < instances.size(); ++draw) {
+        const auto place = static_cast<double>(draw);
+        const std::array<Rows, 2> rows = {At(-6.1 + place, 1.0, 0.0), At(1.1 + place + (0.04 * frame), 1.0, 0.0)};
+        for (const double x : {-6.1 + place, 1.1 + place + (0.04 * frame)}) {
+          for (const double off : {-0.2, 0.1, 0.3}) pixels.push_back(PixelOf(x + off, 1.0 + (off * 0.5), 0.1, camera_now));
+        }
+        instances[draw] = MakeBuffer(sizeof(rows), D3D11_BIND_VERTEX_BUFFER, rows.data());
+        if (draw == 0) {
+          BindGame(host, vertices.Get(), instances[draw].Get(), depth_less.Get());
+        } else {
+          // The next object of the same material: the game binds its own instances alone.
+          constexpr UINT STRIDE = sizeof(Rows);
+          constexpr UINT OFFSET = 0;
+          context->IASetVertexBuffers(1, 1, instances[draw].GetAddressOf(), &STRIDE, &OFFSET);
+        }
+        if (dump::tracking.load()) {
+          {
+            const std::unique_lock lock(dump::state.mutex);
+            dump::state.draw = R"({"kind":"draw","vertex_count":6,"instance_count":2,"first_vertex":0,"first_instance":0})";
+          }
+          dump::DrawEvent(context.Get(), "draw");
+        }
+        Command command = MakeCommand(host, 6, 2, 0);
+        om::internal::active.store(true);
+        om::internal::OnMovingDraw.operator()<void>(command);
+        om::internal::active.store(false);
+        context->DrawInstanced(6, 2, 0, 0);
+      }
+      om::internal::RestoreBindings(context.Get());
+      EndFrame();
+      if (frame == 3) {
+        *motions = ReadWordsAt(pixels);
+      }
+    }
+    std::array<std::vector<uint8_t>, 4> picture;
+    for (size_t target = 0; target < colors.size(); ++target) picture[target] = ReadTexture(colors[target].Get(), 16);
+    picture[3] = ReadTexture(depth_texture.Get(), 4);
+    for (int present = 0; present < 3; ++present) dump::Present(context.Get());
+    return picture;
+  };
+  std::vector<Texel> plain_motions;
+  std::vector<Texel> motions;
+  const auto plain = run(nullptr, &plain_motions);
+  dump::restore_game_state = om::internal::RestoreBindings;
+  const auto dumped = run("game", &motions);
+  dump::restore_game_state = nullptr;
+  std::vector<Texel> unused;
+  run("ours", &unused);
+  Check(dump::Stop(60000), "T-DUMP the dump's worker ended");
+  size_t differ = 0;
+  size_t drawn = 0;
+  for (size_t at = 12; at < plain[0].size(); at += 16) drawn += (plain[0][at + 3] != 0 ? 1u : 0u);
+  const bool same = SamePicture(plain, dumped, &differ);
+  size_t moved = 0;
+  size_t apart = 0;
+  for (size_t index = 0; index < motions.size(); ++index) {
+    const Texel& a = plain_motions[index];
+    const Texel& b = motions[index];
+    moved += (a.word != 0 ? 1u : 0u);
+    apart += (a.word != b.word || a.x != b.x || a.y != b.y ? 1u : 0u);
+  }
+  Check(same && drawn > 10000 && moved != 0 && apart == 0, "T-DUMP the dumped frame's picture, depth and motions are the plain one's",
+        std::format("{} values differ, {} pixels drawn, {} of {} motions apart, {} there", differ, drawn, apart, motions.size(), moved));
+  // The manifest's draw events, their shaders that are not the game's, their targets in the motion's slots.
+  const auto lost = [&](const char* label) {
+    size_t events = 0;
+    size_t shaders = 0;
+    size_t targets = 0;
+    for (const auto& frame : std::filesystem::directory_iterator(folder / label, ignored)) {
+      if (!std::filesystem::exists(frame.path() / "done.txt")) continue;
+      std::ifstream file(frame.path() / "manifest.json", std::ios::binary);
+      const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      const auto count = [&](std::string_view word) {
+        size_t found = 0;
+        for (size_t at = text.find(word); at != std::string::npos; at = text.find(word, at + 1)) ++found;
+        return found;
+      };
+      events += count(R"("name":"draw")");
+      shaders += count(R"("shader":-2)");
+      for (size_t at = text.find(R"("rtv":[)"); at != std::string::npos; at = text.find(R"("rtv":[)", at + 1)) {
+        const std::string slots = text.substr(at, text.find(R"("dsv")", at) - at);
+        targets += (slots.contains("[[0,") && !slots.contains("[6,") && !slots.contains("[7,") ? 0u : 1u);
+      }
+    }
+    return std::array{events, shaders, targets};
+  };
+  const auto [events, shaders, targets] = lost("game");
+  const auto [control_events, control_shaders, control_targets] = lost("ours");
+  Check(events == 4 && shaders == 0 && targets == 0, "T-DUMP every event has the game's own shaders and targets",
+        std::format("{} events, {} shaders and {} events' targets that are not the game's", events, shaders, targets));
+  Check(control_events == 4 && control_shaders != 0 && control_targets != 0, "CONTROL T-DUMP without restore_game_state must fail",
+        std::format("{} events, {} shaders and {} events' targets not the game's", control_events, control_shaders, control_targets));
+  std::filesystem::remove_all(folder, ignored);
+}
+
 // The seven other games' form: a row without an in-draw version, its redraws counted over a stand, a move and a stop.
 static void TestOldHost() {
   const auto redraws = [](Host* host, int* drawn_again) {
@@ -3539,7 +3675,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface},
+      {"surface", TestSurface}, {"dump", TestDump},
   };
   size_t ran = 0;
   for (const auto& [name, part] : parts) {
