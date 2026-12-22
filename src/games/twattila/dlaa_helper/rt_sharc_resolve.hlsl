@@ -5,8 +5,9 @@
 
 // SHaRC Radiance Cache's resolve (rt_sharc.hlsli: compiled with NVIDIA's SHaRC 1.8.3 headers, not part of this file): a
 // thread per entry merges this frame's update with the frames before it (at most sharc_frames), entries left without
-// samples for sharc_stale_frames go. Last frame's camera (SHaRC blends a voxel's adjacent level after a move) from last
-// frame's view-projection: where its x, y and w are 0.
+// samples for sharc_stale_frames go. The last camera (SHaRC blends a voxel's adjacent level after a move) is the
+// last update's, the host's sharc_last_camera [NV: SHARC AGENTS.md:297-303; RTXPT Rtxpt\Sharc\SharcIntegration.cpp:242-253];
+// until SHARC_NUMBERS_IN_B3 (rt_camera.hlsli) last frame's, from its view-projection: where its x, y and w are 0.
 // Build (build.ps1, with SHaRC): dxc -T cs_6_9 -D OPACITY_MICROMAPS -D SHARC -enable-16bit-types -Fh rt_sharc_resolve.h
 // -Vn RT_SHARC_RESOLVE.
 #include "./rt_path.hlsli"
@@ -19,6 +20,9 @@
 [numthreads(256, 1, 1)]
 #endif
 void main(uint3 id : SV_DispatchThreadID) {
+#if defined(SHARC_NUMBERS_IN_B3)
+  const float3 previous_camera = sharc_last_camera;
+#else
   float3 previous_camera = Camera();
   if ((path_flags & PATH_HISTORY_VALID) != 0u) {
     // The 3 x 3 of rows 0, 1 and 3 inverted (its cofactors' columns over its determinant).
@@ -35,6 +39,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                         / determinant;
     }
   }
+#endif
   SharcResolveParameters resolve;
   resolve.cameraPositionPrev = previous_camera;
   resolve.accumulationFrameNum = sharc_frames;
