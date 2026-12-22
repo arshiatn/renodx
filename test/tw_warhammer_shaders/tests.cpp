@@ -1,5 +1,5 @@
-// Total War: WARHAMMER's sun light and screen-space reflection shaders (src/games/twwarhammer) on WARP; parts 25, 34
-// and 35 on the GPU.
+// Total War: WARHAMMER's sun light and screen-space reflection shaders (src/games/twwarhammer) on the graphics card (WARP only
+// with RENODX_TW_TEST_WARP=1; part 25's reference, the statistics without their race, is WARP's by its nature).
 // tests <repo root> <the game's shader dump folder (cso: 0x230F2241.ps_4_1.cso)>
 // WARHAMMER_SHADERS_PARTS (run.ps1 -Parts): the parts to run by their numbers below, a comma list ("5", "5,29"); unset: all.
 // 1. The game's own sun light shader 230F2241 (directionallight slm highdef; its bytes, read only) at one G-buffer pixel:
@@ -42,7 +42,8 @@
 //    G-buffer: 6 oblique normals (t5's two angles, gloss 0.3) lit from +x, +y and +z (sun 1, no ambient, no specular
 //    colour): the game's diffuse per unit albedo over its length the guides' normal; the game's ambient per unit albedo
 //    (every cube side 1) with specular colour 0.3 and 0 the guides' diffuse albedo over the albedo (1 - specular colour);
-//    their roughness 1 - gloss. CONTROLS: the angles read the other way, the diffuse albedo without the specular colour.
+//    their roughness the traced lobe's linear roughness (sqrt(0.0064) / gloss, gloss at least 0.25; the gloss 0.3: 0.2667).
+//    CONTROLS: the angles read the other way, the diffuse albedo without the specular colour.
 // 10. Light Through All Banners: the banners' vertex shaders (rigidtextureblend DBCC30FD, its 2 bones E7F0D71A) and the sails'
 //    (E4B46D0E, 52C2D565: Light Through Banners) output SV_Position first (register 0), which sss_thin reads; Coloured Shadows' albedo_power 1: 230F2241's diffuse is linear in
 //    channel 2's colour (its slope from 0.1 to 0.3 the one from 0.3 to 0.9; a squared colour makes it 3 times). CONTROL:
@@ -96,8 +97,8 @@
 // 19. Ray-Traced Water Reflections (the water pass at F2CCEF86: the rays leave from the water's depth, the guides again from
 //    the sun draws' channels t5-t7, which ATN's traces show are the battle water's targets 0-2): the game's 44B4A2F0 (its
 //    bytes, drawn as part 12 draws it) writes at every pixel gloss 0.95, black albedo, specular colour 0.04 and channel 3's
-//    flags byte 64; WH1's guides (aa_rr_guides) over those channels give roughness 0.05 (under rt_path's 0.75: the rays
-//    reflect it), specular albedo 0.04, diffuse 0 and a unit normal. The resolve replacement (part 2's) with flags 64 under
+//    flags byte 64; WH1's guides (aa_rr_guides) over those channels give water's roughness 0.03 (under rt_path's 0.75: the
+//    rays reflect it), specular albedo RrSpecularAlbedo(0.02, 0.03) at this view, diffuse 0 and a unit normal. The resolve replacement (part 2's) with flags 64 under
 //    the rays: the whole reflection the rays' (their light x their share + the cubes' x the rest, over flags 1's rays minus
 //    the cubes: the same factor at every pixel), the march's hits and light mips unread. CONTROLS: the bed's G-buffer
 //    (part 9's gloss 0.3) gives other guides; without the rays the march's inputs change the water's reflection.
@@ -215,9 +216,11 @@
 //    still alone; Warhammer II's output the mean of 0 and 1 (it is linear in the strength). CONTROLS: 0.5 differs from 1.
 // 33. Ray Reconstruction's specular albedo with its Fresnel (twwarhammer2/aa_rr_guides, as Attila's: twattila/rr_specular.hlsli
 //    at this view): RunGuides' camera (b0: inverse view-projection identity, the camera at z 3, texel (1, 1) of 4 x 4), 6
-//    normals x gloss 0.3 / 0.8 x specular colour 0.04 / 0.3 against RrSpecularAlbedo itself at the worked-out NdotV (a
-//    reference compute shader including the same file); water (flags 64) its bare specular colour; diffuse albedo, normals
-//    and roughness bit-identical to the guides before. CONTROL: the Fresnel's specular differs from the bare colour.
+//    normals x gloss 0.3 / 0.8 x specular colour 0.04 / 0.3 against RrSpecularAlbedo itself at the worked-out NdotV and the
+//    lobe's linear roughness (a reference compute shader including the same file), Squared Lobe on and off; water (flags 64)
+//    F0 0.02 at roughness 0.03, and at 0.06 with Softer Water Reflections; diffuse albedo, normals and roughness bit-identical to
+//    the guides with the bare specular colour. The sky (channels 1 and 3 zero, a colour in channel 2): diffuse 0.5, the rest 0;
+//    a gloss of 0.97 roughness 0. CONTROL: the Fresnel's specular differs from the bare colour.
 // 34. The SSR resolves the add-ons ship (the build's embed/0x6B80E35B.cso, twwarhammer2.include's 0x7E1CDD0A.cso)
 //    against the game's bytes on the GPU (tw_test::Adapter) at 3840 x 2160, the add-on's features off (t45-t47
 //    unbound, cb13 0): parts 2's and 27's inputs, WH1 5 runs (radiance, the march's distance and confidence, water),
@@ -234,6 +237,13 @@
 //    off, Depth of Field 1); every value bit for bit the game's (tw_test::MatchVariant). CONTROLS (ours only, run 0):
 //    Fog Strength 0.5 and Fog & Sky Smoothing 2 (the fogs), Depth of Field 0.5 (the CoCs) each change over 1 in 1000
 //    of the values, every variant gap seen 10 times below that floor.
+// 36. Torch and Fire Shadows below 100% (the build's embed: Warhammer's D0C67938 and 5D1695BC, Warhammer II's D96A8DC3, F550D451
+//    and 0764179D, nothing at t42 / b9), 8 lights each, the spot lights with and without their light shaft: at 100% the game's
+//    bytes on a 4 x 4 G-buffer (within 1e-4); the same view in the corner of 8 x 8 targets with cb12 0.5 our 100% picture bit for
+//    bit, and in 6 x 6 targets with cb12 2 / 3 within 1e-3. CONTROL: 8 x 8 with cb12 unbound (as it was) differs.
+// 37. The ground in the rays (the build's embed: Warhammer's 4 rt_capture_terrain_custom*, Warhammer II's 2) from 64 random
+//    vertices: at any camera the lower of the two heights the game's own bytes draw it at, the camera over it (no push) and 1 km
+//    off (9 cm away from height 0), x and z the game's. CONTROL: the game's far ground above height 0 is 9 cm over it.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -243,6 +253,7 @@
 #include <array>
 #include <bit>
 #include <cfloat>
+#include <tuple>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1745,7 +1756,7 @@ constexpr std::array<float, 3> GUIDES_TEXEL_ON_RAY = {-0.25f, 0.25f, 0.5f};
 
 // The guides' four outputs (diffuse albedo, specular albedo, normal, roughness) for one G-buffer texel, as
 // anti_aliasing.hpp binds them: t0-t2 channels 1-3, u0-u3 (unorm 16-bit, float, unorm 16-bit) of 4 x 4, b0 the camera.
-static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunScene& scene) {
+static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunScene& scene, float water_roughness = 0.f, bool squared_lobe = false) {
   const std::array<ComPtr<ID3D11ShaderResourceView>, 3> channels = {
       View(4, 4, std::vector<Float4>(16, Float4{scene.normal[0], scene.normal[1], scene.gloss, 0.f})),
       View(4, 4, std::vector<Float4>(16, Float4{scene.albedo, scene.albedo, scene.albedo, 0.f})),
@@ -1755,6 +1766,8 @@ static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunSce
   std::copy(GUIDES_CAMERA_POSITION.begin(), GUIDES_CAMERA_POSITION.end(), guides_camera.begin() + 16);
   guides_camera[20] = 0.25f;  // the inverse render size
   guides_camera[21] = 0.25f;
+  guides_camera[22] = water_roughness;
+  guides_camera[23] = std::bit_cast<float>(squared_lobe ? 1u : 0u);
   const auto camera_buffer = Constants(guides_camera.data(), sizeof(guides_camera));
   constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT,
                                                   DXGI_FORMAT_R16_UNORM};
@@ -1803,6 +1816,46 @@ static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunSce
   return texel;
 }
 
+// The guides' roughness for a gloss: the traced lobe's linear roughness (rr_specular.hlsli ReflectAlphaOf's square root).
+static float LobeRoughness(float gloss, bool squared_lobe = false) {
+  const float roughness = 1.f - gloss;
+  return std::sqrt(squared_lobe ? std::max(roughness * roughness, 0.0064f) : (0.0064f / std::max(gloss * gloss, 0.0625f)));
+}
+
+// RrSpecularAlbedo itself (the file the guides include) at a given F0, roughness and NdotV.
+static float ReferenceSpecularAlbedo(const std::string& games, float f0, float linear_roughness, float n_dot_v) {
+  static const auto reference = ComputeShader("#include \"rr_specular.hlsli\"\n"
+                                              "cbuffer inputs : register(b0) { float4 g_inputs; };\n"
+                                              "RWTexture2D<float4> result : register(u0);\n"
+                                              "[numthreads(1, 1, 1)] void main() { result[uint2(0, 0)] = float4(RrSpecularAlbedo(g_inputs.xxx, g_inputs.y, g_inputs.z), 0.f); }\n",
+                                              games + "/twattila/rr_specular_reference.hlsl");
+  const std::array<float, 4> inputs = {f0, linear_roughness, n_dot_v, 0.f};
+  const auto buffer = Constants(inputs.data(), sizeof(inputs));
+  const auto output = Texture(1, 1, nullptr, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  device->CreateUnorderedAccessView(output.Get(), nullptr, uav.GetAddressOf());
+  context->CSSetShader(reference.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+  context->Dispatch(1, 1, 1);
+  context->ClearState();
+  return Read(output.Get())[0][0];
+}
+
+// A world normal's NdotV at RunGuides' texel (1, 1).
+static float GuidesNdotV(const std::array<float, 3>& world) {
+  float dot = 0.f;
+  float square = 0.f;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const float to_camera = GUIDES_CAMERA_POSITION[axis] - GUIDES_TEXEL_ON_RAY[axis];
+    dot += world[axis] * to_camera;
+    square += to_camera * to_camera;
+  }
+  return dot / std::sqrt(square);
+}
+
+constexpr float WATER_ROUGHNESS = 0.0300061f;  // aa_rr_guides' own without Softer Water Reflections
+
 static void TestGuides(const std::string& games, const std::string& dump) {
   const auto bytes = GameBytes(dump, 0x230F2241);
   const std::string path = games + "/twwarhammer/aa_rr_guides.cs_5_0.hlsl";
@@ -1841,7 +1894,7 @@ static void TestGuides(const std::string& games, const std::string& dump) {
       largest = std::max(largest, miss);
       normal_misses += (miss > 1e-4f) ? 1 : 0;
     }
-    roughness_misses += (std::fabs(ours[3][0] - 0.7f) > 1e-4f) ? 1 : 0;
+    roughness_misses += (std::fabs(ours[3][0] - LobeRoughness(0.3f)) > 1e-4f) ? 1 : 0;
     const auto other = RunGuides(swapped.Get(), {.albedo = 0.5f, .normal = normal, .gloss = 0.3f, .specular = 0.3f});
     swapped_differ += (std::fabs(other[2][0] - ours[2][0]) + std::fabs(other[2][1] - ours[2][1]) > 1e-3f) ? 1 : 0;
     // The ambient per unit albedo with specular colour 0.3 over the one with 0: the game's (1 - specular colour).
@@ -2131,8 +2184,12 @@ static void TestWaterPass(const std::string& games, const std::string& dump) {
     const auto water = RunGuides(guides.Get(), {.albedo = colour[0], .normal = {normal[0], normal[1]}, .gloss = normal[2], .specular = constants[0],
                                                 .flags = std::round(constants[3] * 255.f)});
     const float length = std::sqrt((water[2][0] * water[2][0]) + (water[2][1] * water[2][1]) + (water[2][2] * water[2][2]));
-    // Roughness and specular albedo in 16-bit unorm targets (a step 1.5e-5: 4e-4 of 0.04).
-    guide_misses += (Near(water[3][0], 0.05f, 1e-3f) && Near(water[1][0], 0.04f, 1e-3f) && water[0][0] == 0.f && Near(length, 1.f, 1e-4f)) ? 0 : 1;
+    // Roughness and specular albedo in 16-bit unorm targets (a step 1.5e-5).
+    const float specular = ReferenceSpecularAlbedo(games, 0.02f, WATER_ROUGHNESS, GuidesNdotV({water[2][0], water[2][1], water[2][2]}));
+    guide_misses += (std::fabs(water[3][0] - WATER_ROUGHNESS) < 4e-5f && std::fabs(water[1][0] - specular) < 1e-4f && water[0][0] == 0.f
+                     && Near(length, 1.f, 1e-4f))
+                        ? 0
+                        : 1;
     const auto bed = RunGuides(guides.Get(), {.albedo = 0.5f, .normal = {normal[0], normal[1]}, .gloss = 0.3f, .specular = 0.3f});
     bed_differ += (std::fabs(bed[3][0] - water[3][0]) > 0.1f) ? 1 : 0;
   }
@@ -2161,7 +2218,7 @@ static void TestWaterPass(const std::string& games, const std::string& dump) {
   CHECK(texels == 64 * 64 && whole_misses == 0 && march_read == 0, "water pass: resolve on water under the rays %d misses, march read in %d", whole_misses,
         march_read);
   CHECK(march_control > static_cast<int>(texels / 2), "water pass CONTROL: without the rays the march changes %d of %zu", march_control, texels);
-  std::printf("water pass: 44B4A2F0 gloss 0.95 / albedo 0 / specular 0.04 / flags 64 at %zu of %zu pixels; WH1's guides roughness 0.05, specular 0.04, "
+  std::printf("water pass: 44B4A2F0 gloss 0.95 / albedo 0 / specular 0.04 / flags 64 at %zu of %zu pixels; WH1's guides water's 0.03 and F0 0.02's albedo, "
               "unit normal: %d misses (CONTROL the bed's %d differ); resolve on water under the rays the whole reflection: %d misses of %zu, the march "
               "read in %d (CONTROL without the rays: %d differ)\n",
               PIXELS - static_cast<size_t>(gbuffer_misses), PIXELS, guide_misses, bed_differ, whole_misses, texels, march_read, march_control);
@@ -4812,72 +4869,61 @@ static void TestGuideFresnel(const std::string& games) {
   const std::string path = games + "/twwarhammer2/aa_rr_guides.cs_5_0.hlsl";
   const std::string source = ReadText(path);
   const auto guides = ComputeShader(source, path);
-  const auto before = ComputeShader(Without(source, "water ? specular : RrSpecularAlbedo(specular, linear_roughness, n_dot_v)", "specular"),
-                                    path + " (bare specular colour)");
-  // RrSpecularAlbedo itself (the file the guides include) at a given F0, roughness and NdotV.
-  const auto reference = ComputeShader("#include \"rr_specular.hlsli\"\n"
-                                       "cbuffer inputs : register(b0) { float4 g_inputs; };\n"
-                                       "RWTexture2D<float4> result : register(u0);\n"
-                                       "[numthreads(1, 1, 1)] void main() { result[uint2(0, 0)] = float4(RrSpecularAlbedo(g_inputs.xxx, g_inputs.y, g_inputs.z), 0.f); }\n",
-                                       games + "/twattila/rr_specular_reference.hlsl");
-  const auto run_reference = [&](float f0, float linear_roughness, float n_dot_v) {
-    const std::array<float, 4> inputs = {f0, linear_roughness, n_dot_v, 0.f};
-    const auto buffer = Constants(inputs.data(), sizeof(inputs));
-    const auto output = Texture(1, 1, nullptr, D3D11_BIND_UNORDERED_ACCESS);
-    ComPtr<ID3D11UnorderedAccessView> uav;
-    device->CreateUnorderedAccessView(output.Get(), nullptr, uav.GetAddressOf());
-    context->CSSetShader(reference.Get(), nullptr, 0);
-    context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
-    context->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
-    context->Dispatch(1, 1, 1);
-    context->ClearState();
-    return Read(output.Get())[0][0];
-  };
-  const std::array<float, 3> to_camera_unnormalized = {GUIDES_CAMERA_POSITION[0] - GUIDES_TEXEL_ON_RAY[0], GUIDES_CAMERA_POSITION[1] - GUIDES_TEXEL_ON_RAY[1],
-                                                       GUIDES_CAMERA_POSITION[2] - GUIDES_TEXEL_ON_RAY[2]};
-  const float to_camera_length = std::sqrt((to_camera_unnormalized[0] * to_camera_unnormalized[0]) + (to_camera_unnormalized[1] * to_camera_unnormalized[1])
-                                           + (to_camera_unnormalized[2] * to_camera_unnormalized[2]));
+  const auto bare_guides = ComputeShader(Without(source, "RrSpecularAlbedo(specular, lobe_roughness, n_dot_v)", "specular"), path + " (bare specular colour)");
   const std::array<std::array<float, 2>, 6> normals = {{{0.62f, 0.55f}, {0.71f, 0.6f}, {0.83f, 0.53f}, {0.58f, 0.7f}, {0.9f, 0.66f}, {0.66f, 0.72f}}};
   int cases = 0;
   int fresnel_misses = 0;
+  int roughness_misses = 0;
   int water_misses = 0;
   int others_same = 0;
   int differs = 0;
   float largest = 0.f;
   for (const auto& normal : normals) {
+    const float theta = (normal[0] * 3.14159265f) - 1.57079633f;
+    const float phi = (normal[1] * 6.2831853f) - 3.14159265f;
+    const float n_dot_v = GuidesNdotV({std::cos(phi) * std::cos(theta), std::sin(theta), std::sin(phi) * std::cos(theta)});
     for (const float gloss : {0.3f, 0.8f}) {
       for (const float specular : {0.04f, 0.3f}) {
-        ++cases;
-        const SunScene scene = {.albedo = 0.5f, .normal = normal, .gloss = gloss, .specular = specular};
-        const auto ours = RunGuides(guides.Get(), scene);
-        const auto bare = RunGuides(before.Get(), scene);
-        const float theta = (normal[0] * 3.14159265f) - 1.57079633f;
-        const float phi = (normal[1] * 6.2831853f) - 3.14159265f;
-        const std::array<float, 3> world = {std::cos(phi) * std::cos(theta), std::sin(theta), std::sin(phi) * std::cos(theta)};
-        const float n_dot_v = ((world[0] * to_camera_unnormalized[0]) + (world[1] * to_camera_unnormalized[1]) + (world[2] * to_camera_unnormalized[2]))
-                              / to_camera_length;
-        const float expected = run_reference(specular, 1.f - gloss, n_dot_v);
-        const float miss = std::fabs(ours[1][0] - expected);
-        largest = std::max(largest, miss);
-        fresnel_misses += (miss > 1e-4f) ? 1 : 0;
-        differs += (std::fabs(ours[1][0] - specular) > 1e-3f) ? 1 : 0;
-        others_same += (std::memcmp(ours[0].data(), bare[0].data(), 16) == 0 && std::memcmp(ours[2].data(), bare[2].data(), 16) == 0
-                        && std::memcmp(ours[3].data(), bare[3].data(), 16) == 0)
-                           ? 1
-                           : 0;
-        SunScene water_scene = scene;
-        water_scene.flags = 64.f;
-        water_misses += (std::fabs(RunGuides(guides.Get(), water_scene)[1][0] - specular) > 1e-4f) ? 1 : 0;
+        for (const bool squared_lobe : {false, true}) {
+          ++cases;
+          const SunScene scene = {.albedo = 0.5f, .normal = normal, .gloss = gloss, .specular = specular};
+          const auto ours = RunGuides(guides.Get(), scene, 0.f, squared_lobe);
+          const auto bare = RunGuides(bare_guides.Get(), scene, 0.f, squared_lobe);
+          const float roughness = LobeRoughness(gloss, squared_lobe);
+          const float miss = std::fabs(ours[1][0] - ReferenceSpecularAlbedo(games, specular, roughness, n_dot_v));
+          largest = std::max(largest, miss);
+          fresnel_misses += (miss > 1e-4f) ? 1 : 0;
+          roughness_misses += (std::fabs(ours[3][0] - roughness) > 1e-4f) ? 1 : 0;
+          differs += (std::fabs(ours[1][0] - specular) > 1e-3f) ? 1 : 0;
+          others_same += (std::memcmp(ours[0].data(), bare[0].data(), 16) == 0 && std::memcmp(ours[2].data(), bare[2].data(), 16) == 0
+                          && std::memcmp(ours[3].data(), bare[3].data(), 16) == 0)
+                             ? 1
+                             : 0;
+          SunScene water_scene = scene;
+          water_scene.flags = 64.f;
+          for (const float softer : {0.f, 0.06f}) {
+            const float water_roughness = std::max(WATER_ROUGHNESS, softer);
+            const auto water = RunGuides(guides.Get(), water_scene, softer, squared_lobe);
+            water_misses += (std::fabs(water[1][0] - ReferenceSpecularAlbedo(games, 0.02f, water_roughness, n_dot_v)) <= 1e-4f && water[0][0] == 0.f
+                             && std::fabs(water[3][0] - water_roughness) < 4e-5f)
+                                ? 0
+                                : 1;
+          }
+        }
       }
     }
   }
-  CHECK(fresnel_misses == 0 && water_misses == 0 && others_same == cases && differs > cases / 2,
-        "RR specular Fresnel: %d misses of %d (largest %.3g), water %d, others the same %d, CONTROL %d differ", fresnel_misses, cases, largest, water_misses,
-        others_same, differs);
-  std::printf("RR guides' specular albedo with its Fresnel (WH1 / WH2): %d of %d cases within 1e-4 of RrSpecularAlbedo at the worked-out NdotV "
-              "(largest %.3g); water its bare colour %d misses; diffuse albedo, normals, roughness bit-identical to before %d; CONTROL differs from "
-              "the bare colour %d\n",
-              cases - fresnel_misses, cases, largest, water_misses, others_same, differs);
+  const auto sky = RunGuides(guides.Get(), {.albedo = 0.8f, .normal = {0.f, 0.f}, .gloss = 0.f, .specular = 0.f});
+  const bool sky_right = std::fabs(sky[0][0] - 0.5f) < 2e-5f && sky[1][0] == 0.f && sky[2][0] == 0.f && sky[2][1] == 0.f && sky[2][2] == 0.f && sky[3][0] == 0.f;
+  const float mirror = RunGuides(guides.Get(), {.albedo = 0.5f, .normal = normals[0], .gloss = 0.97f, .specular = 0.3f})[3][0];
+  CHECK(fresnel_misses == 0 && roughness_misses == 0 && water_misses == 0 && others_same == cases && differs > cases / 2,
+        "RR specular Fresnel: %d misses of %d (largest %.3g), roughness %d, water %d, others the same %d, CONTROL %d differ", fresnel_misses, cases, largest,
+        roughness_misses, water_misses, others_same, differs);
+  CHECK(sky_right && mirror == 0.f, "RR guides: the sky's %g %g %g %g, a mirror's roughness %g", sky[0][0], sky[1][0], sky[2][0], sky[3][0], mirror);
+  std::printf("RR guides (WH1 / WH2): specular albedo %d of %d cases within 1e-4 of RrSpecularAlbedo at the worked-out NdotV and the lobe's roughness (largest "
+              "%.3g), roughness %d misses; water F0 0.02 at 0.03 and 0.06 %d misses; diffuse albedo, normals, roughness as with the bare colour %d; the sky "
+              "0.5 / 0 / 0 / 0 %s, a mirror 0 %s; CONTROL differs from the bare colour %d\n",
+              cases - fresnel_misses, cases, largest, roughness_misses, water_misses, others_same, sky_right ? "yes" : "NO", mirror == 0.f ? "yes" : "NO", differs);
 }
 
 // Part 34 (R-640).
@@ -5181,14 +5227,282 @@ static void TestFogDofOnGameBits(const std::string& root, const std::string& wh2
               gpu_is_warp ? "WARP" : "GPU", WIDTH, HEIGHT, off_total, RUNS, largest_gap, smallest_control, FLOOR);
 }
 
+// A light shader's bytes over a view of 4 x 4 pixels in the corner of `size` x `size` targets, cb12's shares `share` (0:
+// unbound), its constants by name from the game's bytes (`game`) and its inputs by their semantics (`inputs`), nothing at t42 / b9.
+using LightInputs = std::vector<std::pair<std::string, Float4>>;
+static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::span<const uint8_t> game, const LightInputs& inputs, uint32_t seed, UINT size,
+                                         float share) {
+  constexpr UINT VIEW = 4;
+  ComPtr<ID3D11PixelShader> shader;
+  ComPtr<ID3D11ShaderReflection> reflection;
+  if (code.empty() || game.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))
+      || FAILED(D3DReflect(game.data(), game.size(), IID_ID3D11ShaderReflection, reinterpret_cast<void**>(reflection.GetAddressOf())))) {
+    return {};
+  }
+  D3D11_SHADER_DESC desc = {};
+  reflection->GetDesc(&desc);
+  // The vertex shader's outputs in the pixel shader's own order.
+  std::string outputs = "cbuffer inputs : register(b0) { float4 g_inputs[16]; };\nvoid main(uint id : SV_VertexID";
+  std::string body = " const float2 corner = float2((id << 1) & 2, id & 2); position = float4(corner * float2(2, -2) + float2(-1, 1), 0, 1);";
+  std::array<Float4, 16> values = {};
+  for (UINT index = 0; index < desc.InputParameters && index < values.size(); ++index) {
+    D3D11_SIGNATURE_PARAMETER_DESC input = {};
+    reflection->GetInputParameterDesc(index, &input);
+    if (input.SystemValueType == D3D_NAME_POSITION) {
+      outputs += ", out float4 position : SV_Position";
+      continue;
+    }
+    const std::string semantic = input.SemanticName + std::to_string(input.SemanticIndex);
+    const auto value = std::ranges::find(inputs, semantic, &std::pair<std::string, Float4>::first);
+    if (value != inputs.end()) values[index] = value->second;
+    outputs += ", out float4 v" + std::to_string(index) + " : " + semantic;
+    body += " v" + std::to_string(index) + " = g_inputs[" + std::to_string(index) + "];";
+  }
+  const auto vertex_code = CompileText(outputs + ") {" + body + " }", "light view vertex", "main", "vs_5_0");
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf());
+
+  const auto next = [&seed] {
+    seed = seed * 1664525u + 1013904223u;
+    return static_cast<float>(seed >> 8) / 16777216.f;
+  };
+  std::array<std::vector<Float4>, 4> gbuffer;
+  for (auto& channel : gbuffer) channel.assign(static_cast<size_t>(size) * size, Float4{0.9f, 0.1f, 0.7f, 0.f});  // outside the view
+  for (UINT pixel = 0; pixel < VIEW * VIEW; ++pixel) {
+    const size_t at = (static_cast<size_t>(pixel / VIEW) * size) + (pixel % VIEW);
+    gbuffer[0][at] = {next(), next(), 0.2f + (next() * 0.6f), 0.f};
+    gbuffer[1][at] = {next(), next(), next(), 0.f};
+    gbuffer[2][at] = {next() * 0.2f, next() * 0.2f, next() * 0.2f, static_cast<float>(pixel % 4) / 255.f};
+    gbuffer[3][at] = {0.2f + (next() * 0.6f), 0.f, 0.f, 0.f};
+  }
+  const auto pixels = static_cast<float>(size);
+  const std::vector<NamedConstant> constants = {
+      {"camera_position", 0, {0.f, 0.f, -3.f}},
+      {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
+      {"g_screen_size", 0, {pixels, pixels, 1.f / pixels, 1.f / pixels}},
+      {"g_viewport_offset_scale", 0, {0.f, 0.f, 1.f, 1.f}},
+      {"g_gamma_output", 0, {1.f}},
+      {"g_inv_gamma_output", 0, {1.f}},
+      {"g_hdr_on", 0, {1.f}},
+      {"time_in_sec", 0, {3.f}},
+  };
+  std::vector<ComPtr<ID3D11Buffer>> buffers;
+  std::vector<ComPtr<ID3D11ShaderResourceView>> views;
+  for (UINT index = 0; index < desc.BoundResources; ++index) {
+    D3D11_SHADER_INPUT_BIND_DESC bind = {};
+    reflection->GetResourceBindingDesc(index, &bind);
+    const std::string name = bind.Name;
+    if (bind.Type == D3D_SIT_CBUFFER) {
+      auto* buffer = reflection->GetConstantBufferByName(bind.Name);
+      D3D11_SHADER_BUFFER_DESC buffer_desc = {};
+      buffer->GetDesc(&buffer_desc);
+      std::vector<float> data(((buffer_desc.Size + 15) & ~15u) / 4, 0.f);
+      for (UINT variable = 0; variable < buffer_desc.Variables; ++variable) {
+        D3D11_SHADER_VARIABLE_DESC variable_desc = {};
+        buffer->GetVariableByIndex(variable)->GetDesc(&variable_desc);
+        for (const auto& constant : constants) {
+          if (std::strcmp(constant.name, variable_desc.Name) != 0) continue;
+          std::ranges::copy(constant.values, data.begin() + static_cast<ptrdiff_t>(variable_desc.StartOffset / 4));
+        }
+      }
+      buffers.push_back(Constants(data.data(), static_cast<UINT>(data.size() * 4)));
+      context->PSSetConstantBuffers(bind.BindPoint, 1, buffers.back().GetAddressOf());
+    } else if (bind.Type == D3D_SIT_TEXTURE) {
+      if (name.starts_with("gbuffer_channel_")) {
+        views.push_back(View(size, size, gbuffer[name[16] - '1']));
+      } else {
+        std::vector<Float4> texels;  // the spot lights' gobo and light shaft noise
+        for (int texel = 0; texel < 16; ++texel) texels.push_back({0.4f + (0.03f * static_cast<float>(texel)), 0.9f - (0.02f * static_cast<float>(texel)), 0.5f, 1.f});
+        views.push_back(View(4, 4, texels));
+      }
+      context->PSSetShaderResources(bind.BindPoint, 1, views.back().GetAddressOf());
+    }
+  }
+  if (share > 0.f) {
+    const std::array<float, 4> shares = {share, share, share, share};
+    buffers.push_back(Constants(shares.data(), sizeof(shares)));
+    context->PSSetConstantBuffers(12, 1, buffers.back().GetAddressOf());
+  }
+  const auto input_constants = Constants(values.data(), sizeof(values));
+  const auto target = Texture(size, size, nullptr, D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11RenderTargetView> rtv;
+  device->CreateRenderTargetView(target.Get(), nullptr, rtv.GetAddressOf());
+  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  context->VSSetConstantBuffers(0, 1, input_constants.GetAddressOf());
+  context->PSSetShader(shader.Get(), nullptr, 0);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(VIEW), .Height = static_cast<float>(VIEW), .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+  context->Draw(3, 0);
+  context->ClearState();
+  const auto whole = Read(target.Get());
+  std::vector<Float4> view;
+  for (UINT pixel = 0; pixel < VIEW * VIEW && !whole.empty(); ++pixel) view.push_back(whole[(static_cast<size_t>(pixel / VIEW) * size) + (pixel % VIEW)]);
+  return view;
+}
+
+// Part 36.
+static void TestLightRenderShare(const std::string& root, const std::string& dump, const std::string& wh2_dump) {
+  struct Light {
+    uint32_t hash;
+    bool warhammer_2;
+    bool spot;
+  };
+  constexpr std::array<Light, 5> LIGHTS = {{{0xD0C67938, false, false}, {0x5D1695BC, false, false}, {0xD96A8DC3, true, false}, {0xF550D451, true, true},
+                                            {0x0764179D, true, true}}};
+  for (const auto& light : LIGHTS) {
+    char name[16];
+    std::snprintf(name, sizeof(name), "%08X", light.hash);
+    const auto game = GameBytes(light.warhammer_2 ? wh2_dump : dump, light.hash);
+    const auto ours = Bytes(root + "/build/" + (light.warhammer_2 ? "twwarhammer2" : "twwarhammer") + ".include/embed/0x" + name + ".cso");
+    int values = 0;
+    int lit = 0;
+    int game_misses = 0;
+    int half_differ = 0;
+    int third_misses = 0;
+    int control = 0;
+    float largest = 0.f;
+    for (uint32_t run = 0; run < 8; ++run) {
+      const float turn = static_cast<float>(run) * 0.8f;
+      const Float4 place = {std::sin(turn), std::cos(turn), -0.5f - (0.25f * static_cast<float>(run % 3)), 2.f + (0.5f * static_cast<float>(run))};
+      LightInputs inputs = {{"POSITION1", {15000.f, 5764.7f, 1529.4f, 1.f}}, {"POSITION2", place}};
+      if (light.spot) {
+        // Its way (TEXCOORD3) from its place to the middle of the pixels' world; the other shafts' runs without one.
+        const std::array<float, 3> way = {-place[0], -place[1], 0.5f - place[2]};
+        const float length = std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
+        inputs = {{"TEXCOORD1", {place[0], place[1], place[2], 1.f}},
+                  {"TEXCOORD2", {0.1f, 0.2f, 0.3f, 0.9273618f}},
+                  {"TEXCOORD3", {way[0] / length, way[1] / length, way[2] / length, 0.f}},
+                  {"TEXCOORD4", {place[3] + 1.f, 1.5f, 0.95f, 0.3f}},
+                  {"TEXCOORD5", {15000.f, 5764.7f, 1529.4f, 1.2f}},
+                  {"TEXCOORD6", {0.5f, 0.5f, static_cast<float>(run % 2), 0.5f}}};
+      }
+      const auto expected = DrawLightView(game, game, inputs, run, 4, 0.f);
+      const auto full = DrawLightView(ours, game, inputs, run, 4, 0.f);
+      const auto half = DrawLightView(ours, game, inputs, run, 8, 0.5f);
+      const auto third = DrawLightView(ours, game, inputs, run, 6, 2.f / 3.f);
+      const auto unbound = DrawLightView(ours, game, inputs, run, 8, 0.f);
+      const bool drawn = expected.size() == 16 && full.size() == 16 && half.size() == 16 && third.size() == 16 && unbound.size() == 16;
+      CHECK(drawn, "render share %s: the draws", name);
+      if (!drawn) return;
+      for (size_t pixel = 0; pixel < 16; ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          ++values;
+          const float want = expected[pixel][channel];
+          lit += (want > 0.f) ? 1 : 0;
+          const bool right = std::isfinite(want) && Near(full[pixel][channel], want, 1e-4f);
+          game_misses += right ? 0 : 1;
+          if (want != 0.f) largest = std::max(largest, std::fabs((full[pixel][channel] / want) - 1.f));
+          half_differ += (std::memcmp(&half[pixel][channel], &full[pixel][channel], 4) == 0) ? 0 : 1;
+          third_misses += Near(third[pixel][channel], full[pixel][channel], 1e-3f) ? 0 : 1;
+          control += Near(unbound[pixel][channel], full[pixel][channel], 1e-2f) ? 0 : 1;
+        }
+      }
+    }
+    CHECK(lit > values / 4 && game_misses == 0 && half_differ == 0 && third_misses == 0, "render share %s: of %d values %d lit, %d off the game's, 50%% %d, 67%% %d", name,
+          values, lit, game_misses, half_differ, third_misses);
+    CHECK(control > lit / 2, "render share %s CONTROL: without its share %d of %d lit values differ", name, control, lit);
+    std::printf("render share: %s, %d values (%d lit): 100%% off the game's %d (largest %.3g); 50%% not our 100%% to the bit %d; 67%% %d misses; CONTROL 50%% without its "
+                "share: %d differ\n",
+                name, values, lit, game_misses, largest, half_differ, third_misses, control);
+  }
+}
+
+// Part 37.
+static void TestGroundCaptures(const std::string& root, const std::string& dump, const std::string& wh2_dump) {
+  struct Ground {
+    uint32_t hash;
+    bool warhammer_2;
+    const char* capture;
+  };
+  constexpr std::array<Ground, 6> GROUNDS = {{{0x5696080B, false, "rt_capture_terrain_custom"},
+                                              {0x2A7775B0, false, "rt_capture_terrain_custom_material"},
+                                              {0x7858BE0F, false, "rt_capture_terrain_custom_sm41"},
+                                              {0xBDCF1803, false, "rt_capture_terrain_custom_material_sm41"},
+                                              {0xE8291DEF, true, "rt_capture_terrain_custom"},
+                                              {0xE50F6CDF, true, "rt_capture_terrain_custom_material"}}};
+  uint32_t state = 3701u;
+  const auto unit = [&state](float low, float high) {
+    state = state * 1664525u + 1013904223u;
+    return low + ((high - low) * static_cast<float>(state >> 8) / 16777216.f);
+  };
+  std::array<float, 64 * 4> filled = {};
+  filled.fill(0.3f);
+  const auto other = Constants(filled.data(), sizeof(filled));
+  const auto camera_at = [](float distance) {
+    std::array<float, 64 * 4> camera = {};
+    camera[0] = distance;
+    camera[2] = distance;
+    for (size_t row = 0; row < 4; ++row) camera[((9 + row) * 4) + row] = 1.f;  // view_projection: SV_Position is the world
+    return Constants(camera.data(), sizeof(camera));
+  };
+  const auto over = camera_at(0.f);
+  const auto away = camera_at(707.f);
+  const std::array<ID3D11Buffer*, 3> near_constants = {over.Get(), other.Get(), other.Get()};
+  const std::array<ID3D11Buffer*, 3> far_constants = {away.Get(), other.Get(), other.Get()};
+  std::vector<Float4> heights;
+  for (int texel = 0; texel < 16; ++texel) heights.push_back({unit(-1.f, 1.f), 0.f, 0.f, 0.f});
+  const auto height_map = View(4, 4, heights);
+  const std::array<Streamed, 1> drawn_out = {{{"SV_POSITION", 0, 4}}};
+  const std::array<Streamed, 1> world_out = {{{"TEXCOORD", 0, 4}}};
+  for (const auto& ground : GROUNDS) {
+    const auto game = GameBytes(ground.warhammer_2 ? wh2_dump : dump, ground.hash);
+    const auto ours = Bytes(root + "/build/" + (ground.warhammer_2 ? "twwarhammer2" : "twwarhammer") + ".include/embed/" + ground.capture + ".cso");
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (game.empty() || ours.empty() || FAILED(D3DReflect(game.data(), game.size(), IID_ID3D11ShaderReflection, reinterpret_cast<void**>(reflection.GetAddressOf())))) {
+      CHECK(false, "ground %08X: its bytes or %s", ground.hash, ground.capture);
+      continue;
+    }
+    D3D11_SHADER_DESC desc = {};
+    reflection->GetDesc(&desc);
+    UINT floats = 0;
+    for (UINT index = 0; index < desc.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      reflection->GetInputParameterDesc(index, &input);
+      floats += static_cast<UINT>(std::bit_width(static_cast<UINT>(input.Mask)));
+    }
+    std::vector<float> vertices;
+    for (UINT value = 0; value < 64 * floats; ++value) vertices.push_back(unit(-1.f, 1.f));
+    const auto game_near = StreamOut(game, game, drawn_out, vertices, near_constants, height_map.Get());
+    const auto game_far = StreamOut(game, game, drawn_out, vertices, far_constants, height_map.Get());
+    const auto ours_near = StreamOut(game, ours, world_out, vertices, near_constants, height_map.Get());
+    const auto ours_far = StreamOut(game, ours, world_out, vertices, far_constants, height_map.Get());
+    const bool drawn = game_near.size() == 256 && game_far.size() == 256 && ours_near.size() == 256 && ours_far.size() == 256;
+    CHECK(drawn, "ground %08X: stream out", ground.hash);
+    if (!drawn) continue;
+    int misses = 0;
+    int above = 0;
+    int below = 0;
+    int control = 0;
+    float largest = 0.f;
+    for (size_t vertex = 0; vertex < 64; ++vertex) {
+      const float* near_place = &game_near[vertex * 4];
+      const float* far_place = &game_far[vertex * 4];
+      const std::array<float, 3> want = {near_place[0], std::min(near_place[1], far_place[1]), near_place[2]};
+      for (const auto* capture : {&ours_near[vertex * 4], &ours_far[vertex * 4]}) {
+        for (size_t axis = 0; axis < 3; ++axis) {
+          const float miss = std::fabs(capture[axis] - want[axis]);
+          largest = std::max(largest, miss);
+          misses += (miss <= 1e-5f) ? 0 : 1;
+        }
+      }
+      (near_place[1] > 0.f ? above : below) += 1;
+      control += (near_place[1] > 0.f && std::fabs(far_place[1] - ours_far[(vertex * 4) + 1] - 0.09f) < 1e-4f) ? 1 : 0;
+    }
+    CHECK(misses == 0 && above >= 8 && below >= 8 && control == above, "ground %08X: %d misses (largest %.3g), %d above / %d below height 0, CONTROL %d", ground.hash, misses,
+          largest, above, below, control);
+    std::printf("ground: %s against %08X: %d misses of 384 (largest %.3g), %d vertices above height 0, %d below; CONTROL the game's far ground 9 cm over it in %d\n",
+                ground.capture, ground.hash, misses, largest, above, below, control);
+  }
+}
+
 int main(int argc, char** argv) {
   if (argc < 6) {
     std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder> <Pharaoh's> <Troy's>\n");
     return 2;
   }
-  // WARP: the other parts judge our shaders against our own variants or the game's bytes on WARP; parts 25 (R-619),
-  // 34 (R-640: the SSR resolves against the game's bytes) and 35 (R-638: the legacy fog and DoF CoC) run on the GPU.
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }
@@ -5243,11 +5557,22 @@ int main(int argc, char** argv) {
       {23, [&] { TestCloth(argv[1], argv[2]); }},
       {24, [&] { TestRaycast(argv[2]); }},
       {25, [&] {
+         // Its reference: the statistics on WARP, where the shader's race runs the same every time (R-619).
+         const auto card = std::pair(device, context);
+         device.Reset();
+         context.Reset();
+         if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+                                      nullptr, context.GetAddressOf()))) {
+           CHECK(false, "part 25: no WARP device");
+           std::tie(device, context) = card;
+           return;
+         }
          TestLuma<ShaderInjectData>(argv[1], "twwarhammer.include", argv[2], 0x96BCFCBB, 0x166E783A, "Warhammer");
          TestLuma<wh2::ShaderInjectData>(argv[1], "twwarhammer2.include", argv[3], 0xA50883CE, 0x242CA153, "Warhammer II");
          TestLumaSum<pharaoh::ShaderInjectData>(argv[1], "twpharaohdynasties", argv[4], 0xBAF987B3, true,
                                                 "twpharaohdynasties/shaders/autoexposure00_0xBAF987B3.cs_5_0.hlsl", "Pharaoh");
          TestLumaSum<ShaderInjectData>(argv[1], "twtroy", argv[5], 0xF9B80B32, false, "twtroy/autoexposure00_meter_fix.cs_5_0.hlsl", "Troy");
+         std::tie(device, context) = card;
        }},
       {26, [&] { TestBitmaskSkips(argv[1], argv[2]); }},
       {27, [&] { TestWh2ReflectionSkip(games); }},
@@ -5264,6 +5589,8 @@ int main(int argc, char** argv) {
       {33, [&] { TestGuideFresnel(games); }},
       {34, [&] { TestResolvesOnGameBits(argv[1], argv[2], argv[3]); }},
       {35, [&] { TestFogDofOnGameBits(argv[1], argv[3]); }},
+      {36, [&] { TestLightRenderShare(argv[1], argv[2], argv[3]); }},
+      {37, [&] { TestGroundCaptures(argv[1], argv[2], argv[3]); }},
   };
   int ran = 0;
   for (const auto& [number, part] : parts) {
@@ -5272,7 +5599,7 @@ int main(int argc, char** argv) {
       ++ran;
     }
   }
-  CHECK(ran == (only.empty() ? 35 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
+  CHECK(ran == (only.empty() ? 37 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;
 }
