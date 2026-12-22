@@ -281,7 +281,7 @@ class Crew {
       std::fclose(file);
       return whole;
     }
-    if (Late(80.) || !make()) return false;
+    if (Late(60.) || !make()) return false;
     FILE* file = std::fopen((path + ".part").c_str(), "wb");
     if (file == nullptr) return false;
     const bool whole = std::fwrite(values->data(), 1, bytes, file) == bytes;
