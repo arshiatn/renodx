@@ -3810,7 +3810,8 @@ static void TestResolve(const std::string& games, const std::string& folder) {
 //     visibility (t41's value, within one 8-bit code), every other texel the cleared 1. CONTROL: the traced values one
 //     pixel to the side are off in more than 50 of every 132 pairs (the 13 x 11 render's bar of 50 of its 132, as a share).
 //     With a copy of the target's random values at t1 (the traced sun, Rays Replace Shadow Maps off): the darker of the two,
-//     within one code; both sides the darker at some pixel; the other texels untouched.
+//     within one code (D3D11.3 functional spec, FLOAT -> UNORM: 0.6 of a code), the game's own to the bit where it is a code or more
+//     darker; both sides the darker at some pixel; the other texels untouched.
 static void TestAmbientIntoGame(const std::string& games) {
   const auto shader = Compile(games + "/twshogun2completeedition/rt_ambient_into_game.cs_5_0.hlsl");
   constexpr UINT RENDER_WIDTH = 2557;
@@ -3869,13 +3870,15 @@ static void TestAmbientIntoGame(const std::string& games) {
     for (UINT x = 0; x < TARGET_WIDTH; ++x) {
       const int old = game[(y * TARGET_WIDTH) + x];
       int expected = old;
+      int allowed = 0;
       if (x < RENDER_WIDTH && y < RENDER_HEIGHT) {
         const int code = static_cast<int>(std::lround(traced[(y * RENDER_WIDTH) + x] * 255.f));
         expected = std::min(old, code);
+        allowed = (code <= old) ? 1 : 0;
         game_darker += (old < code) ? 1 : 0;
         traced_darker += (code < old) ? 1 : 0;
       }
-      darker_apart += (std::abs(darker[(y * TARGET_WIDTH) + x] - expected) > ((expected == old) ? 0 : 1)) ? 1 : 0;
+      darker_apart += (std::abs(darker[(y * TARGET_WIDTH) + x] - expected) > allowed) ? 1 : 0;
     }
   }
   CHECK(darker_apart == 0 && game_darker > 0 && traced_darker > 0, "the darker of the game's and the traced: %zu apart (%zu the game's, %zu the traced)",
