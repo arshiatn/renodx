@@ -914,21 +914,22 @@ Output main(uint id : SV_VertexID) {
       twromeremastered::contact_shadows::rows = {};
     }
 
-    // Bend's edge test below 100% (Edge Threshold): a deck 2 m below the eye (3 x 1 x 25 m, its far part 64 to 104 rows under
-    // the horizon) on a floor 3 m below it changes its depth by 1.0 to 1.6% a row at 100%, twice that drawn at a half: under
-    // the threshold (2%) at 100% and, by the render's share, at a half. With Ignore Edge Pixels an edge casts nothing: the
+    // Bend's edge test below 100% (Edge Threshold): a deck 2 m below the eye (3 x 1 x 40 m, 52 to 104 rows under the
+    // horizon) on a floor 3 m below it changes its depth by 1.0 to 1.9% a row at 100%, twice that drawn at a half: under the
+    // threshold (2%) at 100% and, by the render's share, at a half. With Ignore Edge Pixels an edge casts nothing: the
     // deck's shadow stays as dark at a half as at 100% (within 0.1); CONTROL: the threshold not by the share: at least 0.2
-    // less. The sun low at the camera's left, the march thick enough to see the whole deck.
+    // less. The sun low at the camera's left (the shadow reaches past what the deck hides of it), the march thick enough to see
+    // the whole deck; the floor past 60 m, whose rays meet the deck's top (nearer, its front: no edges there).
     {
       const double level = std::hypot(forward[0], forward[2]);
-      const auto toward_low_sun = normalized({-right[0], 0.5, -right[2]});
+      const auto toward_low_sun = normalized({-right[0], 0.15, -right[2]});
       // A ray in the deck's frame: right, up from the floor, ahead.
       const auto turned = [&](const std::array<double, 3>& v) {
         return std::array<double, 3>{(v[0] * right[0]) + (v[2] * right[2]), v[1], ((v[0] * forward[0]) + (v[2] * forward[2])) / level};
       };
       const auto deck_hit = [](const std::array<double, 3>& origin, const std::array<double, 3>& direction) {
         constexpr std::array<double, 3> DECK_MIN = {2., 0., 40.};
-        constexpr std::array<double, 3> DECK_MAX = {5., 1., 65.};
+        constexpr std::array<double, 3> DECK_MAX = {5., 1., 80.};
         double enter = 0.;
         double leave = 1e30;
         for (int axis = 0; axis < 3; ++axis) {
@@ -963,7 +964,7 @@ Output main(uint id : SV_VertexID) {
             if (along <= 0. || along * direction[2] > 400.) continue;
             const auto drawn = Transform({eye[0] + (along * ray[0]), eye[1] + (along * ray[1]), eye[2] + (along * ray[2]), 1.}, view_projection);
             deck_depth[at] = static_cast<float>(drawn[2] / drawn[3]);
-            shadow[at] = (along == floor && deck_hit({along * direction[0], 0., along * direction[2]}, low_sun) > 0.) ? 1 : 0;
+            shadow[at] = (along == floor && along * direction[2] > 60. && deck_hit({along * direction[0], 0., along * direction[2]}, low_sun) > 0.) ? 1 : 0;
           }
         }
         const auto deck_texture = MakeTexture(width, height, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, deck_depth.data(), width * 4);
