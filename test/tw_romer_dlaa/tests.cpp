@@ -731,6 +731,8 @@ int main(int argc, char** argv) {
     // 10. The camera cut's inputs (twattila/camera_cut.hpp decides, test/tw_camera_cut): the tone mapper's draw tests the
     // main camera's eye and axes against the last evaluated frame's. The axes here are the inverse view's rows, the turn 30
     // degrees about (1, 1, 1); CONTROL: the view read the other way round (the world's axes in the camera) gives another turn.
+    // The limit is 25 m in a battle, one unit on the campaign map (its far plane 100): 10 units there are a cut, 0.3 none;
+    // CONTROL: 10 m in a battle are none.
     {
       dlaa::sliders.method = 5.f;
       const double cosine = std::cos(30. * std::numbers::pi / 180.);
@@ -744,7 +746,7 @@ int main(int argc, char** argv) {
       const auto degrees = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
         return std::acos(std::clamp((a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]), -1., 1.)) * 180. / std::numbers::pi;
       };
-      const auto test = [&](bool turn, double jump) {
+      const auto test = [&](const Camera& lens, bool turn, double jump, bool cut) {
         Matrix camera_to_world = inverse_view;
         double expected_turn = 0.;
         for (size_t axis = 0; axis < 3; ++axis) {
@@ -757,8 +759,8 @@ int main(int argc, char** argv) {
         }
         camera_to_world[12] += jump;
         const Matrix cut_view = Inverse(camera_to_world);
-        const Matrix cut_view_projection = Multiply(cut_view.data(), Rows(BATTLE.data() + 16).data());
-        Camera cut_camera = BATTLE;
+        const Matrix cut_view_projection = Multiply(cut_view.data(), Rows(lens.data() + 16).data());
+        Camera cut_camera = lens;
         for (size_t index = 0; index < 16; ++index) {
           cut_camera[index] = static_cast<float>(cut_view[index]);
           cut_camera[32 + index] = static_cast<float>(cut_view_projection[index]);
@@ -779,15 +781,19 @@ int main(int argc, char** argv) {
         const auto& tracker = state.cut_tracker;
         const double move = tracker.move_rates[0] * tracker.seconds;
         const double turned_by = tracker.turn_rates[0] * tracker.seconds;
-        std::printf("camera cut: moved %.2f m (%.0f), turned %.2f degrees (%.2f)\n", move, jump, turned_by, expected_turn);
+        std::printf("camera cut: moved %.2f units (%.1f), turned %.2f degrees (%.2f): %s\n", move, jump, turned_by, expected_turn, (state.camera_cut ? "cut" : "none"));
+        CHECK(state.camera_cut == cut);
         CHECK(tracker.seconds > 0.f);
         CHECK(std::abs(move - jump) < 0.01);
         CHECK(std::abs(turned_by - expected_turn) < 0.1);
         return turned_by;
       };
-      test(false, 1.);
-      test(false, 100.);
-      const double turned_by = test(true, 0.);
+      test(BATTLE, false, 1., false);
+      test(BATTLE, false, 100., true);
+      test(BATTLE, false, 10., false);
+      test(CAMPAIGN, false, 10., true);
+      test(CAMPAIGN, false, 0.3, false);
+      const double turned_by = test(BATTLE, true, 0., false);
       const std::array<double, 3> world_axis = {1., 0., 0.};
       CHECK(std::abs(turned_by - degrees(world_axis, turned(world_axis))) > 1.);
       dlaa::sliders.method = 0.f;

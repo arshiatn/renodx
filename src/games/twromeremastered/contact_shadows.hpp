@@ -303,7 +303,8 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
       .thickness = rows_settings.thickness,
       .samples = rows_settings.samples,
       .contrast = rows_settings.contrast,
-      .edge_threshold = rows_settings.edge_threshold,
+      // Below 100% divided by the render's share, as Attila's (edge_threshold_by_share).
+      .edge_threshold = rows_settings.edge_threshold * (static_cast<float>(full[0]) / static_cast<float>(depth_desc.Width)),
       .hard_samples = rows_settings.hard_samples,
       // Within the samples left after the hard ones (Bend reads past them otherwise), as Attila's.
       .fade_samples = std::min(rows_settings.fade_samples, rows_settings.samples - rows_settings.hard_samples),

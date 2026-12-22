@@ -125,6 +125,7 @@ struct State {
   twattila::camera_cut::Pose previous_pose;
   std::chrono::steady_clock::time_point previous_time;
   twattila::camera_cut::Tracker cut_tracker;
+  bool camera_cut = false;  // the last tone mapped frame's test
   std::vector<std::string> said;  // each status line once
 };
 static State state;
@@ -468,6 +469,8 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
   internal::tone_mapped.store(true, std::memory_order_relaxed);
+  // The game's own samplers back at once: the passes after this one may never set a viewport.
+  twattila::texture_lod_bias::OnBindViewports(cmd_list, 0, 0, nullptr);
   ComPtr<ID3D11RenderTargetView> target_view;
   native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
   if (!target_view) return;
@@ -518,13 +521,18 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
       for (size_t component = 0; component < 3; ++component) pose.axes[axis][component] = camera.view[(component * 4) + axis];
     }
     // A camera cut (a click on the minimap, a cutscene's next shot): the history starts again on its first frame [NV: DLSS
-    // Programming Guide 310.9.16 3.13], told as Attila's (twattila/camera_cut.hpp); the game gives no cut flag. A battle's
-    // unit is a metre; the campaign map's is not known, a jump its limit misses there is told by the turn or not at all.
+    // Programming Guide 310.9.16 3.13], told as Attila's (twattila/camera_cut.hpp); the game gives no cut flag.
+    state.camera_cut = false;
     if (!continued) {
       state.cut_tracker = {};
     } else if (camera_seen) {
       const float seconds = std::max(std::chrono::duration<float>(now - state.previous_time).count(), 1e-4f);
-      continued = !twattila::camera_cut::Test(state.previous_pose, pose, seconds, twattila::camera_cut::MOVE_LIMIT, &state.cut_tracker).cut;
+      // The campaign's far plane is 100 of its units, a battle's 25,000 m (far = p14 / (1 - p10), tested without the division).
+      // One unit there [OURS: Attila's, 25 m in units of 25 m; the campaign's picture is 22 to 68 units wide].
+      const bool campaign = -camera.projection[14] < 1000.f * (camera.projection[10] - 1.f);
+      const float move_limit = (campaign ? twattila::camera_cut::MOVE_LIMIT / 25.f : twattila::camera_cut::MOVE_LIMIT);
+      state.camera_cut = twattila::camera_cut::Test(state.previous_pose, pose, seconds, move_limit, &state.cut_tracker).cut;
+      continued = !state.camera_cut;
     }
   }
   const bool fp16_target = target_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || target_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS;
@@ -793,6 +801,10 @@ inline bool SkipFxaa(reshade::api::command_list* cmd_list) {
   if (source_desc.Width != target_desc.Width || source_desc.Height != target_desc.Height || source_desc.Format != target_desc.Format
       || source_desc.MipLevels != target_desc.MipLevels || source_desc.ArraySize != target_desc.ArraySize
       || source_desc.SampleDesc.Count != target_desc.SampleDesc.Count) {
+    static std::atomic_bool logged = false;
+    if (!logged.exchange(true, std::memory_order_relaxed)) {
+      renodx::utils::log::w("[Rome Remastered] The game's FXAA runs after the upscaler: its input and target differ in size or format.");
+    }
     return false;
   }
   native->CopyResource(target.Get(), source.Get());

@@ -3,5 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Attila's, for the graphics page's modules (twattila/graphics_page.hpp's includes; not drawn in this game).
+// Attila's, for the graphics page's modules (twattila/graphics_page.hpp's includes) and the contact
+// shadows below 100% Resolution Scale (contact_shadows.hpp).
 #include "../twattila/sss_depth.cs_5_0.hlsl"

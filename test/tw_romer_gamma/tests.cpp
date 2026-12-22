@@ -8,7 +8,8 @@
 // 2. Off = the picture On shows as gamma 2.0 shows it: linear x^(2 / 2.2) below paper white, x above it, within 0.1 %.
 //    CONTROL: against x itself more than 5 % off somewhere.
 // 3. PsychoV31's Gamut Compression moves smoothly: 0.01 changes the picture by less than 5 % of what 1 does; CONTROL:
-//    before, by more than half (the fit after PsychoV31's own compression was on or off).
+//    the shaders before fail the same bar (28.5 % on 12-22; the fit after PsychoV31's own compression was on or off). The
+//    first control asked for over half, a wrong guess: PsychoV31's own compression is part of the way too.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -379,7 +380,7 @@ int main(int argc, char** argv) {
                 before_step);
     CHECK(half > 0.25 * whole && half < whole, "0.5 is not part of the way");
     CHECK(step < 0.05 * whole, "a jump just above 0");
-    CHECK(before_step > 0.5 * whole, "before, there was no jump just above 0");
+    CHECK(before_step >= 0.05 * whole, "the old shader passes the bar too");
   }
 
   std::printf("%s (%d failures), private %.2f GB at most\n", (failures == 0) ? "PASS" : "FAIL", failures, tw_test::PrivateGb(true));

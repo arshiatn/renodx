@@ -902,7 +902,7 @@ void BuildRuntimeData() {
         .label = "Gamma Correction",
         .section = "General",
         .tooltip = "The game's picture as a gamma 2.2 display shows it (the game is made for it), in every Rendering Mode.\n"
-                   "Off: as gamma 2.0: lighter shadows; highlights stay.",
+                   "Off: as gamma 2.0: lighter shadows; highlights stay. Rendering Mode SDR keeps the in-game Gamma.",
         .labels = {"Off (Gamma 2.0)", "On (Gamma 2.2)"},
     },
     new renodx::utils::settings::Setting{
