@@ -88,7 +88,11 @@ using Setting = renodx::utils::settings::Setting;
 
 extern "C" __declspec(dllexport) const char* const NAME = "Ray tracing state test";
 static std::vector<std::string> log_lines;
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  log_lines.emplace_back(message);
+  // RENODX_TW_STATE_CHECK=1: what Capture read once and handed on, against D3D11's own.
+  if (log_lines.back().find("State check: ") != std::string::npos) std::printf("%s\n", message);
+}
 static std::map<std::pair<std::string, std::string>, std::string> config;
 extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
   const auto found = config.find({section, key});
