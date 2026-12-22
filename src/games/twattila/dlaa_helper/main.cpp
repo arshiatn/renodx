@@ -1566,6 +1566,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       log_memory("DLSS let go", false);
     }
   };
+  // Ray Reconstruction is the feature in use: by what the settings ask (v41; WARM_RECONSTRUCTION alone also follows the
+  // guides beside DLSS), else by the last DLSS request (an addon that tells nothing).
+  const auto reconstruction_chosen = [&] {
+    using namespace twattila::dlaa_bridge;
+    if (version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0) {
+      return (shared->warm_features & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
+    }
+    return reconstruction_wanted() && shared->ray_reconstruction != 0;
+  };
+  // RENODX_TW_TEST_FREE_RECONSTRUCTION=1 (a test arm [OURS], R-2431): its feature (~0.65 GB) freed after IDLE_RELEASE too.
+  std::array<wchar_t, 4> free_reconstruction = {};
+  const bool test_free_reconstruction =
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_FREE_RECONSTRUCTION", free_reconstruction.data(), static_cast<DWORD>(free_reconstruction.size())) == 1
+      && free_reconstruction[0] == L'1';
   // Lets go what was idle for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let go
   // by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait timed out, 1 s without a
   // request.
@@ -1600,10 +1614,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
-    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RECONSTRUCTION)) {
+    // Chosen, its runtime and feature stay between battles (R-2431; made again: 1.5 s, the feature alone 0.13 to 0.22 s of the
+    // game's thread) [NV: DLSS Programming Guide 310.9.16 5.5, a feature is released when it is no longer needed; RTX Remix
+    // a437ee8 releases one that is off, its NGX goes with the device (rtx_ngx_wrapper.cpp:369-378)]. Not a removed device: held,
+    // it would refuse the next one made (MakeOwnDevice).
+    const bool keep_reconstruction = reconstruction_chosen() && !reconstruction->Lost();
+    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RECONSTRUCTION)
+        && (!keep_reconstruction || test_free_reconstruction)) {
       reconstruction_live = false;
       const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", release_reason(rr_used));
-      if (streamline_used) {
+      if (streamline_used || keep_reconstruction) {
         // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
         // feature's memory goes with it (FreeMemOnReleaseFeature).
         logged_release((released + "its feature released").c_str(), [&] { reconstruction->ReleaseFeature(); });

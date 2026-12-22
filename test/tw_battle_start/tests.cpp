@@ -183,6 +183,26 @@ int RunCase(std::string_view name) {
     Check(menus.PresentUntil([] { return Lines(RECONSTRUCTION_RELEASED) == 1; }, 20000), "Ray Reconstruction off: let go");
     return end();
   }
+  if (name == "reconstruction_stays" || name == "reconstruction_freed") {
+    // Between battles Ray Reconstruction's runtime and feature stay while it is chosen (R-2431); off, with the guides still
+    // there (DLSS beside path tracing), both go. `reconstruction_freed`: the test arm, its feature freed, the runtime kept
+    // (RENODX_TW_TEST_FREE_RECONSTRUCTION=1).
+    const bool freed = name == "reconstruction_freed";
+    menus.Tell(WARM_RECONSTRUCTION, "Ray Reconstruction made in the menus");
+    menus.guides = true;
+    menus.EvaluateSoon(true, "the first battle");
+    for (unsigned frame = 0; frame < 30; ++frame) menus.Evaluate(true);
+    menus.PresentFor(15000);
+    Check(Lines(RECONSTRUCTION_RELEASED) == 0 && Lines("its feature released") == (freed ? 1u : 0u), "what stays between battles");
+    const double first = std::exchange(menus.longest_request, 0.0);
+    menus.EvaluateSoon(true, "the second battle");
+    std::printf("  the first battle's longest request %.1f ms, the second's first %.1f ms\n", first, menus.longest_request);
+    Check(Lines(RECONSTRUCTION_MADE) == 1 && Lines("Ray Reconstruction opened in") == 1, "nothing of it made or opened again");
+    menus.features = WARM_DLSS | WARM_RECONSTRUCTION;
+    for (unsigned frame = 0; frame < 30; ++frame) menus.Evaluate(false);
+    Check(menus.PresentUntil([] { return Lines(RECONSTRUCTION_RELEASED) == 1; }, 20000), "switched off: its runtime shut down");
+    return end();
+  }
   if (name == "killed") {
     // A helper that ends in the menus: said once with its code, no wait, no new one.
     menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
