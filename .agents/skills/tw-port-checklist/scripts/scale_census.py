@@ -23,6 +23,9 @@ usage:
   RENDER_SCALE_READS slots and no viewport chains, so the over-patched / NDC / projected verdicts that need view_share's
   patch are notes there, and the read verdicts name a replacement instead of a RENDER_SCALE_READS slot.
 
+Limit, measured 2026-12-22: a RENDER_SCALE_READS row that is missing, or names the wrong slot, is NOT found without a trace that
+draws the shader (Warhammer: all 33 rows taken out, 33 times OK; Attila: 0 of 51 verdicts change). OK never means the table is whole.
+
 Classes of a coordinate (roots):
   pixel  SV_Position / thread id only (ld at the pixel)            -> right at any render scale
   tex    SV_Position x the camera's texture size (c27 / c31) or a named screen-size constant (inv_rt_size,
@@ -696,6 +699,7 @@ def main():
     out.append(f"Census of {counts['shaders']} pixel / compute shaders ({os.path.basename(os.path.dirname(os.path.abspath(args.cso)))}): "
                f"{counts['candidates']} read screen space or build positions from it; " +
                ", ".join(f"{k} {v}" for k, v in counts.items() if k not in ("shaders", "candidates")) + "." +
+               ("" if args.traces else " No traces: OK does not mean RENDER_SCALE_READS is whole (a missing row shows as OK).") +
                ("" if tables["view_share"] else " The addon installs no view_share (the game owns its render scale): no replay, no patch sites.")
                + (f" INPUT GAP: names.tsv names {len(no_bytes)} shaders without bytes in the given folders (--more): {' '.join(no_bytes[:12])}." if no_bytes else ""))
     out.append("")
