@@ -38,6 +38,7 @@
 // R-817 (sss_bend_lights*, Attila's torches' own forms of the extended march): the light mode alone, its cull sphere
 // (L1) and its march ending at the light's screen point (L2) in bend_sss_gpu.hlsli.
 #define BEND_SSS_LIGHT_FORM
+#include "../../shaders/math.hlsl"
 #endif
 #ifdef BEND_SSS_RACE_MAP
 // Test only (test/tw_d3d11_replay's race-map build, never an add-on's): every write's tuple (the occlusion, the penumbra
