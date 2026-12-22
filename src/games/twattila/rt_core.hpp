@@ -1286,8 +1286,13 @@ struct Runtime {
     bool drawn_before_trace = false;
     uint32_t triangles = 0;
     bool placed_mesh = false;
+    // A buffer of its draw destroyed since: a later mesh's at the same address has this key too, so its next draw is captured
+    // again, over this one in the helper (ForgetGoneBuffers). The frame, or none (UINT64_MAX).
+    uint64_t gone_frame = UINT64_MAX;
   };
   std::unordered_map<uint64_t, Known> known;
+  // The captured static and placed meshes' keys by each vertex and index buffer in them (no reference held: ForgetGoneBuffers).
+  std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
   bool scene_gone = false;   // the next trace's kept_frames is 1
   // A static draw's short key (its shader, arguments, first vertex buffer and index buffer) and the full key it stood
@@ -1672,6 +1677,46 @@ inline void AddDrawn(uint64_t key) {
   } else if (!std::exchange(runtime.drawn_full_logged, true)) {
     renodx::utils::log::w(std::format("[Total War] Ray tracing: more than {} meshes drawn in one frame: the shadows of those past it may flicker (said once).",
                                       dlaa_bridge::RT_DRAWN));
+  }
+}
+
+// The resources destroyed since the last ForgetGoneBuffers, on any thread. A lock of its own: a final Release under
+// runtime.mutex destroys one too (Capture).
+struct GoneBuffers {
+  std::shared_mutex mutex;
+  std::vector<uint64_t> handles;
+};
+static GoneBuffers gone_buffers;
+static std::atomic_bool buffers_gone = false;
+
+// [OFFICIAL: ReShade examples/09-depth/generic_depth_addon.cpp on_destroy_resource: what is kept by a resource's address goes with it.]
+inline void OnDestroyMeshBuffer(reshade::api::device*, reshade::api::resource resource) {
+  const std::unique_lock lock(gone_buffers.mutex);
+  gone_buffers.handles.push_back(resource.handle);
+  buffers_gone.store(true, std::memory_order_release);
+}
+
+// Before a look-up in runtime.known: the meshes of the buffers destroyed since the last one are no longer known. Under the lock.
+inline void ForgetGoneBuffers() {
+  if (!buffers_gone.load(std::memory_order_acquire)) return;
+  std::vector<uint64_t> handles;
+  {
+    const std::unique_lock lock(gone_buffers.mutex);
+    handles.swap(gone_buffers.handles);
+    buffers_gone.store(false, std::memory_order_relaxed);
+  }
+  for (const uint64_t handle : handles) {
+    const auto buffer = runtime.mesh_buffers.find(handle);
+    if (buffer == runtime.mesh_buffers.end()) continue;
+    for (const uint64_t key : buffer->second) {
+      if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+        known->second.gone_frame = runtime.frame;
+      } else if (runtime.captured_keys.contains(key)) {
+        // Captured this frame: known once its trace took it (Trace), and gone then.
+        runtime.known[key] = {.frame = runtime.frame, .gone_frame = runtime.frame};
+      }
+    }
+    runtime.mesh_buffers.erase(buffer);
   }
 }
 
@@ -2559,12 +2604,13 @@ void Capture(Context& command, const SceneShader& shader) {
     mix_short((uint64_t{static_cast<uint32_t>(input.index_format)} << 32) | input.index_offset);
     const std::unique_lock lock(runtime.mutex);
     runtime.scene_frame = runtime.frame;
+    ForgetGoneBuffers();
     if (const auto entry = runtime.short_keys.find(short_key); entry != runtime.short_keys.end()) {
       if (entry->second.ambiguous) {
         if (traced) {
           Count(CENSUS_SHORT_AMBIGUOUS);
         }
-      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end()) {
+      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && known->second.gone_frame == UINT64_MAX) {
         runtime.last_key = entry->second.key;
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
@@ -2861,8 +2907,9 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced && dynamic) {
       Count(CENSUS_DYNAMIC);
     }
+    ForgetGoneBuffers();
     // A dynamic draw is never a known mesh: not looked up.
-    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end()) {
+    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && known->second.gone_frame == UINT64_MAX) {
       if (traced) {
         Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
       }
@@ -3856,6 +3903,16 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   runtime.captured_keys.insert(key);
+  if (!dynamic) {
+    for (UINT slot = 0; slot < identity_slots; ++slot) {
+      if (input.vertex_buffers[slot] != nullptr) {
+        runtime.mesh_buffers[reinterpret_cast<uintptr_t>(input.vertex_buffers[slot])].insert(key);
+      }
+    }
+    if (index_buffer != nullptr) {
+      runtime.mesh_buffers[reinterpret_cast<uintptr_t>(index_buffer)].insert(key);
+    }
+  }
   if (traced && cascade_draw) {
     Count(CENSUS_SUN_KEPT);
   }
@@ -4760,6 +4817,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (const auto& capture : runtime.captures) {
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
         Runtime::Known& seen = runtime.known[capture.key];
+        // Captured again over a gone one: known anew. Gone within this frame: before or after its capture isn't known, so
+        // its next draw is captured once more.
+        if (seen.gone_frame != UINT64_MAX && seen.gone_frame != runtime.frame) {
+          seen = {};
+        }
         seen.frame = runtime.frame;
         seen.triangles = capture.vertex_count / 3;
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
@@ -5240,6 +5302,7 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 // cut-out textures noted again. runtime.mutex held.
 inline void ForgetScene() {
   runtime.known.clear();
+  runtime.mesh_buffers.clear();
   runtime.short_keys.clear();
   runtime.new_sets.clear();
   runtime.new_set_bytes = 0;
@@ -5653,6 +5716,7 @@ inline UnifiedState UnifiedStateNow() {
 inline void Update(const Settings& settings) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  internal::ForgetGoneBuffers();  // without the rays too: the list ends with its frame
   constexpr uint64_t STATUS_LINE_DELAY_MS = 3000;
   if (!(runtime.settings == settings)) runtime.status_log_time = GetTickCount64() + STATUS_LINE_DELAY_MS;
   runtime.settings = settings;
@@ -5751,6 +5815,7 @@ inline void Update(const Settings& settings) {
     runtime.path_frames = 0;
     runtime.path_ambient_on = false;
     runtime.known.clear();
+    runtime.mesh_buffers.clear();
     runtime.short_keys.clear();
     for (auto& [set_key, mesh] : runtime.cluster_meshes) mesh.sent = false;
     if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
@@ -6206,6 +6271,7 @@ inline void Update(const Settings& settings) {
     }
   } else if (kept_forgotten) {
     runtime.known.clear();
+    runtime.mesh_buffers.clear();
     runtime.short_keys.clear();
     runtime.scene_gone = true;
   }
@@ -6592,6 +6658,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
   reshade::register_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
   reshade::register_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyIndices);
   reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyIndexBuffer);
+  reshade::register_event<reshade::addon_event::destroy_resource>(internal::OnDestroyMeshBuffer);
   float log_details_saved = 0.f;
   reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), internal::LOG_DETAILS_KEY, log_details_saved);
   internal::index_maps_registered = log_details_saved != 0.f;
@@ -6622,6 +6689,7 @@ inline void UninstallScene() {
   reshade::unregister_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
   reshade::unregister_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyIndices);
   reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyIndexBuffer);
+  reshade::unregister_event<reshade::addon_event::destroy_resource>(internal::OnDestroyMeshBuffer);
   if (std::exchange(internal::index_maps_registered, false)) {
     reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapIndices);
   }
