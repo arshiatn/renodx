@@ -146,10 +146,12 @@ struct Passes {
 // wider on screen (Therrien, Levesque and Gilet 2023, light_bounce_trace.hlsli LIGHT_BOUNCE_SCREEN_REACH), each level's texel with
 // its own light (light_bounce_levels_texel). Its 32-bit build and every other add-on keep the capped reach.
 #if defined(_WIN64) && __has_include(<embed/light_bounce_trace_screen_reach.h>)
+constexpr bool PUBLISHED_REACH = true;  // Back-Face Rejection's default follows it (lighting_settings.hpp)
 constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels_texel;
 constexpr std::span<const uint8_t> TRACE = __light_bounce_trace_screen_reach;
 constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_screen_reach_sh;
 #else
+constexpr bool PUBLISHED_REACH = false;
 constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels;
 constexpr std::span<const uint8_t> TRACE = __light_bounce_trace;
 #if __has_include(<embed/light_bounce_apply_sh.h>)

@@ -2276,7 +2276,7 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
     for (int j = 0; j < 3; ++j) axes[axis][j] = static_cast<float>((v.x * inverse_view[0][j]) + (v.y * inverse_view[1][j]) + (v.z * inverse_view[2][j]));
   }
 
-  LightBounceConstants lb = Settings(20, SHIPPED.thickness, 32, SHIPPED.auto_thickness, SHIPPED.backface);
+  LightBounceConstants lb = Settings(20, SHIPPED.thickness, 32, SHIPPED.auto_thickness, SHIPPED_BACKFACE.backface);
   const auto levels = [&](const Texture& light_target, const Texture& geometry_target, ID3D11PixelShader* shader) {
     for (UINT level = 1; level < LEVELS; ++level) {
       Draw(shader, {light_target.rtvs[level].Get(), geometry_target.rtvs[level].Get()},
@@ -3069,7 +3069,7 @@ int main(int argc, char** argv) {
         for (int round = -8; round < timed_rounds; ++round) {
           for (size_t i = 0; i < dense_runs.size(); ++i) {
             const Arm& arm = dense_arms[dense_runs[i].first];
-            LightBounceConstants lb = Settings(20, SHIPPED.thickness, dense_runs[i].second, SHIPPED.auto_thickness, SHIPPED.backface);
+            LightBounceConstants lb = Settings(20, SHIPPED.thickness, dense_runs[i].second, SHIPPED.auto_thickness, SHIPPED_BACKFACE.backface);
             lb.frame = static_cast<float>((round + 8) % 64);
             SetConstants(12, &lb, sizeof(lb));
             context->Begin(disjoint.Get());

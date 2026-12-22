@@ -124,7 +124,7 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
       {"light_bounce_denoise", 1.f},
       {"light_bounce_multi_bounce", 0.f},
       {"light_bounce_checkerboard", 1.f},
-      {"light_bounce_backface", 0.f},
+      {"light_bounce_backface", (light_bounce::internal::PUBLISHED_REACH ? 1.f : 0.f)},
       {"light_bounce_auto_thickness", 1.f},
   };
   if constexpr (HAS_MSAA<ShaderInjection>) {
@@ -427,8 +427,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
              [data, traced] {
                return data->light_bounce_strength > 0.f && data->light_bounce_temporal != 0.f && !(traced && traced());
              }),
-      toggle("light_bounce_backface", &data->light_bounce_backface, "Back-Face Rejection (Experimental)", GI_SECTION,
-             "Ignores light from surfaces seen from behind. Heavier; not always better.", search_enabled),
+      toggle("light_bounce_backface", &data->light_bounce_backface, "Back-Face Rejection", GI_SECTION,
+             "Only the side of a surface that faces the pixel lights it.\nOff: brighter, in towns often too bright.", search_enabled),
       toggle("light_bounce_auto_thickness", &data->light_bounce_auto_thickness, "Auto Thickness",
              GI_SECTION,
              "Guesses each object's thickness from its width, Thickness as the least:\n"
