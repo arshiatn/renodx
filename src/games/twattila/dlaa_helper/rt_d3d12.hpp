@@ -11012,7 +11012,7 @@ class RtScene12 {
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
   static constexpr std::array<std::string_view, 7> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1", "uniform"};
   // RENODX_TW_REF_MASK: which grass the reference's rays meet, no_grass where unset (rt_reference.hlsli REF_MASK_*: the index in
-  // REF_MASKS, "" and no_grass 0).
+  // REF_MASKS).
   static constexpr uint32_t REF_MASK_SHIFT = 17;
   static constexpr std::array<std::string_view, 4> REF_MASKS = {"", "no_grass", "all", "all_still"};
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
@@ -11150,8 +11150,7 @@ class RtScene12 {
       return;
     }
     // same_route's light functions are the helper's: its rays meet no grass, whatever the reference's own meet.
-    const uint32_t mask_word = std::max(run.mask_mode, 1u) - 1;
-    if (mask_word != 0 && REF_VARIANTS[run.variant] == "same_route") {
+    if (run.mask_mode > 1 && REF_VARIANTS[run.variant] == "same_route") {
       run.phase = ReferencePhase::OFF;
       slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_MASK '{}' with the variant same_route (the helper's route meets no grass): off", run.mask_asked.data());
       return;
@@ -11320,7 +11319,7 @@ class RtScene12 {
           run.frozen_sharc_scene_scale, run.direct, run.light_disk, (run.effect != ReferenceEffect::REFLECT) ? REF_LIGHT_SET
                                                                              : (!run.light ? "none" : (((paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) ? REF_LIGHT_SET_ENVIRONMENT : REF_LIGHT_SET)),
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
-          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_MASKS[mask_word + 1], grass_hits, REF_BREAKS[run.code_break],
+          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_MASKS[std::max(run.mask_mode, 1u)], grass_hits, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,
@@ -11655,7 +11654,7 @@ class RtScene12 {
     grid_pass(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get(),
               {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u)
                    | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.light ? REF_REFLECT_LIGHT : 0u) | (run.code_break << REF_BREAK_SHIFT)
-                   | (mask_word << REF_MASK_SHIFT)
+                   | (run.mask_mode << REF_MASK_SHIFT)
                    | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u),
                samples, first, group,
                per_group, run.seed, grid[0], grid[1]});

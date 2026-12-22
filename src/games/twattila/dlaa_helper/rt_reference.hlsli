@@ -191,16 +191,18 @@ static const uint REF_LIGHT_DISK = 1u << 15;
 // lights, RefSky past the first vertex), not the module's later one; meta.json's light_set names it (rt_d3d12.hpp
 // REF_LIGHT_SET: a change of RefEmitted or RefSky is a new id). ref_aux's lanes are REF_PATHS': w the inside hits.
 static const uint REF_REFLECT_LIGHT = 1u << 16;
-// The word's bits 17-18 (RENODX_TW_REF_MASK, rt_d3d12.hpp REF_MASKS; R-2509): which grass the rays meet. 0 no_grass: the
-// helper's own (none but the sun's rays, 0xFD, and the sky's contact, GRASS_STILL). 1 all: every ray meets everything but
+// The word's bits 17-18 (RENODX_TW_REF_MASK, rt_d3d12.hpp REF_MASKS; R-2509): which grass the rays meet. 0 not set and 1
+// no_grass: the helper's own (none but the sun's rays, 0xFD, and the sky's contact, GRASS_STILL); the name changes no ray, it
+// has the first hits off their pixel told apart (RefPrimary), as the other names do. 2 all: every ray meets everything but
 // the smoke and the still copies of swaying blades, 0xDD. [NV: every ray's mask 0xff, every instance in it (RTXPT
 // PathTracerBridgeDonut.hlsli:123, :161; its reference mode the same scene, Sample.cpp:1891).] [OURS: the two kinds left out:
-// the smoke has a pass of its own, a still copy is a second copy of the same blade.] 2 all_still: 0xFD, the control that
+// the smoke has a pass of its own, a still copy is a second copy of the same blade.] 3 all_still: 0xFD, the control that
 // meets a swaying blade and its still copy.
 static const uint REF_MASK_SHIFT = 17u;
-static const uint REF_MASK_NO_GRASS = 0u;
-static const uint REF_MASK_ALL = 1u;
-static const uint REF_MASK_ALL_STILL = 2u;
+static const uint REF_MASK_UNSET = 0u;
+static const uint REF_MASK_NO_GRASS = 1u;
+static const uint REF_MASK_ALL = 2u;
+static const uint REF_MASK_ALL_STILL = 3u;
 static const uint GRASS_STILL_COPIES = 0x20u;  // rt_d3d12.hpp GRASS_STILL_INSTANCE
 
 // A slice's break (REF_BREAK_*; 0: none).
@@ -593,9 +595,8 @@ void RefAddState(uint word, uint value) {
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre (or 8 depth steps) past it,
 // against the solids (the G-buffer's surface; with a mask of the run's own the grass too): its exact point and geometric normal facing the camera (false: nothing
 // there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
-// Returned: 0 that gap, 1 a surface, 2 one more than REF_OFF_PIXEL before or behind what the pixel shows, told apart with grass
-// in the camera's ray (a mask of the run's own: a blade the game faded or cut out there stops it) or REF_GRASS_HITS: a judge
-// leaves such pixels out.
+// Returned: 0 that gap, 1 a surface, 2 one more than REF_OFF_PIXEL before or behind what the pixel shows (with grass in the ray
+// a blade the game faded or cut out there), told apart with a mask given by name or REF_GRASS_HITS: a judge leaves such pixels out.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
 // point without a triangle, PathTracerHelpers.hlsli:34-38).
 static const float REF_OFF_PIXEL = 0.02f;  // metres along the camera's ray
@@ -629,7 +630,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   surface = camera + direction * (distance_to - before + hit_distance);
   normal = hit_normal;
 #if !defined(REF_GRASS_HITS)
-  if (RefMask() == REF_MASK_NO_GRASS) return 1u;
+  if (RefMask() == REF_MASK_UNSET) return 1u;
 #endif
   return (abs(hit_distance - before) > REF_OFF_PIXEL) ? 2u : 1u;
 }
@@ -827,7 +828,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     if (!met) {
       bool sky_seen = !furnace && (vertex > 0u || (path_flags & PATH_AMBIENT) != 0u);
       // With a mask of its own the path's ray has met the grass already: the still copies would block a second time.
-      if (sky_seen && vertex == 0u && RefMask() == REF_MASK_NO_GRASS) {
+      if (sky_seen && vertex == 0u && RefMask() <= REF_MASK_NO_GRASS) {
         const float contact_range = min(first_range, GRASS_AMBIENT_RANGE);
         const bool blocked = RefBlocked(origin, direction, contact_range, GRASS_STILL, overflow);
 #if defined(REF_GRASS_HITS)
