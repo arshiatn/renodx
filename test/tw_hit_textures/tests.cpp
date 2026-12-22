@@ -54,6 +54,8 @@
 //   thrash, thrash_short, emptied  chunks do not come and go with the sizes; one empty one of a kind stays, none while memory is short.
 //   random_<seed>  both parts in one process, 2,500 random frames and 400 quiet ones, lists recorded only, all of it from the seed
 //            (the printed hash is the same in every run): nothing freed or given again early, all right at the end (Random).
+//   full_<seed>  the same, 1,000 frames: one texture fills its page in every other frame and one list in ten is lost, so that new
+//            textures' defines go without their bytes and are lost: none is drawn for 60 frames while nobody has or sends its bytes.
 //   table.cpp, an exe of its own and without a card: every state of a texture that waits for a chunk, with every event.
 //   cuts and memory, without the debug layer, the helper at high priority (the bars are for this module's work, not for the time
 //            slices of the jobs beside it): a texture made and one let go of under 0.05 ms each (median); at most 2.4 ms of that in
@@ -88,7 +90,12 @@
 #include "trace.h"
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW hit textures test";
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+static bool log_shown = true;  // `random_` starts the writer again and again
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  if (log_shown) {
+    std::printf("  log: %s\n", message);
+  }
+}
 
 namespace {
 namespace bridge_api = twattila::dlaa_bridge;
@@ -1805,9 +1812,11 @@ uint64_t Use(Marks* marks, ID3D12Object* object, uint64_t list) {
 // how many lists a chunk and a hash take: the worker is waited for after every list and the clock is the lists', so the same
 // seed is the same run, and its hash says so. seed % 2: the policy's sizes, or given ones; % 3 != 0: a card with small chunks;
 // % 4 == 3: the first route is refused; from 100 on memory is always short. test_* fields of the class beside the bars.
-void Random(Game* game, uint32_t seed) {
+// `full`: the first texture fills its page in every other frame, all others need that page too and come and go, one list in ten
+// is lost, and nothing else happens.
+void Random(Game* game, uint32_t seed, bool full) {
   using Manager = twattila::dlaa_helper::HitTextures;
-  constexpr uint32_t FRAMES = 2500;
+  const uint32_t FRAMES = (full ? 1000 : 2500);
   constexpr uint32_t QUIET = 400;
   std::mt19937 random(seed);
   const auto chance = [&](double percent) { return (random() % 100000) < percent * 1000.; };
@@ -1834,6 +1843,7 @@ void Random(Game* game, uint32_t seed) {
     std::vector<uint64_t> whose;  // the mark's number
   };
   Marks marks;
+  log_shown = false;
   auto& writer = game->writer;
   if (seed % 4 == 3) {
     writer.test_refused_route_ = 0;
@@ -1864,6 +1874,10 @@ void Random(Game* game, uint32_t seed) {
   uint32_t answered_waits = 0;  // lists with an answered probe still awaited
   uint32_t left_waiting = 0;    // lists in which one waits though its chunk came, its bytes are there and it was not written
   uint32_t guard = 0;           // the class's own count, of every manager
+  uint32_t lone_defines = 0;    // of textures the helper does not know, in a list without any of their bytes
+  uint32_t lone_lost = 0;       // of those: in a lost list
+  uint32_t stuck = 0;           // drawn for 60 frames while nobody has or sends their bytes
+  std::map<uint32_t, uint32_t> without;  // id -> such frames so far
   const auto note = [&](uint64_t what) { hash = (hash ^ what) * 1099511628211ull; };
   const auto lag = [&] { marks.completed = std::max<uint64_t>(marks.completed, value - std::min<uint64_t>(value, random() % 10)); };
   for (uint32_t frame = 0; frame < FRAMES + QUIET; ++frame) {
@@ -1874,8 +1888,14 @@ void Random(Game* game, uint32_t seed) {
         const uint32_t width = 32u << (random() % 6);
         const uint32_t height = 32u << (random() % 6);
         Plan plan = {FORMATS[random() % 3], width, height, WholeChain(width, height)};
+        if (full) {
+          plan.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+          if (textures.empty()) {
+            plan = {DXGI_FORMAT_B8G8R8A8_UNORM, 2048, 2048, WholeChain(2048, 2048)};
+          }
+        }
         uint32_t like = number++ % 1000;
-        if (!textures.empty() && chance(30)) {  // the same bytes again
+        if (!textures.empty() && !full && chance(30)) {  // the same bytes again
           const GameTexture& twin = textures[random() % textures.size()];
           if (twin.version == 1) {
             plan = twin.plan;
@@ -1884,25 +1904,30 @@ void Random(Game* game, uint32_t seed) {
         }
         textures.push_back(game->Make(plan, like));
       }
-      if (!textures.empty() && chance(8)) {
-        textures.erase(textures.begin() + static_cast<ptrdiff_t>(random() % textures.size()));
+      if (full ? textures.size() > 1 && chance(25) : !textures.empty() && chance(8)) {
+        const size_t kept = (full ? 1 : 0);
+        textures.erase(textures.begin() + static_cast<ptrdiff_t>(kept + (random() % (textures.size() - kept))));
       }
-      for (uint32_t times = random() % 4; times-- > 0 && !textures.empty();) {
+      if (full && frame % 2 == 0 && !textures.empty()) {
+        game->WriteAnew(&textures.front());
+        ++writes;
+      }
+      for (uint32_t times = (full ? 0 : random() % 4); times-- > 0 && !textures.empty();) {
         game->WriteAnew(&textures[random() % textures.size()]);
         ++writes;
       }
-      if (chance(0.6)) {
+      if (!full && chance(0.6)) {
         writer.ReleaseAll();
         if (chance(70)) {
           textures.clear();
         }
         ++maps;
       }
-      if (chance(0.3)) {
+      if (!full && chance(0.3)) {
         writer.Reset();
         ++fresh_writers;
       }
-      if (chance(0.3)) {
+      if (!full && chance(0.3)) {
         marks.completed = value;  // the owner waits for the GPU first (Close)
         guard += manager->test_freed_in_flight_;
         later.clear();
@@ -1912,7 +1937,7 @@ void Random(Game* game, uint32_t seed) {
         places.clear();
         ++fresh_managers;
       }
-      if (chance(1.5)) {
+      if (!full && chance(1.5)) {
         budget = (random() % 3 == 0 ? 2048ull : 99ull + (random() % 12)) * MIB;
       }
     } else {
@@ -1927,9 +1952,31 @@ void Random(Game* game, uint32_t seed) {
     writer.Write(game->context.Get());
     game->context->Flush();
     writer.Fill();
-    const uint32_t parts = 1 + (random() % 3);
-    const bool lost_now = busy && chance(3);
-    const uint32_t not_run_part = (busy && chance(0.7)) ? random() % parts : UINT32_MAX;
+    uint32_t parts = 1 + (random() % 3);
+    const bool lost_now = busy && chance(full ? 10 : 3);
+    if (full && lost_now) {
+      parts = 1;  // else a later part takes the list the first one left
+    }
+    const uint32_t not_run_part = (busy && !full && chance(0.7)) ? random() % parts : UINT32_MAX;
+    if (writer.session_ != 0 && writer.block_ != nullptr) {
+      const auto known = [&](uint32_t id) { return id < manager->textures_.size() && manager->textures_[id].mips != 0; };
+      const auto& input = writer.block_->to_helper;
+      const auto runs = std::span(input.runs).first(input.run_count);
+      for (const auto& define : std::span(input.defines).first(input.define_count)) {
+        if (define.id < hit::FIRST_ID || known(define.id) || std::ranges::find(runs, define.id, &hit::Run::id) != runs.end()) continue;
+        ++lone_defines;
+        lone_lost += (lost_now && parts == 1) ? 1u : 0u;
+      }
+      for (uint32_t id = hit::FIRST_ID; id < writer.textures_.size(); ++id) {
+        const auto& texture = writer.textures_[id];
+        const bool there = known(id) && (manager->textures_[id].now.resource || manager->textures_[id].load.resource || manager->textures_[id].awaited);
+        if (texture.state != hit::PageWriter::State::LIVE || !texture.held || texture.sending || there) {
+          without.erase(id);
+        } else if (++without[id] == 60 && ++stuck <= 5) {
+          std::printf("  frame %u: id %u is drawn, nobody has or sends its bytes for 60 frames\n", frame, id);
+        }
+      }
+    }
     lost += lost_now ? 1u : 0u;
     Check(allocator->Reset(), "allocator");
     Check(list->Reset(allocator.Get(), nullptr), "list");
@@ -2133,6 +2180,9 @@ void Random(Game* game, uint32_t seed) {
   std::printf("  at the end: %zu drawn, %u absent, %u old bytes, %u another size, %u loads on their way, %u awaited, %lld wait for a chunk, %lld chunks asked for; used %llu, alive %llu\n", textures.size(), absent, old_bytes,
               other_size, on_their_way, awaited, static_cast<long long>(waits), static_cast<long long>(asked), manager->Used(), manager->TestCountAlive());
   std::printf("  at most %u first textures without room at once; %u times one waited for a chunk (the last manager's); the run's hash %016llx\n", most_first, manager->test_no_room_, hash);
+  std::printf("  %u defines of new textures without their bytes, %u of them in a lost list; %u textures without bytes for 60 frames\n", lone_defines, lone_lost, stuck);
+  game->Bar("none is drawn while nobody has or sends its bytes", stuck == 0);
+  game->Bar("new textures' defines lost without their bytes", !full || lone_lost != 0);
   game->Bar("nothing destroyed early", marks.early == 0 && guard == 0);
   game->Bar("no place given early", marks.places_early == 0 && marks.places_again != 0 && marks.unknown == 0);
   game->Bar("held = D3D12's heaps", manager->HeldBytes() == manager->TestCountHeld());
@@ -2147,7 +2197,7 @@ void Random(Game* game, uint32_t seed) {
   game->Bar("one empty chunk of a kind at most, each first copy after its barrier", manager->test_idle_heaps_ <= 1 && manager->test_unaliased_ == 0);
   bridge_api::bridge.process = nullptr;
   const bool good = (game->failed == 0) == (fault == 0);
-  std::printf("random_%u: %s\n", seed, good ? "PASS" : "FAIL");
+  std::printf("%s_%u: %s\n", full ? "full" : "random", seed, good ? "PASS" : "FAIL");
   std::fflush(stdout);
   std::_Exit(good ? 0 : 1);
 }
@@ -2166,7 +2216,7 @@ int main(int count, char** arguments) {
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
     for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
-                             "memory", "random_1", "random_2", "random_100", "random_101", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias"}) {
+                             "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias"}) {
       std::puts(cell);
     }
     return 0;
@@ -2190,8 +2240,8 @@ int main(int count, char** arguments) {
     game->test->fault = static_cast<uint32_t>(Fault::PAGES_NOT_OPENED);
   }
   game->test->measured = (cell == "cuts" || cell == "memory") ? 1u : 0u;
-  if (cell.starts_with("random_")) {
-    Random(game.get(), static_cast<uint32_t>(std::strtoul(std::string(cell.substr(7)).c_str(), nullptr, 10)));
+  if (cell.starts_with("random_") || cell.starts_with("full_")) {
+    Random(game.get(), static_cast<uint32_t>(std::strtoul(std::string(cell.substr(cell.find('_') + 1)).c_str(), nullptr, 10)), cell.starts_with("full_"));
   }
   if (cell != "restart" && cell != "present") {
     game->Start();

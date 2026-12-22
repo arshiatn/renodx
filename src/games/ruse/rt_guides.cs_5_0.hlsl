@@ -24,9 +24,9 @@ cbuffer guide_settings : register(b0) {
   float4 projection;               // P00, P11, A, B: the depth is A + B / view z
 };
 
-static const float SAME_SURFACE = 0.02f;  // of the view depth: last frame's pixel saw the same surface
+static const float SAME_SURFACE = 0.02f;  // [OURS] of the view depth: last frame's pixel saw the same surface
 static const float UNKNOWN_ALBEDO = 0.35f;  // the helper's UNSEEN_ALBEDO
-static const float WATER_ROUGHNESS = 0.02f;  // a mirror (the helper's below 0.05)
+static const float WATER_ROUGHNESS = 0.02f;  // [OURS: the game's water has no roughness] a mirror (the helper's below 0.05)
 
 float ViewDepth(float depth) {
   return projection.w / (depth - projection.z);

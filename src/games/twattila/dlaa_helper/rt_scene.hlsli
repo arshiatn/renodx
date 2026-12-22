@@ -13,6 +13,11 @@
 
 RaytracingAccelerationStructure scene : register(t0);
 RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone (SMOKE_MET: built)
+// The passes that ask the last trace's scene (LAST_SCENE_PASS; none of them reads smoke): the host binds it at the smoke's
+// root address. A hit in it answers only whether something is there: its records, normals and UVs may be gone. Its bottom
+// levels, clusters and micromap arrays live as long as it is asked (rays read the arrays: DXR Raytracing.md:4478); vertex
+// and index buffers need not.
+#define scene_previous smoke_scene
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
 // Per record: UV offset in uv_pool, normal offset in normal_pool, atlas slice | flags << 16, the alpha threshold (asfloat).

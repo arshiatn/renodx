@@ -2,10 +2,10 @@
 # 018FED0C, its MSAA twin, their shader model 4.1 twins), the campaign vegetation's, the fur's, the campaign trees' and the sails' captures, VFX Brightness's patch.
 # -GameShaders: the folder of the game's dumped csos (0x018FED0C, 0xD9A3B04F, 0x4ED4200E, 0x78E00DBB, 0x04C7C807, 0xEE95696C, 0x07321725, 0x5192C0BA, 0x18CE6F5A, 0xF4B04EF3, the particle shaders), only read. -Built: the add-on's
 # compiled shaders (build\twtroy.include\embed after a renodx-twtroy.addon64 build). amd64 only (Troy is 64-bit).
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -NoLock: the caller already holds the GPU lock.
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twtroy_pack\cso', [string]$Built = '', [string]$Lock = '',
-      [string]$OutDir = '', [switch]$Warp, [switch]$NoLock)
+      [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twtroy.include\embed' }
@@ -20,11 +20,7 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'Troy shader test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -39,5 +35,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Troy shader test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

@@ -12,6 +12,11 @@
  * SPDX-License-Identifier: MIT
  */
 
+// The shortcut past pow(x, h) at h = 1. An includer can switch it off (shaders/t03, t04).
+#ifndef PSYCHO30_UNIFORM_RESPONSE
+#define PSYCHO30_UNIFORM_RESPONSE(h) ((h) == 1.f)
+#endif
+
 namespace renodx_custom {
 namespace tonemap {
 namespace psycho30 {
@@ -503,7 +508,7 @@ float psycho30_FiniteEndpoint(
     float anchor,
     float peak,
     float h) {
-  bool uniform_response = h == 1.f;
+  bool uniform_response = PSYCHO30_UNIFORM_RESPONSE(h);
   float anchor_power = uniform_response
                            ? anchor / peak
                            : pow(anchor / peak, h);
@@ -831,7 +836,7 @@ float3 psycho30_MeanA2Response(
     return float3(0.f, 0.f, 0.f);
   }
 
-  bool uniform_response = response_h == 1.f;
+  bool uniform_response = PSYCHO30_UNIFORM_RESPONSE(response_h);
   float3 anchor_power;
   [branch]
   if (uniform_response) {

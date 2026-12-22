@@ -2866,8 +2866,12 @@ const twattila::rt_scene::Host RT_HOST = {
     .keep_placed = true,
     // All 8 light PS scale their diffuse by this (and specular not at all); the paths light what they meet by the diffuse's rule.
     .local_light_scale = 7.615242e-05f,
-    // A tree on the map stands about 1.7 units (camera 4.97 over the sea, its height on screen), one in a battle about 10 m.
-    .campaign_metre = 0.1f,
+    // 17 objects have a campaign and a battle model of one shape: with the scale the map's file places each at they stand at
+    // 0.053 units a metre (18,821 placed, the median; 10 to 90 %: 0.016 to 0.098; the map has no one scale). A large tree
+    // stands about 1.7 units there, 40 to 60 m in a battle.
+    .campaign_metre = 0.05f,
+    // Dry land lies under the sea's level: the Chaos Dwarfs' sunken city (its walls, ramps and lava pools down to -6.9).
+    .campaign_sea_level = false,
     .faded_row = &rays_faded_parts_row,
     .faded_pixel_shaders = twwarhammer3::FADED_PIXEL_SHADERS,
     .cascade_target = twwarhammer3::sun_shadows::CascadeMaps,
@@ -3003,6 +3007,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // so a unit is 1 / that metres; a battle's unit is a metre.
   twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::internal::RangeScale();
   talesofarise::pixel_trace::OnPresent(queue);
+  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twwarhammer3::vfx_particles::OnPresent();
   reflections::sun_standard = false;

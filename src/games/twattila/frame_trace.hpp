@@ -38,6 +38,7 @@
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/state.hpp"
 #include "./context_hooks.hpp"
+#include "./vertex_fetch.hpp"
 
 // Debug (ReShade.ini [renodx] FrameTrace=1, read at start): one frame, 600 presents after the DLSS render scale began
 // (Options' at_100: after the 3D view began, also at 100%), or the next frame when renodx_trace_now sits next to the exe
@@ -445,7 +446,7 @@ inline void TraceDraw(reshade::api::command_list* cmd_list, std::string_view kin
     draw.next_frame = next_frame;
     ComPtr<ID3D11InputLayout> input_layout;
     context->IAGetInputLayout(input_layout.GetAddressOf());
-    layouts.if_contains(reinterpret_cast<uint64_t>(input_layout.Get()), [&](const auto& entry) {
+    layouts.if_contains(reinterpret_cast<uint64_t>(vertex_fetch::GameLayout(input_layout.Get())), [&](const auto& entry) {
       const auto& [layout_handle, elements] = entry;
       draw.layout = elements;
     });

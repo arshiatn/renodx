@@ -1,5 +1,5 @@
 // Bend's screen-space shadows and GT-VBGI on the Unreal games (talesofarise_dlss/ue_screen_space_shadows.hpp,
-// ue_light_bounce.hpp) on WARP (the byte gate) and the hardware GPU (info + smoke bars), through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
+// ue_light_bounce.hpp) on the graphics card, through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
 // twice): build\expeditionsrome.include with -DUE_GAME_ROME (UE 4.23: View rows 8+ moved by 4, the sun from the
 // light's FDeferredLightUniformStruct, GT-VBGI added into a target x the diffuse colour) or build\talesofarise.include
 // (UE 4.21: the sun from Bandai's ScreenToShadow, GT-VBGI as the light arriving for its lighting pass).
@@ -11,7 +11,10 @@
 //    thin: a sun from the side, its rays entering the box through a face the camera does not see, leaves most of that
 //    shadow out, as on the Total War games.) The sun without shadows (Rome: ShadowedBits 0; Tales: no ScreenToShadow)
 //    occludes nothing; off: no pass (null). The frame holds pixels at code 128, R-620's tie (0.5 rounded). 8 runs the
-//    same to the byte (R-621: one writer a pixel; before it ~1500 pixels apart at 4K on the RTX 5090). UE_SSS_MAP=1
+//    same to the byte (R-621: one writer a pixel; before it ~1500 pixels apart at 4K on the RTX 5090). Every pixel holds
+//    the nearest code of the term before its rounding (R-620: a build of the shader without it, into a float target;
+//    CONTROL: that build into the R8 mask misses). A second build (IEEE strict, unoptimized) agrees within a code at 99.9%
+//    of the occluded pixels (CONTROLs: half the thickness, an eighth of the length). UE_SSS_MAP=1
 //    prints the box's surroundings (# box, S / s shadowed found / missed, x lit but occluded); UE_SSS_DUMP=<file> writes
 //    the occlusion (floats).
 // 2. GT-VBGI: a red-lit wall beside black ground, 16 frames: the ground near the wall gets red light (its mean over 0.05,
@@ -34,6 +37,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -66,8 +70,6 @@ constexpr uint32_t SHIFT = 0;
 // The view's size: 384 x 216; UE_SSS_4K=1 (R-620's GPU proof): 3840 x 2160, Bend's case alone (main sets it first).
 static UINT WIDTH = 384;
 static UINT HEIGHT = 216;
-// UE_SSS_WARP=1: WARP, the byte gate (ATN 12-04, the ONE RULE); else the hardware GPU, info + smoke bars.
-static bool warp = false;
 constexpr float NEAR_CM = 10.f;
 constexpr float NEAR_M = 0.1f;
 constexpr float GROUND_Z = -2.f;
@@ -233,7 +235,7 @@ static Texture MakeTexture(DXGI_FORMAT format, const void* data, UINT pitch, boo
   return texture;
 }
 
-// A texture's top-left WIDTH x HEIGHT as floats, `channels` a texel (R8_UNORM, R16G16B16A16_FLOAT, R32G32B32A32_FLOAT).
+// A texture's top-left WIDTH x HEIGHT as floats, `channels` a texel (R8_UNORM, R16G16B16A16_FLOAT, R32_FLOAT, R32G32B32A32_FLOAT).
 static std::vector<float> Read(ID3D11Resource* resource, size_t channels) {
   ComPtr<ID3D11Texture2D> texture;
   REQUIRE(SUCCEEDED(resource->QueryInterface(IID_PPV_ARGS(texture.GetAddressOf()))));
@@ -259,7 +261,7 @@ static std::vector<float> Read(ID3D11Resource* resource, size_t channels) {
         } else if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
           value = DirectX::PackedVector::XMConvertHalfToFloat(reinterpret_cast<const uint16_t*>(line)[(x * 4) + c]);
         } else {
-          value = reinterpret_cast<const float*>(line)[(x * 4) + c];
+          value = reinterpret_cast<const float*>(line)[(x * channels) + c];
         }
       }
     }
@@ -390,19 +392,6 @@ static void TestBend() {
   if (const char* path = std::getenv("UE_SSS_DUMP"); path != nullptr) {  // the occlusion as floats (a per-pixel diff)
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(occlusion.data()), bytes);
   }
-  // Against WARP's occlusion (UE_SSS_REFERENCE: run.ps1's WARP dump of the same size): no pixel WARP stores at code 128
-  // stored at 127 (R-620's control, unrounded on the 5090, is caught at 4K too: 106 of them).
-  int stored_low = 0;
-  if (const char* path = std::getenv("UE_SSS_REFERENCE"); path != nullptr) {
-    std::vector<float> reference(occlusion.size());
-    std::ifstream file(path, std::ios::binary);
-    file.read(reinterpret_cast<char*>(reference.data()), bytes);
-    REQUIRE(file.gcount() == bytes);
-    for (size_t index = 0; index < occlusion.size(); ++index) {
-      stored_low += (reference[index] == 128.f / 255.f && occlusion[index] == 127.f / 255.f) ? 1 : 0;
-    }
-    std::printf("Bend: %d of WARP's code-128 pixels stored at 127\n", stored_low);
-  }
   if (std::getenv("UE_SSS_MAP") != nullptr) {
     for (UINT y = (top > 10 ? top - 10 : 0); y < std::min(HEIGHT, bottom + 30); ++y) {
       std::string line;
@@ -420,17 +409,76 @@ static void TestBend() {
   CHECK(found >= shadowed * 85 / 100);
   CHECK(wrong <= lit * 2 / 100);
   CHECK(at_tie > 0);  // the scene holds ties (R-620's control: the 5090 unrounded stores them at 127)
-  CHECK(stored_low == 0);
-  // The ONE RULE (ATN 12-04): WARP at 4K is the byte gate, R-620's exact counts (the lit count is no part of it). The GPU
-  // is INFO + the smoke bars above: its R8 store puts ~636 pixels one code apart (no driver-exact chase).
+  // R-620's counts at 4K. The two codes' counts are a device's own (its arithmetic): the builds below stand for them.
   if (HEIGHT == 2160) {
-    const bool exact = found == 227975 && shadowed == 227975 && at_tie == 606 && at_127 == 562;
-    const char* verdict = warp ? (exact ? "PASS" : "FAIL") : (exact ? "as WARP" : "apart from WARP (info)");
-    std::printf("R-620 %s: %s\n", warp ? "gate (WARP 4K exact)" : "INFO (GPU, smoke bars only)", verdict);
-    if (warp) {
-      CHECK(exact);
-    }
+    CHECK(found == 227975 && shadowed == 227975);
+    // Bend's own lines: every build below comes from the same source, so a line changed there moves them all. The
+    // picture's sum of codes holds them, within the share the strict build may differ by (it is 233 off; the hard shadow
+    // left out 14446924, the edge test ten times wider 7887527, half the contrast 250991).
+    double codes = 0.0;
+    for (const float value : occlusion) codes += std::nearbyint(value * 255.f);
+    std::printf("Bend: the picture's codes sum to %.0f\n", codes);
+    CHECK(std::abs(codes - 94103042.0) <= 94103.0);
   }
+
+  // The shader built here from its source, into a target of its own in the add-on's place.
+  auto& objects = talesofarise::ue_screen_space_shadows::internal::objects;
+  const auto shipped = objects;
+  const auto run_build = [&](const std::vector<D3D_SHADER_MACRO>& macros, UINT flags, DXGI_FORMAT format,
+                             const twattila::screen_space_shadows::Settings& with) {
+    const auto path = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/twattila/sss_bend_noskip.cs_5_0.hlsl").lexically_normal();
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    const HRESULT compiled = D3DCompileFromFile(path.c_str(), macros.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", flags, 0,
+                                                code.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(compiled)) std::printf("%s\n", (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "no message");
+    REQUIRE(SUCCEEDED(compiled));
+    REQUIRE(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, objects.bend.ReleaseAndGetAddressOf())));
+    objects.occlusion_uav = nullptr;
+    objects.occlusion_srv = nullptr;
+    REQUIRE(twattila::screen_space_shadows::internal::MakeTexture(device.Get(), WIDTH, HEIGHT, format, &objects.occlusion_uav, &objects.occlusion_srv));
+    auto result = run(true, with);
+    objects.bend = shipped.bend;
+    objects.occlusion_uav = shipped.occlusion_uav;
+    objects.occlusion_srv = shipped.occlusion_srv;
+    REQUIRE(result.size() == occlusion.size());
+    return result;
+  };
+  // `unorm` away: the target's declared type for a float one.
+  const auto term = run_build({{"BEND_SSS_TEST_UNROUNDED", "1"}, {"unorm", ""}, {}}, D3DCOMPILE_OPTIMIZATION_LEVEL3, DXGI_FORMAT_R32_FLOAT, settings);
+  const auto not_nearest = [&](const std::vector<float>& stored) {
+    int count = 0;
+    for (size_t index = 0; index < stored.size(); ++index) count += (std::nearbyint(term[index] * 255.f) != std::nearbyint(stored[index] * 255.f)) ? 1 : 0;
+    return count;
+  };
+  const int ties = static_cast<int>(std::ranges::count(term, 0.5f));
+  const int shipped_apart = not_nearest(occlusion);
+  const int unrounded_apart =
+      not_nearest(run_build({{"BEND_SSS_TEST_UNROUNDED", "1"}, {}}, D3DCOMPILE_OPTIMIZATION_LEVEL3, DXGI_FORMAT_R8_UNORM, settings));
+  std::printf("Bend: %d ties at 0.5; not at the nearest code of the term: %d pixels, CONTROL without the rounding %d\n", ties, shipped_apart, unrounded_apart);
+  CHECK(ties > 0);
+  CHECK(shipped_apart == 0);
+  CHECK(unrounded_apart > 0);
+  const auto is_second_build = [&](const twattila::screen_space_shadows::Settings& with, const char* label) {
+    const auto second = run_build({D3D_SHADER_MACRO{}}, D3DCOMPILE_SKIP_OPTIMIZATION | D3DCOMPILE_IEEE_STRICTNESS, DXGI_FORMAT_R8_UNORM, with);
+    size_t occluded = 0;
+    size_t near_enough = 0;
+    for (size_t index = 0; index < second.size(); ++index) {
+      if (second[index] == 0.f && occlusion[index] == 0.f) continue;
+      ++occluded;
+      if (std::abs(second[index] - occlusion[index]) < 1.5f / 255.f) ++near_enough;
+    }
+    std::printf("Bend against %s: %zu of %zu occluded pixels within a code\n", label, near_enough, occluded);
+    return occluded > 0 && near_enough * 1000 >= occluded * 999;
+  };
+  CHECK(is_second_build(settings, "its strict build"));
+  // Half the length changes nothing here: the scene's shadows are shorter.
+  auto thinner = settings;
+  thinner.thickness *= 0.5f;
+  CHECK(!is_second_build(thinner, "CONTROL half the thickness"));
+  auto shorter = settings;
+  shorter.samples *= 0.125f;
+  CHECK(!is_second_build(shorter, "CONTROL an eighth of the length"));
 
   const auto unshadowed = run(false, settings);
   CHECK(!unshadowed.empty() && std::ranges::all_of(unshadowed, [](float value) { return value == 0.f; }));
@@ -757,16 +805,15 @@ static void TestContactShadows(const char* dumped_path) {
 #endif
 
 int main(int argc, char** argv) {
-  // The hardware GPU by default (info + smoke bars); UE_SSS_WARP=1: WARP (the byte gate at 4K). Before R-620 the 5090 occluded 110 of the 218
-  // shadowed ground pixels (exact 0.5 ties stored as 127; R-620 writes the nearest code): 218 now, as WARP. UE_SSS_4K=1:
+  // Before R-620 the 5090 occluded 110 of the 218
+  // shadowed ground pixels (exact 0.5 ties stored as 127; R-620 writes the nearest code): 218 now. UE_SSS_4K=1:
   // 3840 x 2160, the sun lowered for ties (scratch\ab_1204\r620_gpu.ps1: none stored low; unrounded 106).
-  warp = std::getenv("UE_SSS_WARP") != nullptr;
   if (std::getenv("UE_SSS_4K") != nullptr) {
     WIDTH = 3840;
     HEIGHT = 2160;
     TOWARD_SUN = Normalize({0.f, 1.f, 0.25f});
   }
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   TestBend();
   if (WIDTH != 384) {

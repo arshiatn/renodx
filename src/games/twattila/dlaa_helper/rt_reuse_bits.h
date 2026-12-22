@@ -102,8 +102,8 @@ RT_REUSE_BIT REUSE_UNIFIED_OURS = 2147483648u;
 RT_REUSE_BIT REUSE_TEST_JACOBIAN_SATURATE = REUSE_TEST_JACOBIAN_ABS;
 RT_REUSE_BIT REUSE_TEST_VALIDATE_NO_DROP = REUSE_TEST_VALIDATE_DROP;
 // ReSTIR GI in RTXDI's form (R-2377; rt_gi_bridge.hlsli gi_roles): the reservoir array each pass reads or writes, set: 1
-// (RTXDI_GIBufferIndices), and the final shading's two parts (RTXDI_GIFinalShadingParameters). Bits 16-31: the neighbour
-// offsets' mask.
+// (RTXDI_GIBufferIndices), the final shading's two parts (RTXDI_GIFinalShadingParameters) and its filter of the shown
+// light. Bits 16-31: the neighbour offsets' mask.
 RT_REUSE_BIT GI_TEMPORAL_INPUT = 1u;
 RT_REUSE_BIT GI_TEMPORAL_OUTPUT = 2u;
 RT_REUSE_BIT GI_SPATIAL_INPUT = 4u;
@@ -112,6 +112,11 @@ RT_REUSE_BIT GI_FINAL_INPUT = 16u;
 RT_REUSE_BIT GI_FINAL_VISIBILITY = 32u;
 RT_REUSE_BIT GI_FINAL_MIS = 64u;
 RT_REUSE_BIT GI_OBJECT_MOTION = 128u;  // render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION)
+RT_REUSE_BIT GI_FILTER_SHOWN = 256u;  // RTX Remix's filter of the light the final shading shows (rt_gi_final.hlsl)
+RT_REUSE_BIT GI_FILTER_RECONSTRUCTED = 512u;  // its limits for Ray Reconstruction
+#if defined(CONTROL_GI_FRESH)
+RT_REUSE_BIT GI_FILTER_FRESH = 1024u;  // tests: RTXDI's firefly replacement in the place of that filter
+#endif
 #undef RT_REUSE_BIT
 #if defined(__cplusplus)
 }  // namespace twattila::dlaa_helper

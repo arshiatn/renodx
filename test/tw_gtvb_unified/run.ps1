@@ -1,10 +1,10 @@
 # The one pass with GT-VBAO (tests.cpp), Step 1a: G-0 (shader bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli /
 # shared.h, git copies) and G-1 (ao_bitmask_gtvb's AO against ao_bitmask's) on the GPU at 3840 x 2160 under a shared
-# ticket of tools/tw's GPU lock; -Warp (or RENODX_TW_TEST_WARP=1): WARP, a quick subset, no lock. -NoLock: the caller
+# ticket of tools/tw's GPU lock; -NoLock: the caller
 # holds the lock. -NotAfter 'HH:mm' (PC clock, today): the test never starts past it (exit 3; checked before and after
 # the lock). -EmbedBase / -EmbedTree <build folder>: G-0's built bytes besides: every .cso of Attila, Thrones, Rome II
 # and Ryse (their <add-on>.include\embed) equal, the tree's new ones (ao_bitmask_gtvb*) aside.
-param([string]$Base = 'atn-mods', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$NotAfter = '',
+param([string]$Base = 'atn-mods', [string]$Lock = '', [switch]$NoLock, [string]$NotAfter = '',
       [string]$EmbedBase = '', [string]$EmbedTree = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -50,11 +50,7 @@ $ErrorActionPreference = 'Stop'
 if ((Get-Date) -gt $deadline) { "Past -NotAfter $NotAfter`: the test not started."; exit 3 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
@@ -71,6 +67,5 @@ try {
 } finally {
   $ErrorActionPreference = 'Stop'
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if ($failed) { throw "GT-VB unified test failed ($failed)" }

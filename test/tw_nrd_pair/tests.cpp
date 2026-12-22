@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
   const std::vector<char> finish_code{std::istreambuf_iterator<char>(file), {}};
   CHECK(!finish_code.empty());
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  CHECK(adapter != nullptr && !tw_test::Warp());
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Debug> debug;
   CHECK(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))));
   debug->EnableDebugLayer();

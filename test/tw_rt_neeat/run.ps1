@@ -23,8 +23,6 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'NEE-AT test compile failed' }
 }
 if ($Step -eq 'build') { return }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = $null
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_neeat (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {
@@ -40,5 +38,4 @@ try {
   if ($test.ExitCode -ne 0) { throw 'NEE-AT test failed' }
 } finally {
   Exit-GpuLock -Record $record
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

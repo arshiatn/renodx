@@ -266,7 +266,7 @@ $failures += $LASTEXITCODE
 & "$TestOut\light_id_test.exe"
 $failures += $LASTEXITCODE
 # The soldier identity row's two hooks and its hand-over around a stand-in for the game's parallel loop (10,000
-# soldiers, 16 threads, 600 frames), its key on the CPU against its key in a shader (WARP), and its test arm's file in
+# soldiers, 16 threads, 600 frames), its key on the CPU against its key in a shader (graphics card), and its test arm's file in
 # -TestOut.
 & "$TestOut\soldier_id_test.exe"
 $failures += $LASTEXITCODE

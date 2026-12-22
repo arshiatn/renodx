@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -46,11 +47,11 @@ constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 2> NUMBER_LAYOUT = {{
     {.SemanticName = "FIRST", .SemanticIndex = 1, .Format = DXGI_FORMAT_R32_UINT, .InputSlot = FIRST_ROW_SLOT, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = WHOLE_DRAW},
 }};
 
-// Where a game draw's vertices (slot 0) and rows (slot 1) begin, as it binds and draws them.
+// Where a game draw's vertices (slot 0) and rows (slot 1) begin, as it binds and draws them. The row stride is the shader's (FetchInputs).
 struct Draw {
   UINT vertex_offset = 0;
   UINT vertex_stride = 0;
-  INT base_vertex = 0;
+  INT base_vertex = 0;  // a draw without indices: its first vertex (SV_VertexID begins at 0 there too)
   UINT row_offset = 0;
   UINT first_instance = 0;
 };
@@ -63,6 +64,15 @@ inline std::optional<std::array<UINT, 2>> PlaceNumbers(const Draw& draw, UINT nu
   const UINT first_row = draw.row_offset / UNIT_BYTES;
   if (first_vertex < 0 || first_vertex >= int64_t{numbers} || first_row >= numbers) return std::nullopt;
   return std::array<UINT, 2>{static_cast<UINT>(first_vertex) * NUMBER_BYTES, first_row * NUMBER_BYTES};
+}
+
+// NUMBER_LAYOUT's layout and the game's one it stands for, of the last soldier's draw (object_motion.hpp; compared only): who reads the bound
+// layout inside such a draw takes the game's (GameLayout), and leaves ours bound.
+inline std::atomic<ID3D11InputLayout*> number_layout = nullptr;
+inline std::atomic<ID3D11InputLayout*> replaced_layout = nullptr;
+
+inline ID3D11InputLayout* GameLayout(ID3D11InputLayout* bound) {
+  return (bound != nullptr && bound == number_layout.load(std::memory_order_relaxed) ? replaced_layout.load(std::memory_order_relaxed) : bound);
 }
 
 namespace internal {

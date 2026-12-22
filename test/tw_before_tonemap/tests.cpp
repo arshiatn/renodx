@@ -1,6 +1,6 @@
 // D4 (design d4_upscale, section 5's bars; ruling_d4): the upscaler before the tone mapper. The real anti_aliasing.hpp
 // (Update, OnSunDraw, OnSceneRead, OnPointsDraw, OnTonemapDrawn, OnBindViewports, OnPresent) and dlaa_bridge.hpp over a mock
-// command list and a fake helper in this process, at 3840 x 2160 on WARP (run.ps1 -Warp) or the GPU. The fake helper answers
+// command list and a fake helper in this process, at 3840 x 2160 on the GPU. The fake helper answers
 // each request while the game's thread waits for it, so it may use the same context: its evaluation writes the output (the
 // input itself, one value, or none) and records what it was asked. Bars set before any data (12-19):
 // B1  order and rebinding at 50 %, the luma pass 781681E4, the points pass 00016F65, the tone mapper t00: one evaluation, at the
@@ -49,8 +49,10 @@
 //     surfaces 3 to 30 m away and 30 m to 2 km away (with the far plane), each its own bars; a new jitter a frame. A still
 //     camera: exactly 0. Moving, turning, both fast: 99.9 % within 1e-2 pixels, none above 0.1 (design d_motion T-RIG0's).
 //     Never farther from the truth than the game's matrices give it, the origin's rows too: the mean by 1e-5 pixels, the
-//     worst by 1e-3. Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km. A cut and the
-//     first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
+//     worst by 1e-3.
+//     Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km: every path with the closer near
+//     plane, the turning ones with Attila's too.
+//     A cut and the first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
 //     An eye that is not a number: the game's matrices as they are.
 // B8c (12-22) preset Default (0) gets the exposure as the preset the guide names for the mode: at 100 % and Quality (K), not at
 //     Performance (M).
@@ -303,6 +305,8 @@ void AnswerRequest(bridge_ns::Shared* shared) {
                              .before_asked = shared->rr_extra[bridge_ns::RR_EXTRA_COLOR_BEFORE] != 0,
                              .before_written = (shared->rr_extra_written & (1u << bridge_ns::RR_EXTRA_COLOR_BEFORE)) != 0};
     shared->rr_refused = (refuses && evaluation.ray_reconstruction) ? 1u : 0u;
+    // DLSS's sizes come with the refusal (main.cpp answer_reconstruction_refused).
+    if (shared->rr_refused != 0) shared->render_sizes_known |= 1u << bridge_ns::RENDER_SIZES_DLSS;
     if (evaluation.exposure_written) {
       HALF value = 0;
       std::memcpy(&value, Read(bridge.dlss_exposure_texture.texture.Get(), 2).data(), 2);
@@ -1053,9 +1057,8 @@ float4 ps(float4 position : SV_Position) : SV_Target {
         const size_t evaluated = evaluations.size();
         hooks_quiet = true;
         draw_battle(performance, scene, {.seed = index});
-        CHECK("W12", asked() && hooks_quiet && !runtime.objects.color_before.texture && bridge.color.texture == set);
-        // DLSS runs from here: its own render sizes are asked for at its first frame (R-2647), which has no evaluation.
-        CHECK("W12", index == 0 ? evaluations.size() == evaluated : evaluations.size() == evaluated + 1 && !written());
+        CHECK("W12", evaluations.size() == evaluated + 1 && asked() && !written() && hooks_quiet && !runtime.objects.color_before.texture
+                         && bridge.color.texture == set);
       }
       refuses = false;
       for (uint32_t index = 0; index < 2; ++index) draw_battle(performance, scene, {});
@@ -2206,7 +2209,9 @@ float4 ps(float4 position : SV_Position) : SV_Target {
             CHECK("B18", ours.Mean() <= game.Mean() + 1e-5 && ours.worst <= game.worst + 1e-3);
             if (path.metres == 0.f && path.radians == 0.f) {
               CHECK("B18", still);
-            } else if (metres == 1000.f && surface == 0) {
+            } else if (metres == 1000.f && surface == 0 && (path.radians != 0.f || near_far[0] < 1.f)) {
+              // Not straight on with Attila's near plane: the game's matrices sit on the bar there, 0 to 2.3 % by the jitter's phase, at
+              // or under it in 18 of its 32. Straight on has its control with the closer plane (58 % and more).
               CHECK("B18 CONTROL", game.Share() > 0.001);
             }
           }

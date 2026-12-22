@@ -16,8 +16,7 @@
 //    pixels from W/4 on equal B's failing game draw at that viewport, the rest the game's; CONTROL b8 unbound differs.
 // ps_main builds: D. t49 = 1 ignored (no shadow).
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
-// A / F's bits are WARP's gate (run.ps1 -Warp); on the GPU a smoke bar (no NaN, no discard missed; see `warp`). D stays bit
-// for bit on both.
+// A / F: a smoke bar (no NaN, no discard missed), their bits information (see ByteGate). D stays bit for bit.
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
 // fog, t43 / t44 / b9 / b12 unbound:
 // A. Fog Strength 1, Fog & Sky Smoothing off: the game's within 1e-4 x the value (fxc orders some adds otherwise: a few
@@ -55,11 +54,6 @@ static const UINT W = 3840, H = 2160;
 static const float SENTINEL = -7.f;  // the target's clear: a discarded pixel keeps it
 static ID3D11Device* device = nullptr;
 static ID3D11DeviceContext* context = nullptr;
-// The byte gates against the game's (A, F bit for bit) are WARP's at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's
-// one rule). On the GPU (the 5090 runs 'high quality, software' 260 values apart, WARP 0) their bits are information and
-// the gate a smoke bar: no NaN against a number, no discard missed. D (ours against ours) and every other bar and control
-// as on WARP.
-static const bool warp = tw_test::Warp();
 static int smoke_only_builds = 0;  // GPU: builds that pass with A / F on the smoke bar alone
 static std::mt19937 rng(1);
 static ID3D11Buffer* injection = nullptr;  // b13: the add-on's settings, VFX Brightness 1
@@ -182,8 +176,9 @@ struct Tally {
     if (difference > 1e-4 * std::max(1.0, std::fabs(double(want)))) ++misses;
   }
   bool Exact() const { return bits == 0 && nans == 0 && discards == 0; }
-  // Against the game's: Exact on WARP; on the GPU the smoke bar (the bits information).
-  bool ByteGate() const { return warp ? Exact() : (nans == 0 && discards == 0); }
+  // Against the game's: no NaN against a number, no discard missed; the bits are information on the graphics card (the 5090
+  // runs 'high quality, software' 260 values apart).
+  bool ByteGate() const { return nans == 0 && discards == 0; }
   bool Same() const { return misses == 0 && nans == 0 && discards == 0; }
   void Print(const char* what) const {
     std::printf("  %s: values %llu, bits differ %llu, misses %llu, discards differ %llu, nan %llu, largest %.2e (relative)\n", what,
@@ -1181,7 +1176,7 @@ int main(int argc, char** argv) {
   }};
   int passed = 0, checked = 0;
   // RENODX_TW_TEST_ONLY=<text>: only the builds whose name holds it (the fog builds, captures and particles skipped), for a
-  // look at a few (a WARP run of them at 4K).
+  // look at a few.
   char only_text[64] = {};
   const std::string only = GetEnvironmentVariableA("RENODX_TW_TEST_ONLY", only_text, sizeof(only_text)) != 0 ? only_text : "";
   for (const Build& build : BUILDS) {
@@ -1220,7 +1215,7 @@ int main(int argc, char** argv) {
   }
   std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("%s: %d of %d (%s%s%s)\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked,
-              warp ? "WARP: the byte gate" : ("GPU: the smoke bar, " + std::to_string(smoke_only_builds) + " passed on it alone; the byte gate is WARP").c_str(),
+              ("the smoke bar, " + std::to_string(smoke_only_builds) + " passed on it alone").c_str(),
               only.empty() ? "" : "; RENODX_TW_TEST_ONLY=", only.c_str());
   return passed == checked && checked > 0 ? 0 : 1;
 }

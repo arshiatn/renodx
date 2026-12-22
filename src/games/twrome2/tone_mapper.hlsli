@@ -11,7 +11,7 @@
 //    floor.
 // 3) Rome II's tone curve (the S-curve texture over log luminance between the points) on a Neutwo-compressed luminance
 //    proxy (Rome II grades scalar log luminance: closer to it than an RGB proxy), expanded back with the proxy's scale.
-// black_white_points: log10 black, black, log10 white, white.
+// black_white_points: log10 black, black, log10 white, white. position: the pixel's place on the display.
 float4 ToneMapperHdr(float4 scene_sample, float4 bloom_sample, float4 black_white_points, float2 position)
 {
   const float3 luminance_weights = float3(0.212599993f, 0.715200007f, 0.0722000003f);

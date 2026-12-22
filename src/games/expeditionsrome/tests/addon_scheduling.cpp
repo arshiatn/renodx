@@ -20,6 +20,8 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include "../../../../test/tw_device.hpp"
+
 // Compile the actual callback implementation rather than reproduce its claim
 // rules. This host never attaches the addon or initializes NVIDIA/ReShade.
 #if defined(__clang__)
@@ -68,8 +70,7 @@ int main() {
     };
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             device.GetAddressOf(), nullptr, context.GetAddressOf()));
     ComPtr<ID3D11DeviceContext1> context1;
     check(context.As(&context1));

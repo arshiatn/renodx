@@ -59,7 +59,12 @@ float4 ToneMapperHdr(float4 scene_sample, float4 bloom_sample, float2 black_whit
   // NeuTwo moves the unclipped signal into the LUT's 0-1 domain without the
   // per-channel saturation that created white bloom spots. Undoing the same
   // scalar afterwards restores the HDR range for the tone mapper in t01-t08.
-  float lut_scale =renodx::tonemap::neutwo::ComputeMaxChannelScale(untonemapped);
+  // Game's Own Mid Tones: shared.h's AttilaMidToneScale instead.
+  float lut_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(untonemapped);
+  [branch]
+  if (SI.game_mid_tones > 0.f) {
+    lut_scale = AttilaMidToneScale(untonemapped);
+  }
   float3 lut_input = untonemapped * lut_scale;
   float3 graded_hdr = ApplyAttilaSCurve(lut_input);
   graded_hdr = renodx::math::DivideSafe(graded_hdr, lut_scale.xxx, graded_hdr);

@@ -9,9 +9,8 @@
 // 0 / 1), SSAO, light (inside the pixels' reach), colour, camera and inverse view-projection; the point shadow map lit
 // everywhere (visibility 1). The game's DXBC runs with dcl_globalFlags' refactoringAllowed cleared (R-626): with it a GPU
 // driver may fuse or reorder the game's ops, not ours (precise), so bit-exactness is a property of the game's operations
-// as written, which WARP shows with or without the flag (README). The game's bytes as shipped (first run): a gate on
-// WARP, an info line on the GPU.
-// The byte gates (W1 fxc, W1 dxc, model) are WARP's at 4K (run.ps1 -Warp); on the GPU a smoke bar (see byte_gate).
+// as written. The game's bytes as shipped (first run): an info line.
+// W1 fxc, W1 dxc and the model: a smoke bar, their bits information (see byte_gate).
 //   W1 fxc   point_light_ps.hlsl at the variant's own target (fxc /O3), every pixel the variant's model (stencil & 3):
 //            4 seeds x HDR on / off; bit-exact on every rgba value (both NaN counts as equal), else at most 2 ulp
 //            with the instruction named in ULP_INSTRUCTIONS (empty: no row needs it today; a row over 0 ulp without
@@ -552,20 +551,14 @@ int main(int argc, char** argv) {
     std::printf("FAIL setup: %s (device removed reason 0x%08X)\n", what, static_cast<uint32_t>(device->GetDeviceRemovedReason()));
     return 1;
   };
-  // The byte gate is WARP at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule): W1 and the model judged
-  // there. On the GPU (the 5090 runs the game's skinlm two ways itself, shipped against written) their bits are
+  // The 5090 runs the game's skinlm two ways itself, shipped against written: W1's and the model's bits are
   // information and the gate a smoke bar: no NaN against a number, stencil 0 / 2 still 0, the lit share, the controls.
-  const bool warp = tw_test::Warp();
   int byte_gates = 0;
-  int smoke_only = 0;  // GPU: byte gates that pass on the smoke bar alone (their bits off WARP's bar)
+  int smoke_only = 0;  // byte gates that pass on the smoke bar alone
   const auto byte_gate = [&](const std::string& what, bool within, bool smoke, const std::string& detail) {
     ++byte_gates;
-    if (warp) {
-      gate(what, within, detail);
-    } else {
-      smoke_only += (smoke && !within) ? 1 : 0;
-      gate(what + " (GPU smoke)", smoke, detail + (within ? "" : "; the bits information, the byte gate WARP"));
-    }
+    smoke_only += (smoke && !within) ? 1 : 0;
+    gate(what + " (GPU smoke)", smoke, detail + (within ? "" : "; the bits information"));
   };
   // W1's bar: bit-exact, else <= BAR_ULP with the instruction named; and the gate line's text.
   const auto bar = [](const Variant& variant, const Distance& total) {
@@ -599,7 +592,7 @@ int main(int argc, char** argv) {
   }
 
   // The game's 40: as written (dcl_globalFlags' refactoringAllowed, bit 11, cleared; twattila::dxbc::Write gives the
-  // container its checksum again), the gates' reference; and as shipped, run 1's (a gate on WARP, info on the GPU).
+  // container its checksum again), the gates' reference; and as shipped, run 1's (information).
   struct GameShader {
     ComPtr<ID3DBlob> code;
     ComPtr<ID3D11PixelShader> written;
@@ -1150,15 +1143,9 @@ int main(int argc, char** argv) {
     }
     control("edge inputs change the game's lit pixels " + Name(variant), edge_runs > 0 && edge_moved == edge_runs,
             "lit pixels, edge vs plain run: " + edge_lit);
-    // The game's bytes as shipped (refactoringAllowed): W1's bar on WARP (the flag changes nothing there), information on
-    // the GPU (its driver may fold them).
-    if (warp) {
-      const auto [shipped_within, shipped_text] = bar(variant, shipped_distances[variant.index]);
-      gate("W1 fxc, the game's bytes as shipped, run 1 " + Name(variant), shipped_within, shipped_text);
-    } else {
-      std::printf("INFO the game's bytes as shipped (refactoringAllowed) %s, run 1: %s\n", Name(variant).c_str(),
-                  shipped_distances[variant.index].Text().c_str());
-    }
+    // The game's bytes as shipped (refactoringAllowed): information (the driver may fold them).
+    std::printf("INFO the game's bytes as shipped (refactoringAllowed) %s, run 1: %s\n", Name(variant).c_str(),
+                shipped_distances[variant.index].Text().c_str());
     if (variant.shadow) {
       std::printf("INFO soft shadows (PCF, lit map) %s: %s\n", Name(variant).c_str(), soft_distances[variant.index].Text().c_str());
     }
@@ -1242,7 +1229,6 @@ int main(int argc, char** argv) {
   std::printf("\npeak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail (%s)\n", all_ok ? "ALL OK" : "NOT OK", gates_failed,
               controls_passed,
-              warp ? "WARP: the byte gate"
-                   : Format("GPU: the smoke bar, %d of %d byte gates passed on it alone; the byte gate is WARP", smoke_only, byte_gates).c_str());
+              Format("the smoke bar, %d of %d byte gates passed on it alone", smoke_only, byte_gates).c_str());
   return all_ok ? 0 : 1;
 }

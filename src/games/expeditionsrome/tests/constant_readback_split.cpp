@@ -18,6 +18,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include "../../../../test/tw_device.hpp"
 #include "../../talesofarise_dlss/constant_readback.hpp"
 
 namespace {
@@ -38,7 +39,7 @@ int main() {
   try {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    Check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             device.GetAddressOf(), nullptr, context.GetAddressOf()));
     ComPtr<ID3D11DeviceContext1> context1;
     Check(context.As(&context1));
@@ -191,7 +192,7 @@ int main() {
 
     ComPtr<ID3D11Device> other_device;
     ComPtr<ID3D11DeviceContext> other_context;
-    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    Check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             other_device.GetAddressOf(), nullptr, other_context.GetAddressOf()));
     Expect(readback.Queue(context.Get(), sources, first, counts, sizes), "queue before foreign completion failed");
     Expect(!readback.Complete(other_context.Get(), destinations), "foreign completion context accepted");

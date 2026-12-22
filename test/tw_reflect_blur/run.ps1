@@ -1,7 +1,6 @@
 # R-2538 H1 (tests.cpp): Attila's three reflection blur shaders (twattila\shaders\reflections_blur_*) against the game's own
 # bytecode on the GPU at 3840 x 2160, full and half size, and the sky cube's copy (rt_environment_copy). Each is compiled from
 # this tree with the build's flags (CMakeLists.txt's fxc branch).
-#
 # Bars (the brief's H1, written before any data; never loosened), target R32G32B32A32_FLOAT:
 #  B1 no whole reflections bound (b10.y 0, or nothing bound at all): the game's bytes at every pixel.
 #  B2 b10.y 1: a pixel the rays traced = t47 x the factor the game's own shader gives there on a flat reflection of 1, within
@@ -18,7 +17,6 @@
 #  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size X's mark and light read at pixel 2t + 1; the half-size Y without its Fresnel, and with the occlusion
 #  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
 #  (each shader); the copy with one face for all, and without its side test.
-#
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
 # -OutDir (so no build slot is held while the run waits for the GPU), refused if a source changed since. The run holds a shared
@@ -111,13 +109,10 @@ if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_reflect_blur (GPU)' -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 3 -NeedRamGb 2
 }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = $null
 try {
   & (Join-Path $testBuild 'reflect_blur.exe') $GameShaders $testBuild | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 exit $code

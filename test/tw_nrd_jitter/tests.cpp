@@ -27,7 +27,7 @@
 // turned farther from 1 than that (else the test does not see where the history lands). First run with it (12-22, both
 // seeds): right 1.006 and 1.004, none 0.14, turned -0.20; every bar holds.
 // tests.exe <folder of scene.cso, finish_sun.cso, finish_ambient.cso> <folder for the pictures>
-// On the graphics card only, never WARP.
+// On the graphics card.
 #include <windows.h>
 
 #include <d3d12.h>
@@ -211,7 +211,7 @@ std::vector<uint8_t> FileOf(const std::string& path) {
 
 bool Setup(const std::string& folder, Card* card) {
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  if (!adapter || tw_test::Warp()) return false;
+  if (!adapter) return false;
   ComPtr<ID3D12Debug> debug;
   if (GetEnvironmentVariableA("RENODX_TW_TEST_D3D12_DEBUG", nullptr, 0) != 0 && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(debug.GetAddressOf())))) {
     debug->EnableDebugLayer();

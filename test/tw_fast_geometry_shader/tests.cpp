@@ -20,6 +20,9 @@
 //   proven    the mark by hash: `good` for 5 and `testing` for a sixth: the sixth never made; 600 soldier frames: `good` for the shaders drawn in
 //             them alone, not for one first drawn in the last of them; after it a loss 2 frames after a draw: `bad all`; 10 frames after the last: nothing written, no `open` at the unload.
 //   device    B-DEVICE: dropped and made again: asked, made, checked again. RENODX_TW_DEVICE_LOST set: no second try.
+//   host      soldier_host.hpp, as the add-on calls it (brief 6, "the mark, wired"): the game's first device made and dropped before any present
+//             leaves the file as it is; the add-on's unload with the device alive leaves nothing under `testing`; a device's loss as
+//             device_loss.hpp tells it, once, reaches the mark.
 //   vendor    RENODX_TW_FAKE_VENDOR=0x1002: 0 NVAPI calls, 0 files.
 //   bindings  what the game had bound is bound after every step (all stages, targets, blend, depth, raster, viewport).
 //   time      (its own run) at most 2 ms of processor time in any one frame, and at most 2 ms by the clock (the median of three runs: another program can take
@@ -80,6 +83,19 @@ static BOOL RecordedFlush(HANDLE file) {
 #define FlushFileBuffers RecordedFlush
 #include "src/games/twattila/fast_geometry_shader.hpp"
 #undef FlushFileBuffers
+#include "src/games/twattila/soldier_host.hpp"
+
+#include "../tw_particle_history/mock_reshade.hpp"
+
+// The keys of ReShade.ini, none of them set.
+extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+static std::vector<void*> destroy_listeners;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* listener) {
+  if (event == reshade::addon_event::destroy_device) destroy_listeners.push_back(listener);
+}
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* listener) {
+  if (event == reshade::addon_event::destroy_device) std::erase(destroy_listeners, listener);
+}
 
 using Microsoft::WRL::ComPtr;
 namespace fgs = twattila::fast_geometry_shader;
@@ -545,6 +561,10 @@ static void FirstPart() {
   PrintDebugMessages(game.device.Get(), &errors);
   Row(calls.made == 1 && fgs::internal::state.checked == 1 && game.primitives == 4 * PICTURE_TRIANGLES, std::format("one shader alone, the debug layer on: made {}, right {}, triangles {}: {}", calls.made, fgs::internal::state.checked, game.primitives, fgs::Name()));
   Row(errors == 0, std::format("the debug layer: {} errors and other warnings", errors));
+  AskAll();
+  Presents(&game, 2);
+  const auto gone = std::ranges::count_if(std::views::iota(1u, 45u), [](uint32_t pattern) { return fgs::Gone(pattern); });
+  Row(gone == 43 && !fgs::Gone(44) && !fgs::Gone(45), std::format("{} of 44 are gone for good: the 43 the file locks", gone));
   fgs::Uninstall();
 }
 
@@ -746,7 +766,7 @@ static void FormPart() {
   pretend_missing = true;
   Game game = MakeGame();
   Settle(&game);
-  Row(calls.made == 0 && fgs::Name().starts_with("our vertex number") && fgs::Name().find("NVAPI") != std::string::npos, "B-FORM: NVIDIA's function missing: " + fgs::Name());
+  Row(calls.made == 0 && fgs::Name().starts_with("SV_PrimitiveID") && fgs::Gone(1) && fgs::Name().find("NVAPI") != std::string::npos, "B-FORM: NVIDIA's function missing: " + fgs::Name());
   fgs::Uninstall();
   NewProcess();
   const std::vector<uint64_t> hashes = KnownHashes();
@@ -754,10 +774,10 @@ static void FormPart() {
   AskAll();
   game = MakeGame();
   Settle(&game);
-  Row(FindHash(hashes[0]) != nullptr && fgs::Name().find(fgs::FUNCTION_NAME) != std::string::npos, "all proven: answered without a mark: " + fgs::Name());
+  Row(FindHash(hashes[0]) != nullptr && !fgs::Gone(1) && fgs::Name().find(fgs::FUNCTION_NAME) != std::string::npos, "all proven: answered without a mark: " + fgs::Name());
   Row(OnFile("good", hashes[43]) && flush_threads.size() == 1, "and nothing written (the one flush is this test's)");
   fgs::Refuse("the live check: three bad frames");
-  Row(FindHash(hashes[0]) == nullptr && fgs::Name() == "our vertex number (the live check: three bad frames)" && LinesWith("three bad frames") == 1, "a refusal: " + fgs::Name());
+  Row(FindHash(hashes[0]) == nullptr && fgs::Gone(1) && fgs::Name() == "SV_PrimitiveID (the live check: three bad frames)" && LinesWith("three bad frames") == 1, "a refusal: " + fgs::Name());
   fgs::Uninstall();
   Row(MarkLine("bad") == "bad all", "and bad all on the disk, at the unload right behind it at the latest");
 }
@@ -928,6 +948,52 @@ static void DevicePart() {
   Row(calls.lookups == 0 && after_loss.primitives == 0, "a device was lost in this process: no second try: " + fgs::Name());
   fgs::Uninstall();
   SetEnvironmentVariableW(twattila::device_loss::DEVICE_LOST_MARK, nullptr);
+}
+
+static void HostPart() {
+  namespace host = twattila::soldier_host;
+  const auto start = [] {
+    NewProcess();
+    const auto numbers = host::Install({}, fgs::shaders);
+    Row(numbers && numbers->ask == fgs::Ask && numbers->find == fgs::Find && numbers->gone == fgs::Gone && numbers->step != nullptr && destroy_listeners.size() == 1, "installed with no key: NVIDIA's form asked for");
+    return *numbers;
+  };
+  DeleteMark();
+  // One shader drawn, on the disk under `testing`.
+  const auto draw = [](const twattila::soldier_motion::GeometryNumbers& numbers, Game* game) {
+    const uint32_t pattern = numbers.ask(SoldierShader(0, fgs::internal::KNOWN_PARTS[0]));
+    Settle(game);
+    numbers.find(pattern);
+    WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
+    Row(numbers.find(pattern) != nullptr && MarkLine("testing").size() > 8, "a soldiers' frame: " + MarkLine("testing"));
+    numbers.step(game->device.Get(), game->context.Get(), true);
+  };
+  auto numbers = start();
+  {
+    const Game dropped = MakeGame();
+    mock::Device mock_device;
+    mock_device.native = dropped.device.Get();
+    const std::string before = MarkText();
+    for (void* listener : destroy_listeners) reinterpret_cast<void (*)(reshade::api::device*)>(listener)(&mock_device);
+    Row(MarkText() == before, "the game's first device made and dropped before any present: the file as it was");
+  }
+  Game game = MakeGame();
+  draw(numbers, &game);
+  host::Uninstall();
+  Row(MarkLine("testing") == "testing" && MarkLine("bad") == "bad" && destroy_listeners.empty(), "the add-on's unload, the device alive: nothing under testing");
+
+  numbers = start();
+  game = MakeGame();
+  draw(numbers, &game);
+  {
+    const std::unique_lock lock(twattila::device_loss::devices_mutex);
+    twattila::device_loss::LogRemoved(game.device.Get(), DXGI_ERROR_DEVICE_RESET);
+  }
+  Row(MarkLine("bad") == "bad all", "a lost device as device_loss.hpp tells it, right after a draw: " + MarkLine("bad"));
+  host::Uninstall();
+  Row(MarkLine("bad") == "bad all", "the unload after it: still that");
+  SetEnvironmentVariableW(twattila::device_loss::DEVICE_LOST_MARK, nullptr);
+  DeleteMark();
 }
 
 static void VendorPart() {
@@ -1137,7 +1203,7 @@ int main(int count, char** arguments) {
     const char* name;
     void (*run)();
   } const parts[] = {{"mark", MarkPart}, {"first", FirstPart}, {"check", CheckPart}, {"holes", HolesPart}, {"wrong", WrongPart}, {"support", SupportPart}, {"form", FormPart}, {"order", OrderPart},
-                     {"proven", ProvenPart}, {"device", DevicePart}, {"vendor", VendorPart}, {"bindings", BindingsPart}, {"time", TimePart}};
+                     {"proven", ProvenPart}, {"device", DevicePart}, {"host", HostPart}, {"vendor", VendorPart}, {"bindings", BindingsPart}, {"time", TimePart}};
   try {
     check_vertex_bytes = CompileCheck("soldier_check_vs.vs_4_0.hlsl", "vs_4_0", "0.5");
     check_pixel_bytes = CompileCheck("soldier_check.ps_4_0.hlsl", "ps_4_0", "0.5");

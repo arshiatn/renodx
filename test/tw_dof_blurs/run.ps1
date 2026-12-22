@@ -3,10 +3,10 @@
 # dumps (dump_shader_<game>_pack\cso\0x<hash>.<target>.cso), only read. Ours are compiled here with the build's fxc
 # flags; the mutant is ours with the SDR tap not clipped at 1 (DofTap's saturate -> max(0)), built from copies in the
 # build folder.
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
+# -NoLock: the caller already holds the GPU lock.
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
-      [string]$BuildDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+      [string]$BuildDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($BuildDir -eq '') { $BuildDir = Join-Path $repairRoot "build\tw_dof_blurs_test_$Architecture" }
@@ -68,11 +68,7 @@ if ($cases.Count -ne 12 * 5) { throw "expected 12 shaders, found $($cases.Count 
 # Also kept in last_run.txt (a failing run's lines survive a caller's pipeline).
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -86,5 +82,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'DOF blur test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

@@ -2,7 +2,6 @@
 # 3840 x 2160, every preset on today's feed (g_aa_frame_gamma 2.2) and the fixed one (1), against aaf2_'s CPU model
 # cmaa2_edges_test.py). The shaders are compiled from this tree with the build's flags (fxc cs_5_0, CMakeLists.txt's
 # general fxc branch: __SHADER_TARGET_MAJOR / MINOR, NDEBUG, /Gec, /O3).
-#
 # Bars (set 12-07 before any data; never loosened):
 #  B0 the working copy (aa_cmaa2_prepare) = t00^2.2 (today) / t00 (fixed), grey: every channel within 2^-10 relative
 #     + 2^-24: one RGBA16F ULP, as D3D11.3 3.2.2 has float32 -> float16 round toward zero (2^-24 under 2^-14). No room
@@ -29,15 +28,14 @@
 #  CONTROL: B1 with today's stored edges against the model on the fixed feed's working copy must be off (> 0 bits) on
 #     every preset.
 #  Exit 0 only with all of them.
-#
 # -OutDir: where the csos and the exe are built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else
 # build\. -CMakeCache: another tree's, for a worktree without a build (its FXC_BIN). amd64 only. -CompileOnly: build the
 # csos and the exe, run nothing (the dry run). The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock
-# file; '' = the default gpu_job.lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller
+# file; '' = the default gpu_job.lock). -NoLock: the caller
 # already holds the GPU lock.
 # -Mutant: edges and candidates compiled from a copy of CMAA2.hlsl with the pre-R-1807 unclamped load (<OutDir>\mutant);
 # passes only if the test exits 1 with B5 failing in all 8 arms (opt-in, no GPU minutes by default).
-param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$CompileOnly,
+param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly,
       [switch]$Mutant)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -93,11 +91,7 @@ if ($CompileOnly) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -121,5 +115,4 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

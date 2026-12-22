@@ -64,6 +64,9 @@ Texture2D<float4> s_fog_of_war_mask : register(t2);
 
 // 3Dmigoto declarations
 #define cmp -
+// fxc always dropped PsychoV30's shortcut at h = 1 here (the pow differs in its last bits only), but keeps it once an instruction
+// is added: off by name, so the picture's bits stay.
+#define PSYCHO30_UNIFORM_RESPONSE(h) false
 #include "../hdr_to_screen.hlsli"
 #include "../psycho_test30.hlsli"
 #include "../render_scale.hlsli"
