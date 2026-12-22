@@ -270,9 +270,12 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly).
       .local_lights = sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa,
       .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
-      .light_range = sliders.light_range,
 #if defined(RT_LIGHT_LIST)
+      // "All": the range row is greyed, so it cuts nothing (the 128 of the lit mask neither).
+      .light_range = (sliders.light_count == 3.f) ? 0.f : sliders.light_range,
       .all_lights = sliders.light_count == 3.f,
+#else
+      .light_range = sliders.light_range,
 #endif
       .leaf_light = sliders.leaf_light != 0.f,
       .coloured_shadows = sliders.coloured_shadows != 0.f && sliders.leaf_light != 0.f && internal::ambient_cube != 0 && internal::ThinInScene(),
@@ -628,6 +631,7 @@ struct PointLightReadback {
   std::vector<LightKey> read_keys;
   std::vector<LightKey> sorted_keys;
   std::vector<LocalLight> sorted;
+  std::vector<LocalLight> main_lights;  // of the lights read, the main view's torches (Runtime::light_history)
   // Frames left that read every record (a twin draw's left out changed the lights: equal keys, other bytes).
   uint32_t full_reads = 0;
 };
@@ -739,9 +743,17 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
         .fill_frame = light_id.fills[readback.current].frame,
         .submit_at_read = light_id.submit_frame.load(std::memory_order_relaxed),
         .submit_at_fill = light_id.fills[readback.current].submit};
+    {
+      // Filled before a loading screen: another battle's torches, for the 128 as for the whole list.
+      const std::shared_lock lock(internal::runtime.mutex);
+      if (!internal::runtime.light_history.Holds(readback.fills[readback.current])) {
+        copies.clear();
+      }
+    }
     // The main view's torches for the whole list. None: no light draw in that frame. Not read: the list stays.
     bool lights_read = copies.empty();
-    std::vector<LocalLight> main_lights;
+    auto& main_lights = readback.main_lights;
+    main_lights.clear();
     if (D3D11_MAPPED_SUBRESOURCE mapped = {}; !copies.empty() && SUCCEEDED(native->Map(buffer.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
       const auto* records = static_cast<const std::byte*>(mapped.pData);
       if (light_id_logged) {
@@ -792,8 +804,10 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
             lights.push_back(light);
           }
         }
-        // A torch that two views draw is the main view's, whichever of its records stays below.
-        if (std::ranges::any_of(copies, [](const internal::PointLightCopy& copy) { return !copy.main_view; })) {
+        // A torch that two views draw is the main view's, whichever of its records stays below (the whole list alone asks) [NV: RTX
+        // Remix takes no light of a draw into another target: d3d9_rtx.cpp:571-576, :436-449].
+        if (internal::all_lights_wanted.load(std::memory_order_relaxed)
+            && std::ranges::any_of(copies, [](const internal::PointLightCopy& copy) { return !copy.main_view; })) {
           std::vector<std::array<float, 4>> main_places;
           for (const LocalLight& light : lights) {
             if (light.main_view) main_places.push_back(light.light);
@@ -904,7 +918,13 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
       AddLocalLights(lights, light_order);
       lights_read = true;
       if (internal::all_lights_wanted.load(std::memory_order_relaxed)) {
-        std::ranges::copy_if(lights, std::back_inserter(main_lights), [](const LocalLight& light) { return light.main_view && !light.shadows_only && light.light[3] > 0.f; });
+        // One whose colour is below 0, or 0 in all three, is off [NV: RTX Remix a437ee8 rtx_light_manager.cpp:665-669]; nor one that is
+        // no number: it would spoil the powers of all.
+        std::ranges::copy_if(lights, std::back_inserter(main_lights), [](const LocalLight& light) {
+          const auto& [red, green, blue, unused] = light.colour;
+          return light.main_view && !light.shadows_only && light.light[3] > 0.f && red >= 0.f && green >= 0.f && blue >= 0.f && red + green + blue > 0.f
+                 && std::isfinite(red + green + blue) && std::ranges::all_of(light.light, [](float value) { return std::isfinite(value); });
+        });
       }
     } else if (light_id_logged) {
       append_light_id(&light_id_frame, sizeof(light_id_frame));
@@ -971,7 +991,8 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
 
 // Torch and Fire Lights "All": the turn in every frame that draws the scene, also one without a light draw (kept_lights.hpp
 // LightHistory), at the pass that traces it. The frame's camera cut first: the turn tells it to the history. The main camera at
-// `camera_slot`.
+// `camera_slot`. [NV: every frame: RTX Remix's garbageCollection, rtx_scene_manager.cpp:536, :2733. OURS: before the trace, with the
+// camera noted first: Remix has its lights on the processor and reads none back.]
 inline void TurnLightRingBeforeTrace(ID3D11DeviceContext* native, UINT camera_slot) {
   const uint64_t traced_light_frame = light_frame.load(std::memory_order_relaxed);
   if ((traced_light_frame & 1u) == 0u || !all_lights_wanted.load(std::memory_order_relaxed) || !frame_history::MainViewport(native)) return;
@@ -979,6 +1000,11 @@ inline void TurnLightRingBeforeTrace(ID3D11DeviceContext* native, UINT camera_sl
   native->PSGetConstantBuffers(camera_slot, 1, main_camera.GetAddressOf());
   anti_aliasing::NoteMainCamera(main_camera.Get());
   TurnLightRing(native, traced_light_frame >> 1);
+  // A cut seen only after the ring's turn (the pass before found no main camera): told late. Told twice is one cut.
+  if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
+    const std::unique_lock lock(runtime.mutex);
+    point_light_readback.fills[point_light_readback.current] = runtime.light_history.BeginFrame(traced_light_frame >> 1, true);
+  }
 }
 
 }  // namespace internal

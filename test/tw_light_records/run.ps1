@@ -10,7 +10,7 @@
 # -Time: a frame's cost in place of the check. -Logs: renodx_light_records_*.bin, night1's window 1 first.
 # -Step: build alone (inside build_lock.py's hold), run alone (what was built).
 # -Out: the build folder (test programs only in the maintainer's excluded folder).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room', 'turn', 'cut', 'views', 'off')][string]$Limits = 'new', [switch]$Time,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room', 'turn', 'cut', 'views', 'off', 'battle', 'note', 'late', 'dark')][string]$Limits = 'new', [switch]$Time,
       [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '',
       [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
@@ -41,7 +41,11 @@ if ($Limits -ne 'new' -and $Step -ne 'run') {
     @{ File = 'rt_scene.hpp'; New = '  TurnLightRing(native, traced_light_frame >> 1);'; Old = ''; In = @('turn') },
     @{ File = 'rt_scene.hpp'; New = 'history.BeginFrame(frame, camera_cut::frame_cut.load(std::memory_order_relaxed))'; Old = 'history.BeginFrame(frame, false)'; In = @('cut') },
     @{ File = 'rt_scene.hpp'; New = ' || std::ranges::binary_search(main_places, light.light)'; Old = ''; In = @('views') },
-    @{ File = 'rt_core.hpp'; New = '    runtime.light_history.Clear();'; Old = ''; In = @('off') }
+    @{ File = 'rt_core.hpp'; New = '    runtime.light_history.Clear();'; Old = ''; In = @('off') },
+    @{ File = 'rt_scene.hpp'; New = '        copies.clear();'; Old = ''; In = @('battle') },
+    @{ File = 'rt_scene.hpp'; New = '  anti_aliasing::NoteMainCamera(main_camera.Get());'; Old = ''; In = @('note') },
+    @{ File = 'rt_scene.hpp'; New = '  if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {'; Old = '  if (false) {'; In = @('late') },
+    @{ File = 'rt_scene.hpp'; New = ' && red >= 0.f && green >= 0.f && blue >= 0.f && red + green + blue > 0.f'; Old = ''; In = @('dark') }
   )
   foreach ($edit in $edits | Where-Object { $Limits -in $_.In }) {
     $file = Join-Path $copy $edit.File
@@ -87,7 +91,7 @@ if ($Time -or $Limits -eq 'new') {
   if ($code -ne 0) { throw 'Light records test failed' }
 } else {
   $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)'
-                 turn = 'FAIL all: the last torch'; cut = 'FAIL all: after a camera cut'; views = 'FAIL all: a torch of two views'; off = 'FAIL all: the row off' }[$Limits]
+                 turn = 'FAIL all: the last torch'; cut = 'FAIL all: after a camera cut'; views = 'FAIL all: a torch of two views'; off = 'FAIL all: the row off'; battle = 'FAIL all: the next battle'; note = 'FAIL all: a camera 1 km away'; late = 'FAIL all: after a camera cut seen only'; dark = 'FAIL all: torches that are off' }[$Limits]
   if ($code -ne 1 -or -not ($printed -match $expected)) { throw "The old limit ($Limits) was not caught" }
   "CAUGHT: $Limits"
 }

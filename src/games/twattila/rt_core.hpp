@@ -6856,6 +6856,7 @@ inline void Update(const Settings& settings) {
     internal::ForgetScene();
     for (const auto& [texture, slice] : std::views::values(runtime.atlas_slices)) runtime.free_slices.push_back(slice);
     runtime.atlas_slices.clear();
+    runtime.light_history.Forget();
     runtime.scene_gone = true;
     if (line) {
       runtime.release_line_tick = tick;

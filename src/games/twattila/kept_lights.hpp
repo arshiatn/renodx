@@ -13,9 +13,11 @@
 // [NV: RTX Remix's anti-culling for lights, rtx_light_manager.cpp:121-131 and :149-186: a light the game no longer hands over
 // is kept while its sphere lies outside the camera's frustum: for 1,000 frames (rtx_options.h:677
 // numFramesToExtendLightLifetime), one that stood unchanged for 50 without an end (:129).]
-// [OURS: the option, off by default there: Remix's default keeps by time alone, 100 frames, or for good what stood that long;
+// [NV: that option, off by default there: Remix's default keeps by time alone, 100 frames, or for good what stood that long;
 // a torch put out in full view would burn on.]
-// [OURS: one that is missing inside the view goes at once.]
+// [NV: one that is missing inside the view goes at once: Remix's rtx.suppressLightKeeping beside the anti-culling
+// (rtx_light_manager.cpp:121-128), its option for a game that switches lights off (rtx_light_manager.h:168-171), off by default there.]
+// [OURS: outside the view the rule without that option: what slept stays past the 1,000 frames (:129).]
 // [OURS, the two rules put together: standing torches by the option, moving ones by the default (:124-128: gone at once). With
 // the option a moving one stays where it was last seen: men who walk out of a still view one behind the other would leave a heap
 // of torches at its edge. No torch moved in the logs of 12-18.]
@@ -305,7 +307,7 @@ class LightHistory {
   // A buffer read: the torches the game drew in the main view in `fill`'s frame (each once), also when they are none. A frame
   // that was not traced has no view: the list stays, nothing is judged.
   void TakeIn(std::span<const Light> drawn, const LightsFill& fill) {
-    if (fill.picture == 0) return;
+    if (!Holds(fill)) return;
     const std::optional<std::array<float, 16>> view = ViewOf(fill.frame);
     const bool cut = std::exchange(picture_taken_, fill.picture) != fill.picture;
     if (!cut && !view) return;
@@ -319,6 +321,15 @@ class LightHistory {
     picture_taken_ = 0;
   }
 
+  // Another scene comes (a loading screen): the list goes at once, and what the buffers still hold is the old scene's (Holds).
+  void Forget() {
+    Clear();
+    first_picture_ = ++picture_;
+  }
+
+  // Whether a buffer's lights are this scene's.
+  bool Holds(const LightsFill& fill) const { return fill.picture >= first_picture_; }
+
   // The drawn torches of the last readback, then the kept ones.
   const std::vector<Light>& Lights() const { return kept_.Lights(); }
 
@@ -330,6 +341,7 @@ class LightHistory {
   std::array<View, 8> views_;  // more than the readback is late
   uint64_t last_frame_ = 0;
   uint64_t picture_ = 0;
+  uint64_t first_picture_ = 1;  // this scene's first
   uint64_t picture_taken_ = 0;
   KeptLights<Light> kept_;
 };

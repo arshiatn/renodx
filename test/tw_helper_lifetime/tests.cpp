@@ -63,6 +63,7 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code);
 #define CreateEventW TestCreateEventW
 #define CreateProcessW TestCreateProcessW
 #define GetExitCodeProcess TestGetExitCodeProcess
+#define RT_LIGHT_LIST 1  // Attila 64's bridge: the torches' mapping too
 #include "src/games/twattila/dlaa_bridge.hpp"
 #undef AssignProcessToJobObject
 #undef ResumeThread
@@ -363,6 +364,7 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code) {
 void CheckClosed() {
   const auto& bridge = bridge_api::bridge;
   Check(bridge.mapping == nullptr && bridge.shared == nullptr && bridge.cluster_mapping == nullptr && bridge.cluster_data == nullptr
+            && bridge.light_mapping == nullptr && bridge.light_data == nullptr
             && bridge.request == nullptr && bridge.done == nullptr && bridge.process == nullptr && bridge.job == nullptr
             && bridge.watcher == nullptr && bridge.watcher_stop == nullptr && bridge.watchdog.recovery == nullptr
             && bridge.watchdog.retired.empty() && bridge.watchdog.waited.load() == 0 && !bridge.fence,
@@ -1061,7 +1063,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v38)", .bridge_version = 38});
     run({.name = "an older addon's block (v39)", .bridge_version = 39});
     run({.name = "an older addon's block (v40)", .bridge_version = 40});
-    run({.name = "this addon's block (v41)", .bridge_version = 41});
+    run({.name = "an older addon's block (v41)", .bridge_version = 41});
+    run({.name = "this addon's block (v46)", .bridge_version = 46});
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
     std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
@@ -1383,9 +1386,9 @@ int main(int argc, char** argv) {
   bridge_api::Shutdown();
   UnmapViewOfFile(old_shared);
   CloseHandle(occupied);
-  for (const wchar_t* suffix : {L"_request", L"_done", L"_clusters"}) {
+  for (const wchar_t* suffix : {L"_request", L"_done", L"_clusters", L"_lights"}) {
     const std::wstring object_name = name + suffix;
-    occupied = (suffix == std::wstring(L"_clusters"))
+    occupied = (suffix == std::wstring(L"_clusters") || suffix == std::wstring(L"_lights"))
                    ? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, object_name.c_str())
                    : CreateEventW(nullptr, FALSE, FALSE, object_name.c_str());
     Check(occupied != nullptr, "occupy old session object");

@@ -301,6 +301,7 @@ class Ring {
     buffer = {.drawn = Sorted(drawn), .fill = history_.BeginFrame(frame, cut)};
     if (camera) history_.NoteView(*camera, frame);
   }
+  void Forget() { history_.Forget(); }
   const Lights& Now() const { return history_.Lights(); }
 
  private:
@@ -317,6 +318,7 @@ enum class Kind : uint8_t {
   PLAIN,
   CUT,       // in its first frame
   NO_SCENE,  // no scene drawn: no turn
+  LOADING,   // no scene drawn, the loading screen told at its end
   OFF,       // the list not asked for; a cut in its first frame
 };
 struct RingStep {
@@ -330,7 +332,10 @@ void RingCase(const std::string& what, const std::vector<RingStep>& steps, const
   uint64_t frame = 100;
   for (const RingStep& step : steps) {
     for (uint64_t repeat = 0; repeat < step.frames; ++repeat, ++frame) {
-      if (step.kind == Kind::NO_SCENE) continue;
+      if (step.kind == Kind::LOADING && repeat + 1 == step.frames) {
+        ring.Forget();
+      }
+      if (step.kind == Kind::NO_SCENE || step.kind == Kind::LOADING) continue;
       ring.Frame(frame, step.camera, repeat == 0 && step.kind != Kind::PLAIN, step.drawn, step.kind != Kind::OFF);
     }
   }
@@ -352,6 +357,9 @@ void Readbacks() {
   RingCase("a cut to other torches: only they", {{{one, two}, AHEAD, 12}, {{behind}, BEHIND, 8, Kind::CUT}}, {3});
   RingCase("a cut in a frame that is not traced", {{{one}, AHEAD, 12}, {{}, std::nullopt, 1, Kind::CUT}, {{}, BEHIND, 5}}, {});
   RingCase("a night battle, 10 frames without a scene, a day battle: empty", {{{one, two}, AHEAD, 12}, {{}, std::nullopt, 10, Kind::NO_SCENE}, {{}, BEHIND, 4}}, {});
+  RingCase("a night battle, a loading screen, a day battle's first frame: empty", {{{one, two}, AHEAD, 12}, {{}, std::nullopt, 40, Kind::LOADING}, {{}, BEHIND, 1}}, {});
+  RingCase("its third frame: empty", {{{one, two}, AHEAD, 12}, {{}, std::nullopt, 40, Kind::LOADING}, {{}, BEHIND, 3}}, {});
+  RingCase("another night battle: its own torches from the fourth frame on", {{{one, two}, AHEAD, 12}, {{}, std::nullopt, 40, Kind::LOADING}, {{behind}, BEHIND, 4}}, {3});
   RingCase("20 frames that are not traced: nothing lost", {{{one, two}, AHEAD, 12}, {{}, BEHIND, 10}, {{}, std::nullopt, 20}, {{}, BEHIND, 5}}, {1, 2});
   RingCase("the camera turns away in frames that are not traced: nothing judged by an older one", {{{one}, AHEAD, 12}, {{}, std::nullopt, 3}, {{}, BEHIND, 5}}, {1});
   RingCase("the list off: nothing is given out", {{{one}, AHEAD, 12}, {{}, BEHIND, 1, Kind::OFF}}, {});

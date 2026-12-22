@@ -466,15 +466,20 @@ int main(int argc, char** argv) {
     const Instance portrait_torch = InstanceOf({3.f, 2.f, 20.f, 6.f});
     const auto& list = runtime.light_history.Lights();
     // A frame as the add-on runs it; the length of the list its trace got.
-    const auto scene_frame = [&](const Draws& draws, const std::array<float, 16>& view_projection, bool cut) {
+    // `late`: the pass before the trace found no camera, the next one tells the cut.
+    const auto scene_frame = [&](const Draws& draws, const std::array<float, 16>& view_projection, bool cut, bool late = false) {
       finish();
       ++runtime.frame;
       runtime.lights_drawn.clear();
       runtime.lights_last.clear();
       core::internal::light_frame.store((runtime.frame << 1) | 1u);
-      twattila::camera_cut::frame_cut.store(cut);
+      twattila::camera_cut::frame_cut.store(cut && !late);
       immediate->RSSetViewports(1, &MAIN);
       core::internal::TurnLightRingBeforeTrace(immediate.Get(), 0);
+      if (late) {
+        twattila::camera_cut::frame_cut.store(cut);
+        core::internal::TurnLightRingBeforeTrace(immediate.Get(), 0);
+      }
       core::Camera camera;
       camera.view_projection = view_projection;
       core::Trace(immediate.Get(), nullptr, camera);
@@ -495,6 +500,53 @@ int main(int argc, char** argv) {
     scene_frame({}, BEHIND, true);
     const std::string cut = frames(4, {}, BEHIND);
     row(cut == "1 1 0 0", "all: after a camera cut (three frames for its readback): " + cut);
+    frames(12, {{torch}}, AHEAD);
+    frames(4, {}, BEHIND);
+    scene_frame({}, BEHIND, true, true);
+    const std::string late_cut = frames(4, {}, BEHIND);
+    row(late_cut == "1 1 0 0", "all: after a camera cut seen only at the second pass: " + late_cut);
+    // Off (no colour, or one below 0), or no number: not listed.
+    const float no_end = std::numeric_limits<float>::infinity();
+    std::vector<Instance> dark;
+    for (float east = 1.f; east < 4.f; ++east) dark.push_back(InstanceOf({east, 2.f, 20.f, 6.f}));
+    dark[0].colour = {0.f, 0.f, 0.f, 0.f};
+    dark[1].colour = {2.f, -1.f, 1.f, 0.f};
+    dark[2].light = {no_end, 2.f, 20.f, 6.f};
+    dark.push_back(torch);
+    frames(12, {dark}, AHEAD);
+    row(list.size() == 1, "all: torches that are off or no number beside one that burns: " + std::to_string(list.size()));
+    // Another battle after a loading screen (Update tells it: Forget): the length of the list / the lights the 128 are picked from.
+    frames(12, {{torch}}, AHEAD);
+    runtime.light_history.Forget();
+    runtime.frame += 40;
+    std::string next_battle;
+    for (int shown = 0; shown < 4; ++shown) {
+      const size_t listed = scene_frame({}, BEHIND, false);
+      next_battle += (shown == 0 ? "" : " ") + std::to_string(listed) + "/" + std::to_string(runtime.lights_drawn.size());
+    }
+    row(next_battle == "0/0 0/0 0/0 0/0", "all: the next battle after a loading screen: " + next_battle);
+    {
+      // A cut as the game gives it, in the camera's upload alone: the turn has to look at the camera before it turns.
+      auto& picture = twattila::anti_aliasing::internal::runtime;
+      constexpr std::array<float, 16> IDENTITY = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+      const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      ComPtr<ID3D11Buffer> registers;
+      if (FAILED(device->CreateBuffer(&registers_desc, nullptr, &registers))) return setup_failed("the camera's registers");
+      immediate->PSSetConstantBuffers(0, 1, registers.GetAddressOf());
+      twattila::anti_aliasing::internal::camera_watched.store(true);
+      picture.uploads = {{.buffer = registers.Get(), .camera = {.view_projection = IDENTITY, .inverse_projection = IDENTITY, .valid = true}}};
+      const auto seen_frame = [&](float east, const Draws& draws, const std::array<float, 16>& view_projection) {
+        ++picture.frame;
+        picture.uploads[0].camera.position = {east, 0.f, 0.f};
+        return scene_frame(draws, view_projection, false);
+      };
+      for (int shown = 0; shown < 12; ++shown) seen_frame(0.f, {{torch}}, AHEAD);
+      std::string jumped;
+      for (int shown = 0; shown < 4; ++shown) jumped += (shown == 0 ? "" : " ") + std::to_string(seen_frame(1000.f, {}, BEHIND));
+      row(jumped == "1 1 1 0", "all: a camera 1 km away in one frame: " + jumped);
+      twattila::anti_aliasing::internal::camera_watched.store(false);
+      picture.uploads.clear();
+    }
     // The portrait draws its own torch and the main view's first.
     std::vector<core::LocalLight> of_two_views;
     for (int shown = 0; shown < 12; ++shown) {
