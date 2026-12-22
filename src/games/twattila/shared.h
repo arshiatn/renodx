@@ -145,6 +145,8 @@ struct ShaderInjectData {
   float gtvb_stamp;         // this frame's stamp (20 bits): a receiver from another frame is no record
 
   float ssao_sky;  // GT-VBAO: 1 Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, 64-bit, Experimental)
+
+  float sdr_linear_output;  // 1: Output SDR on an scRGB swap chain (Windows HDR went off in game, output_encoding.hpp Follow)
 };
 
 #define SI shader_injection
@@ -154,6 +156,7 @@ struct ShaderInjectData {
 #define RENODX_ATTILA_REFLECT
 // SDR output (displays without HDR): the display's white is the game's and the UI's.
 #define ATTILA_SDR_OUTPUT (SI.swap_chain_encoding == 2.f)
+#define TW_SDR_LINEAR_OUTPUT SI.sdr_linear_output  // swap_chain_proxy.hlsli
 // Peak relative to Paper White, at least 1 (Paper White can be set above Peak).
 #define HDR_PEAK (ATTILA_SDR_OUTPUT ? 1.f : max(SI.peak_white_nits / SI.diffuse_white_nits, 1.f))
 // Paper White relative to UI.
