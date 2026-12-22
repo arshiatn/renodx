@@ -21,10 +21,13 @@ if (-not $NoBuild) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $testBuild
+  # Warnings come on stderr, which Windows PowerShell would turn into errors: the exit code decides.
+  $ErrorActionPreference = 'Continue'
   $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-macro-redefined `
       /I $repairRoot "$PSScriptRoot\tests.cpp" /Fe:mid_tones.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'Mid tones test compile failed' }
+  $ErrorActionPreference = 'Stop'
 }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 Invoke-OnCard (Join-Path $testBuild 'mid_tones.exe') @($repairRoot, $beforeTree) -Minutes 3 -VramGb 2 -RamGb 1.5 -NoLock:$NoLock
