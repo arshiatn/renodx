@@ -323,6 +323,7 @@ struct Host {
   ComPtr<ID3D11GeometryShader> motions_out;  // the draw's MOTION0 / MOTION1
   ComPtr<ID3D11VertexShader> game_shader;
   std::vector<uint8_t> game_code;
+  twattila::soldier_motion::InputLayout said_layout;  // `layout`, as object_motion keeps it
   UINT vertex_stride = 0;
   std::map<std::string, UINT> vertex_offsets;  // by semantic ("TEXCOORD0")
 };
@@ -402,6 +403,9 @@ static Host MakeHost(const Row& row, bool past, bool in_draw, std::vector<Change
                         .AlignedByteOffset = (placed ? (input.SemanticIndex - 1) * 16 : host.vertex_stride),
                         .InputSlotClass = (placed ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA),
                         .InstanceDataStepRate = (placed ? 1u : 0u)});
+    const auto& element = elements.back();
+    host.said_layout.elements.push_back({.name = element.SemanticName, .index = element.SemanticIndex, .format = element.Format, .slot = element.InputSlot,
+                                         .offset = element.AlignedByteOffset, .step = element.InstanceDataStepRate});
     if (!placed) host.vertex_offsets[std::string(input.SemanticName) + std::to_string(input.SemanticIndex)] = host.vertex_stride;
     host.vertex_stride += (placed ? 0u : 16u);
   }
@@ -3774,6 +3778,7 @@ static void TestCpu() {
   signatures = all;
   om::internal::state.shaders.shaders = rows;
   om::internal::state.shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+  twattila::soldier_motion::HookMeshBuffers(device.Get(), true);
   const std::vector<float> nothing(4096, 0.f);
   const auto vertices = MakeBuffer(16384, D3D11_BIND_VERTEX_BUFFER, nothing.data());
   const std::vector<Rows> places(SOLDIERS, At(0.0, 0.0, 10.0));
@@ -3802,9 +3807,14 @@ static void TestCpu() {
   {
     const std::unique_lock lock(om::internal::pixel_shaders.mutex);
     om::internal::pixel_shaders.soldier_codes.try_emplace(SOLDIER.hash, hosts[UNITS].game_code);
-    om::internal::pixel_shaders.soldier_layouts.insert_or_assign(reinterpret_cast<uint64_t>(hosts[UNITS].layout.Get()), twattila::soldier_motion::VertexLayout{.position = 0, .bones = 8, .weights = 12});
+    om::internal::pixel_shaders.soldier_layouts.insert_or_assign(reinterpret_cast<uint64_t>(hosts[UNITS].layout.Get()),
+                                                                  om::internal::PixelShaders::SoldierLayout{.vertex = {.position = 0, .bones = 8, .weights = 12},
+                                                                                                            .said = std::make_shared<twattila::soldier_motion::InputLayout>(hosts[UNITS].said_layout)});
   }
-  for (const auto& [numbers, rebound] : {std::pair{false, false}, {false, true}, {true, false}, {true, true}, {false, false}, {true, false}}) {
+  // And with Fast Soldier Vertices (R-2603: at most 0.15 ms a frame above the numbers alone).
+  for (const auto& [numbers, rebound, fetch] : {std::tuple{false, false, false}, {false, true, false}, {true, false, false}, {true, false, true}, {true, true, false}, {false, false, false},
+                                                {true, false, false}, {true, false, true}}) {
+    om::SetFetchVertices(fetch);
     om::internal::RestoreBindings(context.Get());
     om::internal::state.objects = {};
     om::internal::state.in_draw = {};
@@ -3865,12 +3875,16 @@ static void TestCpu() {
         soldiers_times.push_back(static_cast<double>(spent_soldiers) / ticks * 1000.0 / units);
       }
       Require(!numbers || om::internal::state.objects.soldiers.draws.size() == static_cast<size_t>(units), "every soldier's draw has its numbers");
+      if (fetch && frame < WARM) Sleep(20);  // its shaders
+      Require(!fetch || frame < WARM || om::internal::state.objects.soldiers.fetch.fetched == static_cast<UINT>(units), "every soldier's shader reads its vertices");
     }
     const auto found = tw_test::Times(times);
     const auto a_soldiers_draw = tw_test::Times(soldiers_times);
     told += std::format("{}{} draws a frame{}{}: DrawObjectMotion {:.4f} ms a frame median, {:.4f} least of {}, a soldiers' draw {:.3f} us median, {:.3f} least", (told.empty() ? "" : "; "), order.size(),
-                        (numbers ? ", the soldiers' with numbers" : ", today's"), (rebound ? ", b0 set again before each" : ""), found.median, found.least, times.size(), a_soldiers_draw.median, a_soldiers_draw.least);
+                        (fetch ? ", the soldiers' with numbers and their vertices read by the shader" : (numbers ? ", the soldiers' with numbers" : ", today's")), (rebound ? ", b0 set again before each" : ""), found.median, found.least, times.size(), a_soldiers_draw.median, a_soldiers_draw.least);
   }
+  om::SetFetchVertices(false);
+  twattila::soldier_motion::UnhookMeshBuffers();
   // A kept run's bits up, the game's events: pixel views and buffers, vertex buffers at b1-b3, samplers.
   om::internal::kept_views.store(0x00FFFE01u);
   om::internal::kept_buffers.store(0x1801u);
