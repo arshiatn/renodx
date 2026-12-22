@@ -226,9 +226,10 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   mov_sat rN.c, rN.c past the last read of the atlas (g_tShadowBuffer, g_tHardShadowBuffer_SM41; where both cascades
 //   and their fades end, outside every branch in each such build), mul_sat rN.c, rN.c, rT.xxxx as Attila's.
 // - With lighting_VS_PS (the RDEF's slot for it; its sun colour at c`colour_register`, Attila's and the others' c1,
-//   Pharaoh's c3): every read of that register from rC (one more temp), the colour x the filter at t50 (Coloured Shadows:
-//   light through cloth and sails), before rT's ld: ld rC.xyzw, rT.xyzw, t50.xyzw / mad rC.xyz, rC.xyzx, l(-1), l(1) /
-//   mul rC.xyz, rC.xyzx, cbL[colour_register].xyzx. None when one reads it relatively or its w.
+//   Pharaoh's c3): every read of that register (`end_site`: but the fog's) from rC (one more temp), the colour x the
+//   filter at t50 (Coloured Shadows: light through cloth and sails), before rT's ld: ld rC.xyzw, rT.xyzw, t50.xyzw /
+//   mad rC.xyz, rC.xyzx, l(-1), l(1) / mul rC.xyz, rC.xyzx, cbL[colour_register].xyzx. None when one reads it relatively
+//   or its w.
 // - Else (Warhammer III's shadow mask): rT first, and after each read of the texture named t_shadow (ld / sample) the
 //   same mul.
 // - A forward pass reading the sun's shadow map (`forward`: Attila's under Ray-Traced Shadows Only) as Troy's.
@@ -247,7 +248,9 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   fetch4 build) take their shadow once on the sun's sum (slm 95A706E4 L430). `lobe_reads` (SunDraw::
 //   shadowless_lobe_reads, the skinlm builds' translucency lobe): its first reads of the sun colour from rC2 = rC x rT
 //   (one more temp, mul rC2.xyz, rC.xyzx, rT.xxxx), as the skin twins shadow the lobe twice (DF104626 L292 and L353:
-//   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty.
+//   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty. With `end_site` a shader with a
+//   shadow of its own too: that one stays as the game has it and the whole of the sun's light takes t49 once, as NVIDIA's
+//   visibility does (RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh).
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
@@ -514,7 +517,10 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     saturate_at = atlas_saturate_at;
   }
   if (end_site) {
-    saturate_at = atlas_saturate_at;
+    saturate_at = (shadowless ? 0 : atlas_saturate_at);
+    if (shadowless) {
+      comparisons.clear();
+    }
   }
   const std::vector<size_t>& scaled = (comparisons.empty() && !forward) ? mask_reads : comparisons;
   const bool on_colour = shadowless && coloured && saturate_at == 0 && scaled.empty();
@@ -615,6 +621,149 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   return dxbc::Write(code, program);
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// What RTXPT's multi-bounce occlusion (DeferredLightingCombine.hlsl:56-66) takes, in the shader's own registers right after
+// its ambient cube's last step: the AO it sampled (s_ssao), the diffuse colour (its components as the ambient's are
+// multiplied by it) and the metalness.
+struct MultiBounceInputs {
+  uint32_t ao_temp;
+  uint32_t ao_component;
+  uint32_t colour_temp;
+  uint32_t colour_swizzle;
+  uint32_t metalness_temp;
+  uint32_t metalness_component;
+};
+
+// `program`'s, for a cube whose last step ends at `site` in rC (`ambient_temp`, `ambient_mask`):
+//   sample rO.c, uv, s_ssao / ... / the site / mul rC, rC, rD (the colour) / add rX.x, -rD.w, l(1) / mul rC, rX.xxxx, rC / ...
+// with nothing of them written in between and the AO read again after it. Nothing: not this form (the foliage shaders
+// sample the AO after the ambient's sum with their sky sheen).
+inline std::optional<MultiBounceInputs> FindMultiBounceInputs(const std::vector<uint32_t>& tokens, size_t code_at, size_t site,
+                                                              uint32_t ao_slot, uint32_t ambient_temp, uint32_t ambient_mask) {
+  constexpr uint32_t OP_CUSTOMDATA = 53, OP_ADD = 0, OP_MUL = 56, OP_SAMPLE = 69;
+  constexpr uint32_t TYPE_TEMP = 0, TYPE_IMMEDIATE = 4, TYPE_RESOURCE = 7;
+  constexpr uint32_t EXTENDED = 1u << 31, ONE = 0x3F800000;
+  constexpr uint32_t OP_ENDLOOP = 22, OP_ENDSWITCH = 23, OP_LOOP = 48, OP_SWITCH = 76;
+  struct Instruction {
+    uint32_t opcode = 0;
+    size_t count = 0;
+    std::array<dxbc::Operand, 8> operands = {};
+  };
+  const auto read = [&](size_t at, size_t length) {
+    Instruction instruction{.opcode = tokens[at] & 0x7FF};
+    if (instruction.opcode == OP_CUSTOMDATA) return instruction;
+    size_t next = at + 1;
+    for (uint32_t token = tokens[at]; (token & EXTENDED) != 0 && next < at + length; ++next) token = tokens[next];
+    while (next < at + length && instruction.count < instruction.operands.size()) {
+      const size_t operand_length = dxbc::ParseOperand(tokens, next, at + length, &instruction.operands[instruction.count]);
+      if (operand_length == 0) break;
+      next += operand_length;
+      ++instruction.count;
+    }
+    return instruction;
+  };
+  // A masked temp is an instruction's destination (its sources are swizzles or one component).
+  const auto writes = [](const Instruction& instruction, uint32_t temp, uint32_t mask) {
+    return std::any_of(instruction.operands.begin(), instruction.operands.begin() + static_cast<ptrdiff_t>(instruction.count),
+                       [&](const dxbc::Operand& operand) {
+                         return operand.type == TYPE_TEMP && operand.mode == 0 && operand.index[0] == temp && (operand.select & mask) != 0;
+                       });
+  };
+  // The one component a temp is read with (4: several, or no temp).
+  const auto component = [](const dxbc::Operand& operand) {
+    if (operand.type != TYPE_TEMP || operand.relative) return 4u;
+    if (operand.mode == 2) return operand.select;
+    return (operand.mode == 1 && operand.select == (operand.select & 3) * 0x55) ? (operand.select & 3) : 4u;
+  };
+  const auto opens = [](uint32_t opcode) { return opcode == dxbc::OP_IF || opcode == OP_LOOP || opcode == OP_SWITCH; };
+  const auto closes = [](uint32_t opcode) { return opcode == dxbc::OP_ENDIF || opcode == OP_ENDLOOP || opcode == OP_ENDSWITCH; };
+  MultiBounceInputs inputs = {};
+  bool sampled = false;
+  size_t depth = 0;
+  for (size_t at = code_at; at < site;) {
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    const Instruction instruction = read(at, length);
+    if (opens(instruction.opcode)) ++depth;
+    if (closes(instruction.opcode)) --depth;
+    if (instruction.opcode == OP_SAMPLE && instruction.count == 4 && instruction.operands[2].type == TYPE_RESOURCE
+        && instruction.operands[2].index[0] == ao_slot) {
+      const dxbc::Operand& dest = instruction.operands[0];
+      if (sampled || depth != 0 || dest.type != TYPE_TEMP) return {};
+      // The component that takes the texture's x (Shader Model 4.0 writes all four).
+      inputs.ao_temp = dest.index[0];
+      inputs.ao_component = 0;
+      while (inputs.ao_component < 4
+             && (((dest.select >> inputs.ao_component) & 1) == 0 || ((instruction.operands[2].select >> (2 * inputs.ao_component)) & 3) != 0)) {
+        ++inputs.ao_component;
+      }
+      if (inputs.ao_component == 4) return {};
+      sampled = true;
+    } else if (sampled && writes(instruction, inputs.ao_temp, 1u << inputs.ao_component)) {
+      return {};
+    }
+    at += length;
+  }
+  if (!sampled || depth != 0) return {};
+  bool coloured = false;
+  uint32_t dielectric_temp = 0, dielectric_component = 4;  // 1 - metalness
+  bool metal = false;
+  // The colour and the metalness as the site has them: not written between it and their use.
+  std::vector<std::array<uint32_t, 2>> written;
+  const auto kept = [&](uint32_t temp, uint32_t mask) {
+    return std::ranges::none_of(written, [&](const std::array<uint32_t, 2>& one) { return one[0] == temp && (one[1] & mask) != 0; });
+  };
+  for (size_t at = site; at < tokens.size();) {
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    const Instruction instruction = read(at, length);
+    if (metal) {
+      // The AO the ambient's sum is multiplied by, before anything else is in its register.
+      for (size_t index = 1; index < instruction.count; ++index) {
+        if (instruction.operands[index].index[0] == inputs.ao_temp && component(instruction.operands[index]) == inputs.ao_component) return inputs;
+      }
+    } else if (opens(instruction.opcode) || closes(instruction.opcode)) {
+      return {};
+    } else if (instruction.opcode == OP_ADD && coloured && instruction.count == 3 && instruction.operands[0].type == TYPE_TEMP
+               && std::popcount(instruction.operands[0].select & 0xF) == 1 && instruction.operands[1].negated
+               && component(instruction.operands[1]) != 4 && instruction.operands[2].type == TYPE_IMMEDIATE
+               && instruction.operands[2].values[0] == ONE) {
+      dielectric_temp = instruction.operands[0].index[0];
+      dielectric_component = static_cast<uint32_t>(std::countr_zero(instruction.operands[0].select));
+      inputs.metalness_temp = instruction.operands[1].index[0];
+      inputs.metalness_component = component(instruction.operands[1]);
+      if (!kept(inputs.metalness_temp, 1u << inputs.metalness_component)) return {};
+    } else if (instruction.opcode == OP_MUL && instruction.count == 3 && writes(instruction, ambient_temp, 0b1111)) {
+      if ((instruction.operands[0].select & 0xF) != ambient_mask) return {};
+      const bool ambient_first = instruction.operands[1].index[0] == ambient_temp;
+      const dxbc::Operand& factor = instruction.operands[ambient_first ? 2 : 1];
+      const uint32_t factor_component = component(factor);
+      if (factor.type == TYPE_TEMP && factor.mode == 1 && factor_component == 4 && !factor.modified) {
+        if (coloured) return {};
+        coloured = true;
+        inputs.colour_temp = factor.index[0];
+        inputs.colour_swizzle = factor.select;
+        uint32_t taken = 0;
+        for (uint32_t index = 0; index < 4; ++index) {
+          if (((ambient_mask >> index) & 1) != 0) taken |= 1u << ((factor.select >> (2 * index)) & 3);
+        }
+        if (!kept(inputs.colour_temp, taken)) return {};
+      } else if (dielectric_component != 4 && factor.index[0] == dielectric_temp && factor_component == dielectric_component) {
+        metal = true;
+      }
+    }
+    if (writes(instruction, inputs.ao_temp, 1u << inputs.ao_component)) return {};
+    for (size_t index = 0; index < instruction.count; ++index) {
+      const dxbc::Operand& operand = instruction.operands[index];
+      if (operand.type == TYPE_TEMP && operand.mode == 0) written.push_back({operand.index[0], operand.select & 0xF});
+    }
+    at += length;
+  }
+  return {};
+}
+
+#endif
+
 // A sun light shader's diffuse ambient (Attila: the ambient cube at the normal, lighting_VS_PS c2-c7, the first of its
 // cube reads; the foliage ones read it again at the reflection for a sky sheen, which stays; `final_sites`
 // light_bounce::AMBIENT_SECOND_CUBE: the second read, where the sheen's comes first) x (1 - t51's texel 0 x): after its
@@ -634,6 +783,16 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
 //   mul rA.xyz, rB.xyzx, rA.xyzx   (x the diffuse colour)
 // the same three instructions on rA.xyz before that mul. Not so: empty. AMBIENT_AFTER_HARMONICS_Z (Warhammer): its if on c11.z,
 // the mul on any three components of rA read in place (mul rA.xzw, rB.xxyz, rA.xxzw).
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Attila's cube site where FindMultiBounceInputs has its inputs: t51's texel 0 y above 0 (our AO, no traced GI: (0, 1))
+// makes the shader's own x AO after it RTXPT's multi-bounce factor, AO / (1 - albedo (1 - AO)) (albedo: colour x (1 -
+// metalness)), on the cube alone; its environment specular keeps the plain AO, as there. After the three instructions:
+//   lt rA.z, l(0.001), rO.c / and rA.y, rA.y, rA.z / if_nz rA.y
+//     add rA.z, -rD.w, l(1) / add rA.w, -rO.c, l(1) / mul rB.xyz, rD.xyzx, rA.zzzz / mad rB.xyz, -rB, rA.wwww, l(1)
+//     div rC.xyz, rC, rB
+//   endif
+// An R32_FLOAT texel's y (traced GI's) and no texture's read 0: the three instructions' picture, bit for bit.
+#endif
 inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* foliage, uint32_t final_sites = 0) {
   constexpr uint32_t OP_LD = 45, OP_MAD = 50, OP_MOVC = 55, OP_MUL = 56, OP_CUSTOMDATA = 53;
   constexpr uint32_t OP_ENDIF = 21, OP_IF = 31;
@@ -647,6 +806,9 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
   constexpr std::array<uint32_t, 4> FOLIAGE_FACTORS = {0x3B83126F, 0x43B40000, 0x3F19999A, 0x3F800000};
   *foliage = std::ranges::search(tokens, FOLIAGE_FACTORS).begin() != tokens.end();
   uint32_t lighting_slot = UINT32_MAX;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  uint32_t ao_slot = UINT32_MAX;
+#endif
   for (const uint32_t offset : program.offsets) {
     if (std::memcmp(code.data() + offset, "RDEF", 4) != 0) continue;
     const size_t data = offset + 8;
@@ -663,6 +825,12 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
       if (read(binding + 4) == 0 && name + 15 <= code.size() && std::memcmp(code.data() + name, "lighting_VS_PS", 15) == 0) {
         lighting_slot = read(binding + 20);
       }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      constexpr uint32_t TEXTURE = 2;
+      if (read(binding + 4) == TEXTURE && name + 7 <= code.size() && std::memcmp(code.data() + name, "s_ssao", 7) == 0) {
+        ao_slot = read(binding + 20);
+      }
+#endif
     }
   }
   if (lighting_slot == UINT32_MAX) return {};
@@ -787,6 +955,12 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
   const std::array<uint32_t, 2> taken = masked(temp, 0b0001);
   const std::array<uint32_t, 2> resource = swizzled(TYPE_RESOURCE, AMBIENT_SLOT, XYZW);
   const std::array<uint32_t, 2> share = swizzled(TYPE_TEMP, temp, XXXX);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  std::optional<MultiBounceInputs> multi_bounce;
+  if (final_sites == 0 && ao_slot != UINT32_MAX) {
+    multi_bounce = FindMultiBounceInputs(tokens, temps_at, sites[0].at, ao_slot, sites[0].temp, sites[0].mask);
+  }
+#endif
   // From the last one back (the earlier ones keep their place).
   for (auto site = sites.rbegin(); site != sites.rend(); ++site) {
     const std::array<uint32_t, 2> ambient = masked(site->temp, site->mask);
@@ -796,10 +970,44 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
         OP_MAD | (9u << 24), taken[0], taken[1], share[0], share[1], 1u | (TYPE_IMMEDIATE << 12), MINUS_ONE, 1u | (TYPE_IMMEDIATE << 12), ONE,
         OP_MUL | (7u << 24), ambient[0], ambient[1], ambient_read[0], ambient_read[1], share[0], share[1],
     };
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (multi_bounce.has_value()) {
+      constexpr uint32_t OP_ADD = 0, OP_AND = 1, OP_DIV = 14, OP_LT = 49, NOT_ZERO = 1u << 18, NEGATE = 1u | (1u << 6);
+      constexpr uint32_t LEAST_AO = 0x3A83126F;  // 1e-3
+      const auto one_of = [](uint32_t index, uint32_t component) {
+        return std::array<uint32_t, 2>{2u | (2u << 2) | (component << 4) | (1u << 20), index};
+      };
+      const auto ao = one_of(multi_bounce->ao_temp, multi_bounce->ao_component);
+      const auto metalness = one_of(multi_bounce->metalness_temp, multi_bounce->metalness_component);
+      const auto colour = swizzled(TYPE_TEMP, multi_bounce->colour_temp, multi_bounce->colour_swizzle);
+      const auto y = one_of(temp, 1), z = one_of(temp, 2);
+      const auto divisor = masked(temp + 1, site->mask);
+      const auto divisor_read = swizzled(TYPE_TEMP, temp + 1, site->swizzle);
+      const std::vector<uint32_t> factor = {
+          OP_LT | (7u << 24), masked(temp, 0b0100)[0], temp, 1u | (TYPE_IMMEDIATE << 12), LEAST_AO, ao[0], ao[1],
+          OP_AND | (7u << 24), masked(temp, 0b0010)[0], temp, y[0], y[1], z[0], z[1],
+          OP_IF | NOT_ZERO | (3u << 24), y[0], y[1],
+          OP_ADD | (8u << 24), masked(temp, 0b0100)[0], temp, metalness[0] | EXTENDED, NEGATE, metalness[1], 1u | (TYPE_IMMEDIATE << 12), ONE,
+          OP_ADD | (8u << 24), masked(temp, 0b1000)[0], temp, ao[0] | EXTENDED, NEGATE, ao[1], 1u | (TYPE_IMMEDIATE << 12), ONE,
+          OP_MUL | (7u << 24), divisor[0], divisor[1], colour[0], colour[1], swizzled(TYPE_TEMP, temp, 0xAA)[0], temp,
+          OP_MAD | (10u << 24), divisor[0], divisor[1], divisor_read[0] | EXTENDED, NEGATE, divisor_read[1],
+          swizzled(TYPE_TEMP, temp, 0xFF)[0], temp, 1u | (TYPE_IMMEDIATE << 12), ONE,
+          OP_DIV | (7u << 24), ambient[0], ambient[1], ambient_read[0], ambient_read[1], divisor_read[0], divisor_read[1],
+          OP_ENDIF | (1u << 24),
+      };
+      tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(site->at), factor.begin(), factor.end());
+    }
+#endif
     tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(site->at), scale.begin(), scale.end());
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (multi_bounce.has_value()) tokens[site->at + 1] = masked(temp, 0b0011)[0];  // the load's y too
+#endif
   }
   // dcl_resource_texture2d (float,float,float,float) t51 before dcl_temps (the declarations come first); one more temp.
   tokens[temps_at + 1] += 1;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (multi_bounce.has_value()) tokens[temps_at + 1] += 1;
+#endif
   constexpr uint32_t OP_DCL_RESOURCE = 88;
   const std::array<uint32_t, 4> declaration = {OP_DCL_RESOURCE | (3u << 11) | (4u << 24), (TYPE_RESOURCE << 12) | (1u << 20), AMBIENT_SLOT, 0x5555};
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), declaration.begin(), declaration.end());
@@ -988,6 +1196,7 @@ struct Runtime {
   std::vector<uint32_t> forward_hashes;
   std::vector<uint32_t> position_hashes;  // forward_hashes patched with Patch's declare_position (PatchForwardShadows)
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
+  std::vector<uint32_t> whole_light_hashes;  // forward_hashes patched with Patch's shadowless (PatchForwardShadows)
   DeviceObjects objects;
   uint32_t off_presents = 0;
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
@@ -1710,14 +1919,16 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
                                     && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end();
       const bool end_site = forward
                             && std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end();
-      entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless,
+      const bool whole_light = forward
+                               && std::ranges::find(runtime.whole_light_hashes, hash) != runtime.whole_light_hashes.end();
+      entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
                             (shadowless ? lobe_reads->second : 0u));
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
         s << " has no shadow to patch.";
       } else {
-        s << (shadowless ? " patched on its sun colour (a shadows-off build)." : " patched.");
+        s << ((shadowless || whole_light) ? " patched on its sun colour" : " patched") << (shadowless ? " (a shadows-off build)." : ".");
       }
       // Its diffuse ambient for Path-Traced Ambient (on the shadow's patch, else on the game's code).
       bool foliage = false;
@@ -2302,8 +2513,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // occlusion at t49 too (each comparison x (1 - t49 at the pixel); t49 unbound reads 0: the game's shadow); their draws
 // bind it themselves (Attila: rt_scene::InstallShadowReaders, under Ray-Traced Shadows Only). After Install.
 // `declare_position`: Patch's (their SV_Position's xy declared first; Warhammer's forward-lit units). `end_site`: Patch's
-// (at the shadow's end, every shadow build; Attila's, with declare_position).
-inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_position = false, bool end_site = false) {
+// (at the shadow's end, every shadow build, the fog in the sun's own colour; Attila's, with declare_position).
+// `whole_light`: Patch's `shadowless` (with end_site: the whole of the sun's light takes t49, a shader without a shadow of
+// its own too).
+inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_position = false, bool end_site = false,
+                                bool whole_light = false) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.forward_hashes.insert(internal::runtime.forward_hashes.end(), hashes.begin(), hashes.end());
   if (declare_position) {
@@ -2311,6 +2525,9 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
   }
   if (end_site) {
     internal::runtime.end_site_hashes.insert(internal::runtime.end_site_hashes.end(), hashes.begin(), hashes.end());
+  }
+  if (whole_light) {
+    internal::runtime.whole_light_hashes.insert(internal::runtime.whole_light_hashes.end(), hashes.begin(), hashes.end());
   }
 }
 
@@ -2330,6 +2547,7 @@ inline void Uninstall() {
   internal::runtime.forward_hashes.clear();
   internal::runtime.position_hashes.clear();
   internal::runtime.end_site_hashes.clear();
+  internal::runtime.whole_light_hashes.clear();
 }
 
 }  // namespace twattila::screen_space_shadows

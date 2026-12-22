@@ -101,6 +101,16 @@ RT_REUSE_BIT REUSE_UNIFIED_OURS = 2147483648u;
 // there; that hunk deletes these two lines.
 RT_REUSE_BIT REUSE_TEST_JACOBIAN_SATURATE = REUSE_TEST_JACOBIAN_ABS;
 RT_REUSE_BIT REUSE_TEST_VALIDATE_NO_DROP = REUSE_TEST_VALIDATE_DROP;
+// ReSTIR GI in RTXDI's form (R-2377; rt_gi_bridge.hlsli gi_roles): the reservoir array each pass reads or writes, set: 1
+// (RTXDI_GIBufferIndices), and the final shading's two parts (RTXDI_GIFinalShadingParameters). Bits 16-31: the neighbour
+// offsets' mask.
+RT_REUSE_BIT GI_TEMPORAL_INPUT = 1u;
+RT_REUSE_BIT GI_TEMPORAL_OUTPUT = 2u;
+RT_REUSE_BIT GI_SPATIAL_INPUT = 4u;
+RT_REUSE_BIT GI_SPATIAL_OUTPUT = 8u;
+RT_REUSE_BIT GI_FINAL_INPUT = 16u;
+RT_REUSE_BIT GI_FINAL_VISIBILITY = 32u;
+RT_REUSE_BIT GI_FINAL_MIS = 64u;
 #undef RT_REUSE_BIT
 #if defined(__cplusplus)
 }  // namespace twattila::dlaa_helper

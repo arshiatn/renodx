@@ -57,22 +57,25 @@ namespace twattila::dlaa_helper {
 
 static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 
-// The torches looked at for a ray and the rays a surface, by the DLSS mode (dlaa_bridge.h RENDER_SIZES_*' order: DLAA,
-// Quality, Balanced, Performance, Ultra Performance) [NV: SampleUI.cpp:54-83, its presets for the same modes; its plain
-// default, SampleUI.h:208-209, is Balanced's]. Compiled in: each pair here is a build of every shader that picks
-// (rt_neeat.hlsli).
+// The torches looked at for a ray, the rays a surface and the firefly filter's strength, by the DLSS mode (dlaa_bridge.h
+// RENDER_SIZES_*' order: DLAA, Quality, Balanced, Performance, Ultra Performance, Ultra Quality) [NV: SampleUI.cpp:54-83, its
+// presets for the same modes; its plain defaults, SampleUI.h:208-209 and :273, are Balanced's]. The counts are compiled in:
+// each pair here is a build of every shader that picks (rt_neeat.hlsli).
+// The filter takes light away: a sample brighter than NeeatFrame::firefly_threshold is cut down to it. Of 1,000 torches' light
+// at one frame of picks a trace, as in the game, about 1.0 % at DLAA, 1.5 %, 1.7 %, 3.5 % and 9 % at Ultra Performance
+// (test/tw_rt_neeat).
+// [OURS: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
+// the output's width is nearer to Quality's 67 % than to 100 %.]
 struct NeeatPickCounts {
   uint32_t candidates;
   uint32_t rays;
+  float firefly_filter;
 };
-inline constexpr std::array<NeeatPickCounts, 5> NEEAT_PICKS = {{{3, 2}, {3, 2}, {5, 1}, {3, 1}, {3, 1}}};
+inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f}, {3, 2, 0.2f}, {5, 1, 0.1f}, {3, 1, 0.05f}, {3, 1, 0.01f}, {3, 2, 0.2f}}};
 
 // RTXPT's settings, all of them its defaults with a slider or a checkbox, none a limit.
 struct NeeatSettings {
-  // The firefly filter's strength, on as RTXPT ships it in real time; 0 (the test arm): off. It takes light away: a sample
-  // brighter than NeeatFrame::firefly_threshold is cut down to it [NV: SampleUI.h:272-273; its presets have 1.0 at DLAA, 0.2,
-  // 0.1, 0.05, 0.01 at Ultra Performance, SampleUI.cpp:54-83].
-  float firefly_filter = 0.10f;
+  bool firefly_filter = true;          // at the preset's strength (NEEAT_PICKS) [NV: SampleUI.h:272]; false: the test arm without it
   float vote_share = 0.75f;            // of the votes in the list of all torches; at most 0.95 [NV: SampleUI.h:212, LBC:1091]
   bool clean_votes = true;             // the two passes against single stray votes [NV: LightsBaker.h:318]
   float brighter_boost = 12.f;         // a new or brighter torch [NV: LightsBaker.h:312-313]
@@ -152,7 +155,8 @@ struct NeeatFrame {
 };
 
 struct NeeatView {
-  uint64_t trace;  // counts up by one a trace
+  uint64_t trace;      // counts up by one a trace
+  uint32_t dlss_mode;  // RENDER_SIZES_*: the row of NEEAT_PICKS
   uint32_t width;
   uint32_t height;
   uint32_t lights;
@@ -205,7 +209,7 @@ class NeeatState {
   // with NEEAT_ENABLE_ENVMAP_PROCESSING 0: no sky lights, none of the EnvLights passes.]
   NeeatFrame Begin(const NeeatView& view, const NeeatSettings& settings) {
     // The torches alone, never LISTED_LIGHTS: room counted as black torches makes every torch's part of the list coarser.
-    assert(view.lights <= MAX_LISTED_TORCHES);
+    assert(view.lights <= MAX_LISTED_TORCHES && view.dlss_mode < NEEAT_PICKS.size());
     NeeatFrame frame = {};
     if (view.lights == 0) {
       // All zero: the pick sees an empty list [NV: LBC:1049-1062, its form for a bake it skips].
@@ -248,7 +252,7 @@ class NeeatState {
     control.TemporalFeedbackRequired = 1;
     control.TotalMaxFeedbackCount = voted ? vote_groups_x * vote_groups_y * LLB_NUM_COMPUTE_THREADS_2D * LLB_NUM_COMPUTE_THREADS_2D : 0;
     control.GlobalFeedbackUseWeight = voted ? std::clamp(settings.vote_share, 0.f, 0.95f) : 0.f;
-    control.LocalToGlobalSampleRatio = voted ? 0.65f : 0.f;  // not read: rt_neeat.hlsli NEEAT_TILE_SHARE
+    control.LocalToGlobalSampleRatio = voted ? 0.65f : 0.f;  // not read: rt_neeat.hlsli NEEAT_TILE_CANDIDATES
     control.LocalSamplingResolution = {groups(view.width, TILE) + 1, groups(view.height, TILE) + 1};
     control.TileBufferHeight = control.LocalSamplingResolution.y;
     control.ScreenSpaceVsWorldSpaceThreshold = settings.near_screen_threshold;
@@ -274,7 +278,8 @@ class NeeatState {
     constants.EnvMapParams.ColorMultiplier = {1.f, 1.f, 1.f};
     SetFrustum(view, &constants);
     last_control_ = control;
-    frame.firefly_threshold = settings.firefly_filter * view.middle_grey * (1000.f / std::sqrt(0.18f));  // [NV: Sample.cpp:2202-2208]
+    // [NV: Sample.cpp:2202-2208]
+    frame.firefly_threshold = (settings.firefly_filter ? NEEAT_PICKS[view.dlss_mode].firefly_filter * view.middle_grey * (1000.f / std::sqrt(0.18f)) : 0.f);
 
     // The early part. The first group waits for the last trace's picks, whose votes it reads; the upload waits for that group
     // [NV: LBC:1227-1297].
