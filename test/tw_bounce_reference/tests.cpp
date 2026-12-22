@@ -37,7 +37,8 @@
 // `--self`: no gate; G5's leak in single cells: S and four other forms with today's mean light, with one pixel's light at every
 // level, and with each of the two passes alone changed (LightForm).
 // `--dense --light` with `--shipped` and `--frame`: no gate; today's mean light and one pixel's (LightForm) on a recorded frame,
-// each against a dense march that reads every sample at full detail.
+// each against a dense march that reads every sample at full detail. With `--time N` instead: the trace draw's GPU time of today,
+// the published reach with both step counts and S (the light's form changes the prepare's passes, not the trace).
 // `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
@@ -1417,6 +1418,7 @@ int main(int argc, char** argv) {
         {.name = "S + P, full detail", .mutations = OwnForm({F1, reach, FULL_DETAIL}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE}};
     std::vector<std::pair<size_t, UINT>> dense_runs = {{0, 32}, {1, 32}, {2, 32}, {3, 32}, {4, 32}, {5, 32}};  // arm, steps a side
     if (step_counts) dense_runs = {{0, 32}, {0, 64}, {0, 128}, {2, 32}, {2, 48}, {2, 64}, {2, 128}, {6, 32}, {7, 32}};
+    if (light_forms) dense_runs = {{0, 32}, {2, 32}, {6, 32}, {5, 32}};
     for (Arm& arm : dense_arms) {
       if (!dense) break;
       bool found = true;

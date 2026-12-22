@@ -54,7 +54,7 @@ for line in broken:
 valid = not missing and not broken and len(builds) == 1 and c8[0] > 0
 print(f'C8 failed G6 in {c8[0]} of {c8[1]} cells ({"ok" if c8[0] > 0 else "INVALID"})')
 if left_out:
-    print(f'STOPPED EARLY: S + P with one pixel's light failed a gated bar; left out, their controls not run either: {" ".join(left_out)}')
+    print(f'STOPPED EARLY: the own form failed a gated bar; left out, their controls not run either: {" ".join(left_out)}')
 print('GATE', 'NOT VALID' if not valid else 'VALID for the parts read, W1 decided, W2 and W3 incomplete' if left_out else 'VALID')
 
 
