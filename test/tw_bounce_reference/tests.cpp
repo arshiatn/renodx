@@ -32,6 +32,7 @@
 // and levels is `--own C`'s form (exit 0), so the gate's numbers are the shipped shaders'. Then a room whose normals lean 20 degrees away
 // from the camera, past it on surfaces seen flatter than that: the same bits, and on those texels the exact light found both ways and by formula, and each
 // form against it. CONTROLS there: the snapshot's receiver, its normal turned toward the camera, and an exact light with that turn.
+// At last the campaign map's scale: a room of 1 / 32 unit a metre lights as the same room in metres, to the bit, in each entry.
 // `--trim`: the gate for the arms still in question: today, the published reach (F1 + P) with a fixed count and with the one that
 // grows with the reach, and S under the same reach, every room and every bar. Each planted fault once, on the smallest room that
 // shows it. An arm that failed a gated bar is drawn on only where S is compared with it (W2, W3); once S failed one, the rest
@@ -696,6 +697,7 @@ LightBounceConstants Settings(double radius, float thickness, UINT steps, bool a
       .region_width = static_cast<float>(TRACE_WIDTH),
       .region_height = static_cast<float>(TRACE_HEIGHT),
       .level0_width = static_cast<float>(TRACE_WIDTH),
+      .units_per_metre = 1.f,
   };
 }
 
@@ -3429,6 +3431,44 @@ int main(int argc, char** argv) {
                                    Entry{"the planes", against_right(shipped_pieces, Inputs::SHIPPED_PLANES, LightForm::MEAN), against_right(pieces_turned, Inputs::PLANE, LightForm::LEVELS_PICKED)}}) {
           Invalid(entry.shipped.error < 0.5 * entry.turned.error, "   %s, %s: error %.4f (bias %+.4f), under half of it with the normal turned to the camera, %.4f (%+.4f)", entry.name,
                   config.name, entry.shipped.error, entry.shipped.bias, entry.turned.error, entry.turned.bias);
+        }
+      }
+    }
+    // The campaign map's scale (R-2707, step B): a room of 1 / 32 unit a metre (exact in floats), its settings by light_bounce.hpp
+    // Update's rule, lights as the same room in metres.
+    {
+      constexpr float UNITS = 1.f / 32.f;
+      const Geometry metres = flat("room+pole x5 r20", 5, true, 20);
+      Geometry map = metres;
+      map.size *= UNITS;
+      const Prepared in_metres = Prepare(Build(metres), LightSet::NORMAL, metres, passes);
+      const Prepared in_units = Prepare(Build(map), LightSet::NORMAL, map, passes);
+      struct Entry {
+        const char* name;
+        ID3D11PixelShader* shader;
+        Inputs inputs;
+      };
+      for (const Config& config : {SHIPPED, OFF_OFF}) {
+        const LightBounceConstants lb = Settings(metres.radius, config.thickness, 32, config.auto_thickness, config.backface);
+        for (const Entry& entry : {Entry{"today's reach", shipped_today.Get(), Inputs::TODAY}, Entry{"the screen reach", shipped_published.Get(), Inputs::SHIPPED_LEVELS},
+                                   Entry{"the planes", shipped_pieces.Get(), Inputs::SHIPPED_PLANES}}) {
+          // Texels whose light differs over frames 0-3, the map's field at `units_per_metre`.
+          const auto apart = [&](float units_per_metre) {
+            LightBounceConstants scaled = lb;
+            scaled.radius = lb.radius * UNITS;
+            scaled.units_per_metre = units_per_metre;
+            size_t count = 0;
+            for (UINT frame = 0; frame < 4; ++frame) {
+              const auto one = trace_frame(in_metres, entry.shader, entry.inputs, lb, frame);
+              const auto other = trace_frame(in_units, entry.shader, entry.inputs, scaled, frame);
+              for (size_t i = 0; i < one.size(); ++i) count += (one[i][0] != other[i][0] || one[i][1] != other[i][1] || one[i][2] != other[i][2]) ? 1 : 0;
+            }
+            return count;
+          };
+          const size_t right = apart(UNITS);
+          const size_t wrong = apart(1.f);
+          Invalid(right == 0, "%s at 1 / 32 unit a metre, %s, %s: %zu texels differ from the room in metres", metres.name.c_str(), config.name, entry.name, right);
+          Invalid(wrong > 0, "   CONTROL with units_per_metre 1 it must differ: %zu texels", wrong);
         }
       }
     }

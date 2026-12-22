@@ -1513,6 +1513,7 @@ void Prepared() {
   const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
   module::runtime.settings.bounces = 1.f;
   module::runtime.settings.radius = 1.f;
+  module::runtime.settings.units_per_metre = 1.f;
   module::runtime.settings.steps = 2.f;
   module::runtime.settings.slices = 1.f;
   objects.traced_frame = module::runtime.frame - 1;
@@ -1580,6 +1581,7 @@ void Faces() {
   const auto traced = [&](bool backface, bool stored) {
     ++runtime.frame;
     runtime.settings.radius = 1.f;
+    runtime.settings.units_per_metre = 1.f;
     runtime.settings.thickness = 0.1f;
     runtime.settings.steps = 16.f;
     runtime.settings.slices = 1.f;

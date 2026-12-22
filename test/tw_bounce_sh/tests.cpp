@@ -679,6 +679,7 @@ Chain MakeChain(const Scene& scene, UINT scale) {
       .region_height = static_cast<float>(th),
       .level0_width = static_cast<float>(tw),
       .transport = 0.f,  // light_bounce.hpp's DIRECTIONAL_TRANSPORT
+      .units_per_metre = 1.f,
   };
   return chain;
 }

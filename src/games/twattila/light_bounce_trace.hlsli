@@ -127,8 +127,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     const float3 normal = center.normal;
     // A constant thickness behind each sample, growing with distance [OURS: the ambient occlusion's 0.02 per metre
     // (bitmask_ssao.hlsli), so a surface is about as thick in both passes: there per metre of depth (position.z), here of
-    // distance from the camera (length(position)): the same in the view's middle, thicker here towards its corners].
-    const float thickness = LB.thickness * (1.f + 0.02f * distance);
+    // distance from the camera (length(position)): the same in the view's middle, thicker here towards its corners]. The
+    // metres in the view's units: t x units_per_metre x (1 + 0.02 x metres away), as bitmask_ssao.hlsli's.
+    const float thickness = LB.thickness * (LB.units_per_metre + 0.02f * distance);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice), moved every frame with
     // history.
     const float3 noises = BitmaskNoise(uint2(v0.xy), (uint)LB.frame);
@@ -268,9 +269,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             height = max(height, dot(end_front, center_plane));
             heights[end] = dot(to_end, center_plane);
           }
-          // Nothing of it above the texel's own surface: it covers nothing (0.001: the number is SSRT3's floor for a sample at the
+          // Nothing of it above the texel's own surface: it covers nothing (0.001 m: the number is SSRT3's floor for a sample at the
           // receiver's plane, SSRTCS.compute:280; there it drops the light alone, the sectors stay covered). [OURS]
-          if (!(height > 0.001f)) continue;
+          if (!(height > 0.001f * LB.units_per_metre)) continue;
           // A sample below the texel's own surface on a plane that falls away from it: a ridge lies between them. What rises above
           // that surface is the plane drawn on past the ridge, where the camera sees the texel's surface and nothing before it
           // (it drew a dark line along every ridge). [OURS, R-1959: the pieces are ours, so is their end.]

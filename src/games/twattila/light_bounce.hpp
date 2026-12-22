@@ -145,6 +145,7 @@ struct Sliders {
   float auto_thickness = 0.f;  // 1: each occluder as thick as it is wide
   float denoise = 0.f;         // 1: the resolved bounce smoothed along surfaces before the apply
   float directional = 0.f;     // 1: Directional Light Bounce (the screen-space trace's; light_bounce.h)
+  float units_per_metre = 1.f;  // the world's units a metre (the campaign map's scale)
 };
 
 namespace internal {
@@ -1831,7 +1832,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
 #endif
   internal::runtime.settings = {
       .strength = sliders.strength,
-      .radius = sliders.radius,
+      .radius = sliders.radius * sliders.units_per_metre,
       .thickness = sliders.thickness,
       .steps = 8.f * internal::PowerOfTwo(sliders.quality, 5.f),
       .slices = internal::PowerOfTwo(sliders.directions, 4.f),
@@ -1845,6 +1846,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       .auto_thickness = ((sliders.auto_thickness != 0.f) ? 1.f : 0.f),
       .transport = internal::DIRECTIONAL_TRANSPORT,
       .diffuse_light = (diffuse_light ? 1.f : 0.f),
+      .units_per_metre = sliders.units_per_metre,
   };
   internal::runtime.stored_faces = stored_faces;
   internal::runtime.display_width = display.texture.width;
