@@ -5,7 +5,7 @@
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the programs' folder. -Hard: the most seconds the
 # card may take for a part. -Parts: the card's parts to run. -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
 # slot waits for the card).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @('module', 'temporal', 'spatial', 'light', 'still'), [switch]$BuildOnly, [switch]$NoBuild)
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @('module', 'temporal', 'spatial', 'light', 'uncovered', 'still'), [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }

@@ -10,7 +10,7 @@
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11).
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light | still]: all,
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still]: all,
 // or that part (settings: G-2, the only one without the card).
 #include <Rtxdi/RtxdiUtils.h>
 
@@ -867,6 +867,8 @@ void CheckSpatial(Gpu* gpu, const std::string& repository, const std::string& in
     test.Run();
   } else if (part == "light") {
     test.RunLight();
+  } else if (part == "uncovered") {
+    test.RunUncovered();
   } else {
     test.RunStill();
   }
@@ -924,7 +926,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | still]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still]\n");
     return 2;
   }
   const std::string part = (argc > 4) ? argv[4] : "";
@@ -941,7 +943,7 @@ int main(int argc, char** argv) {
         CheckFarCorners(&gpu, argv[1], argv[3]);
       }
       if (part.empty() || part == "temporal") CheckTemporal(&gpu, argv[1], argv[3]);
-      for (const std::string spatial : {"spatial", "light", "still"}) {
+      for (const std::string spatial : {"spatial", "light", "uncovered", "still"}) {
         if (part.empty() || part == spatial) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
     } else {

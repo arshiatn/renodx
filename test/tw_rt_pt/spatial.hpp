@@ -48,9 +48,12 @@ class SpatialTest {
     if (!picture_->Create()) return Check(false, "S: the picture's scene");
     IsUnbiased();
   }
-  void RunStill() {
+  void RunUncovered() {
     if (!picture_->Create()) return Check(false, "S: the picture's scene");
     AfterACut();
+  }
+  void RunStill() {
+    if (!picture_->Create()) return Check(false, "S: the picture's scene");
     StaysRight();
   }
 
