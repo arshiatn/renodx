@@ -3145,7 +3145,8 @@ int main(int argc, char** argv) {
         for (size_t channel = 0; channel < 3; ++channel) {
           const float difference = std::abs(a[at][channel] - b[at][channel] - (sky * static_cast<float>(open[at]) / 255.f));
           if (std::isnan(difference)) return difference;
-          worst = std::max(worst, difference);
+          // The driver's versions of one shader round a little apart: 4e-6 of the light is allowed.
+          worst = std::max(worst, difference - (4e-6f * std::abs(b[at][channel])));
         }
       }
       return worst;

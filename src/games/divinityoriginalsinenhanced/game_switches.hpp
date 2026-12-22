@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -75,7 +76,8 @@ inline bool ShadowsOff(const wchar_t* folder) {
   const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   // Empty: the game is writing it; the next look.
   if (text.empty()) return state.shadows_off;
-  state.written = written;
+  // Written this moment: the game may still be at it and the file's clock is coarse, so the next look reads it again.
+  state.written = std::filesystem::file_time_type::clock::now() - written < std::chrono::seconds(1) ? std::filesystem::file_time_type{} : written;
   state.shadows_off = IsOff(text, "ShadowsEnabled");
   state.occlusion_off = IsOff(text, "SSAOEnabled");
   return state.shadows_off;
