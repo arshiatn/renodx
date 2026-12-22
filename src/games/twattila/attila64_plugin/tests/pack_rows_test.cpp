@@ -230,8 +230,10 @@ struct World {
   uint64_t nested_at = ~uint64_t{0};
   uint32_t change_seed = 0;
   uint32_t mxcsr = 0x1f80;
+  bool first_part_changes = false;  // each frame the first part's animation is another one
 };
 constexpr size_t ANIMATION_STRIDE = 0x48;
+constexpr size_t ANIMATION_BONES_AT = 4;
 
 struct Shape {
   uint32_t parts = 0;
@@ -370,6 +372,9 @@ Result Run(const World& world, Who who) {
       uint8_t* part = world.parts + (PART_BYTES * (change() % world.part_count));
       At<uint8_t*>(part, 0x70) = world.animations + (ANIMATION_STRIDE * (change() % world.animation_count));
       At<uint64_t>(part, 0x80) = change();
+    }
+    if (world.first_part_changes) {
+      At<uint8_t*>(world.parts, 0x70) = world.animations + (ANIMATION_STRIDE * (change() % world.animation_count));
     }
   }
   _mm_setcsr(0x1f80);
@@ -622,6 +627,7 @@ struct Call {
   bool flag = false;
   bool other_thread = false;
 };
+bool row_on = false;  // behind the last call
 Result RunCall(const World& world, const Call& call, Who who) {
   running = &world;
   std::memcpy(arena, world.seed.data(), world.bytes);
@@ -643,6 +649,7 @@ Result RunCall(const World& world, const Call& call, Who who) {
   } else {
     pack();
   }
+  row_on = pack_rows::state.main_tid.load() != 0;
   pack_rows::state.main_tid.store(0);
   return {.bytes = std::vector<uint8_t>(arena, arena + heap_at), .heap = heap_events, .answers = {cursor, answer, written}};
 }
@@ -856,7 +863,7 @@ void TestCheckMode() {
     return same;
   };
   Set({.check = true});
-  Expect(checked() && pack_rows::check.calls == 1 && log_lines.empty(), "check mode: silent when nothing differs");
+  Expect(checked() && pack_rows::check.calls == 1 && log_lines.empty() && row_on, "check mode: silent when nothing differs");
   constexpr std::array<const char*, 4> FIELDS = {"a record differs at 0", "a record differs at", "an animation differs at 0",
                                                  "a part differs at 519"};
   spoiled = &world;
@@ -865,11 +872,12 @@ void TestCheckMode() {
     at_piece = &Spoil;
     const bool same = checked();
     if (spoil == 2) {
-      Expect(same && log_lines.size() == 2, "check mode: a record too many is seen");
+      Expect(same && log_lines.size() == 2 && !row_on, "check mode: a record too many is seen");
     } else {
       Expect(same && log_lines.size() == 2 && LineWith(FIELDS[spoil - 1]) && LineWith("the row is off")
                  && LineWith("check: 1 calls and"),
              "check mode: a wrong record, animation or pair of swapped parts is seen, and the game's bytes stay");
+      Expect(!row_on, "check mode: a difference ends the row");
     }
   }
   // The last record missing: only the bytes behind ours show it.
@@ -967,6 +975,173 @@ void TestLeaves() {
   Expect(same, "leaves: the helpers leave the job during the upload, in both forms");
 }
 
+// A list of more than the ring holds, no views, and a first texture whose rows end in one of the first blocks: the frame's
+// loop calls the pack twice, the second time from the middle of that block on.
+World TwoCalls(std::mt19937* random, bool uploads, uint32_t rows, uint32_t* stop) {
+  const Shape shape = {.parts = 24000, .animations = 1500, .textures = 2};
+  World world = MakeWorld(shape, random);
+  while (world.list_count < 45000) world = MakeWorld(shape, random);
+  world.views.clear();
+  world.frames = 1;
+  world.uploads = uploads;
+  world.nested_at = world.fail_at = ~uint64_t{0};
+  Edit(&world, [&] {
+    At<uint32_t>(At<uint8_t**>(world.node, NODE_CACHE + 8)[0], 8) = rows;
+    // With uploads on the loop starts one texture further than this word says.
+    At<uint32_t>(world.node, NODE_CACHE + 0x34) = (uploads ? 1 : 0);
+  });
+  *stop = static_cast<uint32_t>(RunCall(world, {.first = 0, .end = world.list_count}, WHO_GAME).answers[0]);
+  return world;
+}
+
+// The rest form (PackRowsKeep): the block two calls share, and what the next call may keep.
+void TestKeep() {
+  std::mt19937 random(31);
+  uint32_t scenes = 0;
+  bool same = true;
+  static uint32_t stop;
+  // R2: main is a whole ring further while the second half of the shared block is still being written back.
+  for (uint32_t round = 0; round < 20; ++round) {
+    const World world = TwoCalls(&random, false, 100 + (random() % 60), &stop);
+    if (stop % pack_rows::BLOCK_PARTS == 0 || stop > 12 * pack_rows::BLOCK_PARTS) continue;
+    ++scenes;
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = true});
+    slow = {.point = pack_rows::PAUSE_WRITE, .block = stop / pack_rows::BLOCK_PARTS, .microseconds = 3000, .sleeps = true};
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same && scenes >= 10, "keep: a block shared by two calls stays in the ring until its last part is written back");
+  // R7: a gather that ended half done (call 1) with the one behind it done, and no helper in call 2 until main is through.
+  same = true;
+  static std::atomic<bool> second;
+  for (uint32_t round = 0; round < 10; ++round) {
+    const World world = TwoCalls(&random, true, 100, &stop);
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = true});
+    second.store(false);
+    upload.inside = [] { second.store(true); };
+    at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+      const uint32_t half = (stop / pack_rows::BLOCK_PARTS) + 2;
+      const auto wait_for = [](auto&& done) {
+        for (const uint64_t end = GetTickCount64() + 200; !done() && GetTickCount64() < end;) _mm_pause();
+      };
+      const auto next_is_there = [half] {
+        return pack_rows::ring.gathered[(half + 1) % pack_rows::RING_SLOTS].block.load() == half + 2;
+      };
+      if (!second.load() && point == pack_rows::PAUSE_GATHER && block == half && GetCurrentThreadId() != main_thread) {
+        wait_for([] { return pack_rows::job.closing.load(); });
+      } else if (!second.load() && point == pack_rows::PAUSE_PLACE && block == half - 2) {
+        wait_for(next_is_there);
+      } else if (second.load() && point == pack_rows::PAUSE_ENTER) {
+        while (!pack_rows::job.stopped.load()) _mm_pause();
+      }
+    };
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same, "keep: main alone passes over a block that is gathered already");
+  // R5: the cursor moved between the two calls by more than a block, forward and back.
+  same = true;
+  for (const int32_t step : {1700, 5000, -300}) {
+    for (uint32_t round = 0; round < 4; ++round) {
+      const World world = TwoCalls(&random, true, 200, &stop);
+      static int32_t cursor_step;
+      static bool moved;
+      cursor_step = step;
+      const auto move_cursor = [] {
+        if (std::exchange(moved, true)) return;
+        At<uint32_t>(running->node, NODE_CURSOR) += static_cast<uint32_t>(cursor_step);
+      };
+      Set({.keep = true});
+      upload.inside = move_cursor;
+      moved = false;
+      const Result game = Run(world, WHO_GAME);
+      moved = false;
+      same = same && game == Run(world, WHO_OURS);
+    }
+  }
+  Expect(same, "keep: a cursor that was moved between two calls empties the ring");
+  // R5: a frame that placed nothing (its first animation is wider than a row, and there is one row) leaves the cursor at
+  // the next frame's start; the soldiers have changed since.
+  same = true;
+  for (uint32_t round = 0; round < 20; ++round) {
+    World world = MakeWorld({.parts = 3000, .animations = 400, .textures = 1, .rows = 1}, &random);
+    world.views.clear();
+    world.uploads = false;
+    world.frames = 6;
+    world.nested_at = ~uint64_t{0};
+    // Every second animation is too wide, so a frame's first part changes between the two kinds.
+    Edit(&world, [&] {
+      for (uint32_t index = 0; index < world.animation_count; index += 2) {
+        At<uint32_t>(world.animations, (ANIMATION_STRIDE * index) + ANIMATION_BONES_AT) = 400;
+      }
+      std::fill_n(ListOf(world), 3, world.parts);
+      At<uint8_t*>(world.parts, 0x70) = world.animations;
+    });
+    world.first_part_changes = true;
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = true});
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same, "keep: a new frame's call gathers again, also when the last frame placed nothing");
+}
+
+// R11: a pack inside the upload over the parts of the open job, while a helper is still inside a write-back.
+void TestNested() {
+  std::mt19937 random(37);
+  bool same = true;
+  uint32_t nested = 0;
+  for (uint32_t round = 0; round < 20; ++round) {
+    World world = MakeWorld({.parts = 6000, .animations = 600, .textures = 2}, &random);
+    if (world.list_count < 5000) continue;
+    ++nested;
+    world.views.clear();
+    world.frames = 1;
+    world.uploads = true;
+    world.fail_at = ~uint64_t{0};
+    world.nested_at = 0;
+    world.nested_first = 0;
+    world.nested_texture = 0;  // the frame's own call is in texture 1
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = round % 2 == 0});
+    slow = {.point = pack_rows::PAUSE_WRITE, .block = static_cast<uint32_t>(round % 4), .microseconds = 5000, .sleeps = true};
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same && nested >= 5, "nested: a call inside the upload waits for the helpers before it writes the same parts");
+}
+
+// Enter and leave: a helper that read `open` just before main shut the job. It has shown its flag by then, so main waits for it: the
+// first steps of the next call (block numbers from 0 again, `stopped` still set) never meet a helper of this one.
+void TestLateHelper() {
+  std::mt19937 random(41);
+  World world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  while (world.list_count < 3000) world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  const Call all = {.first = 0, .end = world.list_count};
+  const Result game = RunCall(world, all, WHO_GAME);
+  static std::atomic<bool> entered;
+  static std::atomic<bool> main_out;
+  bool same = true;
+  for (uint32_t round = 0; round < 20; ++round) {
+    Set({});
+    entered.store(false);
+    main_out.store(false);
+    at_piece = [](pack_rows::PausePoint point, uint32_t /*index*/) {
+      if (point == pack_rows::PAUSE_ENTER && !entered.exchange(true)) {
+        for (const uint64_t end = GetTickCount64() + 40; !main_out.load() && GetTickCount64() < end;) _mm_pause();
+      } else if (point == pack_rows::PAUSE_PLACE) {
+        for (const uint64_t end = GetTickCount64() + 200; !entered.load() && GetTickCount64() < end;) _mm_pause();
+      }
+    };
+    same = same && game == RunCall(world, all, WHO_OURS) && entered.load();
+    pack_rows::job.next_write.store(0);
+    DWORD old = 0;
+    VirtualProtect(arena, heap_at, PAGE_NOACCESS, &old);
+    main_out.store(true);
+    Sleep(5);
+    VirtualProtect(arena, heap_at, PAGE_READWRITE, &old);
+  }
+  Expect(same, "late helper: main waits for a helper that has read the open job");
+}
+
 // The code the row rests on: each range, the push's record copy and the loop's top.
 void TestCode(const LoaderApi& api) {
   const Site& push = SITES[LABEL_STLF_34F37F6];
@@ -1054,8 +1229,11 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   const Plugin plugin = LoadPlugin(dll_path);
   if (plugin.init == nullptr) return failures + 1;
   log_lines.clear();
-  Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0 && !LineWith("pack rows"),
-         "DLL: init puts the hook in without a line of the row");
+  Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0
+             && LineWith("pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs") == off
+             && LineWith("pack rows") == off,
+         "DLL: init puts the hook in; the row says something only when it is off");
+  log_lines.clear();
   DeleteFileW(ini_path.c_str());
   const auto* push = reinterpret_cast<const uint8_t*>(uintptr_t{SITES[LABEL_STLF_34F37F6].address});
   Expect((*push == 0xe8) == (variant != L"plain"), "DLL: the game code row's call is in the push, but with its key 0");
@@ -1194,6 +1372,9 @@ int wmain(int argc, wchar_t** argv) {
   TestCheckMode();
   TestUnreached();
   TestLeaves();
+  TestKeep();
+  TestNested();
+  TestLateHelper();
   TestLend();
   TestRing(40);
   TestRandom(rounds, 1222);
