@@ -220,17 +220,28 @@ static Result CompareHits(const View& view, const terrain::FrameOutput& output, 
   return Hits(bake, constants, join);
 }
 
-// How much of `expected` bytes came back since `before` was measured. The driver takes its time.
+// How much of `expected` bytes came back within a second since `before` was measured. What comes later counts as not given back, but
+// is told: it is the driver's delay then, no leak.
 static double GivenBack(uint64_t before, double expected) {
-  double share = 0.;
-  for (int tries = 0; tries < 100 && share < 0.9; ++tries) {
-    WaitForCard();
-    context->Flush();
-    share = (static_cast<double>(before) - static_cast<double>(UsedMemory())) / expected;
-    if (share < 0.9) Sleep(10);
+  const auto start = std::chrono::steady_clock::now();
+  const auto milliseconds = [&]() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+  const auto measure = [&](double limit) {
+    double share = 0.;
+    do {
+      WaitForCard();
+      context->Flush();
+      share = (static_cast<double>(before) - static_cast<double>(UsedMemory())) / expected;
+      if (share < 0.9) Sleep(10);
+    } while (share < 0.9 && milliseconds() < limit);
+    return share;
+  };
+  const double in_time = measure(1000.);
+  std::printf("  %.0f MiB before, %.2f of the levels' %.0f MiB came back in %.0f ms\n", static_cast<double>(before) / 1048576., in_time, expected / 1048576., milliseconds());
+  if (in_time < 0.9) {
+    const double late = measure(6000.);
+    std::printf("  late: %.2f after %.0f ms\n", late, milliseconds());
   }
-  std::printf("  %.0f MiB before, %.2f of the levels' %.0f MiB came back\n", static_cast<double>(before) / 1048576., share, expected / 1048576.);
-  return share;
+  return in_time;
 }
 
 static size_t LogLines(std::string_view text) {
