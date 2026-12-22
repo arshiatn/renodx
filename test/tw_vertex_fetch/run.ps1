@@ -6,7 +6,7 @@
 # -Step build: the exe alone (through the build queue), run: what is built. -Parts bytes: no card at all.
 # After the run the system's log must hold no reset of the card since its start; each list has 2 minutes.
 param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Shaders = '', [string]$Scene = '', [string]$Draws = '', [string]$OutDir = '',
-      [string]$Parts = 'bytes,out,real,pictures,recorded,back,ring,way,faults', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
+      [string]$Parts = 'bytes,out,old,real,pictures,recorded,back,ring,way,faults', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
