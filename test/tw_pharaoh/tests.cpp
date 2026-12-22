@@ -30,6 +30,11 @@
 //    Install changes those 6 bytes alone, its jump reaches the stub, the stub's slot holds a trampoline of the game's
 //    comiss, its jb to the sprite path and a jump back after the jb; the slider's scale lands in the stub; Uninstall puts
 //    the bytes back. CONTROL: the comiss made a ucomiss: the pattern finds none in the file, Install patches nothing.
+// 8. Every engine value has one option: no name of the Graphics sliders (addon.cpp) in more_tests.h's rows.
+// 9. VFX and Fire Brightness (vfx_brightness.hpp) on all of its shaders: the game's program and one mad at its place; drawn with
+//    random inputs the game's bits at 1, with nothing at cb7 and with the other slider; at 2 a light exactly twice the game's.
+// 10. Fog Strength (fog_strength.hpp) on all of its shaders: the game's bits at 1; else the opacity x the strength, at most 1, the
+//    fog's own colour kept; CONTROL: values where x the strength alone (the older form) goes past that colour.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -52,7 +57,10 @@
 #include "../tw_device.hpp"
 
 #include "../../src/games/twpharaohdynasties/dead_units.hpp"
+#include "../../src/games/twpharaohdynasties/fog_strength.hpp"
+#include "../../src/games/twpharaohdynasties/more_tests.h"
 #include "../../src/games/twpharaohdynasties/shadow_map.hpp"
+#include "../../src/games/twpharaohdynasties/vfx_brightness.hpp"
 #include "../../src/games/twtroy/rt_outside_view_colour_world_uv_gs.h"
 #include "../../src/games/twwarhammer2/rt_outside_view_world_uv_gs.h"
 
@@ -883,12 +891,15 @@ static void TestEightBones(const std::string& game_folder, const std::string& bu
               error, motion_error, moved, VERTICES, dropped, control_error);
 }
 
+#include "./patched_shaders.hpp"
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf("usage: pharaoh.exe <the game's csos> <the add-on's built csos> [Pharaoh.exe]\n");
     return 2;
   }
   const std::string exe = (argc > 3) ? argv[3] : R"(C:\Program Files (x86)\Steam\steamapps\common\Total War PHARAOH DYNASTIES\Pharaoh.exe)";
+  TestValueOwners();
   TestShadowCascades(exe);
   TestDeadUnits(exe);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
@@ -901,6 +912,8 @@ int main(int argc, char** argv) {
   TestCampaignVegetation(argv[1], argv[2]);
   TestFur(argv[1], argv[2]);
   TestEightBones(argv[1], argv[2]);
+  TestVfxBrightness(argv[1]);
+  TestFogStrength(argv[1]);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }
