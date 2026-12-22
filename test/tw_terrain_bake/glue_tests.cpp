@@ -220,6 +220,45 @@ static Result CompareHits(const View& view, const terrain::FrameOutput& output, 
   return Hits(bake, constants, join);
 }
 
+// Counts the textures that it is told of and that D3D11 has not destroyed yet: their private data goes with them, once nobody holds
+// them, a view or the context neither.
+class Alive final : public IUnknown {
+ public:
+  static inline std::atomic<int> count = 0;
+  static void Watch(const terrain::Bake& bake) {
+    constexpr GUID ALIVE = {0x3b0c6f0e, 0x5f5a, 0x4d0b, {0x8e, 0x11, 0x27, 0x9a, 0x6c, 0x42, 0x10, 0x5d}};
+    const auto watch = [&](ID3D11Resource* resource) {
+      ComPtr<Alive> alive;
+      alive.Attach(new Alive);
+      CHECK_HR(resource->SetPrivateDataInterface(ALIVE, alive.Get()));
+    };
+    for (const auto& sum : bake.sums) watch(sum.Get());
+    for (const auto& view : bake.depth_views) {
+      ComPtr<ID3D11Resource> depth;
+      view->GetResource(depth.GetAddressOf());
+      watch(depth.Get());
+    }
+  }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+    *out = (id == __uuidof(IUnknown) ? this : nullptr);
+    if (*out == nullptr) return E_NOINTERFACE;
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = --references_;
+    if (left == 0) delete this;
+    return left;
+  }
+
+ private:
+  Alive() { ++count; }
+  ~Alive() { --count; }
+  std::atomic<ULONG> references_ = 1;
+};
+
 // How much of `expected` bytes came back within a second since `before` was measured. What comes later counts as not given back, but
 // is told: it is the driver's delay then, no leak.
 static double GivenBack(uint64_t before, double expected) {
@@ -516,6 +555,8 @@ int main(int count, char** arguments) {
   Require(baked_again() && baked_again(), "a baked frame");
   uint32_t generation = output->generation;
   output.reset();
+  Alive::Watch(runtime.bake);
+  const int watched = Alive::count;
   BeforeFree();
   before = UsedMemory();
   terrain::Use(size / 2, true);
@@ -523,6 +564,10 @@ int main(int count, char** arguments) {
   GameFrame(view_a);
   HandOver();
   cell("the new ones are not made in the same frame", runtime.bake.size == 0);
+  WaitForCard();
+  context->Flush();
+  std::printf("  of the %d old textures %d are left\n", watched, Alive::count.load());
+  bar("the old textures are destroyed first", watched == static_cast<int>(terrain::SUMS + terrain::LEVELS) && Alive::count == 0);
   bar("their memory came back first", planted || GivenBack(before, levels_bytes) >= 0.9);
   Present();
   bar("the new size is baked, as a new generation", baked_again() && output->size == size / 2 && output->generation == generation + 1);
