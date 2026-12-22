@@ -8989,6 +8989,8 @@ class RtScene12 {
     ID3D12Resource* hashed_input = nullptr;  // its radiance input, the denoiser's texture (EnsureNrd; CopyNrdInput)
 #endif
   };
+  // Recordings name them by their place: a new one comes last.
+  std::array<NrdSignal*, 6> NrdSignals() { return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_}; }
   static constexpr uint32_t NRD_RELEASE_FRAMES = 120;
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC POSITIONS_VIEW = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
@@ -17629,10 +17631,6 @@ class RtScene12 {
 
   // A snapshot waiting for the bakes in flight (its last try a few requests ago at most): no new bakes meanwhile.
   [[nodiscard]] bool SnapshotWaiting() const { return snapshot_waited_ != 0 && own_value_ < snapshot_waited_ + 8; }
-#if defined(RENODX_NRD)
-  // Recordings name them by their place: a new one comes last.
-  std::array<NrdSignal*, 6> NrdSignals() { return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_}; }
-#endif
 
   // A recorded frame's request (RecordFrames; Trace, Paths, Di): its block and new sets' data, the inputs it read (the vertex
   // texture's rows it copied), its kind's shared outputs and at the last recorded frame its kind's histories, copied on the
