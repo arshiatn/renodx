@@ -1451,6 +1451,7 @@
 - [x] 12-22 11:3x: R-2616: The recorder is finished (recorder_1222 54c96ea08), two blind reviews run. Its take script: smoke + night, day, campaign, about 28 minutes, 71 GB; waits for the merge and ATN's word. Owner: coord.
 - [x] 12-22 11:4x: R-2617: Shogun 2 finished (fix_shogun2_1222 4e0948a49), one fresh review runs; one test control misses its bar, the reviewer judges it.; R-2462: Answered: the campaign crash and the ray trace crash are one run, on quitting, in the game's own exit code; the page dump crash was our own tool, fixed 12-07. Owner: coord.
 - [x] 12-22 11:4x: R-2560: Brief ready (N/reuse_arms), with R-2561, R-2562, R-2564, R-2565: order, base, bars, sizes. NVIDIA's shipped form stays the default. RTXDI's temporal pass ships without a shadow test, so soft edges need their own bar. Starts after the path reuse module's own gates. Owner: coord.
+- [x] 12-22 11:4x: R-2637: Settled without a game start (N/ryse_hair_motion): hair with a solid core writes motion; blended-only hair (23B2E4C5, 577CDDE1, 11AA1B93) does not, the game draws its motion only for its own blur. Brief ready (about 150 lines + one shader), after fix_ryse_1222. One trace in a real fight in the next planned Ryse run.; R-350: Which hair blends: 23B2E4C5, 577CDDE1, 11AA1B93 and the strands 6F5A4333, D30A60D1, F3602399; A538B8A4 does not.; R-2650: Given to the Ryse fix lane. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
