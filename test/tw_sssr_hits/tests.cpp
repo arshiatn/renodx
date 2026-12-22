@@ -26,7 +26,7 @@
 //   At 0.04 (a map's, no exact float): at most 2 x the share of the reflecting pixels a world of 1.04 units a metre has,
 //   + 0.1 %, of the pixels apart and of those to see. CONTROLS that must be seen: SI.units_per_metre 1 and 0 there. T8
 //   (Deep G-Buffers' 0.5 m) and T9 (NVIDIA's sample: a fade over 2 % of the depth; g1_march.cs) beside T0, T4, T5: as good as T0
-//   only with hole AND streak mass at most 1.05 x T0's in every view. T9R: T9's fade at our refined hit, for information.
+//   only with hole AND streak mass at most 1.05 x T0's in every view. T9R: T9's share alone at our refined hit, for information.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>

@@ -72,7 +72,8 @@ float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 d
 // T9, the rule of NVIDIA's sample (RTXPT IntroSample SSRPasses.hlsl, SSRCS; its method, not its text): how far the ray has gone
 // behind the surface where it leaves the texel it hits, as a share of the surface's own depth: full confidence at 0, falling in a
 // straight line to none at 2 %; and rays that come back toward the eye fade out over a tenth of their unit length. No length in
-// metres: the same at every scale. T9R (G1_FORM 10): the same share at our refined hit [OURS, for information]. What the
+// metres: the same at every scale. T9R (G1_FORM 10): the share alone, at our refined hit, without the fade toward the eye [OURS, for
+// information]. What the
 // march rejects (off the screen, beside the start, the sky, back faces) stays AMD's: a thickness without end keeps only that.
 float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 direction_view, float along, float2 screen_size)
 {
@@ -90,7 +91,12 @@ float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 d
 #endif
   const float surface_z = FFX_SSSR_ScreenSpaceToViewSpace(float3(ray.xy, FFX_SSSR_LoadDepth(int2(texel), 0))).z;
   const float ray_z = FFX_SSSR_ScreenSpaceToViewSpace(ray).z;
-  return saturate(1.f - (ray_z - surface_z) / (0.02f * surface_z)) * saturate(10.f * direction_view.z);
+  const float share = saturate(1.f - (ray_z - surface_z) / (0.02f * surface_z));
+#if G1_FORM == 9
+  return share * saturate(10.f * direction_view.z);
+#else
+  return share;
+#endif
 }
 #endif
 
