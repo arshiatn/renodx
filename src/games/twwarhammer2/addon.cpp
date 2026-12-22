@@ -412,6 +412,9 @@ constexpr twattila::rt_scene::LightInstances SPOT_LIGHTS = {.colour = 4, .positi
 // Fog Shadows (InstallFogShadows, rt_fog.hlsli): the fog's in-scattering (shaders/battlefog00, the only one in every trace of
 // the data run, at the render size) with the rays' sun visibility in place of its shadow-map march near the camera, t43.
 using FogRays = RaysShader<0x492B87C7, 43>;
+// The other two in-scattering builds of Shader Model 5.0 (no map in their march): PCF and software shadows; low fog quality and Shadows Off.
+using PcfFogRays = RaysShader<0x16B7CF38, 43>;
+using LowFogRays = RaysShader<0x4E9E0C40, 43>;
 
 // Smoke Shadows' particles (Experimental, off): ATN's 2026-11-14 traces (all 26 of the campaign and the siege) draw the lit
 // particles with vfx vs50_main_instancing 1FC776EF only, indexed indirect (6 indices an instance, a frame-wide GPU-sorted
@@ -683,7 +686,9 @@ void BuildRuntimeData() {
   SpotLightRays::Take(&custom_shaders);
   GoboSpotLightRays::Take(&custom_shaders);
   FogRays::Take(&custom_shaders);
-  FogRays::strength = &shader_injection.fog_strength;
+  PcfFogRays::Take(&custom_shaders);
+  LowFogRays::Take(&custom_shaders);
+  FogRays::strength = PcfFogRays::strength = LowFogRays::strength = &shader_injection.fog_strength;
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own.
@@ -3046,10 +3051,16 @@ bool AttachAddon() {
       GoboSpotLightRays::OnDraw, {.shader_hash = GoboSpotLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   reshade::register_event<reshade::addon_event::destroy_device>(SpotLightRays::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(GoboSpotLightRays::OnDestroyDevice);
-  twattila::rt_scene::InstallFogShadows(std::array<uint32_t, 1>{FogRays::SHADER});
+  twattila::rt_scene::InstallFogShadows(std::array<uint32_t, 3>{FogRays::SHADER, PcfFogRays::SHADER, LowFogRays::SHADER});
   renodx::utils::command_action::Register(
       FogRays::OnDraw, {.shader_hash = FogRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   reshade::register_event<reshade::addon_event::destroy_device>(FogRays::OnDestroyDevice);
+  renodx::utils::command_action::Register(
+      PcfFogRays::OnDraw, {.shader_hash = PcfFogRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  reshade::register_event<reshade::addon_event::destroy_device>(PcfFogRays::OnDestroyDevice);
+  renodx::utils::command_action::Register(
+      LowFogRays::OnDraw, {.shader_hash = LowFogRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  reshade::register_event<reshade::addon_event::destroy_device>(LowFogRays::OnDestroyDevice);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   // The Debug View's Screen-Space AO: before every other sun draw hook (they replace the AO the draw reads). No AO pass hook
   // keeps it here (the game's AO is compute line sweeps).
@@ -3169,6 +3180,8 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(SpotLightRays::OnDraw);
   renodx::utils::command_action::Unregister(GoboSpotLightRays::OnDraw);
   renodx::utils::command_action::Unregister(FogRays::OnDraw);
+  renodx::utils::command_action::Unregister(PcfFogRays::OnDraw);
+  renodx::utils::command_action::Unregister(LowFogRays::OnDraw);
   twattila::sun_replace_maps::Uninstall();
   twwarhammer2::atlas_far_plane::Uninstall();
   twwarhammer2::sun_ambient::Uninstall();
@@ -3182,6 +3195,10 @@ void DetachAddon() {
   GoboSpotLightRays::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(FogRays::OnDestroyDevice);
   FogRays::OnDestroyDevice(nullptr);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(PcfFogRays::OnDestroyDevice);
+  PcfFogRays::OnDestroyDevice(nullptr);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(LowFogRays::OnDestroyDevice);
+  LowFogRays::OnDestroyDevice(nullptr);
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
