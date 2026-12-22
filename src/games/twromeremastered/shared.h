@@ -203,15 +203,14 @@ ShaderInjectData OutputShaderInjection(ShaderInjectData data) {
 
 #include "../../shaders/renodx.hlsl"
 
-// Each gamma a constant of its own, so that On keeps its bits.
+// Each gamma a constant of its own, so that On keeps its bits; one return: with an early one fxc compiles PsychoV's powers
+// differently too.
 float3 EncodeFrame(float3 color) {
-  if (SI.gamma_correction != 0.f) return renodx::color::gamma::EncodeSafe(color, 2.2f);
-  return renodx::color::gamma::EncodeSafe(color, 2.f);
+  return (SI.gamma_correction != 0.f) ? renodx::color::gamma::EncodeSafe(color, 2.2f) : renodx::color::gamma::EncodeSafe(color, 2.f);
 }
 
 float3 DecodeFrame(float3 color) {
-  if (SI.gamma_correction != 0.f) return renodx::color::gamma::DecodeSafe(color, 2.2f);
-  return renodx::color::gamma::DecodeSafe(color, 2.f);
+  return (SI.gamma_correction != 0.f) ? renodx::color::gamma::DecodeSafe(color, 2.2f) : renodx::color::gamma::DecodeSafe(color, 2.f);
 }
 
 #endif
