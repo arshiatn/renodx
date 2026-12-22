@@ -4262,6 +4262,9 @@ void ReflectReservoirTexel(uint2 id) {
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
+#if defined(SHARC)
+    path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));
+#endif
     const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
     if (first_distance < 1e29f) {
       Reservoir candidate;
@@ -4433,6 +4436,11 @@ void ReflectPixel(uint2 id) {
     if (n_dot_l <= 0.f) continue;
     const float weight = mirror ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha) * cap_share;
     lobe += weight;
+#if defined(SHARC)
+    // Its density for the cache's read gate: a mirror's widens no cone, so its ray reads no voxel there (rt_sharc_path.hlsli).
+    path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),
+                            mirror ? 0.f : sqrt(alpha));
+#endif
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.

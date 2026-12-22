@@ -7,9 +7,8 @@
 // (NVIDIA RTX SDKs License; build.ps1 fetches them into build\downloads\sharc at build time: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence). A world hash grid of the light leaving surfaces (voxels
 // sharc_scene_scale's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
-// (rt_sharc_resolve.hlsl) and read where a Light Bounce path meets a surface
-// (rt_sharc_path.hlsli) in place of the helper's own cache (the reflections keep it: their SHaRC variant hung the
-// GPU at 4K). Its buffers sit at u6-u8 (root descriptors). A voxel holds RTX Remix's light: only what came by later bounces,
+// (rt_sharc_resolve.hlsl) and read where a path of the Light Bounce or a
+// reflection's meets a surface (rt_sharc_path.hlsli) in place of the helper's own cache. Its buffers sit at u6-u8 (root descriptors). A voxel holds RTX Remix's light: only what came by later bounces,
 // each hit's own light made fresh at a read [NV: dxvk-remix sharc_integrator_utilities.slangh:231-232, :300-311]
 // (SHARC_WHOLE_LIGHT: all of it).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_

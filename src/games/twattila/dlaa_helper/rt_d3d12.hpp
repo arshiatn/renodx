@@ -246,6 +246,26 @@
 #include "rt_path_sharc_gi_nrd.h"
 #include "rt_path_sharc_gi_nrd_omm.h"
 #endif
+#include "rt_reflect_sharc.h"
+#include "rt_reflect_sharc_omm.h"
+#include "rt_reflect_whole_sharc.h"
+#include "rt_reflect_whole_sharc_omm.h"
+#include "rt_reflect_graze_sharc.h"
+#include "rt_reflect_graze_sharc_omm.h"
+#include "rt_reflect_graze_whole_sharc.h"
+#include "rt_reflect_graze_whole_sharc_omm.h"
+#include "rt_reflect_one_sharc.h"
+#include "rt_reflect_one_sharc_omm.h"
+#include "rt_reflect_one_whole_sharc.h"
+#include "rt_reflect_one_whole_sharc_omm.h"
+#include "rt_reflect_one_graze_sharc.h"
+#include "rt_reflect_one_graze_sharc_omm.h"
+#include "rt_reflect_one_graze_whole_sharc.h"
+#include "rt_reflect_one_graze_whole_sharc_omm.h"
+#include "rt_reflect_reservoir_sharc.h"
+#include "rt_reflect_reservoir_sharc_omm.h"
+#include "rt_reflect_reservoir_graze_sharc.h"
+#include "rt_reflect_reservoir_graze_sharc_omm.h"
 #include "rt_sharc_resolve.h"
 #include "rt_sharc_resolve_omm.h"
 #include "rt_sharc_update.h"
@@ -7063,6 +7083,10 @@ class RtScene12 {
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
         const std::array<float, 3> camera = CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
         constants.sharc_last_camera = sharc_camera_.value_or(camera);
+        // A later request of the frame reads the voxels at the size its first one filled them with.
+        if (sharc_frame_ == frame) {
+          constants.sharc_scene_scale = sharc_fill_.scene_scale;
+        }
         // RENODX_TW_SHARC_NUMBERS=<name>=<number>[,...] (tests: the arms of rt_sharc_bits.h's programs, one build): frames, stale,
         // downscale, flags, bright, cone, radiance over PathConstants' own.
         static const std::map<std::string, float, std::less<>> sharc_numbers = [this] {
@@ -7121,9 +7145,15 @@ class RtScene12 {
         constexpr bool probe_twin = false;
 #endif
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each
-        // sharc_downscale x sharc_downscale) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
-        // SHaRC variant hung the GPU at 4K in the harness (the 5090).
-        bool sharc = sharc_path_pipeline_ && path_traced && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
+        // sharc_downscale x sharc_downscale) and resolve, once a frame, by the frame's first request that asks (sharc_frame_), then the
+        // paths and the reflections read it (their SHaRC variants).
+        bool sharc = sharc_path_pipeline_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0 && !(reflections && test_rows);
+#if defined(RENODX_RECORDER)
+        // A play's reflections only with RENODX_TW_SHARC_REFLECTIONS=1: their variant of October hung the GPU at 4K, so these run by
+        // the climb alone until they passed it.
+        static const bool sharc_reflections = GetEnvironmentVariableW(L"RENODX_TW_SHARC_REFLECTIONS", nullptr, 0) != 0;
+        sharc = sharc && (!reflections || sharc_reflections);
+#endif
         // ReSTIR GI's suspects or a bias correction other than Basic asked (tests; no bias bit: 1 / M, RENODX_TW_REUSE_BIAS=0):
         // the compute paths' and the reuse's REUSE_TESTS builds (not with SHaRC; with SER the same picture).
         const bool reuse_suspects = reuse && path_tests_pipeline_
@@ -7650,7 +7680,7 @@ class RtScene12 {
           ready->readback.Reset();
         }
 #endif
-        if (path_traced && !sharc && sharc_buffers_[0]) {
+        if (!sharc && sharc_buffers_[0] && frame - sharc_frame_ > 1u) {
           for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
             if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
           }
@@ -7697,7 +7727,7 @@ class RtScene12 {
                                     .depth_3 = sharc_depth_3,
                                     .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,
                                     .size = {width, height}};
-            sharc && fill != sharc_fill_) {
+            sharc && sharc_frame_ != frame && fill != sharc_fill_) {
           bool keeps = false;
 #if defined(RENODX_RECORDER)
           // A recording's cache, at its first frame here: kept when it holds what this helper's holds. One without
@@ -8354,10 +8384,30 @@ class RtScene12 {
         }
 #endif
         ProfileStamp(list, slot_index, 2);
+        // The reflections' build that reads SHaRC, made at its first use; without it (said) the own cache's.
+        const auto reflect_build = [&](const ComPtr<ID3D12PipelineState>& own) {
+#if defined(RENODX_SHARC)
+          const auto twin = std::ranges::find(reflect_sharc_twins_, std::addressof(own), &ReflectSharcTwin::own);
+          if (sharc && twin != reflect_sharc_twins_.end()) {
+            if (!std::exchange(twin->tried, true)) {
+              const std::span<const unsigned char> code = (dxr12_ ? twin->code_omm : twin->code);
+              if (!MakePso(code.data(), code.size(), &twin->state)) {
+                twin->state.Reset();
+                slow_report_ += std::format("{}[TW ray tracing] sharc: a build of the reflections failed; they read the helper's own cache.", (slow_report_.empty() ? "" : "\n"));
+              }
+            }
+            if (twin->state) return twin->state.Get();
+          }
+#endif
+          return own.Get();
+        };
+        if (sharc && reflections) {
+          set_light_size(shared.rt_light_size);
+        }
         if (reflect_own && !reflect_made) {
           Mark(list, L"reflection reservoirs");
           const ComPtr<ID3D12PipelineState>& reservoir_pipeline = (graze ? reflect_reservoir_graze_pipeline_ : reflect_reservoir_pipeline_);
-          list->SetPipelineState(reservoir_pipeline.Get());
+          list->SetPipelineState(reflect_build(reservoir_pipeline));
           list->Dispatch(((width + 1) / 2 + 7) / 8, ((height + 1) / 2 + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
           reflect_frame_ = frame;
@@ -8385,8 +8435,11 @@ class RtScene12 {
           const ComPtr<ID3D12PipelineState>& samples_pipeline =
               (whole_pass ? (graze ? reflect_graze_whole_pipeline_ : reflect_whole_pipeline_) : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
           const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
-          list->SetPipelineState(reflect_state.Get());
+          list->SetPipelineState(reflect_build(reflect_state));
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+          if (sharc) {
+            set_light_size(carried_light_size);
+          }
           list->ResourceBarrier(1, &uav_barrier);
           // PATH_REFLECT_WHOLE: the pass wrote its outputs itself, and there is no history a later request could read. An
           // R16_FLOAT occlusion (an add-on with the environment): the filter's twin that stores it.
@@ -19412,6 +19465,28 @@ class RtScene12 {
       {.code = RT_PATH_SHARC_GI_ROWS, .code_omm = RT_PATH_SHARC_GI_ROWS_OMM, .state = &sharc_path_gi_pipeline_},
 #endif
   };
+#if defined(RENODX_SHARC)
+  // The reflections' builds that read SHaRC, by the build each stands for (build.ps1).
+  struct ReflectSharcTwin {
+    std::span<const unsigned char> code;
+    std::span<const unsigned char> code_omm;
+    const ComPtr<ID3D12PipelineState>* own;
+    ComPtr<ID3D12PipelineState> state;
+    bool tried = false;
+  };
+  std::vector<ReflectSharcTwin> reflect_sharc_twins_ = {
+      {.code = RT_REFLECT_SHARC, .code_omm = RT_REFLECT_SHARC_OMM, .own = &reflect_pipeline_},
+      {.code = RT_REFLECT_WHOLE_SHARC, .code_omm = RT_REFLECT_WHOLE_SHARC_OMM, .own = &reflect_whole_pipeline_},
+      {.code = RT_REFLECT_GRAZE_SHARC, .code_omm = RT_REFLECT_GRAZE_SHARC_OMM, .own = &reflect_graze_pipeline_},
+      {.code = RT_REFLECT_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_graze_whole_pipeline_},
+      {.code = RT_REFLECT_ONE_SHARC, .code_omm = RT_REFLECT_ONE_SHARC_OMM, .own = &reflect_one_pipeline_},
+      {.code = RT_REFLECT_ONE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_WHOLE_SHARC_OMM, .own = &reflect_one_whole_pipeline_},
+      {.code = RT_REFLECT_ONE_GRAZE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_SHARC_OMM, .own = &reflect_one_graze_pipeline_},
+      {.code = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_one_graze_whole_pipeline_},
+      {.code = RT_REFLECT_RESERVOIR_SHARC, .code_omm = RT_REFLECT_RESERVOIR_SHARC_OMM, .own = &reflect_reservoir_pipeline_},
+      {.code = RT_REFLECT_RESERVOIR_GRAZE_SHARC, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM, .own = &reflect_reservoir_graze_pipeline_},
+  };
+#endif
   bool rows_failed_ = false;
 #if defined(RENODX_NRD)
   // The paths' builds for NRD's Light Bounce (`path_state`; build.ps1's NRD_HIT_CLAMP ones): each path's hit distance to
