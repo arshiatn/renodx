@@ -652,6 +652,79 @@ int main(int argc, char** argv) {
     std::printf("upscale: DLSS's result in the upscaler's %ux%u target, the game's draw skipped; no result / another size / off: its draw\n",
                 DISPLAY_WIDTH, DISPLAY_HEIGHT);
     dlaa::internal::objects = {};
+
+    // 7. SkipFxaa: with DLSS's picture this frame FXAA's input goes into its target as it is (true: its draw skipped);
+    // CONTROL: no DLSS this frame, the game's anti-aliasing, another size: the game's draw.
+    const auto input = MakeTexture(DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+                                   upscaled.data(), DISPLAY_WIDTH * 8);
+    const auto input_srv = srv(input.Get());
+    const auto fxaa = [&](ID3D11RenderTargetView* target_view) {
+      context->OMSetRenderTargets(1, &target_view, nullptr);
+      context->PSSetShaderResources(0, 1, input_srv.GetAddressOf());
+      const bool skipped = dlaa::SkipFxaa(&upscaler_list);
+      context->ClearState();
+      return skipped;
+    };
+    const auto [fxaa_target, fxaa_view] = make_target(DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    state.evaluated_frame = state.frame;
+    CHECK(!fxaa(fxaa_view.Get()));  // the game's anti-aliasing
+    dlaa::sliders.method = 5.f;
+    CHECK(!fxaa(small_view.Get()));
+    state.evaluated_frame = 0;
+    CHECK(!fxaa(fxaa_view.Get()));
+    CHECK((ReadBack<std::array<uint16_t, 4>>(fxaa_target.Get(), DISPLAY_WIDTH, DISPLAY_HEIGHT)[5][0] == grey));
+    state.evaluated_frame = state.frame;
+    CHECK(fxaa(fxaa_view.Get()));
+    CHECK((ReadBack<std::array<uint16_t, 4>>(fxaa_target.Get(), DISPLAY_WIDTH, DISPLAY_HEIGHT) == upscaled));
+    std::printf("FXAA after DLSS: its input copied, not drawn; else the game's draw\n");
+
+    // 8. The contact shadows with the game's anti-aliasing: the tone mapper's draw gives the size the main camera is told by,
+    // unjittered; CONTROL: the contact shadows off too: no size, no camera.
+    const auto tone_mapped = [&](bool contact) {
+      state.display = {};
+      state.camera = {};
+      state.jitter = {};
+      dlaa::sliders.method = 0.f;
+      dlaa::contact = contact;
+      auto* target_view = fxaa_view.Get();
+      context->OMSetRenderTargets(1, &target_view, nullptr);
+      dlaa::OnToneMapped(&upscaler_list);
+      context->ClearState();
+      Camera camera_upload = BATTLE;
+      Upload(camera_buffer.Get(), &camera_upload);
+      dlaa::internal::Camera seen;
+      return std::pair{dlaa::MainCamera(&seen), camera_upload == BATTLE};
+    };
+    CHECK((tone_mapped(true) == std::pair{true, true}));
+    CHECK((tone_mapped(false) == std::pair{false, true}));
+    dlaa::contact = false;
+    std::printf("contact shadows with the game's anti-aliasing: the main camera told, not jittered\n");
+
+    // 9. The texture LOD bias: at 100% -1 (NVIDIA: log2(render / display) - 1), at 2 / 3 log2(2 / 3) - 1, none on a frame
+    // without DLSS; off after the tone mapper (the UI).
+    {
+      TestQueue queue;
+      queue.list = &upscaler_list;
+      const auto bias = [&](bool evaluated, bool below) {
+        dlaa::sliders.method = 5.f;
+        dlaa::sliders.texture_lod_bias = 2.f;
+        state.display = (below ? std::array<UINT, 2>{RENDER_WIDTH, RENDER_HEIGHT} : std::array<UINT, 2>{DISPLAY_WIDTH, DISPLAY_HEIGHT});
+        state.upscaler = {DISPLAY_WIDTH, DISPLAY_HEIGHT};
+        state.evaluated_frame = (evaluated ? state.frame : 0u);
+        state.upscaled_frame = (evaluated && below ? state.frame : 0u);
+        dlaa::internal::OnPresent(&queue, nullptr, nullptr, nullptr, 0, nullptr);
+        return twattila::texture_lod_bias::Bias();
+      };
+      const float at_full = bias(true, false);
+      const uint64_t view_at_full = dlaa::internal::lod_bias_view.load();
+      const float at_two_thirds = bias(true, true);
+      const float without = bias(false, false);
+      std::printf("texture LOD bias: %.4f at 100%%, %.4f at 2/3, %.4f without DLSS\n", at_full, at_two_thirds, without);
+      CHECK(at_full == -1.f);
+      CHECK(view_at_full == ((static_cast<uint64_t>(DISPLAY_WIDTH) << 32u) | DISPLAY_HEIGHT));
+      CHECK(std::abs(at_two_thirds - (std::log2(2.f / 3.f) - 1.f)) < 1e-4f);
+      CHECK(without == 0.f && !dlaa::internal::tone_mapped.load());
+    }
   }
 
   std::printf("%s (%d failures)\n", (failures == 0 ? "PASS" : "FAIL"), failures);
