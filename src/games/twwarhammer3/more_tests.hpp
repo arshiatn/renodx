@@ -16,7 +16,7 @@
 // from the game's value, so Game's writes nothing (Find lands on each flag's byte, the address its readers compare: find_emu.py
 // against the census's readers). Not here: its preferences (read at start; their value is at + 0x60, where Find doesn't land),
 // flags the game's own options set (gfx_cloth_simulation's enable_cloth_sim), and the tree tests whose effect is unknown.
-namespace more_tests {
+namespace twwarhammer3::more_tests {
 
 inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
   using twattila::engine_tests::GRASS;
@@ -108,4 +108,4 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
   };
 }
 
-}  // namespace more_tests
+}  // namespace twwarhammer3::more_tests

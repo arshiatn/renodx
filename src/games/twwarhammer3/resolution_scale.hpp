@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -197,6 +198,10 @@ inline bool Drive(float wanted) {
   if (!has_kept) {
     has_kept = true;
     kept = *value;
+    // The last session ended with our scale in the game's file (a crash, a preference it could not put back): the game's own is the key's.
+    if (float saved = 0.f; std::abs(*value - wanted) < 0.001f && reshade::get_config_value(nullptr, CONFIG_SECTION, CONFIG_KEY, saved) && saved > 0.f && saved <= 1.f) {
+      kept = saved;
+    }
     reshade::set_config_value(nullptr, CONFIG_SECTION, CONFIG_KEY, kept);
     renodx::utils::log::i(std::format("[Warhammer III] Resolution Scale: the game's {} kept.", kept));
   }
