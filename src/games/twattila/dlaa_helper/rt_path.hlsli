@@ -2635,15 +2635,15 @@ void PathTraceTexel(uint2 id) {
   // AO's, their plain mean (kept in the bounce for ReuseTexel to add).
   const bool sky_apart = (path_flags & PATH_SKY_APART) != 0u;
   const bool sky_samples = (path_flags & PATH_AMBIENT) != 0u && !sky_apart;
-  // The Own Sky Rays' directions. Under Ray Reconstruction (LIGHTS_RECONSTRUCTED) and under NRD (PATH_NRD, the RR -> NRD
-  // route too): white noise, each ray its own two numbers, new each frame (the paths' non-apart draws,
+  // The Own Sky Rays' directions. Under Ray Reconstruction (LIGHTS_RECONSTRUCTED), under NRD and AMD FSR Ray Regeneration
+  // (PATH_NRD, the RR -> NRD route too): white noise, each ray its own two numbers, new each frame (the paths' non-apart draws,
   // DIM_FIRST_DIRECTION) [NV: DLSS-RR Integration Guide 310.9.16 3.5 p21, "DLSS RR assumes independent samples";
   // NRD-Sample Shared.hlsli:42 USE_BLUE_NOISE_FOR_RADIANCE 0: its radiance white]; R-1819 T4-pre
   // (D:\RenoDX_runs\r1819_1211\t4pre\20261212_064614: PICK Wr, its residual and bias the gradient's within the A / A
-  // floors; ATN 12-12 Q1). Else (the built-in denoiser; FSR Ray Regeneration): the stratified set, radial bands with a
+  // floors; ATN 12-12 Q1) [AMD: FSR Ray Regeneration's guide, denoising.md 5.1.3, recommends white noise and good hash
+  // functions]. Else (the built-in denoiser): the stratified set, radial bands with a
   // white jitter and golden-angle steps, turned by interleaved gradient noise [OURS: O1 (the built-in denoiser), (a) no
-  // official form for our own AO history; REF: Jimenez 2014] [OURS: D-3 (FSR Ray Regeneration), (a) AMD's sampling advice
-  // not read yet (build\downloads\fsr has no noise advice)]. SKY_TURN_GRADIENT (tests, T4's control): the stratified set
+  // official form for our own AO history; REF: Jimenez 2014]. SKY_TURN_GRADIENT (tests, T4's control): the stratified set
   // everywhere.
   const float turn = InterleavedGradientNoise(float2(id));
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
