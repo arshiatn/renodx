@@ -948,7 +948,8 @@ int main(int argc, char** argv) {
     CHECK(open > 1000 * SCENE_AREA && open_mean > 0.95);
     CHECK(beside > 100 * SCENE_AREA && beside_mean < open_mean - 0.03);
 
-    // The same shader on WARP over the depth and constants this GPU had.
+    // The same shader on WARP over the depth and constants this GPU had. It runs in every bridge test; since 12-22 such
+    // work belongs on the graphics card (open: what the check compares with is not changed yet).
     ComPtr<ID3D11Device> warp;
     ComPtr<ID3D11DeviceContext> warp_context;
     REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, warp.GetAddressOf(), nullptr,
