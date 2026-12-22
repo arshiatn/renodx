@@ -712,9 +712,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "DLSS Input (Experimental)",
           .section = section,
-          .tooltip = "Where DLSS and Ray Reconstruction run. Before Tone Mapping: NVIDIA's way.\n"
-                     "After, to compare: with linear colours, or their square root (steadier dark tones\n"
-                     "with presets L and M and Ray Reconstruction).",
+          .tooltip = "Where DLSS runs. Before Tone Mapping: NVIDIA's way.\n"
+                     "Square Root: steadier dark tones with presets L, M and Ray Reconstruction.",
           .labels = {"Before Tone Mapping", "After, Linear", "After, Square Root"},
           .is_visible = dlss,
       });
@@ -1094,8 +1093,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .default_value = 0.f,
             .label = "Path-Traced Torch Light (Experimental)",
             .section = section,
-            .tooltip = "The torches' and fires' direct light from a few sampled rays a pixel where many overlap,\n"
-                       "instead of one ray to each fire. Needs Ray Reconstruction; a little grain where fires crowd.",
+            .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few sampled rays instead of\n"
+                       "one to each fire. A little grain where fires crowd. Needs Ray Reconstruction.",
             .labels = {"Off", "On"},
             .is_enabled = ray_reconstruction,
             .is_visible = more_lights,
