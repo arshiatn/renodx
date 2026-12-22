@@ -371,12 +371,12 @@ inline bool Trace(ID3D11DeviceContext* context) {
     context->CSSetConstantBuffers(0, 1, constants);
     context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
     if (write_guides) {
-      ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()};
+      ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), depth.Get()};
       ID3D11UnorderedAccessView* written[] = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(),
                                               bridge.roughness.uav.Get()};
       context->CSSetShader(state.guides.Get(), nullptr, 0);
-      context->CSSetShaderResources(0, 3, views);
-      context->CSSetUnorderedAccessViews(0, 4, written, nullptr);
+      context->CSSetShaderResources(0, 4, views);
+      context->CSSetUnorderedAccessViews(0, 4, written, nullptr);  // b0: the positions' (PER_BATCH)
       context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
     }
   }
