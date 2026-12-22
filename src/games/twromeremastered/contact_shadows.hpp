@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
@@ -25,7 +26,7 @@
 #include "./dlaa.hpp"
 #include "./ray_tracing.hpp"
 
-// Screen-space shadows (Graphics (Experimental), off; tools\tw\romeremastered\plan_1114.md item 7): Bend Studio's
+// Screen-space shadows (the graphics page, off; tools\tw\romeremastered\plan_1114.md item 7): Bend Studio's
 // screen-space shadows (Apache 2.0, Copyright 2023 Sony Interactive Entertainment; twattila's sss_setup and sss_bend as
 // they are) on the sun. After the shadow mask's resolve (CSMResolvePS, its bindings still set): the march over the
 // scene's depth (dlaa.hpp keeps it, CSMResolve's t1) toward the sun (the frame constants PS b8, c2) with the main camera,
@@ -140,7 +141,7 @@ struct Objects {
 };
 
 struct State {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   Objects objects;  // on the game's device
 };
 static State state;
@@ -275,10 +276,11 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
   // (Auto Thickness has no row; banners and torches are not installed here).
   const twattila::screen_space_shadows::Settings rows_settings = twattila::feature_settings::SssSettings(rows);
   namespace attila_sss = twattila::screen_space_shadows::internal;
-  const bool soft = rows_settings.sun_disk > 0.f
-                    && (objects.penumbra_uav
-                        || attila_sss::MakeTexture(device.Get(), depth_desc.Width, depth_desc.Height, DXGI_FORMAT_R16_FLOAT,
-                                                   &objects.penumbra_uav, &objects.penumbra_srv));
+  if (rows_settings.sun_disk > 0.f && !objects.penumbra_srv) {
+    objects.penumbra_uav.Reset();
+    attila_sss::MakeTexture(device.Get(), depth_desc.Width, depth_desc.Height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra_uav, &objects.penumbra_srv);
+  }
+  const bool soft = rows_settings.sun_disk > 0.f && objects.penumbra_srv;
   const bool softened = soft || rows_settings.softness > 0.f;
   bool steps = screen[0] > depth_desc.Width && screen[1] > depth_desc.Height;
   if (steps && (objects.screen != screen || !objects.screen_depth_uav)) {
@@ -365,7 +367,8 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
     const std::array<ID3D11ShaderResourceView*, 2> bend_inputs = {(steps ? objects.screen_depth_srv.Get() : depth), objects.parameters_srv.Get()};
     const auto& plain = (steps ? objects.bend_steps : objects.bend);
     const auto& extended = (steps ? objects.bend_extended_steps : objects.bend_extended);
-    native->CSSetShader((soft ? extended : plain).Get(), nullptr, 0);
+    const auto& march = (soft ? extended : plain);
+    native->CSSetShader(march.Get(), nullptr, 0);
     native->CSSetUnorderedAccessViews(0, 2, bend_outputs.data(), nullptr);
     native->CSSetShaderResources(0, 2, bend_inputs.data());
     native->CSSetSamplers(0, 1, objects.border.GetAddressOf());
@@ -380,13 +383,15 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
       const std::array<ID3D11UnorderedAccessView*, 2> blur_outputs = {objects.soft_uav.Get(), nullptr};
       const std::array<ID3D11ShaderResourceView*, 4> blur_inputs = {depth, objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr,
                                                                     objects.parameters_srv.Get()};
-      native->CSSetShader((soft ? objects.soft : objects.blur).Get(), nullptr, 0);
+      const auto& smooth = (soft ? objects.soft : objects.blur);
+      native->CSSetShader(smooth.Get(), nullptr, 0);
       native->CSSetUnorderedAccessViews(0, 2, blur_outputs.data(), nullptr);
       native->CSSetShaderResources(0, 4, blur_inputs.data());
       native->Dispatch((depth_desc.Width + 7) / 8, (depth_desc.Height + 7) / 8, 1);
     }
   }
-  ray_tracing::internal::DrawMultiply(native, mask, (softened ? objects.soft_srv : objects.occlusion_srv).Get(), true);
+  const auto& occlusion = (softened ? objects.soft_srv : objects.occlusion_srv);
+  ray_tracing::internal::DrawMultiply(native, mask, occlusion.Get(), true);
   objects.drawn_frame = camera.frame;
   objects.softened = softened;
 }
@@ -421,8 +426,8 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
   }
   {
     const talesofarise::dlss::ContextStateScope scope(native, objects.private_state.Get());
-    const std::array<ID3D11ShaderResourceView*, 2> views = {(objects.softened ? objects.soft_srv : objects.occlusion_srv).Get(),
-                                                            objects.parameters_srv.Get()};
+    const auto& occlusion = (objects.softened ? objects.soft_srv : objects.occlusion_srv);
+    const std::array<ID3D11ShaderResourceView*, 2> views = {occlusion.Get(), objects.parameters_srv.Get()};
     native->CSSetShader(objects.debug.Get(), nullptr, 0);
     native->CSSetUnorderedAccessViews(0, 1, objects.debug_uav.GetAddressOf(), nullptr);
     native->CSSetShaderResources(0, 2, views.data());

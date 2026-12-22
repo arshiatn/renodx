@@ -21,6 +21,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -120,8 +121,6 @@ void ApplyResetPreset() {
       {"purity_scale", 1.f},
       {"cone_response_exponent", 1.f},
       {"hue_shift", 1.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
 
       // PsychoV31
       {"v31_exposure", 1.f},
@@ -154,14 +153,8 @@ void ApplyResetPreset() {
       {"distortion", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 1.f},
-      // {"chromaticaberration", 1.f},
-      // {"sharpening", 1.f},
-      // {"some_indicators", 1.f},
 
       // The graphics page has its own Reset (graphics_page.hpp), as Attila's.
-      // {"vfx_fire_brightness", 1.f},
-      // {"vfx_base_brightness", 1.f},
-      // {"sky_deband", 2.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
   renodx::utils::settings::UpdateSettings(V35_GAME_RESPONSE);
@@ -180,8 +173,6 @@ void ApplyPsychoRecommended() {
       {"purity_scale", 1.f},
       {"cone_response_exponent", 1.f},
       {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
 
       {"bloom", 0.05f},
       {"lensflare", 1.f},
@@ -215,7 +206,7 @@ struct Pass {
   D3D11_TEXTURE2D_DESC source_desc = {};
 };
 
-std::mutex mutex;
+std::shared_mutex mutex;
 Pass pass;
 std::atomic<bool> logged_copy = false;
 std::atomic<bool> logged_failure = false;
@@ -867,21 +858,7 @@ void BuildRuntimeData() {
         .tooltip = "Maximum brightness output in nits.",
         .min = 400.f,
         .max = 10000.f,
-        // .is_enabled = IsHDRMode,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "whiteclip",
-    //     .binding = &shader_injection.whiteclip,
-    //     .default_value = 1.f,
-    //     .label = "Clip",
-    //     .section = "Peak",
-    //     .tooltip = "Raise to increase clipping in highlights.",
-    //     .min = 0.1f,
-    //     .max = 2.f,
-    //     .format = "%.2f",
-    // },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "diffuse_white_nits",
@@ -892,9 +869,6 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of the scene/game.",
         .min = 1.f,
         .max = 500.f,
-        // .is_enabled = IsHDRMode,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "graphics_white_nits",
@@ -905,9 +879,6 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of UI and HUD in nits.",
         .min = 1.f,
         .max = 500.f,
-        // .is_enabled = IsHDRMode,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "tonemapper",
@@ -968,57 +939,7 @@ void BuildRuntimeData() {
           renodx::utils::settings::UpdateSettings({{"SwapChainEncoding", 2.f}});
         },
     },
-    // Extra //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "dof",
-    //     .binding = &shader_injection.dof,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Depth of Field",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle depth of field effect.",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "uvdistort",
-    //     .binding = &shader_injection.uvdistort,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Lens Distortion",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle lens distortion on color.",
-    // },
-
-    // new renodx::utils::settings::Setting{
-    //     .key = "lut",
-    //     .binding = &shader_injection.lut,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "LUT (Debug)",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle color grading via LUT.",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "ui",
-    //     .binding = &shader_injection.ui,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "UI (Debug)",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle UI elements, enough for screenshot in pause menu.",
-    // },
-
-    // FPS Limit //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "fps_limit",
-    //     .binding = &renodx::utils::swapchain::fps_limit,
-    //     .default_value = 0.f,
-    //     .can_reset = true,
-    //     .label = "Value",
-    //     .section = "FPS Limit",
-    //     .min = 0.f,
-    //     .max = 240.f,
-    // },
-      new renodx::utils::settings::Setting{
+    new renodx::utils::settings::Setting{
         .key = "exposure",
         .binding = &shader_injection.exposure,
         .value_type = renodx::utils::settings::SettingValueType::FLOAT,
@@ -1070,19 +991,6 @@ void BuildRuntimeData() {
         .is_enabled = IsPsychoMode,
         .is_visible = IsPsychoMode,
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "flare",
-    //     .binding = &shader_injection.flare,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.0f,
-    //     .label = "Flare",
-    //     .section = "Psycho V30",
-    //     .min = 0.00f,
-    //     .max = 2.00f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsPsychoMode,
-    //     .is_visible = IsPsychoMode,
-    // },
     new renodx::utils::settings::Setting{
         .key = "purity_scale",
         .binding = &shader_injection.saturation,
@@ -1123,36 +1031,6 @@ void BuildRuntimeData() {
         .is_enabled = IsPsychoMode,
         .is_visible = IsPsychoMode,
     },
-    // ONLY FOR DEBUG. ADD AGAIN IF MID GREY IS WRONG
-    // new renodx::utils::settings::Setting{
-    //     .key = "current_adaptive_state_bt709",
-    //     .binding = &shader_injection.current_adaptive_state_bt709,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.18f,
-    //     .label = "current_adaptive_state_bt709",
-    //     .section = "Psycho V30",
-    //     .min = 0.00f,
-    //     .max = 1.00f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsPsychoMode,
-    //     .is_visible = IsPsychoMode,
-    // },
-
-    // new renodx::utils::settings::Setting{
-    //     .key = "current_background_state_bt709",
-    //     .binding = &shader_injection.current_background_state_bt709,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.18f,
-    //     .label = "current_background_state_bt709",
-    //     .section = "Psycho V30",
-    //     .min = 0.00f,
-    //     .max = 1.00f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsPsychoMode,
-    //     .is_visible = IsPsychoMode,
-    // },
-
-
     // User Grading (HDR Extended) //////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "exposure_tpm",
@@ -1219,9 +1097,6 @@ void BuildRuntimeData() {
         .is_enabled = IsExtendedMode,
         .is_visible = IsExtendedMode,
     },
-
-
-    ///EXTRA-----////
 
     // PsychoV31 ///////////////////////////////////////////////////////////////////////////////////
     v31_slider("v31_exposure", &shader_injection.v31_exposure, "Exposure", ""),
@@ -1335,10 +1210,6 @@ void BuildRuntimeData() {
         .label = "Distortion",
         .section = "Extra",
         .tooltip = "Multiplier on distortion. Needs in-game setting on.",
-        // .tooltip = "Multiplier on distortion. YOU NEED TO CHOOSE PRESET ULTRA\n"
-        //            "THEN YOUR OWN CUSTOME SETTINGS for the hidden distortion\n"
-        //            "to get turned on. \n"
-        //            "It was probably hidden because it is not getting used anymore!",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -1373,47 +1244,6 @@ void BuildRuntimeData() {
         .is_enabled = [] { return IsHDRMode() && shader_injection.video_autohdr > 0.f; },
         .is_visible = IsAdvancedSettings,
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "chromaticaberration",
-    //     .binding = &shader_injection.chromaticaberration,
-    //     .default_value = 1.f,
-    //     .label = "Chromatic aberration",
-    //     .section = "Extra",
-    //     .tooltip = "Multiplier on Chromatic aberration. Needs in-game setting on.",
-    //     .min = 0.f,
-    //     .max = 2.f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "sharpening",
-    //     .binding = &shader_injection.sharpening,
-    //     .default_value = 1.f,
-    //     .label = "Sharpening",
-    //     .section = "Extra",
-    //     .tooltip = "Multiplier on Sharpening. Needs in-game setting on.",
-    //     .min = 0.f,
-    //     .max = 2.f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "some_indicators",
-    //     .binding = &shader_injection.someindicators,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Brightness of some Unit/Building Indicator ",
-    //     .section = "Extra",
-    //     .tooltip = "Brightness of selected highlight indicators.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsHDRMode,
-    // },
-
 
     // Modded Auto Exposure (Experimental, off): shaders/autoexposure00_0x6A1D2178 (Feral's auto exposure; off and SDR
     // the game's bytes on WARP, test/tw_romer_auto_exposure).
@@ -1444,286 +1274,6 @@ void BuildRuntimeData() {
         .is_enabled = IsModdedAutoExposureEnabled,
         .is_visible = IsAdvancedSettings,
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_fire_brightness",
-    //     .binding = &shader_injection.vfxfirebrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Brightness boost: torches/burning houses/etc.",
-    //     .section = "Extra (Experimental)",
-    //     .tooltip = "torches/burning houses/etc. Recommmendation is max 10\n"
-    //                "Experimental! Find your sweets spot! ",
-    //     .min = 1.0f,
-    //     .max = 30.0f,
-    //     .format = "%.1f",
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_base_brightness",
-    //     .binding = &shader_injection.vfxbasebrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness boost: All of them!",
-    //     .section = "Extra (Experimental)",
-    //     .tooltip = "Brightness of every single VFX effect. Recommendation: 2.5 for 1000nits, 6 for 2500nits.\n"
-    //                "Probably not usable in desert storms. Experimental! Find your sweets spot! ",
-    //     .min = 1.0f,
-    //     .max = 20.0f,
-    //     .format = "%.1f",
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "sky_deband",
-    //     .binding = &shader_injection.sky_deband,
-    //     .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-    //     .default_value = 2.f,
-    //     .label = "Dithering for sky's 7-bit texture",
-    //     .section = "Extra (Experimental)",
-    //     .tooltip = "Dithering to reduce sky's bandings.\n"
-    //                "Higher levels destroy more sky details while fixing banding.",
-    //     .labels = {"Off", "Low", "Medium", "High"},
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // VFX //////////////////////////////////////////////////////////////////////////////////////
-   
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_blood_splash_brightness",
-    //     .binding = &shader_injection.vfxbloodsplash,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Blood splash",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Bloodsplash brightness. Recommmendation is max 10.",
-    //     .min = 1.0f,
-    //     .max = 30.0f,
-    //     .format = "%.0f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_fog_brightness",
-    //     .binding = &shader_injection.vfxfogbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Storms (Sand/Fog)",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of the fog color applied to particles. Recommmendation is max 1.",
-    //     .min = 0.1f,
-    //     .max = 4.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    //   new renodx::utils::settings::Setting{
-    //     .key = "vfxsnow",
-    //     .binding = &shader_injection.vfxsnow,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Snowflakes",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of snow. Recommmendation is max 5.",
-    //     .min = 0.1f,
-    //     .max = 20.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxrain",
-    //     .binding = &shader_injection.vfxrain,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: rain",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of rain. Recommmendation is max 5.",
-    //     .min = 0.1f,
-    //     .max = 20.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    /////////////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_normal_strength",
-    //     .binding = &shader_injection.vfxnormalstrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Normal Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Particle normal-map strength; 0 is flat.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_shadow_strength",
-    //     .binding = &shader_injection.vfxshadowstrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Shadow Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Received particle shadows; 0 disables them.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_lighting_strength",
-    //     .binding = &shader_injection.vfxlightingstrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Lighting Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Blends between unlit and stock-lit particles.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_specular_brightness",
-    //     .binding = &shader_injection.vfxspecularbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Specular Brightness",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Direct sun specular highlight.",
-    //     .min = 0.0f,
-    //     .max = 4.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_reflection_brightness",
-    //     .binding = &shader_injection.vfxreflectionbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Reflection Brightness",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Environment-cubemap reflection.",
-    //     .min = 0.0f,
-    //     .max = 4.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_soft_particle_strength",
-    //     .binding = &shader_injection.vfxsoftparticlestrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Soft Particle Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Depth-intersection fading; 0 disables it.",
-    //     .min = 0.0f,
-    //     .max = 1.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_opacity",
-    //     .binding = &shader_injection.vfxopacity,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Opacity",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Opacity.",
-    //     .min = 0.0f,
-    //     .max = 1.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_overall_brightness",
-    //     .binding = &shader_injection.vfxoverallbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Overall VFX Brightness",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Overall VFX Brightness.",
-    //     .min = 0.0f,
-    //     .max = 10.0f,
-    //     .format = "%.1f",
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxweather",
-    //     .binding = &shader_injection.vfxweather,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Blood Splash & desert storm & Fog",
-    //     .section = "Extra (Experimental)",
-    //     .tooltip = "Brightness of blood splashes and the camera-following fog used by snowstorms and sandstorms. Recommmendation is max 0.5 in storm/fog.",
-    //     .min = 0.01f,
-    //     .max = 20.0f,
-    //     .format = "%.2f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_fog_amount",
-    //     .binding = &shader_injection.vfxfogamount,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Fog Amount",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Amount of atmospheric fog applied to particles.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxdebugmode",
-    //     .binding = &shader_injection.vfxdebugmode,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.f,
-    //     .label = "Some highlight indicators Brightness",
-    //     .section = "Game specific settings",
-    //     .tooltip = "Some highligh indicators. For nights so you don't blind yourself",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.0f",
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxdebugslice",
-    //     .binding = &shader_injection.vfxdebugslice,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.0f,
-    //     .label = "Some highlight indicators Brightness",
-    //     .section = "Game specific settings",
-    //     .tooltip = "Some highligh indicators. For nights so you don't blind yourself",
-    //     .min = 0.0f,
-    //     .max = 511.0f,
-    //     .format = "%.0f",
-    // }
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "HDR Defaults",
-    //     .group = "preset-line-1",
-    //     .tooltip = "Resets all image tuning to HDR defaults while preserving Peak, Paper White, UI brightness, Settings Mode, and output encoding.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.00f, 1.f, 0.f, 2.f, 1.f, 1.f, 1.f);
-    //     },
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "Recommended: All Conditions",
-    //     .group = "preset-line-1",
-    //     .tooltip = "Balanced recommendation intended to work across all weather and lighting conditions. Display calibration is preserved.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.03f, 0.f, 1.f, 4.f, 2.5f, 0.5f, 3.f);
-    //     },
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "Recommended: Day/Dry/Rain",
-    //     .group = "preset-line-2",
-    //     .tooltip = "Recommendation for daytime scenes and dry weather. Display calibration is preserved.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.03f, 0.f, 1.f, 4.f, 5.f, 2.f, 5.f);
-    //     },
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "Recommended: Night/Snow/Fog",
-    //     .group = "preset-line-2",
-    //     .tooltip = "Recommendation for fog, snow, and nighttime scenes. Display calibration is preserved.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.03f, 0.f, 1.f, 3.f, 2.f, 0.5f, 2.f);
-    //     },
-    // },
   };
   auto v35_rows = twattila::psycho35::Rows(&shader_injection, IsPsychoV35Mode, HUE_CLIP_DEFAULT);
   for (auto* row : v35_rows) {
@@ -1807,13 +1357,9 @@ void ConfigureAddon() {
           .old_format = reshade::api::format::r8g8b8a8_typeless,
           .new_format = reshade::api::format::r16g16b16a16_float,
           .ignore_size = true,
-          // .use_resource_view_cloning = true,  // TODO: needed?
-          // .use_resource_view_hot_swap = true,
-          .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
           .usage_include = reshade::api::resource_usage::render_target,
       });
 
-    // Resource Upgrades
     #if RENODX_MODS_SWAPCHAIN_VERSION == 2
       renodx::mods::swapchain::resource_upgrade_infos.push_back({
     #else
@@ -1822,101 +1368,11 @@ void ConfigureAddon() {
           .old_format = reshade::api::format::r11g11b10_float,
           .new_format = reshade::api::format::r16g16b16a16_float,
           .ignore_size = true,
-          .use_resource_view_cloning = true,  // TODO: needed?
+          .use_resource_view_cloning = true,
           .use_resource_view_hot_swap = true,
-          .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
           .usage_include = reshade::api::resource_usage::render_target,
       });
-          // Resource Upgrades
-    // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-    //   renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    // #else
-    //   renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    // #endif
-    //       .old_format = reshade::api::format::b8g8r8a8_unorm,
-    //       .new_format = reshade::api::format::r16g16b16a16_float,
-    //       .ignore_size = true,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
-    //       .use_resource_view_hot_swap = true,
-    //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-    //       .usage_include = reshade::api::resource_usage::render_target,
-    //   });
 
-    //             // Resource Upgrades
-    // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-    //   renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    // #else
-    //   renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    // #endif
-    //       .old_format = reshade::api::format::r8g8b8a8_unorm,
-    //       .new_format = reshade::api::format::r16g16b16a16_float,
-    //       .ignore_size = true,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
-    //       .use_resource_view_hot_swap = true,
-    //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-    //       .usage_include = reshade::api::resource_usage::render_target,
-    //   });
-
-    //       #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-    //   renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    // #else
-    //   renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    // #endif
-    //       .old_format = reshade::api::format::r8g8b8a8_unorm_srgb,
-    //       .new_format = reshade::api::format::r16g16b16a16_float,
-    //       .ignore_size = true,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
-    //       .use_resource_view_hot_swap = true,
-    //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-    //       .usage_include = reshade::api::resource_usage::render_target,
-    //   });
-
-    //       // Resource Upgrades
-    // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-    //   renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    // #else
-    //   renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    // #endif
-    //       .old_format = reshade::api::format::r8g8b8a8_unorm,
-    //       .new_format = reshade::api::format::r16g16b16a16_float,
-    //       .ignore_size = false,
-    //       .shader_hash = 0x6F09FC39,
-    //       // .use_resource_view_cloning = true,  // TODO: needed?
-    //       .use_resource_view_hot_swap = true,
-    //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-    //       .usage_include = reshade::api::resource_usage::copy_source
-    //   });
-
-
-      
-
-    // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-    //   renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    // #else
-    //   renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    // #endif
-    //       .old_format = reshade::api::format::r8g8b8a8_unorm,
-    //       .new_format = reshade::api::format::r16g16b16a16_float,
-    //       .ignore_size = false,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
-    //       .use_resource_view_hot_swap = true,
-    //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-    //       .usage_include = reshade::api::resource_usage::copy_dest,
-    //   });
-
-    // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-    //   renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    // #else
-    //   renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    // #endif
-    //       .old_format = reshade::api::format::r8g8b8a8_unorm,
-    //       .new_format = reshade::api::format::r16g16b16a16_float,
-    //       .ignore_size = false,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
-    //       .use_resource_view_hot_swap = true,
-    //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-    //       .usage_include = reshade::api::resource_usage::shader_resource,
-    //   });
   // The graphics page (twattila/graphics_page.hpp, Attila's; ATN 2026-11-14): its anti-aliasing rows (feature_settings::AppendAa:
   // DLSS with its preset, frame generation and Reflex; SMAA, CMAA2 and TAA stay hidden), Bend's screen-space shadows, the
   // rays' rows (rt_scene::AppendSettings); this game's own rows go under Ray Tracing Extra Options (graphics_page's

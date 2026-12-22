@@ -7,20 +7,12 @@ struct ShaderInjectData {
   float graphics_white_nits;
   float gamma_correction;  // 1: the frame as gamma 2.2 (the game's), 0: as 2.0 (FRAME_GAMMA)
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (gamma 2.2; Peak, Paper White and UI unused)
-  // float whiteclip;
 
-  // float dof;
   float uvdistort;
   float hdr;
   float bloom;
   float lensflare;
   float vignette;
-  // float godrays;
-  // float filmgrain;
-  // float chromaticaberration;
-  // float sharpening;
-  // float lut;
-  // float ui;
 
   //for ToneMapASS
   float exposure_tpm;
@@ -36,39 +28,6 @@ struct ShaderInjectData {
   float contrast;
   float saturation;
   float cone_response_exponent;
-
-  //TODO: ONLY FOR DEBUG DELETE LATER:
-  // float current_adaptive_state_bt709;
-  // float current_background_state_bt709;
-
-  // HDR (Extended) highlight expansion, 0 = off, 1 = on.
-  // float highlight_expansion;
-  
-  //Fix the shitty 7bit sun texture that gives me bending
-  // float sky_deband;
-
-  //Game specific:
-  // float someindicators;
-
-  // VFX Controls //////////////////////////////////////////////////////////////////////////////////
-  // float vfxrain;
-  // float vfxbloodsplash;
-  // float vfxbasebrightness;
-  // float vfxweather;
-  // float vfxsnow;
-  // float vfxfirebrightness;
-  // float vfxnormalstrength;
-  // float vfxshadowstrength;
-  // float vfxlightingstrength;
-  // float vfxspecularbrightness;
-  // float vfxreflectionbrightness;
-  // float vfxsoftparticlestrength;
-  // float vfxopacity;
-  // float vfxoverallbrightness;
-  // float vfxfogamount;
-  // float vfxfogbrightness;
-  // float vfxdebugslice;
-  // float vfxdebugmode;
 
   float hue_shift;  // PsychoV30 highlight hue shift: 0 none, 1 Test30, 2 full
 
@@ -140,43 +99,8 @@ struct ShaderInjectData {
       SI.saturation, 1.f, 100.f, 1.f, 1.f, 0, SI.cone_response_exponent,       \
       0.18f, 0.18f, 1.f, ((SI.swap_chain_encoding == 2.f) ? 0 : 1), 1.f, 0.f, SI.hue_shift)
 
-
 // FOR VFX AND EXTRA STUFF
 #define HDR                       SI.hdr
-// #define SOMEINDICATORS            SI.someindicators
-// #define VfxBaseBrightness         SI.vfxbasebrightness
-// #define VfxWeatherBrightness      SI.vfxweather
-// #define VfxSnowBrightness         SI.vfxsnow
-// #define VfxBloodSplashBrightness  SI.vfxbloodsplash
-// #define VfxRain                   SI.vfxrain
-
-// #define VfxFireBrightness         SI.vfxfirebrightness
-// #define VfxNormalStrength         SI.vfxnormalstrength
-// #define VfxShadowStrength         SI.vfxshadowstrength
-// #define VfxLightingStrength       SI.vfxlightingstrength
-// #define VfxSpecularBrightness     SI.vfxspecularbrightness
-// #define VfxReflectionBrightness   SI.vfxreflectionbrightness
-// #define VfxSoftParticleStrength   SI.vfxsoftparticlestrength
-// #define VfxOpacity                SI.vfxopacity
-// #define VfxOverallBrightness      SI.vfxoverallbrightness
-// #define VfxFogAmount              SI.vfxfogamount
-// #define VfxFogBrightness          SI.vfxfogbrightness
-// #define VfxDebugDiffuseSlice SI.vfxdebugslice
-// #define VfxDebugDiffuseSliceMode SI.vfxdebugmode
-// #define ExposureMode SI.exposuremode
-// #define VfxOpacity                1.0f
-// #define VfxOverallBrightness      1.0f
-// #define VfxFireBrightness         1.0f
-// #define VfxNormalStrength         1.0f
-// #define VfxShadowStrength         1.0f
-// #define VfxLightingStrength       1.0f
-// #define VfxSpecularBrightness     1.0f
-// #define VfxReflectionBrightness   1.0f
-// #define VfxSoftParticleStrength   1.0f
-// #define VfxFogAmount              1.0f
-// #define VfxFogBrightness          1.0f
-
-
 
 #ifndef __cplusplus
 #if ((__SHADER_TARGET_MAJOR == 5 && __SHADER_TARGET_MINOR >= 1) || __SHADER_TARGET_MAJOR >= 6)

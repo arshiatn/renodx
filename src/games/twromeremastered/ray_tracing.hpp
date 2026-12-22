@@ -27,7 +27,7 @@
 #include "./dlaa.hpp"
 #include "./trace_reads.hpp"
 
-// Ray tracing (Graphics (Experimental), off; tools\tw\romeremastered\plan_1114.md items 6 / 6b): Rome Remastered's scene
+// Ray tracing (the graphics page, off; tools\tw\romeremastered\plan_1114.md items 6 / 6b): Rome Remastered's scene
 // through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe next to the addon, its own D3D12 device with
 // DXR). ATN's 2026-11-14 traces (level A): a depth prepass into the scene's D32 depth (no target, depth written) draws the
 // terrain, buildings, trees and units with the main camera (VS b5), the cascades go into their own D16 atlas. The scene:
@@ -188,6 +188,10 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 
 // The objects on the game's `device` (made again when it changes; Trace, contact_shadows.hpp); false: not available.
 inline bool MakeObjects(ID3D11Device* device) {
+  {
+    const std::shared_lock lock(state.mutex);
+    if (state.objects.device.Get() == device) return !state.objects.failed;
+  }
   const std::unique_lock lock(state.mutex);
   auto& objects = state.objects;
   if (objects.device.Get() == device) return !objects.failed;
@@ -273,6 +277,7 @@ inline void DrawMultiply(ID3D11DeviceContext1* native, ID3D11RenderTargetView* t
   const auto& objects = state.objects;
   if (objects.failed || !objects.multiply) return;
   const talesofarise::dlss::ContextStateScope scope(native, objects.private_state.Get());
+  const auto& blend = (occlusion ? objects.unshadow_red : objects.multiply_red);
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(target_desc.Width), .Height = static_cast<float>(target_desc.Height), .MaxDepth = 1.f};
   native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   native->VSSetShader(objects.full_screen.Get(), nullptr, 0);
@@ -280,7 +285,7 @@ inline void DrawMultiply(ID3D11DeviceContext1* native, ID3D11RenderTargetView* t
   native->PSSetShaderResources(0, 1, &visibility);
   native->RSSetState(objects.no_cull.Get());
   native->RSSetViewports(1, &viewport);
-  native->OMSetBlendState((occlusion ? objects.unshadow_red : objects.multiply_red).Get(), nullptr, 0xFFFFFFFF);
+  native->OMSetBlendState(blend.Get(), nullptr, 0xFFFFFFFF);
   native->OMSetRenderTargets(1, &target, nullptr);
   native->Draw(3, 0);
 }
@@ -309,7 +314,6 @@ inline const twattila::rt_scene::Host HOST = {
 // Before ASSAO's apply or the shadow mask's resolve (PS b8 bound: the frame constants): the sun from them, then this
 // frame's trace (once a frame).
 inline void Trace(reshade::api::command_list* cmd_list) {
-  auto& state = internal::state;
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
   // Traced already this frame (at ASSAO's apply; the shadow mask's resolve asks too).
@@ -331,12 +335,19 @@ inline void Trace(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (!internal::MakeObjects(device.Get())) return;
-  const auto& objects = state.objects;
+  ComPtr<ID3DDeviceContextState> private_state;
+  ComPtr<ID3D11ComputeShader> sun_shader;
+  {
+    const std::shared_lock lock(internal::state.mutex);
+    private_state = internal::state.objects.private_state;
+    sun_shader = internal::state.objects.sun;
+  }
+  if (!private_state || !sun_shader) return;
   auto& bridge = twattila::dlaa_bridge::bridge;
   if (!dlaa::PrepareBridge(device.Get(), depth_desc.Width, depth_desc.Height) || !bridge.rt_sun.uav || !bridge.rt_positions.uav) return;
   {
-    const talesofarise::dlss::ContextStateScope scope(native1.Get(), objects.private_state.Get());
-    native->CSSetShader(objects.sun.Get(), nullptr, 0);
+    const talesofarise::dlss::ContextStateScope scope(native1.Get(), private_state.Get());
+    native->CSSetShader(sun_shader.Get(), nullptr, 0);
     native->CSSetConstantBuffers(0, 1, frame_constants.GetAddressOf());
     native->CSSetUnorderedAccessViews(0, 1, bridge.rt_sun.uav.GetAddressOf(), nullptr);
     native->Dispatch(1, 1, 1);

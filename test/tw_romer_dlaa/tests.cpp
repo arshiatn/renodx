@@ -725,6 +725,71 @@ int main(int argc, char** argv) {
       CHECK(std::abs(at_two_thirds - (std::log2(2.f / 3.f) - 1.f)) < 1e-4f);
       CHECK(without == 0.f && !dlaa::internal::tone_mapped.load());
     }
+
+    // 10. The camera cut's inputs (twattila/camera_cut.hpp decides, test/tw_camera_cut): the tone mapper's draw tests the
+    // main camera's eye and axes against the last evaluated frame's. The axes here are the inverse view's rows, the turn 30
+    // degrees about (1, 1, 1); CONTROL: the view read the other way round (the world's axes in the camera) gives another turn.
+    {
+      dlaa::sliders.method = 5.f;
+      const double cosine = std::cos(30. * std::numbers::pi / 180.);
+      const double sine = std::sin(30. * std::numbers::pi / 180.);
+      const auto turned = [&](const std::array<double, 3>& v) {
+        const double along = (v[0] + v[1] + v[2]) * (1. - cosine) / 3.;
+        const double across = sine / std::sqrt(3.);
+        return std::array<double, 3>{(v[0] * cosine) + (across * (v[2] - v[1])) + along, (v[1] * cosine) + (across * (v[0] - v[2])) + along,
+                                     (v[2] * cosine) + (across * (v[1] - v[0])) + along};
+      };
+      const auto degrees = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+        return std::acos(std::clamp((a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]), -1., 1.)) * 180. / std::numbers::pi;
+      };
+      const auto test = [&](bool turn, double jump) {
+        Matrix camera_to_world = inverse_view;
+        double expected_turn = 0.;
+        for (size_t axis = 0; axis < 3; ++axis) {
+          const std::array<double, 3> before = {inverse_view[axis * 4], inverse_view[(axis * 4) + 1], inverse_view[(axis * 4) + 2]};
+          const auto after = (turn ? turned(before) : before);
+          expected_turn = std::max(expected_turn, degrees(before, after));
+          std::ranges::copy(after, camera_to_world.begin() + static_cast<ptrdiff_t>(axis * 4));
+          state.previous_pose.position[axis] = static_cast<float>(eye[axis]);
+          for (size_t component = 0; component < 3; ++component) state.previous_pose.axes[axis][component] = static_cast<float>(before[component]);
+        }
+        camera_to_world[12] += jump;
+        const Matrix cut_view = Inverse(camera_to_world);
+        const Matrix cut_view_projection = Multiply(cut_view.data(), Rows(BATTLE.data() + 16).data());
+        Camera cut_camera = BATTLE;
+        for (size_t index = 0; index < 16; ++index) {
+          cut_camera[index] = static_cast<float>(cut_view[index]);
+          cut_camera[32 + index] = static_cast<float>(cut_view_projection[index]);
+        }
+        state.display = {DISPLAY_WIDTH, DISPLAY_HEIGHT};
+        state.jitter = {};
+        state.camera = {};
+        state.depth_frame = 0;  // no depth: DLSS itself stays off
+        Upload(camera_buffer.Get(), &cut_camera);
+        CHECK(state.camera.frame == state.frame);
+        state.evaluated_frame = state.frame - 1;
+        state.previous_time = std::chrono::steady_clock::now() - std::chrono::milliseconds(10);
+        state.cut_tracker = {};
+        auto* target_view = fxaa_view.Get();
+        context->OMSetRenderTargets(1, &target_view, nullptr);
+        dlaa::OnToneMapped(&upscaler_list);
+        context->ClearState();
+        const auto& tracker = state.cut_tracker;
+        const double move = tracker.move_rates[0] * tracker.seconds;
+        const double turned_by = tracker.turn_rates[0] * tracker.seconds;
+        std::printf("camera cut: moved %.2f m (%.0f), turned %.2f degrees (%.2f)\n", move, jump, turned_by, expected_turn);
+        CHECK(tracker.seconds > 0.f);
+        CHECK(std::abs(move - jump) < 0.01);
+        CHECK(std::abs(turned_by - expected_turn) < 0.1);
+        return turned_by;
+      };
+      test(false, 1.);
+      test(false, 100.);
+      const double turned_by = test(true, 0.);
+      const std::array<double, 3> world_axis = {1., 0., 0.};
+      CHECK(std::abs(turned_by - degrees(world_axis, turned(world_axis))) > 1.);
+      dlaa::sliders.method = 0.f;
+    }
   }
 
   std::printf("%s (%d failures)\n", (failures == 0 ? "PASS" : "FAIL"), failures);
