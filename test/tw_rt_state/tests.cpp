@@ -1038,8 +1038,10 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     bool columns = table.size() == 9;
     for (const auto& row : table) columns = columns && row.size() == table.front().size();
     const double asked = static_cast<double>(soldiers[1].indices.size() / 3 * 2) / 1.0e6;
-    columns = columns && table.front()[26] == "light_order" && table.front()[27] == "asked_mtriangles" && table.front().back() == "draws_no_set"
-              && table[1][27] == std::format("{:.3f}", asked) && table[1][28] == table[1][27] && table[1].back() == "1" && table[8].back() == "0";
+    // The last eight, the columns before them as they were.
+    const size_t first = columns ? static_cast<size_t>(std::ranges::find(table.front(), "asked_mtriangles") - table.front().begin()) : 0u;
+    columns = columns && first + 8 == table.front().size() && table.front()[26] == "light_order" && table.front().back() == "draws_no_set"
+              && table[1][first] == std::format("{:.3f}", asked) && table[1][first + 1] == table[1][first] && table[1].back() == "1" && table[8].back() == "0";
     expect('m', small_at == 5 && after == 5 && states && lines && columns,
            std::format("small from frame {} on, told {}; the draws without a set right {}, the report's lines {}, the profile's columns {}", small_at, after, states, lines, columns));
   }
