@@ -193,10 +193,6 @@ float3 pragmap(float3 color, float peak, float hueStrength = 0.35f, float blowou
   jzazbz = lerp(jzazbz, bCol, saturate(blowoutStrength));
 
   color = bt709FromJzAzBz(jzazbz);
-#if 1
   color *= renodx::math::DivideSafe(y2, renodx::color::y::from::BT709(color), 1.f);
   return overshootCorrection(color, peak, overshootShoulder);
-#else
-  return color;
-#endif
 }
