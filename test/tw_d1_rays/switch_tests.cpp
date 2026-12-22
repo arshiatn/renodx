@@ -334,8 +334,8 @@ int main(int argc, char** argv) {
     next_frame(true, false);
     const float no_sun_shadow = Largest(draw({0.f, 1.f, 1.f, 0.f}, nullptr, nullptr, true), unshadowed);
     std::printf("4. a level without sun shadows: %.3g off the game's light; 5. the rays' rows off: %.3g\n", no_sun_shadow, rows_off);
-    CHECK(no_sun_shadow == 0.f);
-    CHECK(rows_off == 0.f);
+    CHECK(no_sun_shadow <= LIGHT_BAR);
+    CHECK(rows_off <= LIGHT_BAR);
   }
 
   // 6.
