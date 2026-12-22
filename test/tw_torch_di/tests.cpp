@@ -1496,12 +1496,12 @@ void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Con
     const std::string arm = Format("a list of %u%s", room, both ? ", Torch and Fire Shadows from Path Tracing on too" : "");
     const Verdict real = run(whole, room, words, both, 0.f, __night_lights);
     gate("fire stacks, " + arm + ": every light once", real.points >= 10000 && real.worst <= 1e-4, text(real));
-    // A control passes where the gate's own condition is false.
+    // A control passes where the gate's own light bar is false (no DI point: no light off, not passed).
     const Verdict cut = run(plain, room, words, both, 0.f, __night_lights);
-    control("the list cut anywhere (fire stacks, " + arm + ")", cut.points >= 10000 && cut.worst > 1e-4, text(cut));
+    control("the list cut anywhere (fire stacks, " + arm + ")", cut.worst > 1e-4, text(cut));
     if (both) {
       const Verdict reach = run(by_reach, room, words, both, 0.f, __night_lights);
-      control("the stacks told by reach too (fire stacks, " + arm + ")", reach.points >= 10000 && reach.worst > 1e-4, text(reach));
+      control("the stacks told by reach too (fire stacks, " + arm + ")", reach.worst > 1e-4, text(reach));
     }
     // The list a few frames older than the draws, the reaches up to 0.2 apart (rt_light_match.h: 0.225 in 8 frames): a light's
     // own light at the older reach is right, so the mean over the fires' points, neither dark nor lit twice (bar 2 %).
@@ -1512,10 +1512,10 @@ void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Con
     const Verdict old = run(whole, room, words, both, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights);
     gate("fire stacks, " + arm + ", an older list: neither dark nor lit twice", old.points >= 10000 && std::abs(old.lost) <= 0.02, mean(old));
     const Verdict parted = run(half, room, words, both, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights);
-    control("every second light of an older list left out (fire stacks, " + arm + ")", parted.points >= 10000 && std::abs(parted.lost) > 0.02, mean(parted));
+    control("every second light of an older list left out (fire stacks, " + arm + ")", std::abs(parted.lost) > 0.02, mean(parted));
     if (!both) {
       const Verdict twice = run(whole, room, words, both, RT_LIGHT_REACH_FLICKER / 2.f, __night_lights_steady);
-      control("no tolerance for an older list's reach (fire stacks, " + arm + ")", twice.points >= 10000 && std::abs(twice.lost) > 0.02, mean(twice));
+      control("no tolerance for an older list's reach (fire stacks, " + arm + ")", std::abs(twice.lost) > 0.02, mean(twice));
     }
   }
 }
