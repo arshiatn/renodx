@@ -464,7 +464,13 @@ constexpr uint32_t RT_SCENE_AO_HALF = 128;
 // With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
 // sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
 // reflections request's value, which Coloured Shadows read as "last frame's albedo guide" (R-1994 H1 read MUST-1).
+// Under RT_NRD without RT_RECONSTRUCTED too: NRD's normal and the AO rays' hemisphere are then the G-buffer's (R-2378),
+// to be sent only to a helper that turns a card's normal to the seen side (rt_nrd_normal.hlsli).
 constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
+// NRD's AO reaches as far as NVIDIA's: its hit distance parameters, 3 m + 0.1 of the view depth [NV: NRD-Sample
+// NRDSample.cpp:3758-3759], for the rays and for REBLUR (R-2378). Without it (the older add-ons, and the player's own
+// Ray-Traced AO Range) both take `rt_ambient_range`.
+constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

@@ -88,6 +88,15 @@
 #include "rt_nrd_finish_SUN_VIEW_Z.h"      // dxc -Fh (build.ps1)
 #include "rt_nrd_front_AMBIENT.h"          // dxc -Fh (build.ps1)
 #include "rt_nrd_front_BOUNCE.h"           // dxc -Fh (build.ps1)
+#include "rt_path_nrd.h"                   // dxc -Fh (build.ps1)
+#include "rt_path_nrd_omm.h"               // dxc -Fh (build.ps1)
+#include "rt_path_one_nrd.h"               // dxc -Fh (build.ps1)
+#include "rt_path_one_nrd_omm.h"           // dxc -Fh (build.ps1)
+#include "rt_path_ser_nrd.h"               // dxc -Fh (build.ps1)
+#include "rt_path_ser_one_nrd.h"           // dxc -Fh (build.ps1)
+#include "rt_path_gi_nrd.h"                // dxc -Fh (build.ps1)
+#include "rt_path_gi_nrd_omm.h"            // dxc -Fh (build.ps1)
+#include "rt_path_ser_gi_nrd.h"            // dxc -Fh (build.ps1)
 #include "rt_nrd_front_REFLECT.h"          // dxc -Fh (build.ps1)
 #include "rt_nrd_front_REFLECT_OCCLUSION.h"   // dxc -Fh (build.ps1)
 #include "rt_nrd_front_SUN.h"              // dxc -Fh (build.ps1)
@@ -212,6 +221,11 @@
 #include "rt_path_sharc_one_rows.h"
 #include "rt_path_sharc_gi.h"
 #include "rt_path_sharc_gi_rows.h"
+#if defined(RENODX_NRD)
+#include "rt_path_sharc_nrd.h"
+#include "rt_path_sharc_one_nrd.h"
+#include "rt_path_sharc_gi_nrd.h"
+#endif
 #include "rt_sharc_resolve.h"
 #include "rt_sharc_update.h"
 #include "rt_sharc_update_d3r2.h"
@@ -816,7 +830,7 @@ class RtScene12 {
                                   && options1.Int64ShaderOps;
     // RENODX_TW_NRD_SAMPLER=sun:<arm>,ao:<arm>,bounce:<arm>,reflect:<arm> (read like RENODX_TW_NOISE_SEED): each named
     // site's arm into b5's constants (BindNrdSampler); a site not named keeps its own sampler. The arms: W, M4, M8, M32, G
-    // (AO only: its own), Zs4, Zs8, Zs16, Zs32, PP, PP4, PP8, PP32, TZ, TZ8, TZ32, RS, PPa, RSsz (the Light Bounce only: its
+    // (AO only: the gradient noise, its own until R-2378 took M8's form), Zs4, Zs8, Zs16, Zs32, PP, PP4, PP8, PP32, TZ, TZ8, TZ32, RS, PPa, RSsz (the Light Bounce only: its
     // second draw is the arm's point), and F / PX2: the site's O (sun M4, AO M8, the Light Bounce and the reflections W)
     // with its frame held / a 2 x 2 block sharing its numbers. STZ and TZs (SZ's second pair, design 5.5.2a) since ATN's
     // Q6 (a), 12-17. An unknown name or a site named twice fails the start, so a row never runs another arm than its name.
@@ -1745,49 +1759,8 @@ class RtScene12 {
       path_gi_pipeline_.Reset();
     }
     clusters_ = clusters_ && MakePso(RT_COMPACT, sizeof(RT_COMPACT), &compact_pipeline_);
-    // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders), the general build
-    // the one of one ray a texel and ReSTIR GI's in RTXDI's form, each its state object and its record (PATH_SER_RECORD
-    // apart, in that order).
-    if (dxr12_) {
-      const D3D12_EXPORT_DESC ray_generation = {.Name = L"PathTraceRayGen"};
-      const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
-      const D3D12_RAYTRACING_PIPELINE_CONFIG1 pipeline_config = {.MaxTraceRecursionDepth = 1,
-                                                                 .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS};
-      const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature_.Get()};
-      uint8_t* table = nullptr;
-      path_ser_table_ = Buffer(PATH_SER_RECORD * 3, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-      if (path_ser_table_ && FAILED(path_ser_table_->Map(0, nullptr, reinterpret_cast<void**>(&table)))) table = nullptr;
-      const auto make_ser = [&](const void* code, size_t bytes, ComPtr<ID3D12StateObject>* state, uint64_t record) {
-        const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = code, .BytecodeLength = bytes},
-                                                 .NumExports = 1,
-                                                 .pExports = const_cast<D3D12_EXPORT_DESC*>(&ray_generation)};
-        const std::array<D3D12_STATE_SUBOBJECT, 4> subobjects = {{
-            {.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, .pDesc = &library},
-            {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, .pDesc = &shader_config},
-            {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1, .pDesc = &pipeline_config},
-            {.Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, .pDesc = &global},
-        }};
-        const D3D12_STATE_OBJECT_DESC state_desc = {.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
-                                                    .NumSubobjects = static_cast<UINT>(subobjects.size()),
-                                                    .pSubobjects = subobjects.data()};
-        ComPtr<ID3D12StateObjectProperties> properties;
-        if (table != nullptr && SUCCEEDED(device_->CreateStateObject(&state_desc, IID_PPV_ARGS(state->GetAddressOf())))
-            && SUCCEEDED(state->As(&properties)) && properties->GetShaderIdentifier(L"PathTraceRayGen") != nullptr) {
-          std::memcpy(table + record, properties->GetShaderIdentifier(L"PathTraceRayGen"), D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
-        } else {
-          state->Reset();
-        }
-      };
-      make_ser(RT_PATH_SER, sizeof(RT_PATH_SER), std::addressof(path_ser_), 0);
-      make_ser(RT_PATH_SER_ONE, sizeof(RT_PATH_SER_ONE), std::addressof(path_ser_one_), PATH_SER_RECORD);
-      make_ser(RT_PATH_SER_GI, sizeof(RT_PATH_SER_GI), std::addressof(path_ser_gi_), PATH_SER_RECORD * 2);
-      if (table != nullptr) path_ser_table_->Unmap(0, nullptr);
-      if (!path_ser_) {
-        path_ser_one_.Reset();
-        path_ser_gi_.Reset();
-        path_ser_table_.Reset();
-      }
-    }
+    // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders).
+    if (dxr12_) MakeSerPaths({RT_PATH_SER, RT_PATH_SER_ONE, RT_PATH_SER_GI}, std::addressof(path_ser_));
     if (clusters_ && !MakePso(RT_SWAY, sizeof(RT_SWAY), &sway_pipeline_)) sway_pipeline_.Reset();
 #if defined(RENODX_PATH_PROBE)
     if (!(dxr12_ ? MakePso(RT_PATH_PROBE_OMM, sizeof(RT_PATH_PROBE_OMM), &path_probe_pipeline_)
@@ -1996,7 +1969,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(normals_.Get(), nullptr, &normals_written, Descriptor(NORMALS_WRITTEN));
     WriteNullPathDescriptors();
     status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
-                          std::string(path_ser_ ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
+                          std::string(path_ser_.general ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
                               + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
                                                               : ", no Balanced ReSTIR Light: its reuse builds failed")
 #if defined(RENODX_REGIR) && defined(RENODX_SHARC)
@@ -2811,7 +2784,7 @@ class RtScene12 {
         nvapi("ptlas_scratch", [](RtScene12* scene) { return std::addressof(scene->ptlas_scratch_); }),
         buffer("cache_owners", [](RtScene12* scene) { return std::addressof(scene->cache_owners_); }),
         buffer("vertices_copy", [](RtScene12* scene) { return std::addressof(scene->vertices_); }),
-        buffer("path_ser_table", [](RtScene12* scene) { return std::addressof(scene->path_ser_table_); }),
+        buffer("path_ser_table", [](RtScene12* scene) { return std::addressof(scene->path_ser_.table); }),
     };
   }
 
@@ -5945,7 +5918,7 @@ class RtScene12 {
               {nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_REFLECT_SIGNAL},
               {nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
           }};
-          // R16_UNORM: NVIDIA's for an occlusion signal [NV: NRD-Sample NRDSample.cpp:2961].
+          // R16_UNORM: NVIDIA's for an occlusion signal [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5].
           static constexpr std::array<NrdTexture, 4> OCCLUSION_TEXTURES = {{
               {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_OCCLUSION_VIEW_Z},
               {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_OCCLUSION_NORMAL_ROUGHNESS},
@@ -5993,6 +5966,9 @@ class RtScene12 {
       // Reconstruction's, or with the environment NRD's; without memory for the history too (raw samples: said once, below).
       const bool history_refused = reflections && !rr_sole_denoiser && !(environment && nrd_light) && !EnsureHistory(HISTORY_SPECULAR, frame);
       const bool whole_outputs = reflections && (rr_sole_denoiser || (environment && nrd_light) || history_refused);
+      // NRD's hit distances' constant part in world units, both ends' (0 without NRD: that word is 0 as before).
+      const float units_per_metre = UnitsPerMetre(shared, version);
+      const float nrd_reach = nrd_light ? NRD_HIT_DISTANCE_METRES * units_per_metre : 0.f;
       const std::array<uint32_t, 12> settings = {
           frame,
           ((!reflections && nrd_light) ? TRACE_NRD_BOUNCE : 0u) | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u),
@@ -6002,9 +5978,9 @@ class RtScene12 {
           shared.rt_height,
           0u,
           1u,
+          0u,
+          std::bit_cast<uint32_t>(nrd_reach),  // rt_scene.hlsli ReblurHitDistanceParameters
 #if defined(NOISE_SEED_TERM)
-          0u,
-          0u,
           0u,
           noise_seed_,
 #endif
@@ -6014,6 +5990,8 @@ class RtScene12 {
       bounce[16] = shared.rt_bounce_width;
       bounce[17] = shared.rt_bounce_height;
       bounce[18] = std::max(shared.rt_bounce_scale, 1u);
+      // rt_nrd_front.hlsl bounce_guides: the paths' normals were the guides' (PATH_GUIDES below).
+      bounce[19] = ((uses_paths && guide_normals_ && version >= 8 && shared.rt_guides != 0) ? 1u : 0u);
       list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
 #if defined(NRD_SAMPLER_ARMS)
       BindNrdSampler(list, &slot, frame);
@@ -7426,7 +7404,22 @@ class RtScene12 {
         // With Path Tracing SER (bridge v18) the paths' ray generation shaders.
         // Not with the test rows: their compute twins (SER only regroups the same paths). Nor in the unified mode's GI (no SER
         // twin yet): its compute paths.
-        const bool ser = !unified_gi && !test_rows && (gi_rtxdi ? path_ser_gi_ : path_ser_) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        const SerPaths* ser_paths = std::addressof(path_ser_);
+#if defined(RENODX_NRD)
+        // NRD's Light Bounce takes the paths' NRD builds.
+        const bool nrd_paths = nrd_light && !unified_gi && !test_rows;
+        const auto paths_state = [&](const ComPtr<ID3D12PipelineState>& own) { return nrd_paths ? NrdPaths(own) : own.Get(); };
+        if (nrd_paths && path_ser_.general && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0) {
+          if (!nrd_path_ser_tried_) {
+            nrd_path_ser_tried_ = true;
+            MakeSerPaths({RT_PATH_SER_NRD, RT_PATH_SER_ONE_NRD, RT_PATH_SER_GI_NRD}, std::addressof(nrd_path_ser_));
+          }
+          if (nrd_path_ser_.general) ser_paths = std::addressof(nrd_path_ser_);
+        }
+#else
+        const auto paths_state = [](const ComPtr<ID3D12PipelineState>& own) { return own.Get(); };
+#endif
+        const bool ser = !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
 #if defined(RENODX_PATH_PROBE)
         if (probe_frame) {
 #if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
@@ -7454,22 +7447,22 @@ class RtScene12 {
         } else if (path_traced && sharc) {
           // One ray a texel: its own build, as without SHaRC.
           const ComPtr<ID3D12PipelineState>& one_ray = (gi_rtxdi ? sharc_path_gi_pipeline_ : sharc_path_one_pipeline_);
-          list->SetPipelineState((constants.samples == 1) ? one_ray.Get() : sharc_path_pipeline_.Get());
+          list->SetPipelineState(paths_state((constants.samples == 1) ? one_ray : sharc_path_pipeline_));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced && ser) {
           // One ray a texel: its own build, as the compute paths'.
-          ID3D12StateObject* state = path_ser_.Get();
+          ID3D12StateObject* state = ser_paths->general.Get();
           uint64_t record = 0;
           if (gi_rtxdi) {
-            state = path_ser_gi_.Get();
+            state = ser_paths->gi.Get();
             record = PATH_SER_RECORD * 2;
-          } else if (constants.samples == 1 && path_ser_one_) {
-            state = path_ser_one_.Get();
+          } else if (constants.samples == 1 && ser_paths->one) {
+            state = ser_paths->one.Get();
             record = PATH_SER_RECORD;
           }
           list->SetPipelineState1(state);
           const D3D12_DISPATCH_RAYS_DESC rays = {
-              .RayGenerationShaderRecord = {.StartAddress = path_ser_table_->GetGPUVirtualAddress() + record,
+              .RayGenerationShaderRecord = {.StartAddress = ser_paths->table->GetGPUVirtualAddress() + record,
                                             .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
               .Width = shared.rt_bounce_width,
               .Height = shared.rt_bounce_height,
@@ -7479,7 +7472,7 @@ class RtScene12 {
         } else if (path_traced) {
           // One ray a texel: its own build (the same picture in fewer registers).
           const ComPtr<ID3D12PipelineState>& compute_paths = ((constants.samples == 1 && path_one_pipeline_) ? path_one_pipeline_ : path_pipeline_);
-          list->SetPipelineState(gi_rtxdi ? path_gi_pipeline_.Get() : gi_state(compute_paths.Get()));
+          list->SetPipelineState(unified_gi ? gi_state(compute_paths.Get()) : paths_state(gi_rtxdi ? path_gi_pipeline_ : compute_paths));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
@@ -7920,16 +7913,18 @@ class RtScene12 {
       }
       if (nrd_signal != nullptr) {
         Mark(list, L"NRD REBLUR");
-        // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal the front's (rt_nrd_front.hlsl
-        // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a). DIAGNOSTIC_REBLUR_HISTORY
+        const bool restart = frame == denoisers_reset_frame_ || form_reset;
+        // Its hit distance parameters equal the front's (rt_scene.hlsli ReblurHitDistanceParameters: nrd_reach, 3 m, 0.12 units
+        // on the campaign). A Light Bounce grid of two render pixels or more is NVIDIA's quarter rate. DIAGNOSTIC_REBLUR_HISTORY
         // (lab, R-2322 Y8, untimed): the reflections' without anti-firefly and with the fast history as long as the whole
         // (NRDSettings.h: ">= maxAccumulatedFrameNum disable fast history").
+        nrd::ReblurSettings reblur = NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
+                                                         !reflections && shared.rt_bounce_scale > 1);
 #if defined(DIAGNOSTIC_REBLUR_HISTORY)
-        const nrd::ReblurSettings reblur =
-            reflections ? nrd::ReblurSettings{.maxFastAccumulatedFrameNum = nrd::ReblurSettings{}.maxAccumulatedFrameNum, .enableAntiFirefly = false}
-                        : nrd::ReblurSettings{};
-#else
-        const nrd::ReblurSettings reblur = {};
+        if (reflections) {
+          reblur.maxFastAccumulatedFrameNum = reblur.maxAccumulatedFrameNum;
+          reblur.enableAntiFirefly = false;
+        }
 #endif
         // The grid's motion the front wrote (NRD_BOUNCE_MOTION builds), read through Run (its screen_motion's state).
         const bool grid_motion = (!reflections && nrd_motion != nullptr);
@@ -7940,8 +7935,8 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame,
-                                                  frame == denoisers_reset_frame_ || form_reset, nrd_width, nrd_height, &reblur, nrd_motion);
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, restart,
+                                                  nrd_width, nrd_height, &reblur, nrd_motion);
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &read);
@@ -7959,9 +7954,12 @@ class RtScene12 {
         // stretch the distance with the view depth and with smoothness, to keep a smooth lobe's far hits apart; these rays end
         // at the range, so one distance means the same on every surface. B = 0 is outside :226's "(> 0)": nothing divides by it
         // (Reblur.cpp:334, NRD.hlsli:601).]
-        const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f}};
-        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame,
-                                                      frame == denoisers_reset_frame_ || form_reset, nrd_width, nrd_height, &reblur, nrd_motion);
+        const bool restart = frame == denoisers_reset_frame_ || form_reset;
+        nrd::ReblurSettings reblur =
+            NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
+        reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
+        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, restart,
+                                                      nrd_width, nrd_height, &reblur, nrd_motion);
         if (ran) {
           nrd_occlusion->denoiser->Finish(list, nrd::ResourceType::OUT_SPEC_HITDIST, nullptr, POSITIONS_VIEW, specular_.Get(), DXGI_FORMAT_R16_FLOAT);
         }
@@ -8695,6 +8693,8 @@ class RtScene12 {
   static constexpr uint32_t PATH_SPECULAR_HISTORY = 32;
   static constexpr uint32_t PATH_GUIDES = 64;
   static constexpr uint32_t PATH_SUN_TRACED = 128;
+  static constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128;  // rt_trace.cs_6_5.hlsl, the trace's (the paths' words elsewhere)
+  static constexpr uint32_t PATH_AO_SIGNAL = 256;          // rt_trace.cs_6_5.hlsl, the trace's
   static constexpr uint32_t PATH_LIGHT = 256;
   static constexpr uint32_t PATH_REUSE = 1024;
   static constexpr uint32_t PATH_REUSE_HISTORY = 2048;
@@ -8819,8 +8819,8 @@ class RtScene12 {
   // the frame): at the request frame RENODX_TW_NRD_INPUT_HASH_AT (or every frame: `all`), a lane signal's NRD input
   // (`input`, in UAV state, its `width` x `height` rect) copied to a read-back right before its NRD Run. The sun's is
   // sun_rays_ (the trace's lit share and blocker distance that SIGMA's inputs are made of: under SIGMA the trace leaves
-  // visibility_ alone, Finish writes it), AO's ambient_ (REBLUR's input as it is), the Light Bounce's and the reflections'
-  // NRD's own IN_DIFF / IN_SPEC_RADIANCE_HITDIST after rt_nrd_front. TakeNrdInputHashes says its hash.
+  // visibility_ alone, Finish writes it), the AO's, the Light Bounce's and the reflections' NRD's own IN_DIFF_HITDIST and
+  // IN_DIFF / IN_SPEC_RADIANCE_HITDIST after rt_nrd_front (or the trace). TakeNrdInputHashes says its hash.
   struct NrdInputCopy {
     const char* signal = nullptr;
     uint32_t frame = 0;
@@ -10861,6 +10861,11 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(descriptor));
   }
 
+  // The world's units a metre: 1, on the campaign its scale (version 33's metres_per_unit).
+  static float UnitsPerMetre(const dlaa_bridge::Shared& shared, uint32_t version) {
+    return (version >= 33 && shared.metres_per_unit > 0.f) ? 1.f / shared.metres_per_unit : 1.f;
+  }
+
   // NRD's IN_MV for a denoiser over the render pixels (R-1022): the shared motion texture when the addon wrote this
   // frame's into it before the request (RT_SCENE_TRACE_MOTION); null: none but the camera's. Test switch
   // RENODX_TW_TEST_NRD_CAMERA_MOTION: null always (an A/B's camera-only arm on one build).
@@ -10876,6 +10881,7 @@ class RtScene12 {
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
                  std::span<const NrdTexture> textures, uint32_t frame) {
     signal->used_frame = frame;
+    nrd_clock_.Tick(frame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
     if (signal->denoiser && signal->size == std::array<uint32_t, 2>{width, height}) return true;
     if (signal->failed) return false;
     if (signal->denoiser) {
@@ -10908,7 +10914,8 @@ class RtScene12 {
       if (resource == nullptr) return fail("no memory");
       if (texture.descriptor != 0) Written(resource, texture.format, texture.descriptor);
 #if defined(NRD_INPUT_HASH)
-      if (texture.type == nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST || texture.type == nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST) {
+      if (texture.type == nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST || texture.type == nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST
+          || texture.type == nrd::ResourceType::IN_DIFF_HITDIST) {
         signal->hashed_input = resource;
       }
 #endif
@@ -13692,8 +13699,11 @@ class RtScene12 {
     }
     // Its normal: the G-buffer's where the request carries this frame's guides (RT_SCENE_AO_GUIDES, R-1994 4.2 step 0, not
     // rt_guides: that stays Coloured Shadows' last frame's albedo; t12 bound as the paths bind it), else the depth's (OURS-5).
-    const bool ao_guides = ao_half && guide_normals_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_GUIDES) != 0;
-    if (ao_guides) {
+    // NRD's too, without Ray Reconstruction: IN_NORMAL and the AO rays' hemisphere (rt_nrd_front.hlsl, rt_trace.cs_6_5.hlsl).
+    const bool guides_sent = guide_normals_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_GUIDES) != 0;
+    const bool ao_guides = ao_half && guides_sent;
+    const bool nrd_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == dlaa_bridge::RT_NRD;
+    if (ao_guides || nrd_guides) {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
@@ -13801,8 +13811,9 @@ class RtScene12 {
       static constexpr std::array<NrdTexture, 4> AMBIENT_TEXTURES = {{
           {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_AMBIENT_VIEW_Z},
           {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_AMBIENT_NORMAL_ROUGHNESS},
-          {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, NRD_AMBIENT_SIGNAL},
-          {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, 0},
+          // R16_UNORM: NVIDIA's for an occlusion signal [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5].
+          {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM, NRD_AMBIENT_SIGNAL},
+          {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM, 0},
       }};
       const D3D12_SHADER_BYTECODE sun_finish = (nrd_finish_view_z ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}
                                                                   : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)});
@@ -13848,6 +13859,12 @@ class RtScene12 {
     static const uint32_t grass_blocker_cap =
         (GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u;
     static const bool grass_blocker_nearest = grass_blocker_cap != 0u || GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_NEAREST", nullptr, 0) != 0;
+    // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input. Its reach
+    // (R-2378 N20): the player's own range, or NVIDIA's hit distance parameters where the add-on asks for them
+    // (RT_SCENE_AO_NRD_RANGE; not with a test's range, nor with REBLUR's AO under Ray Reconstruction, which NVIDIA does not run).
+    const bool ao_hit_distance = nrd_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0;
+    const bool ao_nrd_parameters = ao_hit_distance && !reconstructed && ao_test.range <= 0.f && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_NRD_RANGE) != 0;
+    const float units_per_metre = UnitsPerMetre(shared, version);
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
     const std::array<uint32_t, 12> settings = {
         frame,
@@ -13859,7 +13876,7 @@ class RtScene12 {
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
-        std::bit_cast<uint32_t>(std::clamp(ambient_range, 0.1f, AMBIENT_RANGE_MAX)),
+        std::bit_cast<uint32_t>(ao_nrd_parameters ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f, AMBIENT_RANGE_MAX)),
         std::clamp(ambient_rays, 1u, 16u),
         shared.rt_width,
         shared.rt_height,
@@ -14203,7 +14220,10 @@ class RtScene12 {
       PathConstants constants = {.flags = ((last_frame && !ao_denoiser_changed) ? PATH_AMBIENT_HISTORY : 0u) | (((shared.rt_flags & dlaa_bridge::RT_START_PAST) != 0) ? PATH_START_PAST : 0u)
                                           | (lights_kept && last_frame && lights_frame_ + 1 == frame && traced_mode == lights_mode_traced_ ? PATH_LIGHT_HISTORY : 0u)
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
-                                          | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u),
+                                          | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
+                                          // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
+                                          | ((nrd_guides && (ao_hit_distance || !nrd_ambient)) ? PATH_GUIDES : 0u)
+                                          | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u) | (ao_hit_distance ? PATH_AO_SIGNAL : 0u),
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
                                  .lights_in_bounce = (light_ratio ? (3u | ((ratio_parity_ == 0) ? 16u : 0u) | (ratio_kept ? 32u : 0u) | (ratio_bits ? LIGHTS_RATIO_BITS : 0u)) : 0u)};
@@ -14318,8 +14338,12 @@ class RtScene12 {
       unified_primary_frame_ = frame;
     } else {
       Mark(list, L"trace");
-      // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input.
-      list->SetPipelineState(((nrd_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0) ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
+#if defined(RENODX_NRD)
+      if (ao_hit_distance) {
+        nrd_ambient_.denoiser->ToWritten(list);  // the trace writes REBLUR's input (PATH_AO_SIGNAL)
+      }
+#endif
+      list->SetPipelineState((ao_hit_distance ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
       if (profiling_ || ao_half) {
         // The profile's split: the sun's part, then the ambient's (rt_trace's PART_*), timed apart. RT AO at Half Resolution
         // (NVIDIA): the sun's part alone, then its chain in the ambient's place (the profile's ambient time).
@@ -14521,7 +14545,7 @@ class RtScene12 {
       list->ResourceBarrier(1, &to_copy);
       slot->sun_copied = true;
       Mark(list, L"NRD SIGMA");
-      const nrd::SigmaSettings sigma = {.lightDirection = {sun_toward_[0], sun_toward_[1], sun_toward_[2]}};
+      const nrd::SigmaSettings sigma = NrdShadowSettings(nrd_sun_.denoiser->Fps(nrd_clock_), {sun_toward_[0], sun_toward_[1], sun_toward_[2]});
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
@@ -14561,12 +14585,17 @@ class RtScene12 {
       Mark(list, L"NRD REBLUR (AO)");
       // Its hit distance is rt_trace's mean of each ray's min(t, range) / range, a miss 1 (NRD's "normalized hit distance
       // is AO" [NV: NRD.hlsli:55-58; README.md:333-344]), by the same parameters both ends.
-      // [OURS: A = the AO range, a player setting, where the rays end, so a miss is exactly 1 and the AO keeps a world-space
-      // radius; B = 0, C = 1; NRD's default is 3 m + 0.1 viewZ (NRDSettings.h:221-231). B = 0 is outside NRDSettings.h:226's
+      // NVIDIA's (ao_nrd_parameters), or the Ray-Traced AO Range row's own [OURS: A = that range, a player setting, where the rays
+      // end, so a miss is exactly 1 and the AO keeps a world-space radius; B = 0, C = 1. B = 0 is outside NRDSettings.h:226's
       // "(> 0)": nothing divides by it (Reblur.cpp:334, NRD.hlsli:601).]
-      const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = std::clamp(ambient_range, 0.1f, AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f}};
+      nrd::ReblurSettings reblur = NrdOcclusionSettings(nrd_ambient_.denoiser->Fps(nrd_clock_),
+                                                        nrd_ambient_.denoiser->FramesSinceReset(frame, frame == denoisers_reset_frame_), units_per_metre,
+                                                        (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0);
+      if (!ao_nrd_parameters) {
+        reblur.hitDistanceParameters = {.A = std::clamp(ambient_range, 0.1f, AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f};
+      }
 #if defined(NRD_INPUT_HASH)
-      CopyNrdInput(list, "ao", ambient_.Get(), shared.rt_width, shared.rt_height, frame);
+      CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);
 #endif
       nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
                                                    shared.rt_width, shared.rt_height, &reblur, nrd_motion);
@@ -15816,6 +15845,70 @@ class RtScene12 {
       instance.Transform[2][2] = 1.f;
     }
   }
+
+  // Path Tracing SER's state objects (the general build, the one of one ray a texel, ReSTIR GI's in RTXDI's form) and their
+  // records in `table`, PATH_SER_RECORD apart in that order. All null where the general one fails.
+  struct SerPaths {
+    ComPtr<ID3D12StateObject> general;
+    ComPtr<ID3D12StateObject> one;
+    ComPtr<ID3D12StateObject> gi;
+    ComPtr<ID3D12Resource> table;
+  };
+  void MakeSerPaths(const std::array<std::span<const unsigned char>, 3>& codes, SerPaths* paths) {
+    const D3D12_EXPORT_DESC ray_generation = {.Name = L"PathTraceRayGen"};
+    const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
+    const D3D12_RAYTRACING_PIPELINE_CONFIG1 pipeline_config = {.MaxTraceRecursionDepth = 1,
+                                                               .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS};
+    const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature_.Get()};
+    const std::array<ComPtr<ID3D12StateObject>*, 3> states = {&paths->general, &paths->one, &paths->gi};
+    uint8_t* records = nullptr;
+    paths->table = Buffer(PATH_SER_RECORD * states.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!paths->table || FAILED(paths->table->Map(0, nullptr, reinterpret_cast<void**>(&records)))) {
+      paths->table.Reset();
+      return;
+    }
+    for (size_t index = 0; index < states.size(); ++index) {
+      const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = codes[index].data(), .BytecodeLength = codes[index].size()},
+                                               .NumExports = 1,
+                                               .pExports = const_cast<D3D12_EXPORT_DESC*>(&ray_generation)};
+      const std::array<D3D12_STATE_SUBOBJECT, 4> subobjects = {{
+          {.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, .pDesc = &library},
+          {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, .pDesc = &shader_config},
+          {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1, .pDesc = &pipeline_config},
+          {.Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, .pDesc = &global},
+      }};
+      const D3D12_STATE_OBJECT_DESC state_desc = {.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
+                                                  .NumSubobjects = static_cast<UINT>(subobjects.size()),
+                                                  .pSubobjects = subobjects.data()};
+      ComPtr<ID3D12StateObjectProperties> properties;
+      if (SUCCEEDED(device_->CreateStateObject(&state_desc, IID_PPV_ARGS(states[index]->GetAddressOf())))
+          && SUCCEEDED(states[index]->As(&properties)) && properties->GetShaderIdentifier(L"PathTraceRayGen") != nullptr) {
+        std::memcpy(records + (PATH_SER_RECORD * index), properties->GetShaderIdentifier(L"PathTraceRayGen"), D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+      } else {
+        states[index]->Reset();
+      }
+    }
+    paths->table->Unmap(0, nullptr);
+    if (!paths->general) *paths = {};
+  }
+
+#if defined(RENODX_NRD)
+  // `own`'s build for NRD's Light Bounce (nrd_path_twins_), made at its first use; `own` itself where that failed (said).
+  ID3D12PipelineState* NrdPaths(const ComPtr<ID3D12PipelineState>& own) {
+    const auto twin = std::ranges::find(nrd_path_twins_, std::addressof(own), &NrdPathTwin::own);
+    if (twin == nrd_path_twins_.end()) return own.Get();
+    if (!twin->tried) {
+      twin->tried = true;
+      const std::span<const unsigned char> code = (dxr12_ ? twin->code_omm : twin->code);
+      if (!MakePso(code.data(), code.size(), &twin->state)) {
+        twin->state.Reset();
+        slow_report_ += std::format("{}[TW ray tracing] NRD Light Bounce: a build of its paths failed; their hit distances are the mean's.",
+                                    (slow_report_.empty() ? "" : "\n"));
+      }
+    }
+    return (twin->state ? twin->state : own).Get();
+  }
+#endif
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
   // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_); the RECORDER build keeps its
@@ -17810,6 +17903,7 @@ class RtScene12 {
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
   NrdSignal nrd_specular_occlusion_;
+  NrdFrameClock nrd_clock_;  // NRD's history in frames (EnsureNrd ticks it)
   // The front for SIGMA and the AO REBLUR at once (rt_nrd_front_SUN_AMBIENT; R-876), made at its first use.
   ComPtr<ID3D12PipelineState> nrd_front_both_;
   bool nrd_front_both_failed_ = false;
@@ -17984,10 +18078,7 @@ class RtScene12 {
   bool whole_ran_said_ = false;      // the form the first request that asked RT_REFLECTION_WHOLE ran, said (R-2322 Y24 / Y28)
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), ReSTIR GI's in RTXDI's form (GI_RTXDI), their records PATH_SER_RECORD apart.
-  ComPtr<ID3D12StateObject> path_ser_;
-  ComPtr<ID3D12StateObject> path_ser_one_;
-  ComPtr<ID3D12StateObject> path_ser_gi_;
-  ComPtr<ID3D12Resource> path_ser_table_;
+  SerPaths path_ser_;
   static constexpr uint64_t PATH_SER_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
   // SHaRC Radiance Cache (rt_sharc.hlsli; null pipelines: unavailable): the paths' SHaRC variants (the general one and
   // the one of one ray a texel, PATH_ONE_SAMPLE), its update and resolve,
@@ -18272,6 +18363,33 @@ class RtScene12 {
 #endif
   };
   bool rows_failed_ = false;
+#if defined(RENODX_NRD)
+  // The paths' builds for NRD's Light Bounce (NrdPaths; build.ps1's NRD_HIT_CLAMP ones): each path's hit distance to
+  // REBLUR's normalization f before their mean [NV: NRD-Sample TraceOpaque.cs.hlsl:672-680, sandbox 515d0d5; README.md
+  // :333-344]. Builds apart, not a branch: the paths' own, Ray Reconstruction's, keep their code. Under ReSTIR GI too the
+  // distance is the path's own first ray's [NV: RTXDI FullSample GI/FinalShading.hlsl:127-128 hands 0, for which
+  // ShadingHelpers.hlsli:148-149 keeps the traced one]. The test rows' twins and
+  // the unified mode's have none.
+  struct NrdPathTwin {
+    std::span<const unsigned char> code;
+    std::span<const unsigned char> code_omm;
+    const ComPtr<ID3D12PipelineState>* own;
+    ComPtr<ID3D12PipelineState> state;
+    bool tried = false;
+  };
+  std::vector<NrdPathTwin> nrd_path_twins_ = {
+      {.code = RT_PATH_NRD, .code_omm = RT_PATH_NRD_OMM, .own = &path_pipeline_},
+      {.code = RT_PATH_ONE_NRD, .code_omm = RT_PATH_ONE_NRD_OMM, .own = &path_one_pipeline_},
+      {.code = RT_PATH_GI_NRD, .code_omm = RT_PATH_GI_NRD_OMM, .own = &path_gi_pipeline_},
+#if defined(RENODX_SHARC)
+      {.code = RT_PATH_SHARC_NRD, .code_omm = RT_PATH_SHARC_NRD, .own = &sharc_path_pipeline_},
+      {.code = RT_PATH_SHARC_ONE_NRD, .code_omm = RT_PATH_SHARC_ONE_NRD, .own = &sharc_path_one_pipeline_},
+      {.code = RT_PATH_SHARC_GI_NRD, .code_omm = RT_PATH_SHARC_GI_NRD, .own = &sharc_path_gi_pipeline_},
+#endif
+  };
+  SerPaths nrd_path_ser_;  // Path Tracing SER's
+  bool nrd_path_ser_tried_ = false;
+#endif
   // GPU times (but with RENODX_TW_NO_GPU_TIMES): each slot's timestamps (a trace: its start, its TLAS, its trace, its end; paths:
   // their start and end), read when the slot comes round again; the last trace's and paths' phases in milliseconds.
   ComPtr<ID3D12QueryHeap> timestamps_;
