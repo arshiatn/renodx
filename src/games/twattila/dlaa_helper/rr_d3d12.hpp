@@ -425,6 +425,7 @@ class RayReconstruction12 {
     list->ResourceBarrier(barrier_count, barriers.data());
     // The time since the last frame [NV: DLSS Programming Guide 9.4 item 8, optional: "helps in determining the amount to
     // denoise or anti-alias"; RTX Remix rtx_context.cpp:2029 sends it, Streamline's sl.dlss_d has no field for it].
+    // Ray Reconstruction 310.9.16 does not read it: the same picture at 0 to 100 ms (presets Default and F, 12-22).
     // [OURS] at a reset Remix's default, 16 ms (rtx_ray_reconstruction.h:53): the time since then is a menu's or a load's.
     // RENODX_TW_TEST_RR_FRAME_MS (tests): this value every frame, so that equal runs stay equal.
     static const std::optional<float> test_frame_ms = [] {
