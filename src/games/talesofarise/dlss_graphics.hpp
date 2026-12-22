@@ -2145,6 +2145,7 @@ constexpr auto OnLightingDraw = []<DrawCommand Command>(Command& command) -> ren
           .gbuffer_b = views.views[2],
           .gbuffer_c = views.views[3],
           .render_size = {static_cast<UINT>(viewport.Width), static_cast<UINT>(viewport.Height)},
+          .apply_direct = __host_light_bounce_apply_direct,
       };
       context1->PSGetConstantBuffers1(1, 1, inputs.view.buffer.GetAddressOf(), &inputs.view.first, &inputs.view.count);
       ue_effects.bounce_view = talesofarise::ue_light_bounce::Apply(context, inputs, ue_effects.bounce, ue_effects.denoise, nullptr);

@@ -21,6 +21,8 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
   the darker of both.
 - Fixed: seven cut-out materials keep their holes in the in-process rays; after a short memory failure, switching a
   ray-traced effect off and on brings the rays back; the skit resolution option can no longer patch code the game is running.
+- Fixed: with Ray Tracing in the Helper and the NRD denoiser, the bounce light was smoothed twice (soft, slow to follow
+  changes); it is NVIDIA's denoised result alone now.
 - New: **Landscape Texture LOD Bias (Experimental)**, off: the texture LOD bias on the ground textures too, which the game
   samples without it. To check in game: sharper ground at DLSS Performance, no shimmer.
 - Removed: the test row "Sun shadow layers".
