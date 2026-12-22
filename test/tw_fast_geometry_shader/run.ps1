@@ -2,7 +2,7 @@
 # game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso, not in the repository). The exes in tools\tw\testbin\tw_fast_geometry_shader
 # (the maintainer's excluded folder; the mark's file lies beside them): this tree's header, and a copy of it with every fault of $Faults planted, one of them on at a
 # run (Fault("name")): its part has to fail.
-# The run holds a shared ticket of tools/tw's GPU lock (expected: 15 s; stopped at 60 s an exe); -NoLock: the caller holds it. No software drawing: there is no -Warp.
+# The run holds a shared ticket of tools/tw's GPU lock (expected: about 60 s; stopped at 60 s an exe); -NoLock: the caller holds it. No software drawing: there is no -Warp.
 # -Step build: the exes alone (through the build queue), run: what is built. -Parts: only these ("first": one shader with the debug layer, always first).
 param([switch]$NoLock, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 # A fault is one or more changed places; each place is found once.
 $Faults = @(
-  @{ Name = 'mark_never_read'; Parts = 'mark', 'order'; Places = @(, @('  if (lift) {', '  if (lift || Fault("mark_never_read")) {')) },
+  @{ Name = 'mark_never_read'; Parts = 'mark', 'order'; Places = @(, @('  } else if (!same_card) {', '  } else if (!same_card || Fault("mark_never_read")) {')) },
   @{ Name = 'testing_left'; Parts = 'mark', 'order'; Places = @(, @('  if (!alive || mark->lost.load()) return;', '  if (!alive || mark->lost.load() || Fault("testing_left")) return;')) },
   @{ Name = 'open_by_a_stranger'; Parts = , 'order'; Places = @(
       @('    if (!mark->wrote_testing && !mark->refusal_unsaved) return;', '    if (!mark->wrote_testing && !mark->refusal_unsaved && !Fault("open_by_a_stranger")) return;'),
@@ -23,12 +23,17 @@ $Faults = @(
       @('inline void Uninstall() {', "static bool device_ends = false;`ninline void Uninstall() {"),
       # The place as the fault above left it.
       @("Fault(`"open_by_a_stranger`"))) {`n    Uninstall();", "Fault(`"open_by_a_stranger`"))) {`n    device_ends = true;`n    Uninstall();")) },
-  @{ Name = 'check_drawn_before_the_mark'; Parts = , 'check'; Places = @(, @('      if (internal::mark.saved_version.load() < state.round_mark) break;', '      if (internal::mark.saved_version.load() < state.round_mark && !Fault("check_drawn_before_the_mark")) break;')) },
+  @{ Name = 'made_before_the_mark'; Parts = , 'check'; Places = @(, @('      if (internal::mark.saved_version.load() < state.round_mark) break;', '      if (internal::mark.saved_version.load() < state.round_mark && !Fault("made_before_the_mark")) break;')) },
   @{ Name = 'soldiers_before_the_mark'; Parts = , 'order'; Places = @(, @('    if (internal::mark.saved_version.load() < pattern->mark_version) return nullptr;', '    if (internal::mark.saved_version.load() < pattern->mark_version && !Fault("soldiers_before_the_mark")) return nullptr;')) },
   @{ Name = 'flush_on_the_frame_thread'; Parts = 'mark', 'check', 'order'; Places = @(, @('  SubmitThreadpoolWork(mark->worker);', "  if (Fault(`"flush_on_the_frame_thread`")) {`n    WriteMark(mark);`n    return;`n  }`n  SubmitThreadpoolWork(mark->worker);")) },
   @{ Name = 'loss_counted_before_good_only'; Parts = 'mark', 'proven'; Places = @(, @('  if (mark->lost.exchange(true) || !drawing) return;', '  if (mark->lost.exchange(true) || !drawing || (Fault("loss_counted_before_good_only") && !mark->record.good.empty())) return;')) },
-  @{ Name = 'good_for_all'; Parts = , 'proven'; Places = @(, @('        if (!pattern.in_window) continue;', '        if (!pattern.in_window && (!Fault("good_for_all") || pattern.proven || !pattern.shader)) continue;')) },
-  @{ Name = 'first_alone'; Parts = , 'wrong'; Places = @(, @('          if (pixels != check.reference) {', '          if (pixels != check.reference && (state.next == 1 || !Fault("first_alone"))) {')) },
+  @{ Name = 'good_for_all'; Parts = , 'proven'; Places = @(, @('        if (!ready(pattern)) continue;', '        if (!ready(pattern) && (!Fault("good_for_all") || pattern.proven || !pattern.shader) && (!Fault("good_for_late_ones") || pattern.proven || pattern.soldier_frames == 0)) continue;')) },
+  @{ Name = 'good_for_late_ones'; Parts = , 'proven'; Places = @() },  # in the place above
+  @{ Name = 'lifted_for_good'; Parts = , 'mark'; Places = @(, @('  } else if (lift && !record.lifted) {', '  } else if (lift && (!record.lifted || Fault("lifted_for_good"))) {')) },
+  @{ Name = 'refused_at_the_first_hole'; Parts = , 'holes'; Places = @(, @('          if (!state.drawn_again && (pixel ==', '          if (!state.drawn_again && !Fault("refused_at_the_first_hole") && (pixel ==')) },
+  @{ Name = 'not_cleared_a_frame_before'; Parts = , 'holes'; Places = @(, @('      context->ClearRenderTargetView(target.Get(), CLEARED.data());', '      if (!Fault("not_cleared_a_frame_before")) context->ClearRenderTargetView(target.Get(), CLEARED.data());')) },
+  @{ Name = 'parts_not_compared'; Parts = , 'holes'; Places = @(, @('plain[at] != by_nvidia[at]) {', 'plain[at] != by_nvidia[at] && !Fault("parts_not_compared")) {')) },
+  @{ Name = 'first_alone'; Parts = , 'wrong'; Places = @(, @('          if (pixel != check.reference[index]) {', '          if (pixel != check.reference[index] && (state.next == 1 || !Fault("first_alone"))) {')) },
   @{ Name = 'no_query'; Parts = , 'support'; Places = @(, @('status != 0 || !supported) {', '(status != 0 || !supported) && !Fault("no_query")) {')) },
   @{ Name = 'form_claimed'; Parts = , 'form'; Places = @(
       @('  if (state.phase == internal::Phase::STOPPED) return std::format(', '  if (state.phase == internal::Phase::STOPPED && !Fault("form_claimed")) return std::format('),
@@ -38,9 +43,7 @@ $Faults = @(
   @{ Name = 'bindings_left'; Parts = , 'bindings'; Places = @(
       @('      context->GSSetShader(nullptr, nullptr, 0);', '      if (!Fault("bindings_left")) context->GSSetShader(nullptr, nullptr, 0);'),
       @('      context1->SwapDeviceContextState(game_state.Get(), nullptr);', '      if (!Fault("bindings_left")) context1->SwapDeviceContextState(game_state.Get(), nullptr);')) },
-  @{ Name = 'all_in_one_frame'; Parts = , 'time'; Places = @(
-      @('        if (std::chrono::steady_clock::now() - started >= internal::MAKING_TIME) {', '        if (std::chrono::steady_clock::now() - started >= internal::MAKING_TIME && !Fault("all_in_one_frame")) {'),
-      @('constexpr size_t SHADERS_A_FRAME = 4;', "struct ShadersAFrame {`n  operator size_t() const { return Fault(`"all_in_one_frame`") ? 44 : 4; }`n};`nconstexpr ShadersAFrame SHADERS_A_FRAME;")) }
+  @{ Name = 'made_on_the_frame_thread'; Parts = 'check', 'time'; Places = @(, @('D3D11_CREATE_DEVICE_SINGLETHREADED) == 0;', 'D3D11_CREATE_DEVICE_SINGLETHREADED) == 0 && !Fault("made_on_the_frame_thread");')) }
 )
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

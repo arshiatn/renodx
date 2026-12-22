@@ -1,10 +1,20 @@
-# The game's shaders tw_soldier_numbers draws with, into one file (never in the repository): python -I shaders.py <the game's data folder>
-# <its shader dump's cso folder> <out: shaders.bin>. The 8 soldier vertex shaders, and every G-buffer pixel shader of the census (vanilla
-# and TDD, 12-22) whose inputs fit one of them; those the dump lacks are cut from blood.pack (the game hands over the first DXBC of an entry).
-import os, struct, sys, zlib
+# The game's shaders tw_soldier_numbers draws with (never in the repository): python -I shaders.py <the game's data folder>
+# <its shader dump's cso folder> <out folder>. shaders.bin: the 8 soldier vertex shaders, and every pixel shader of the census (12-22) with
+# four or more targets (the G-buffer's) whose inputs fit one of them; those the dump lacks are cut from blood.pack (the game hands over the
+# first DXBC of an entry). shaders_tdd.bin, where the TDD mod's pack stands: its own 8 vertex shaders before the same pixel shaders and the
+# 15 it has of its own (for multisampled targets).
+# Not in either: 1,341 pixel shaders with one or two targets (forward-lit, overlays) fit the vertex shaders too, with 91 patterns of parts
+# more. They are patched (bytes: 873 of 873 in the dump) but not drawn here; NVIDIA's form checks such a pattern before its first use.
+import glob, os, struct, sys, zlib
 
 VERTEX = '''
     5F9CD405 0ECFE74C DAC80ECC C2AA8FDA A691CFF4 372628AB EA1AEB0E 31B66A15
+'''.split()
+TDD_VERTEX = '''
+    DC9FBA4A 76682C60 0D8C2A96 61DED001 25839CC5 FF473BE8 C9F9DBA5 65C0AE28
+'''.split()
+TDD_PIXEL = '''
+    215FFA4C 31F4840E 50EA0BB4 5744428D 62BA6B37 69C07080 8031443A 88ECAF9A 9049D007 99E7C17A A1170369 B8EEA79E D96EA830 E3D1634E FAD05991
 '''.split()
 PIXEL = '''
     015AD59B 02BEF2ED 030FE2FF 04451F97 048A7794 078FE2F8 092FAE7D 0C6FF9DE 0CB448B3 0E00C067 1124A46A 11CD57DD 11EF5BB2 1259BC90 1581D9A8
@@ -44,24 +54,35 @@ def pack_entries(path):
             at, offset = end + 1, offset + size
 
 
+def find(names, code, pack):
+    missing = set(names) - set(code)
+    for blob in pack_entries(pack) if missing else ():
+        at = blob.find(b'DXBC')
+        if at < 0:
+            continue
+        shader = blob[at:at + struct.unpack_from('<I', blob, at + 24)[0]]
+        name = '%08X' % zlib.crc32(shader)
+        if name in missing:
+            code[name] = shader
+    missing -= set(code)
+    if missing:
+        sys.exit('not found: ' + ' '.join(sorted(missing)))
+
+
+def write(path, vertex, pixel, code):
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<I', len(vertex) + len(pixel)))
+        for stage, names in ((0, vertex), (2, pixel)):
+            for name in names:
+                f.write(struct.pack('<2I32s', stage, len(code[name]), name.encode()) + code[name])
+    print(len(vertex), 'vertex shaders,', len(pixel), 'pixel shaders in', path)
+
+
 data, dump, out = sys.argv[1:4]
 have = {name[2:10].upper(): os.path.join(dump, name) for name in os.listdir(dump) if name.endswith('.cso')}
 code = {h: open(have[h], 'rb').read() for h in VERTEX + PIXEL if h in have}
-missing = set(VERTEX + PIXEL) - set(code)
-for blob in pack_entries(os.path.join(data, 'blood.pack')) if missing else ():
-    at = blob.find(b'DXBC')
-    if at < 0:
-        continue
-    shader = blob[at:at + struct.unpack_from('<I', blob, at + 24)[0]]
-    name = '%08X' % zlib.crc32(shader)
-    if name in missing:
-        code[name] = shader
-missing -= set(code)
-if missing:
-    sys.exit('not found: ' + ' '.join(sorted(missing)))
-with open(out, 'wb') as f:
-    f.write(struct.pack('<I', len(VERTEX) + len(PIXEL)))
-    for stage, names in ((0, VERTEX), (2, PIXEL)):
-        for name in names:
-            f.write(struct.pack('<2I32s', stage, len(code[name]), name.encode()) + code[name])
-print(len(VERTEX), 'vertex shaders,', len(PIXEL), 'pixel shaders in', out)
+find(VERTEX + PIXEL, code, os.path.join(data, 'blood.pack'))
+write(os.path.join(out, 'shaders.bin'), VERTEX, PIXEL, code)
+for pack in glob.glob(os.path.join(data, 'tdd_pack1_main*.pack'))[:1]:
+    find(TDD_VERTEX + TDD_PIXEL, code, pack)
+    write(os.path.join(out, 'shaders_tdd.bin'), TDD_VERTEX, PIXEL + TDD_PIXEL, code)

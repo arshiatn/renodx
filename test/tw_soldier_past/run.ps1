@@ -1,9 +1,10 @@
-# The soldiers' last frame on the GPU (tests.cpp): the bars, or the price (-Part price; all: both; or -Quiet for numbers to keep).
+# The soldiers' last frame on the GPU (tests.cpp): the bars, soldiers never seen before (-Part cold), or the price (-Part price; -Quiet: alone on
+# the card, for numbers to keep). About 1 to 2 minutes a part.
 # Needs the recorded scenes (not in the repository): -Data, the folder with scene.bin and code2\places_*.bin.
 # The exe goes to tools\tw\testbin\tw_soldier_past (the maintainer's excluded folder). The GPU run holds a ticket of
 # tools/tw's GPU lock: shared (2 GB of video memory, 1.5 of RAM), with -Quiet an exclusive one. -Step build: the exe alone
 # (through the build queue), run: what is built. RENODX_TW_TEST_DEBUG=1: with D3D11's debug layer.
-param([ValidateSet('bars', 'price', 'all')][string]$Part = 'bars', [switch]$Quiet, [int]$Rounds = 20, [switch]$NoLock,
+param([ValidateSet('bars', 'cold', 'price')][string]$Part = 'bars', [switch]$Quiet, [int]$Rounds = 20, [switch]$NoLock,
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$Data = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\r2397'))
 $ErrorActionPreference = 'Stop'
@@ -31,4 +32,5 @@ try {
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }
-if ($exit -ne 0) { throw "soldier past test failed (exit $exit)" }
+if ($exit -ne 0) { throw "soldier past test failed ($Part, exit $exit)" }
+"SOLDIER PAST ($Part): every row PASS"

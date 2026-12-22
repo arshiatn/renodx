@@ -4,24 +4,28 @@
 //   mark      plain C++, no device, made states. `testing` on file at a start: locked, the reason names the key; a new driver or the key: tried again; a
 //             clean end: tried again; a lost device while drawing: `bad all`, written on the thread that saw it, also after `good`; not drawing: the file
 //             untouched, and no clean end afterwards; 5 good and a sixth `testing`: only the sixth locked; half a file, one that can't be written: refused;
-//             every flush of a try on another thread than the frame's.
+//             every flush of a try on another thread than the frame's. The key lifts one lock: left in the ini it lifts no second one, until a start
+//             without it. A file another program holds at the start: asked again, not refused.
 //   first     (its own run, before all others) one shader alone, the debug layer on: 0 errors.
-//   check     B-44: 44 of 44 answered right; the same 44 the game's eight vertex shaders make; the mark on the disk before the first draw; 0 `testing` after
-//             it. B-FORM: the log line names form, function, shaders, driver. A pattern made later is checked alone before it is answered; one behind a foreign
+//   check     B-44: 44 of 44 answered right; the same 44 the game's eight vertex shaders make; the mark on the disk before the driver is given the first
+//             shader; none made on the frame's thread (a single-threaded device: all of them); 0 `testing` after it. B-FORM: the log line names form, function, shaders, driver. A pattern made later is checked alone before it is answered; one behind a foreign
 //             vertex shader never is.
+//   holes     a pixel that was never drawn: the round's pictures once more, right then: all 44; again a hole: ours, `bad all`. The targets are cleared a frame
+//             before the pictures. What the whole vertex shader hands on, one value changed: ours, `bad all`.
 //   wrong     B-44: the 44th's number read one too high (in the pixel shader): ours for all, `bad all`, also at the next start.
 //   support   the query says no: 0 shaders made, 0 draws, 1 line. NVIDIA's function missing: the same, and the name is ours.
 //   order     B-MARK on the device: `testing` on file: 0 made, 1 line with the key's name; unloaded without the device's end: tried again; `testing` on
 //             file and a first device made and dropped before any present: `testing` still there, 0 made; a soldier's shader is on the disk before it is
 //             answered, no flush on the drawing thread.
 //   proven    the mark by hash: `good` for 5 and `testing` for a sixth: the sixth never made; 600 soldier frames: `good` for the shaders drawn in
-//             them alone; after it a loss 2 frames after a draw: `bad all`; 10 frames after the last: nothing written, no `open` at the unload.
+//             them alone, not for one first drawn in the last of them; after it a loss 2 frames after a draw: `bad all`; 10 frames after the last: nothing written, no `open` at the unload.
 //   device    B-DEVICE: dropped and made again: asked, made, checked again. RENODX_TW_DEVICE_LOST set: no second try.
 //   vendor    RENODX_TW_FAKE_VENDOR=0x1002: 0 NVAPI calls, 0 files.
 //   bindings  what the game had bound is bound after every step (all stages, targets, blend, depth, raster, viewport).
-//   time      (its own run) at most 2 ms of processor time in any one frame. NVAPI's own start (once a process, whoever asks first: Reflex, the UAV overlap) is
-//             printed apart, so is the time by the clock. Twice with shaders the driver has in its cache, three times with ones it has never seen (read patterns
-//             and a check shader of their own each run): a player's first start on a driver.
+//   time      (its own run) at most 2 ms of processor time in any one frame, and at most 2 ms by the clock (the median of three runs: another program can take
+//             the processor for a moment). NVAPI's own start (once a process, whoever asks first: Reflex, the UAV overlap) is printed apart. Three runs with
+//             shaders the driver has in its cache, three with ones it has never seen (read patterns and a check shader of their own each run): a player's first
+//             start on a driver. A single-threaded device, where the frame's thread has to make them: processor time judged, the clock printed.
 // Device losses are pretended by the call, never made. A geometry shader IsFastGeometryShader refuses is never drawn.
 // tests.exe <twattila folder> <the game's shader dump> <part> [a planted fault (run.ps1 $Faults), which the part must catch]
 #include <windows.h>
@@ -37,6 +41,7 @@
 #include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -95,6 +100,8 @@ static std::string twattila_folder;
 static std::string dump_folder;
 static std::vector<uint8_t> check_vertex_bytes;
 static std::vector<uint8_t> check_pixel_bytes;
+static std::vector<uint8_t> check_parts_bytes;
+constexpr uint64_t PICTURE_TRIANGLES = 1024;  // of the self-check
 
 static std::vector<uint8_t> ReadBytes(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -128,7 +135,7 @@ static std::vector<uint8_t> CompileCheck(const char* file, const char* target, c
   }
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> error;
-  D3DCompile(source.data(), source.size(), file, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), error.GetAddressOf());
+  D3DCompile(source.data(), source.size(), (twattila_folder + "\\" + file).c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), error.GetAddressOf());
   Require(code != nullptr, (error ? static_cast<const char*>(error->GetBufferPointer()) : file));
   const auto* const compiled = static_cast<const uint8_t*>(code->GetBufferPointer());
   return {compiled, compiled + code->GetBufferSize()};
@@ -158,7 +165,7 @@ static void MarkPart() {
   const std::vector<uint64_t> five = {1, 2, 3, 4, 5};
   const auto start = [&](const fgs::internal::Card& on, bool lift, std::string* reason) {
     auto mark = std::make_unique<Mark>();
-    *reason = fgs::internal::BeginMark(mark.get(), on, lift);
+    *reason = fgs::internal::BeginMark(mark.get(), on, lift).value_or("(held)");
     return mark;
   };
   std::string reason;
@@ -181,9 +188,30 @@ static void MarkPart() {
   mark = start(card, true, &reason);
   Row(reason.empty() && mark->record.bad.empty() && !mark->record.bad_all, "after a crash, the key by hand: tried again");
 
+  // It crashes once more, and the key still stands in the ini.
+  WaitSaved(*mark, fgs::internal::TryShaders(mark.get(), two));
+  Crash(&mark);
+  mark = start(card, true, &reason);
+  Row(reason.find("tried it again once") != std::string::npos && mark->record.bad_all, "a second crash, the key left in: locked: " + reason);
+  Crash(&mark);
+  mark = start(card, false, &reason);
+  const bool locked_without = !reason.empty();
+  WaitSaved(*mark, mark->version);
+  Row(locked_without && MarkLine("lifted") == "lifted no" && MarkLine("bad") == "bad all", std::format("a start without the key: still locked, and the key may lift again ({}, {}, unwritable {})", MarkLine("lifted"), MarkLine("bad"), mark->unwritable.load()));
+  Crash(&mark);
+  mark = start(card, false, &reason);
+  Row(reason.find("the game ended while it was tried") != std::string::npos && mark->record.bad_all, "the next one without it reads that file: " + reason);
+  Crash(&mark);
+  mark = start(card, true, &reason);
+  Row(reason.empty() && mark->record.lifted, "the key set anew: tried again");
+
   WaitSaved(*mark, fgs::internal::TryShaders(mark.get(), two));
   fgs::internal::EndMark(mark.get(), true);
   Row(MarkLine("testing") == "testing", "a clean end: nothing under testing");
+  const HANDLE scanner = CreateFileW(fgs::internal::MarkPath().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  mark = start(card, false, &reason);
+  Row(reason == "(held)", "another program holds the file at the start: to be asked again");
+  CloseHandle(scanner);
   mark = start(card, false, &reason);
   Row(reason.empty(), "after a clean end: tried again");
 
@@ -199,7 +227,7 @@ static void MarkPart() {
   Row(MarkLine("bad") == "bad all" && flush_threads.size() == 1 && flush_threads[0] == GetCurrentThreadId(), "a loss while drawing: bad all, flushed by the thread that saw it");
   fgs::internal::EndMark(mark.get(), true);
   Row(MarkLine("bad") == "bad all", "the end after it: still bad all");
-  Row(!fgs::internal::BeginMark(mark.get(), card, true).empty(), "the same process again: no second try, not even with the key");
+  Row(!fgs::internal::BeginMark(mark.get(), card, true)->empty(), "the same process again: no second try, not even with the key");
   Crash(&mark);
   mark = start(card, false, &reason);
   Row(!reason.empty(), "the next start: locked");
@@ -286,8 +314,11 @@ struct Calls {
   int lookups = 0;
   int queries = 0;
   int made = 0;
+  int unmarked = 0;         // made before the mark on the disk named the shader
+  int on_frame_thread = 0;  // made there
 };
 static Calls calls;
+static const DWORD frame_thread = GetCurrentThreadId();
 static bool pretend_no = false;
 static bool pretend_missing = false;
 static bool pretend_all = false;  // stand-ins only: nothing real is called
@@ -304,6 +335,9 @@ static int __cdecl CountedQuery(IUnknown* device, uint32_t code, bool* supported
 }
 static int __cdecl CountedCreate(ID3D11Device* device, const void* code, SIZE_T size, ID3D11ClassLinkage* linkage, const void* description, ID3D11GeometryShader** shader) {
   ++calls.made;
+  const uint64_t hash = fgs::internal::Hash({static_cast<const uint8_t*>(code), size});
+  calls.unmarked += (OnFile("testing", hash) || OnFile("good", hash) ? 0 : 1);
+  calls.on_frame_thread += (GetCurrentThreadId() == frame_thread ? 1 : 0);
   return reinterpret_cast<int(__cdecl*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, const void*, ID3D11GeometryShader**)>(real_create)(device, code, size, linkage, description, shader);
 }
 static void* CountedFunction(uint32_t id) {
@@ -318,13 +352,13 @@ static void* CountedFunction(uint32_t id) {
   return reinterpret_cast<void*>(&CountedCreate);
 }
 
-static Game MakeGame(bool debug = false) {
+static Game MakeGame(bool debug = false, bool single_threaded = false) {
   Game game;
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   const auto adapter = tw_test::Adapter();
   Require(adapter != nullptr, "no graphics card");
-  // Single-threaded, as Attila's.
-  const HRESULT made = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED | (debug ? D3D11_CREATE_DEVICE_DEBUG : 0), &level, 1,
+  // 64-bit Attila's has no flags; the 32-bit games' are single-threaded.
+  const HRESULT made = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (single_threaded ? D3D11_CREATE_DEVICE_SINGLETHREADED : 0) | (debug ? D3D11_CREATE_DEVICE_DEBUG : 0), &level, 1,
                                          D3D11_SDK_VERSION, game.device.GetAddressOf(), nullptr, game.context.GetAddressOf());
   Require(SUCCEEDED(made), "no device");
   constexpr D3D11_QUERY_DESC STATISTICS = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
@@ -401,8 +435,12 @@ static void Settle(Game* game) {
   for (int count = 0; count < 1000; ++count) {
     Present(game);
     const Phase phase = fgs::internal::state.phase;
-    if (phase == Phase::RESTING || phase == Phase::STOPPED) return;
-    if (phase == Phase::MARKING) Sleep(4);
+    if (phase == Phase::RESTING) {
+      Present(game);  // the shaders asked for meanwhile get their places
+      return;
+    }
+    if (phase == Phase::STOPPED) return;
+    if (phase == Phase::BYTES || phase == Phase::MARKING || phase == Phase::MAKING) Sleep(4);
   }
   Require(false, "the self-check never ended");
 }
@@ -453,6 +491,15 @@ static std::vector<uint64_t> KnownHashes() {
   }
   return hashes;
 }
+static void AskAll() {
+  for (const uint64_t parts : fgs::internal::KNOWN_PARTS) fgs::Ask(SoldierShader(0, parts));
+}
+// Find by a shader's hash, for one asked before.
+static ID3D11GeometryShader* FindHash(uint64_t hash) {
+  const auto& asked = fgs::internal::asked.patterns;
+  const auto pattern = std::ranges::find(asked, hash, &fgs::internal::Pattern::hash);
+  return pattern == asked.end() ? nullptr : fgs::Find(static_cast<uint32_t>(pattern - asked.begin()) + 1);
+}
 static void WriteMarkFile(const std::vector<uint64_t>& good, const std::vector<uint64_t>& testing, const std::vector<uint64_t>& bad) {
   // As a process that ended there wrote it: this card's, through the header's own writer.
   Mark mark;
@@ -496,7 +543,7 @@ static void FirstPart() {
   Settle(&game);
   int errors = 0;
   PrintDebugMessages(game.device.Get(), &errors);
-  Row(calls.made == 1 && fgs::internal::state.checked == 1 && game.primitives == 128, std::format("one shader alone, the debug layer on: made {}, right {}, triangles {}: {}", calls.made, fgs::internal::state.checked, game.primitives, fgs::Name()));
+  Row(calls.made == 1 && fgs::internal::state.checked == 1 && game.primitives == 4 * PICTURE_TRIANGLES, std::format("one shader alone, the debug layer on: made {}, right {}, triangles {}: {}", calls.made, fgs::internal::state.checked, game.primitives, fgs::Name()));
   Row(errors == 0, std::format("the debug layer: {} errors and other warnings", errors));
   fgs::Uninstall();
 }
@@ -509,13 +556,29 @@ static void CheckPart() {
   Settle(&game);
   const auto& state = fgs::internal::state;
   Row(state.checked == 44 && calls.made == 44 && calls.queries == 1, std::format("B-44: {} of 44 right, {} made, {} support queries", state.checked, calls.made, calls.queries));
-  Row(game.primitives == 45 * 64, std::format("{} triangles drawn (45 x 64)", game.primitives));
-  Row(game.unmarked_draws == 0 && FlushesHere() == 0, std::format("the mark: {} steps drew before it was on the disk, {} flushes on the drawing thread", game.unmarked_draws, FlushesHere()));
+  Row(game.primitives == 47 * PICTURE_TRIANGLES, std::format("{} triangles drawn (47 pictures of 1,024)", game.primitives));
+  Row(calls.unmarked == 0 && game.unmarked_draws == 0 && FlushesHere() == 0,
+      std::format("the mark: {} shaders made and {} steps drawn before it was on the disk, {} flushes on the drawing thread", calls.unmarked, game.unmarked_draws, FlushesHere()));
+  Row(calls.on_frame_thread == 0, std::format("{} shaders made on the frame's thread", calls.on_frame_thread));
+  {
+    const Calls free_threaded = calls;
+    NewProcess();
+    DeleteMark();
+    Game single = MakeGame(false, true);
+    Settle(&single);
+    Row(state.checked == 44 && calls.on_frame_thread == 44 && calls.unmarked == 0, std::format("a single-threaded device: {} right, {} made on the frame's thread, {} before the mark", state.checked, calls.on_frame_thread, calls.unmarked));
+    fgs::Uninstall();
+    NewProcess();
+    DeleteMark();
+    game = MakeGame();
+    Settle(&game);
+    calls = free_threaded;
+  }
   size_t other = 0;
   for (size_t soldier = 0; soldier < SOLDIERS.size(); ++soldier) {
     for (size_t index = 0; index < hashes.size(); ++index) {
-      const uint64_t asked = fgs::Ask(SoldierShader(soldier, fgs::internal::KNOWN_PARTS[index]));
-      other += asked != state.patterns[index].hash || asked == 0 ? 1 : 0;
+      const uint32_t asked = fgs::Ask(SoldierShader(soldier, fgs::internal::KNOWN_PARTS[index]));
+      other += asked == 0 || fgs::internal::asked.patterns[asked - 1].hash != state.patterns[index].hash || hashes[index] != state.patterns[index].hash ? 1 : 0;
     }
   }
   Row(other == 0, std::format("the game's 8 vertex shaders x 44 patterns: {} of 352 make another geometry shader than the checked one", other));
@@ -530,17 +593,17 @@ static void CheckPart() {
   Row(calls.made == 44, "patterns known already get no second check");
 
   // A mod's pixel shader reads other parts; a mod's vertex shader hands on other ones.
-  const uint64_t later = fgs::Ask(SoldierShader(2, 0x10203040507));
+  const uint32_t later = fgs::Ask(SoldierShader(2, 0x10203040507));
   constexpr std::string_view FOREIGN = "void main(uint v : SV_VertexID, uint i : SV_InstanceID, out float4 p : SV_Position, out float2 c : COLOR0) { p = float4(v, i, v * i, 1); c = p.xy; }";
   ComPtr<ID3DBlob> foreign_code;
   Require(SUCCEEDED(D3DCompile(FOREIGN.data(), FOREIGN.size(), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, foreign_code.GetAddressOf(), nullptr)), "the foreign shader did not compile");
-  const uint64_t foreign = fgs::Ask(dxbc::AddDrawNumbers({static_cast<const uint8_t*>(foreign_code->GetBufferPointer()), foreign_code->GetBufferSize()}, false));
-  Row(later != 0 && foreign != 0 && fgs::Find(later) == nullptr && fgs::Find(hashes[7]) == nullptr, "a pattern made later: not answered before its check");
+  const uint32_t foreign = fgs::Ask(dxbc::AddDrawNumbers({static_cast<const uint8_t*>(foreign_code->GetBufferPointer()), foreign_code->GetBufferSize()}, false));
+  Row(later != 0 && foreign != 0 && fgs::Find(later) == nullptr && FindHash(hashes[7]) == nullptr, "a pattern made later: not answered before its check");
   const uint64_t before = game.primitives;
   Presents(&game, 2);
   Settle(&game);
   Presents(&game, 2);
-  Row(calls.made == 45 && state.checked == 45 && game.primitives - before == 128, std::format("it is checked alone: {} made in all, {} triangles", calls.made, game.primitives - before));
+  Row(calls.made == 45 && state.checked == 45 && game.primitives - before == 2 * PICTURE_TRIANGLES, std::format("it is checked alone: {} made in all, {} triangles", calls.made, game.primitives - before));
   fgs::Find(later);
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
   Row(fgs::Find(later) != nullptr && fgs::Find(foreign) == nullptr, "then it is answered; the one behind a foreign vertex shader never is");
@@ -551,9 +614,13 @@ static void WrongPart() {
   NewProcess();
   DeleteMark();
   Game game = MakeGame();
-  Present(&game);
+  AskAll();
   auto& state = fgs::internal::state;
-  Require(state.phase == fgs::internal::Phase::MAKING, "the check's objects were not made in the first step");
+  for (int count = 0; count < 1000 && state.phase < fgs::internal::Phase::MARKING; ++count) {
+    Present(&game);
+    Sleep(1);
+  }
+  Require(state.phase == fgs::internal::Phase::MARKING && state.check.number_pixel_shader, "the check's objects were not made");
   // The number's pixel shader with one more for records from slice 44 on: uge r0.x, v12.x, l(352); iadd r0.x, v13.x, -r0.x; utof o6.y, r0.x.
   constexpr uint32_t OP_UGE = 80;
   constexpr uint32_t NEGATED = 0x41;
@@ -577,7 +644,7 @@ static void WrongPart() {
   Require(SUCCEEDED(game.device->CreatePixelShader(wrong.data(), wrong.size(), nullptr, state.check.number_pixel_shader.GetAddressOf())), "the wrong pixel shader could not be made");
   Settle(&game);
   Row(state.phase == fgs::internal::Phase::STOPPED && state.stopped_by.find("shader 44 of 44") != std::string::npos, "B-44: the 44th alone one too high: " + fgs::Name());
-  Row(std::ranges::none_of(state.patterns, [](const auto& pattern) { return fgs::Find(pattern.hash) != nullptr; }), "our number for all 44");
+  Row(std::ranges::none_of(state.patterns, [](const auto& pattern) { return FindHash(pattern.hash) != nullptr; }), "our number for all 44");
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
   Row(MarkLine("bad") == "bad all", "bad all on the disk");
   fgs::Uninstall();
@@ -585,6 +652,79 @@ static void WrongPart() {
   game = MakeGame();
   Settle(&game);
   Row(calls.made == 0 && game.primitives == 0, "the next start: 0 made, 0 drawn");
+  fgs::Uninstall();
+}
+
+static void HolesPart() {
+  using fgs::internal::Phase;
+  auto& state = fgs::internal::state;
+  // Plays the check; `plant` changes what the card wrote, in each round's pictures behind their copy.
+  const auto play = [&](Game* game, const std::function<void(int)>& plant) {
+    int rounds = 0;
+    Phase before = Phase::BEGINNING;
+    for (int count = 0; count < 2000 && state.phase != Phase::RESTING && state.phase != Phase::STOPPED; ++count) {
+      Present(game);
+      if (state.phase == Phase::WAITING && before != Phase::WAITING) plant(rounds++);
+      before = state.phase;
+      if (state.phase < Phase::CLEARING) Sleep(4);
+    }
+    return rounds;
+  };
+  const auto plant_tile = [](Game* game, ID3D11Texture2D* texture, UINT slice, UINT floats, UINT size, float value) {
+    const std::vector<float> tile(size_t{size} * size * floats, value);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = size, .Height = size, .MipLevels = 1, .ArraySize = 1, .Format = (floats == 4 ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32_FLOAT),
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = tile.data(), .SysMemPitch = size * floats * 4};
+    ComPtr<ID3D11Texture2D> planted;
+    Require(SUCCEEDED(game->device->CreateTexture2D(&desc, &data, planted.GetAddressOf())), "the hole could not be made");
+    game->context->CopySubresourceRegion(texture, slice, 16, 32, 0, planted.Get(), 0, nullptr);
+  };
+  struct {
+    const char* what;
+    bool parts;
+    UINT slice;
+    int rounds;  // with the hole
+    bool passes;
+  } const holes[] = {{"a hole in one shader's picture", false, 3, 1, true}, {"a hole in the reference", false, 0, 1, true}, {"a hole in the handed-on parts", true, 4, 1, true},
+                     {"a hole in one shader's picture, both times", false, 3, 2, false}, {"a hole in the handed-on parts, both times", true, 4, 2, false}};
+  for (const auto& hole : holes) {
+    NewProcess();
+    DeleteMark();
+    Game game = MakeGame();
+    const int rounds = play(&game, [&](int round) {
+      if (round < hole.rounds) plant_tile(&game, (hole.parts ? state.check.parts_readback : state.check.readback).Get(), hole.slice, hole.parts ? 4 : 2, 16, -1.f);
+    });
+    WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
+    Row(rounds == 2 && LinesWith("drawn once more") == 1 && (hole.passes ? state.checked == 44 : (state.phase == Phase::STOPPED && MarkLine("bad") == "bad all")),
+        std::format("{}: {} rounds, {}", hole.what, rounds, fgs::Name()));
+    fgs::Uninstall();
+  }
+  NewProcess();
+  DeleteMark();
+  Game game = MakeGame();
+  play(&game, [&](int) { plant_tile(&game, state.check.parts_readback.Get(), 5, 4, 1, 7.f); });
+  WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
+  Row(state.phase == Phase::STOPPED && state.stopped_by.find("hands on") != std::string::npos && MarkLine("bad") == "bad all", "one handed-on value changed: " + fgs::Name());
+  fgs::Uninstall();
+
+  // The targets as they are before the first picture.
+  NewProcess();
+  DeleteMark();
+  game = MakeGame();
+  for (int count = 0; count < 2000 && state.phase != Phase::DRAWING; ++count) {
+    Present(&game);
+    if (state.phase < Phase::CLEARING) Sleep(4);
+  }
+  size_t cleared = 0;
+  game.context->CopyResource(state.check.readback.Get(), state.check.target.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Require(SUCCEEDED(game.context->Map(state.check.readback.Get(), 7, D3D11_MAP_READ, 0, &mapped)), "the targets could not be read");
+  for (size_t row = 0; row < 64; ++row) {
+    const auto* const floats = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + (row * mapped.RowPitch));
+    cleared += static_cast<size_t>(std::count(floats, floats + 128, -1.f));
+  }
+  game.context->Unmap(state.check.readback.Get(), 7);
+  Row(state.next == 0 && cleared == 64 * 128, std::format("the frame before the first picture: {} of 8,192 values cleared", cleared));
   fgs::Uninstall();
 }
 
@@ -611,12 +751,13 @@ static void FormPart() {
   NewProcess();
   const std::vector<uint64_t> hashes = KnownHashes();
   WriteMarkFile(hashes, {}, {});
+  AskAll();
   game = MakeGame();
   Settle(&game);
-  Row(fgs::Find(hashes[0]) != nullptr && fgs::Name().find(fgs::FUNCTION_NAME) != std::string::npos, "all proven: answered without a mark: " + fgs::Name());
+  Row(FindHash(hashes[0]) != nullptr && fgs::Name().find(fgs::FUNCTION_NAME) != std::string::npos, "all proven: answered without a mark: " + fgs::Name());
   Row(OnFile("good", hashes[43]) && flush_threads.size() == 1, "and nothing written (the one flush is this test's)");
   fgs::Refuse("the live check: three bad frames");
-  Row(fgs::Find(hashes[0]) == nullptr && fgs::Name() == "our vertex number (the live check: three bad frames)" && LinesWith("three bad frames") == 1, "a refusal: " + fgs::Name());
+  Row(FindHash(hashes[0]) == nullptr && fgs::Name() == "our vertex number (the live check: three bad frames)" && LinesWith("three bad frames") == 1, "a refusal: " + fgs::Name());
   fgs::Uninstall();
   Row(MarkLine("bad") == "bad all", "and bad all on the disk, at the unload right behind it at the latest");
 }
@@ -640,13 +781,13 @@ static void OrderPart() {
     Row(fgs::internal::state.checked == 44, "the key by hand: tried again, 44 right");
     // The first soldiers: on the disk before the shader is answered.
     WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
-    const uint64_t pattern = fgs::Ask(SoldierShader(0, fgs::internal::KNOWN_PARTS[3]));
+    const uint32_t pattern = fgs::Ask(SoldierShader(0, fgs::internal::KNOWN_PARTS[3]));
     bool early = fgs::Find(pattern) != nullptr;
     bool marked = false;
     for (int count = 0; count < 200 && !marked; ++count) {
       Present(&game);
       marked = fgs::Find(pattern) != nullptr;
-      early = early || (marked && !OnFile("testing", pattern));
+      early = early || (marked && !OnFile("testing", hashes[3]));
       fgs::NoteSoldierFrame();
       Sleep(1);
     }
@@ -661,7 +802,9 @@ static void OrderPart() {
     Settle(&game);
     Row(fgs::internal::state.checked == 44, "the start after it: tried again");
     WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
-    fgs::Find(hashes[5]);
+    AskAll();
+    Present(&game);
+    FindHash(hashes[5]);
   }
   NewProcess();  // it crashed with one shader tried
   Row(OnFile("testing", hashes[5]), "a crash with a soldier's shader: it stands under testing");
@@ -675,6 +818,17 @@ static void OrderPart() {
   Settle(&game);
   Row(calls.made == 0, "the second device then: 0 made");
   fgs::Uninstall();
+  NewProcess();
+  DeleteMark();
+  WriteMarkFile(hashes, {}, {});
+  const HANDLE scanner = CreateFileW(fgs::internal::MarkPath().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  game = MakeGame();
+  Presents(&game, 20);
+  const bool waits = fgs::internal::state.phase == fgs::internal::Phase::BEGINNING;
+  CloseHandle(scanner);
+  Settle(&game);
+  Row(waits && fgs::internal::state.checked == 44, "another program holds the file for the first 20 frames: read once it lets go");
+  fgs::Uninstall();
 }
 
 static void ProvenPart() {
@@ -682,11 +836,12 @@ static void ProvenPart() {
   NewProcess();
   DeleteMark();
   WriteMarkFile({hashes.begin(), hashes.begin() + 5}, {hashes[5]}, {});
+  AskAll();
   Game game = MakeGame();
   Settle(&game);
   const auto& state = fgs::internal::state;
-  Row(calls.made == 43 && !state.patterns[5].shader && state.checked == 43 && fgs::Find(hashes[5]) == nullptr, std::format("5 good, a sixth testing: {} made, the sixth never", calls.made));
-  Row(fgs::Find(hashes[0]) != nullptr, "a proven one is answered at once");
+  Row(calls.made == 43 && !state.patterns[5].shader && state.checked == 43 && FindHash(hashes[5]) == nullptr, std::format("5 good, a sixth testing: {} made, the sixth never", calls.made));
+  Row(FindHash(hashes[0]) != nullptr, "a proven one is answered at once");
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
   const uint64_t flushes = flush_threads.size();
   Present(&game);
@@ -695,27 +850,32 @@ static void ProvenPart() {
   // Two unproven shaders in soldiers' frames; a third is answered, but only after them.
   const auto soldiers = [&](std::initializer_list<size_t> drawn, int frames) {
     for (int count = 0; count < frames; ++count) {
-      for (const size_t index : drawn) fgs::Find(hashes[index]);
+      for (const size_t index : drawn) FindHash(hashes[index]);
       fgs::NoteSoldierFrame();
       Present(&game);
     }
   };
   soldiers({10, 11}, 1);
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
-  soldiers({10, 11}, 598);
+  // Its mark on the disk before, so that it is drawn from its first frame on.
+  FindHash(hashes[12]);
+  WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
+  soldiers({10, 11}, 590);
+  soldiers({10, 11, 12}, 8);
   Row(!OnFile("good", hashes[10]), "598 frames of soldiers: not proven yet");
-  soldiers({10, 11}, 6);
+  soldiers({10, 11, 12}, 6);
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
   size_t proven = 0;
   for (const uint64_t hash : hashes) proven += OnFile("good", hash) ? 1 : 0;
+  Row(!OnFile("good", hashes[12]) && OnFile("testing", hashes[12]), "one first drawn in the last few of them is not proven with them");
   soldiers({10, 11}, 610);
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
   Row(MarkLine("good").size() == 4 + (7 * 17), "600 more: no shader written twice");
-  Row(OnFile("good", hashes[10]) && OnFile("good", hashes[11]) && proven == 7 && MarkLine("testing") == "testing", std::format("600 frames: the two drawn are proven, {} in all (5 + 2)", proven));
+  Row(OnFile("good", hashes[10]) && OnFile("good", hashes[11]) && proven == 7 && !OnFile("testing", hashes[10]), std::format("600 frames: the two drawn are proven, {} in all (5 + 2)", proven));
 
   // A pretended loss, 10 frames after the last draw: nothing written.
   std::string before = MarkText();
-  fgs::Find(hashes[10]);
+  FindHash(hashes[10]);
   Presents(&game, 10);
   fgs::NoteDeviceLoss();
   Presents(&game, 2);
@@ -723,14 +883,15 @@ static void ProvenPart() {
   Row(MarkText() == before, "a loss 10 frames after the last draw: nothing written, no clean end written either");
 
   NewProcess();
+  AskAll();
   game = MakeGame();
   Settle(&game);
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
-  fgs::Find(hashes[10]);
+  FindHash(hashes[10]);
   Presents(&game, 2);
   fgs::NoteDeviceLoss();
   Row(MarkLine("bad") == "bad all", "a loss 2 frames after a draw with a proven shader: bad all, at once");
-  Row(fgs::Find(hashes[10]) == nullptr, "and no shader is answered any more");
+  Row(FindHash(hashes[10]) == nullptr, "and no shader is answered any more");
   fgs::Uninstall();
   Row(MarkLine("bad") == "bad all", "the unload after it: still bad all");
   DeleteMark();
@@ -741,7 +902,8 @@ static void DevicePart() {
   DeleteMark();
   Game first = MakeGame();
   Settle(&first);
-  const uint64_t pattern = fgs::Ask(SoldierShader(0, fgs::internal::KNOWN_PARTS[0]));
+  const uint32_t pattern = fgs::Ask(SoldierShader(0, fgs::internal::KNOWN_PARTS[0]));
+  Present(&first);
   fgs::Find(pattern);
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
   ID3D11GeometryShader* const first_shader = fgs::Find(pattern);
@@ -914,7 +1076,7 @@ float4 ps(float4 p : SV_Position) : SV_Target { return p; })";
   for (; steps < 1000 && changed.empty() && fgs::internal::state.phase != fgs::internal::Phase::RESTING; ++steps) {
     Present(&game);
     changed = differences();
-    if (fgs::internal::state.phase == fgs::internal::Phase::MARKING) Sleep(4);
+    if (fgs::internal::state.phase < fgs::internal::Phase::CLEARING) Sleep(4);
   }
   Row(changed.empty() && fgs::internal::state.checked == 44, std::format("after each of {} steps the game's state is bound; changed:{}{}", steps, (changed.empty() ? " nothing" : changed), (changed.empty() ? "" : " (nothing more is drawn)")));
   context->ClearState();
@@ -930,23 +1092,39 @@ static void TimePart() {
   std::printf("time: NVAPI's start, once a process: %.3f ms by the clock\n", static_cast<double>(end.QuadPart - begin.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
   std::mt19937_64 random(static_cast<uint64_t>(end.QuadPart));
   const std::vector<uint8_t> known_check = check_vertex_bytes;
-  for (int run = 0; run < 5; ++run) {
-    const bool unseen = run >= 2;
-    NewProcess();
-    DeleteMark();
-    Game game = MakeGame();
-    game.count = false;
-    check_vertex_bytes = (unseen ? CompileCheck("soldier_check_vs.vs_4_0.hlsl", "vs_4_0", std::format("{:.7f}", 0.5 + (static_cast<double>(random() % 1000000) * 1e-7))) : known_check);
-    fgs::shaders.check_vertex_shader = check_vertex_bytes;
-    if (unseen) {
-      Present(&game);  // the check's own objects
-      for (auto& pattern : fgs::internal::state.patterns) pattern.parts = random() & 0xFFFF7FFF77F;
+  struct {
+    const char* what;
+    bool unseen;
+    bool single_threaded;
+  } const kinds[] = {{"in the driver's cache", false, false}, {"never seen", true, false}, {"never seen, on a single-threaded device", true, true}};
+  for (const auto& [what, unseen, single_threaded] : kinds) {
+    std::array<double, 3> wall_ms = {};
+    for (double& worst_wall_ms : wall_ms) {
+      NewProcess();
+      DeleteMark();
+      Game game = MakeGame(false, single_threaded);
+      game.count = false;
+      check_vertex_bytes = (unseen ? CompileCheck("soldier_check_vs.vs_4_0.hlsl", "vs_4_0", std::format("{:.7f}", 0.5 + (static_cast<double>(random() % 1000000) * 1e-7))) : known_check);
+      fgs::shaders.check_vertex_shader = check_vertex_bytes;
+      if (unseen) {
+        Present(&game);  // the support query and the patterns
+        for (auto& pattern : fgs::internal::state.patterns) pattern.parts = random() & 0xFFFF7FFF77F;
+      }
+      Settle(&game);
+      Require(fgs::internal::state.checked == 44, "the check did not pass");
+      Row(game.worst_ms <= 2.0, std::format("the self-check, shaders {}: at most {:.3f} ms of processor time in one frame (bar 2), {:.3f} ms by the clock", what, game.worst_ms, game.worst_wall_ms));
+      worst_wall_ms = game.worst_wall_ms;
+      fgs::Uninstall();
     }
-    Settle(&game);
-    Require(fgs::internal::state.checked == 44, "the check did not pass");
-    Row(game.worst_ms <= 2.0, std::format("the self-check, shaders {}: at most {:.3f} ms of processor time in one frame (bar 2), {:.3f} ms by the clock", (unseen ? "never seen" : "in the driver's cache"), game.worst_ms, game.worst_wall_ms));
-    fgs::Uninstall();
+    std::ranges::sort(wall_ms);
+    if (single_threaded) {
+      std::printf("time: shaders %s: %.3f ms by the clock in the worst frame (the median of three runs), not judged\n", what, wall_ms[1]);
+    } else {
+      Row(wall_ms[1] <= 2.0, std::format("the self-check, shaders {}: {:.3f} ms by the clock in the worst frame, the median of three runs (bar 2)", what, wall_ms[1]));
+    }
   }
+  check_vertex_bytes = known_check;
+  fgs::shaders.check_vertex_shader = check_vertex_bytes;
 }
 
 int main(int count, char** arguments) {
@@ -958,12 +1136,13 @@ int main(int count, char** arguments) {
   struct {
     const char* name;
     void (*run)();
-  } const parts[] = {{"mark", MarkPart}, {"first", FirstPart}, {"check", CheckPart}, {"wrong", WrongPart}, {"support", SupportPart}, {"form", FormPart}, {"order", OrderPart},
+  } const parts[] = {{"mark", MarkPart}, {"first", FirstPart}, {"check", CheckPart}, {"holes", HolesPart}, {"wrong", WrongPart}, {"support", SupportPart}, {"form", FormPart}, {"order", OrderPart},
                      {"proven", ProvenPart}, {"device", DevicePart}, {"vendor", VendorPart}, {"bindings", BindingsPart}, {"time", TimePart}};
   try {
     check_vertex_bytes = CompileCheck("soldier_check_vs.vs_4_0.hlsl", "vs_4_0", "0.5");
     check_pixel_bytes = CompileCheck("soldier_check.ps_4_0.hlsl", "ps_4_0", "0.5");
-    fgs::shaders = {.check_vertex_shader = check_vertex_bytes, .check_pixel_shader = check_pixel_bytes};
+    check_parts_bytes = CompileCheck("soldier_check_parts.ps_4_0.hlsl", "ps_4_0", "0.5");
+    fgs::shaders = {.check_vertex_shader = check_vertex_bytes, .check_pixel_shader = check_pixel_bytes, .check_parts_pixel_shader = check_parts_bytes};
     fgs::nvapi_function = &CountedFunction;
     bool ran = false;
     for (const auto& [name, run] : parts) {

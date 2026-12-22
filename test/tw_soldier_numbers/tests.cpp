@@ -3,14 +3,16 @@
  * SPDX-License-Identifier: MIT
  *
  * The soldiers' two numbers (R-2397: dxbc.hpp's TrimOutputs, AddDrawNumbers, AddDrawNumbersToPixel, FastGeometryShader) drawn on the card with
- * the game's own compiled shaders: its 8 soldier vertex shaders x every pattern of parts the pixel shaders behind them read (43), and each of
- * the 8 untrimmed, x every game pixel shader that fits (216).
+ * the game's own compiled shaders: its 8 soldier vertex shaders x every pattern of parts the G-buffer pixel shaders behind them read (43), and
+ * each of the 8 untrimmed, x every one of those pixel shaders that fits (216); or the TDD mod's own 8 x the same and its own 15.
  *
  * Each picture 512 x 512 in the game's formats (targets 0 to 2 of 8 bits, 3 the depth as a 32-bit float, 4 whole numbers), three soldiers over each other, two small meshes (one drawn with a base vertex, one with indices from 40,000 on):
  * - the game's pair; the same again ("again": the card repeats itself); the same pair one soldier after the other, the stencil keeping which: whose pixel it is, from the game's shaders alone;
  * - "trim": the trimmed vertex shader alone;
  * - "primitive": SV_PrimitiveID read by the pixel shader: which triangle a pixel shows;
- * - "vertex": our vertex number; "explicit", "converted", "forced": NVIDIA's three functions (nvapi.h of R620).
+ * - "vertex": our vertex number; "explicit", "converted", "forced": NVIDIA's three functions (nvapi.h of R620);
+ * - "order": the third of three pictures in one submission, its targets cleared right before it (only told: this card loses whole tiles there, the
+ *   game's own shaders' too) and cleared before the other two (what the add-on has to do: nothing may be lost).
  * Bars, in every pixel of every draw:
  * - B-PIC: the targets, the depth and the stencil are the game's bits.
  * - B-NUM: the record is the soldier's, the number SV_PrimitiveID's (for "vertex" that triangle's first corner), the mark 2 + depth.
@@ -258,8 +260,8 @@ int main(int argc, char** argv) {
 
   const Shaders shaders = Load(argv[1]);
   std::printf("%zu vertex shaders, %zu pixel shaders, %zu patterns, %zu pairs\n", shaders.vertex.size(), shaders.pixel.size(), shaders.patterns.size(), shaders.pairs.size());
-  if (shaders.vertex.size() != 8 || shaders.pixel.size() != 216 || shaders.patterns.size() != 43 || shaders.pairs.size() != 344) {
-    std::printf("FAIL the list of the game's shaders is not the census's (8, 216, 43, 344)\n");
+  if (shaders.vertex.size() != 8 || (shaders.pixel.size() != 216 && shaders.pixel.size() != 231) || shaders.patterns.size() != 43 || shaders.pairs.size() != 344) {
+    std::printf("FAIL the list of the game's shaders is not the census's (8, 216 or the mod's 231, 43, 344)\n");
     return 3;
   }
 
@@ -363,6 +365,9 @@ int main(int argc, char** argv) {
   };
   std::vector<float> bones(size_t{768} * 512 * 4);
   for (size_t value = 0; value < bones.size(); ++value) bones[value] = ((value % 4) == (value / 4) % 3 ? 1.f : 0.f) + (0.03f * (unit(random) - 0.5f));
+  // The second soldier's row behind his bones (his TEXCOORD5.x, 40 bones on): which of them are still there, four a texel; the two shaders for cut limbs
+  // drop what hangs on the others. All but two.
+  for (size_t bone = 0; bone < 20; ++bone) bones[((60 + (40 * 3)) * 4) + bone] = (bone == 3 || bone == 13 ? 0.f : 1.f);
   const auto bone_view = make_texture(768, 512, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, bones.data(), false);
   const std::vector<uint32_t> ids(4096, 7);
   const auto id_view = make_texture(4096, 1, 1, DXGI_FORMAT_R32_UINT, 4, ids.data(), false);
@@ -434,6 +439,7 @@ int main(int argc, char** argv) {
   const Picture one_by_one = MakePicture();
   const Picture reference = MakePicture();  // SV_PrimitiveID's
   const Picture drawn = MakePicture();
+  const std::array<Picture, 2> others = {MakePicture(), MakePicture()};
   std::vector<Row> rows;
 
   // One draw into `picture`: the shaders, all three soldiers at once or one after the other.
@@ -445,17 +451,26 @@ int main(int argc, char** argv) {
     size_t layout = 0;
     size_t mesh = 0;
     bool instances_apart = false;
+    bool cleared = false;    // `picture` was cleared before other draws
+    bool submitted = true;  // one picture a submission
   };
-  const auto draw_into = [&](const Picture& picture, const Draw& draw) {
+  const auto targets_of = [](const Picture& picture) {
     std::array<ID3D11RenderTargetView*, 8> targets = {};
-    constexpr std::array<float, 4> CLEAR = {};
     for (UINT target = 0; target < TARGETS; ++target) targets[target] = picture.targets[target].target.Get();
     targets[dxbc::MOTION_TARGET] = picture.numbers.target.Get();
     targets[dxbc::MOTION_DEPTH_TARGET] = picture.mark.target.Get();
-    for (ID3D11RenderTargetView* target : targets) {
+    return targets;
+  };
+  const auto clear = [&](const Picture& picture) {
+    constexpr std::array<float, 4> CLEAR = {};
+    for (ID3D11RenderTargetView* target : targets_of(picture)) {
       if (target != nullptr) context->ClearRenderTargetView(target, CLEAR.data());
     }
     context->ClearDepthStencilView(picture.depth.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+  };
+  const auto draw_into = [&](const Picture& picture, const Draw& draw) {
+    if (!draw.cleared) clear(picture);
+    const std::array<ID3D11RenderTargetView*, 8> targets = targets_of(picture);
     context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), picture.depth.Get());
     const D3D11_VIEWPORT viewport = {.Width = float(PICTURE_SIZE), .Height = float(PICTURE_SIZE), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
@@ -501,8 +516,8 @@ int main(int argc, char** argv) {
     context->OMSetRenderTargets(0, nullptr, nullptr);
     context->GSSetShader(nullptr, nullptr, 0);
     // One picture a submission: with several in one, whole 16 x 16 tiles of a later picture's targets kept the clear's zeros under a finished
-    // draw (12-22, RTX 5090: 1 in 6 of the third pictures; none with this).
-    context->Flush();
+    // draw (12-22, RTX 5090: 1 in 6 of the third pictures; none with this). The arm "order" goes without it.
+    if (draw.submitted) context->Flush();
   };
   const auto judge = [&](const Picture& picture, size_t mesh, const Row& row) {
     const std::array<uint32_t, 4> values = {static_cast<uint32_t>(rows.size()), FIRST_RECORD, static_cast<uint32_t>(row.kind), meshes[mesh].index_count / 3};
@@ -731,6 +746,25 @@ int main(int argc, char** argv) {
     }
   }
 
+  // Three pictures in one submission, without a word to the card between them: what becomes of the third.
+  if (wants("order")) {
+    for (const Job& job : jobs) {
+      const size_t pixel = job.pixels.front();
+      const auto record = make_vertex(job.record);
+      Draw draw = draw_references(job, pixel, record.Get());
+      draw.submitted = false;
+      for (const bool cleared_first : {false, true}) {
+        context->Flush();
+        if (cleared_first) clear(drawn);
+        for (const Picture& other : others) draw_into(other, draw);
+        draw.cleared = cleared_first;
+        draw_into(drawn, draw);
+        draw.cleared = false;
+        judge(drawn, draw.mesh, {.arm = (cleared_first ? "order: cleared, two others, drawn" : "order: two others, cleared, drawn"), .name = job.name + " x " + shaders.pixel[pixel].name, .geometry = job.geometry, .kind = NumberKind::TRIANGLE});
+      }
+    }
+  }
+
   // The controls, on the pair of each vertex shader that reads the most registers.
   std::set<UINT64> planted_messages;  // the debug layer's at "a part that is read trimmed": it must see that fault, and no draw but these may have one
   if (wants("controls")) {
@@ -884,6 +918,8 @@ int main(int argc, char** argv) {
     } else if (arm.starts_with("CONTROL")) {
       const bool picture = arm.starts_with("CONTROL a part");
       say((picture ? sum.bad_pictures : sum.bad_numbers) == sum.draws && sum.draws == shaders.vertex.size(), "must fail in every draw: " + text);
+    } else if (arm == "order: two others, cleared, drawn") {
+      std::printf("ONLY %s\n", text.c_str());
     } else {
       say(sum.bad_pictures == 0 && sum.bad_numbers == 0 && sum.empty == 0, text);
     }

@@ -8,12 +8,17 @@
 // (attila64_plugin/soldier_key.h), else by place as RTX Remix finds a draw's instance again (dxvk-remix,
 // rtx_draw_call_tracker.cpp:237-360): the same rows, else the nearest record of the same mesh, vertex buffer and material
 // that nobody took, within one distance; of equally near ones the nearest pose; no match: new, without a past.
-// Two parts differ from Remix [OURS]:
+// Three parts differ from Remix [OURS]:
 // - who takes a record: the closest that asks, as Remix's second mode (repairCluster :651-801), not the first in draw order.
 //   Every instance asks at once here, so there is no order: the rows lie only in the game's instance ring.
 // - where a record is looked for: its place moved on by its velocity x the game's time step first, where it stood second.
 //   From where it stood alone, soldiers at 12 m/s and 20 frames a second get a wrong record in 10 to 15 % (reach 2.5 m) or
 //   lose theirs in 92 % (0.5 m) on three recorded battles; half of them have the next equal soldier 1.5 to 1.8 m away.
+// - only a clear answer counts (SoldierFit): a record that is not clearly nearer than the next one gives no past, and the
+//   soldier moves with the camera for that frame. The nearest one alone was wrong for 25 to 31 % of the soldiers first seen
+//   at 0.6 m a frame, and for up to 25 % where a unit braked as its meshes changed (tw_soldier_past).
+// A soldier first seen has no velocity yet: his record holds guesses, the velocities from the nearest records nobody took,
+// as a rigid object's does (motion_past.hlsli MOTION_GUESSES), and he is known once one of them leads to one place alone.
 #ifndef SRC_GAMES_TWATTILA_SOLDIER_PAST_HLSLI_
 #define SRC_GAMES_TWATTILA_SOLDIER_PAST_HLSLI_
 
@@ -29,10 +34,22 @@ static const float SOLDIER_CELL = 2.f * PLACEMENT_REACH;
 static const uint SOLDIER_NUMBER_CELLS = 131072u;
 static const uint SOLDIER_INDEX_MASK = (1u << SOLDIER_INDEX_BITS) - 1u;
 
-// A record, two frames kept. As drawn (motion_unit_point.vs): rows 0-2, (bone base, ...). Beside it, its state:
-// (velocity a second of the game's time, soldier and part as the table's `who` | SOLDIER_STOOD, 0: no number). Per block of 64: (mesh key, material key, page
+// The guesses' numbers for soldiers (metres x PlacementScale; the others are motion_past.hlsli's) [OURS, on three recorded
+// battles]: how near a record of another mesh has to be, and how many times as far off the next one, by step.
+static const float SOLDIER_ANY_OWN = 0.04f;
+static const float SOLDIER_CLEAR = 2.f;
+static const float SOLDIER_CLEAR_NEAR = 3.f;
+static const float SOLDIER_CLEAR_ANY = 4.f;
+// No soldier comes faster (metres a second of the game's time), so in a battle a guess never does: at high frame rates the next man of a dense
+// formation is no candidate. A horse's charge at the game's speed 3, should its clock not follow that button.
+static const float SOLDIER_FASTEST = 45.f;
+
+// A record, two frames kept. As drawn (motion_unit_point.vs): rows 0-2, (bone base, ...). Beside it, its state, SOLDIER_STATE_TEXELS:
+// (velocity a second of the game's time, soldier and part as the table's `who` (0: no number) | SOLDIER_STOOD | SOLDIER_PLACED),
+// then the guesses of one that is not placed, two a texel (SoldierPackGuess). Per block of 64: (mesh key, material key, page
 // slot, records in the block | page width << 8); the mesh key covers the index buffer, its offset and range and the
 // vertex buffer.
+static const uint SOLDIER_STATE_TEXELS = 3u;
 Buffer<uint4> soldier_records : register(t0);
 Buffer<uint4> soldier_blocks : register(t1);
 Buffer<uint4> soldier_past_records : register(t2);
@@ -59,16 +76,21 @@ cbuffer soldier_past_frame : register(b0)
 
 // Last frame's counts (COUNT_...).
 Buffer<uint> soldier_past_counts : register(t12);
-// In a state's `who`, above every part (plugin: a chariot's 12): the soldier stood while the time ran, and the velocity is
-// the one he had before.
+// In a state's `who`, above every part (plugin: a chariot's 12; 1,024 fit): the soldier stood while the time ran, and the
+// velocity (or the guesses) is what he had before; his velocity is known.
 static const uint SOLDIER_STOOD = 0x80000000u;
+static const uint SOLDIER_PLACED = 0x40000000u;
+static const uint SOLDIER_WHO = 0x3FFFFFFFu;
 
 // Who took a record: an instance, or nobody.
 static const uint SOLDIER_NOBODY = 0xFFFFFFFFu;
 
-// An entry by place: (place, next + 1 | SOLDIER_STANDS). Entry 2 x record: where it stood; + 1: where its velocity puts
-// it now. One that stands has the first alone, which counts as both.
+// An entry by place: (place, next + 1 | SOLDIER_STANDS | SOLDIER_SEEN). Entry 2 x record: where it stood; + 1: where its
+// velocity puts it now. One that stands has the first alone, which counts as both; so has one only seen (no velocity and
+// no frame in which it stood), which nothing but the same rows may find.
 static const uint SOLDIER_STANDS = 0x80000000u;
+static const uint SOLDIER_SEEN = 0x40000000u;
+static const uint SOLDIER_NEXT = 0x3FFFFFFFu;
 
 // The counts (soldier_past.cs), the first SOLDIER_COUNTS words of one buffer.
 static const uint COUNT_NUMBER = 0u;        // by number, the same mesh
@@ -79,7 +101,7 @@ static const uint COUNT_NEW = 4u;           // the table says he was not drawn l
 static const uint COUNT_LATE = 5u;          // of those, last frame has a record of his number
 static const uint COUNT_SAME = 6u;          // by place: the same rows
 static const uint COUNT_AHEAD = 7u;         // by place: where its velocity puts it
-static const uint COUNT_STOOD = 8u;         // by place: where it stood
+static const uint COUNT_STOOD = 8u;         // by place: on the way there, or near either end
 static const uint COUNT_SIBLING = 9u;       // another part of him has an answer
 static const uint COUNT_ANY = 10u;          // by place, any mesh
 static const uint COUNT_NONE = 11u;         // not known
@@ -87,7 +109,8 @@ static const uint COUNT_CUT = 12u;          // walks that ended at MOTION_LIST_S
 static const uint COUNT_UNNAMED = 13u;      // the table does not name him: to be found by place
 static const uint COUNT_PENDING = 14u;      // without an answer after the same mesh's rounds, or without a bone row
 static const uint COUNT_MOVED = 15u;        // its rows are not last frame's: 0 in a whole frame is a pause
-static const uint SOLDIER_COUNTS = 16u;
+static const uint COUNT_GUESSED = 16u;      // by place: first seen the frame before, one guess alone leads here
+static const uint SOLDIER_COUNTS = 17u;
 
 uint SoldierBlockRecords(uint4 block)
 {
@@ -99,11 +122,33 @@ float3 SoldierPlace(uint4 rows[3])
   return asfloat(uint3(rows[0].w, rows[1].w, rows[2].w));
 }
 
-// A record's velocity: one that stood keeps the one before only while nobody moves (a pause whose clock runs on). Where
-// others moved it was a halt, and it is looked for where it stands.
+// Whether a record's soldier halted: he stood while others moved. While nobody moves it may as well be a pause whose clock
+// runs on, so what he had before is kept.
+bool SoldierHalted(uint4 state)
+{
+  return (state.w & SOLDIER_STOOD) != 0u && soldier_past_counts[COUNT_MOVED] != 0u;
+}
+
 float3 SoldierVelocity(uint4 state)
 {
-  return ((state.w & SOLDIER_STOOD) != 0u && soldier_past_counts[COUNT_MOVED] != 0u) ? 0.f : asfloat(state.xyz);
+  return SoldierHalted(state) ? 0.f : asfloat(state.xyz);
+}
+
+// Whether that velocity is known.
+bool SoldierPlaced(uint4 state)
+{
+  return (state.w & SOLDIER_PLACED) != 0u || SoldierHalted(state);
+}
+
+// A guess as two words: halves, and whether there is one.
+uint2 SoldierPackGuess(float4 guess)
+{
+  return uint2(f32tof16(guess.x) | (f32tof16(guess.y) << 16), f32tof16(guess.z) | ((guess.w != 0.f) ? 0x10000u : 0u));
+}
+
+float4 SoldierUnpackGuess(uint2 words)
+{
+  return float4(f16tof32(words.x), f16tof32(words.x >> 16), f16tof32(words.y), (float)(words.y >> 16));
 }
 
 // The kind an instance is looked for among: its mesh key and material (Remix :266-272); a hash of both in MotionCell.

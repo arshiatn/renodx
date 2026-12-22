@@ -21,14 +21,15 @@ static const uint LISTS_NUMBER = 0u;     // the records that have a number
 static const uint LISTS_PLACE = 1u;      // every record, by its mesh
 static const uint LISTS_FREE = 2u;       // the records nobody took, whatever their mesh, where their velocity puts them
 static const uint LISTS_ARGUMENTS = 3u;  // one thread: the later dispatches' sizes (0 when nobody needs them)
+static const uint LISTS_WIDE = 4u;       // the records nobody took, by their mesh, where they stood, in cells of MOTION_WIDE
 
-void ListPlace(uint entry, float3 place, uint kind, uint stands)
+void ListPlace(uint entry, float3 place, float cell, uint kind, uint flags)
 {
-  const float size = SOLDIER_CELL * PlacementScale(soldier_campaign);
+  const float size = cell * PlacementScale(soldier_campaign);
   if (!MotionPlaceUsable(place, size)) return;
   uint next;
   InterlockedExchange(soldier_cells[MotionCell(int3(floor(place / size)), kind, soldier_last_cell)], entry + 1u, next);
-  soldier_entries[entry] = uint4(asuint(place), next | stands);
+  soldier_entries[entry] = uint4(asuint(place), next | flags);
 }
 
 [numthreads(64, 1, 1)]
@@ -54,11 +55,11 @@ void main(uint3 id : SV_DispatchThreadID, uint in_block : SV_GroupIndex, uint3 g
 
   const uint4 block = soldier_past_blocks[group.x];
   if (in_block >= SoldierBlockRecords(block)) return;
-  const uint4 state = soldier_past_states[id.x];
+  const uint4 state = soldier_past_states[id.x * SOLDIER_STATE_TEXELS];
 
   [branch]
   if (soldier_phase == LISTS_NUMBER) {
-    const uint who = state.w & ~SOLDIER_STOOD;
+    const uint who = state.w & SOLDIER_WHO;
     if (who != 0u) {
       uint next;
       InterlockedExchange(soldier_number_cells[(who & SOLDIER_INDEX_MASK) & (SOLDIER_NUMBER_CELLS - 1u)], id.x + 1u, next);
@@ -70,15 +71,20 @@ void main(uint3 id : SV_DispatchThreadID, uint in_block : SV_GroupIndex, uint3 g
   const float3 place = asfloat(uint3(soldier_past_records[id.x * 4u].w, soldier_past_records[id.x * 4u + 1u].w,
                                      soldier_past_records[id.x * 4u + 2u].w));
   const float3 ahead = place + SoldierVelocity(state) * soldier_time_step;
+  const bool seen = (state.w & (SOLDIER_PLACED | SOLDIER_STOOD)) == 0u;
   if (soldier_phase == LISTS_FREE) {
+    if (soldier_taken_by[id.x] == SOLDIER_NOBODY && !seen) {
+      ListPlace(2u * id.x + 1u, ahead, SOLDIER_CELL, 0u, 0u);
+    }
+  } else if (soldier_phase == LISTS_WIDE) {
     if (soldier_taken_by[id.x] == SOLDIER_NOBODY) {
-      ListPlace(2u * id.x + 1u, ahead, 0u, 0u);
+      ListPlace(2u * id.x, place, MOTION_WIDE, SoldierKind(block), 0u);
     }
   } else {
     const bool stands = all(asuint(ahead) == asuint(place));
-    ListPlace(2u * id.x, place, SoldierKind(block), stands ? SOLDIER_STANDS : 0u);
+    ListPlace(2u * id.x, place, SOLDIER_CELL, SoldierKind(block), (stands ? SOLDIER_STANDS : 0u) | (seen ? SOLDIER_SEEN : 0u));
     if (!stands) {
-      ListPlace(2u * id.x + 1u, ahead, SoldierKind(block), 0u);
+      ListPlace(2u * id.x + 1u, ahead, SOLDIER_CELL, SoldierKind(block), 0u);
     }
   }
 }

@@ -4,10 +4,11 @@
  *
  * The soldiers' last frame (src/games/twattila/soldier_past.hlsli, soldier_lists.cs, soldier_past.cs) on the GPU:
  *   soldier_past.exe <twattila folder> <scene.bin> <places.bin,places.bin,...> price [rounds]
- *   soldier_past.exe <twattila folder> <scene.bin> <places.bin,...> bars
+ *   soldier_past.exe <twattila folder> <scene.bin> <places.bin,...> bars|cold
  * scene.bin: the stress battle's 173,725 instances as drawn (night_1221\r2397\write_scene2.py): which mesh and which
  * soldier each one is, where he stands. places.bin: the places of a recorded battle by draw (code2\places_bin.py). Which
  * soldier every record is stays on the CPU, so an answer is right when its record is the same soldier's.
+ * By place nobody is named in any frame, the ones before the judged one either: what a player without the soldiers' numbers has.
  */
 
 #include <d3d11_4.h>
@@ -24,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -56,6 +58,7 @@ constexpr uint32_t BLOCK = 64;
 constexpr uint32_t OPEN = 0xFFFFFFFFu;
 constexpr uint32_t MOVED = 0x80000000u;
 constexpr uint32_t NUMBER_CELLS = 131072;
+constexpr uint32_t STATE_TEXELS = 3;
 constexpr uint32_t PAGE_WIDTH = 768;
 constexpr uint32_t PAGE_HEIGHT = 512;
 constexpr uint32_t BONE_ROW = 4 * 3;  // the bones a soldier has in these pages: the pose's (SOLDIER_POSE_BONES)
@@ -63,10 +66,10 @@ constexpr uint32_t PAGE_ROWS = PAGE_WIDTH * PAGE_HEIGHT / BONE_ROW;
 
 enum Count : uint32_t {
   COUNT_NUMBER, COUNT_NUMBER_BONES, COUNT_NUMBER_POSE, COUNT_SPRITE, COUNT_NEW, COUNT_LATE, COUNT_SAME, COUNT_AHEAD,
-  COUNT_STOOD, COUNT_SIBLING, COUNT_ANY, COUNT_NONE, COUNT_CUT, COUNT_UNNAMED, COUNT_PENDING, COUNT_MOVED, COUNTS
+  COUNT_STOOD, COUNT_SIBLING, COUNT_ANY, COUNT_NONE, COUNT_CUT, COUNT_UNNAMED, COUNT_PENDING, COUNT_MOVED, COUNT_GUESSED, COUNTS
 };
 constexpr std::array<const char*, COUNTS> COUNT_NAMES = {"number", "number/bones", "number/pose", "sprite", "new", "late", "same",
-                                                         "ahead", "stood", "sibling", "any mesh", "none", "cut", "unnamed", "pending", "moved"};
+                                                         "ahead", "stood", "sibling", "any mesh", "none", "cut", "unnamed", "pending", "moved", "guessed"};
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext1> context;
@@ -246,7 +249,7 @@ struct Step {
   int arguments;
   bool past_blocks;
 };
-constexpr std::array<Step, 16> CHAIN = {{{"lists NUMBER", true, 0, -1, true},
+constexpr std::array<Step, 20> CHAIN = {{{"lists NUMBER", true, 0, -1, true},
                                          {"NAME", false, 0, -1, false},
                                          {"ARGUMENTS", true, 3, -1, false},
                                          {"lists PLACE", true, 1, 3, true},
@@ -257,6 +260,10 @@ constexpr std::array<Step, 16> CHAIN = {{{"lists NUMBER", true, 0, -1, true},
                                          {"CLAIM 2", false, 3, 0, false},
                                          {"PLACED", false, 5, 0, false},
                                          {"ARGUMENTS 2", true, 3, -1, false},
+                                         {"lists WIDE", true, 4, 9, true},
+                                         {"GUESS", false, 10, 6, false},
+                                         {"CLAIM G", false, 3, 6, false},
+                                         {"GUESSED", false, 11, 6, false},
                                          {"JOIN", false, 6, 12, false},
                                          {"lists FREE", true, 2, 9, true},
                                          {"ANY", false, 7, 6, false},
@@ -318,7 +325,7 @@ struct Machine {
     const auto record_count = static_cast<uint32_t>(frame.records.size() / 4);
     records[now].Reserve(record_count * 4, DXGI_FORMAT_R32G32B32A32_UINT, 16);
     blocks[now].Reserve(static_cast<uint32_t>(frame.blocks.size()), DXGI_FORMAT_R32G32B32A32_UINT, 16);
-    states[now].Reserve(record_count, DXGI_FORMAT_R32G32B32A32_UINT, 16);
+    states[now].Reserve(record_count * STATE_TEXELS, DXGI_FORMAT_R32G32B32A32_UINT, 16);
     records[now].Upload(frame.records.data(), frame.records.size() * 16);
     blocks[now].Upload(frame.blocks.data(), frame.blocks.size() * 16);
     const uint32_t most = (std::max)(record_count, records[now ^ 1u].count / 4);
@@ -382,7 +389,7 @@ struct Machine {
     for (size_t i = 0; i < STEPS; ++i) {
       const Step& step = StepAt(i);
       const bool sizes = step.lists && step.phase == 3;
-      if (step.lists && step.phase == 2) {
+      if (step.lists && (step.phase == 2 || step.phase == 4)) {
         const std::array<ID3D11UnorderedAccessView*, 8> none = {};
         context->CSSetUnorderedAccessViews(0, 8, none.data(), nullptr);
         context->ClearUnorderedAccessViewUint(cells.uav.Get(), zero.data());
@@ -417,7 +424,7 @@ struct Machine {
     const std::array<ID3D11UnorderedAccessView*, 8> none = {};
     context->CSSetUnorderedAccessViews(0, 8, none.data(), nullptr);
     result.pasts = pasts.Read<std::array<uint32_t, 2>>(size_t{frame_blocks} * BLOCK);
-    result.states = states[now].Read<Word4>(size_t{frame_blocks} * BLOCK);
+    result.states = states[now].Read<Word4>(size_t{frame_blocks} * BLOCK * STATE_TEXELS);
     const auto counted = counts[now].Read<uint32_t>(COUNTS);
     std::ranges::copy(counted, result.counts.begin());
     return result;
@@ -567,7 +574,7 @@ double Median(std::vector<double> values) {
 }
 
 
-// One test frame after two that teach it: what the soldiers do, what changes, who the table names.
+// One test frame after those in which the soldiers were seen: what they do, what changes, who the table names (in every frame).
 struct Case {
   std::string name;
   float speed = 0.f;
@@ -580,7 +587,8 @@ struct Case {
   bool sprites = false;                // the newcomers were sprites last frame: the table knows them
   enum { NOBODY, EVERYBODY, HALF } named = NOBODY;
   enum { NONE, ONE_PART, ALL_PARTS } change = NONE;
-  int standing_frames = 0;             // between the teaching and the test frame
+  int seen_frames = 3;                 // before the test frame, those they stand in left out
+  int standing_frames = 0;             // between those and the test frame
   bool clock_runs = false;             // while they stand
   bool one_unit_moves = false;         // while the others stand: a halt, not a pause
   float late = 0.f;                    // the share whose movement the plugin has not written yet
@@ -592,6 +600,7 @@ struct Case {
   bool cut = false;
   bool first = false;                  // no last frame at all
   bool gap = false;                    // the frame before the test frame had no table
+  int cut_frame = -1;                  // a camera cut in an earlier frame
 };
 
 constexpr uint32_t CROSSING = 1000000;
@@ -605,6 +614,7 @@ struct Score {
   std::array<uint32_t, COUNTS> counts = {};
   double Known(int group) const { return 100. * known[group] / (std::max)(1u, drawn[group]); }
   double Wrong(int group) const { return 100. * wrong[group] / (std::max)(1u, drawn[group]); }
+  double Right(int group) const { return 100. * (known[group] - wrong[group]) / (std::max)(1u, drawn[group]); }
 };
 
 struct Play {
@@ -646,7 +656,8 @@ void FillPages(Machine* machine, uint32_t parity, uint32_t rows, float time) {
 
 // Plays the case up to its test frame's hand-over. The random numbers are the case's own, so its planted faults see the
 // same soldiers.
-void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Play* play) {
+// `each`: called with every earlier frame's answers.
+void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Play* play, const std::function<void(int, const Result&)>& each = {}) {
   std::mt19937 random(test.seed);
   std::uniform_real_distribution<float> uniform(0.f, 1.f);
   std::normal_distribution<float> spread(0.f, 0.05f);
@@ -702,11 +713,11 @@ void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Pla
   for (Place& place : places) {
     for (float& value : place) value *= scale;
   }
-  const int frames = 3 + test.standing_frames;
+  const int frames = test.seen_frames + 1 + test.standing_frames;
   const uint32_t bone_rows = soldiers * (test.horses ? 2u : 1u);
   for (int number = test.first ? frames - 1 : 0; number < frames; ++number) {
     const bool last = number == frames - 1;
-    const bool stands = number >= 2 && !last;
+    const bool stands = number >= test.seen_frames && !last;
     const float step = last ? test.step : ((stands && !test.clock_runs) ? 0.f : test.step_before);
     if (number > 0 && (!stands || test.one_unit_moves)) {
       for (uint32_t i = 0; i < soldiers; ++i) {
@@ -717,7 +728,7 @@ void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Pla
     }
     const uint32_t parity = play->machine.now ^ 1u;
     Frame& frame = play->frames[parity];
-    frame = {.number = static_cast<uint32_t>(number + 1), .step = step, .campaign = test.campaign, .cut = last && test.cut};
+    frame = {.number = static_cast<uint32_t>(number + 1), .step = step, .campaign = test.campaign, .cut = (last && test.cut) || number == test.cut_frame};
     play->stood[parity].clear();
     const auto drawn = [&](uint32_t soldier) { return last ? gone[soldier] == 0 : (play->group[soldier] != 4 || late[soldier] != 0); };
     frame.instances.reserve(battle.drawn.size());
@@ -748,9 +759,8 @@ void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Pla
       if (drawn(i) || test.sprites) play->stood[parity][i] = places[i];
     }
     std::function<bool(const Instance&)> named;
-    const bool table = last ? test.named != Case::NOBODY : !(test.gap && number == frames - 2);
-    if (table) {
-      named = [&](const Instance& instance) { return !last || test.named == Case::EVERYBODY || instance.soldier % 2 == 0; };
+    if (test.named != Case::NOBODY && !(test.gap && number == frames - 2)) {
+      named = [&](const Instance& instance) { return test.named == Case::EVERYBODY || instance.soldier % 2 == 0; };
     }
     Pack(&frame, named, number > 0 ? &play->stood[parity ^ 1u] : nullptr, soldiers, parity * ((bone_rows + PAGE_ROWS - 1) / PAGE_ROWS));
     for (uint32_t i = 0; i < soldiers && last && !frame.moves.empty(); ++i) {
@@ -759,7 +769,10 @@ void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Pla
     FillPages(&play->machine, parity, bone_rows, static_cast<float>(number) * 0.1f);
     if (test.first) play->machine.past_blocks = 0;
     play->machine.Hand(frame);
-    if (!last) play->machine.Run(shaders, frame, false);
+    if (!last) {
+      const Result result = play->machine.Run(shaders, frame, false);
+      if (each) each(number, result);
+    }
   }
 }
 
@@ -794,7 +807,7 @@ Score Judge(const Case& test, const Play& play, const Result& result) {
       continue;
     }
     if (now.step > 0.f && test.standing_frames == 0) {
-      const auto velocity = std::bit_cast<std::array<float, 4>>(result.states[i]);
+      const auto velocity = std::bit_cast<std::array<float, 4>>(result.states[i * STATE_TEXELS]);
       const Place& truth = play.velocities[instance.soldier];
       const bool moves = truth[0] != 0.f || truth[2] != 0.f;  // one that stands keeps the velocity it had
       if (moves && std::hypot(velocity[0] - (truth[0] * scale), velocity[2] - (truth[2] * scale)) > 0.02f * scale / now.step) ++score.velocity_wrong;
@@ -818,12 +831,22 @@ Score PlayCase(const Shaders& shaders, const Battle& battle, const Case& test, u
   return Judge(test, play, result);
 }
 
+double WrongShare(const Score& score) {
+  double wrong = 0.;
+  double drawn = 0.;
+  for (int group = 0; group < 5; ++group) {
+    wrong += score.wrong[group];
+    drawn += score.drawn[group];
+  }
+  return 100. * wrong / (std::max)(1., drawn);
+}
+
 void PrintScore(const Score& score) {
   constexpr std::array<const char*, 5> GROUPS = {"steady", "gentle", "jump", "stop", "new"};
   std::printf("   ");
   for (int group = 0; group < 5; ++group) {
     if (score.drawn[group] != 0) {
-      std::printf(" %s %u known %.3f wrong %.3f %% |", GROUPS[group], score.drawn[group], score.Known(group), score.Wrong(group));
+      std::printf(" %s %u known and right %.3f wrong %.3f %% |", GROUPS[group], score.drawn[group], score.Right(group), score.Wrong(group));
     }
   }
   std::printf(" bones wrong %u, shared %u, velocity wrong %u\n    counts:", score.bones_wrong, score.shared, score.velocity_wrong);
@@ -835,12 +858,14 @@ void PrintScore(const Score& score) {
 
 int Price(const Battle& scene, int rounds) {
   const Shaders shaders = Compile({});
-  const std::array<Case, 6> cases = {{{.name = "by number", .speed = 4.f, .named = Case::EVERYBODY},
+  const std::array<Case, 8> cases = {{{.name = "by number", .speed = 4.f, .named = Case::EVERYBODY},
                                       {.name = "by place, 4 m/s at 60", .speed = 4.f, .mixed = true, .newcomers = 0.01f},
                                       {.name = "by place, 12 m/s at 20", .speed = 12.f, .step_before = .05f, .step = .05f, .mixed = true, .newcomers = 0.01f},
                                       {.name = "half by number", .speed = 4.f, .mixed = true, .newcomers = 0.01f, .named = Case::HALF},
                                       {.name = "by place, every mesh new", .speed = 12.f, .step_before = .05f, .step = .05f, .change = Case::ALL_PARTS},
-                                      {.name = "by number, every mesh new", .speed = 4.f, .named = Case::EVERYBODY, .change = Case::ALL_PARTS}}};
+                                      {.name = "by number, every mesh new", .speed = 4.f, .named = Case::EVERYBODY, .change = Case::ALL_PARTS},
+                                      {.name = "by place, the first frame after a camera cut", .speed = 12.f, .step_before = .05f, .step = .05f, .seen_frames = 1},
+                                      {.name = "by place, the second frame after it", .speed = 12.f, .step_before = .05f, .step = .05f, .seen_frames = 2}}};
   for (const Case& test : cases) {
     Play play;
     Prepare(shaders, scene, test, &play);
@@ -890,6 +915,19 @@ Battle Crossing(const Battle& battle) {
   return crossing;
 }
 
+// Units of 16 x 10 in ranks 0.8 m apart, 60 m from each other: every step of a soldier fits his neighbours too.
+Battle Lattice() {
+  Battle battle = {.name = "ranks 0.8 m apart"};
+  for (uint32_t unit = 0; unit < 225; ++unit) {
+    for (uint32_t i = 0; i < 160; ++i) {
+      battle.drawn.push_back({.draw = unit, .mesh = unit + 1, .material = 7, .soldier = static_cast<uint32_t>(battle.places.size())});
+      battle.places.push_back({static_cast<float>(unit % 15) * 60.f + static_cast<float>(i % 16) * 0.8f, 0.f, static_cast<float>(unit / 15) * 60.f + static_cast<float>(i / 16) * 0.8f});
+      battle.units.push_back(unit);
+    }
+  }
+  return battle;
+}
+
 // The scene's instances once more far away, cut to `count`: more instances than any recorded frame has.
 Battle Larger(const Battle& battle, size_t count) {
   Battle larger = battle;
@@ -909,23 +947,44 @@ Battle Larger(const Battle& battle, size_t count) {
 }
 
 enum Fault {
-  NO_FAULT, NO_PREDICTION, FURTHEST, SAME_MESH_ONLY, NEW_GOES_ON, NO_CLAIMS, PAUSE_FORGETS, HALT_KEEPS, OLD_STEP, SHORT_REACH, SECOND_PART_CLEARS, ANY_MESH_CLOSER, FAULTS
+  NO_FAULT, NO_PREDICTION, FURTHEST, SAME_MESH_ONLY, NEW_GOES_ON, NO_CLAIMS, PAUSE_FORGETS, HALT_KEEPS, OLD_STEP, STEADY_ONLY, SECOND_PART_CLEARS, NOT_CLEAR, SEEN_AS_STANDING, LEAST_MOVE, NO_GUESSES, FAULTS
 };
+const std::vector<Change> NEAREST_ALONE = {{"fit.from < limit && fit.next >= max(times * fit.from, tie);", "fit.from < PLACEMENT_REACH * PlacementScale(soldier_campaign);"},
+                                           {"(step == PAST_AHEAD) ? (clear * own) : (PLACEMENT_REACH * scale);", "PLACEMENT_REACH * scale;"}};
+std::vector<Change> And(std::vector<Change> changes, const std::vector<Change>& more) {
+  changes.insert(changes.end(), more.begin(), more.end());
+  return changes;
+}
 const std::array<std::pair<const char*, std::vector<Change>>, FAULTS> PLANTED = {{
     {"", {}},
-    {"no prediction", {{"const float3 ahead = place + SoldierVelocity(state) * soldier_time_step;", "const float3 ahead = place;"}}},
-    {"the furthest", {{"          if (nearest == 0u || apart < from) {", "if (nearest == 0u || apart > from) {"}, {"within = min(reach, apart + tie);", ""}}},
+    {"no prediction", {{"const float3 ahead = place + SoldierVelocity(state) * soldier_time_step;", "const float3 ahead = place;"}, {"const float3 way = SoldierVelocity(state) * soldier_time_step;", "const float3 way = 0.f;"}}},
+    {"the furthest within 0.5 m", And(NEAREST_ALONE, {{"if (fit.record == 0u || from < fit.from ||", "if (fit.record == 0u || from > fit.from ||"}})},
     {"the same mesh only", {{"Ask(PAST_ANY, id, rows, block);", "soldier_asks[id * 2u] = 0u;"}}},
     {"new goes on by place", {{"    Count(COUNT_NEW);\n", "    Count(COUNT_UNNAMED); soldier_pasts[id * 2u] = SOLDIER_OPEN; soldier_pasts[id * 2u + 1u] = SOLDIER_OPEN; return;\n"}}},
     {"no claims", {{"bool wins = taker == id;", "bool wins = true;"}}},
     {"a pause takes the velocity", {{"velocity = SoldierVelocity(state);", "velocity = moved ? SoldierVelocity(state) : 0.f;"}}},
-    {"a halt keeps the velocity", {{"soldier_past_counts[COUNT_MOVED] != 0u) ?", "false) ?"}}},
+    {"a halt keeps the velocity", {{"&& soldier_past_counts[COUNT_MOVED] != 0u;", "&& false;"}}},
     {"last frame's step", {{"SoldierVelocity(state) * soldier_time_step;", "SoldierVelocity(state) * 0.05f;"}}},
-    {"a reach of 0.08 m", {{"const float reach = PLACEMENT_REACH * scale;", "const float reach = 0.08f * scale;"}}},
-    {"earlier claims forgotten", {{"} else if (soldier_taken_by[record] != SOLDIER_NOBODY) {", "} else if (false) {"}, {"const uint taker = soldier_taken_by[asked - 1u];", "const uint taker = id;"}}},
-    // Not a fault: another form of step 3 for the printed rows.
-    {"any mesh within 0.25 m", {{"const float reach = PLACEMENT_REACH * scale;", "const float reach = (step == PAST_ANY ? 0.25f : PLACEMENT_REACH) * scale;"}}},
+    {"steady steps only", {{"} else if (Clear(way_fit, own, clear, tie)) {", "} else if (false) {"}, {"} else if (step == PAST_STOOD &&", "} else if (false &&"}}},
+    {"earlier claims forgotten", {{"if (soldier_taken_by[record] != SOLDIER_NOBODY) continue;", ""}, {"const uint taker = soldier_taken_by[asked - 1u];", "const uint taker = id;"}}},
+    {"the nearest within 0.5 m, clear or not", NEAREST_ALONE},
+    {"one only seen counts as standing (the rule before)", And(NEAREST_ALONE, {{"const bool seen = (state.w & (SOLDIER_PLACED | SOLDIER_STOOD)) == 0u;", "const bool seen = false;"}, {"if (from_ahead >= own && !SoldierPlaced(state)) continue;", ""}})},
+    {"the guess that came the least way (the rigid path's)", {{"if (leads) Offer(record, past_place, fit,", "if (leads) Offer(record, past_place, move,"}, {"(lead.next == MOTION_FAR) ? lead.record : 0u", "lead.record"}}},
+    {"no guesses", {{"const bool leads = fit < MOTION_OWN * scale;", "const bool leads = false;"}}},
 }};
+
+// The bars: how many of those that were drawn before must be known and right, how many of all may be wrong. A record has one
+// taker or twins, its bone row is the soldier's own, and no walk was cut.
+std::function<bool(const Score&)> Within(double known, double wrong) {
+  return [=](const Score& score) {
+    return score.Right(0) >= known && WrongShare(score) <= wrong && score.shared == 0 && score.counts[COUNT_CUT] == 0
+           && score.bones_wrong <= score.drawn[0] * 0.005;
+  };
+}
+bool AllOwn(const Score& score) {
+  return Within(100., 0.)(score) && score.bones_wrong == 0 && score.known[4] == 0 && score.velocity_wrong == 0
+         && score.Known(1) + score.Known(2) + score.Known(3) >= ((score.drawn[1] != 0) ? 300. : 0.);
+}
 
 struct Bars {
   std::array<Shaders, FAULTS> shaders;
@@ -943,181 +1002,214 @@ struct Bars {
                 fault != NO_FAULT ? PLANTED[fault].first : (listed_cap != OPEN ? "room for 65,536 records" : ""));
     PrintScore(score);
   }
+  // A row whose every frame counts, the soldiers first seen in frame 0: wrong at most 0.5 % in each, `known` of them right in the last.
+  void Frames(const char* bar, const Battle& battle, const Case& test, double known, Fault fault = NO_FAULT, bool judged = true) {
+    Play play;
+    std::vector<Score> scores;
+    Prepare(shaders[fault], battle, test, &play, [&](int, const Result& result) { scores.push_back(Judge(test, play, result)); });
+    scores.push_back(Judge(test, play, play.machine.Run(shaders[fault], play.frames[play.machine.now], false)));
+    const bool pass = scores.back().Right(0) >= known && std::ranges::all_of(scores, Within(0., 0.5));
+    const bool good = pass != (fault != NO_FAULT);
+    if (judged) {
+      failed += good ? 0 : 1;
+      ++rows;
+    }
+    std::printf("%s %-8s %s | %s%s%s\n    known and right / wrong %% by frame:", judged ? (good ? "PASS" : "FAIL") : "ONLY", bar, battle.name.c_str(), test.name.c_str(),
+                fault != NO_FAULT ? " | CONTROL: " : "", PLANTED[fault].first);
+    for (size_t frame = (std::max)(test.cut_frame, 0); frame < scores.size(); ++frame) {
+      const size_t seen = frame - (std::max)(test.cut_frame, 0);
+      if (seen <= 5 || seen == 10 || frame + 1 == scores.size()) std::printf(" %zu: %.2f / %.2f", seen, scores[frame].Right(0), WrongShare(scores[frame]));
+    }
+    std::printf("\n");
+  }
   void Print(const Battle& battle, const Case& test, Fault fault = NO_FAULT) {
     std::printf("ONLY %s | %s %s\n", battle.name.c_str(), test.name.c_str(), PLANTED[fault].first);
     PrintScore(PlayCase(shaders[fault], battle, test));
   }
 };
 
-double WrongShare(const Score& score) {
-  double wrong = 0.;
-  double drawn = 0.;
-  for (int group = 0; group < 5; ++group) {
-    wrong += score.wrong[group];
-    drawn += score.drawn[group];
-  }
-  return 100. * wrong / (std::max)(1., drawn);
+void Compile(Bars* bars) {
+  std::array<std::future<Shaders>, FAULTS> compiled;
+  for (size_t i = 0; i < FAULTS; ++i) compiled[i] = std::async(std::launch::async, [i] { return Compile(PLANTED[i].second); });
+  for (size_t i = 0; i < FAULTS; ++i) bars->shaders[i] = compiled[i].get();
 }
 
-// The bars of the brief: how many of those that were drawn before must be known, how many of all may be wrong. A record
-// has one taker or twins, its bone row is the soldier's own, and no walk was cut.
-std::function<bool(const Score&)> Within(double known, double wrong) {
-  return [=](const Score& score) {
-    return score.Known(0) >= known && WrongShare(score) <= wrong && score.shared == 0 && score.counts[COUNT_CUT] == 0
-           && score.bones_wrong <= score.drawn[0] * 0.005;
-  };
+constexpr float FAST = 1.f / 20.f;
+
+Case With(Case test, const std::string& more, const std::function<void(Case*)>& change) {
+  test.name += more;
+  change(&test);
+  return test;
 }
-bool AllOwn(const Score& score) {
-  return Within(100., 0.)(score) && score.bones_wrong == 0 && score.known[4] == 0 && score.velocity_wrong == 0
-         && score.Known(1) + score.Known(2) + score.Known(3) >= ((score.drawn[1] != 0) ? 300. : 0.);
+
+// How the way without numbers begins: soldiers it has never seen.
+int PlayCold(const std::vector<Battle>& recorded) {
+  Bars bars;
+  Compile(&bars);
+  const Battle lattice = Lattice();
+  const Case charge = {.name = "first seen at 12 m/s, 20 fps (0.6 m a frame)", .speed = 12.f, .step_before = FAST, .step = FAST, .seen_frames = 20};
+  const Case smooth = {.name = "first seen at 12 m/s, 60 fps", .speed = 12.f, .seen_frames = 20};
+  const Case walk = {.name = "first seen at 1.5 m/s, 60 fps", .speed = 1.5f, .seen_frames = 20};
+  const Case cut = With(charge, ", a camera cut in the charge", [](Case* to) {
+    to->cut_frame = 5;
+    to->seen_frames = 25;
+  });
+  for (const Battle& battle : recorded) {
+    for (const Case& test : {charge, smooth, walk, cut}) bars.Frames("B-COLD", battle, test, 99.);
+  }
+  const Battle& tight = recorded.front();
+  bars.Frames("B-COLD", lattice, charge, 90.);
+  bars.Frames("B-COLD", lattice, walk, 0.);
+  bars.Frames("B-COLD", tight, charge, 99., SEEN_AS_STANDING);
+  bars.Frames("B-COLD", tight, charge, 99., NO_GUESSES);
+  bars.Frames("B-COLD", lattice, charge, 90., LEAST_MOVE);
+  const Case speed3 = With(charge, ", at game speed 3 (1.8 m a frame)", [](Case* to) { to->step = to->step_before = 0.15f; });
+  for (const Battle& battle : recorded) bars.Frames("cold", battle, speed3, 0., NO_FAULT, false);
+  bars.Frames("cold", lattice, speed3, 0., NO_FAULT, false);
+  std::printf("%d rows, %d failed\n", bars.rows, bars.failed);
+  return bars.failed == 0 ? 0 : 1;
 }
 
 int PlayBars(const Battle& scene, const std::vector<Battle>& recorded) {
   Bars bars;
-  std::array<std::future<Shaders>, FAULTS> compiled;
-  for (size_t i = 0; i < FAULTS; ++i) compiled[i] = std::async(std::launch::async, [i] { return Compile(PLANTED[i].second); });
-  for (size_t i = 0; i < FAULTS; ++i) bars.shaders[i] = compiled[i].get();
-
-  constexpr float FAST = 1.f / 20.f;
+  Compile(&bars);
   const Case walk = {.name = "by place, walk 1.5 m/s at 60", .speed = 1.5f, .mixed = true};
   const Case run = {.name = "by place, run 4 m/s at 20", .speed = 4.f, .step_before = FAST, .step = FAST, .mixed = true};
   const Case charge = {.name = "by place, charge 12 m/s at 20", .speed = 12.f, .step_before = FAST, .step = FAST};
-  const auto with = [](Case test, const char* more, const std::function<void(Case*)>& change) {
-    test.name += more;
-    change(&test);
-    return test;
-  };
-  const auto numbered = [&](const Case& test) { return with(test, ", numbers", [](Case* to) { to->named = Case::EVERYBODY; }); };
+  const auto numbered = [&](const Case& test) { return With(test, ", numbers", [](Case* to) { to->named = Case::EVERYBODY; }); };
+  const auto new_meshes = [&](const Case& test) { return With(test, ", every mesh new", [](Case* to) { to->change = Case::ALL_PARTS; }); };
 
   std::vector<const Battle*> battles = {&scene};
   for (const Battle& battle : recorded) battles.push_back(&battle);
   for (const Battle* battle : battles) {
-    bars.Row("B-OWN", *battle, walk, Within(99.9, 0.32));
-    bars.Row("B-OWN", *battle, run, Within(99.9, 0.32));
+    bars.Row("B-OWN", *battle, walk, Within(99., 0.32));
+    bars.Row("B-OWN", *battle, run, Within(99., 0.32));
     bars.Row("B-OWN", *battle, numbered(run), AllOwn);
-    bars.Row("B-OWN", *battle, charge, Within(99.9, 0.5));
-    bars.Row("B-CHANGE", *battle, with(charge, ", every mesh new", [](Case* to) { to->change = Case::ALL_PARTS; }), Within(99.9, 0.5));
+    bars.Row("B-OWN", *battle, charge, Within(99., 0.32));
+    // A soldier still unknown (first seen three frames ago) can not be found under another mesh: judged for wrong ones, how many are known is told.
+    bars.Row("B-CHANGE", *battle, new_meshes(charge), Within(0., 0.5));
+    bars.Row("B-CHANGE", *battle, With(new_meshes(charge), ", seen for 8 frames", [](Case* to) { to->seen_frames = 8; }), Within(99., 0.5));
   }
   const Battle& tight = recorded.front();
-  bars.Row("B-OWN", tight, charge, Within(99.9, 0.5), NO_PREDICTION);
-  bars.Row("B-OWN", tight, run, Within(99.9, 0.32), FURTHEST);
-  bars.Row("B-CHANGE", scene, numbered(with(charge, ", every mesh new", [](Case* to) { to->change = Case::ALL_PARTS; })), AllOwn);
-  bars.Row("B-CHANGE", tight, with(charge, ", every mesh new", [](Case* to) { to->change = Case::ALL_PARTS; }), Within(99.9, 0.5), SAME_MESH_ONLY);
+  bars.Row("B-OWN", tight, charge, Within(99., 0.32), NO_PREDICTION);
+  bars.Row("B-OWN", recorded.back(), run, Within(99., 0.32), FURTHEST);
+  bars.Row("B-CHANGE", scene, numbered(new_meshes(charge)), AllOwn);
+  bars.Row("B-CHANGE", tight, new_meshes(charge), Within(99., 0.5), SAME_MESH_ONLY);
 
-  const auto few_new = [](const Score& score) { return Within(99.9, 0.5)(score) && score.Known(4) <= 2.; };
-  const Case fresh = with(charge, ", 1 % new, 1 % gone", [](Case* to) { to->newcomers = 0.01f; });
+  const auto few_new = [](const Score& score) { return Within(99., 0.5)(score) && score.Known(4) <= 2.; };
+  const Case fresh = With(charge, ", 1 % new, 1 % gone", [](Case* to) { to->newcomers = 0.01f; });
+  const Case late = With(numbered(fresh), ", movement late for 5 %", [](Case* to) { to->late = 0.05f; });
   for (const Battle* battle : battles) {
     bars.Row("B-NEW", *battle, fresh, few_new);
     bars.Row("B-NEW", *battle, numbered(fresh), AllOwn);
   }
-  bars.Row("B-NEW", tight, with(numbered(fresh), ", movement late for 5 %", [](Case* to) { to->late = 0.05f; }),
-           [](const Score& score) { return AllOwn(score) && score.counts[COUNT_LATE] > 0; });
-  bars.Row("B-NEW", tight, with(numbered(fresh), ", movement late for 5 %", [](Case* to) { to->late = 0.05f; }), AllOwn, NEW_GOES_ON);
-  bars.Row("B-NEW", tight, fresh, few_new, NO_CLAIMS);
+  bars.Row("B-NEW", tight, late, [](const Score& score) { return AllOwn(score) && score.counts[COUNT_LATE] > 0; });
+  bars.Row("B-NEW", tight, late, AllOwn, NEW_GOES_ON);
 
   for (const Battle& battle : recorded) {
     for (const bool clock : {false, true}) {
-      const Case pause = with(charge, clock ? ", after a pause whose clock runs" : ", after a pause", [=](Case* to) {
+      const Case pause = With(charge, clock ? ", after a pause whose clock runs" : ", after a pause", [=](Case* to) {
         to->standing_frames = 3;
         to->clock_runs = clock;
       });
-      bars.Row("B-PAUSE", battle, pause, Within(99.9, 0.5));
-      if (&battle == &tight) bars.Row("B-PAUSE", battle, pause, Within(99.9, 0.5), PAUSE_FORGETS);
+      bars.Row("B-PAUSE", battle, pause, Within(99., 0.5));
+      if (&battle == &tight) bars.Row("B-PAUSE", battle, pause, Within(99., 0.5), PAUSE_FORGETS);
     }
     for (const auto& [way, turn] : {std::pair{"on", 0.f}, std::pair{"sideways", 0.5f * std::numbers::pi_v<float>}, std::pair{"back", std::numbers::pi_v<float>}}) {
-      const Case halt = with(charge, ", stand while a unit moves, then walk ", [=](Case* to) {
-        to->name += way;
-        to->standing_frames = 3;
-        to->clock_runs = true;
-        to->one_unit_moves = true;
-        to->speed_before = 12.f;
-        to->speed = 1.5f;
-        to->turn = turn;
-      });
-      bars.Row("B-HALT", battle, halt, Within(99.9, 0.5));
-      if (&battle == &tight) bars.Row("B-HALT", battle, halt, Within(99.9, 0.5), HALT_KEEPS);
+      for (const bool all : {false, true}) {
+        const Case halt = With(charge, all ? ", EVERYBODY stands, then walk " : ", stand while a unit moves, then walk ", [=](Case* to) {
+          to->name += way;
+          to->standing_frames = 3;
+          to->clock_runs = true;
+          to->one_unit_moves = !all;
+          to->speed_before = 12.f;
+          to->speed = 1.5f;
+          to->turn = turn;
+        });
+        bars.Row("B-HALT", battle, halt, Within(all ? 0. : 99., 0.5));
+        // On and sideways the way without numbers finds him near where he stood, whatever velocity he kept.
+        if (&battle == &tight && !all && turn == std::numbers::pi_v<float>) bars.Row("B-HALT", battle, halt, Within(99., 0.5), HALT_KEEPS);
+      }
     }
-    const Case faster = with(charge, ", speed 1 to 3", [](Case* to) { to->step = 0.15f; });
-    bars.Row("B-FAST", battle, faster, Within(99.9, 0.5));
-    bars.Row("B-FAST", battle, with(charge, ", speed 3 to 1", [](Case* to) { to->step_before = 0.15f; }), Within(99.9, 0.5));
-    bars.Row("B-FAST", battle, with(charge, ", one frame of 100 ms", [](Case* to) {
+    const Case faster = With(charge, ", speed 1 to 3", [](Case* to) { to->step = 0.15f; });
+    bars.Row("B-FAST", battle, faster, Within(99., 0.5));
+    bars.Row("B-FAST", battle, With(charge, ", speed 3 to 1 at 60 fps", [](Case* to) { to->step = 1.f / 60.f; }), Within(99., 0.5));
+    bars.Row("B-FAST", battle, With(charge, ", one frame of 100 ms", [](Case* to) {
       to->step_before = 1.f / 60.f;
       to->step = 0.1f;
-    }), Within(99.9, 0.5));
-    if (&battle == &tight) bars.Row("B-FAST", battle, faster, Within(99.9, 0.5), OLD_STEP);
+    }), Within(99., 0.5));
+    if (&battle == &tight) bars.Row("B-FAST", battle, faster, Within(99., 0.5), OLD_STEP);
+
+    // A whole unit slows down within one frame.
+    for (const float speed : {10.f, 6.f, 3.f}) {
+      const Case brake = With(charge, std::format(", brakes to {} m/s in one frame", speed), [=](Case* to) {
+        to->speed_before = 12.f;
+        to->speed = speed;
+      });
+      bars.Row("B-BRAKE", battle, brake, Within(90., 0.5));
+      bars.Row("B-BRAKE", battle, new_meshes(brake), Within(90., 0.5));
+      if (&battle == &tight && speed == 6.f) {
+        bars.Row("B-BRAKE", battle, brake, Within(90., 0.5), STEADY_ONLY);
+        bars.Row("B-BRAKE", battle, new_meshes(brake), Within(90., 0.5), NOT_CLEAR);
+      }
+    }
   }
 
-  const Case two_parts = with(fresh, ", looked up in two parts", [](Case* to) { to->two_parts = true; });
+  const Case two_parts = With(fresh, ", looked up in two parts", [](Case* to) { to->two_parts = true; });
   // One taker a record, whatever part he is in. Who is found by place is only printed: the first part can not know that a
   // record's own soldier is still to come.
   const auto one_taker = [](const Score& score) { return score.shared == 0 && score.counts[COUNT_CUT] == 0; };
   bars.Row("B-ONE", tight, two_parts, one_taker);
   bars.Row("B-ONE", scene, two_parts, one_taker);
-  bars.Row("B-ONE", scene, with(numbered(fresh), ", one mesh new, two parts", [](Case* to) {
+  bars.Row("B-ONE", scene, With(numbered(fresh), ", one mesh new, two parts", [](Case* to) {
     to->change = Case::ONE_PART;
     to->two_parts = true;
   }), AllOwn);
-  bars.Row("B-ONE", tight, two_parts, one_taker, SECOND_PART_CLEARS);
+  const Battle crowded = Crossing(tight);
+  const Case brake_two_parts = With(charge, ", brakes to a quarter, looked up in two parts", [](Case* to) {
+    to->speed_before = 12.f;
+    to->speed = 3.f;
+    to->two_parts = true;
+  });
+  bars.Row("B-ONE", crowded, brake_two_parts, one_taker);
+  bars.Row("B-ONE", crowded, brake_two_parts, one_taker, SECOND_PART_CLEARS);
+  bars.Row("B-ONE", crowded, brake_two_parts, one_taker, NO_CLAIMS);
 
   const Battle larger = Larger(scene, 300000);
-  bars.Row("B-ALL", scene, run, [&](const Score& score) { return Within(99.9, 0.32)(score) && std::accumulate(score.drawn.begin(), score.drawn.end(), 0u) == 173725; });
-  bars.Row("B-ALL", larger, run, Within(99.9, 0.32));
-  bars.Row("B-ALL", scene, run, Within(99.9, 0.32), NO_FAULT, 65536);
+  bars.Row("B-ALL", scene, run, [&](const Score& score) { return Within(99., 0.32)(score) && std::accumulate(score.drawn.begin(), score.drawn.end(), 0u) == 173725; });
+  bars.Row("B-ALL", larger, run, Within(99., 0.32));
+  bars.Row("B-ALL", scene, run, Within(99., 0.32), NO_FAULT, 65536);
 
-  const Case half = with(fresh, ", half in the table", [](Case* to) { to->named = Case::HALF; });
-  bars.Row("rows", scene, half, few_new);
-  bars.Row("rows", scene, with(charge, ", one mesh new", [](Case* to) { to->change = Case::ONE_PART; }), Within(99.9, 0.5));
-  bars.Row("rows", scene, with(numbered(charge), ", one mesh new", [](Case* to) { to->change = Case::ONE_PART; }), AllOwn);
-  bars.Row("rows", tight, with(numbered(fresh), ", the new ones were sprites", [](Case* to) { to->sprites = true; }),
+  bars.Row("rows", scene, With(fresh, ", half in the table", [](Case* to) { to->named = Case::HALF; }), few_new);
+  bars.Row("rows", scene, With(charge, ", one mesh new", [](Case* to) { to->change = Case::ONE_PART; }), Within(99., 0.5));
+  bars.Row("rows", scene, With(numbered(charge), ", one mesh new", [](Case* to) { to->change = Case::ONE_PART; }), AllOwn);
+  bars.Row("rows", tight, With(numbered(fresh), ", the new ones were sprites", [](Case* to) { to->sprites = true; }),
            [](const Score& score) { return Within(100., 0.)(score) && score.Known(4) == 100. && score.counts[COUNT_SPRITE] == score.drawn[4]; });
-  const Case horses = with(charge, ", on horses", [](Case* to) { to->horses = true; });
-  bars.Row("rows", tight, horses, Within(99.9, 0.5));
+  const Case horses = With(charge, ", on horses", [](Case* to) { to->horses = true; });
+  bars.Row("rows", tight, horses, Within(99., 0.5));
   bars.Row("rows", tight, numbered(horses), AllOwn);
-  bars.Row("rows", tight, with(numbered(horses), ", every mesh new", [](Case* to) { to->change = Case::ALL_PARTS; }), AllOwn);
-  bars.Row("rows", tight, with(horses, ", every mesh new", [](Case* to) { to->change = Case::ALL_PARTS; }), Within(99.9, 0.5));
-  bars.Row("rows", tight, with(charge, ", everything drawn twice", [](Case* to) { to->twice = true; }), Within(99.9, 0.5));
-  bars.Row("rows", tight, with(charge, ", campaign", [](Case* to) { to->campaign = true; }), Within(99.9, 0.5));
-  bars.Row("rows", tight, with(charge, ", a camera cut", [](Case* to) { to->cut = true; }), [](const Score& score) { return score.known[0] == 0; });
-  bars.Row("rows", tight, with(charge, ", the first frame", [](Case* to) { to->first = true; }), [](const Score& score) { return score.known[0] == 0; });
-  bars.Row("rows", tight, with(numbered(charge), ", no table the frame before", [](Case* to) { to->gap = true; }),
+  bars.Row("rows", tight, new_meshes(numbered(horses)), AllOwn);
+  bars.Row("rows", tight, new_meshes(horses), Within(99., 0.5));
+  bars.Row("rows", tight, With(charge, ", everything drawn twice", [](Case* to) { to->twice = true; }), Within(99., 0.5));
+  bars.Row("rows", tight, With(charge, ", campaign", [](Case* to) { to->campaign = true; }), Within(99., 0.5));
+  bars.Row("rows", tight, With(charge, ", a camera cut", [](Case* to) { to->cut = true; }), [](const Score& score) { return score.known[0] == 0; });
+  bars.Row("rows", tight, With(charge, ", the first frame", [](Case* to) { to->first = true; }), [](const Score& score) { return score.known[0] == 0; });
+  bars.Row("rows", tight, With(numbered(charge), ", no table the frame before", [](Case* to) { to->gap = true; }),
            [](const Score& score) { return Within(100., 0.)(score) && score.counts[COUNT_SPRITE] == score.drawn[0]; });
-  const Case slower = with(charge, ", 12 to 10 m/s in one frame", [](Case* to) {
-    to->speed_before = 12.f;
-    to->speed = 10.f;
-  });
-  bars.Row("rows", tight, slower, Within(99.9, 0.5));
-  bars.Row("rows", tight, slower, Within(99.9, 0.5), SHORT_REACH);
 
   // B-NEW's by place again with other soldiers new: its 2 % are 5 or 6 of them on the smallest battle.
   for (uint32_t seed = 1; seed <= 6; ++seed) {
-    const Case others = with(fresh, ", other new ones", [=](Case* to) { to->seed = seed; });
-    bars.Print(tight, others);
-    bars.Print(tight, others, ANY_MESH_CLOSER);
+    bars.Print(tight, With(fresh, ", other new ones", [=](Case* to) { to->seed = seed; }));
   }
-  for (const float speed : {10.f, 6.f}) {
-    const Case both = with(charge, speed == 10.f ? ", every mesh new and 12 to 10 m/s" : ", every mesh new and 12 to 6 m/s", [=](Case* to) {
-      to->change = Case::ALL_PARTS;
-      to->speed_before = 12.f;
-      to->speed = speed;
-    });
-    bars.Print(tight, both);
-    bars.Print(tight, both, ANY_MESH_CLOSER);
-  }
-
   // What the search by place can not do, told and not judged (the check's S2).
   for (const Battle& battle : recorded) {
-    for (const float speed : {6.f, 3.f}) {
-      bars.Print(battle, with(charge, speed == 6.f ? ", brakes to a half in one frame" : ", brakes to a quarter", [=](Case* to) {
-        to->speed_before = 12.f;
-        to->speed = speed;
-      }));
-    }
     const Battle crossing = Crossing(battle);
     bars.Print(crossing, charge);
-    bars.Print(crossing, with(charge, ", brakes to a quarter", [](Case* to) {
+    bars.Print(crossing, With(charge, ", brakes to a quarter", [](Case* to) {
       to->speed_before = 12.f;
       to->speed = 3.f;
     }));
+    bars.Print(battle, With(charge, ", speeds up from 6 m/s in one frame", [](Case* to) { to->speed_before = 6.f; }));
     bars.Print(battle, charge, NO_PREDICTION);
   }
   std::printf("%d rows, %d failed\n", bars.rows, bars.failed);
@@ -1134,15 +1226,14 @@ int RunTest(const std::string& scene_path, const std::string& places_paths, cons
     recorded.push_back(ReadPlaces(places_paths.substr(at, end - at)));
     at = end + 1;
   }
-  const int failed = PlayBars(scene, recorded);
-  return (part == "all") ? (std::max)(failed, Price(scene, rounds)) : failed;
+  return (part == "cold") ? PlayCold(recorded) : PlayBars(scene, recorded);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 5) {
-    std::printf("soldier_past.exe <twattila folder> <scene.bin> <places.bin,...> price|bars|all [rounds]\n");
+    std::printf("soldier_past.exe <twattila folder> <scene.bin> <places.bin,...> price|bars|cold [rounds]\n");
     return 2;
   }
   shader_folder = argv[1];

@@ -21,7 +21,10 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -38,10 +41,12 @@
 // The triangle's number behind the soldiers' draws from NVIDIA's fast geometry shader (R-2397): whether this PC's card may use it. A wrong one can
 // crash the graphics driver, and NVIDIA's function answers "made" for one that does. So, from cheap to sure: NVIDIA's card, NVIDIA's support query, the
 // mark on disk, the finished bytes read back (dxbc::IsFastGeometryShader), then every shader drawn once into a private target and compared with
-// SV_PrimitiveID. Until all of them are right, and for good after one wrong pixel, the draws use the add-on's own vertex number.
+// SV_PrimitiveID, and what the whole one hands on (colours, coordinates) with the draw without a geometry shader. Until all of them are right, and for
+// good after one wrong pixel, the draws use the add-on's own vertex number.
 //
 // The mark, renodx-soldier-numbers.txt beside the game's exe, keeps a crash from coming back at every start: the shaders being tried stand in it, on the
-// disk, before their first draw, and only a clean end, or 600 frames of soldiers, takes them out. A start that finds some there locks them.
+// disk, before the driver is given the first of them, and only a clean end, or 600 frames of soldiers, takes them out. A start that finds some there locks them.
+// SoldierNumber=nvidia lifts a lock once; left in the file it lifts no second one.
 // Its known fault, accepted: a foreign crash, a kill, or an end on another thread than the frame's in the first 600 soldier frames locks out a good card
 // until the next driver (or the key). The add-on's own number is right all the same and costs 0.83 x the draw.
 //
@@ -58,13 +63,15 @@ constexpr uint32_t FORM_NUMBER = 1;
 constexpr std::string_view FUNCTION_NAME = (FORM == dxbc::FastGeometryForm::ONE_VERTEX ? "NvAPI_D3D11_CreateFastGeometryShaderExplicit" : "NvAPI_D3D11_CreateFastGeometryShader");
 constexpr const wchar_t* MARK_FILE = L"renodx-soldier-numbers.txt";
 
-// soldier_check_vs.vs_4_0.hlsl and soldier_check.ps_4_0.hlsl, compiled (__soldier_check_vs, __soldier_check): the add-on's, set before the first Step.
+// soldier_check_vs.vs_4_0.hlsl, soldier_check.ps_4_0.hlsl and soldier_check_parts.ps_4_0.hlsl, compiled (__soldier_check_vs, __soldier_check,
+// __soldier_check_parts): the add-on's, set before the first Step.
 struct Shaders {
   std::span<const uint8_t> check_vertex_shader;
   std::span<const uint8_t> check_pixel_shader;
+  std::span<const uint8_t> check_parts_pixel_shader;
 };
 static Shaders shaders;
-// ReShade.ini [Attila] SoldierNumber=nvidia: what the mark locks is tried again.
+// ReShade.ini [Attila] SoldierNumber=nvidia: what the mark locks is tried again, once.
 static bool lift_mark = false;
 // Where NVIDIA's functions come from: a test counts the calls, or answers for them.
 static void* (*nvapi_function)(uint32_t id) = &nvapi::Function;
@@ -86,6 +93,7 @@ struct Record {
   std::vector<uint64_t> testing;  // being tried by the process that wrote it
   std::vector<uint64_t> bad;      // locked
   bool bad_all = false;
+  bool lifted = false;  // SoldierNumber=nvidia has lifted a lock and still stands in the file: the next lock holds
 };
 
 struct Mark {
@@ -124,7 +132,7 @@ inline void WriteMark(Mark* mark) {
   }
   std::string text = std::format(
       "RenoDX: the soldiers' triangle numbers by NVIDIA's fast geometry shader. Shaders under \"testing\" at a start were in use as the game ended without its clean end; they are locked then.\r\n"
-      "Another card, driver or form lifts the lock, or SoldierNumber=nvidia under [Attila] in ReShade.ini. Deleting this file is safe.\r\n"
+      "Another card, driver or form lifts the lock, or SoldierNumber=nvidia under [Attila] in ReShade.ini (once, until a start without it). Deleting this file is safe.\r\n"
       "card {:04X} {:04X}\r\ndriver {}\r\nform {} {}\r\n",
       card.vendor, card.device, card.driver, FORM_NUMBER, FUNCTION_NAME);
   const auto add = [&](std::string_view state, const std::vector<uint64_t>& hashes, bool all) {
@@ -140,7 +148,7 @@ inline void WriteMark(Mark* mark) {
   add("good", record.good, false);
   add("testing", record.testing, false);
   add("bad", record.bad, record.bad_all);
-  text += "end\r\n";
+  text += record.lifted ? "lifted yes\r\nend\r\n" : "lifted no\r\nend\r\n";
 
   const std::wstring path = MarkPath();
   const std::wstring written_path = path + L".new";
@@ -193,13 +201,16 @@ inline void SaveSoon(Mark* mark) {
   SubmitThreadpoolWork(mark->worker);
 }
 
-// At a device's first Step: what the file says of this card. Empty: NVIDIA's form may be tried, without the shaders in `record.bad`.
-inline std::string BeginMark(Mark* mark, const Card& card, bool lift) {
+// At a device's first steps: what the file says of this card. Empty: NVIDIA's form may be tried, without the shaders in `record.bad`. None: another program
+// holds the file just now.
+inline std::optional<std::string> BeginMark(Mark* mark, const Card& card, bool lift) {
   if (mark->lost.load()) return "a device was lost in this process";
   Record record;
   bool same_card = false;
-  const HANDLE file = CreateFileW(MarkPath().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  bool whole = file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND;
+  const HANDLE file = CreateFileW(MarkPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  const DWORD error = (file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS);
+  if (error == ERROR_SHARING_VIOLATION) return std::nullopt;
+  bool whole = error == ERROR_FILE_NOT_FOUND;
   if (file != INVALID_HANDLE_VALUE) {
     std::array<char, 1 << 16> bytes = {};
     DWORD size = 0;
@@ -216,43 +227,61 @@ inline std::string BeginMark(Mark* mark, const Card& card, bool lift) {
       for (line.remove_prefix(state.size()); !line.empty(); line.remove_prefix(17)) {
         uint64_t hash = 0;
         if (line.size() < 17 || line[0] != ' ') return false;
-        const auto [end, error] = std::from_chars(line.data() + 1, line.data() + 17, hash, 16);
-        if (error != std::errc() || end != line.data() + 17) return false;
+        const auto [end, unread] = std::from_chars(line.data() + 1, line.data() + 17, hash, 16);
+        if (unread != std::errc() || end != line.data() + 17) return false;
         found->push_back(hash);
       }
       return true;
     };
-    if (lines.size() == 9 && rest.empty() && lines[2].starts_with("card ") && lines[3].starts_with("driver ") && lines[4].starts_with("form ") && lines[8] == "end") {
+    if (lines.size() == 10 && rest.empty() && lines[2].starts_with("card ") && lines[3].starts_with("driver ") && lines[4].starts_with("form ") && lines[8].starts_with("lifted ") && lines[9] == "end") {
       record.bad_all = lines[7] == "bad all";
+      record.lifted = lines[8] == "lifted yes";
       whole = hashes(lines[5], "good", &record.good) && hashes(lines[6], "testing", &record.testing) && (record.bad_all || hashes(lines[7], "bad", &record.bad));
       same_card = lines[2] == std::format("card {:04X} {:04X}", card.vendor, card.device) && lines[3] == std::format("driver {}", card.driver)
                   && lines[4] == std::format("form {} {}", FORM_NUMBER, FUNCTION_NAME);
     }
   }
-  if (lift) {
-    record = {.good = (whole && same_card ? record.good : std::vector<uint64_t>())};
-  } else if (!whole) {
-    return "renodx-soldier-numbers.txt beside the game's exe can't be read; SoldierNumber=nvidia under [Attila] in ReShade.ini starts it anew";
+  bool changed = false;
+  if (!whole) {
+    if (!lift) return "renodx-soldier-numbers.txt beside the game's exe can't be read; SoldierNumber=nvidia under [Attila] in ReShade.ini starts it anew";
+    record = {.lifted = true};
   } else if (!same_card) {
     record = {};
+  } else if (lift && !record.lifted) {
+    record = {.good = record.good, .lifted = record.bad_all || !record.bad.empty() || !record.testing.empty()};
+  } else if (!lift && record.lifted) {
+    record.lifted = false;  // the key is gone: it may lift the next lock
+    changed = true;
   }
   // The last run ended while it tried these.
   record.bad_all = record.bad_all || (!record.testing.empty() && record.good.empty());
   record.bad.insert(record.bad.end(), record.testing.begin(), record.testing.end());
   record.testing.clear();
   const bool locked = record.bad_all;
-  const std::unique_lock lock(mark->mutex);
-  mark->card = card;
-  mark->record = std::move(record);
-  mark->wrote_testing = false;
-  mark->refusal_unsaved = false;
-  mark->unwritable = false;
-  if (!locked) return {};
-  return "renodx-soldier-numbers.txt beside the game's exe locks it: the game ended while it was tried on this driver, or its numbers were wrong; "
-         "SoldierNumber=nvidia under [Attila] in ReShade.ini tries it again";
+  if (locked) {
+    record.bad.clear();  // `bad all` stands alone in the file
+  }
+  const bool lifted = record.lifted;
+  {
+    const std::unique_lock lock(mark->mutex);
+    mark->card = card;
+    mark->record = std::move(record);
+    mark->wrote_testing = false;
+    mark->refusal_unsaved = false;
+    mark->unwritable = false;
+    mark->version += (changed ? 1 : 0);
+  }
+  if (changed) {
+    SaveSoon(mark);
+  }
+  if (!locked) return std::string();
+  constexpr std::string_view LOCKED = "renodx-soldier-numbers.txt beside the game's exe locks it: the game ended while it was tried on this driver, or its numbers were wrong; ";
+  return std::string(LOCKED)
+         + (lifted ? "SoldierNumber=nvidia under [Attila] in ReShade.ini has tried it again once: to try once more, take it out, start the game, and set it anew"
+                   : "SoldierNumber=nvidia under [Attila] in ReShade.ini tries it again");
 }
 
-// `hashes` are about to be drawn for the first time: they may be once `saved_version` has reached the answer.
+// `hashes` are about to be made, or drawn by soldiers, for the first time: they may be once `saved_version` has reached the answer.
 inline uint64_t TryShaders(Mark* mark, std::span<const uint64_t> hashes) {
   uint64_t version = 0;
   {
@@ -279,7 +308,7 @@ inline void SettleShaders(Mark* mark, std::span<const uint64_t> hashes, bool pro
 
 inline void LockAll(Mark* mark) {
   const std::unique_lock lock(mark->mutex);
-  mark->record = {.bad_all = true};
+  mark->record = {.bad_all = true, .lifted = mark->record.lifted};
   mark->refusal_unsaved = true;
   ++mark->version;
 }
@@ -316,12 +345,26 @@ static Mark mark;
 
 constexpr UINT CHECK_SIZE = 64;  // the private target's sides
 constexpr UINT CHECK_INSTANCES = 8;
-constexpr std::array<uint16_t, 24> CHECK_INDICES = {0, 1, 5, 5, 1, 6, 1, 2, 6, 6, 2, 7, 2, 3, 7, 7, 3, 8, 3, 4, 8, 8, 4, 9};
-constexpr size_t SHADERS_A_FRAME = 4;    // made, drawn or compared: about 1 ms of processor time
-// No further shader is made in a frame after this: NVIDIA's function waits for the driver's compiler, 1.5 to 2.2 ms a shader it has not seen (RTX 5090).
+constexpr UINT CHECK_TRIANGLES = 128;  // an instance's: a band of 64 cells of two, its vertices more than the card takes in at a time
+constexpr std::array<uint16_t, size_t{CHECK_TRIANGLES} * 3> CHECK_INDICES = [] {
+  constexpr uint16_t COLUMNS = CHECK_TRIANGLES / 2 + 1;
+  std::array<uint16_t, size_t{CHECK_TRIANGLES} * 3> indices = {};
+  size_t at = 0;
+  for (uint16_t column = 0; column + 1 < COLUMNS; ++column) {
+    const auto lower = static_cast<uint16_t>(column + COLUMNS);
+    for (const int index : {column + 0, column + 1, lower + 0, lower + 0, column + 1, lower + 1}) indices[at++] = static_cast<uint16_t>(index);
+  }
+  return indices;
+}();
+constexpr std::array<float, 2> NOT_DRAWN = {-1.f, -1.f};
+constexpr UINT PARTS_TARGETS = 3;      // soldier_check_parts.ps's
+constexpr size_t SHADERS_A_FRAME = 4;  // drawn or compared
+// On a device that only the frame's thread may use, no further shader is made in a frame after this: NVIDIA's function waits for the driver's compiler,
+// 1.5 to 2.2 ms a shader it has not seen (RTX 5090).
 constexpr std::chrono::milliseconds MAKING_TIME(1);
 constexpr uint64_t READBACK_FRAMES = 3;  // the frames the game runs ahead of its GPU
 constexpr uint32_t PROVING_FRAMES = 600;
+constexpr uint32_t MARK_TRIES = 300;  // frames another program may hold the mark's file at the start
 
 // The parts the soldiers' pixel shaders read, v1 to v11 from the left, a digit each (x 1, y 2, z 4, w 8; the position is always whole): every pattern of the
 // game's and the TDD mod's (R-2397's census: 43), and last the whole vertex shader (a draw whose pixel shader is not known yet). Each makes another
@@ -338,12 +381,13 @@ struct Pattern {
   uint64_t parts = 0;
   uint64_t hash = 0;
   ComPtr<ID3D11GeometryShader> shader;
-  ComPtr<ID3D11VertexShader> check_vertex_shader;  // the check's, until it is drawn
+  ComPtr<ID3D11VertexShader> check_vertex_shader;  // the check's, until it is right
   uint64_t mark_version = 0;                       // the mark's that names it as tried by soldiers (0: not asked for)
+  uint32_t soldier_frames = 0;                     // that drew with it, until it is proven
   bool checked = false;                            // every pixel right
   bool proven = false;
-  bool marked = false;    // on the disk, or proven: it may be drawn
-  bool in_window = false;  // unproven and drawn by soldiers since the window began
+  bool marked = false;  // on the disk, or proven: it may be drawn
+  bool drawn = false;   // by this frame's soldiers
 };
 
 // The check's own objects, for one round of patterns.
@@ -355,31 +399,114 @@ struct Check {
   ComPtr<ID3D11VertexShader> reference_vertex_shader;
   ComPtr<ID3D11PixelShader> reference_pixel_shader;  // SV_PrimitiveID
   ComPtr<ID3D11PixelShader> number_pixel_shader;
+  ComPtr<ID3D11PixelShader> parts_pixel_shader;
   ComPtr<ID3D11Texture2D> target;  // slice 0: the reference
   ComPtr<ID3D11Texture2D> readback;
+  ComPtr<ID3D11Texture2D> parts_target;  // what the whole shader hands on: PARTS_TARGETS slices without a geometry shader, then as many with NVIDIA's
+  ComPtr<ID3D11Texture2D> parts_readback;
   std::vector<std::array<float, 2>> reference;
 };
 
-enum class Phase : uint8_t { PREPARING, MAKING, MARKING, DRAWING, WAITING, COMPARING, RESTING, STOPPED };
+// A pattern's shaders on their way.
+struct Making {
+  uint64_t parts = 0;
+  std::vector<uint8_t> vertex;
+  std::vector<uint8_t> geometry;
+  bool fast = false;    // dxbc::IsFastGeometryShader
+  bool wanted = false;  // to be made
+  int status = 0;
+  ComPtr<ID3D11GeometryShader> shader;
+  ComPtr<ID3D11VertexShader> check_vertex_shader;
+};
+
+// A round's work: the bytes always on a thread pool's thread, the device's objects and shaders too where the device may be used from there (64-bit Attila's;
+// NVIDIA's function may: nvapi.h:13799).
+struct Work {
+  ID3D11Device* device = nullptr;  // not owned, outlives this
+  void* create = nullptr;          // NVIDIA's function
+  std::vector<Making> makings;
+  Check check;
+  bool objects_made = false;
+  std::function<void(Work*)> task;
+  bool failed = false;
+  std::atomic_bool cancelled = false;
+  std::atomic_bool done = false;
+  PTP_WORK worker = nullptr;
+
+  ~Work() {
+    if (worker == nullptr) return;
+    cancelled = true;
+    WaitForThreadpoolWorkCallbacks(worker, TRUE);
+    CloseThreadpoolWork(worker);
+  }
+};
+
+inline void StartWork(Work* work, std::function<void(Work*)> task) {
+  work->task = std::move(task);
+  work->done = false;
+  if (work->worker == nullptr) {
+    work->worker = CreateThreadpoolWork(
+        [](PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+          Work* const worker_work = static_cast<Work*>(context);
+          try {
+            worker_work->task(worker_work);
+          } catch (...) {  // no memory; nothing thrown may leave a thread pool's callback
+            worker_work->failed = true;
+          }
+          worker_work->done = true;
+        },
+        work, nullptr);
+  }
+  if (work->worker == nullptr) {
+    work->failed = true;
+    work->done = true;
+    return;
+  }
+  SubmitThreadpoolWork(work->worker);
+}
+
+// NVIDIA's geometry shader and the check's vertex shader before it. Its hash stands in the mark, on the disk: the driver may die in here.
+inline void MakeShaders(const Work& work, Making* making) {
+  if constexpr (FORM == dxbc::FastGeometryForm::ONE_VERTEX) {
+    // NvAPI_D3D11_CREATE_FASTGS_EXPLICIT_DESC_V1 (nvapi.h:13746-13772): no flags, no swizzle; its version is its size and 1 (MAKE_NVAPI_VERSION).
+    struct Description {
+      uint32_t version;
+      uint32_t flags;
+      void* coordinate_swizzling;
+    };
+    constexpr Description DESCRIPTION = {.version = static_cast<uint32_t>(sizeof(Description)) | (1u << 16)};
+    const auto create = reinterpret_cast<int(__cdecl*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, const Description*, ID3D11GeometryShader**)>(work.create);  // nvapi.h:13817
+    making->status = create(work.device, making->geometry.data(), making->geometry.size(), nullptr, &DESCRIPTION, making->shader.GetAddressOf());
+  } else {
+    const auto create = reinterpret_cast<int(__cdecl*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11GeometryShader**)>(work.create);  // nvapi.h:13862
+    making->status = create(work.device, making->geometry.data(), making->geometry.size(), nullptr, making->shader.GetAddressOf());
+  }
+  work.device->CreateVertexShader(making->vertex.data(), making->vertex.size(), nullptr, making->check_vertex_shader.GetAddressOf());
+}
+
+enum class Phase : uint8_t { BEGINNING, PREPARING, BYTES, MARKING, MAKING, CLEARING, DRAWING, WAITING, COMPARING, RESTING, STOPPED };
 
 struct State {
   ID3D11Device* device = nullptr;  // not owned: from its first Step to its end
+  bool free_threaded = false;
   Card card;
-  Phase phase = Phase::PREPARING;
+  Phase phase = Phase::BEGINNING;
   std::string stopped_by;
   void* create = nullptr;  // NVIDIA's function
+  uint32_t mark_tries = 0;
   std::vector<Pattern> patterns;
-  size_t asked_taken = 0;   // of `asked`
-  size_t round_begin = 0;   // the round: from here to the end of `patterns`
-  size_t next = 0;          // the round's next shader of the phase
-  uint64_t round_mark = 0;  // the mark's version that names the round's unproven shaders
+  std::vector<uint32_t> pattern_of;  // by Ask's number - 1: the place in `patterns`
+  size_t round_begin = 0;            // the round: from here to the end of `patterns`
+  size_t next = 0;                   // the round's next shader or picture of the phase
+  uint64_t round_mark = 0;           // the mark's version that names the round's unproven shaders
   uint64_t drawn_frame = 0;
+  std::unique_ptr<Work> work;
   Check check;
+  bool drawn_again = false;  // the round's pictures: some pixel of the first ones was never drawn
+  bool pixels_missing = false;
   size_t checked = 0;
   bool soldier_frame = false;
-  bool drew = false;  // NVIDIA's form was handed out in this frame
-  uint32_t window_frames = 0;
-  ComPtr<ID3D11Query> window_end;  // the last window's GPU work, while it is waited for
+  ComPtr<ID3D11Query> window_end;  // the GPU work of the frames that prove `window_hashes`, while it is waited for
   std::vector<uint64_t> window_hashes;
 };
 
@@ -409,6 +536,7 @@ inline void Stop(std::string_view reason) {
   if (state.phase == Phase::STOPPED) return;
   state.phase = Phase::STOPPED;
   state.stopped_by = reason;
+  state.work.reset();
   state.check = {};
   renodx::utils::log::i("[Total War] The soldiers' triangle numbers: our vertex number, not NVIDIA's fast geometry shader (", state.stopped_by, ").");
 }
@@ -439,9 +567,9 @@ inline void NoteDeviceLoss() {
   internal::LoseDevice(&internal::mark, last_draw != 0 && internal::frame.load() - last_draw <= DRAWING_FRAMES);
 }
 
-// The pattern of a soldier shader's finished bytes (dxbc::TrimOutputs, then AddDrawNumbers without the vertex number), for Find: asked once, as the shader
-// is made. 0: no NVIDIA card, or no geometry shader fits behind it. A pattern not seen before gets its own check.
-inline uint64_t Ask(std::span<const uint8_t> vertex_shader) {
+// The number of a soldier shader's pattern, from its finished bytes (dxbc::TrimOutputs, then AddDrawNumbers without the vertex number), for Find: asked
+// once, as the shader is made. 0: no NVIDIA card, or no geometry shader fits behind it. A pattern not seen before gets its own check.
+inline uint32_t Ask(std::span<const uint8_t> vertex_shader) {
   if (dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) != 0 && !dlaa_bridge::OnNvidia()) return 0;
   dxbc::internal::OpenShader shader;
   internal::Pattern pattern = {.hash = internal::Hash(dxbc::FastGeometryShader(vertex_shader, FORM))};
@@ -451,19 +579,21 @@ inline uint64_t Ask(std::span<const uint8_t> vertex_shader) {
     pattern.parts |= static_cast<uint64_t>(output.mask & ~output.rw_mask & 0xF) << (4 * (dxbc::RECORD_REGISTER - 1 - output.reg));
   }
   const std::unique_lock lock(internal::asked.mutex);
-  if (std::ranges::find(internal::asked.patterns, pattern.hash, &internal::Pattern::hash) == internal::asked.patterns.end()) {
+  const auto same = std::ranges::find(internal::asked.patterns, pattern.hash, &internal::Pattern::hash);
+  const auto number = static_cast<uint32_t>(same - internal::asked.patterns.begin()) + 1;
+  if (same == internal::asked.patterns.end()) {
     internal::asked.patterns.push_back(pattern);
   }
-  return pattern.hash;
+  return number;
 }
 
 // NVIDIA's geometry shader for a soldier draw's pattern (Ask), asked at EVERY draw that would use it: an answer counts as drawn. Null: our vertex number (not
 // checked yet, locked, refused, or its mark is not on the disk yet).
-inline ID3D11GeometryShader* Find(uint64_t pattern_hash) {
+inline ID3D11GeometryShader* Find(uint32_t pattern_number) {
   internal::State& state = internal::state;
-  if (pattern_hash == 0 || state.phase == internal::Phase::STOPPED || internal::mark.lost.load(std::memory_order_relaxed)) return nullptr;
-  const auto pattern = std::ranges::find(state.patterns, pattern_hash, &internal::Pattern::hash);
-  if (pattern == state.patterns.end() || !pattern->checked) return nullptr;
+  if (pattern_number == 0 || pattern_number > state.pattern_of.size() || state.phase == internal::Phase::STOPPED || internal::mark.lost.load(std::memory_order_relaxed)) return nullptr;
+  internal::Pattern* const pattern = &state.patterns[state.pattern_of[pattern_number - 1]];
+  if (!pattern->checked) return nullptr;
   if (!pattern->marked) {
     if (pattern->mark_version == 0) {
       pattern->mark_version = internal::TryShaders(&internal::mark, {&pattern->hash, 1});
@@ -472,8 +602,7 @@ inline ID3D11GeometryShader* Find(uint64_t pattern_hash) {
     if (internal::mark.saved_version.load() < pattern->mark_version) return nullptr;
     pattern->marked = true;
   }
-  pattern->in_window = !pattern->proven;
-  state.drew = true;
+  pattern->drawn = true;
   internal::last_draw_frame.store(internal::frame.load(std::memory_order_relaxed));
   return pattern->shader.Get();
 }
@@ -494,6 +623,7 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
 
   if (state.device == nullptr) {
     state.device = device;
+    state.free_threaded = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) == 0;
     if (GetEnvironmentVariableW(device_loss::DEVICE_LOST_MARK, nullptr, 0) != 0) {
       internal::Stop("a device was lost in this process");
       return;
@@ -527,10 +657,6 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
       internal::Stop(std::format("NVIDIA's support query says no, status {}", status));
       return;
     }
-    if (const std::string locked = internal::BeginMark(&internal::mark, state.card, lift_mark); !locked.empty()) {
-      internal::Stop(locked);
-      return;
-    }
     for (const uint64_t parts : internal::KNOWN_PARTS) state.patterns.push_back({.parts = parts});
   }
 
@@ -544,128 +670,148 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
     return;
   }
 
-  // Proven after 600 frames that drew soldiers with it, their GPU work done and the device alive: the shaders drawn in them, no others.
+  // Proven after 600 frames that drew soldiers with it, their GPU work done and the device alive.
+  for (Pattern& pattern : state.patterns) {
+    pattern.soldier_frames += (pattern.drawn && !pattern.proven && state.soldier_frame ? 1 : 0);
+    pattern.drawn = false;
+  }
+  state.soldier_frame = false;
+  const auto ready = [](const Pattern& pattern) { return !pattern.proven && pattern.soldier_frames >= internal::PROVING_FRAMES; };
   if (state.window_end) {
     if (context->GetData(state.window_end.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && device->GetDeviceRemovedReason() == S_OK) {
       state.window_end.Reset();
       for (Pattern& pattern : state.patterns) {
-        if (std::ranges::find(state.window_hashes, pattern.hash) == state.window_hashes.end()) continue;
-        pattern.proven = true;
-        pattern.in_window = false;
+        pattern.proven = pattern.proven || std::ranges::find(state.window_hashes, pattern.hash) != state.window_hashes.end();
       }
       internal::SettleShaders(&internal::mark, state.window_hashes, true);
     }
-  } else if (state.soldier_frame && state.drew && std::ranges::any_of(state.patterns, &Pattern::in_window) && ++state.window_frames >= internal::PROVING_FRAMES) {
+  } else if (std::ranges::any_of(state.patterns, ready)) {
     constexpr D3D11_QUERY_DESC EVENT = {.Query = D3D11_QUERY_EVENT};
     if (SUCCEEDED(device->CreateQuery(&EVENT, state.window_end.GetAddressOf()))) {
       context->End(state.window_end.Get());
-      state.window_frames = 0;
       state.window_hashes.clear();
-      for (Pattern& pattern : state.patterns) {
-        if (!pattern.in_window) continue;
+      for (const Pattern& pattern : state.patterns) {
+        if (!ready(pattern)) continue;
         state.window_hashes.push_back(pattern.hash);
-        pattern.in_window = false;
       }
     }
   }
-  state.soldier_frame = false;
-  state.drew = false;
 
   internal::Check& check = state.check;
   const size_t round = state.patterns.size() - state.round_begin;
   const std::span<Pattern> patterns = std::span(state.patterns).subspan(state.round_begin);
+  // The round's pictures: the reference, each pattern's, and with the whole vertex shader among them what it hands on, without and with NVIDIA's shader.
+  const auto whole = std::ranges::find_if(patterns, [](const Pattern& pattern) { return pattern.shader && pattern.parts == internal::KNOWN_PARTS.back(); });
+  const size_t pictures = 1 + round + (whole != patterns.end() ? 2 : 0);
   switch (state.phase) {
-    case Phase::PREPARING: {
-      ComPtr<ID3D11Device1> device1;
-      const UINT state_flags = ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0 ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0);
-      const D3D_FEATURE_LEVEL level = device->GetFeatureLevel();
-      constexpr D3D11_RASTERIZER_DESC RASTERIZER = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
-      constexpr D3D11_BUFFER_DESC INDICES = {.ByteWidth = sizeof(internal::CHECK_INDICES), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_INDEX_BUFFER};
-      constexpr D3D11_BUFFER_DESC RECORD = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      const D3D11_SUBRESOURCE_DATA indices = {.pSysMem = internal::CHECK_INDICES.data()};
-      D3D11_TEXTURE2D_DESC target = {.Width = internal::CHECK_SIZE, .Height = internal::CHECK_SIZE, .MipLevels = 1, .ArraySize = static_cast<UINT>(round + 1),
-                                     .Format = DXGI_FORMAT_R32G32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-      D3D11_TEXTURE2D_DESC readback = target;
-      readback.Usage = D3D11_USAGE_STAGING;
-      readback.BindFlags = 0;
-      readback.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      const std::vector<uint8_t> vertex = dxbc::AddDrawNumbers(shaders.check_vertex_shader, false);
-      const std::vector<uint8_t> primitive = dxbc::AddDrawNumbersToPixel(shaders.check_pixel_shader, dxbc::NumberSource::PRIMITIVE_ID);
-      const std::vector<uint8_t> number = dxbc::AddDrawNumbersToPixel(shaders.check_pixel_shader, dxbc::NumberSource::REGISTER);
-      if (FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
-          || FAILED(device1->CreateDeviceContextState(state_flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, check.context_state.GetAddressOf()))
-          || FAILED(device->CreateRasterizerState(&RASTERIZER, check.rasterizer.GetAddressOf()))
-          || FAILED(device->CreateBuffer(&INDICES, &indices, check.indices.GetAddressOf()))
-          || FAILED(device->CreateBuffer(&RECORD, nullptr, check.record.GetAddressOf()))
-          || FAILED(device->CreateVertexShader(vertex.data(), vertex.size(), nullptr, check.reference_vertex_shader.GetAddressOf()))
-          || FAILED(device->CreatePixelShader(primitive.data(), primitive.size(), nullptr, check.reference_pixel_shader.GetAddressOf()))
-          || FAILED(device->CreatePixelShader(number.data(), number.size(), nullptr, check.number_pixel_shader.GetAddressOf()))
-          || FAILED(device->CreateTexture2D(&target, nullptr, check.target.GetAddressOf()))
-          || FAILED(device->CreateTexture2D(&readback, nullptr, check.readback.GetAddressOf()))) {
-        internal::Stop("the self-check's objects could not be made");
+    case Phase::BEGINNING: {
+      const std::optional<std::string> locked = internal::BeginMark(&internal::mark, state.card, lift_mark);
+      if (!locked) {
+        if (++state.mark_tries >= internal::MARK_TRIES) {
+          internal::Stop("another program holds renodx-soldier-numbers.txt beside the game's exe");
+        }
+        break;
+      }
+      if (!locked->empty()) {
+        internal::Stop(*locked);
         return;
       }
-      state.next = 0;
-      state.phase = Phase::MAKING;
+      state.phase = Phase::PREPARING;
       break;
     }
 
-    case Phase::MAKING: {
-      const auto started = std::chrono::steady_clock::now();
-      for (const size_t end = std::min(round, state.next + internal::SHADERS_A_FRAME); state.next < end; ++state.next) {
-        Pattern& pattern = patterns[state.next];
-        dxbc::PartMasks parts = {};
-        for (uint32_t reg = 1; reg < dxbc::RECORD_REGISTER; ++reg) {
-          parts[reg] = static_cast<uint8_t>((pattern.parts >> (4 * (dxbc::RECORD_REGISTER - 1 - reg))) & 0xF);
+    case Phase::PREPARING: {
+      state.work = std::make_unique<internal::Work>();
+      state.work->device = device;
+      state.work->create = state.create;
+      for (const Pattern& pattern : patterns) state.work->makings.push_back({.parts = pattern.parts});
+      const auto make_objects = [](internal::Work* work) {
+        ID3D11Device* const device = work->device;
+        internal::Check& check = work->check;
+        ComPtr<ID3D11Device1> device1;
+        const UINT state_flags = ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0 ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0);
+        const D3D_FEATURE_LEVEL level = device->GetFeatureLevel();
+        constexpr D3D11_RASTERIZER_DESC RASTERIZER = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+        constexpr D3D11_BUFFER_DESC INDICES = {.ByteWidth = sizeof(internal::CHECK_INDICES), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_INDEX_BUFFER};
+        constexpr D3D11_BUFFER_DESC RECORD = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+        const D3D11_SUBRESOURCE_DATA indices = {.pSysMem = internal::CHECK_INDICES.data()};
+        const auto make_textures = [&](DXGI_FORMAT format, size_t slices, ComPtr<ID3D11Texture2D>* target, ComPtr<ID3D11Texture2D>* readback) {
+          D3D11_TEXTURE2D_DESC desc = {.Width = internal::CHECK_SIZE, .Height = internal::CHECK_SIZE, .MipLevels = 1, .ArraySize = static_cast<UINT>(slices), .Format = format,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+          if (FAILED(device->CreateTexture2D(&desc, nullptr, target->GetAddressOf()))) return false;
+          desc.Usage = D3D11_USAGE_STAGING;
+          desc.BindFlags = 0;
+          desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+          return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, readback->GetAddressOf()));
+        };
+        const std::vector<uint8_t> vertex = dxbc::AddDrawNumbers(shaders.check_vertex_shader, false);
+        const std::vector<uint8_t> primitive = dxbc::AddDrawNumbersToPixel(shaders.check_pixel_shader, dxbc::NumberSource::PRIMITIVE_ID);
+        const std::vector<uint8_t> number = dxbc::AddDrawNumbersToPixel(shaders.check_pixel_shader, dxbc::NumberSource::REGISTER);
+        work->objects_made =
+            SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
+            && SUCCEEDED(device1->CreateDeviceContextState(state_flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, check.context_state.GetAddressOf()))
+            && SUCCEEDED(device->CreateRasterizerState(&RASTERIZER, check.rasterizer.GetAddressOf()))
+            && SUCCEEDED(device->CreateBuffer(&INDICES, &indices, check.indices.GetAddressOf()))
+            && SUCCEEDED(device->CreateBuffer(&RECORD, nullptr, check.record.GetAddressOf()))
+            && SUCCEEDED(device->CreateVertexShader(vertex.data(), vertex.size(), nullptr, check.reference_vertex_shader.GetAddressOf()))
+            && SUCCEEDED(device->CreatePixelShader(primitive.data(), primitive.size(), nullptr, check.reference_pixel_shader.GetAddressOf()))
+            && SUCCEEDED(device->CreatePixelShader(number.data(), number.size(), nullptr, check.number_pixel_shader.GetAddressOf()))
+            && SUCCEEDED(device->CreatePixelShader(shaders.check_parts_pixel_shader.data(), shaders.check_parts_pixel_shader.size(), nullptr, check.parts_pixel_shader.GetAddressOf()))
+            && make_textures(DXGI_FORMAT_R32G32_FLOAT, work->makings.size() + 1, &check.target, &check.readback)
+            && make_textures(DXGI_FORMAT_R32G32B32A32_FLOAT, size_t{2} * internal::PARTS_TARGETS, &check.parts_target, &check.parts_readback);
+      };
+      if (!state.free_threaded) {
+        make_objects(state.work.get());
+      }
+      internal::StartWork(state.work.get(), [make_objects, free_threaded = state.free_threaded](internal::Work* work) {
+        if (free_threaded) {
+          make_objects(work);
         }
-        const std::vector<uint8_t> vertex = dxbc::AddDrawNumbers(dxbc::TrimOutputs(shaders.check_vertex_shader, parts), false);
-        const std::vector<uint8_t> geometry = dxbc::FastGeometryShader(vertex, FORM);
-        if (pattern.hash == 0) {
-          pattern.hash = internal::Hash(geometry);
-        } else if (pattern.hash != internal::Hash(geometry)) {
-          continue;  // behind another vertex shader than the soldiers' (a mod's): it can't be checked, so it is not made
+        for (internal::Making& making : work->makings) {
+          if (work->cancelled.load()) return;
+          dxbc::PartMasks parts = {};
+          for (uint32_t reg = 1; reg < dxbc::RECORD_REGISTER; ++reg) {
+            parts[reg] = static_cast<uint8_t>((making.parts >> (4 * (dxbc::RECORD_REGISTER - 1 - reg))) & 0xF);
+          }
+          making.vertex = dxbc::AddDrawNumbers(dxbc::TrimOutputs(shaders.check_vertex_shader, parts), false);
+          making.geometry = dxbc::FastGeometryShader(making.vertex, FORM);
+          making.fast = dxbc::IsFastGeometryShader(making.geometry);
         }
+      });
+      state.phase = Phase::BYTES;
+      break;
+    }
+
+    case Phase::BYTES: {
+      if (!state.work->done.load()) break;
+      if (state.work->failed || !state.work->objects_made) {
+        internal::Stop("the self-check's objects could not be made");
+        return;
+      }
+      check = std::move(state.work->check);
+      std::vector<uint64_t> tried;
+      for (size_t index = 0; index < round; ++index) {
+        Pattern& pattern = patterns[index];
+        internal::Making& making = state.work->makings[index];
+        const uint64_t hash = internal::Hash(making.geometry);
+        if (pattern.hash != 0 && pattern.hash != hash) continue;  // behind another vertex shader than the soldiers' (a mod's): it can't be checked, so it is not made
+        pattern.hash = hash;
         {
           const std::shared_lock lock(internal::mark.mutex);
-          if (std::ranges::find(internal::mark.record.bad, pattern.hash) != internal::mark.record.bad.end()) continue;
-          pattern.proven = std::ranges::find(internal::mark.record.good, pattern.hash) != internal::mark.record.good.end();
+          if (std::ranges::find(internal::mark.record.bad, hash) != internal::mark.record.bad.end()) continue;
+          pattern.proven = std::ranges::find(internal::mark.record.good, hash) != internal::mark.record.good.end();
         }
         // Another form is taken by NVIDIA's function and stops the card at its first draw.
-        if (!dxbc::IsFastGeometryShader(geometry)) {
+        if (!making.fast) {
           internal::Stop("a geometry shader's bytes are not the fast form's");
           return;
         }
-        int status = 0;
-        if constexpr (FORM == dxbc::FastGeometryForm::ONE_VERTEX) {
-          // NvAPI_D3D11_CREATE_FASTGS_EXPLICIT_DESC_V1 (nvapi.h:13746-13772): no flags, no swizzle; its version is its size and 1 (MAKE_NVAPI_VERSION).
-          struct Description {
-            uint32_t version;
-            uint32_t flags;
-            void* coordinate_swizzling;
-          };
-          constexpr Description DESCRIPTION = {.version = static_cast<uint32_t>(sizeof(Description)) | (1u << 16)};
-          const auto create = reinterpret_cast<int(__cdecl*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, const Description*, ID3D11GeometryShader**)>(state.create);  // nvapi.h:13817
-          status = create(device, geometry.data(), geometry.size(), nullptr, &DESCRIPTION, pattern.shader.GetAddressOf());
-        } else {
-          const auto create = reinterpret_cast<int(__cdecl*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11GeometryShader**)>(state.create);  // nvapi.h:13862
-          status = create(device, geometry.data(), geometry.size(), nullptr, pattern.shader.GetAddressOf());
-        }
-        if (status != 0 || !pattern.shader || FAILED(device->CreateVertexShader(vertex.data(), vertex.size(), nullptr, pattern.check_vertex_shader.GetAddressOf()))) {
-          internal::Stop(std::format("a geometry shader could not be made, {} status {}", FUNCTION_NAME, status));
-          return;
-        }
-        if (std::chrono::steady_clock::now() - started >= internal::MAKING_TIME) {
-          ++state.next;
-          break;
+        making.wanted = true;
+        if (!pattern.proven) {
+          tried.push_back(hash);
         }
       }
-      if (state.next < round) break;
-      std::vector<uint64_t> tried;
-      for (const Pattern& pattern : patterns) {
-        if (pattern.shader && !pattern.proven) {
-          tried.push_back(pattern.hash);
-        }
-      }
+      // On the disk before the driver sees the first of them: it may die compiling one.
       state.round_mark = (tried.empty() ? 0 : internal::TryShaders(&internal::mark, tried));
       state.phase = Phase::MARKING;
       break;
@@ -674,8 +820,64 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
     case Phase::MARKING:
       if (internal::mark.saved_version.load() < state.round_mark) break;
       state.next = 0;
-      state.phase = Phase::DRAWING;
+      state.phase = Phase::MAKING;
+      if (state.free_threaded) {
+        internal::StartWork(state.work.get(), [](internal::Work* work) {
+          for (internal::Making& making : work->makings) {
+            if (work->cancelled.load()) return;
+            if (making.wanted) {
+              internal::MakeShaders(*work, &making);
+            }
+          }
+        });
+      }
       [[fallthrough]];
+
+    case Phase::MAKING: {
+      if (state.free_threaded) {
+        if (!state.work->done.load()) break;
+      } else {
+        const auto started = std::chrono::steady_clock::now();
+        for (; state.next < round && std::chrono::steady_clock::now() - started < internal::MAKING_TIME; ++state.next) {
+          if (state.work->makings[state.next].wanted) {
+            internal::MakeShaders(*state.work, &state.work->makings[state.next]);
+          }
+        }
+        if (state.next < round) break;
+      }
+      for (size_t index = 0; index < round; ++index) {
+        internal::Making& making = state.work->makings[index];
+        if (!making.wanted) continue;
+        if (state.work->failed || making.status != 0 || !making.shader || !making.check_vertex_shader) {
+          internal::Stop(std::format("a geometry shader could not be made, {} status {}", FUNCTION_NAME, making.status));
+          return;
+        }
+        patterns[index].shader = std::move(making.shader);
+        patterns[index].check_vertex_shader = std::move(making.check_vertex_shader);
+      }
+      state.work.reset();
+      state.drawn_again = false;
+      state.phase = Phase::CLEARING;
+      break;
+    }
+
+    // A frame before the pictures, never right before one: this card loses whole 16 x 16 tiles of a draw that comes right behind the clear of its
+    // targets, now and then and with every shader (tw_soldier_numbers, arm "order").
+    case Phase::CLEARING: {
+      ComPtr<ID3D11RenderTargetView> target;
+      ComPtr<ID3D11RenderTargetView> parts_target;
+      if (FAILED(device->CreateRenderTargetView(check.target.Get(), nullptr, target.GetAddressOf()))
+          || FAILED(device->CreateRenderTargetView(check.parts_target.Get(), nullptr, parts_target.GetAddressOf()))) {
+        internal::Stop("the self-check's objects could not be made");
+        return;
+      }
+      constexpr std::array<float, 4> CLEARED = {internal::NOT_DRAWN[0], internal::NOT_DRAWN[0], internal::NOT_DRAWN[0], internal::NOT_DRAWN[0]};
+      context->ClearRenderTargetView(target.Get(), CLEARED.data());
+      context->ClearRenderTargetView(parts_target.Get(), CLEARED.data());
+      state.next = 0;
+      state.phase = Phase::DRAWING;
+      break;
+    }
 
     case Phase::DRAWING: {
       ComPtr<ID3D11DeviceContext1> context1;
@@ -692,87 +894,132 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
       context->VSSetConstantBuffers(dxbc::RECORD_BUFFER, 1, check.record.GetAddressOf());
       context->RSSetState(check.rasterizer.Get());
       context->RSSetViewports(1, &VIEWPORT);
-      const auto draw = [&](size_t slice, ID3D11VertexShader* vertex, ID3D11GeometryShader* geometry, ID3D11PixelShader* pixel) {
-        const D3D11_RENDER_TARGET_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
-                                                         .Texture2DArray = {.FirstArraySlice = static_cast<UINT>(slice), .ArraySize = 1}};
+      for (const size_t end = std::min(pictures, state.next + internal::SHADERS_A_FRAME); state.next < end; ++state.next) {
+        const size_t picture = state.next;
+        const bool parts = picture > round;
+        const bool by_nvidia = (parts ? picture == round + 2 : picture != 0);
+        const Pattern* pattern = nullptr;
+        if (by_nvidia) {
+          pattern = (parts ? &*whole : &patterns[picture - 1]);
+          if (!pattern->shader) continue;
+        }
         std::array<ID3D11RenderTargetView*, dxbc::MOTION_TARGET + 1> targets = {};
-        ComPtr<ID3D11RenderTargetView> target;
-        if (FAILED(device->CreateRenderTargetView(check.target.Get(), &view_desc, target.GetAddressOf()))) return;  // the slice stays 0: a wrong answer
-        targets[dxbc::MOTION_TARGET] = target.Get();
-        constexpr std::array<float, 4> NOTHING = {-1.f, -1.f, -1.f, -1.f};
-        const std::array<uint32_t, 4> first_record = {static_cast<uint32_t>(slice) * internal::CHECK_INSTANCES};
+        std::array<ComPtr<ID3D11RenderTargetView>, internal::PARTS_TARGETS> views;
+        for (UINT index = 0; index < (parts ? internal::PARTS_TARGETS : 1); ++index) {
+          const size_t slice = (parts ? ((by_nvidia ? internal::PARTS_TARGETS : 0) + index) : picture);
+          const D3D11_RENDER_TARGET_VIEW_DESC view = {.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {.FirstArraySlice = static_cast<UINT>(slice), .ArraySize = 1}};
+          device->CreateRenderTargetView((parts ? check.parts_target : check.target).Get(), &view, views[index].GetAddressOf());  // none: the slice stays undrawn
+          targets[parts ? index : dxbc::MOTION_TARGET] = views[index].Get();
+        }
+        const std::array<uint32_t, 4> first_record = {(parts ? 0 : static_cast<uint32_t>(picture) * internal::CHECK_INSTANCES)};
         context->UpdateSubresource(check.record.Get(), 0, nullptr, first_record.data(), 0, 0);
-        context->ClearRenderTargetView(target.Get(), NOTHING.data());
         context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
-        context->VSSetShader(vertex, nullptr, 0);
-        context->GSSetShader(geometry, nullptr, 0);
-        context->PSSetShader(pixel, nullptr, 0);
+        context->VSSetShader((by_nvidia ? pattern->check_vertex_shader : check.reference_vertex_shader).Get(), nullptr, 0);
+        context->GSSetShader((by_nvidia ? pattern->shader.Get() : nullptr), nullptr, 0);
+        if (parts) {
+          context->PSSetShader(check.parts_pixel_shader.Get(), nullptr, 0);
+        } else {
+          context->PSSetShader((by_nvidia ? check.number_pixel_shader : check.reference_pixel_shader).Get(), nullptr, 0);
+        }
         context->DrawIndexedInstanced(static_cast<UINT>(internal::CHECK_INDICES.size()), internal::CHECK_INSTANCES, 0, 0, 0);
-      };
-      if (state.next == 0) {
-        draw(0, check.reference_vertex_shader.Get(), nullptr, check.reference_pixel_shader.Get());
-      }
-      for (const size_t end = std::min(round, state.next + internal::SHADERS_A_FRAME); state.next < end; ++state.next) {
-        Pattern& pattern = patterns[state.next];
-        if (!pattern.shader) continue;
-        draw(state.next + 1, pattern.check_vertex_shader.Get(), pattern.shader.Get(), check.number_pixel_shader.Get());
-        pattern.check_vertex_shader.Reset();
       }
       context->GSSetShader(nullptr, nullptr, 0);
       context->OMSetRenderTargets(0, nullptr, nullptr);
       context1->SwapDeviceContextState(game_state.Get(), nullptr);
-      if (state.next < round) break;
+      if (state.next < pictures) break;
       context->CopyResource(check.readback.Get(), check.target.Get());
+      context->CopyResource(check.parts_readback.Get(), check.parts_target.Get());
       state.drawn_frame = frame;
       state.phase = Phase::WAITING;
       break;
     }
 
     case Phase::WAITING:
+      internal::last_draw_frame.store(frame);  // its work may still run
+      if (frame < state.drawn_frame + internal::READBACK_FRAMES) break;
+      state.next = 0;
+      state.pixels_missing = false;
+      state.phase = Phase::COMPARING;
+      [[fallthrough]];
+
     case Phase::COMPARING: {
-      if (state.phase == Phase::WAITING) {
-        internal::last_draw_frame.store(frame);  // its work may still run
-        if (frame < state.drawn_frame + internal::READBACK_FRAMES) break;
+      if (state.next == 0) {
+        internal::last_draw_frame.store(frame);
       }
-      // Slice 0 on its own, then the patterns'.
-      const size_t begin = (state.phase == Phase::WAITING ? 0 : state.next);
-      const size_t end = (state.phase == Phase::WAITING ? 1 : std::min(round + 1, state.next + internal::SHADERS_A_FRAME));
-      for (state.next = begin; state.next < end; ++state.next) {
-        if (state.next != 0 && !patterns[state.next - 1].shader) continue;
+      // One picture's slice, `size` floats a pixel. Empty: not there yet, or the check is stopped.
+      const auto read = [&](ID3D11Texture2D* readback, size_t slice, size_t size) {
+        std::vector<float> pixels;
         D3D11_MAPPED_SUBRESOURCE mapped = {};
-        const HRESULT read = context->Map(check.readback.Get(), static_cast<UINT>(state.next), D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-        if (read == DXGI_ERROR_WAS_STILL_DRAWING) return;
-        if (FAILED(read)) {
+        const HRESULT result = context->Map(readback, static_cast<UINT>(slice), D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+        if (result == DXGI_ERROR_WAS_STILL_DRAWING) return pixels;
+        if (FAILED(result)) {
           if (device->GetDeviceRemovedReason() != S_OK) {
             NoteDeviceLoss();
           }
           internal::Stop("the self-check could not be read");
-          return;
+          return pixels;
         }
-        std::vector<std::array<float, 2>> pixels(size_t{internal::CHECK_SIZE} * internal::CHECK_SIZE);
+        const size_t row_size = internal::CHECK_SIZE * size;
+        pixels.resize(row_size * internal::CHECK_SIZE);
         for (size_t row = 0; row < internal::CHECK_SIZE; ++row) {
-          std::memcpy(pixels.data() + (row * internal::CHECK_SIZE), static_cast<const uint8_t*>(mapped.pData) + (row * mapped.RowPitch), internal::CHECK_SIZE * sizeof(pixels[0]));
+          std::memcpy(pixels.data() + (row * row_size), static_cast<const uint8_t*>(mapped.pData) + (row * mapped.RowPitch), row_size * sizeof(float));
         }
-        context->Unmap(check.readback.Get(), static_cast<UINT>(state.next));
+        context->Unmap(readback, static_cast<UINT>(slice));
+        return pixels;
+      };
+      // The reference on its own, then a few a frame; the two pictures of the parts at once.
+      for (const size_t end = (state.next == 0 ? 1 : std::min(round + 1, state.next + internal::SHADERS_A_FRAME)); state.next < end; ++state.next) {
+        if (state.next != 0 && !patterns[state.next - 1].shader) continue;
+        const std::vector<float> floats = read(check.readback.Get(), state.next, 2);
+        if (floats.empty()) return;
+        std::vector<std::array<float, 2>> pixels(floats.size() / 2);
+        std::memcpy(pixels.data(), floats.data(), floats.size() * sizeof(float));
+        const bool missing = std::ranges::find(pixels, internal::NOT_DRAWN) != pixels.end();
+        state.pixels_missing = state.pixels_missing || missing;
         if (state.next == 0) {
-          // Every pixel drawn, the last triangle there: an empty reference would agree with an empty check.
-          constexpr std::array<float, 2> LAST = {internal::CHECK_INSTANCES - 1, (internal::CHECK_INDICES.size() / 3) - 1};
-          if (std::ranges::find(pixels, -1.f, [](const auto& pixel) { return pixel[0]; }) != pixels.end() || std::ranges::find(pixels, LAST) == pixels.end()) {
+          // The last triangle there: an empty reference would agree with an empty check.
+          constexpr std::array<float, 2> LAST = {internal::CHECK_INSTANCES - 1, internal::CHECK_TRIANGLES - 1};
+          if (std::ranges::find(pixels, LAST) == pixels.end() || (missing && state.drawn_again)) {
             internal::Stop("the self-check's own triangles were not drawn");
             return;
           }
           check.reference = std::move(pixels);
-        } else {
-          const float first_record = static_cast<float>(state.next * internal::CHECK_INSTANCES);
-          for (std::array<float, 2>& pixel : pixels) pixel[0] -= first_record;
-          if (pixels != check.reference) {
+          continue;
+        }
+        const float first_record = static_cast<float>(state.next * internal::CHECK_INSTANCES);
+        for (size_t index = 0; index < pixels.size(); ++index) {
+          std::array<float, 2>& pixel = pixels[index];
+          // Lost behind a draw that is right everywhere else: the whole round is drawn once more before it counts.
+          if (!state.drawn_again && (pixel == internal::NOT_DRAWN || check.reference[index] == internal::NOT_DRAWN)) continue;
+          pixel[0] -= first_record;
+          if (pixel != check.reference[index]) {
             Refuse(std::format("the self-check: shader {} of {} gave wrong numbers", state.next, round));
             return;
           }
         }
       }
-      state.phase = Phase::COMPARING;
       if (state.next <= round) break;
+      if (whole != patterns.end()) {
+        for (size_t target = 0; target < internal::PARTS_TARGETS; ++target) {
+          const std::vector<float> plain = read(check.parts_readback.Get(), target, 4);
+          const std::vector<float> by_nvidia = read(check.parts_readback.Get(), internal::PARTS_TARGETS + target, 4);
+          if (plain.empty() || by_nvidia.empty()) return;
+          for (size_t at = 0; at < plain.size(); ++at) {
+            const bool missing = plain[at] == internal::NOT_DRAWN[0] || by_nvidia[at] == internal::NOT_DRAWN[0];
+            state.pixels_missing = state.pixels_missing || missing;
+            if ((!missing || state.drawn_again) && plain[at] != by_nvidia[at]) {
+              Refuse("the self-check: what the vertex shader hands on arrives changed");
+              return;
+            }
+          }
+        }
+      }
+      if (state.pixels_missing && !state.drawn_again) {
+        renodx::utils::log::i("[Total War] The soldiers' triangle numbers: the self-check's pictures had holes, they are drawn once more.");
+        state.drawn_again = true;
+        state.phase = Phase::CLEARING;
+        break;
+      }
 
       if (device->GetDeviceRemovedReason() != S_OK) {
         NoteDeviceLoss();
@@ -783,6 +1030,7 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
       for (Pattern& pattern : patterns) {
         pattern.checked = pattern.shader != nullptr;
         pattern.marked = pattern.proven;
+        pattern.check_vertex_shader.Reset();
         if (!pattern.checked) {
           ++locked;
           continue;
@@ -806,9 +1054,11 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
       // Patterns of shaders made since: a round of their own.
       const std::shared_lock lock(internal::asked.mutex);
       state.round_begin = state.patterns.size();
-      for (; state.asked_taken < internal::asked.patterns.size(); ++state.asked_taken) {
-        const Pattern& pattern = internal::asked.patterns[state.asked_taken];
-        if (std::ranges::find(state.patterns, pattern.hash, &Pattern::hash) == state.patterns.end()) {
+      for (size_t index = state.pattern_of.size(); index < internal::asked.patterns.size(); ++index) {
+        const Pattern& pattern = internal::asked.patterns[index];
+        const auto same = std::ranges::find(state.patterns, pattern.hash, &Pattern::hash);
+        state.pattern_of.push_back(static_cast<uint32_t>(same - state.patterns.begin()));
+        if (same == state.patterns.end()) {
           state.patterns.push_back(pattern);
         }
       }
@@ -831,6 +1081,7 @@ inline void Uninstall() {
   if (!alive) {
     NoteDeviceLoss();
   }
+  state.work.reset();  // no shader is made any more once the mark says so
   internal::EndMark(&internal::mark, alive && GetEnvironmentVariableW(device_loss::DEVICE_LOST_MARK, nullptr, 0) == 0);
   state = {};
   internal::last_draw_frame.store(0);
