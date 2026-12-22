@@ -41,7 +41,7 @@ Read before any tone mapper, LUT, bloom, hue, gamma or PsychoV change. `handle-s
   Where the game's own toe and saturation are the look (an ACES game's darker shadows), PsychoV reproduces them,
   measured against the game's LUT on the traced constants, and keeps only its own highlights: Divinity 2's V35 came out
   with shadows 5x brighter and mid tones 23% paler than Off (the maintainer, 2026-11-16). No second curve for it: fit
-  V35's own sliders (Contrast, Shadows, Saturation, Highlight Contrast) to the game's chain by minimax on WARP and
+  V35's own sliders (Contrast, Shadows, Saturation, Highlight Contrast) to the game's chain by minimax on the graphics card and
   ship them as the rows' defaults (Divinity 2: shadows x0.97-1.04 and chroma x1.03 of the game's).
 - The output goes unclamped into the swap chain pass.
 - Our PsychoV35 (Musa's, `twattila/psycho_test35.hlsli`) keeps this contract where its arguments match.
@@ -50,8 +50,8 @@ Read before any tone mapper, LUT, bloom, hue, gamma or PsychoV change. `handle-s
 
 - No Hue Correction and no Hue Shift after PsychoV: elsewhere it turned fire green. One exception, the legacy
   PsychoV31 mode (the maintainer, 2026-11-16): the TW add-ons' V31 Highlight Hue Shift moves the hue toward the clipped
-  SDR colour after PsychoV31, above mid grey only (`twattila/hdr_to_screen.hlsli`), and every HDR preset writes
-  `v31_highlight_hue_shift` 0.04. PsychoV35, the Recommended mode, follows the rule.
+  SDR colour after PsychoV31, above mid grey only (`twattila/psycho31.hlsli`), and every HDR preset writes that game's
+  own `v31_highlight_hue_shift`, 0.04 to 0.06. PsychoV35, the Recommended mode, follows the rule.
 - Clip emulation (vanilla's clipped hue) is ShortFuse's clip bend, applied **before** the LUT. Reference = a per-channel
   Neutwo of the colour; move only the middle channel toward the reference's place between min and max; lerp by the
   strength; restore the luminance. Our Hue Clip Emulation is this bend.

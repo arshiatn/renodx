@@ -9,7 +9,7 @@ The maintainer ships each HDR add-on as a snapshot on the renodx GitHub, which u
 3. **The page says so**: a red notice that the full download is needed (TW: `FULL_DOWNLOAD_NOTE` when `!dlaa_bridge::HelperInstalled()`), and the About line with GitHub (Downloads) and NexusMods buttons pointing at this game's pages.
 4. **An SDR preset** (Rendering Mode SDR, Output SDR) and the **SDR first-start path**: on a player's first start with no saved settings on a display without HDR, the add-on applies the SDR preset (TW: `output_encoding`'s `first_start_without_hdr`), and Output Auto switches to Recommended and back as Windows HDR changes ([hdr-review-rules.md](hdr-review-rules.md)'s Page 1 and presets).
 5. **Every preset button and every Graphics page 1 of 2 row dry-run in a page dump in the helper-absent state**: what each button writes, which rows show in every page state, what each method slider writes; nothing writes a key the add-on lacks, nothing shows a row that needs the helper without its note.
-6. **HDR and SDR output modes**: HDR10, scRGB where offered, SDR and Auto each decided right (TW: `test/tw_device_loss`'s output table), the SDR encode matching what the game's pass encoded (a WARP ramp); one in-game line on the test list for each mode the offline checks can't show.
+6. **HDR and SDR output modes**: HDR10, scRGB where offered, SDR and Auto each decided right (TW: `test/tw_device_loss`'s output table), the SDR encode matching what the game's pass encoded (a ramp drawn on the card); one in-game line on the test list for each mode the offline checks can't show.
 
 ## What a page dump can and can't show
 

@@ -15,6 +15,12 @@
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
 // T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
 //    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
+// T8 ReSTIR GI's reuse check (Balanced ReSTIR Light): each of its three values in the bounce's own word; the RT/PT button
+//    takes Ray Traced, the other two buttons the row's Basic.
+// T9 River Mirror in Rays: the trace's scene flag at its second value alone, the row (the game's 15 % by default) only with a
+//    helper that reads it.
+// T10 The ray-traced ambient occlusion's NVIDIA Reach and Range rows: over the denoiser x Ray Reconstruction x Rate x Faster AO x
+//    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_parameters`), one of the two always.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -81,6 +87,7 @@ struct Words {
   uint32_t di = 0;
   uint32_t paths = 0;
   uint32_t restir = 0;
+  uint32_t scene = 0;
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -450,8 +457,10 @@ struct PageRows {
   std::vector<renodx::utils::settings::Setting*> settings;
   page::Bindings bindings;
 };
-static PageRows& Page() {
-  static PageRows rows;
+static PageRows& Page(bool with_river_mirror = true, bool fresh = false) {
+  static PageRows shown;
+  // The page of a helper without water at hits, or one whose rows are looked at: made anew each time, its rows kept to the end (they point into it).
+  PageRows& rows = (with_river_mirror && !fresh ? shown : *new PageRows);
   if (rows.settings.empty()) {
     namespace feature = twattila::feature_settings;
     feature::AppendSss(&rows.settings, &rows.shadows);
@@ -471,6 +480,7 @@ static PageRows& Page() {
     bindings.light_ratio = &rows.light_ratio;
     bindings.torch_di = true;
     bindings.unified = true;
+    bindings.river_mirror = with_river_mirror;
     bindings.every_row = false;
     page::Apply(&rows.settings, bindings);
     renodx::utils::settings::settings = &rows.settings;
@@ -565,11 +575,102 @@ static bool PageInTheMode(Scene* /*scene*/) {
   return without_reconstruction && without_helper;
 }
 
+static bool ReuseCheck(Scene* scene) {
+  constexpr uint32_t BASIC = bridge_api::RT_PATH_REUSE_BALANCED;
+  constexpr uint32_t RAY_TRACED = BASIC | bridge_api::RT_PATH_REUSE_BALANCED_RAYTRACED;
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  core::Sliders sliders;
+  sliders.light_bounce = 2.f;
+  scene->settings.unified = false;
+  for (const auto& [value, word] : {std::pair{0.f, 0u}, std::pair{1.f, BASIC}, std::pair{2.f, RAY_TRACED}}) {
+    sliders.reuse_balanced = value;
+    scene->settings.reuse_balanced = core::SettingsOf(sliders, aa_sliders, 1.f).reuse_balanced;
+    const Bounced frame = BounceFrame(scene, {});
+    EXPECT(frame.bounce.has_value() && (frame.bounce->paths & RAY_TRACED) == word);
+  }
+  PageRows& rows = Page();
+  const auto press = [&](const char* label) {
+    const auto button = std::ranges::find_if(rows.settings, [label](const renodx::utils::settings::Setting* setting) {
+      return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
+    });
+    if (button == rows.settings.end()) return -1.f;
+    rows.rays.reuse_balanced = 1.f;  // from Basic each time: Ray Traced is the row's default and the preset's
+    (*button)->on_change();
+    return rows.rays.reuse_balanced;
+  };
+  const float rays = press("RT/PT");
+  const float no_rays = press("No RT/PT (Recommended)");
+  const float rays_again = press("RT/PT");
+  const float reset = press("Reset");
+  if (tw_unified_mutant == 0) std::printf("  RT/PT %g, No RT/PT %g, RT/PT %g, Reset %g\n", rays, no_rays, rays_again, reset);
+  return rays == 2.f && no_rays == 2.f && rays_again == 2.f && reset == 2.f;
+}
+
+static bool RiverMirror(Scene* scene) {
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  core::Sliders sliders;
+  std::optional<uint32_t> without;
+  for (const float value : {0.f, 1.f, 0.f}) {
+    sliders.river_mirror = value;
+    scene->settings.river_real_water = core::SettingsOf(sliders, aa_sliders, 1.f).river_real_water;
+    const Bounced frame = BounceFrame(scene, {});
+    EXPECT(frame.trace.has_value() && ((frame.trace->scene & bridge_api::RT_SCENE_RIVER_REAL_WATER) != 0u) == (value == 1.f));
+    // Its own bit alone.
+    if (!without) {
+      without = frame.trace->scene;
+    }
+    EXPECT((frame.trace->scene ^ *without) == (value == 1.f ? bridge_api::RT_SCENE_RIVER_REAL_WATER : 0u));
+  }
+  const auto find = [](PageRows* rows) -> renodx::utils::settings::Setting* {
+    const auto found = std::ranges::find(rows->settings, std::string("RayTracedRiverMirror"), &renodx::utils::settings::Setting::key);
+    return (found == rows->settings.end()) ? nullptr : *found;
+  };
+  PageRows& rows = Page(true, true);
+  PageRows& helper_without = Page(false);
+  renodx::utils::settings::settings = &rows.settings;
+  auto* const row = find(&rows);
+  EXPECT(find(&helper_without) == nullptr && row != nullptr && row->default_value == 0.f && row->labels.size() == 2 && row->labels[1].starts_with("Real Water") && !row->tooltip.empty());
+  // The row moves that slider. (Whether it shows is not looked at: More Options opens as ImGui draws it.)
+  *row->binding = 1.f;
+  EXPECT(rows.rays.river_mirror == 1.f);
+  *row->binding = 0.f;
+  renodx::utils::settings::settings = &Page().settings;
+  return true;
+}
+
+static bool AoRows(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  const auto enabled = [&](const char* key) { return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_enabled(); };
+  page::ChooseGi(rows.bindings, page::GI_OFF);
+  page::ChooseAo(rows.bindings, page::AO_RAYS);
+  EXPECT(rows.rays.ambient_occlusion != 0.f);
+  bool as_read = true;
+  for (int index = 0; index < 48; ++index) {
+    rows.rays.denoiser = static_cast<float>(index & 1);
+    rows.aa.ray_reconstruction = static_cast<float>((index >> 1) & 1);
+    rows.rays.faster_ao = static_cast<float>((index >> 2) & 1);
+    rows.rays.ambient_nrd_range = static_cast<float>((index >> 3) & 1);
+    rows.rays.ambient_quarter = static_cast<float>(index >> 4);
+    // NRD's ambient occlusion with its hit distance input: 1, 3, 5, ... of the denoiser, no Ray Reconstruction, no Faster AO,
+    // not Half Resolution.
+    const bool reach_read = (index & 7) == 1 && (index >> 4) != 2;
+    const bool range_read = !reach_read || rows.rays.ambient_nrd_range == 0.f;
+    if (enabled("RayTracedAONvidiaReach") != reach_read || enabled("RayTracedAORange") != range_read) {
+      as_read = false;
+    }
+  }
+  rows.rays = {};
+  rows.aa.ray_reconstruction = 1.f;
+  return as_read;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
 };
-static constexpr std::array<Gate, 9> GATES = {{
+static constexpr std::array<Gate, 12> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -579,6 +680,9 @@ static constexpr std::array<Gate, 9> GATES = {{
     {"T6 the slider's places", Slider},
     {"T7 the page in the mode", PageInTheMode},
     {"T3 the mode left after 200 frames", ModeLeft},
+    {"T8 the reuse's check", ReuseCheck},
+    {"T9 the river's mirror", RiverMirror},
+    {"T10 the ambient occlusion's reach rows", AoRows},
 }};
 
 int main() {
@@ -648,7 +752,7 @@ int main() {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags});
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u);
       shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;

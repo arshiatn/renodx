@@ -1,0 +1,33 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// PathConstants::sharc_flags' bits, the one list the shaders and rt_d3d12.hpp include (C++: twattila::dlaa_helper's
+// constants). 0 is RTX Remix's set, the default; each bit is another NVIDIA program's form (tests: RENODX_TW_SHARC_NUMBERS).
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_BITS_H_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_BITS_H_
+
+#if defined(__cplusplus)
+#include <cstdint>
+
+namespace twattila::dlaa_helper {
+#define RT_SHARC_BIT inline constexpr uint32_t
+#else
+#define RT_SHARC_BIT static const uint
+#endif
+// The start pixel: a random one of each block [NV: SHARC docs\Integration.md:98; RTXPT Rtxpt\Sharc\SharcIntegration.cpp:338-339].
+RT_SHARC_BIT SHARC_RANDOM_PIXEL = 1u;
+// One last ray after the last stored hit: a miss brings the sky, a hit nothing [NV: RTXPT PathTracerHandleHit.hlsli:409-414,
+// :485-493].
+RT_SHARC_BIT SHARC_LAST_RAY = 2u;
+// A voxel holds all light leaving its surface, the hit's own too [NV: SHARC AGENTS.md:545; RTXPT PathTracerSHaRC.hlsli:217-253].
+RT_SHARC_BIT SHARC_WHOLE_LIGHT = 4u;
+// The surface's colour taken out of the voxel's light [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:37].
+RT_SHARC_BIT SHARC_DEMODULATED = 8u;
+#undef RT_SHARC_BIT
+#if defined(__cplusplus)
+}  // namespace twattila::dlaa_helper
+#endif
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_BITS_H_

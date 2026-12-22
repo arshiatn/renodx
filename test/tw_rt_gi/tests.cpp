@@ -22,7 +22,8 @@
 //    camera's move in x and z, and where the ground moved and the camera did not (the shared motion); after a camera that came
 //    nearer, the same place within a permutation's 3 texels. The history's M stops at 10 + this frame's 1.
 // 4. Which sample a merge keeps: by its light x the surface's albedo x the cosine toward it.
-// 5. The boiling filter at RTXPT's strength (the test switch's): a texel 34 times its group goes, one 22 times it stays.
+// 5. The boiling filter at RTXPT's strength: a texel 34 times its group goes, one 22 times it stays; out of the reflections' copy
+//    always, out of the bounce's reservoirs by the test switch alone.
 // 6. The spatial neighbours: evenly over a disk of 32 render pixels, and the edge texels find theirs on the screen, as often as
 //    the table's offsets clamped there say.
 // 7. No kept sample arrives from behind a card that came in this frame, the sky's not through grass within 0.5 m of the start, nor
@@ -790,6 +791,7 @@ int main(int argc, char** argv) {
   const Scene near_ceiling = level_plane(0.f, 2.f, 10.f, 1500.f);
   const Scene low_ceiling = level_plane(0.f, 0.1f, 10.f, 1500.f);
   const Scene card = level_plane(0.f, 1.f, 10.f, 1500.f);
+  const Scene high_card = level_plane(0.f, 110.f, 10.f, 1500.f);  // over the texels' own samples, 100 m up
   const Scene grass = level_plane(0.f, 0.1f, 10.f, 1500.f, 0x20);        // rt_scene.hlsli GRASS_STILL's
   const Scene plate = level_plane(-1500.f, 0.3f, 10.f, 1500.f);
 
@@ -1101,26 +1103,31 @@ int main(int argc, char** argv) {
       std::printf("   waves of %u lanes: RTXDI's filter needs 32, the pass skips it: not judged here\n", options1.WaveLaneCountMin);
       return true;
     }
-    // The share of the planted groups' plants that are gone after the temporal pass.
+    // The share of the planted groups' plants that are gone after the temporal pass: {the reflections' copy, the bounce's own}.
     const auto gone = [&](float plant, float strength) {
       const uint32_t kept_set = run_frame(far_below, {.sample = Sample::Plant, .history = false, .plant = plant, .boil = strength});
       std::vector<Float4> hits;
       read(samples[kept_set].Get(), &hits);
+      const std::vector<RTXDI_PackedGIReservoir> own = read_reservoirs(GI_TEMPORAL_OUTPUT);
       size_t plants = 0;
-      size_t dropped = 0;
+      std::array<size_t, 2> dropped = {};
       for (uint32_t y = 5; y < BOUNCE_HEIGHT; y += 8) {
         for (uint32_t x = 3; x < BOUNCE_WIDTH; x += 16) {
           ++plants;
-          dropped += (hits[size_t{y} * BOUNCE_WIDTH + x].w > 0.f) ? 0 : 1;
+          dropped[0] += (hits[size_t{y} * BOUNCE_WIDTH + x].w > 0.f) ? 0 : 1;
+          dropped[1] += (own[size_t{y} * BOUNCE_WIDTH + x].weight > 0.f) ? 0 : 1;
         }
       }
-      return static_cast<double>(dropped) / static_cast<double>(plants);
+      return std::array<double, 2>{static_cast<double>(dropped[0]) / static_cast<double>(plants), static_cast<double>(dropped[1]) / static_cast<double>(plants)};
     };
-    const double strong = gone(34.f, boil_switched);
-    const double mild = gone(22.f, boil_switched);
-    const double off = gone(1000.f, 0.f);
-    std::printf("   gone: 34 x the group %.4f (1), 22 x %.4f (0), 1000 x without the filter %.4f (0)\n", strong, mild, off);
-    return strong == 1.0 && mild == 0.0 && off == 0.0;
+    using Gone = std::array<double, 2>;
+    const Gone strong = gone(34.f, boil_switched);
+    const Gone mild = gone(22.f, boil_switched);
+    const Gone strong_shipped = gone(34.f, boil_strength);
+    const Gone mild_shipped = gone(22.f, boil_strength);
+    std::printf("   gone from the reflections' copy / the bounce: 34 x the group %.4f / %.4f (1 / 0), 22 x %.4f / %.4f (0 / 0); with the test switch %.4f / %.4f (1 / 1), %.4f / %.4f (0 / 0)\n",
+                strong_shipped[0], strong_shipped[1], mild_shipped[0], mild_shipped[1], strong[0], strong[1], mild[0], mild[1]);
+    return strong == Gone{1.0, 1.0} && mild == Gone{} && strong_shipped == Gone{1.0, 0.0} && mild_shipped == Gone{};
   };
   const auto part_neighbours = [&]() {
     struct Found {
@@ -1540,12 +1547,13 @@ int main(int argc, char** argv) {
   };
 
   // A final build after run_frame's: its constants but for the roles' filter bits and the bounce's width; the light it wrote.
-  const auto shade = [&](Pass* pass, uint32_t filter_roles, uint32_t bounce_width) {
+  const auto shade = [&](Pass* pass, uint32_t filter_roles, uint32_t bounce_width, uint32_t bounce_height = BOUNCE_HEIGHT) {
     if (pass != &final_pass) {
       for (const auto& [name, constants] : pass->mapped) std::memcpy(constants, final_pass.mapped[name], pass->constants[name]->GetDesc().Width);
     }
     set(pass, "GiPass", "gi_roles", (roles & ~(GI_FILTER_SHOWN | GI_FILTER_RECONSTRUCTED)) | filter_roles);
     set(pass, "Paths", "bounce_width", bounce_width);
+    set(pass, "Paths", "bounce_height", bounce_height);
     dispatch(pass);
     std::vector<Float4> light;
     read(bounce.Get(), &light);
@@ -1565,10 +1573,11 @@ int main(int argc, char** argv) {
     constexpr uint32_t ROW = BOUNCE_HEIGHT / 16;  // the cells' row of groups, the first at the picture's middle
     constexpr uint32_t COLUMN = BOUNCE_WIDTH / 16;
     constexpr uint32_t CUT_WIDTH = BOUNCE_WIDTH - 4;  // the last column's groups lie over this edge
+    constexpr uint32_t CUT_HEIGHT = BOUNCE_HEIGHT - 2;  // the last row's over this one
     constexpr uint32_t BRIGHT_X = 3;
     constexpr uint32_t BRIGHT_Y = 5;
     constexpr double TOLERANCE = 0.01;  // of the value: RTXDI's LogLuv light, the colours' 7 bits
-    enum class Group { Plain, HalfEmpty, HalfDark, TwoColours, Edge };
+    enum class Group { Plain, HalfEmpty, HalfDark, HalfHidden, TwoColours, Edge, LowerEdge };
     struct Cell {
       const char* name;
       double view;  // the camera's direction's cosine to the ground's normal
@@ -1590,6 +1599,9 @@ int main(int argc, char** argv) {
         {"a history of 9, 1000", 1.0, true, 1000.f, false, Group::Plain, 9},
         {"a history of 10, 1000", 1.0, true, 1000.f, true, Group::Plain, 10},
         {"over the edge, 1000", 1.0, true, 1000.f, false, Group::Edge},
+        {"over the lower edge, 1000", 1.0, true, 1000.f, false, Group::LowerEdge},
+        {"half behind a card, 12", 1.0, true, 12.f, false, Group::HalfHidden},
+        {"half behind a card, 16", 1.0, true, 16.f, true, Group::HalfHidden},
         {"face on without Ray Reconstruction, 28", 1.0, false, 28.f, false},
         {"face on without Ray Reconstruction, 30", 1.0, false, 30.f, true},
         {"grazing, 20", 0.2, true, 20.f, false},
@@ -1598,7 +1610,7 @@ int main(int argc, char** argv) {
         {"grazing without Ray Reconstruction, 16", 0.2, false, 16.f, true},
     });
     const auto group_of = [&](size_t cell) {
-      return std::array<uint32_t, 2>{(CELLS[cell].group == Group::Edge) ? (BOUNCE_WIDTH / 8) - 1 : COLUMN + (static_cast<uint32_t>(cell) % 8), ROW + (static_cast<uint32_t>(cell) / 8)};
+      return std::array<uint32_t, 2>{(CELLS[cell].group == Group::Edge) ? (BOUNCE_WIDTH / 8) - 1 : COLUMN + (static_cast<uint32_t>(cell) % 8), (CELLS[cell].group == Group::LowerEdge) ? (BOUNCE_HEIGHT / 8) - 1 : ROW + (static_cast<uint32_t>(cell) / 8)};
     };
     fill_materials([&](uint32_t x, uint32_t y) {
       for (size_t cell = 0; cell < CELLS.size(); ++cell) {
@@ -1609,7 +1621,7 @@ int main(int argc, char** argv) {
       }
       return Material{};
     });
-    run_frame(far_below, {.sample = Sample::Own, .history = false, .spatial_samples = 0});
+    run_frame(high_card, {.sample = Sample::Own, .history = false, .spatial_samples = 0});
     std::vector<RTXDI_PackedGIReservoir> stored;
     read(reservoirs.Get(), &stored);
     // Each cell's reservoirs, and the light its texels must show.
@@ -1641,6 +1653,10 @@ int main(int argc, char** argv) {
           reservoir.position[1] = -reservoir.position[1];  // under the ground: a sample without light here
           light[index] = 0.0;
         }
+        if (now.group == Group::HalfHidden && other_half) {
+          reservoir.position[1] += 20.f;  // past the card: the visibility ray stops at it
+          light[index] = 0.0;
+        }
         sum += light[index] * albedo[index];
         counted += 1.0;
       }
@@ -1649,7 +1665,7 @@ int main(int argc, char** argv) {
       for (uint32_t index = 0; index < 64; ++index) {
         const bool other_half = index % 8 >= 4;
         const bool empty = now.group == Group::HalfEmpty && other_half;
-        const bool dark = now.group == Group::HalfDark && other_half;  // no lobe toward its sample: the own one's eighth alone
+        const bool dark = (now.group == Group::HalfDark || now.group == Group::HalfHidden) && other_half;  // the own sample's eighth alone
         wanted[cell][index] = empty ? 0.0 : ((dark ? 0.0 : light[index] * 0.875) + 0.125);
       }
     }
@@ -1666,7 +1682,7 @@ int main(int argc, char** argv) {
         }();
         fill(sun.Get(), texels.data(), sizeof(Float4));
         for (const bool reconstructed : {true, false}) {
-          const std::vector<Float4> light = shade(pass, GI_FILTER_SHOWN | (reconstructed ? GI_FILTER_RECONSTRUCTED : 0u), CUT_WIDTH);
+          const std::vector<Float4> light = shade(pass, GI_FILTER_SHOWN | (reconstructed ? GI_FILTER_RECONSTRUCTED : 0u), CUT_WIDTH, CUT_HEIGHT);
           for (size_t cell = 0; cell < CELLS.size(); ++cell) {
             const Cell& now = CELLS[cell];
             if (now.view != view || now.reconstructed != reconstructed) continue;
@@ -1674,7 +1690,7 @@ int main(int argc, char** argv) {
             size_t off = 0;
             for (uint32_t index = 0; index < 64; ++index) {
               const uint32_t x = (column * 8) + (index % 8);
-              if (x >= CUT_WIDTH) continue;
+              if (x >= CUT_WIDTH || (row * 8) + (index / 8) >= CUT_HEIGHT) continue;
               const double got = light[size_t{(row * 8) + (index / 8)} * BOUNCE_WIDTH + x].y;
               off += (std::abs(got - wanted[cell][index]) <= TOLERANCE * wanted[cell][index]) ? 0 : 1;
             }
@@ -1773,8 +1789,10 @@ int main(int argc, char** argv) {
       {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));",
        "return false;", 15},
       {"2b the camera's motion taken for the ground's own", "rt_gi_bridge.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
-      {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength, reservoir);",
-       "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength * 0.5714f, reservoir);", 5},
+      {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
+       "gi_boil_strength * 0.5714f", 5},
+      {"2c the reflections' copy not filtered", "rt_gi_temporal.hlsl", "    RTXDI_GIBoilingFilter(local.xy,", "    if (gi_boil_strength > 0.f) RTXDI_GIBoilingFilter(local.xy,", 5},
+      {"2c the bounce's own reservoirs filtered too", "rt_gi_temporal.hlsl", "if (gi_boil_strength > 0.f) reservoir = filtered;", "reservoir = filtered;", 5},
       {"2d the radius in render pixels", "rt_gi_spatial.hlsl", "    RTXDI_RandomSamplerState rng",
        "    RTXDI_GISpatialResamplingParameters gi_spatial = ::gi_spatial;\n    gi_spatial.samplingRadius *= (float)bounce_scale;\n    RTXDI_RandomSamplerState rng", 6},
       {"2e the target without the cosine", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(", "Luminance(surface.albedo * GiLightAt(", 4},
@@ -1806,6 +1824,9 @@ int main(int argc, char** argv) {
       {"the filter cuts to 0", "rt_gi_final.hlsl", "arriving *= mean / shown;", "arriving = 0.f;", 18},
       {"Ray Reconstruction's limit always", "rt_gi_final.hlsl", "GI_FILTER_LOW = 10.f;", "GI_FILTER_LOW = 15.f;", 18},
       {"the filter without the surface's colour", "rt_gi_final.hlsl", "Luminance(arriving * surface.albedo)", "Luminance(arriving)", 18},
+      {"blocked samples in the filter's mean with their light", "rt_gi_final.hlsl", "const float shown = Luminance(arriving * surface.albedo);",
+       "const float shown = RTXDI_IsValidGIReservoir(reservoir) ? Luminance(GiArriving(surface, reservoir, direction, sample_distance) * surface.albedo) : 0.f;", 18},
+      {"the groups over the lower edge filtered", "rt_gi_final.hlsl", "all((id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "(id.x | 7u) < bounce_width && ", 18},
       {"the groups over the edge filtered", "rt_gi_final.hlsl", "all((id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "", 18},
       {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = initial_direction;", 17},

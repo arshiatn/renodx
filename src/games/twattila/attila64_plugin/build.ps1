@@ -11,9 +11,11 @@
 # trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test
 # and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
 # (-TestOut's control folder);
-# elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
-# node_clears_test, soldier_pool_test and soldier_runs_test (no DLL) with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
-# the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
+# elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
+# battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
+# (no DLL), formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test with -Elf <the
+# game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range taken, those
+# are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
 # (about 3 minutes, alone on a quiet PC): a -Bench run is no gate. It also builds the contact bench's exes
@@ -178,9 +180,10 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 # The tests' intermediate files stay out of the DLL's folder.
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
-                        'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
+                        'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
-                        'battle_step_test',
+                        'particle_ahead_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
@@ -215,6 +218,13 @@ if ($Bench) {
     $bench_exe = "$TestOut\battle_step_bench$($cell[0]).exe"
     Remove-Item $bench_exe -ErrorAction SilentlyContinue
     & $clang @flags '-DCONTACT_BENCH' $cell[1] "$PSScriptRoot\tests\battle_step_test.cpp" "/Fe$bench_exe" /link kernel32.lib
+    if ($LASTEXITCODE -ne 0) { throw "$bench_exe failed to build (clang-cl exit $LASTEXITCODE)" }
+  }
+  # The soldier pack's, as it ships and with read prefetches for the words that are written.
+  foreach ($cell in @(@('', '-DPACK_ROWS_BENCH'), @('_read', '-DPACK_ROWS_READ_PREFETCH'))) {
+    $bench_exe = "$TestOut\pack_rows_bench$($cell[0]).exe"
+    Remove-Item $bench_exe -ErrorAction SilentlyContinue
+    & $clang @flags $cell[1] "$PSScriptRoot\tests\pack_rows_bench.cpp" "/Fe$bench_exe" /link kernel32.lib
     if ($LASTEXITCODE -ne 0) { throw "$bench_exe failed to build (clang-cl exit $LASTEXITCODE)" }
   }
 }
@@ -288,7 +298,8 @@ if ($memo_end -lt 0 -or ([regex]::Matches($memo_text, '->hook\(')).Count -ne 1 `
 }
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
-foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatigue_memo_test', 'perffix_blocks_test')) {
+foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'fatigue_memo_test',
+                    'perffix_blocks_test')) {
   $elf_arguments = if ($Elf) { @("$Out\renodx_attila64.dll", $Elf) } else { @() }
   if ($Bench -and $Elf -and $name -eq 'game_code_test') { $elf_arguments += '-bench' }
   & "$TestOut\$name.exe" @elf_arguments
@@ -296,10 +307,82 @@ foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatig
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 }
 # The soldier runs row on the game's own two draw loops: random chunks once as the game runs them and once through the
-# hooks, on up to 13 threads; the same 77.
-$runs_arguments = if ($Elf) { @($Elf) } else { @() }
+# hooks, on up to 13 threads; the same 77. (@() around the whole if: an if's one-element array comes out as the text
+# itself, which @runs_arguments would pass letter by letter.)
+$runs_arguments = @(if ($Elf) { $Elf })
 & "$TestOut\soldier_runs_test.exe" @runs_arguments
 $elf_results += if ($LASTEXITCODE -eq 77) { 'soldier_runs_test game file SKIPPED' } else { 'soldier_runs_test ran' }
+if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+# The particle sums counted ahead against the game's own sum, on made-up effects, with the thread held back, two closers
+# and busy threads beside it; the same 77.
+& "$TestOut\particle_ahead_test.exe" @runs_arguments
+$elf_results += if ($LASTEXITCODE -eq 77) { 'particle_ahead_test SKIPPED' } else { 'particle_ahead_test ran' }
+if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+# The formation sort against the game's own function on random units, then the DLL's start with the row's value key, once
+# per process: without it, the check mode, 0, and a byte of the game's swap step changed between init and the start.
+if ($Elf) {
+  foreach ($variant in @('', 'on', 'check', 'key-0', 'foreign')) {
+    $sort_arguments = @($Elf)
+    if ($variant) { $sort_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+    & "$TestOut\formation_sort_test.exe" @sort_arguments
+    if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+    if ($LASTEXITCODE -eq 77) {
+      $elf_results += "$("formation_sort_test $variant".Trim()) SKIPPED"
+    } elseif (-not $variant) {
+      $elf_results += 'formation_sort_test ran'
+    }
+  }
+} else { $elf_results += 'formation_sort_test SKIPPED' }
+# The early soldier sort on the game's own pass, node update, join, reset, free and sort, on made-up soldiers: the
+# hooks alone, then the DLL once per case of its key, its code checks and its hooks; the same 77.
+$early_skipped = $false
+foreach ($variant in @('', 'on', 'check', 'off', 'code', 'late', 'site', 'hook', 'row')) {
+  $early_arguments = @(if ($Elf) { $Elf })
+  if ($variant -and -not $Elf) { continue }
+  if ($variant) { $early_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\early_sort_test.exe" @early_arguments
+  if ($LASTEXITCODE -eq 77) { $early_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($early_skipped) { 'early_sort_test SKIPPED' } else { 'early_sort_test ran' }
+# The soldier pack against the game's own function on random soldiers (without the game file against a copy of its loop,
+# exit 77), then the DLL's start with the row's key, once per process: on without the node clears row and with it, the check mode,
+# without the game code row, a foreign byte in the game's record push, and the key at 0.
+foreach ($variant in @('', 'on', 'both', 'check', 'plain', 'foreign', 'key-0')) {
+  $pack_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $pack_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  if ($variant -and -not $Elf) { continue }
+  & "$TestOut\pack_rows_test.exe" @pack_arguments
+  if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+  if (-not $variant -or $LASTEXITCODE -eq 77) {
+    $elf_results += if ($LASTEXITCODE -eq 77) { "$("pack_rows_test $variant".Trim()) game file SKIPPED" } else { 'pack_rows_test ran' }
+  }
+}
+# The path count against the game's own search on made-up maps (without the game file its counts alone, exit 77), then the
+# DLL's start and one End Turn, once per process: with the test key, without it, and with a foreign byte in the code.
+foreach ($variant in @('', 'on', 'off', 'foreign')) {
+  $count_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $count_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  if ($variant -and -not $Elf) { continue }
+  & "$TestOut\path_count_test.exe" @count_arguments
+  if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+  if (-not $variant -or $LASTEXITCODE -eq 77) {
+    $elf_results += if ($LASTEXITCODE -eq 77) { "$("path_count_test $variant".Trim()) game file SKIPPED" } else { 'path_count_test ran' }
+  }
+}
+# The soldier walk's prefetch stub and the part copy's stub against the game's own code, then the DLL's placement of both,
+# a process per case; the same 77.
+$walk_skipped = $false
+foreach ($variant in @('', 'on', 'off', 'plain', 'no-avx', 'loop-changed', 'copy-changed', 'site-taken')) {
+  $walk_arguments = @(if ($Elf) { $Elf })
+  if ($Elf -and $variant) { $walk_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  if ($variant -and -not $Elf) { continue }
+  & "$TestOut\draw_walk_test.exe" @walk_arguments
+  if ($LASTEXITCODE -eq 77) { $walk_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($walk_skipped) { 'draw_walk_test SKIPPED' } else { 'draw_walk_test ran' }
+# The step pieces row on the game's own task queue, wait loop and task threads; the same 77 when that part did not run.
+& "$TestOut\step_pieces_test.exe" @runs_arguments
+$elf_results += if ($LASTEXITCODE -eq 77) { 'step_pieces_test game file SKIPPED' } else { 'step_pieces_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 # The battle step row against the game's pair resolver; the same 77 when its game-file part did not run.
 & "$TestOut\battle_step_test.exe" "$Out\renodx_attila64.dll" $Elf
@@ -330,5 +413,7 @@ if ($Bench) { $pool_arguments += '-bench' }
 $pool_result = if ($LASTEXITCODE -eq 77) { 'soldier_pool_test game file SKIPPED' } else { 'soldier_pool_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 Remove-Item -Recurse -Force "$TestOut\dll_cases" -ErrorAction SilentlyContinue
+# Asked to run on the game file and not run is no pass.
+if ($Elf -and "$elf_results $step_result $clears_result $pool_result" -match 'SKIPPED') { $failures += 1 }
 "tests: $failures failure(s), $($elf_results -join ', '), $step_result, $clears_result, $pool_result"
 exit $failures

@@ -14,7 +14,8 @@
 #  B5 b10.y 1, water while its own reflections are off, a reflection of 1 with holes of 0, 0, 0 in the other surfaces (the cut
 #     pixels and the sky): 1 (Y: x the game's factor) at every pixel of that water within 1/1024, however many holes its taps
 #     meet; every other pixel without the mark the game's bytes. Too few pixels where the game's own taps meet one = a fail.
-#  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size Y without its Fresnel, and with the occlusion
+#  A half-size texel stands for the render pixel its reflection was made for (reflection_pixel.hlsli, 12-22).
+#  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size X's mark and light read at pixel 2t + 1; the half-size Y without its Fresnel, and with the occlusion
 #  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
 #  (each shader); the copy with one face for all, and without its side test.
 #
@@ -32,7 +33,7 @@ $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_ref
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 . (Join-Path $PSScriptRoot '..\source_stamp.ps1')
 $stamp = Join-Path $testBuild 'sources.txt'
-$sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl')) +
+$sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl'), (Join-Path $twattila 'reflection_pixel.hlsli')) +
     (Get-ChildItem -LiteralPath (Join-Path $twattila 'shaders') -Filter 'reflections_blur_*.hlsl').FullName
 
 if ($RunOnly) {
@@ -67,7 +68,7 @@ $inPass = @{
   empty = @('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')
 }
 $blurs = [ordered]@{
-  x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{} }
+  x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{ corner = @('ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy)', 'v0.xy / g_buffers_scale') } }
   y = @{ file = 'reflections_blur_y_0xEAF8F13B'; own = @{ factor = @('.rgb * (r3.yyy * r2.xyz)', '.rgb') } }
   y_half = @{ file = 'reflections_blur_y_half_0x81D33CEF'
               own = @{ fresnel = @('r0.x = r3.y * r0.x;', 'r0.x = r3.y;')

@@ -44,8 +44,9 @@ float3 GiArriving(RAB_Surface surface, RTXDI_GIReservoir reservoir, float3 direc
 // restir_gi_final_shading.comp.slang:62-122 applyBoilingFilter, :336-345]. The limit, times the mean: from the low one at a
 // grazing view to the high one face on; 10 to 20 [REF rtx_restir_gi_rayquery.h:131-132 boilingFilterMinThreshold,
 // boilingFilterMaxThreshold], 15 to 20 for Ray Reconstruction [REF rtx_restir_gi_rayquery.cpp:252-255
-// setToRayReconstructionPreset]. Remix's removal of a sample from the history goes by its specular light, which this bounce has
-// none of.
+// setToRayReconstructionPreset]. Remix pairs them with a history of 30 frames (rtx_restir_gi_rayquery.h:136), this one is RTXPT's
+// 10: a fresh find stands up to 3 times as high over its group here. Remix's removal of a sample from the history goes by its
+// specular light, which this bounce has none of.
 static const float GI_FILTER_LOW = 10.f;
 static const float GI_FILTER_LOW_RECONSTRUCTED = 15.f;
 static const float GI_FILTER_HIGH = 20.f;
@@ -115,7 +116,8 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
   if ((gi_roles & GI_FILTER_SHOWN) != 0u) {
     const float shown = Luminance(arriving * surface.albedo);
     const float mean = GroupMean(group_index, shown, reservoir.weightSum > 0.f);
-    // [OURS: saturate: a normal turned away from the camera would leave Remix's range.]
+    // [OURS: the pixel's drawn normal, the bounce keeps no triangle's (Remix: geometryNormal, :264); so it can turn away from the
+    // camera: saturate.]
     const float limit = lerp(((gi_roles & GI_FILTER_RECONSTRUCTED) != 0u) ? GI_FILTER_LOW_RECONSTRUCTED : GI_FILTER_LOW, GI_FILTER_HIGH,
                              saturate(dot(surface.normal, normalize(Camera() - surface.position))));
     if (reservoir.M >= gi_temporal.maxHistoryLength && all((id.xy | 7u) < uint2(bounce_width, bounce_height)) && shown > mean * limit) {
