@@ -20,13 +20,26 @@ BUILDS = [
     ("KEPT_BOXES_WORLD", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "mul(to_own, captured - float3(row0.w, row1.w, row2.w))", "captured"),
     ("PLACE_WORLD", "rt_place", "rt_place.cs_6_5.hlsl", "float3x4(build_rows[record * 3u], build_rows[record * 3u + 1u], build_rows[record * 3u + 2u])",
      "float3x4(1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f)"),
+    # off: the table's bits 64 and 128, which the helper always sends, heard without the row.
+    ("PLACE_ONCE_WITHOUT", "rt_place", "rt_place.cs_6_5.hlsl", "(own_motion && (blas.x & 64u) != 0u)", "((blas.x & 64u) != 0u)"),
+    ("PLACE_REST_WITHOUT", "rt_place", "rt_place.cs_6_5.hlsl", "(!own_motion || (blas.x & 128u) == 0u)", "((blas.x & 128u) == 0u)"),
+    # nobox: a mesh without a box never in view.
+    ("PLACE_NO_BOX", "rt_place", "rt_place.cs_6_5.hlsl", "in_view = NearView(", "in_view = !own_motion && NearView("),
+    # off: rt_place as it was before the row (BASE).
+    ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]
+# The last commit without the row. A later change of rt_place that is meant to show with the row off needs a newer one here,
+# with the row's own lines taken out.
+BASE = "82af06cbc"
 for name, kernel, changed, old, new in BUILDS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)
     for file in FILES:
         shutil.copyfile(source / file, folder / file)
-    if changed:
+    if name == "PLACE_BEFORE":
+        (folder / changed).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:src/games/twattila/dlaa_helper/{changed}"],
+                                                      check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
+    elif changed:
         text = (folder / changed).read_text(encoding="utf-8")
         if text.count(old) != 1:
             sys.exit(f"{name}: its text is {text.count(old)} times in {changed}")

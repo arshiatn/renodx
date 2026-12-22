@@ -37,8 +37,8 @@ struct Mesh {
   bool grass = false;           // in no limit: few meshes, their instances last UNSEEN_FRAMES (rt_place GRASS_KEPT_FRAMES)
 };
 
-// [OURS: RTX Remix has one limit, a number of instances (rtx_options.h:668), RTXPT no fixed room. Instances are
-// not counted: the helper's room for them grows (rt_d3d12.hpp placed_growing_). Its rooms for still meshes are fixed (STATIC_*),
+// [OURS: RTX Remix has one limit, a number of instances (rtx_options.h:668), RTXPT no fixed room. The number of instances is the
+// helper's (rt_d3d12.hpp too_many: only it can count them). Its rooms for still meshes are fixed (STATIC_*),
 // so the kept ones stop at three quarters of each, a quarter left for what the frame draws new; of the atlas's slices, a quarter
 // at most is for masks nobody sees. The same for every card so far: about 0.75 GB when full. R-430 lowers them here, on the
 // add-on's side, when the card is full: the helper alone would drop meshes that the add-on still knows.]

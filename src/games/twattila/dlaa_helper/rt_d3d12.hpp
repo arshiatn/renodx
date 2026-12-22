@@ -14323,13 +14323,19 @@ class RtScene12 {
       // The items: this request's drawn instances, then (PLACE_WITH_KEPT) the last dispatch's descs (rt_place ItemCount).
       const bool with_kept = (shared.rt_flags & dlaa_bridge::RT_NO_KEPT) == 0;
       const auto items = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{placed_drawn} + (with_kept ? place_end : 0u), uint64_t{placed_capacity_} * 2));
+      // Too many instances with those kept for the battle: what is unseen goes after RECENT_FRAMES until fewer are left; their meshes
+      // stay, so the add-on places them again when they are seen [NV: dxvk-remix rtx_draw_call_tracker.cpp:550-551 and :593 forceGC,
+      // rtx_options.h:668 numObjectsToKeep 10,000: all unseen go. OURS: the number: a big battle draws 70-184 K a frame (MAX_INSTANCES),
+      // so 10,000 would keep nothing; at half the room the kept ones alone don't make it grow (from three quarters on)].
+      const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;
+      const uint32_t kept_frames = (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES;
       for (const auto& [mode, threads] :
            {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items},
             std::pair{3u, items}, std::pair{4u, (warp_ ? place_end : 0u)}}) {
         // Clearing also takes the dedupe table and its owners, four entries a thread.
         if (threads == 0) continue;
         const std::array<uint32_t, 8> place_dispatch = {mode | (with_kept ? 16u : 0u), job_count, placed_drawn, instance_count, scene_frame, place_end,
-                                                        (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES,
+                                                        too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames,
                                                         STATIC_RECORDS};
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(place_dispatch.size()), place_dispatch.data(), 0);
         // Rows of 65535 groups (D3D12's most along x; rt_place's index).

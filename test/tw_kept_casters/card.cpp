@@ -26,6 +26,9 @@
 //   C15  an engine that moves, then leaves the view: nothing on its way, gone after 300 frames. Fault: its mark not sent.
 //   C17  a mesh drawn in one frame alone: gone after 300 frames. Fault: not told.
 //   C18  a new battle (kept frames 1): nothing of the old one. Fault: the old number.
+//   nobox a mesh without a box (every mesh of a recording): gone in view by its origin, kept behind the camera. Fault: never in view.
+//   off  2,400 random frames without the row: the same list, byte for byte, as rt_place made before the row (shaders.py BASE).
+//        Faults: the table's bit 64 or 128 heard without the row.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -52,7 +55,11 @@
 #include "kept_boxes_all.h"
 #include "kept_boxes_world.h"
 #include "place.h"
+#include "place_before.h"
 #include "place_five_axes.h"
+#include "place_no_box.h"
+#include "place_once_without.h"
+#include "place_rest_without.h"
 #include "place_turned.h"
 #include "place_world.h"
 
@@ -859,6 +866,93 @@ int main() {
   const auto [until, gone] = once(true);
   const size_t untold = once(false).second;
   Bar("C17", until == 1 && gone == 0, untold == 1, std::format("{} until 300 frames, {} after; {} untold", until, gone, untold));
+
+  // nobox: a dynamic capture's flags leave the box out.
+  Mesh boxless = {.record = 5, .box = engine.box, .build = Place(300.0, 5.0, -200.0, 0.7)};
+  const auto without_box = [&](ID3D12PipelineState* kernel, double z) {
+    card.Clear();
+    card.Build(std::span(&boxless, 1), {Captured(Corners(boxless.box), boxless.build)}, boxes_kernel.Get(), 8 | 2);
+    const std::vector<Draw> drawn = {{.mesh = &boxless, .places = {Place(0.0, 0.0, z, 1.0)}}};
+    card.Frame(kernel, 1000, drawn, &ahead, FOREVER, OWN_MOTION);
+    if (count_of(5) != 1) return size_t{99};
+    card.Frame(kernel, 1001, {}, &ahead, FOREVER, OWN_MOTION);
+    card.Frame(kernel, 6001, {}, &ahead, FOREVER, OWN_MOTION);
+    return count_of(5);
+  };
+  const size_t boxless_seen = without_box(place.Get(), 30.0);
+  const size_t boxless_behind = without_box(place.Get(), -60.0);
+  const size_t boxless_fault = without_box(card.Pipeline(PLACE_NO_BOX).Get(), 30.0);
+  Bar("nobox", boxless_seen == 0 && boxless_behind == 1, boxless_fault == 1, std::format("{} left in view, {} of 1 behind the camera; {} in view when never in view", boxless_seen, boxless_behind, boxless_fault));
+
+  // off: the same random scenes and frames for each shader.
+  const auto lists_of = [&](ID3D12PipelineState* kernel, unsigned scenes) {
+    std::vector<std::vector<Desc>> lists;
+    for (unsigned seed = 1; seed <= scenes; ++seed) {
+      std::mt19937 numbers(seed);
+      const auto between = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(numbers); };
+      const auto one_in = [&](uint32_t count) { return numbers() % count == 0; };
+      std::vector<Mesh> meshes(40);
+      std::vector<std::vector<Rows>> places(meshes.size());
+      std::vector<std::vector<std::array<float, 4>>> corners;
+      std::vector<uint32_t> kinds(meshes.size());
+      for (uint32_t index = 0; index < meshes.size(); ++index) {
+        meshes[index].record = index + 1;
+        meshes[index].box = house;
+        for (size_t count = 1 + (numbers() % 6); count > 0; --count) places[index].push_back(Place(between(-60.0, 60.0), 0.0, between(-60.0, 60.0), between(-3.0, 3.0)));
+        meshes[index].build = places[index][0];
+        corners.push_back(Captured(Corners(house), meshes[index].build));
+        kinds[index] = one_in(5) ? 2u : 0u;  // grass
+        kinds[index] |= one_in(6) ? 32u : 0u;  // a solid cut-out
+      }
+      card.Clear();
+      card.Build(meshes, corners, boxes_kernel.Get());
+      const uint32_t recent_frames = std::array<uint32_t, 3>{300, FOREVER, 5000}[seed % 3];
+      uint32_t frame = 1000;
+      for (int step = 0; step < 40; ++step) {
+        frame += 1 + (one_in(4) ? (numbers() % 400) : (numbers() % 3));
+        const View view = MakeView({between(-20.0, 20.0), 2.0, between(-20.0, 20.0)}, between(-3.1, 3.1), 0.0, 0.4, 16.0 / 9.0, 1.0, 5000.0);
+        std::vector<Draw> draws;
+        std::map<uint32_t, uint32_t> bits;
+        for (size_t index = 0; index < meshes.size(); ++index) {
+          // The helper sends the bits 64 and 128 with the row off too.
+          bits[meshes[index].record] = kinds[index] | (one_in(3) ? DRAWN_ONCE : 0u) | (one_in(9) ? MOVED : 0u);
+          if (one_in(3)) continue;
+          Draw draw = {.mesh = &meshes[index], .bits = DRAWN};
+          if (one_in(2)) {
+            for (Rows at : places[index]) {
+              if (one_in(10)) at[3] += static_cast<float>(between(-1.5, 1.5));
+              if (!one_in(3)) draw.places.push_back(at);
+            }
+            draw.bits |= one_in(2) ? WHOLE : 0u;
+            draw.bits |= one_in(12) ? (MOVED | MOVING_NOW) : 0u;
+          }
+          draw.bits |= draw.places.empty() ? RESTED : 0u;
+          draws.push_back(std::move(draw));
+        }
+        card.Frame(kernel, frame, draws, one_in(12) ? nullptr : &view, recent_frames, seed % 2 == 0 ? ONE_AT_A_PLACE : 0u, bits);
+        lists.push_back(card.Scene());
+      }
+    }
+    return lists;
+  };
+  const auto before_row = lists_of(card.Pipeline(PLACE_BEFORE).Get(), 60);
+  const auto differ = [&](ID3D12PipelineState* kernel, unsigned scenes) {
+    const auto lists = lists_of(kernel, scenes);
+    size_t count = 0;
+    for (size_t index = 0; index < lists.size(); ++index) {
+      const std::vector<Desc>& a = lists[index];
+      const std::vector<Desc>& b = before_row[index];
+      count += (a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(Desc)) == 0)) ? 0 : 1;
+    }
+    return count;
+  };
+  size_t instances = 0;
+  for (const auto& list : before_row) instances += list.size();
+  const size_t off_now = differ(place.Get(), 60);
+  const size_t off_once = differ(card.Pipeline(PLACE_ONCE_WITHOUT).Get(), 10);
+  const size_t off_rest = differ(card.Pipeline(PLACE_REST_WITHOUT).Get(), 10);
+  Bar("off", off_now == 0 && instances > 10000, off_once != 0 && off_rest != 0,
+      std::format("{} of {} frames differ ({} instances); of 400: {} with bit 64 heard, {} with bit 128", off_now, before_row.size(), instances, off_once, off_rest));
 
   std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILED");
   return failures == 0 ? 0 : 1;

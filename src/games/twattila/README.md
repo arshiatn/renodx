@@ -42,7 +42,8 @@
   trees you have seen keep their shadows and reflections after you look away. When off, they leave after 300 frames.
 - Things that move leave 300 frames after they go out of view, as before. A building that is gone when you look at its place
   leaves at once: the whole building is checked against the view, not only its origin.
-- When there is too much to keep, what you have not seen for the longest goes first.
+- When there is too much to keep, what you have not seen for the longest goes first; with far too many copies, all you have
+  not seen for 300 frames. Far trees drawn as flat pictures are not kept.
 - Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again.
   So does a siege tower, ram or ship that stood still when you last saw it and moved behind you. Models that moved once in
   the battle (gates, siege engines) stay 300 frames only, with all their copies. More than a second outside the battle's

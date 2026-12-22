@@ -1290,7 +1290,15 @@ struct Runtime {
   uint64_t particles_frame = 0;
   ParticleStream particle_stream;
   struct Known {
-    uint64_t frame = 0;  // last drawn
+    uint64_t frame = 0;   // last drawn
+    uint64_t before = 0;  // last drawn before that
+    // Drawn in frame `now`: the first time in it?
+    bool Drawn(uint64_t now) {
+      if (frame == now) return false;
+      before = frame;
+      frame = now;
+      return true;
+    }
     // A placed mesh's instances over a frame's draws: this frame's so far, those placed, the last frame's; a frame after
     // they changed places all its draws.
     uint64_t counted_frame = 0;
@@ -1318,8 +1326,9 @@ struct Runtime {
   // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
   std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
-  uint64_t forget_after = 0;  // no known mesh ages out before it (Update)
-  uint64_t forget_kept = 0;   // the kept frames it was found with
+  // The frames the longest undrawn known meshes were last drawn in, or earlier (Update's last walk): the placed ones', the others'.
+  uint64_t oldest_placed = 0;
+  uint64_t oldest_other = 0;
   bool scene_gone = false;   // the next trace's kept_frames is 1
   bool keep_seen = false;    // Settings::keep_seen_casters with a host that keeps
   kept_casters::Kept kept;   // the last walk over the known meshes (Update)
@@ -2724,8 +2733,7 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
-        if (known->second.frame != runtime.frame) {
-          known->second.frame = runtime.frame;
+        if (known->second.Drawn(runtime.frame)) {
           AddDrawn(entry->second.key);
         }
         if (traced) {
@@ -3049,8 +3057,7 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       }
       if (!placed) {
-        if (known->second.frame != runtime.frame) {
-          known->second.frame = runtime.frame;
+        if (known->second.Drawn(runtime.frame)) {
           AddDrawn(key);
         }
         return;
@@ -3094,10 +3101,9 @@ void Capture(Context& command, const SceneShader& shader) {
       if (!sway && !moving && !corners_wanted && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && (key + runtime.frame) % PLACE_TURNS != 0) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay).
-        if (seen.frame != runtime.frame) {
+        if (seen.Drawn(runtime.frame)) {
           AddDrawn(key);
         }
-        seen.frame = runtime.frame;
         if (traced) {
           Count(CENSUS_PLACED_RESTED);
         }
@@ -4008,7 +4014,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     next_vertex += row_texels;
     if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
-      known->second.frame = runtime.frame;
+      known->second.Drawn(runtime.frame);
       known->second.placed += instances;
     }
     return;
@@ -6397,14 +6403,15 @@ inline void Update(const Settings& settings) {
   runtime.lights_drawn.clear();
   runtime.slices_wanted.clear();
   // A frame that drew the scene and was not traced (a resize, no camera, a refused request) told the helper nothing: its meshes keep the
-  // last traced frame, or a cut by age between the two would leave one known here that the helper let go.
-  if (runtime.keep_seen && runtime.scene_frame + 1 == runtime.frame && runtime.traced_frame + 1 != runtime.frame) {
-    for (auto& [key, seen] : runtime.known) {
-      if (seen.placed_mesh) {
-        seen.frame = std::min(seen.frame, runtime.traced_frame);
+  // frame they were last drawn in before it (not the last traced one: one that came into view only now was unseen for longer), or a
+  // cut by age between the two would leave one known here that the helper let go. With the row off too: it may be switched on later
+  // (scene_release: Attila's; Warhammer III's meshes age as before).
+  if (internal::host.scene_release && runtime.scene_frame + 1 == runtime.frame && runtime.traced_frame + 1 != runtime.frame) {
+    for (auto& seen : std::views::values(runtime.known)) {
+      if (seen.frame == runtime.scene_frame) {
+        seen.frame = seen.before;
       }
     }
-    runtime.forget_after = 0;
   }
   // Presents since the last that drew the scene (0: this one did). Only those in front count towards a loading screen (out of
   // front the game draws no scene either, and after a short alt-tab the helper still has the scene), up to SCENE_GONE_FRAMES:
@@ -6485,15 +6492,16 @@ inline void Update(const Settings& settings) {
     runtime.kept = {};
   }
   const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES);
-  // Nothing ages out up to the frame the last walk found (a mesh's frame only grows, a new one's is later): no walk over every known
-  // mesh in between, unless they may stay for less than then.
-  if (runtime.frame > runtime.forget_after || kept_release < runtime.forget_kept) {
-    runtime.forget_after = runtime.frame + std::min(kept_release, internal::RELEASE_FRAMES);
-    runtime.forget_kept = kept_release;
+  // Nothing ages out while the oldest of the last walk are within their time (a mesh's frame only grows, a new one's is later): no
+  // walk over every known mesh in between. Their frames, not the frame they go in: kept_release grows by one a frame after an alt-tab.
+  if (runtime.oldest_placed + kept_release < runtime.frame || runtime.oldest_other + internal::RELEASE_FRAMES < runtime.frame) {
+    runtime.oldest_placed = runtime.frame;
+    runtime.oldest_other = runtime.frame;
     if (std::erase_if(runtime.known, [&](const auto& entry) {
-          const uint64_t last = entry.second.frame + (entry.second.placed_mesh ? kept_release : internal::RELEASE_FRAMES);
-          if (last < runtime.frame) return true;
-          runtime.forget_after = std::min(runtime.forget_after, last);
+          const auto& [key, seen] = entry;
+          if (seen.frame + (seen.placed_mesh ? kept_release : internal::RELEASE_FRAMES) < runtime.frame) return true;
+          uint64_t* const oldest = (seen.placed_mesh ? &runtime.oldest_placed : &runtime.oldest_other);
+          *oldest = std::min(*oldest, seen.frame);
           return false;
         }) != 0) {
       std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
@@ -6843,8 +6851,7 @@ inline bool MarkDrawn(uint64_t key) {
   if (known == runtime.known.end()) return false;
   // The scene drawn (Update's loading-screen test): a replayed frame may mark every mesh without a capture.
   runtime.scene_frame = runtime.frame;
-  if (known->second.frame != runtime.frame) {
-    known->second.frame = runtime.frame;
+  if (known->second.Drawn(runtime.frame)) {
     internal::AddDrawn(key);
   }
   return true;

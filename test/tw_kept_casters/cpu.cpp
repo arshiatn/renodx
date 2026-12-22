@@ -86,8 +86,8 @@ static Runtime& Fresh(bool scene_release, bool row) {
   runtime.scene_return = {};
   runtime.scene_gone = false;
   runtime.kept_frames = 0;
-  runtime.forget_after = 0;
-  runtime.forget_kept = 0;
+  runtime.oldest_placed = 0;
+  runtime.oldest_other = 0;
   runtime.traced_frame = UINT64_MAX;
   runtime.sceneless_presents = 0;
   runtime.frame = 10000;
@@ -105,7 +105,7 @@ static Runtime& Fresh(bool scene_release, bool row) {
 
 static void Draw(Runtime& runtime, uint64_t key, uint32_t triangles = 100, uint32_t slice = kept::NO_SLICE, bool grass = false) {
   auto& seen = runtime.known[key];
-  seen.frame = runtime.frame;
+  seen.Drawn(runtime.frame);
   seen.triangles = triangles;
   seen.placed_mesh = true;
   seen.corners = (slice == kept::NO_SLICE ? 0u : triangles * 3);
@@ -517,13 +517,76 @@ int main(int argc, char** argv) {
   const size_t lost_fault = lost_here(true);
   Bar("C19", lost == 0, lost_fault != 0, std::format("{} known here alone, {} with the fault", lost, lost_fault));
 
+  // C21: 20 solid houses unseen for 1,000 frames come into view for one frame, which is not traced; leaves 0 to 9 are out of view since
+  // 100 frames. Then a new leaf wants a slice: what is unseen for longer than one of those leaves goes. Fault: the houses keep the last traced frame.
+  const auto seen_untraced = [](bool fault) {
+    Runtime& runtime = Fresh(true, true);
+    FillAtlas(runtime);
+    std::array<uint32_t, 256> slices = {};
+    for (size_t leaf = 0; leaf < 256; ++leaf) TakeSlice(runtime, Texture(leaf), &slices[leaf]);
+    const auto draw_leaves = [&](size_t first) {
+      for (size_t leaf = first; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
+    };
+    const auto draw_houses = [&] {
+      for (uint64_t house = 1000; house < 1020; ++house) Draw(runtime, house);
+    };
+    draw_houses();
+    for (int frame = 0; frame < 1000; ++frame) {
+      draw_leaves(frame < 900 ? 0 : 10);
+      Frame(runtime);
+    }
+    const std::map<uint64_t, uint64_t> told = helper;
+    draw_leaves(10);
+    draw_houses();
+    helper = told;
+    runtime.scene_frame = runtime.frame;
+    core::Update(settings);  // no trace
+    if (fault) {
+      for (uint64_t house = 1000; house < 1020; ++house) runtime.known.at(house).frame = runtime.traced_frame;
+    }
+    for (int frame = 0; frame < 30; ++frame) {
+      draw_leaves(10);
+      Frame(runtime);
+    }
+    draw_leaves(10);
+    uint32_t slice = 0;
+    TakeSlice(runtime, Texture(5000), &slice);
+    for (int frame = 0; frame < 5000; ++frame) {
+      if (frame != 0) draw_leaves(10);
+      Frame(runtime);
+    }
+    return static_cast<size_t>(std::ranges::count_if(runtime.known, [](const auto& entry) { return !helper.contains(entry.first); }));
+  };
+  const size_t alone = seen_untraced(false);
+  const size_t alone_fault = seen_untraced(true);
+  Bar("C21", alone == 0, alone_fault != 0, std::format("{} known here alone, {} with the fault", alone, alone_fault));
+
+  // C20: the row turned off in mid-battle: no slice is held any more, and the next report's walk gives them back.
+  const auto turned_off = [](bool fault) {
+    Runtime& runtime = Fresh(true, true);
+    FillAtlas(runtime);
+    uint32_t slice = 0;
+    TakeSlice(runtime, Texture(1), &slice);
+    Draw(runtime, 1, 100, slice);
+    for (int frame = 0; frame < 4000; ++frame) Frame(runtime);
+    const auto held = runtime.kept_slices;
+    settings.keep_seen_casters = false;
+    Frame(runtime);
+    if (fault) runtime.kept_slices = held;
+    runtime.new_static_time = 0;
+    Frame(runtime);
+    return held.any() && !runtime.kept_slices.any() && runtime.atlas_slices.empty();
+  };
+  Bar("C20", turned_off(false), !turned_off(true), "the row off in mid-battle: its slices free");
+
   // age.
   {
     const size_t past = past_their_time;
     Runtime& runtime = Fresh(true, false);
     Draw(runtime, 1);
     Frame(runtime);
-    runtime.forget_after = UINT64_MAX;
+    runtime.oldest_placed = uint64_t{1} << 62;
+    runtime.oldest_other = uint64_t{1} << 62;
     for (int frame = 0; frame < 3700; ++frame) Frame(runtime);
     Bar("age", past == 0, past_their_time != past, std::format("{} meshes known past their time in all the frames above", past));
   }
@@ -538,8 +601,24 @@ int main(int argc, char** argv) {
         "((runtime.keep_seen && host.moving_indexed != nullptr) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
         "seen.slice = (alpha_tested ? runtime.slices[index] : kept_casters::NO_SLICE);",
         "return runtime.kept_slices.test(used_slice) ? runtime.frame : runtime.slice_used[used_slice];",
+        "        seen.set_key = set_key;", "seen.corners = (alpha_tested ? capture.vertex_count : 0u);", "seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;",
     };
-    Bar("wire", std::ranges::all_of(WIRES, once), !once(".kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),"), "Trace's and AtlasSlice's own lines");
+    // And the helper's, which card.cpp plays: the table's bits 64 and 128, the row's bit, the boxes' slot.
+    std::ifstream helper_stream(std::string(argv[1]) + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
+    const std::string helper_text((std::istreambuf_iterator<char>(helper_stream)), {});
+    const auto helper_once = [&](const char* line) { return helper_text.find(line) != std::string::npos && helper_text.find(line) == helper_text.rfind(line); };
+    constexpr std::array HELPER_WIRES = {
+        "mesh->second.rested_frame = scene_frame;", "mesh->second.drawn_again = mesh->second.drawn_again || mesh->second.drawn_frame != scene_frame;",
+        "(mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);", "          mesh.drawn_again = true;", "record_blas_[mesh.record] &= ~uint64_t{64};",
+        "(((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u)",
+        "const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;",
+        "too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames,",
+        "SetComputeRootShaderResourceView(ROOT_POSITIONS, kept_boxes_->GetGPUVirtualAddress());",
+        "SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, kept_boxes_->GetGPUVirtualAddress());",
+    };
+    Bar("wire", std::ranges::all_of(WIRES, once) && std::ranges::all_of(HELPER_WIRES, helper_once),
+        !once(".kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),") && !helper_once("(mesh.rested_frame == scene_frame ? 0u : 128u)"),
+        "Trace's, Capture's, AtlasSlice's and the helper's own lines");
   }
 
   // sky.
