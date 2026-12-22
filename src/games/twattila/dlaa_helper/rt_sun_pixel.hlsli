@@ -93,7 +93,8 @@
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
   // behind trace. [OURS: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
   // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
-  // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart.
+  // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
+  // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.
   bool sun_unlit = false;
   if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
     const float3 shading_normal = guide_normals[id.xy].xyz;
@@ -104,8 +105,10 @@
       own.TMin = 0.f;
       own.TMax = 4.f * offset;
       TRACE_SURFACE(own_query, own)
-      sun_unlit = own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
-                  && ((records[own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex()].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
+      if (own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        const uint shown_flags = records[own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex()].z >> 16;
+        sun_unlit = (shown_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (shown_flags & RECORD_GRASS) != 0u;
+      }
     }
   }
   if (sun_unlit) sun_visibility = 0.f;
