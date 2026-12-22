@@ -15,10 +15,9 @@
  * every pixel's light within 0.02 of its material's brightest at every fade.
  * Controls, each must miss it by 0.1: the forms before (z x sqrt(min(1, rays / the game's)); z x sqrt(s)); inside the fade the
  * light constants as the game made them (the fade counted twice) and red and blue alone written.
- * And Unreal's capsule shadows (0.3 left of the light over every pixel; one value in all four channels, which of them its blend state
- * lets through no trace has shown), under the rays' shadows in the attenuation's x and y or in its z and w, against the rays
- * alone: in x and y the rays' write covers them on every surface and in leaves (within the bar), in z and w they darken a
- * second time (planted fault: 0.1 off or more). So left out is right in either place.
+ * And Unreal's capsule shadows (0.3 left of the light over every pixel; the game's blend state lets blue and alpha, z and w, through),
+ * under the rays' shadows against the rays alone: they darken a second time (planted fault: 0.1 off or more). Control: in
+ * x and y, where the whole-scene shadows go, the rays' write would cover them on every surface and in leaves (within the bar).
  * And the guides (0x7A1E0D44): sky and unlit 0.5 / 0 / 0 / 0; else the specular albedo is EnvBRDFApprox2 of F0 at N.V (the
  * DLSS-RR integration guide's appendix, written out here) within 2 / 255; control: the bare F0 misses it.
  * Built and run by test/tw_expeditions_unit/run.ps1 (after the expeditionsrome target); -Tests sun_attenuation.

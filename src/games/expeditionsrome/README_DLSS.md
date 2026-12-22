@@ -39,7 +39,7 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 - Fixed: **ray-traced reflections** at each of the game's four reflection qualities (before, at one).
 - Fixed: **GT-VBAO** also where a level asks for a lower ambient occlusion quality (r.AmbientOcclusionMaxQuality -100 and one level
   meanwhile, the game's values back after); the rays' ambient occlusion leaves the lower qualities' passes out too.
-- Changed: the sun's soft round **capsule shadows** under characters are left out while the rays shadow the sun (they could darken a
+- Changed: the sun's soft round **capsule shadows** under characters are left out while the rays shadow the sun (they darkened a
   second time); torches keep theirs.
 - Fixed (Path-Traced Ambient, Experimental): no second sky on maps whose sky light uses another shader. **Volumetric Fog**
   also works in the third form of the game's fog shader (6F6AF864).

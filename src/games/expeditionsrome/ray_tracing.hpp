@@ -830,9 +830,9 @@ constexpr auto OnReflection = []<typename Context>(Context& command) -> renodx::
   return {.bypass = true};
 };
 
-// The sun's capsule shadows left out while the rays shadow the sun: characters are in the rays, and what of these shadows
-// lies in the attenuation's per-object channels would darken them a second time (sun_attenuation.hlsli keeps those). A
-// torch's stay.
+// The sun's capsule shadows left out while the rays shadow the sun: characters are in the rays, and these shadows
+// would darken them a second time: their draw blends the minimum into the attenuation's per-object channels alone (blue and
+// alpha: the blend state the game's code gives it), which sun_attenuation.hlsli keeps. A torch's stay.
 constexpr auto OnSunCapsules = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
   const bool traced = TracedRecently(Traced::SUN_SHADOWS);
   const std::unique_lock lock(state.mutex);
