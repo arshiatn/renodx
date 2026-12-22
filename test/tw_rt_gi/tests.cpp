@@ -55,7 +55,7 @@
 //    times as heavy as the one it replaces.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
-// information alone]
+// information alone | a part's number: it and its mutants alone]
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -1638,7 +1638,7 @@ int main(int argc, char** argv) {
           continue;
         }
         if (now.group == Group::HalfDark && other_half) {
-          reservoir.position.y = -reservoir.position.y;  // under the ground: a sample without light here
+          reservoir.position[1] = -reservoir.position[1];  // under the ground: a sample without light here
           light[index] = 0.0;
         }
         sum += light[index] * albedo[index];
@@ -1813,11 +1813,13 @@ int main(int argc, char** argv) {
        "coming = surface.normal;", 17},
       {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 17},
   });
+  const bool every_part = argc == 5 && std::strcmp(argv[4], "all") == 0;
+  const int only_part = (argc == 5 && !every_part) ? std::atoi(argv[4]) : -1;
   // Every shader the parts and the mutants run, made ahead.
   for (const PassSource& source : sources) {
     shaders.push_back({.file = source.file, .defines = source.defines});
     for (const Mutant& mutant : mutants) {
-      if (changes(mutant, source)) shaders.push_back({.file = source.file, .defines = source.defines, .mutant = &mutant});
+      if ((only_part < 0 || mutant.part == only_part) && changes(mutant, source)) shaders.push_back({.file = source.file, .defines = source.defines, .mutant = &mutant});
     }
   }
   {
@@ -1833,13 +1835,14 @@ int main(int argc, char** argv) {
   int failures = 0;
   CHECK(make_passes(nullptr));
   for (const auto& [name, part] : parts) {
+    if (only_part >= 0 && std::atoi(name) != only_part) continue;
     const bool passed = part();
     std::printf("%s %s\n", passed ? "PASS" : "FAIL", name);
     std::fflush(stdout);
     failures += passed ? 0 : 1;
   }
-  const bool every_part = argc == 5;
   for (const Mutant& mutant : mutants) {
+    if (only_part >= 0 && mutant.part != only_part) continue;
     CHECK(make_passes(&mutant));
     bound_scene = nullptr;
     if (every_part) {
