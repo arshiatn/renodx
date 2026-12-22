@@ -147,8 +147,8 @@ constexpr uint32_t VIEW_PREV_TRANSLATED_WORLD_TO_CLIP = 83;
 constexpr uint32_t VIEW_PREV_PRE_VIEW_TRANSLATION = 105;
 constexpr uint32_t VIEW_CLIP_TO_PREV_CLIP = 114;
 constexpr uint32_t VIEW_TEMPORAL_AA_JITTER = 118;
-// UE's world size (centimetres): frame generation's far plane (the projection's is at infinity).
-constexpr float FAR_PLANE = 2097152.f;
+// UE's world size (metres): frame generation's far plane (the projection's is at infinity).
+constexpr float FAR_PLANE = 2097152.f * talesofarise::dlss::METRES_PER_UNIT;
 constexpr uint32_t VIEW_SIZE_AND_INV_SIZE = 122;
 // View.MaterialTextureMipBias (.x): the bias of every material texture sample (SampleBias with cb1[133].x in 774 of the
 // dumped pixel shaders' samples, cb0[133].x in 53). The game leaves it 0 (UE sets it only for its temporal upscaling).
@@ -1143,8 +1143,9 @@ bool Evaluate(Frame* frame, bool replace) {
   }
   const auto use = talesofarise::upscaling::Use();
   const bool nvidia_model = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1;
-  // UE's camera (row vectors, centimetres around the camera: the translated world): the view, and the projection without
-  // its jitter with the depth turned forward as the bridge's is (1 - the device depth: z' = w - z; near 0, infinity 1).
+  // UE's camera (row vectors, around the camera: the translated world) in metres, as everything the helper gets (the rays'
+  // camera and hit distances too: it takes one unit for all, dlaa_bridge.h metres_per_unit): the view, and the projection
+  // without its jitter with the depth turned forward as the bridge's is (1 - the device depth: z' = w - z; near 0, infinity 1).
   std::array<float, 16> translated_world_to_view = {};
   std::array<float, 16> view_to_clip = {};
   for (size_t row = 0; row < 4; ++row) {
@@ -1152,9 +1153,14 @@ bool Evaluate(Frame* frame, bool replace) {
     std::memcpy(&view_to_clip[row * 4], frame->view[VIEW_VIEW_TO_CLIP_NO_AA + row].data(), 16);
     view_to_clip[(row * 4) + 2] = view_to_clip[(row * 4) + 3] - view_to_clip[(row * 4) + 2];
   }
+  translated_world_to_view = talesofarise::dlss::InMetres(translated_world_to_view);
+  view_to_clip = talesofarise::dlss::InMetres(view_to_clip);
+  std::array<float, 3> pre_view_translation = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    pre_view_translation[axis] = frame->view[VIEW_PRE_VIEW_TRANSLATION][axis] * talesofarise::dlss::METRES_PER_UNIT;
+  }
   // Ray Reconstruction's world to view (integration guide 3.4.9) moves with the camera: PreViewTranslation first.
   std::array<float, 16> world_to_view = translated_world_to_view;
-  const auto& pre_view_translation = frame->view[VIEW_PRE_VIEW_TRANSLATION];
   for (size_t column = 0; column < 4; ++column) {
     for (size_t row = 0; row < 3; ++row) {
       world_to_view[12 + column] += pre_view_translation[row] * translated_world_to_view[(row * 4) + column];
@@ -1257,10 +1263,10 @@ bool Evaluate(Frame* frame, bool replace) {
                                                    {frame->render_width, frame->render_height});
     }
     // The scene colour is not pre-exposed (the tonemapper does not scale it); FSR and XeSS get the forward projection.
-    // Ray Reconstruction's matrices in metres, as the helper's specular hit distance (integration guide 3.4.9: one world space).
+    // Ray Reconstruction's matrices are in the unit of the helper's specular hit distance (integration guide 3.4.9: one world space).
     const twattila::dlaa_bridge::RayReconstruction reconstruction = {.preset = (use.ray_reconstruction != 0) ? use.ray_reconstruction - 1 : 0u,
-                                                                     .world_to_view = talesofarise::dlss::InMetres(world_to_view),
-                                                                     .view_to_clip = talesofarise::dlss::InMetres(view_to_clip)};
+                                                                     .world_to_view = world_to_view,
+                                                                     .view_to_clip = view_to_clip};
     evaluated = twattila::dlaa_bridge::Evaluate(context, frame->render_width, frame->render_height, frame->pixel_jitter[0], frame->pixel_jitter[1],
                                                 reset, preset.load(), reconstruct ? &reconstruction : nullptr,
                                                 nvidia_model ? nullptr : &view_to_clip, {.fsr_sharpness = fsr_sharpness.load()});
@@ -1321,9 +1327,9 @@ bool Evaluate(Frame* frame, bool replace) {
         for (size_t k = 0; k < 4; ++k) view_projection[(row * 4) + column] += translated_world_to_view[(row * 4) + k] * view_to_clip[(k * 4) + column];
       }
     }
-    const auto& translation = frame->view[VIEW_PRE_VIEW_TRANSLATION];
     const auto vector = [&](uint32_t row) { return std::array<float, 3>{frame->view[row][0], frame->view[row][1], frame->view[row][2]}; };
-    const auto position = vector(VIEW_TRANSLATED_CAMERA_ORIGIN);
+    auto position = vector(VIEW_TRANSLATED_CAMERA_ORIGIN);
+    for (float& coordinate : position) coordinate *= talesofarise::dlss::METRES_PER_UNIT;
     const auto right = vector(VIEW_RIGHT);
     const auto up = vector(VIEW_UP);
     const auto forward = vector(VIEW_FORWARD);
@@ -1332,8 +1338,9 @@ bool Evaluate(Frame* frame, bool replace) {
     std::array<float, 16> previous = view_projection;
     if (!reset && kept.previous_kept) {
       previous = kept.previous_view_projection;
-      const std::array<float, 3> step = {kept.previous_translation[0] - translation[0], kept.previous_translation[1] - translation[1],
-                                         kept.previous_translation[2] - translation[2]};
+      const std::array<float, 3> step = {kept.previous_translation[0] - pre_view_translation[0],
+                                         kept.previous_translation[1] - pre_view_translation[1],
+                                         kept.previous_translation[2] - pre_view_translation[2]};
       for (size_t column = 0; column < 4; ++column) {
         previous[12 + column] += (step[0] * previous[column]) + (step[1] * previous[4 + column]) + (step[2] * previous[8 + column]);
       }
@@ -1349,12 +1356,12 @@ bool Evaluate(Frame* frame, bool replace) {
         .previous_view_projection = previous,
         .camera = {position[0], position[1], position[2], right[0], right[1], right[2], up[0], up[1], up[2], forward[0], forward[1], forward[2]},
         // UE's reversed infinite projection: its near plane at [14].
-        .near_plane = frame->view[VIEW_VIEW_TO_CLIP_NO_AA + 3][2],
+        .near_plane = frame->view[VIEW_VIEW_TO_CLIP_NO_AA + 3][2] * talesofarise::dlss::METRES_PER_UNIT,
         .far_plane = FAR_PLANE,
     };
     kept.frame = frame->frame;
     kept.previous_view_projection = view_projection;
-    kept.previous_translation = {translation[0], translation[1], translation[2]};
+    kept.previous_translation = pre_view_translation;
     kept.previous_kept = true;
   }
   frame->committed = true;
