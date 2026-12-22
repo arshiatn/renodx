@@ -21,6 +21,11 @@
 // bit-equal to V0's, in parts 2 and 3. CONTROL: V0 against itself, 0 apart (else
 // the frames aren't deterministic and the counts say nothing).
 // tests.exe <tree> <base copies folder or -> <png folder>
+// `--direction` (R-2784; run.ps1 -Direction): no gate of the variants; the pass's surface direction, NVIDIA's (AO_NVIDIA_NORMAL,
+// depth_normal.hlsli: a test arm) against the shipped one, from the nearer neighbour, in part 2's scene. At every 8th pixel each way
+// beside a crease or an edge (two surfaces within 2 pixels) and at part 2's pixels elsewhere: mean |error| of the frames' mean against
+// the exact light with the surface's own direction. Pass: NVIDIA's error is not above the shipped one's by over 0.0005 in either place. Then each pass's time on
+// the card, 200 rounds in turn after 8 warm-up rounds: median and quarters (beside other work: a rough size only).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -99,14 +104,14 @@ class Includes : public ID3DInclude {
   std::vector<std::unique_ptr<std::vector<char>>> texts_;
 };
 
-std::vector<uint8_t> Compile(const std::filesystem::path& tree, const std::filesystem::path& base, int variant) {
+std::vector<uint8_t> Compile(const std::filesystem::path& tree, const std::filesystem::path& base, int variant, bool nvidia_normal = false) {
   const auto shader = tree / "src/games/twattila/ao_bitmask.ps_5_0.hlsl";
   const auto source = ReadAll(shader);
   const std::string value = std::to_string(variant);
-  const D3D_SHADER_MACRO defines[] = {{"BITMASK_VARIANT", value.c_str()}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO defines[] = {{"BITMASK_VARIANT", value.c_str()}, {nvidia_normal ? "AO_NVIDIA_NORMAL" : nullptr, "1"}, {nullptr, nullptr}};
   Includes includes(shader.parent_path(), base);
   ComPtr<ID3DBlob> code, errors;
-  if (FAILED(D3DCompile(source.data(), source.size(), shader.string().c_str(), (variant == 0) ? nullptr : defines, &includes, "main", "ps_5_0",
+  if (FAILED(D3DCompile(source.data(), source.size(), shader.string().c_str(), (variant == 0 && !nvidia_normal) ? nullptr : defines, &includes, "main", "ps_5_0",
                         D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
     std::printf("compile V%d%s failed: %s\n", variant, base.empty() ? "" : " (base)",
                 errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
@@ -139,6 +144,7 @@ V3 Normalize(V3 a) { return a * (1.f / std::sqrt(Dot(a, a))); }
 struct Scene {
   float tan_half_x = 0.f, tan_half_y = 0.f;
   std::vector<float> depth;  // 0.1 / z, 0 the sky
+  std::vector<uint8_t> surface;  // 0 the sky, 1 the ground, 2 a front (part 2's scene)
   float SurfaceZ(int x, int y) const {
     if (x < 0 || y < 0 || x >= static_cast<int>(W) || y >= static_cast<int>(H)) return 0.f;
     const float d = depth[static_cast<size_t>(y) * W + x];
@@ -155,6 +161,7 @@ Scene MakeScene(float pitch) {
   scene.tan_half_y = std::tan(0.5f * fov);
   scene.tan_half_x = scene.tan_half_y * W / H;
   scene.depth.assign(static_cast<size_t>(W) * H, 0.f);
+  scene.surface.assign(static_cast<size_t>(W) * H, 0);
   const float down = pitch * 3.14159265f / 180.f;
   for (UINT y = 0; y < H; ++y) {
     for (UINT x = 0; x < W; ++x) {
@@ -167,12 +174,14 @@ Scene MakeScene(float pitch) {
         if (z > 1e3f) z = 1e9f;
       } else {
         if (dy < 0.f) z = 2.f / -dy;
+        const float ground = z;
         if (dx * 9.f <= -1.2f && 9.f < z) z = 9.f;
         if (dx * 7.f >= 0.f && dx * 7.f <= 1.5f && dy * 7.f >= -2.f && dy * 7.f <= -0.8f && 7.f < z) z = 7.f;
         for (int p = 0; p < 3; ++p) {
           const float px = -0.6f + 0.5f * p;
           if (dx * 5.f >= px && dx * 5.f <= px + 0.05f && dy * 5.f >= -2.f && dy * 5.f <= 0.5f && 5.f < z) z = 5.f;
         }
+        if (z < 1e8f) scene.surface[static_cast<size_t>(y) * W + x] = (z == ground) ? 1 : 2;
       }
       scene.depth[static_cast<size_t>(y) * W + x] = (z < 1e8f) ? (0.1f / z) : 0.f;
     }
@@ -182,27 +191,34 @@ Scene MakeScene(float pitch) {
 
 bool IsReferencePixel(UINT x, UINT y) { return x % REFERENCE_STRIDE == REFERENCE_STRIDE / 2 && y % REFERENCE_STRIDE == REFERENCE_STRIDE / 2; }
 
+// Two surfaces of the scene within 2 pixels (not the sky's edge: its far side is no surface).
+bool BesideCrease(const Scene& scene, UINT x, UINT y) {
+  if (x < 2 || y < 2 || x + 2 >= W || y + 2 >= H) return false;
+  bool other = false;
+  for (UINT py = y - 2; py <= y + 2; ++py) {
+    for (UINT px = x - 2; px <= x + 2; ++px) {
+      const size_t at = static_cast<size_t>(py) * W + px;
+      if (scene.surface[at] == 0) return false;
+      other = other || std::fabs(1.f / scene.depth[at] - 1.f / scene.depth[static_cast<size_t>(y) * W + x]) > 1.f
+              || scene.surface[at] != scene.surface[static_cast<size_t>(y) * W + x];
+    }
+  }
+  return other;
+}
+
 // gtvbao_test.cpp's CPU reference: 512 cosine-weighted rays per pixel, marched to the radius against the depth, on the
-// reference pixels (IsReferencePixel; each pixel's own random sequence, so the threads' order does not matter).
-std::vector<double> Reference(const Scene& scene) {
+// reference pixels (`wanted`; each pixel's own random sequence, so the threads' order does not matter), about the surface's own direction.
+std::vector<double> Reference(const Scene& scene, bool (*wanted)(const Scene&, UINT, UINT)) {
   std::vector<double> reference(static_cast<size_t>(W) * H, 1.0);
   const auto rows = [&](UINT first, UINT step) {
     std::uniform_real_distribution<float> uniform(0.f, 1.f);
     for (UINT y = first; y < H; y += step) {
-      for (UINT x = REFERENCE_STRIDE / 2; x < W; x += REFERENCE_STRIDE) {
+      for (UINT x = 0; x < W; ++x) {
         const float z = scene.SurfaceZ(x, y);
-        if (z <= 0.f) continue;
+        if (z <= 0.f || !wanted(scene, x, y)) continue;
         std::mt19937 rng(7u + y * W + x);
         const V3 p = scene.Position(x + 0.5f, y + 0.5f, z);
-        const auto at = [&](int px, int py) {
-          const float sz = scene.SurfaceZ(px, py);
-          return scene.Position(px + 0.5f, py + 0.5f, (sz > 0.f) ? sz : 1e6f);
-        };
-        const V3 r = at(x + 1, y), l = at(x - 1, y), d = at(x, y + 1), u = at(x, y - 1);
-        const V3 tx = (std::fabs(r.z - p.z) < std::fabs(p.z - l.z)) ? (r - p) : (p - l);
-        const V3 ty = (std::fabs(d.z - p.z) < std::fabs(p.z - u.z)) ? (d - p) : (p - u);
-        V3 n = Normalize(Cross(tx, ty));
-        if (Dot(n, Normalize(p * -1.f)) < 0.f) n = n * -1.f;
+        const V3 n = (scene.surface[static_cast<size_t>(y) * W + x] == 1) ? V3{0, 1, 0} : V3{0, 0, -1};
         const V3 a = (std::fabs(n.x) < 0.9f) ? V3{1, 0, 0} : V3{0, 1, 0};
         const V3 t = Normalize(Cross(a, n));
         const V3 b = Cross(n, t);
@@ -231,10 +247,10 @@ std::vector<double> Reference(const Scene& scene) {
       }
     }
   };
-  // 8 threads (ATN's 16 V-cache threads: half of them), each every 8th reference row.
+  // 8 threads (ATN's 16 V-cache threads: half of them), each every 8th row.
   constexpr UINT THREADS = 8;
   std::vector<std::thread> threads;
-  for (UINT thread = 0; thread < THREADS; ++thread) threads.emplace_back(rows, REFERENCE_STRIDE / 2 + thread * REFERENCE_STRIDE, THREADS * REFERENCE_STRIDE);
+  for (UINT thread = 0; thread < THREADS; ++thread) threads.emplace_back(rows, thread, THREADS);
   for (auto& thread : threads) thread.join();
   return reference;
 }
@@ -287,7 +303,7 @@ class Pass {
     device->CreateTexture2D(&target_desc, nullptr, &staging_);
   }
 
-  // Frame `frame`'s AO into `values` (W x H).
+  // Frame `frame`'s AO into `values` (W x H); null: drawn alone, not read back.
   void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values) {
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
@@ -317,6 +333,7 @@ class Pass {
     context->RSSetViewports(1, &viewport);
     context->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     context->Draw(3, 0);
+    if (values == nullptr) return;
     context->CopyResource(staging_.Get(), target_.Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
@@ -398,6 +415,87 @@ int main(int argc, char** argv) {
   }
   std::filesystem::create_directories(pngs);
 
+  if (argc > 4 && std::string(argv[4]) == "--direction") {
+    const std::array<std::vector<uint8_t>, 2> forms = {Compile(tree, {}, 0), Compile(tree, {}, 0, true)};
+    constexpr std::array<const char*, 2> NAMES = {"the shipped one (nearer neighbour)", "NVIDIA's"};
+    if (forms[0].empty() || forms[1].empty() || forms[0] == forms[1]) {
+      std::printf("DIRECTION: FAILED (a shader not compiled, or both the same)\n");
+      return 1;
+    }
+    std::array<ComPtr<ID3D11PixelShader>, 2> passes;
+    for (size_t form = 0; form < passes.size(); ++form) {
+      if (FAILED(device->CreatePixelShader(forms[form].data(), forms[form].size(), nullptr, &passes[form]))) return 1;
+    }
+    const Scene scene = MakeScene(0.f);
+    const auto wanted = [](const Scene& seen, UINT x, UINT y) { return IsReferencePixel(x, y) || (x % 8 == 0 && y % 8 == 0 && BesideCrease(seen, x, y)); };
+    const auto exact = Reference(scene, wanted);
+    Pass pass(scene);
+    std::vector<float> drawn;
+    for (const bool auto_thickness : {false, true}) {
+      std::array<std::array<double, 2>, 2> errors = {};  // form, beside a crease
+      std::array<std::array<double, 2>, 2> biases = {};
+      std::array<uint64_t, 2> places = {};
+      for (size_t form = 0; form < passes.size(); ++form) {
+        std::vector<float> sum(size_t{W} * H, 0.f);
+        for (int frame = 1; frame <= FRAMES; ++frame) {
+          pass.Draw(passes[form].Get(), frame, auto_thickness, &drawn);
+          for (size_t at = 0; at < sum.size(); ++at) sum[at] += drawn[at];
+        }
+        places = {};
+        for (UINT y = 0; y < H; ++y) {
+          for (UINT x = 0; x < W; ++x) {
+            const size_t at = size_t{y} * W + x;
+            if (scene.depth[at] <= 0.f || !wanted(scene, x, y)) continue;
+            const size_t place = BesideCrease(scene, x, y) ? 1 : 0;
+            const double error = (sum[at] / FRAMES) - exact[at];
+            errors[form][place] += std::fabs(error);
+            biases[form][place] += error;
+            ++places[place];
+          }
+        }
+      }
+      for (size_t place = 0; place < places.size(); ++place) {
+        const bool ok = places[place] > 0 && errors[1][place] <= errors[0][place] + (0.0005 * places[place]);
+        std::printf("Auto Thickness %s, %s (%llu pixels): mean |error| %.5f by %s, %.5f by %s; bias %+.5f / %+.5f: %s\n", auto_thickness ? "on" : "off",
+                    (place == 1) ? "beside a crease or an edge" : "elsewhere", static_cast<unsigned long long>(places[place]), errors[0][place] / places[place], NAMES[0],
+                    errors[1][place] / places[place], NAMES[1], biases[0][place] / places[place], biases[1][place] / places[place], ok ? "ok" : "FAIL");
+        failures += ok ? 0 : 1;
+      }
+    }
+    constexpr int WARM_UP = 8;
+    constexpr int ROUNDS = 200;
+    std::array<std::vector<double>, 2> times;
+    for (int round = 0; round < WARM_UP + ROUNDS; ++round) {
+      for (size_t form = 0; form < passes.size(); ++form) {
+        std::array<ComPtr<ID3D11Query>, 3> queries;  // disjoint, before, after
+        for (size_t query = 0; query < queries.size(); ++query) {
+          const D3D11_QUERY_DESC desc = {.Query = (query == 0) ? D3D11_QUERY_TIMESTAMP_DISJOINT : D3D11_QUERY_TIMESTAMP};
+          if (FAILED(device->CreateQuery(&desc, &queries[query]))) return 1;
+        }
+        context->Begin(queries[0].Get());
+        context->End(queries[1].Get());
+        pass.Draw(passes[form].Get(), round + 1, true, nullptr);
+        context->End(queries[2].Get());
+        context->End(queries[0].Get());
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+        std::array<UINT64, 2> stamps = {};
+        while (context->GetData(queries[0].Get(), &clock, sizeof(clock), 0) == S_FALSE) std::this_thread::yield();
+        for (size_t stamp = 0; stamp < stamps.size(); ++stamp) {
+          while (context->GetData(queries[stamp + 1].Get(), &stamps[stamp], sizeof(UINT64), 0) == S_FALSE) std::this_thread::yield();
+        }
+        if (round >= WARM_UP && clock.Disjoint == FALSE && clock.Frequency != 0) times[form].push_back(1000.0 * static_cast<double>(stamps[1] - stamps[0]) / static_cast<double>(clock.Frequency));
+      }
+    }
+    for (size_t form = 0; form < times.size(); ++form) {
+      std::ranges::sort(times[form]);
+      if (times[form].empty()) continue;
+      std::printf("(information) the pass at 3840 x 2160, %s: %.4f ms (quarters %.4f, %.4f; least %.4f; %zu rounds)\n", NAMES[form], times[form][times[form].size() / 2],
+                  times[form][times[form].size() / 4], times[form][(times[form].size() * 3) / 4], times[form][0], times[form].size());
+    }
+    std::printf(failures == 0 ? "DIRECTION PASSED\n" : "DIRECTION: %d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+
   // 1.
   const std::array<std::vector<uint8_t>, VARIANTS> codes = {Compile(tree, {}, 0), Compile(tree, {}, 1), Compile(tree, {}, 2), Compile(tree, {}, 3)};
   if (std::ranges::any_of(codes, [](const auto& code) { return code.empty(); })) return 1;
@@ -421,7 +519,7 @@ int main(int argc, char** argv) {
 
   // 2.
   const Scene scene = MakeScene(0.f);
-  const auto reference = Reference(scene);
+  const auto reference = Reference(scene, [](const Scene&, UINT x, UINT y) { return IsReferencePixel(x, y); });
   Pass pass(scene);
   // One sector of one slice (Directions 2: 4 slices) moves the result by 1 / 128.
   constexpr float SECTOR = 1.f / (32.f * 4.f);

@@ -3,12 +3,15 @@
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU, hours at 4K), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# -Direction: tests.cpp --direction instead (the pass's surface direction against NVIDIA's; -Base isn't used).
+# -OutDir: where the program is built and run.
+param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Direction, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_variants'
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_variants'
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_variants' }
+$mode = @(if ($Direction) { '--direction' })
 if ($Png -eq '') { $Png = Join-Path $testBuild 'png' }
 $baseCopies = Join-Path $testBuild 'base'
 New-Item -ItemType Directory -Force -Path $baseCopies | Out-Null
@@ -47,7 +50,7 @@ if ($Warp) {
 }
 try {
   $ErrorActionPreference = 'Continue'
-  & (Join-Path $testBuild 'gtvbao_variants.exe') $repairRoot $baseCopies $Png 2>&1 | ForEach-Object { "$_" } |
+  & (Join-Path $testBuild 'gtvbao_variants.exe') $repairRoot $baseCopies $Png @mode 2>&1 | ForEach-Object { "$_" } |
     Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO variants test failed' }
 } finally {
