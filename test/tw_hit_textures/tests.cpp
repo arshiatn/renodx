@@ -1952,8 +1952,11 @@ void Random(Game* game, uint32_t seed, bool full) {
     writer.Write(game->context.Get());
     game->context->Flush();
     writer.Fill();
-    const uint32_t parts = 1 + (random() % 3);
+    uint32_t parts = 1 + (random() % 3);
     const bool lost_now = busy && chance(full ? 10 : 3);
+    if (full && lost_now) {
+      parts = 1;  // else a later part takes the list the first one left
+    }
     const uint32_t not_run_part = (busy && !full && chance(0.7)) ? random() % parts : UINT32_MAX;
     if (writer.session_ != 0 && writer.block_ != nullptr) {
       const auto known = [&](uint32_t id) { return id < manager->textures_.size() && manager->textures_[id].mips != 0; };
@@ -1962,7 +1965,7 @@ void Random(Game* game, uint32_t seed, bool full) {
       for (const auto& define : std::span(input.defines).first(input.define_count)) {
         if (define.id < hit::FIRST_ID || known(define.id) || std::ranges::find(runs, define.id, &hit::Run::id) != runs.end()) continue;
         ++lone_defines;
-        lone_lost += lost_now ? 1u : 0u;
+        lone_lost += (lost_now && parts == 1) ? 1u : 0u;
       }
       for (uint32_t id = hit::FIRST_ID; id < writer.textures_.size(); ++id) {
         const auto& texture = writer.textures_[id];
