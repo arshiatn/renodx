@@ -1448,6 +1448,7 @@
 - [x] 12-22 11:2x: R-2647: Started.; R-2648: New.; R-2649: New.; R-2628: Clean cut found: the game writes the save unpacked first and packs the closed file after; packing (about 1 s) can run on another core. What must wait for it: next save, load, save list, quit, cloud copy, battle start. After the release.; R-2629: All callers use only the path's length; remembering answers could beat a faster search (up to about 5 s, estimate). A counter for the ride started (path_count_1222).; R-2635: Explained: faction bonuses, event lookups by name, then far terrain redrawn. Safe step about 0.1 s. Owner: coord.
 - [x] 12-22 11:3x: R-2617: Divinity 2 finished (fix_divinity2_1222 52f08dd72), one fresh review runs. The other game lanes go on. Owner: coord.
 - [x] 12-22 11:3x: R-2617: Divinity 1 finished (fix_divinity1_1222 4f1369057), one fresh review runs.; R-922: Done: scRGB at most 1/255 from the game's 8-bit picture, scRGB against HDR10 0.0005; both controls caught (fix_divinity1_1222). Owner: coord.
+- [x] 12-22 11:3x: R-2616: The recorder is finished (recorder_1222 54c96ea08), two blind reviews run. Its take script: smoke + night, day, campaign, about 28 minutes, 71 GB; waits for the merge and ATN's word. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
