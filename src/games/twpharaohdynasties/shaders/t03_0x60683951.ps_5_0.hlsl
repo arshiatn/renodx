@@ -226,6 +226,7 @@ Texture2D<float4> rain_texture : register(t10);
 #define cmp -
 
 #include "../hdr_to_screen.hlsli"
+#include "../display_mask.hlsli"
 
 // Rendering Mode SDR: the game's one bilinear tap of the bloom; HDR: bloom_filter.hlsli's cubic B-spline over 4 x 4 texels.
 #define BLOOM_SAMPLE_ONLY
@@ -296,8 +297,7 @@ void main(
     r0.zw = float2(-0.501960814,-0.501960814) + r0.zw;
     r0.xy = r0.zw * (float2(0.0199999996,0.0199999996) * uv_distort_multiplier) + r0.xy;
     r1.xyzw = frame_texture.SampleLevel(frame_sampler_s, r0.xy, 0).xyzw;
-    r0.z = dot(r1.xyz, float3(0.330000013,0.560000002,0.109999999));
-    r0.z = saturate(1 + -r0.z);
+    r0.z = PharaohDisplayMask(r1.xyz);
     // ### CORRECTED ### asm: lt r2.xyz, l(0,0,0,0), cb5[7].yzwy
     // cb5[7] = (overscan, god_rays_strength, glow_strength.x, glow_strength.y), so this
     // gates god rays and glow SEPARATELY. 3Dmigoto named all three after the first

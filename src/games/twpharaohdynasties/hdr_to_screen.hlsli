@@ -8,16 +8,15 @@
 #include "./psycho_test31.hlsli"
 #include "../twattila/psycho35.hlsli"
 
-// The native matrix + LUT are authored for a bounded gamma-domain signal. Compress
-// reversibly, grade in that domain, expand back. Same bridge as Troy.
+// The game's matrix + LUT, made for the gamma-encoded 0-1 picture: sampled where SDR samples them up to 1, a brighter colour
+// scaled to a brightest channel of 1 before and back after (as Troy's). At in-game Brightness 10 and Gamma 22, as the page
+// asks for: the HDR modes read neither, their brightness is Paper White and Exposure.
 float3 ApplyPharaohNativeGradeHDRSafe(float3 grade_source_linear)
 {
-  float grade_scale =
-      renodx::tonemap::neutwo::ComputeMaxChannelScale(grade_source_linear, 1.f, TW_TONE_MAP_PEAK);
+  const float grade_peak = max(grade_source_linear.r, max(grade_source_linear.g, grade_source_linear.b));
+  const float grade_scale = (grade_peak > 1.f) ? rcp(grade_peak) : 1.f;
   float3 grade_proxy_linear = grade_source_linear * grade_scale;
 
-  // Stock's saturate(g_brightness * c) is dropped: the proxy is already bounded, and
-  // re-clamping would only reintroduce clipping ahead of the matrix and LUT.
   float3 grade_proxy_gamma = renodx::color::gamma::EncodeSafe(grade_proxy_linear);
 
   float4 matrix_input = float4(grade_proxy_gamma, 1.f);

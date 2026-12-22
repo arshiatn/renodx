@@ -122,7 +122,7 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f && IsHDRMode();
 }
 
-float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in BAF987B3's place
+float auto_exposure_meter_fix = 1.f;  // Exposure Meter Fix: 1 autoexposure00_meter_fix in BAF987B3's place
 
 void ApplyResetPreset() {
   // Reset only controls that are currently active in this addon.
@@ -184,11 +184,11 @@ void ApplyResetPreset() {
       // Active experimental controls
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 2.f},
-      {"auto_exposure_meter_fix", 0.f},
+      {"auto_exposure_meter_fix", 1.f},
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
+      {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
   renodx::utils::settings::UpdateSettings(V35_GAME_RESPONSE);
@@ -327,6 +327,98 @@ void OnDestroyDevice(reshade::api::device* device) {
 
 }  // namespace frame_copy
 
+// The tone mapper's constants (t00 976C1C74's b1: brightness, burn, adaptation, average luminance, the crossfade; 32 bytes in
+// 23 of 23 traces), for the shaders after it that make its display value again (display_mask.hlsli, b11).
+namespace tone_mapping_constants {
+
+constexpr UINT GAME_SLOT = 1;
+constexpr UINT SLOT = 11;  // free in the six
+constexpr uint32_t SIZE = 32;
+constexpr std::array<uint32_t, 6> READERS = {0x769869A4, 0xDC7D89CD, 0x60683951, 0x504E6093, 0x65E7201C, 0x961DAF27};
+
+struct Data {
+  std::shared_mutex mutex;
+  reshade::api::device* device = nullptr;
+  reshade::api::resource buffer = {0u};
+  bool logged_size = false;
+  bool logged_copy = false;
+};
+
+Data data;
+thread_local ID3D11Buffer* game_buffer = nullptr;
+
+// Caller holds the mutex.
+void Destroy() {
+  if (data.buffer.handle != 0u) data.device->destroy_resource(data.buffer);
+  data.buffer = {0u};
+  data.device = nullptr;
+}
+
+// t00's draw: its constants into our buffer.
+void Keep(reshade::api::command_list* cmd_list) {
+  auto* device = cmd_list->get_device();
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  ID3D11Buffer* source = nullptr;
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSGetConstantBuffers(GAME_SLOT, 1, &source);
+  if (source == nullptr) return;
+  {
+    const std::unique_lock lock(data.mutex);
+    if (data.device != device) {
+      Destroy();
+      data.device = device;
+      // Until the first copy: the traced burn.
+      std::array<float, 8> traced = {1.f, 0.2f, 1.f, 0.5f};
+      const reshade::api::subresource_data initial = {.data = traced.data(), .row_pitch = SIZE, .slice_pitch = SIZE};
+      if (!device->create_resource(
+              reshade::api::resource_desc(SIZE, reshade::api::memory_heap::gpu_only,
+                                          reshade::api::resource_usage::constant_buffer | reshade::api::resource_usage::copy_dest),
+              &initial, reshade::api::resource_usage::constant_buffer, &data.buffer)) {
+        data.buffer = {0u};
+        renodx::utils::log::e("[Total War] God rays and glow: no copy of the tone mapper's constants (their mask reads burn 0).");
+      }
+    }
+    D3D11_BUFFER_DESC desc = {};
+    source->GetDesc(&desc);
+    if (desc.ByteWidth != SIZE) {
+      if (!data.logged_size) {
+        data.logged_size = true;
+        renodx::utils::log::e("[Total War] God rays and glow: the tone mapper's constants are ", desc.ByteWidth, " bytes, not 32: not copied.");
+      }
+    } else if (data.buffer.handle != 0u) {
+      cmd_list->copy_resource({reinterpret_cast<uintptr_t>(source)}, data.buffer);
+      if (!data.logged_copy) {
+        data.logged_copy = true;
+        renodx::utils::log::i("[Total War] God rays and glow: the tone mapper's constants kept.");
+      }
+    }
+  }
+  source->Release();
+}
+
+// A reader's draw: ours at b11 for it, what was there back after it.
+void Bind(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  const std::shared_lock lock(data.mutex);
+  auto* buffer = reinterpret_cast<ID3D11Buffer*>(data.device == cmd_list->get_device() ? data.buffer.handle : 0u);
+  context->PSGetConstantBuffers(SLOT, 1, &game_buffer);
+  context->PSSetConstantBuffers(SLOT, 1, &buffer);
+}
+
+void Restore(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetConstantBuffers(SLOT, 1, &game_buffer);
+  if (game_buffer != nullptr) game_buffer->Release();
+  game_buffer = nullptr;
+}
+
+void OnDestroyDevice(reshade::api::device* device) {
+  const std::unique_lock lock(data.mutex);
+  if (data.device == device) Destroy();
+}
+
+}  // namespace tone_mapping_constants
+
 #define FrameCopyShader(value)              \
   {                                         \
       value,                                \
@@ -399,6 +491,25 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0xA6756C1F), //FXAA
       __ALL_CUSTOM_SHADERS,
   };
+  // The god rays' and the glow's mask (display_mask.hlsli): the tone mapper's constants kept at its draw, bound at theirs.
+  custom_shaders.at(0x976C1C74).on_draw = [replace = custom_shaders.at(0x976C1C74).on_draw](auto* cmd_list) {
+    tone_mapping_constants::Keep(cmd_list);
+    return replace(cmd_list);
+  };
+  for (const uint32_t hash : tone_mapping_constants::READERS) {
+    auto& reader = custom_shaders.at(hash);
+    reader.on_draw = [on_draw = reader.on_draw](auto* cmd_list) {
+      if (on_draw && !on_draw(cmd_list)) return false;
+      tone_mapping_constants::Bind(cmd_list);
+      return true;
+    };
+    reader.on_drawn = [on_drawn = reader.on_drawn](auto* cmd_list) {
+      tone_mapping_constants::Restore(cmd_list);
+      if (on_drawn) {
+        on_drawn(cmd_list);
+      }
+    };
+  }
   // The fog's in-scattering stays the game's: our copy is bound only for Fog Shadows' draws (OnFogShadowsDraw).
   for (const uint32_t hash : FOG_SHADERS) custom_shaders.erase(hash);
   // The legacy fog: ours only with Fog & Sky Smoothing on (OnSkySmoothDraw).
@@ -1149,8 +1260,18 @@ void BuildRuntimeData() {
         .labels = {"Off", "On"},
         .is_enabled = [] { return IsHDRMode() && shader_injection.video_autohdr > 0.f; },
     },
-
-
+    // Exposure Meter Fix (on, as Troy's; Warhammer's, R-646): the luma statistics with a barrier after their groupshared
+    // set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes.
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_meter_fix",
+        .binding = &auto_exposure_meter_fix,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Exposure Meter Fix",
+        .section = "Extra",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
+        .labels = {"Off", "On"},
+    },
     // EXTRA EXPERIMENTAL//////////
     // Auto Exposure //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
@@ -1177,18 +1298,6 @@ void BuildRuntimeData() {
         .format = "%.1f",
         .is_enabled = IsModdedAutoExposureEnabled,
     },
-    // Exposure Meter Fix (Experimental, off; Warhammer's, R-646): the luma statistics with a barrier after their groupshared
-    // set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes.
-    new renodx::utils::settings::Setting{
-        .key = "auto_exposure_meter_fix",
-        .binding = &auto_exposure_meter_fix,
-        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 0.0f,
-        .label = "Exposure Meter Fix",
-        .section = "Extra (Experimental)",
-        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
-        .labels = {"Off", "On"},
-    },
     new renodx::utils::settings::Setting{
         .key = "vfx_fire_brightness",
         .binding = &shader_injection.vfxfirebrightness,
@@ -1210,7 +1319,7 @@ void BuildRuntimeData() {
         .label = "VFX Brightness",
         .section = "Extra (Experimental)",
         .tooltip = "Brightness of every particle effect: smoke, dust, sand storms, fire, sparks. 1: the game's.\n"
-                   "About 2.5 at 1000 nits, 6 at 2500 nits; sand storms brighten with it.",
+                   "About 2.4 at 1000 nits, 4.5 at 2500 nits.",
         .min = 1.0f,
         .max = 20.0f,
         .format = "%.1f",
@@ -1266,7 +1375,7 @@ void BuildRuntimeData() {
     new renodx::utils::settings::Setting{
         .key = "filmgrain",
         .binding = &shader_injection.filmgrain,
-        .default_value = 0.f,
+        .default_value = 1.f,
         .label = "Filmgrain",
         .section = "Extra (Experimental)",
         .tooltip = "Multiplier on the game's film grain. The game draws it only after its High or Ultra preset.",
@@ -1571,17 +1680,25 @@ float lod_bias_trilinear_row = 0.f;
 // Effects quality 0-2 draw vfxlowmedhigh00 E8524BB1 (ps_main, no shadow maps) in its place: the same input signature,
 // EMITTER_CONSTANTS_PS (stride 80) and alpha (texture alpha at both cells, the sRGB decode with 0x3F72A76F, x COLOR.w,
 // the alpha crush), its diffuse array t3 / s1 and constants t5 three view and two sampler slots below 3F1B86E1's t6 / s3 / t8
-// (fxc -dumpbin of both; in no trace: ATN plays at 4). 3F1B86E1's MSAA twin ps_main_high_quality_ms 740B2536 stays out:
-// no rays under the game's MSAA.
+// (fxc -dumpbin of both; in no trace: ATN plays at 4). The other builds (shader model 4.1, the game's MSAA,
+// baked shadows alone, none) differ in their slots only; MSAA's serve Smoke Shadows without rays.
 // 109B79CE binds cb0 (camera) and cb1 (cb_vfx) only (fxc -dumpbin): its cb3 slot holds another draw's buffer, no emitter
 // behaviours for smoke_map_list's weather test (the quad shader already drops unlit emitters and what stays around the camera).
 constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHADERS = {{{.hash = 0x109B79CE, .quad_shader = __rt_particle_quads}}};
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off): last frame's lit particles from the same stream,
 // splatted into a map seen from the sun, dimming the sun draws' t49 (Bend's, the rays' or none).
 twattila::smoke_map::Sliders smoke_map_sliders;
-constexpr std::array<twattila::rt_scene::SmokePixelShader, 2> SMOKE_PIXEL_SHADERS = {{
-    {.hash = 0x3F1B86E1},
-    {.hash = 0xE8524BB1, .view_shift = 3, .sampler_shift = 2},
+constexpr std::array<twattila::rt_scene::SmokePixelShader, 10> SMOKE_PIXEL_SHADERS = {{
+    {.hash = 0x3F1B86E1},                                       // ps_main_high_quality
+    {.hash = 0xC33E3C68},                                       // shader model 4.1
+    {.hash = 0x740B2536},                                       // the game's MSAA
+    {.hash = 0xC4CBFC2D},                                       // the game's MSAA, shader model 4.1
+    {.hash = 0x9DB92B1E, .view_shift = 1, .sampler_shift = 1},  // baked shadows alone
+    {.hash = 0x9D4E637C, .view_shift = 1, .sampler_shift = 1},  // baked shadows alone, the game's MSAA
+    {.hash = 0xC5037D2E, .view_shift = 3, .sampler_shift = 2},  // no shadows
+    {.hash = 0x2E620275, .view_shift = 3, .sampler_shift = 2},  // no shadows, the game's MSAA
+    {.hash = 0xE8524BB1, .view_shift = 3, .sampler_shift = 2},  // ps_main
+    {.hash = 0xD631B8D4, .view_shift = 3, .sampler_shift = 2},  // ps_main, shader model 4.1
 }};
 // Particle Resolution (twattila/particle_layer.hpp, Troy's Options): Pharaoh's lit particles are one instanced draw a frame (VS
 // 109B79CE with 3F1B86E1 in all 23 traced frames with particles), blended over (one / inverse source alpha) into
@@ -1634,8 +1751,8 @@ float rays_skip_cascades_row = 0.f;
 // Rarer Objects in the Rays (Experimental, as Attila's): families drawn in no trace (SCENE_SHADERS' held_row).
 float rays_untraced_casters_row = 0.f;
 // Fog Shadows (FOG_SHADERS): in a draw where rt_scene's fog hook (InstallFogShadows, registered before this) bound this frame's
-// rays at t43, our copy (shaders/battlefog00, 04, 05: no march through the shadow maps, the sun's light in the fog x the rays) draws in its place
-// and the game's shader is bound again after it (finalize); otherwise the game's own bytes.
+// rays at t43, our copy (shaders/battlefog00, 04, 05: no march through the shadow maps, the sun's light in the fog x the
+// rays) draws in its place and the game's shader is bound again after it (finalize); otherwise the game's own bytes.
 struct FogShadows {
   std::shared_mutex mutex;
   ID3D11Device* device = nullptr;  // ours' (compared only)
@@ -1688,7 +1805,8 @@ constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> reno
 
 // The fog's in-scattering in its other passes (without the transmittance, the low spec, the new fog): the game's own under Fog
 // Shadows, said once in the log.
-constexpr std::array<uint32_t, 5> OTHER_FOG_SHADERS = {0xA405C54B, 0xFB05A88A, 0x7E7BE619, 0xC42BE764, 0xB9671779};
+constexpr std::array<uint32_t, 10> OTHER_FOG_SHADERS = {0xA405C54B, 0xFB05A88A, 0x0945ADC5, 0xE9734D45, 0x7E7BE619,
+                                                        0xCC1B200A, 0xC42BE764, 0x2349AA2B, 0xB9671779, 0x906F52CF};
 constexpr auto OnOtherFogDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   static std::atomic<bool> logged = false;
   if (rt_sliders.fog_shadows != 0.f && !logged.load(std::memory_order_relaxed) && !logged.exchange(true)) {
@@ -3071,6 +3189,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   twattila::test_hooks::Install(&settings, true);
   reshade::register_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(tone_mapping_constants::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
@@ -3088,13 +3207,16 @@ bool AttachAddon() {
 
   // Rows saved at an old default, cleared once: Smoke Shadows and Sprite Soldier Shadows were saved hidden at RT/PT's 1
   // (SetRaysPresetDefaults) until they showed, Experimental and off. Rays Replace Shadow Maps was saved at its old
-  // Experimental 0; the row is gone since (the rays always replace) and nothing reads the key. Sky Debanding was saved at its old Medium (default, Reset and every Recommended);
-  // now off in every preset, as Attila's. Shadow Casters Out of View was saved at its old 0 (on since 545b99ced, ATN 31).
+  // Experimental 0; the row is gone since (the rays always replace) and nothing reads the key. Sky Debanding was saved at
+  // its old Medium (default, Reset and every Recommended); now off in every preset, as Attila's. Shadow Casters Out of View
+  // was saved at its old 0 (on since 545b99ced, ATN 31). Filmgrain (1 is the game's) and Exposure Meter Fix were saved at
+  // their old 0.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracedSmokeShadows"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracedSpriteShadows"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
   twattila::graphics_page::ClearSavedRows(4, {"sky_deband"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedUnitsOutOfView"});
+  twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix"});
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
@@ -3286,6 +3408,11 @@ void DetachAddon() {
   twpharaohdynasties::dead_units::Uninstall();
   twpharaohdynasties::shadow_map::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(tone_mapping_constants::OnDestroyDevice);
+  {
+    const std::unique_lock lock(tone_mapping_constants::data.mutex);
+    tone_mapping_constants::Destroy();
+  }
   frame_copy::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);

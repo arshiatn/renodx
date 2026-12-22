@@ -12,6 +12,12 @@
   on) or up to where the game clips (off) it is now the game's SDR picture exactly; brighter parts go on into HDR. Bright
   parts just above that are up to 20 % (on) or 31 % (off) darker than in the last version, which had them too bright; the
   brightest are as before.
+- Fixed: **god rays and glow in HDR** fade over a bright sky as in SDR; they vanished there.
+- Fixed: **the game's colour grading in HDR** reads its colour table where SDR does.
+- Fixed: **Smoke Shadows** at every shadow, effects and MSAA setting.
+- Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
+  exposure every time on NVIDIA cards.
+- Changed: **Filmgrain** starts at 1, the game's own grain (a saved value is cleared once).
 - Fixed: **the in-game FXAA keeps HDR** (it clipped the picture at SDR white).
 - Fixed: **the detail sliders** no longer drift: a few of the game's values were scaled by two sliders at once.
 - Fixed: **Ray Reconstruction's surface guides** in the form NVIDIA's guide asks for (the sky's too).
@@ -144,11 +150,9 @@
   In game: a battle with Shadows DXR, the row on and off: on, Softness shows in full and no shadow map steps under the
   rays' shadows; near the screen's edges a building or tree behind the camera loses its shadow unless Shadow Casters
   Out of View is on.
-- **Filmgrain (default 0 in HDR): does the game's grain draw?** It is a branch in every hdr_to_screen tone mapper on
-  `grain_tex_offset_enabled.z` (b5 c9.z), which no trace recorded; its texture (1024 x 1024 BC1) sits at the grain slot in
-  all 24 traced tone-mapper draws (`tools/tw/pharaoh/open_items/grain_slots.py`). The frame trace now writes those draws'
-  constants (value_hashes: t01-t08, photo01-04). Next data run: one trace in a battle and the campaign; c9.z above 0 means
-  the game draws grain, then Filmgrain's default goes to 1 (the game's look); 0 everywhere means the row can be hidden.
+- **Filmgrain is the game's own by default (1)**: it multiplies the grain the game draws inside its own branch
+  (`grain_tex_offset_enabled.z`), so nothing shows where the game draws none. A saved value is cleared once
+  (SettingsRevision 6).
 - **Sky Debanding off in every preset** (hdr-review-rules: off in every preset; its own tooltip says Higher softens the
   sky's details): default, Reset and the three Recommended presets wrote Medium (2), Attila's and Troy's write Off. A saved
   2 is cleared once (SettingsRevision 4). In game: the sky as the game draws it at Off; Low to High still smooth its bands.

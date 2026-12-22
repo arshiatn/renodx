@@ -80,42 +80,8 @@ Texture2D<float4> g_hdr_rgb_texture : register(t0);
 // 3Dmigoto declarations
 #define cmp -
 #include "../shared.h"
+#include "../tone_curve.hlsli"
 #include "../../twattila/psycho35.hlsli"
-
-
-// Stock Narkowicz fit, Pharaoh's exact constants (identical to Troy's).
-float3 PharaohAcesFit(float3 x)
-{
-  float3 num = x * (2.50999999f * x + 0.0299999993f);
-  float3 den = x * (2.43000007f * x + 0.589999974f) + 0.140000001f;
-  return num / den;
-}
-
-float PharaohAcesFit(float x)
-{
-  float num = x * (2.50999999f * x + 0.0299999993f);
-  float den = x * (2.43000007f * x + 0.589999974f) + 0.140000001f;
-  return num / den;
-}
-
-// HDR (Extended)'s white point, in exposed scene units (Troy's form, the same curve). Highlight Expansion off: where the fit
-// reaches 1 (x = (7 + sqrt(56)) / 2), so only what the game clips; on: 3.5 stops lower. Not from HDR_PEAK, so the look does
-// not change with the display.
-float PharaohExtendedWhite(float lift)
-{
-  return max(7.2416574f - lift, 0.000001f) * ((SI.highlight_expansion >= 0.5f) ? exp2(-3.5f) : 1.f);
-}
-
-// HDR (Extended)'s curve input for the brightest channel, both over the white point: itself up to 1, back to 1 far above.
-// The picture is the curve there times peak / this: with this at 1, straight on.
-// [OURS, not RenoDX's Extended (the curve's tangent above its knee, rysesonofrome/uncharted2extended.hlsli): from this
-// curve's knee it leaves the game's picture at 0.26 of white, from this white point it halves the highlights. This one: the
-// game's picture up to the white point, the same slope there, straight on above]
-float PharaohExtendedInput(float peak)
-{
-  const float over = max(peak - 1.f, 0.f);
-  return min(peak, 1.f) + over / (1.f + 16.f * over * over);
-}
 
 
 void main(
@@ -190,25 +156,7 @@ void main(
     // a curve INPUT, so the lift comes back off it to get the exposed value we scale -
     // skipping that leaves the handoff 1.6x to 2.5x too dark. Anchoring at 0.18 also
     // samples t01's matrix + LUT at the coordinate SDR uses.
-    const float kMidGrey = 0.18f;
-
-    // The fit asymptotes at 2.51/2.43 = 1.0329, so a target at or above that has no
-    // root. Only reachable at burn >= 5.17; this is purely a NaN guard.
-    float mid_target = min(kMidGrey + black_offset, 1.02f);
-
-    float qa = 2.50999999f - 2.43000007f * mid_target;
-    float qb = 0.0299999993f - 0.589999974f * mid_target;
-    float qc = 0.140000001f * mid_target;   // = -c, since c = -0.14 * mid_target
-
-    float disc = qb * qb + 4.f * qa * qc;
-    float x_mid = (-qb + sqrt(max(disc, 0.f))) / (2.f * max(qa, 0.000001f));
-
-    // Back off the lift. The curve is monotonic, so x_mid > curve_lift always.
-    float exposed_mid = max(x_mid - curve_lift, 0.000001f);
-
-    float handoff_scale = kMidGrey / exposed_mid;
-
-    float3 handoff = exposed * handoff_scale;
+    float3 handoff = exposed * PharaohHandoffScale(curve_lift, black_offset);
 
     // PsychoV35: Hue Clip Emulation toward the hue the stock gives: its ACES fit on each channel, the crossfade toward
     // the raw scene, the clip (twattila/psycho35.hlsli).
