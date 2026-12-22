@@ -1700,10 +1700,12 @@ float flag_ahead_row = FASTER_BILLBOARD_COUNT_DEFAULT;
 float unit_copy_row = 0.f;
 // Faster Formation Sorting (the port only): the formation sort row at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key: the same places, bit for bit.
-float formation_sort_row = 1.f;
-// Battle Step First (the port only): the step pieces row at the next start, through the engine plugin
-// (attila64_plugin_link::MirrorSwitch). Off as the plugin's key, until its in-game bars pass.
-float step_pieces_row = 0.f;
+constexpr float FORMATION_SORT_ROW_DEFAULT = (twattila::attila64_plugin::FORMATION_SORT_DEFAULT != 0 ? 1.f : 0.f);
+float formation_sort_row = FORMATION_SORT_ROW_DEFAULT;
+// Battle Step First (the port only): the step pieces row at the next start (MirrorSwitch). Its default is the plugin's
+// key's (off until its in-game bars pass).
+constexpr float STEP_PIECES_ROW_DEFAULT = (twattila::attila64_plugin::STEP_PIECES_FIRST_DEFAULT != 0 ? 1.f : 0.f);
+float step_pieces_row = STEP_PIECES_ROW_DEFAULT;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -4359,8 +4361,8 @@ void ConfigureAddon() {
         .binding = &early_soldier_sort_row,
         .default_value = EARLY_SOLDIER_SORT_ROW_DEFAULT,
         .label = "Early Soldier Sort (restart)",
-        .tooltip = "Starts sorting soldiers earlier in the frame, on another CPU thread.\n"
-                   "+ Less main-thread waiting in big battles, same picture. - Not measured in the game yet.",
+        .tooltip = "Starts sorting the soldiers earlier in the frame.\n"
+                   "+ The main thread waits less in big battles, same picture. - Not measured in the game yet.",
         .plugin_row = PluginRow::NODE_CLEARS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EARLY_SOLDIER_SORT,
     });
@@ -4400,20 +4402,20 @@ void ConfigureAddon() {
     add_switch_row({
         .key = "FormationSort",
         .binding = &formation_sort_row,
-        .default_value = 1.f,
+        .default_value = FORMATION_SORT_ROW_DEFAULT,
         .label = "Faster Formation Sorting (restart)",
         .tooltip = "Finds each soldier's place in the formation faster. Same places.\n"
-                   "+ Less work for the battle in big armies. - Not measured in the game yet.",
+                   "+ Big battles keep up their speed better. - No more fps; not measured in the game yet.",
         .plugin_row = PluginRow::FORMATION_SORT,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FORMATION_SORT,
     });
     add_switch_row({
         .key = "StepPiecesFirst",
         .binding = &step_pieces_row,
-        .default_value = 0.f,
+        .default_value = STEP_PIECES_ROW_DEFAULT,
         .label = "Battle Step First (restart)",
-        .tooltip = "Finishes the battle step's own work before more soldiers are drawn. Same battle results.\n"
-                   "+ About 1 % faster battles when the battle is slower than real time. - Not measured in the game yet.",
+        .tooltip = "Runs the battle's own work before drawing work that waits in line. Same battle results.\n"
+                   "+ About 1 % faster big battles (estimate). - A few frames a second take about 0.5 ms longer.",
         .plugin_row = PluginRow::STEP_PIECES_FIRST,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::STEP_PIECES_FIRST,
     });
