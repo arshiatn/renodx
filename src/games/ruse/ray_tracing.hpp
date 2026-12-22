@@ -669,6 +669,9 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     camera.relative_inverse[12 + axis] = camera.position[axis];
   }
   camera.relative_inverse[15] = 1.f;
+  // NRD takes for its jitter what `view_projection` holds and `jitter_clip` names together (nrd_d3d12.hpp Run; within half a
+  // pixel [NV: NRDSettings.h cameraJitter]): D3D9's constant half pixel, no jitter, taken out again.
+  camera.jitter_clip = {-1.f / static_cast<float>(bridge.width), 1.f / static_cast<float>(bridge.height)};
   // This frame's clip to last frame's (bridge.hpp); an offset from this frame's eye to this frame's clip and to last
   // frame's (the view-projections with the eye's translation folded in): in doubles (world coordinates near 2e6).
   const std::array<float, 16> to_previous = bridge::ClipToPreviousClip(bridge.camera);

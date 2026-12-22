@@ -94,7 +94,9 @@
 //    read alpha 1 everywhere), 1 everywhere with Rays Replace Shadow Maps. In world units the helper's scene data left
 //    every triangle out (past 2e5 m): 0 shadowed. The pre-pass drawn with the bridge's jitter (OnDraw's), the helper's
 //    start positions within 5 cm of the CPU's ground points at D3D9's pixel centres in the first traced frame (with the
-//    game's unjittered camera at D3D11's texel centres: up to 0.69 m under the ground, every pixel shadowed).
+//    game's unjittered camera at D3D11's texel centres: up to 0.69 m under the ground, every pixel shadowed). Each traced
+//    frame's request as NRD's Run reads it (nrd_d3d12.hpp): clip w the view depth in metres (its row's length 1 within 0.5%), the
+//    jitter the pre-pass was drawn with within 0.001 pixels (off by D3D9's half pixel without the request's own words).
 // 12b. The CPU's steps a frame at the game's scene draw count (run_rn3_rt_093315's capture line: 1,806 scene draws,
 //    1,654 kept, 152 captured): 1,654 still tiles and 152 moving 40 units a frame (512 triangles each) over the ground,
 //    recorded as the replay records them and traced each frame with object shadows, rt_core's profile on (ray_tracing.hpp's
@@ -2499,6 +2501,9 @@ int main(int argc, char** argv) {
       // mask's copy (the game's shadow-map term: 0.5 everywhere), the trace point at the main pass's clear, the bloom's
       // anti-aliasing (the bridge ready, the rays' inputs then); true when the rays traced it.
       std::vector<Ground> tiles;
+      double depth_scale_error = 0;    // the traces' requests: | |clip w's row| - 1 |, their jitter against the drawn one
+      double jitter_error = 0;         // (pixels), and the same without the request's words
+      double jitter_error_without = 1;
       std::array<float, 16> drawn = VIEW_PROJECTION;  // the pre-pass's camera as drawn (OnDraw's jitter)
       const auto play_frame = [&] {
         bridge::OnPresent(host);
@@ -2542,6 +2547,19 @@ int main(int argc, char** argv) {
                                                reshade::api::filter_mode::min_mag_mip_linear);
         // The trace point: the main pass's clear of the pre-pass's depth.
         ruse::ray_tracing::OnClearDepthStencilView(&command_list, {prepass_depth}, &far_depth, nullptr, 0, nullptr);
+        if (const auto* request = twattila::dlaa_bridge::bridge.shared; request != nullptr && rays.visibility_frame == state.frame) {
+          const float* camera = request->rt_view_projection;
+          const auto along_view = [&](int row) {
+            return (static_cast<double>(camera[row * 4]) * camera[12]) + (static_cast<double>(camera[(row * 4) + 1]) * camera[13])
+                   + (static_cast<double>(camera[(row * 4) + 2]) * camera[14]);
+          };
+          const std::array<double, 2> held = {along_view(0) * 0.5 * WIDTH, along_view(1) * -0.5 * HEIGHT};
+          const std::array<float, 2> jitter = bridge::DrawnJitter();
+          CHECK((request->rt_scene_flags & twattila::dlaa_bridge::RT_SCENE_JITTER) != 0);
+          depth_scale_error = std::max(depth_scale_error, std::abs(std::sqrt(along_view(3)) - 1));
+          jitter_error = std::max({jitter_error, std::abs(held[0] + request->jitter_x - jitter[0]), std::abs(held[1] + request->jitter_y - jitter[1])});
+          jitter_error_without = std::min({jitter_error_without, std::abs(held[0] - jitter[0]), std::abs(held[1] - jitter[1])});
+        }
         host->SetDepthStencilSurface(nullptr);
         host->BeginScene();
         {
@@ -2638,6 +2656,10 @@ int main(int argc, char** argv) {
                     count.object_shadowed);
       }
       CHECK(traced.size() == 24 && expected_shadowed > 100 * SCENE_AREA && expected_lit > 1000 * SCENE_AREA);
+      std::printf("  the requests as NRD reads them: clip w's row off a unit by %.5f at most, the jitter by %.5f pixels at most (without the "
+                  "request's words by %.3f at least)\n",
+                  depth_scale_error, jitter_error, jitter_error_without);
+      CHECK(depth_scale_error < 0.005 && jitter_error < 0.001 && jitter_error_without > 0.4);
       for (const Count& count : traced) {
         CHECK(count.shadowed_right * 10 >= expected_shadowed * 9 && count.lit_right * 100 >= expected_lit * 99);
         // Lit: the game's 0.5 kept, or the rays' 1 in its place.
