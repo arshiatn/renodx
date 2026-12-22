@@ -124,9 +124,11 @@ inline Rows PlaceRows(const Place& place) {
 struct Copy {
   Place place;
   uint64_t mesh = 0;           // its mesh's key in the rays' scene
+  uint64_t buffers = 0;        // that mesh's buffers: the same in all its parts
   uint64_t first_frame = 0;    // drawn first
   uint64_t drawn_frame = 0;    // drawn last
-  uint64_t noted_until = 0;    // drawn by the main view: ViewPlaces::Note's (0: only its shadow was, SceneShader::cascade_keep)
+  uint64_t view_frame = 0;     // by the main view (0: only its shadow was, SceneShader::cascade_keep)
+  uint64_t noted_until = 0;    // ViewPlaces::Note's last
   uint64_t alone_frame = 0;    // captured for that frame alone last (ChangesShape)
   uint64_t moved_frame = 0;    // came to another place last (0: never)
   uint64_t changed_frame = 0;  // came in another shape last
@@ -199,17 +201,53 @@ inline Copy* FindChanging(Copies* copies, Place place, uint64_t frame) {
   return (found != copies->list.end() ? &*found : nullptr);
 }
 
-// [OURS] Where the main view draws objects, for the shadow maps' draws: one of another mesh than the view's at such a place can be the same
-// object in another level of detail. Placed whole it would shadow the one in view, so only its triangles outside the view are taken.
+// [OURS] Where the main view draws objects, and which meshes at a place are one object's levels of detail (Remix is told no such thing: its
+// instances in view end a frame after their last draw, which here would take the shadow of all that goes behind a wall):
+// - a shadow map's draw of another mesh than the view's at such a place: whole it would shadow the one in view, so only its triangles outside
+//   the view are taken;
+// - an object that the view stops drawing as another mesh begins at its very place: replaced by it, or for KEPT_FRAMES the coarser one
+//   would lie on the finer (surfaces black while the camera nears them, as Total War's were before rt_place's KEPT_IN_VIEW_FRAMES).
 class ViewPlaces {
  public:
   static constexpr uint64_t NOTE_FRAMES = 16;  // an object that stands is noted again after so many
+  static constexpr uint64_t FADE_FRAMES = 64;  // two levels of detail are drawn together at most (the engines fade for up to half a second)
 
-  // Until which frame it stands for one drawn there: the same one for all at a place, so an object's parts and levels of detail go together.
-  uint64_t Note(const Place& place, uint64_t frame) {
-    const uint64_t cell = Cell(place, 0);
+  // `copy` is drawn; `arrives`: not in the frame before. Until which frame that is told: the same one for all at a place, so an object's parts
+  // and levels of detail go together.
+  uint64_t Note(const Copy& copy, bool arrives, uint64_t frame) {
+    const uint64_t cell = Cell(copy.place, 0);
     const uint64_t phase = cell % NOTE_FRAMES;
-    return cells_[cell] = ((frame + phase) | (NOTE_FRAMES - 1)) - phase;
+    Spot& spot = spots_[cell];
+    spot.until = ((frame + phase) | (NOTE_FRAMES - 1)) - phase;
+    if (!SameStand(spot.place, copy.place)) {
+      spot = {.until = spot.until, .place = copy.place};
+    }
+    const auto drawn = [frame](const Mesh& mesh) { return mesh.noted + NOTE_FRAMES >= frame && mesh.replaced < mesh.noted; };
+    const auto known = std::ranges::find(spot.meshes, copy.buffers, &Mesh::buffers);
+    Mesh& mesh = (known != spot.meshes.end() ? *known : *std::ranges::min_element(spot.meshes, {}, &Mesh::noted));
+    const Mesh& other = (&mesh == spot.meshes.data() ? spot.meshes[1] : spot.meshes[0]);
+    if (known == spot.meshes.end()) {
+      spot.shared = spot.shared || drawn(mesh);  // a third one
+      mesh = {.buffers = copy.buffers};
+    }
+    if (arrives) {
+      mesh.arrived = frame;
+    }
+    mesh.noted = frame;
+    spot.shared = spot.shared || (drawn(other) && std::max(mesh.arrived, other.arrived) + FADE_FRAMES < frame);
+    return spot.until;
+  }
+  // Whether the view drew `copy` last as another mesh began at its place, and the two are not two things that stand there together.
+  bool Replaced(const Copy& copy) {
+    const auto found = spots_.find(Cell(copy.place, 0));
+    if (found == spots_.end() || found->second.shared || !SameStand(found->second.place, copy.place)) return false;
+    auto& meshes = found->second.meshes;
+    const auto own = std::ranges::find(meshes, copy.buffers, &Mesh::buffers);
+    if (own == meshes.end()) return false;
+    const Mesh& other = (own == meshes.begin() ? meshes[1] : meshes[0]);
+    if (other.arrived <= own->arrived || other.arrived + FADE_FRAMES < copy.view_frame) return false;
+    own->replaced = copy.view_frame + 1;
+    return true;
   }
   // Whether one stands within ROOM of `place` (more often than not, within the same cell), or did while its shadow stays.
   [[nodiscard]] bool Near(const Place& place, uint64_t frame) const {
@@ -218,20 +256,39 @@ class ViewPlaces {
       const uint64_t cell = Cell(place, side);
       if (cell == before) continue;
       before = cell;
-      const auto found = cells_.find(cell);
-      if (found != cells_.end() && found->second + KEPT_FRAMES >= frame) return true;
+      const auto found = spots_.find(cell);
+      if (found != spots_.end() && found->second.until + KEPT_FRAMES >= frame) return true;
     }
     return false;
   }
   void EndFrame(uint64_t frame) {
     if (frame % 64 != 0) return;
-    std::erase_if(cells_, [&](const auto& cell) { return cell.second + KEPT_FRAMES < frame; });
+    std::erase_if(spots_, [&](const auto& spot) { return spot.second.until + KEPT_FRAMES < frame; });
   }
-  void Clear() { cells_.clear(); }
+  void Clear() { spots_.clear(); }
 
  private:
   static constexpr float CELL = 0.25f;  // metres
   static constexpr float ROOM = 0.01f;
+
+  struct Mesh {
+    uint64_t buffers = 0;
+    uint64_t arrived = 0;  // came into view there last
+    uint64_t noted = 0;
+    uint64_t replaced = 0;
+  };
+  struct Spot {
+    uint64_t until = 0;  // Note's last
+    Place place;         // of the last one noted
+    std::array<Mesh, 2> meshes;
+    bool shared = false;  // several things stand there, not one in its levels of detail
+  };
+
+  // The same matrix, whatever its shape's constants.
+  static bool SameStand(const Place& first, Place second) {
+    second.shape = first.shape;
+    return SamePlace(first, second);
+  }
 
   // The cell of `place`, or of a corner of the box ROOM around it (`side` 1-8).
   static uint64_t Cell(const Place& place, uint32_t side) {
@@ -243,12 +300,13 @@ class ViewPlaces {
     return cell;
   }
 
-  std::unordered_map<uint64_t, uint64_t> cells_;  // Note's last
+  std::unordered_map<uint64_t, Spot> spots_;  // by their cell
 };
 
 // A frame's draws are all known: the objects drawn for the first time in `frame` that are ones that went (FindMoved) take their history,
-// the old ones end; so do those not drawn for KEPT_FRAMES. How many moved.
-inline uint32_t EndFrame(Copies* copies, uint64_t frame, uint64_t last_frame) {
+// the old ones end; so do those not drawn for KEPT_FRAMES, those another level of detail replaced (ViewPlaces) and those that moved as they
+// were drawn last (Remix's: gone; kept they would stand on the way). How many moved.
+inline uint32_t EndFrame(Copies* copies, ViewPlaces* view_places, uint64_t frame, uint64_t last_frame) {
   uint32_t moved = 0;
   for (size_t index = 0; index < copies->list.size(); ++index) {
     if (copies->list[index].first_frame != frame) continue;
@@ -268,7 +326,12 @@ inline uint32_t EndFrame(Copies* copies, uint64_t frame, uint64_t last_frame) {
       --index;
     }
   }
-  std::erase_if(copies->list, [&](const Copy& copy) { return std::max(copy.drawn_frame, copy.noted_until) + KEPT_FRAMES < frame; });
+  constexpr uint64_t JUST = 3;  // frames, the last ones may have had no trace
+  std::erase_if(copies->list, [&](const Copy& copy) {
+    return std::max(copy.drawn_frame, copy.noted_until) + KEPT_FRAMES < frame
+           || (copy.drawn_frame < frame && copy.moved_frame != 0 && copy.moved_frame >= copy.drawn_frame)
+           || (copy.view_frame < frame && copy.view_frame + JUST >= frame && copy.view_frame != 0 && view_places->Replaced(copy));
+  });
   return moved;
 }
 

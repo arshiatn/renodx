@@ -1217,6 +1217,69 @@ void PlayMaterials(Game* game) {
   CHECK(changed == 1);
 }
 
+// M: an object's levels of detail, two things that stand at one place, a thing that goes out of view as it moves.
+void PlayLevels(Game* game, Style style) {
+  game->Begin(style, false);
+  game->eye = {0.f, -30.f, 6.f};
+  game->yaw = 0.f;
+  std::printf("--- %s, levels of detail\n", NAMES[style]);
+  game->Add({.name = "a wall", .mesh = 1, .place = {6.f, 9.f, 0.f}});
+  std::array<size_t, 3> levels = {};
+  for (size_t level = 0; level < levels.size(); ++level) {
+    levels[level] = game->Add({.name = "a statue", .mesh = static_cast<UINT>(4 + level), .place = {3.f, 4.f, 0.f}, .turn = 0.5f, .drawn = level == 0});
+  }
+  const std::array<size_t, 2> house = {game->Add({.name = "a house", .mesh = 0, .place = {-6.f, 5.f, 0.f}}), game->Add({.name = "its roof", .mesh = 2, .place = {-6.f, 5.f, 0.f}})};
+  const std::array<size_t, 2> cart = {game->Add({.name = "a cart", .mesh = 3, .place = {0.f, 8.f, 0.f}, .drawn = false}),
+                                      game->Add({.name = "a cart from afar", .mesh = 7, .place = {0.f, 8.f, 0.f}, .drawn = false})};
+  // Nothing that is drawn no more may still be there, but `kept`.
+  const auto frames = [&](const char* what, uint32_t count, std::initializer_list<size_t> kept, const auto& each) {
+    Counts worst;
+    uint32_t gone = 0;
+    for (uint32_t index = 0; index < count; ++index) {
+      each(index);
+      for (size_t object = 0; object < game->objects.size(); ++object) {
+        if (!game->objects[object].drawn && std::ranges::find(kept, object) == kept.end()) game->objects[object].last.clear();
+      }
+      const Counts counts = game->Frame();
+      CHECK(counts.missing == 0 && counts.extra == 0);
+      worst.missing = std::max(worst.missing, counts.missing);
+      worst.extra = std::max(worst.extra, counts.extra);
+      for (const size_t object : kept) gone += (game->Holds(object, false) ? 0 : 1);
+    }
+    CHECK(gone == 0);
+    std::printf("%-60s %3u frames: missing %3u, extra %3u at most; without what should stay %u%s\n", what, count, worst.missing, worst.extra, gone,
+                std::exchange(game->extra_names, {}).c_str());
+  };
+  const auto show = [&](size_t level) {
+    for (size_t other = 0; other < levels.size(); ++other) game->objects[levels[other]].drawn = other == level;
+  };
+  frames("they stand", 100, {}, [](uint32_t) {});
+  frames("the statue's next level", 6, {}, [&](uint32_t) { show(1); });
+  frames("back and forth", 24, {}, [&](uint32_t frame) { show((frame / 6) % 2); });
+  frames("both for 20 frames, then the next alone", 26, {}, [&](uint32_t frame) {
+    show(0);
+    game->objects[levels[1]].drawn = true;
+    game->objects[levels[0]].drawn = frame < 20;
+  });
+  frames("three levels in six frames, and back", 12, {}, [&](uint32_t frame) { show(std::min(frame, 11 - frame) / 2); });
+  show(0);
+  frames("the roof goes behind a tree, the house stays", 40, {house[1]}, [&](uint32_t) { game->objects[house[1]].drawn = false; });
+  frames("the roof is back, the house goes behind it", 40, {house[0]}, [&](uint32_t frame) {
+    game->objects[house[1]].drawn = true;
+    game->objects[house[0]].drawn = frame < 4;
+    if (frame < 4) game->objects[house[0]].last.clear();
+  });
+  frames("a cart rolls, from afar in its other level", 24, {}, [&](uint32_t frame) {
+    for (size_t level = 0; level < cart.size(); ++level) {
+      game->Move(cart[level], {0.2f, 0.f, 0.f}, 0.02f);
+      game->objects[cart[level]].drawn = level == (frame / 8) % 2;
+    }
+  });
+  frames("and is out of view", 6, {}, [&](uint32_t) {
+    for (const size_t level : cart) game->objects[level].drawn = false;
+  });
+}
+
 // J: casters that stand, in one of CryEngine's styles.
 void PlayCasters(Game* game, Style style) {
   constexpr uint32_t LEFT_FRAMES = static_cast<uint32_t>(places::KEPT_FRAMES + (2 * places::ViewPlaces::NOTE_FRAMES)) + 2;
@@ -1297,6 +1360,7 @@ uint32_t Fence(bool rest) {
   constexpr uint64_t FRAMES = 400;
   std::mt19937 random(11);
   places::Copies copies;
+  places::ViewPlaces view_places;
   std::vector<bool> seen(PIECES);
   for (uint32_t piece = 0; piece < PIECES; ++piece) seen[piece] = random() % 2 == 0;
   uint32_t lost = 0;
@@ -1311,7 +1375,7 @@ uint32_t Fence(bool rest) {
       }
       copies.list.push_back({.place = place, .first_frame = frame, .drawn_frame = frame});
     }
-    lost += places::EndFrame(&copies, frame, frame - 1);
+    lost += places::EndFrame(&copies, &view_places, frame, frame - 1);
     // As after RESTED_FRAMES, or never at rest.
     for (places::Copy& copy : copies.list) copy.first_frame = (rest ? 0 : frame);
   }
@@ -1330,6 +1394,7 @@ int main(int argc, char** argv) {
   for (int style = 0; style < STYLES; ++style) PlayEveryFrame(&game, static_cast<Style>(style));
 #ifndef PLACES_BASE
   for (const Style style : {CRY_OWN, CRY_ONE, CRY_POOL}) PlayCasters(&game, style);
+  for (const Style style : {CRY_ONE, CRY_POOL, UE_421, UE_423, UE_JOINED}) PlayLevels(&game, style);
   PlayMaterials(&game);
 #endif
 

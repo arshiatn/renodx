@@ -122,7 +122,8 @@ inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& 
         const auto position = texel(capture.first_vertex + first + corner);
         std::copy_n(position.begin(), 3, triangle[corner].begin());
       }
-      if (!std::isnan(triangle[0][0])) triangles.push_back(triangle);
+      // No ray meets one without an area (rt_outside_view's in the view lie on their first corner).
+      if (!std::isnan(triangle[0][0]) && (triangle[1] != triangle[0] || triangle[2] != triangle[0])) triangles.push_back(triangle);
     }
     if ((capture.flags & RT_DYNAMIC) != 0) {
       test_scene.moving_triangles += capture.vertex_count / 3;

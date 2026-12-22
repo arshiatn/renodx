@@ -1307,8 +1307,8 @@ struct Runtime {
     object_places::Rows rows = {};
   };
   std::unordered_map<uint64_t, object_places::Copies> objects_drawn;
-  // With SceneShader::cascade_keep: where the main view draws them, and its meshes by their buffers and ranges (its shadow maps' draws of
-  // one have another vertex shader and streams).
+  // Where the main view draws them, and (for SceneShader::cascade_keep) its meshes by their buffers and ranges: its shadow maps' draws of
+  // one have another vertex shader and streams.
   object_places::ViewPlaces view_places;
   struct ViewMesh {
     uint64_t key = 0;  // objects_drawn's
@@ -2947,21 +2947,22 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       }
       // Its mesh by its buffers and ranges: the same to the main view and the shadow maps, whose vertex shaders take other streams.
+      uint64_t vertex_base = 0;
+      if constexpr (INDEXED) {
+        vertex_base = static_cast<uint32_t>(arguments.vertex_offset);
+      } else {
+        vertex_base = arguments.first_vertex;
+      }
       const auto geometry = [&] {
         uint64_t value = set_key;
         const auto add = [&value](uint64_t more) { value = (value ^ more) * 1099511628211ull; };
         add(vertex_count);
-        if constexpr (INDEXED) {
-          add(static_cast<uint32_t>(arguments.vertex_offset));
-        } else {
-          add(arguments.first_vertex);
-        }
+        add(vertex_base);
         add(reinterpret_cast<uintptr_t>(input.vertex_buffers[0]));
         add((uint64_t{input.strides[0]} << 32) | input.offsets[0]);
         add(reinterpret_cast<uintptr_t>(kept_mask));
         return value;
       };
-      const uint64_t own_key = key;
       if (cascade_draw) {
         if (const auto found = runtime.view_meshes.find(geometry()); found != runtime.view_meshes.end() && runtime.objects_drawn.contains(found->second.key)) {
           found->second.frame = runtime.frame;
@@ -2995,11 +2996,21 @@ void Capture(Context& command, const SceneShader& shader) {
         if (copy == nullptr) {
           copy = &copies.list.emplace_back(object_places::Copy{.place = world_object.place, .mesh = key, .first_frame = runtime.frame});
         }
-        if (!cascade_draw && runtime.settings.casters_out_of_view && copy->noted_until < runtime.frame) {
-          copy->noted_until = runtime.view_places.Note(world_object.place, runtime.frame);
-          runtime.view_meshes[geometry()] = {.key = mesh_key, .frame = runtime.frame};
-        }
         const bool known_mesh = runtime.known.contains(key) || runtime.captured_keys.contains(key);
+        const bool waits = !known_mesh && runtime.mesh_budget.Full() && !object_places::ChangesShape(*copy, runtime.frame);
+        // In view only once its mesh is in the rays: until then nothing gives way to it.
+        if (!cascade_draw && !waits) {
+          const bool arrives = copy->view_frame + 1 < runtime.frame;
+          copy->view_frame = runtime.frame;
+          if (arrives || copy->noted_until < runtime.frame) {
+            copy->buffers = reinterpret_cast<uintptr_t>(input.vertex_buffers[0]);
+            for (const uint64_t more : {uint64_t{input.offsets[0]}, uint64_t{reinterpret_cast<uintptr_t>(input.index_buffer)}, vertex_base}) {
+              copy->buffers = (copy->buffers ^ more) * 1099511628211ull;
+            }
+            copy->noted_until = runtime.view_places.Note(*copy, arrives, runtime.frame);
+            runtime.view_meshes[geometry()] = {.key = mesh_key, .frame = runtime.frame};
+          }
+        }
         if (copy->drawn_frame == runtime.frame && known_mesh) return;  // the same object again
         copy->drawn_frame = runtime.frame;
         if (runtime.settings.debug_log) {
@@ -3013,15 +3024,9 @@ void Capture(Context& command, const SceneShader& shader) {
           world_object.read = false;
           row_texels = 0;
           ++runtime.object_report.changing;
-        } else if (!known_mesh && runtime.mesh_budget.Full()) {
+        } else if (waits) {
           ++runtime.object_report.waited;
           return;
-        }
-        // Its shadow's mesh from before the main view drew one of these: not twice there.
-        if (own_key != mesh_key) {
-          if (const auto before = runtime.objects_drawn.find(own_key); before != runtime.objects_drawn.end()) {
-            std::erase_if(before->second.list, [&](const object_places::Copy& other) { return object_places::SamePlace(other.place, world_object.place); });
-          }
         }
       }
     } else if (host.object_engine != nullptr && !own_place && runtime.settings.debug_log) {
@@ -4463,11 +4468,7 @@ inline void PlaceObjects(ID3D11DeviceContext* native) {
     runtime.objects_ended.clear();
   }
   const bool sure = !std::exchange(runtime.objects_unsure, false);
-  if (runtime.settings.casters_out_of_view) {
-    runtime.view_places.EndFrame(runtime.frame);
-  } else {
-    runtime.view_places.Clear();
-  }
+  runtime.view_places.EndFrame(runtime.frame);
   if (runtime.frame % 64 == 0) {
     std::erase_if(runtime.view_meshes, [](const auto& mesh) { return mesh.second.frame + object_places::KEPT_FRAMES < runtime.frame; });
   }
@@ -4475,7 +4476,7 @@ inline void PlaceObjects(ID3D11DeviceContext* native) {
   std::erase_if(runtime.objects_drawn, [&](auto& entry) {
     object_places::Copies& copies = entry.second;
     if (sure) {
-      runtime.object_report.moved += object_places::EndFrame(&copies, runtime.frame, runtime.objects_frame);
+      runtime.object_report.moved += object_places::EndFrame(&copies, &runtime.view_places, runtime.frame, runtime.objects_frame);
     }
     placed.clear();
     const object_places::Copy* before = nullptr;
@@ -4490,7 +4491,7 @@ inline void PlaceObjects(ID3D11DeviceContext* native) {
       }
       before = &copy;
       // A shadow's alone, where the main view draws now: Capture takes its triangles outside the view.
-      if (!object_places::InView(copy, runtime.frame) && runtime.view_places.Near(copy.place, runtime.frame)) continue;
+      if (copy.drawn_frame != runtime.frame && !object_places::InView(copy, runtime.frame) && runtime.view_places.Near(copy.place, runtime.frame)) continue;
       if (!there || copy.alone_frame == runtime.frame) continue;
       placed.push_back(copy.mesh);
       place(copy.mesh, object_places::PlaceRows(copy.place));
