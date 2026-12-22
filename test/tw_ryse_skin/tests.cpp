@@ -10,10 +10,19 @@
 //            2 cm before lit skin: at most 1 % of the light on it; another kind's or an unmarked pixel's light: none;
 //   size     the dot's spread in millimetres at 2560x1440, 3840x2160 and 1915x1077 within 3 % of 1280x720's;
 //   random   256 frames of random points averaged: within 1 % of the light of the fixed set, mean absolute, on smooth light;
-//   tilted   the spread on a surface tilted by 60 degrees within 5 % of the facing one's.
+//            no pixel infinite or not a number;
+//   width    the contrast 256 frames of random points leave in waves of 5 scatter distances of red: within 5 % of the fixed
+//            set's for each colour, kinds 0 and 1, with the shader's number of points and with 26 (the test arm);
+//   tilted   the spread on a surface tilted by 60 degrees within 5 % of the facing one's; the same with a dot of 3 x 3 pixels;
+//   warm     the most red has over blue in the dark beside a hard light edge: within 15 % of the game's, strength 0.3 and 0.6;
+//   flat and edge a second time for random points: the mean of 256 frames over the picture, over the 8 pixels beside the edge.
+// One random point a pixel can not hold flat's and edge's bars in every pixel of one frame (each point's colours weigh
+// differently; Ray Reconstruction has to clean that). Those lines stay as they were and count as failed, marked WAITS: ATN
+// decides whether the 256 frames' mean takes their place.
 // Controls: planted faults in the shader's text, each over its bar.
 // Arguments: the repository, the folder with the game's 0x<hash>.ps_5_0.cso, then optionally a folder for the pictures of a
-// made head (raw RGB float, before and after) or --time (both forms' passes on a full screen of skin at 4K).
+// made head (raw RGB float, before and after), --time (both forms' passes on a full screen of skin at 4K) or --ball (how
+// far light spreads on a ball of a head's and of a nose's size, against the game's).
 #include <windows.h>
 
 #include <DirectXPackedVector.h>
@@ -52,10 +61,17 @@ using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
 
 int failures = 0;
+int waiting = 0;  // of them
 
 void Judge(bool good, const std::string& line) {
   std::printf("%s  %s\n", good ? "ok  " : "FAIL", line.c_str());
   if (!good) ++failures;
+}
+
+// A one-frame bar of the random points (the header's WAITS).
+void JudgeOneFrame(bool good, const std::string& line) {
+  Judge(good, line + (good ? "" : "  (WAITS for ATN's answer, question 16)"));
+  if (!good) ++waiting;
 }
 
 void Need(HRESULT result, const char* what) {
@@ -86,10 +102,12 @@ constexpr std::array<Float3, 3> SCATTER = {{{0.492f, 0.471f, 0.375f}, {0.492f, 0
 constexpr std::array<Float3, 3> UNBLURRED = {{{0.03f, 0.03f, 0.08f}, {0.015f, 0.02f, 0.025f}, {0.1f, 0.1f, 0.1f}}};
 constexpr std::array<float, 3> WIDTH = {8.f, 1.f, 10.f};
 
+// The share of the light the game leaves unblurred.
+float Unblurred(int kind, float strength, int colour) { return std::min((1.f - strength) * UNBLURRED[kind][colour] * 10.f, 1.f); }
+
 // The scatter distance in metres on the surface.
 float ScatterMetres(int kind, float strength, int colour) {
-  const float unblurred = std::min((1.f - strength) * UNBLURRED[kind][colour] * 10.f, 1.f);
-  return 0.001f * SCATTER[kind][colour] * std::sqrt(1.f - unblurred) * WIDTH[kind] * ((kind == 1) ? 1.f : strength);
+  return 0.001f * SCATTER[kind][colour] * WIDTH[kind] * ((kind == 1) ? 1.f : strength);
 }
 
 struct Pixel {
@@ -355,6 +373,29 @@ Picture Draw(const Scene& scene, const Passes& passes, float skin_curve = FIXED_
   return stage.Read();
 }
 
+// The mean of 256 frames of random points.
+Picture RandomMean(const Scene& scene, const Passes& passes) {
+  constexpr uint32_t FRAMES = 256;
+  Stage stage(scene);
+  std::vector<std::array<double, 3>> sum(scene.pixels.size());
+  for (uint32_t frame = 0; frame < FRAMES; ++frame) {
+    stage.Draw(passes, RANDOM_POINTS, frame);
+    const Picture one = stage.Read();
+    for (size_t i = 0; i < sum.size(); ++i) {
+      for (size_t colour = 0; colour < 3; ++colour) sum[i][colour] += one.texels[i][colour];
+    }
+  }
+  Picture mean = {.width = scene.width, .height = scene.height, .texels = std::vector<Float4>(sum.size())};
+  for (size_t i = 0; i < sum.size(); ++i) {
+    for (size_t colour = 0; colour < 3; ++colour) mean.texels[i][colour] = static_cast<float>(sum[i][colour] / FRAMES);
+  }
+  return mean;
+}
+
+// The size of the pictures averaged over frames.
+constexpr UINT MEAN_WIDTH = 512;
+constexpr UINT MEAN_HEIGHT = 288;
+
 // The distance at which red's scatter distance covers `pixels` pixels.
 float DistanceFor(int kind, float strength, UINT height, float pixels) {
   return ScatterMetres(kind, strength, 0) / pixels * static_cast<float>(height) / (2.f * TAN_HALF_HEIGHT);
@@ -362,13 +403,14 @@ float DistanceFor(int kind, float strength, UINT height, float pixels) {
 
 float MetresPerPixel(float distance, UINT height) { return distance * 2.f * TAN_HALF_HEIGHT / static_cast<float>(height); }
 
-// One bright pixel in the middle of a skin plane, its normal turned from the camera by `degrees` toward `across`, `down`.
-Scene Dot(UINT width, UINT height, int kind, float strength, float distance, float degrees = 0.f, float across = 1.f, float down = 0.f) {
+// One bright pixel (and those within `reach` of it) in the middle of a skin plane, its normal turned from the camera by
+// `degrees` toward `across`, `down`.
+Scene Dot(UINT width, UINT height, int kind, float strength, float distance, float degrees = 0.f, float across = 1.f, float down = 0.f, int reach = 0) {
   const float turn = degrees * std::numbers::pi_v<float> / 180.f;
   const Float3 normal = {std::sin(turn) * across, std::sin(turn) * down, -std::cos(turn)};
   return MakeScene(width, height, [=](const Scene& scene, int x, int y) {
     const Float3 ray = scene.Ray(static_cast<float>(x), static_cast<float>(y));
-    const bool lit = (x == static_cast<int>(width / 2) && y == static_cast<int>(height / 2));
+    const bool lit = (std::abs(x - static_cast<int>(width / 2)) <= reach && std::abs(y - static_cast<int>(height / 2)) <= reach);
     const float value = (lit ? 1000.f : 0.f);
     return Pixel{.metres = normal[2] * distance / ((normal[0] * ray[0]) + (normal[1] * ray[1]) + (normal[2] * ray[2])),
                  .mark = MarkOf(kind, strength), .light = {value, value, value}};
@@ -444,9 +486,14 @@ float DotSpreadError(const Passes& game, const Passes& ours, int kind, float str
   return worst;
 }
 
-// Skin on the left (light `left`), beside it `right`; the least and the most of the skin's result in red.
+// Skin (`left`) and beside it, past a slanted border, `right`.
+Scene EdgeScene(UINT width, UINT height, int border, const Pixel& left, const Pixel& right) {
+  return MakeScene(width, height, [&](const Scene&, int x, int y) { return (x + (y / 3) < border) ? left : right; });
+}
+
+// The least and the most of the left skin's result, any colour.
 std::array<float, 2> LeftRange(const Passes& passes, float mode, const Pixel& left, const Pixel& right) {
-  const Scene scene = MakeScene(1280, 720, [&](const Scene&, int x, int y) { return (x + (y / 3) < 760) ? left : right; });
+  const Scene scene = EdgeScene(1280, 720, 760, left, right);
   const Picture picture = Draw(scene, passes, mode);
   std::array<float, 2> range = {1e9f, -1e9f};
   for (int y = 0; y < 720; ++y) {
@@ -512,7 +559,9 @@ CurveError AgainstExactCurve(const Passes& passes, int shape) {
       for (size_t colour = 0; colour < 3; ++colour) {
         const float t = along(x, y) / ScatterMetres(0, FULL, static_cast<int>(colour));
         if (std::abs(t) > ((shape == DISC) ? 9.f : 6.f)) continue;
-        const float error = std::abs(picture.At(x, y)[colour] - table[colour][static_cast<size_t>(std::lround(((t / REACH) + 1.f) * STEPS / 2.f))]);
+        const float blurred = table[colour][static_cast<size_t>(std::lround(((t / REACH) + 1.f) * STEPS / 2.f))];
+        const float lit = scene.pixels[(static_cast<size_t>(y) * 1280) + static_cast<size_t>(x)].light[colour];
+        const float error = std::abs(picture.At(x, y)[colour] - std::lerp(blurred, lit, Unblurred(0, FULL, static_cast<int>(colour))));
         sum[colour] += error;
         count[colour] += 1.0;
         result.most = std::max(result.most, error);
@@ -541,6 +590,69 @@ float ScreenSizeError(const Passes& passes, const std::vector<std::array<UINT, 2
 float SilhouetteLeak(const Passes& passes, float mode) {
   const float distance = DistanceFor(0, FULL, 720, 8.f);
   return LeftRange(passes, mode, {.metres = distance, .mark = MarkOf(0, FULL)}, {.metres = distance + 0.02f, .mark = MarkOf(0, FULL), .light = LIT})[1];
+}
+
+// The darkest colour's light on the left skin's 8 pixels beside the border, 256 frames of random points. `left` and `right`:
+// how far (metres) behind DistanceFor's surface, and whether `right` is skin.
+float RandomEdge(const Passes& passes, float left, float right, bool skin) {
+  constexpr int BORDER = 304;
+  const float distance = DistanceFor(0, FULL, MEAN_HEIGHT, 8.f);
+  const Picture mean = RandomMean(EdgeScene(MEAN_WIDTH, MEAN_HEIGHT, BORDER, {.metres = distance + left, .mark = MarkOf(0, FULL), .light = LIT},
+                                            {.metres = distance + right, .mark = skin ? MarkOf(0, FULL) : 0.f, .light = skin ? LIT : Float3{}}),
+                                  passes);
+  std::array<double, 3> sum = {};
+  for (int y = 0; y < static_cast<int>(MEAN_HEIGHT); ++y) {
+    for (int x = BORDER - 8 - (y / 3); x < BORDER - (y / 3); ++x) {
+      for (size_t colour = 0; colour < 3; ++colour) sum[colour] += mean.At(x, y)[colour];
+    }
+  }
+  return static_cast<float>(std::ranges::min(sum) / (8.0 * MEAN_HEIGHT));
+}
+
+// The contrast left in upright light waves of 5 d of red (40 pixels), per colour, away from the picture's sides.
+Float3 WaveContrast(const Picture& picture) {
+  std::array<double, 3> sum = {};
+  for (int y = 72; y < 216; ++y) {
+    for (int x = 96; x < 416; ++x) {
+      const double wave = std::sin(2.0 * std::numbers::pi * x / 40.0);
+      for (size_t colour = 0; colour < 3; ++colour) sum[colour] += picture.At(x, y)[colour] * wave;
+    }
+  }
+  Float3 contrast;
+  for (size_t colour = 0; colour < 3; ++colour) contrast[colour] = static_cast<float>(sum[colour] * 4.0 / (144.0 * 320.0));
+  return contrast;
+}
+
+// The worst colour's difference of that contrast, random points against the fixed set of `fixed`.
+float RandomWidthError(const Passes& fixed, const Passes& random, int kind) {
+  const Scene scene = MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int x, int) {
+    const float value = 0.5f + (0.5f * std::sin(2.f * std::numbers::pi_v<float> * static_cast<float>(x) / 40.f));
+    return Pixel{.metres = DistanceFor(kind, FULL, MEAN_HEIGHT, 8.f), .mark = MarkOf(kind, FULL), .light = {value, value, value}};
+  });
+  const Float3 reference = WaveContrast(Draw(scene, fixed));
+  const Float3 contrast = WaveContrast(RandomMean(scene, random));
+  // The curve's own: each exp(-r / a) / r leaves 1 / sqrt(1 + (2 pi a / wave)^2) of a wave.
+  Float3 exact;
+  for (int colour = 0; colour < 3; ++colour) {
+    const float phase = 2.f * std::numbers::pi_v<float> / 5.f * ScatterMetres(kind, FULL, colour) / ScatterMetres(kind, FULL, 0);
+    exact[static_cast<size_t>(colour)] = std::lerp((0.25f / std::hypot(1.f, phase)) + (0.75f / std::hypot(1.f, 3.f * phase)), 1.f, Unblurred(kind, FULL, colour));
+  }
+  std::printf("      kind %d: contrast left in waves of 5 d: random %s, fixed %s, the exact curve %s\n", kind, Text(contrast).c_str(),
+              Text(reference).c_str(), Text(exact).c_str());
+  return WorstRatio(contrast, reference);
+}
+
+// The most red has over blue in the dark beside an upright hard light edge.
+float WarmEdge(const Passes& passes, float strength) {
+  const Pixel dark = {.metres = DistanceFor(0, strength, 720, 8.f), .mark = MarkOf(0, strength)};
+  const Picture picture = Draw(MakeScene(1280, 720, [&](const Scene&, int x, int) {
+    Pixel pixel = dark;
+    if (x >= 640) pixel.light = LIT;
+    return pixel;
+  }), passes);
+  float most = 0.f;
+  for (int x = 500; x < 640; ++x) most = std::max(most, picture.At(x, 360)[0] - picture.At(x, 360)[2]);
+  return most;
 }
 
 float NotSkinEdge(const Passes& passes, float mode) {
@@ -665,6 +777,48 @@ void HeadPictures(const std::filesystem::path& folder, const Passes& game, const
   std::printf("head pictures written, %ux%u\n", SIDE, SIDE);
 }
 
+// How far light spreads on a ball of skin, root mean square over all of it the camera sees, in mm (red): one lit pixel after
+// the other, an even grid over the picture.
+float BallSpread(const Passes& passes, float mode, float radius, float strength) {
+  constexpr UINT SIDE = 360;
+  constexpr int GRID = 11;
+  const float centre = radius / (0.9f * TAN_HALF_HEIGHT);
+  const uint32_t frames = ((mode == RANDOM_POINTS) ? 16u : 1u);
+  double square = 0.0;
+  int dots = 0;
+  Scene scene = MakeScene(SIDE, SIDE, [&](const Scene& made, int x, int y) {
+    const Float3 ray = made.Ray(static_cast<float>(x), static_cast<float>(y));
+    const float a = (ray[0] * ray[0]) + (ray[1] * ray[1]) + 1.f;
+    const float root = (centre * centre) - (a * ((centre * centre) - (radius * radius)));
+    return ((root > 0.f) ? Pixel{.metres = (centre - std::sqrt(root)) / a, .mark = MarkOf(0, strength)} : Pixel{.metres = 20.f});
+  });
+  const auto place = [&](size_t i) {
+    const Float3 ray = scene.Ray(static_cast<float>(i % SIDE), static_cast<float>(i / SIDE));
+    return Float3{ray[0] * scene.pixels[i].metres, ray[1] * scene.pixels[i].metres, scene.pixels[i].metres};
+  };
+  for (int cell = 0; cell < GRID * GRID; ++cell) {
+    const auto across = static_cast<size_t>(((cell % GRID) * static_cast<int>(SIDE) + 180) / GRID);
+    const auto down = static_cast<size_t>(((cell / GRID) * static_cast<int>(SIDE) + 180) / GRID);
+    const size_t lit = (down * SIDE) + across;
+    if (scene.pixels[lit].mark == 0.f) continue;
+    ++dots;
+    scene.pixels[lit].light = {1000.f, 1000.f, 1000.f};
+    Stage stage(scene);
+    scene.pixels[lit].light = {};
+    const Float3 dot = place(lit);
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+      stage.Draw(passes, mode, frame);
+      const Picture picture = stage.Read();
+      for (size_t i = 0; i < picture.texels.size(); ++i) {
+        if (scene.pixels[i].mark == 0.f || picture.texels[i][0] == 0.f) continue;
+        const Float3 here = place(i);
+        square += picture.texels[i][0] * (std::pow(here[0] - dot[0], 2.0) + std::pow(here[1] - dot[1], 2.0) + std::pow(here[2] - dot[2], 2.0));
+      }
+    }
+  }
+  return 1000.f * static_cast<float>(std::sqrt(square / 1000.0 / (dots * frames)));
+}
+
 void TimePasses(const Passes& game, const Passes& ours) {
   // A face over the whole 4K screen, 0.25 m of it from top to bottom.
   const Scene scene = MakeScene(3840, 2160, [](const Scene&, int x, int y) {
@@ -745,6 +899,18 @@ int main(int argc, char** argv) {
     TimePasses(game, ours);
     return 0;
   }
+  if (option == "--ball") {
+    for (const auto& [name, radius] : {std::pair{"head, 85 mm", 0.085f}, std::pair{"nose, 15 mm", 0.015f}}) {
+      for (const float strength : {0.3f, 0.6f, FULL}) {
+        const float theirs = BallSpread(game, FIXED_POINTS, radius, strength);
+        const float fixed = BallSpread(ours, FIXED_POINTS, radius, strength);
+        const float random = BallSpread(ours, RANDOM_POINTS, radius, strength);
+        std::printf("ball (%s), strength %.2f, red: the game %.2f mm, fixed %.2f (x %.2f), random %.2f (x %.2f)\n", name, strength, theirs, fixed, fixed / theirs,
+                    random, random / theirs);
+      }
+    }
+    return 0;
+  }
   if (!option.empty()) {
     HeadPictures(option, game, ours);
     return 0;
@@ -752,27 +918,44 @@ int main(int argc, char** argv) {
 
   const float distance = DistanceFor(0, FULL, 720, 8.f);
 
-  for (const float mode : {FIXED_POINTS, RANDOM_POINTS}) {
-    // The factor too: a coloured, partly specular skin.
-    for (const int kind : {0, 1, 2}) {
-      const Pixel skin = {.metres = DistanceFor(kind, FULL, 720, 8.f), .mark = MarkOf(kind, FULL), .colour = {0.8f, 0.6f, 0.5f}, .specular = 0.3f, .light = {1.f, 0.7f, 0.4f}};
-      const Scene scene = MakeScene(1280, 720, [&](const Scene&, int, int) { return skin; });
-      const Picture picture = Draw(scene, ours, mode);
-      const Picture theirs = Draw(scene, game);
+  // The factor too: a coloured, partly specular skin.
+  for (const int kind : {0, 1, 2}) {
+    const auto skin = [&](UINT height) {
+      return Pixel{.metres = DistanceFor(kind, FULL, height, 8.f), .mark = MarkOf(kind, FULL), .colour = {0.8f, 0.6f, 0.5f}, .specular = 0.3f, .light = {1.f, 0.7f, 0.4f}};
+    };
+    const Pixel pixel = skin(720);
+    Float3 expected;
+    for (size_t colour = 0; colour < 3; ++colour) {
+      const float squared = pixel.colour[colour] * pixel.colour[colour] * (1.f - (pixel.specular * pixel.specular));
+      expected[colour] = pixel.light[colour] * ((kind == 1) ? squared : std::sqrt(squared));
+    }
+    const auto worst_pixel = [&](const Picture& picture) {
       float worst = 0.f;
-      float game_worst = 0.f;
-      for (size_t i = 0; i < picture.texels.size(); ++i) {
+      for (const Float4& texel : picture.texels) {
         for (size_t colour = 0; colour < 3; ++colour) {
-          const float squared = skin.colour[colour] * skin.colour[colour] * (1.f - (skin.specular * skin.specular));
-          const float expected = skin.light[colour] * ((kind == 1) ? squared : std::sqrt(squared));
-          const float error = std::abs((picture.texels[i][colour] / expected) - 1.f);
+          const float error = std::abs((texel[colour] / expected[colour]) - 1.f);
           worst = (error <= worst) ? worst : error;  // a NaN stays
-          game_worst = std::max(game_worst, std::abs((theirs.texels[i][colour] / expected) - 1.f));
         }
       }
-      Judge(worst <= 0.002f, std::format("flat: kind {}, {} points: worst {:.3f} % (the game's {:.3f} %)", kind, (mode == FIXED_POINTS) ? "fixed" : "random",
-                                         100.f * worst, 100.f * game_worst));
+      return worst;
+    };
+    const Scene scene = MakeScene(1280, 720, [&](const Scene&, int, int) { return pixel; });
+    const float fixed = worst_pixel(Draw(scene, ours));
+    Judge(fixed <= 0.002f, std::format("flat: kind {}, fixed points: worst {:.3f} % (the game's {:.3f} %)", kind, 100.f * fixed, 100.f * worst_pixel(Draw(scene, game))));
+
+    const float one_frame = worst_pixel(Draw(scene, ours, RANDOM_POINTS));
+    JudgeOneFrame(one_frame <= 0.002f, std::format("flat: kind {}, random points: worst {:.3f} %", kind, 100.f * one_frame));
+
+    const Pixel small = skin(MEAN_HEIGHT);
+    const Picture mean = RandomMean(MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int, int) { return small; }), ours);
+    std::array<double, 3> sum = {};
+    for (const Float4& texel : mean.texels) {
+      for (size_t colour = 0; colour < 3; ++colour) sum[colour] += texel[colour];
     }
+    Float3 whole;
+    for (size_t colour = 0; colour < 3; ++colour) whole[colour] = static_cast<float>(sum[colour] / static_cast<double>(mean.texels.size()));
+    const float random = WorstRatio(whole, expected);
+    Judge(random <= 0.002f, std::format("flat: kind {}, random points, the frames' and picture's mean: worst {:.3f} %", kind, 100.f * random));
   }
 
   for (const int kind : {0, 1, 2}) {
@@ -799,12 +982,19 @@ int main(int argc, char** argv) {
 
   for (const float mode : {FIXED_POINTS, RANDOM_POINTS}) {
     const char* points = (mode == FIXED_POINTS) ? "fixed" : "random";
+    const auto judge = ((mode == FIXED_POINTS) ? Judge : JudgeOneFrame);
     const float not_skin = NotSkinEdge(ours, mode);
-    Judge(not_skin >= 0.99f, std::format("edge: skin beside not-skin, {}: least {:.4f} (the game's {:.4f})", points, not_skin, NotSkinEdge(game, mode)));
+    judge(not_skin >= 0.99f, std::format("edge: skin beside not-skin, {}: least {:.4f} (the game's {:.4f})", points, not_skin, NotSkinEdge(game, mode)));
     const Pixel near_skin = {.metres = distance, .mark = MarkOf(0, FULL), .light = LIT};
     const Pixel far_skin = {.metres = distance + 0.05f, .mark = MarkOf(0, FULL), .light = LIT};
     const float step = std::min(LeftRange(ours, mode, near_skin, far_skin)[0], LeftRange(ours, mode, far_skin, near_skin)[0]);
-    Judge(step >= 0.99f, std::format("edge: 5 cm before the background, both sides, {}: least {:.4f}", points, step));
+    judge(step >= 0.99f, std::format("edge: 5 cm before the background, both sides, {}: least {:.4f}", points, step));
+    if (mode == RANDOM_POINTS) {
+      const float not_skin_mean = RandomEdge(ours, 0.f, 0.f, false);
+      Judge(not_skin_mean >= 0.99f, std::format("edge: skin beside not-skin, random, 256 frames' mean of 8 pixels: {:.4f}", not_skin_mean));
+      const float step_mean = std::min(RandomEdge(ours, 0.f, 0.05f, true), RandomEdge(ours, 0.05f, 0.f, true));
+      Judge(step_mean >= 0.99f, std::format("edge: 5 cm before the background, both sides, random, 256 frames' mean of 8 pixels: {:.4f}", step_mean));
+    }
     const float leak = SilhouetteLeak(ours, mode);
     Judge(leak <= 0.01f, std::format("edge: dark skin 2 cm before lit skin, {}: most {:.4f} (the game's {:.4f})", points, leak, SilhouetteLeak(game, mode)));
     const Pixel dark = {.metres = distance, .mark = MarkOf(0, FULL)};
@@ -826,47 +1016,56 @@ int main(int argc, char** argv) {
   }
 
   {
-    constexpr UINT WIDTH_PIXELS = 512;
-    constexpr UINT HEIGHT_PIXELS = 288;
     constexpr float WAVE = 160.f;  // pixels: 20 d of red
-    const Scene scene = MakeScene(WIDTH_PIXELS, HEIGHT_PIXELS, [&](const Scene&, int x, int y) {
+    const Scene scene = MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int x, int y) {
       const float value = 0.5f + (0.25f * std::sin(6.2831853f * static_cast<float>(x) / WAVE)) + (0.25f * std::cos(6.2831853f * static_cast<float>(y) / WAVE));
-      return Pixel{.metres = DistanceFor(0, FULL, HEIGHT_PIXELS, 8.f), .mark = MarkOf(0, FULL), .light = {value, value, value}};
+      return Pixel{.metres = DistanceFor(0, FULL, MEAN_HEIGHT, 8.f), .mark = MarkOf(0, FULL), .light = {value, value, value}};
     });
-    Stage stage(scene);
-    stage.Draw(ours, FIXED_POINTS, 0);
-    const Picture fixed = stage.Read();
-    std::vector<std::array<double, 3>> sum(fixed.texels.size());
-    double noise = 0.0;
-    for (uint32_t frame = 0; frame < 256; ++frame) {
-      stage.Draw(ours, RANDOM_POINTS, frame);
-      const Picture one = stage.Read();
-      for (size_t i = 0; i < sum.size(); ++i) {
-        for (size_t colour = 0; colour < 3; ++colour) sum[i][colour] += one.texels[i][colour];
-        noise += std::abs(one.texels[i][0] - fixed.texels[i][0]);
+    const Picture fixed = Draw(scene, ours);
+    const auto difference = [&](const Picture& picture) {
+      double sum = 0.0;
+      for (size_t i = 0; i < picture.texels.size(); ++i) {
+        for (size_t colour = 0; colour < 3; ++colour) sum += std::abs(picture.texels[i][colour] - fixed.texels[i][colour]);
+      }
+      return sum / static_cast<double>(picture.texels.size() * 3);
+    };
+    const Passes test_arm = compile({"RANDOM_POINT_COUNT = 1u", "RANDOM_POINT_COUNT = 26u"});
+    for (const auto& [name, passes] : {std::pair{"the shader's points", &ours}, std::pair{"26 points", &test_arm}}) {
+      const double error = difference(RandomMean(scene, *passes));  // not a number where one frame's pixel was none
+      Judge(error <= 0.01, std::format("random, {}: 256 frames against the fixed set: {:.3f} % of the light (one frame's noise {:.2f} %)", name, 100.0 * error,
+                                       100.0 * difference(Draw(scene, *passes, RANDOM_POINTS))));
+      for (const int kind : {0, 1}) {
+        const float width = RandomWidthError(ours, *passes, kind);
+        Judge(width <= 0.05f, std::format("width, {}: kind {}: worst {:.2f} %", name, kind, 100.f * width));
       }
     }
-    double error = 0.0;
-    for (size_t i = 0; i < sum.size(); ++i) {
-      for (size_t colour = 0; colour < 3; ++colour) error += std::abs((sum[i][colour] / 256.0) - fixed.texels[i][colour]);
-    }
-    error /= static_cast<double>(sum.size() * 3);
-    Judge(error <= 0.01, std::format("random: 256 frames against the fixed set: {:.3f} % of the light (one frame's noise {:.2f} %)", 100.0 * error,
-                                     100.0 * noise / static_cast<double>(sum.size() * 256)));
   }
 
-  {
-    const Scene facing = Dot(1280, 720, 0, FULL, distance);
-    const Float3 reference = Spread(facing, Draw(facing, ours));
-    const float half = std::sqrt(0.5f);
-    for (const auto& [name, across, down] : {std::tuple{"across", 1.f, 0.f}, std::tuple{"down", 0.f, 1.f}, std::tuple{"diagonal", half, half}}) {
-      const Scene tilted = Dot(1280, 720, 0, FULL, distance, 60.f, across, down);
-      const Float3 spread = Spread(tilted, Draw(tilted, ours));
-      const Float3 theirs = Spread(tilted, Draw(tilted, game));
-      const float worst = WorstRatio(spread, reference);
-      Judge(worst <= 0.05f, std::format("tilted {}: mean square spread {} mm2, facing {}, worst {:.2f} % (the game's {})", name, Text(spread, 1e6f),
-                                        Text(reference, 1e6f), 100.f * worst, Text(theirs, 1e6f)));
+  // How far the spread on the surface is off when it is tilted, and the line for it. `reach`: the dot's.
+  const float half = std::sqrt(0.5f);
+  const auto tilt = [&](const Passes& passes, float across, float down, int reach) {
+    const Scene facing = Dot(1280, 720, 0, FULL, distance, 0.f, 1.f, 0.f, reach);
+    const Scene tilted = Dot(1280, 720, 0, FULL, distance, 60.f, across, down, reach);
+    const Float3 reference = Spread(facing, Draw(facing, passes));
+    const Float3 spread = Spread(tilted, Draw(tilted, passes));
+    const float worst = WorstRatio(spread, reference);
+    return std::pair{worst, std::format("mean square spread {} mm2, facing {}, worst {:.2f} % (the game's {})", Text(spread, 1e6f), Text(reference, 1e6f),
+                                        100.f * worst, Text(Spread(tilted, Draw(tilted, game)), 1e6f))};
+  };
+  for (const auto& [name, across, down] : {std::tuple{"across", 1.f, 0.f}, std::tuple{"down", 0.f, 1.f}, std::tuple{"diagonal", half, half}}) {
+    for (const int reach : {0, 1}) {
+      const auto [worst, line] = tilt(ours, across, down, reach);
+      Judge(worst <= 0.05f, std::format("tilted {}, a dot of {} pixels: {}", name, (reach == 0) ? "1" : "3 x 3", line));
+      if (reach == 1) {
+        const auto wider = [&](int dot) { return 100.f * tilt(compile({"surface.metres = 0.001f *", "surface.metres = 0.001003f *"}), across, down, dot).first; };
+        std::printf("      information: every width x 1.003: 1 pixel %.2f %%, 3 x 3 pixels %.2f %%\n", wider(0), wider(1));
+      }
     }
+  }
+  for (const float strength : {0.3f, 0.6f}) {
+    const float theirs = WarmEdge(game, strength);
+    const float mine = WarmEdge(ours, strength);
+    Judge(std::abs((mine / theirs) - 1.f) <= 0.15f, std::format("warm: strength {:.1f}: red over blue {:.3f} of the light, the game's {:.3f}", strength, mine, theirs));
   }
 
   // Planted faults.
@@ -880,17 +1079,29 @@ int main(int argc, char** argv) {
     Judge(pixels > 0.03f, std::format("fault, width in pixels: {:.1f} %", 100.f * pixels));
     const float swapped = DotSpreadError(game, compile({"SKIN_SCATTER[surface.kind].rgb", "SKIN_SCATTER[surface.kind].bgr"}), 0, FULL);
     Judge(swapped > 0.05f, std::format("fault, red and blue swapped: {:.1f} %", 100.f * swapped));
-    const float added = DotSpreadError(game, compile({"  // The game's factor:",
-                                                      "  light = lerp(light, _tex4.Load(int3(surface.pixel, 0)).rgb, min(1.f, (1.f - SkinStrength(_tex2.Load(int3("
-                                                      "surface.pixel, 0)).w)) * SKIN_UNBLURRED[surface.kind] * 10.f));\n  // The game's factor:"}), 0, 0.3f);
-    Judge(added > 0.05f, std::format("fault, the unblurred share added again: {:.1f} %", 100.f * added));
-    constexpr std::string_view GAP = "taken.depth_gap = 1000.f * (SkinDepth(taken.pixel) - plane_depth);";
-    const float crossing = SilhouetteLeak(compile({GAP, "taken.depth_gap = 0.f;"}), FIXED_POINTS);
-    Judge(crossing > 0.01f, std::format("fault, the depth between surfaces not counted: {:.3f} of the light crosses", crossing));
-    const float scaled = SilhouetteLeak(compile({GAP, "taken.depth_gap = (SkinDepth(taken.pixel) - plane_depth) / surface.metres;"}), FIXED_POINTS);
-    std::printf("      information: the depth counted as wide as the blur (the real distance): %.3f of the light crosses 2 cm\n", scaled);
+    constexpr std::string_view SCATTER_LINE = "surface.scatter = SKIN_SCATTER[surface.kind].rgb;";
+    const float twice = DotSpreadError(game, compile({SCATTER_LINE, "surface.scatter = SKIN_SCATTER[surface.kind].rgb * sqrt(1.f - surface.unblurred);"}), 0, 0.3f);
+    Judge(twice > 0.05f, std::format("fault, the unblurred share counted twice: {:.1f} %", 100.f * twice));
+    const float cool = WarmEdge(compile({"  light = lerp(light, own_light, surface.unblurred);\n", ""}), 0.6f) / WarmEdge(game, 0.6f);
+    Judge(cool < 0.85f, std::format("fault, the unblurred share not given back: the warm edge x {:.2f}", cool));
+    const float turned = tilt(compile({"-normal.y);\n", "normal.y);\n"}), half, half, 1).first;
+    Judge(turned > 0.05f, std::format("fault, the disc's second axis off the surface: {:.1f} % on the diagonal", 100.f * turned));
+    const Passes no_limit = compile({"  taken.counts = taken.counts && abs(gap) < SKIN_SAME_SURFACE;\n", ""});
+    for (const float mode : {FIXED_POINTS, RANDOM_POINTS}) {
+      const float crossing = SilhouetteLeak(no_limit, mode);
+      Judge(crossing > 0.01f, std::format("fault, no limit between surfaces, {}: {:.3f} of the light crosses 2 cm", (mode == FIXED_POINTS) ? "fixed" : "random", crossing));
+    }
+    constexpr std::string_view OVER_COUNT = "light = (light + max(0.f, full_weights - weights) * own_light) / float(RANDOM_POINT_COUNT);";
+    const float one_width = RandomWidthError(ours, compile({OVER_COUNT, "light = (weights > 0.f) ? light / weights : own_light;"}), 0);
+    Judge(one_width > 0.05f, std::format("fault, one random point over its own weight: {:.1f} %", 100.f * one_width));
+    const float dropped = RandomEdge(compile({OVER_COUNT, "light /= float(RANDOM_POINT_COUNT);"}), 0.f, 0.f, false);
+    Judge(dropped < 0.99f, std::format("fault, what the random points miss dropped (NVIDIA's sample): {:.4f} beside not-skin", dropped));
   }
 
-  std::printf(failures == 0 ? "ryse_skin: all passed, peak %.2f GB\n" : "ryse_skin: FAILED, peak %.2f GB\n", tw_test::PrivateGb(true));
+  if (failures == 0) {
+    std::printf("ryse_skin: all passed, peak %.2f GB\n", tw_test::PrivateGb(true));
+  } else {
+    std::printf("ryse_skin: %d FAILED, %d of them wait for ATN's answer, peak %.2f GB\n", failures, waiting, tw_test::PrivateGb(true));
+  }
   return (failures == 0) ? 0 : 1;
 }

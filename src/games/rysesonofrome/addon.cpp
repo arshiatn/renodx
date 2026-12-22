@@ -285,6 +285,7 @@ std::atomic_bool rays_ambient_applied = false;
 // amount out (the AO method 2). The setting with the classic SSAO instead (ps 0x4FB1027A) keeps the darker of the two.
 bool ssdo_drawn = false;
 float specular_anti_aliasing = 0.f;  // specular_aa.hpp
+float softer_skin_light = 0.f;       // skin00, skin01
 constexpr uint32_t RAYS_TINT = 0x6BE0D8;
 
 // Path-Traced Ambient: with path tracing on the Light Bounce (its paths bring the sky), in place of the ray-traced AO too.
@@ -373,6 +374,8 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xCC6DF78E),  // post03 (grain, lens flares)
       CustomShaderEntry(0xCD8548F6),  // upscale00 (native upscaling)
       CustomShaderEntry(0x799A5EB8),  // mb00 (motion blur velocity pack)
+      CustomShaderEntry(0xEDDDA22B),  // skin00 (skin blur across; Softer Skin Light)
+      CustomShaderEntry(0xAF8CB4F0),  // skin01 (skin blur down, onto the picture; Softer Skin Light)
       CustomShaderEntry(0x910E0E0C),  // dof00 (depth of field composite)
       CustomShaderEntry(0x4DFAE399),  // shafts00 (sun shafts mask)
       CustomShaderEntry(0xF1FCED4E),  // shafts01 (sun shafts radial blur)
@@ -408,6 +411,10 @@ void BuildRuntimeData() {
   // execution highlights on enemies: highlight_shaders.
   const auto keep_shader = [](reshade::api::command_list*) { return false; };
   const auto draw_hud = [](reshade::api::command_list*) { return !hud_hidden; };
+  // Softer Skin Light off: the game's own two passes. Set at each present, so both passes of a frame agree.
+  for (const uint32_t skin_blur : {0xEDDDA22Bu, 0xAF8CB4F0u}) {
+    custom_shaders[skin_blur].on_replace = [](reshade::api::command_list*) { return shader_injection.skin_curve != 0.f; };
+  }
   custom_shaders[0x96675B77] = {.crc32 = 0x96675B77, .on_replace = keep_shader, .on_draw = draw_hud};
   // The one-frame trace: its PER_BATCH (the PsychoV35 fit's constants).
   for (const uint32_t tonemap : {0xB9B672AAu, 0xC3970136u}) {
@@ -929,6 +936,18 @@ void BuildRuntimeData() {
              IsHDRMode, IsAdvancedSettings),
       slider("depth_of_field", &shader_injection.depth_of_field, "Depth of Field", "Extra",
              "Depth of field blur multiplier. 0 = off.", IsHDRMode, IsAdvancedSettings),
+      // skin00, skin01: a look of ours, off.
+      new renodx::utils::settings::Setting{
+          .key = "skin_curve",
+          .binding = &softer_skin_light,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Softer Skin Light (Experimental)",
+          .section = "Extra",
+          .tooltip = "Light sinks into skin: sharper pores, a soft warm edge where shadow begins.\n"
+                     "Off: the game's own blur.",
+          .labels = {"Off", "On"},
+      },
       new renodx::utils::settings::Setting{
           .key = "video_highlights",
           .binding = &shader_injection.video_highlights,
@@ -1791,6 +1810,13 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   }
   // The game's motion blur keeps its range while the upscaler's motion goes farther (graphics.hpp's renderer_pins).
   shader_injection.motion_blur_range = rysesonofrome::graphics::motion_blur_range.load(std::memory_order_relaxed);
+  // Softer Skin Light: random points only while Ray Reconstruction cleans their noise (what its last evaluation did, not the
+  // request).
+  if (softer_skin_light == 0.f) {
+    shader_injection.skin_curve = 0.f;
+  } else {
+    shader_injection.skin_curve = (twattila::dlaa_bridge::bridge.reconstructing ? 2.f : 1.f);
+  }
   // The Light Bounce in place of the game's indirect light (graphics.hpp's r_SSII row) while it runs.
   rysesonofrome::graphics::own_light_bounce.store(shader_injection.light_bounce > 0.f, std::memory_order_relaxed);
   // What the helper serves this frame (graphics.hpp adds the upscaler and frame generation): the ray tracing, its guides

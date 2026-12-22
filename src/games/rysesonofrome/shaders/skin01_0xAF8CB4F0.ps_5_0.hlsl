@@ -1,13 +1,16 @@
 // Ryse: Son of Rome skin blur, pass 2 of 2 (0xAF8CB4F0: 13 taps down over pass 1's 13 across, one bell curve a colour, a
 // share of the unblurred light back, times the skin's colour; the draw adds it to the picture). Here (Softer Skin Light on;
-// off: the game's own shader, addon.cpp): Burley's curve over the light, as wide per colour as the game's (skin_curve.hlsli).
+// off: the game's own shader, addon.cpp): Burley's curve over the light, as wide per colour as the game's, and the same share
+// of the unblurred light back (skin_curve.hlsli).
 #include "./skin_curve.hlsli"
 
 Texture2D<float4> _tex3 : register(t3);  // specular (y)
 Texture2D<float4> _tex4 : register(t4);  // the light before the blur, 0 off the skin
 
-// As many light reads as the game's two passes.
+// The fixed set: as many light reads as the game's two passes (skin00's bell apart).
 static const uint POINT_COUNT = 26u;
+// Random points a pixel and frame: the default of NVIDIA's sample (RTXCR, PathtracerUi.h:213). Test arm: 26.
+static const uint RANDOM_POINT_COUNT = 1u;
 // The fixed set's points come from a curve this much wider than the widest colour's. [OURS: from the curve itself the
 // outermost point alone carries 4 % of the light; here 1 %.]
 static const float FIXED_SPREAD = 1.5f;
@@ -15,9 +18,10 @@ static const float FIXED_SPREAD = 1.5f;
 // light's mean square distance stays).
 static const float BELL_FROM = 1.25f;
 
-// R(r) x 8 pi r (finite at 0) for each colour's scatter distance.
+// R(r) x 8 pi r (finite at 0) for each colour's scatter distance; exp(-r / d) is the cube of exp(-r / 3d).
 float3 Curve(float radius, float3 scatter) {
-  return (exp(-radius / scatter) + exp(-radius / (3.f * scatter))) / scatter;
+  float3 tail = exp(-radius / (3.f * scatter));
+  return (tail * tail * tail + tail) / scatter;
 }
 
 // The radius, in scatter distances, past which `share` (0 excluded, to 1) of the curve's light falls: with y = exp(-r / 3d)
@@ -63,21 +67,26 @@ void main(
   if (surface.kind == SKIN_NONE) discard;
   float3 scatter = surface.scatter;
 
+  float3 own_light = _tex4.Load(int3(surface.pixel, 0)).rgb;
   float3 light = 0.f;
   float3 weights = 0.f;
+  float3 full_weights = 0.f;  // the random points', had each found this skin on the disc
   [loop]
-  for (uint i = 0u; i < POINT_COUNT; ++i) {
+  for (uint i = 0u; i < (SKIN_RANDOM_POINTS ? RANDOM_POINT_COUNT : POINT_COUNT); ++i) {
     float2 offset;
     float radius;
     float density;  // x 8 pi radius, as Curve
     bool read_bell = false;
     if (SKIN_RANDOM_POINTS) {
-      // The colour whose curve gives the radius at random, the density the mean of the three.
-      float3 random = Random(uint3(surface.pixel, uint(SI.ssao_frame) * POINT_COUNT + i));
-      radius = CurveRadius(1.f - random.x) * scatter[uint(random.z * 3.f)];
+      // The colour whose curve gives the radius at random, the density the mean of the three. The radius held off the
+      // curve's ends, where log rounds to 0 or infinity (3e-5 of the light lies past 30 d).
+      float3 random = Random(uint3(surface.pixel, uint(SI.ssao_frame) * RANDOM_POINT_COUNT + i));
+      radius = clamp(CurveRadius(1.f - random.x), 0.001f, 30.f) * scatter[uint(random.z * 3.f)];
       sincos(6.28318531f * random.y, offset.y, offset.x);
       offset *= radius;
-      density = dot(Curve(radius, scatter), 1.f / 3.f);
+      float3 curve = Curve(radius, scatter);
+      density = dot(curve, 1.f / 3.f);
+      full_weights += curve / density;
     } else {
       offset = FIXED_POINTS[i].xy * surface.widest;
       radius = FIXED_POINTS[i].z * surface.widest;
@@ -99,7 +108,15 @@ void main(
     light += weight * (read_bell ? _tex0.Load(int3(taken.pixel, 0)).rgb : _tex4.Load(int3(taken.pixel, 0)).rgb);
     weights += weight;
   }
-  light = (weights > 0.f) ? light / weights : _tex4.Load(int3(surface.pixel, 0)).rgb;
+  if (SKIN_RANDOM_POINTS) {
+    // Over the number of points, as NVIDIA's sample (RTXCR, subsurface.hlsli:401): over the sum of the weights one point would
+    // give every colour the same light, from any depth. [OURS: what a point does not bring (not this skin, or another
+    // surface) stays this pixel's own light; NVIDIA's sample drops it, which darkens the skin beside eyes and hair.]
+    light = (light + max(0.f, full_weights - weights) * own_light) / float(RANDOM_POINT_COUNT);
+  } else {
+    light = (weights > 0.f) ? light / weights : own_light;
+  }
+  light = lerp(light, own_light, surface.unblurred);
 
   // The game's factor: the colour squared, less what the specular takes; the lighting multiplied its root in already, but
   // for kind 1.

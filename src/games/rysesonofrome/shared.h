@@ -106,6 +106,9 @@ struct ShaderInjectData {
   // Appended (mb00): the game's range in metres of the objects' own motion blur while graphics.hpp raises
   // r_MotionBlurMaxViewDist for the upscalers; 0: not raised.
   float motion_blur_range;
+  // Softer Skin Light (appended; skin00, skin01; addon.cpp sets it at each present): 0 the game's skin blur, 1 Burley's curve with one
+  // fixed set of points, 2 with random points (Ray Reconstruction cleans them).
+  float skin_curve;
 };
 
 #define SI  shader_injection

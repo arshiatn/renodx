@@ -36,6 +36,10 @@ static const float SKIN_BELL_WIDTH = 0.8f;
 static const uint SKIN_BELL_POINTS = 16u;
 static const float SKIN_BELL_MEAN_SQUARE = 1.957f;
 
+// How far before or behind the disc a point's surface may lie to be the same skin, in metres. [OURS: NVIDIA's sample asks for
+// the same instance and geometry (RTXCR, subsurface.hlsli:345), which the game's buffers do not name. Without a limit dark
+// skin 2 cm before lit skin takes 7.5 % of its light (test/tw_ryse_skin), an arm before a chest glows.]
+static const float SKIN_SAME_SURFACE = 0.005f;
 // The least cosine between surface and view, as the game's.
 static const float SKIN_LEAST_FACING = 0.300000012f;
 // Per kind. Scatter distance (d) of red, green and blue in the game's "mm". [OURS: the game has none; from the mean square
@@ -45,8 +49,8 @@ static const float4 SKIN_SCATTER[3] = {
   float4(0.492f, 0.375f, 0.343f, 1.f),
   float4(0.331f, 0.331f, 0.331f, 10.f),
 };
-// The game's share of unblurred light at strength 0, over 10. Burley's curve has its own sharp middle, so the share makes
-// the curve narrower (the same mean square spread) and is not added again.
+// The game's share of unblurred light at strength 0, over 10, given back as the game does: it is most of its warm edge (more
+// of the blue stays, the red spreads).
 static const float3 SKIN_UNBLURRED[3] = {
   float3(0.0299999993f, 0.0299999993f, 0.0799999982f),
   float3(0.0149999997f, 0.0199999996f, 0.0250000004f),
@@ -95,6 +99,7 @@ struct SkinSurface {
   float3 bitangent;
   float3 scatter;  // the colours' scatter distances, in "mm"
   float widest;
+  float3 unblurred;  // the share of the light the game leaves where it is
   float metres;  // of one "mm" along the surface
 };
 
@@ -125,8 +130,8 @@ SkinSurface ReadSkinSurface(float2 uv) {
     surface.tangent = float3(1.f - normal.x * normal.x * slope, -normal.x * normal.y * slope, normal.x);
     surface.bitangent = float3(-surface.tangent.y, normal.y * normal.y * slope - 1.f, -normal.y);
 
-    float3 unblurred = min(1.f, (1.f - strength) * SKIN_UNBLURRED[surface.kind] * 10.f);
-    surface.scatter = SKIN_SCATTER[surface.kind].rgb * sqrt(1.f - unblurred);
+    surface.unblurred = min(1.f, (1.f - strength) * SKIN_UNBLURRED[surface.kind] * 10.f);
+    surface.scatter = SKIN_SCATTER[surface.kind].rgb;
     surface.widest = max(surface.scatter.r, max(surface.scatter.g, surface.scatter.b));
     // The game's "mm" to metres; its projection scale over the view ray's (1 where they are the same camera's).
     surface.metres = 0.001f * SKIN_SCATTER[surface.kind].w * ((surface.kind == 1u) ? 1.f : strength)
@@ -138,14 +143,13 @@ SkinSurface ReadSkinSurface(float2 uv) {
 struct SkinPoint {
   int2 pixel;
   bool counts;
-  float depth_gap;  // between the surface there and the disc's plane, in real mm
+  float depth_gap;  // between the surface there and the disc's plane, in "mm"
 };
 
 // The point `offset` ("mm") from the middle of the disc on the surface, taken to the screen. Counts: only the same kind of
-// skin (eyes, hair and cloth hold no such light, 0: dark edges). NVIDIA's sample: only the same instance and geometry, which
-// the game's buffers do not name.
-// depth_gap in real mm. [OURS: the game widens the blur along the surface (SKIN_SCATTER's w) but not in depth, so light
-// does not cross from an arm to the chest behind it; NVIDIA's sample has the instance test for that.]
+// skin (eyes, hair and cloth hold no such light, 0: dark edges) and the same surface (SKIN_SAME_SURFACE).
+// depth_gap has the offset's unit: the curve takes the distance through both (Golubev, "Efficient Screen-Space Subsurface
+// Scattering Using Burley's Normalized Diffusion in Real-Time", SIGGRAPH 2018).
 SkinPoint TakeSkinPoint(SkinSurface surface, float2 offset) {
   offset *= surface.metres;
   float3 disc_point = surface.position + offset.x * surface.tangent + offset.y * surface.bitangent;
@@ -155,7 +159,9 @@ SkinPoint TakeSkinPoint(SkinSurface surface, float2 offset) {
   taken.counts = all(taken.pixel >= 0) && all(taken.pixel < int2(surface.size))
                  && SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind;
   float plane_depth = dot(surface.normal, surface.position) / dot(surface.normal, SkinPixelRay(taken.pixel, surface.size));
-  taken.depth_gap = 1000.f * (SkinDepth(taken.pixel) - plane_depth);
+  float gap = SkinDepth(taken.pixel) - plane_depth;
+  taken.counts = taken.counts && abs(gap) < SKIN_SAME_SURFACE;
+  taken.depth_gap = gap / surface.metres;
   return taken;
 }
 
