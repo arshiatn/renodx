@@ -585,6 +585,7 @@ struct Case {
   bool one_unit_moves = false;         // while the others stand: a halt, not a pause
   float late = 0.f;                    // the share whose movement the plugin has not written yet
   bool two_parts = false;              // the test frame is looked up in two parts
+  uint32_t seed = 2397;
   bool horses = false;                 // a second part at the soldier's place, a little turned, in another pose
   bool twice = false;                  // every instance drawn twice
   bool campaign = false;
@@ -643,7 +644,7 @@ void FillPages(Machine* machine, uint32_t parity, uint32_t rows, float time) {
 // Plays the case up to its test frame's hand-over. The random numbers are the case's own, so its planted faults see the
 // same soldiers.
 void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Play* play) {
-  std::mt19937 random(2397);
+  std::mt19937 random(test.seed);
   std::uniform_real_distribution<float> uniform(0.f, 1.f);
   std::normal_distribution<float> spread(0.f, 0.05f);
   const auto soldiers = static_cast<uint32_t>(battle.places.size());
@@ -910,7 +911,7 @@ enum Fault {
 const std::array<std::pair<const char*, std::vector<Change>>, FAULTS> PLANTED = {{
     {"", {}},
     {"no prediction", {{"const float3 ahead = place + SoldierVelocity(state) * soldier_time_step;", "const float3 ahead = place;"}}},
-    {"the furthest", {{"if (nearest == 0u || apart < from) {", "if (nearest == 0u || apart > from) {"}, {"within = min(reach, apart + tie);", ""}}},
+    {"the furthest", {{"          if (nearest == 0u || apart < from) {", "if (nearest == 0u || apart > from) {"}, {"within = min(reach, apart + tie);", ""}}},
     {"the same mesh only", {{"Ask(PAST_ANY, id, rows, block);", "soldier_asks[id * 2u] = 0u;"}}},
     {"new goes on by place", {{"    Count(COUNT_NEW);\n", "    Count(COUNT_UNNAMED); soldier_pasts[id * 2u] = SOLDIER_OPEN; soldier_pasts[id * 2u + 1u] = SOLDIER_OPEN; return;\n"}}},
     {"no claims", {{"bool wins = taker == id;", "bool wins = true;"}}},
@@ -1042,13 +1043,16 @@ int PlayBars(const Battle& scene, const std::vector<Battle>& recorded) {
   }
 
   const Case two_parts = with(fresh, ", looked up in two parts", [](Case* to) { to->two_parts = true; });
-  bars.Row("B-ONE", tight, two_parts, few_new);
-  bars.Row("B-ONE", scene, two_parts, few_new);
+  // One taker a record, whatever part he is in. Who is found by place is only printed: the first part can not know that a
+  // record's own soldier is still to come.
+  const auto one_taker = [](const Score& score) { return score.shared == 0 && score.counts[COUNT_CUT] == 0; };
+  bars.Row("B-ONE", tight, two_parts, one_taker);
+  bars.Row("B-ONE", scene, two_parts, one_taker);
   bars.Row("B-ONE", scene, with(numbered(fresh), ", one mesh new, two parts", [](Case* to) {
     to->change = Case::ONE_PART;
     to->two_parts = true;
   }), AllOwn);
-  bars.Row("B-ONE", tight, two_parts, few_new, SECOND_PART_CLEARS);
+  bars.Row("B-ONE", tight, two_parts, one_taker, SECOND_PART_CLEARS);
 
   const Battle larger = Larger(scene, 300000);
   bars.Row("B-ALL", scene, run, [&](const Score& score) { return Within(99.9, 0.32)(score) && std::accumulate(score.drawn.begin(), score.drawn.end(), 0u) == 173725; });
@@ -1071,8 +1075,18 @@ int PlayBars(const Battle& scene, const std::vector<Battle>& recorded) {
   bars.Row("rows", tight, with(charge, ", a camera cut", [](Case* to) { to->cut = true; }), [](const Score& score) { return score.known[0] == 0; });
   bars.Row("rows", tight, with(charge, ", the first frame", [](Case* to) { to->first = true; }), [](const Score& score) { return score.known[0] == 0; });
   bars.Row("rows", tight, with(numbered(charge), ", no table the frame before", [](Case* to) { to->gap = true; }),
-           [](const Score& score) { return Within(99.9, 0.5)(score) && score.counts[COUNT_SPRITE] < score.drawn[0] / 100; });
-  bars.Row("rows", tight, charge, Within(99.9, 0.5), SHORT_REACH);
+           [](const Score& score) { return Within(100., 0.)(score) && score.counts[COUNT_SPRITE] == score.drawn[0]; });
+  const Case slower = with(charge, ", 12 to 10 m/s in one frame", [](Case* to) {
+    to->speed_before = 12.f;
+    to->speed = 10.f;
+  });
+  bars.Row("rows", tight, slower, Within(99.9, 0.5));
+  bars.Row("rows", tight, slower, Within(99.9, 0.5), SHORT_REACH);
+
+  // B-NEW's by place again with other soldiers new: its 2 % are 5 or 6 of them on the smallest battle.
+  for (uint32_t seed = 1; seed <= 6; ++seed) {
+    bars.Print(tight, with(fresh, ", other new ones", [=](Case* to) { to->seed = seed; }));
+  }
 
   // What the search by place can not do, told and not judged (the check's S2).
   for (const Battle& battle : recorded) {

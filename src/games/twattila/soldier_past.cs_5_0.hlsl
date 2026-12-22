@@ -75,8 +75,9 @@ bool SameBits(uint4 a[3], uint4 b[3])
   return all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]);
 }
 
-// The average of a bone row's first bones, moved by the instance's rows: Remix's pose (centre, axes), a row each. Its
-// centre is the origin's, not the box's: a record has no box.
+// The average of a bone row's first bones, turned by the instance's rows: Remix's pose (centre, axes), a row each. Its
+// centre is the origin's, not the box's (a record has no box), and counts from the instance's place: a record is
+// compared where it is looked for, not where it stood.
 void ReadPose(uint4 rows[3], uint4 block, uint bone_base, out float4 pose[3])
 {
   const uint width = block.w >> 8;
@@ -88,7 +89,7 @@ void ReadPose(uint4 rows[3], uint4 block, uint bone_base, out float4 pose[3])
   }
   for (uint row = 0u; row < 3u; ++row) {
     const float4 world = asfloat(rows[row]);
-    pose[row] = world.x * bones[0] + world.y * bones[1] + world.z * bones[2] + float4(0.f, 0.f, 0.f, world.w);
+    pose[row] = world.x * bones[0] + world.y * bones[1] + world.z * bones[2];
   }
 }
 
@@ -115,8 +116,14 @@ bool RanksBefore(float2 rank, uint record, float2 other, uint other_record)
   return record < other_record;
 }
 
+uint PastBones(uint record)
+{
+  return SoldierBones(soldier_past_blocks[record / SOLDIER_BLOCK], soldier_past_records[record * 4u + 3u].x);
+}
+
 // The record + 1 nearest to the instance for one step (0: none), and how far it was from where it was looked for. Of
-// those within MOTION_TIE of the nearest the nearest pose wins (Remix :275-281); a second walk, only where there are any.
+// those within MOTION_TIE of the nearest the nearest pose wins (Remix :275-281); a second walk, only where their bone
+// rows differ.
 uint NearestRecord(uint step, uint id, uint4 rows[3], uint4 block, out float from)
 {
   const float scale = PlacementScale(soldier_campaign);
@@ -162,13 +169,17 @@ uint NearestRecord(uint step, uint id, uint4 rows[3], uint4 block, out float fro
         if (step != PAST_ANY && any(soldier_past_blocks[record / SOLDIER_BLOCK].xy != block.xy)) continue;
         [branch]
         if (walk == 0u) {
+          // The parts of one soldier share his bone row: between them there is no nearer pose, the first record goes.
+          const bool close = nearest != 0u && abs(from - apart) < tie;
+          const bool other_pose = close && PastBones(record) != PastBones(nearest - 1u);
           if (nearest == 0u || apart < from) {
-            ties = nearest != 0u && from - apart < tie;
+            ties = close && (ties || other_pose);
             nearest = record + 1u;
             from = apart;
             within = min(reach, apart + tie);
           } else {
-            ties = true;
+            ties = ties || other_pose;
+            nearest = (apart == from) ? min(nearest, record + 1u) : nearest;
           }
         } else {
           const float2 rank = PoseRank(record, pose);
@@ -190,8 +201,8 @@ uint NearestRecord(uint step, uint id, uint4 rows[3], uint4 block, out float fro
 }
 
 // An instance's answer, and its record's state for the next frame: the velocity, kept where the time stood and, until the
-// whole frame is known (SoldierVelocity), where the soldier did; and his number, its past record's where the table does not
-// name him (a frame without a table).
+// whole frame is known (SoldierVelocity), where the soldier did; and his number, only where the table names him: one found
+// by place may be another, and by number none may be wrong.
 void Answer(uint id, uint2 past, uint4 rows[3], uint who)
 {
   float3 velocity = 0.f;
@@ -217,7 +228,6 @@ void Answer(uint id, uint2 past, uint4 rows[3], uint who)
           velocity = (SoldierPlace(rows) - SoldierPlace(past_rows)) / soldier_time_step;
         }
       }
-      who = (who != 0u) ? who : (state.w & ~SOLDIER_STOOD);
     }
   }
   soldier_pasts[id * 2u] = past.x;
