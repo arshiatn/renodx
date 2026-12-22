@@ -1186,6 +1186,9 @@ int main(int argc, char** argv) {
   for (const auto& listed : SHADOWLESS_TWINS) shadowless_listed.insert({listed.game, listed.hash});
   // Judged by test/tw_warhammer3_shaders part 8 (SunDraw::shadowless_clouds, shadowless_reads: not in this test's Patch calls).
   for (const uint32_t hash : {0x76A707E5u, 0xF9F8CE80u}) shadowless_listed.insert({"twwarhammer3", hash});
+  // Judged by test/tw_warhammer_shaders part 39 (Warhammer II's with their shadowless_reads).
+  for (const uint32_t hash : {0x2B3F8DC8u, 0x9547FB5Eu, 0x1CE77E85u, 0xC65915B6u, 0xDA9B8767u, 0x0C2B2229u, 0x8647AA2Au}) shadowless_listed.insert({"twwarhammer", hash});
+  for (const uint32_t hash : {0xE091B8C4u, 0xF2484739u, 0x1579598Fu, 0xB699C6F8u, 0xEDADD458u, 0x290BE032u, 0xDEEF87D5u}) shadowless_listed.insert({"twwarhammer2", hash});
   const bool shadowless_ok = shadowless_seen == shadowless_listed;
   failures += shadowless_ok ? 0 : 1;
   std::printf("G2: %zu rows with shadowless whose Patch is now not empty (-Base's empty), of %zu listed: %s\n", shadowless_seen.size(),

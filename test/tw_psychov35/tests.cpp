@@ -19,8 +19,7 @@
 //    at burn 0.3, this tree alone), an exposure ramp of 64 colours, 2^-8 to 2^12 of the
 //    game's white, at 203 / 1000 and 203 / 400 nits and SDR output, every V35 slider at its ends: finite; BT.2020 within Peak
 //    (SDR: BT.709 within 1) with Gamut Compression 1, luminance within Peak always (Gamut Compression 0: within 1%);
-//    grey's ramp never darker as it rises. WH2's tone-mapping copy at b4: untagged (the game's buffer) Musa's own,
-//    tagged the burn's response.
+//    grey's ramp never darker as it rises. 3b: Warhammer II's bars at every burn (TestWh2Toe).
 // 4. Report: PsychoV35's hue (OkLab) against the game's own SDR picture (the same chain in its SDR mode) where SDR
 //    reaches its clip, for fire, sky blue and 48 hues, Hue Clip 0 to 1 (sky to 2): what the default comes from. Rome II's
 //    own chain too (t00 EE1DA45C -> t01 850AEE44, Rendering Mode 3: its SDR curve is on xyY luminance, then each channel
@@ -46,7 +45,7 @@
 //    SDR gives their authored colour, Extended the same; the other modes' shift printed.
 // 7. Gamma Correction in every mode (Rome II, Warhammer I / II / III, Troy, Pharaoh: twattila/frame_gamma.hlsli) on each
 //    one's hdr_to_screen t01 (WH3: t00) against 242d6101's: off and Rendering Mode SDR the same picture, on the 2.2
-//    display's decode within Peak (TestGammaCorrection). WH3 at the game's gamma 2.0.
+//    display's decode within Peak (TestGammaCorrection). WH3 at the game's gamma 2.0. 7c: WH1's colour table (TestWh1ColourTable).
 // 8. Report: PsychoV35's toe against Vanilla below white (Attila, Thrones of Britannia, Rome II, Warhammer I / II / III):
 //    Recommended against Rendering Mode SDR, grey in shadows and mid tones and colour at equal lightness (ReportToe).
 //    8b: Warhammer III's bars at every burn (TestWh3Toe). Both run with --report too, and 1c (TestWh3GamutBlend): Warhammer
@@ -209,13 +208,13 @@ static ComPtr<ID3D11ShaderResourceView> Texture2D(UINT width, UINT height, const
 }
 
 // The LUTs' identity for the game's addressing (a coordinate of 0 - 1 straight into SampleLevel): texel i holds
-// (i + 0.5) / size, so a sample at c returns c (clamped within half a texel of the ends).
-static ComPtr<ID3D11ShaderResourceView> IdentityLut3D(UINT size) {
+// (i + 0.5) / size, so a sample at c returns c (clamped within half a texel of the ends); `power`: a grade c^power.
+static ComPtr<ID3D11ShaderResourceView> IdentityLut3D(UINT size, float power = 1.f) {
   std::vector<Float4> texels;
   for (UINT z = 0; z < size; ++z) {
     for (UINT y = 0; y < size; ++y) {
       for (UINT x = 0; x < size; ++x) {
-        texels.push_back({(x + 0.5f) / size, (y + 0.5f) / size, (z + 0.5f) / size, 1.f});
+        texels.push_back({std::pow((x + 0.5f) / size, power), std::pow((y + 0.5f) / size, power), std::pow((z + 0.5f) / size, power), 1.f});
       }
     }
   }
@@ -1273,25 +1272,23 @@ static std::vector<Float3> RunWh3(const Chain& chain, const std::vector<Float4>&
   return linear;
 }
 
-// Warhammer's or Warhammer II's t00 (`first`: Wh1ToneMapper / Wh2ToneMapper) -> its t01 (part 7's bindings, plus `b4`:
-// WH2's tone-mapping copy), t01's raw output.
+// Warhammer's or Warhammer II's t00 (`first`: Wh1ToneMapper / Wh2ToneMapper) -> its t01 (part 7's bindings), t01's raw output.
 template <typename T>
 static std::vector<Float4> DrawWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, Bindings first,
-                                         const T& si, const std::map<std::string, Words>& b4 = {}) {
+                                         const T& si) {
   first.injection = Bytes(si);
   Bindings second = GammaBindings(Draw(tone_mapper, first));
   second.injection = Bytes(si);
-  second.words.insert(b4.begin(), b4.end());
   return Draw(hdr_to_screen, second);
 }
 
 // DrawWarhammer decoded as RunAttila's.
 template <typename T>
 static std::vector<Float3> RunWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, const Bindings& first,
-                                        const T& si, const std::map<std::string, Words>& b4 = {}) {
+                                        const T& si) {
   const float frame_gamma = FrameGamma(si.gamma_correction);
   std::vector<Float3> linear;
-  for (const auto& o : DrawWarhammer(tone_mapper, hdr_to_screen, first, si, b4)) {
+  for (const auto& o : DrawWarhammer(tone_mapper, hdr_to_screen, first, si)) {
     linear.push_back(Decode(o, frame_gamma));
   }
   return linear;
@@ -1541,26 +1538,72 @@ static void TestPsychoV35(const Chain& chain) {
     }
   }
   CHECK(failures_in_ramp == 0);
+}
 
-  // WH2's tone-mapping copy at b4 (addon.cpp ToneMappingCopy) at burn 0.1: a b4 of the game's (the battle fog's density
-  // and height at c0, no tag) gives Musa's own bit for bit; the tagged copy gives the burn's response.
-  const Bindings wh2_scene = Wh2ToneMapper(Scene(columns, -8.f, 20.f / 47.f, Wh3White(0.1f)), 0.1f);
-  const auto wh2_si = TwInjection<wh2::ShaderInjectData>(4.f, 1.f, 1.f, 1000.f);
-  const auto musa = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si);
-  const auto fog = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si,
-                                 {{"wh2_copied_brightness", F({0.02f})}, {"wh2_copied_burn", F({0.1f})}});
-  const auto copied = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si,
-                                    {{"wh2_copied_brightness", F({1.f})}, {"wh2_copied_burn", F({0.1f})},
-                                     {"wh2_copy_tag", Words{WH2_TONE_MAPPING_COPY_TAG}}});
-  const auto same_bits = [&musa](const std::vector<Float4>& output) {
-    return output.size() == musa.size() && std::memcmp(output.data(), musa.data(), musa.size() * sizeof(Float4)) == 0;
+// 3b. Warhammer II's PsychoV35 (its Recommended: Hue Clip 100) against its Rendering Mode SDR through t00 -> t01 on grey, at every
+// burn its maps have (0 - 0.83): 0.05 nits to mid grey (36.5 of 203) within 1 %; above mid grey never under PsychoV35's own picture of
+// the game's curve (`stock`: that curve alone in t00), nor under the straight power's (`power`: without that curve), 0.999 x; and never
+// under SDR by more than PsychoV35's own roll-off by its formula (0.999 x), which the two curves' pictures share and so don't guard.
+// [This bar was 0.99 of SDR to white, Warhammer III's; the roll-off alone is x0.985 there at 1000 nits with Gamma Correction. The
+// change waits for ATN's word (2026-12-22).] CONTROLS: the straight power alone misses the first; it and
+// the game's curve alone are each under the other somewhere.
+static void TestWh2Toe(const Chain& chain, const Shader& power, const Shader& stock) {
+  // PsychoV35's own roll-off on grey `shown` (of white): peak 1000 / 203 under Gamma Correction, from 0.18, clip 100, strength 1.5.
+  const auto rolled = [](float shown) {
+    const float peak = std::pow(1000.f / 203.f, 2.f / 2.2f);
+    const float y = std::pow(shown, 1.f / 1.1f);
+    const float over = y - 0.18f;
+    if (over <= 0.f) return 1.f;
+    const float inverse = (peak - 0.18f) * (99.82f - over) / ((100.f - peak) * over);
+    const float weight = std::exp2(-inverse / 1.5f);
+    return std::pow((y - ((100.f - peak) * (over / 99.82f) * weight / (weight + inverse))) / y, 1.1f);
   };
-  const bool fog_is_musa = same_bits(fog);
-  const bool copied_is_musa = same_bits(copied);
-  std::printf("3. WH2 tone-mapping copy: untagged b4 %s Musa's own; tagged copy %s\n", fog_is_musa ? "=" : "!=",
-              copied_is_musa ? "= Musa's own" : "moves the picture");
-  CHECK(fog_is_musa);
-  CHECK(!copied_is_musa);
+  float control = 0.f;
+  float stock_control = 1e9f;
+  float power_control = 1e9f;
+  for (const float burn : {0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.5f, 0.83f}) {
+    const auto run = [&](const Shader& tone_mapper, float mode) {
+      auto si = TwInjection<wh2::ShaderInjectData>(mode, 1.f, 1.f, 1000.f);
+      si.hue_clip = 1.f;
+      return RunWarhammer(tone_mapper, *chain.wh2_hdr_to_screen, Wh2ToneMapper(Scene({{1.f, 1.f, 1.f}}, -15.f, 1.f / 3.f, Wh3White(burn)), burn), si);
+    };
+    const auto sdr = run(*chain.wh2_tone_mapper, 0.f);
+    const auto v35 = run(*chain.wh2_tone_mapper, 4.f);
+    const auto straight = run(power, 4.f);
+    const auto own_curve = run(stock, 4.f);
+    float under = 1e9f;
+    float shadows = 0.f;
+    float bright = 1e9f;
+    float whole = 1e9f;
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      const float nits = Luminance(sdr[y * WIDTH]) * 203.f;
+      if (nits < 0.05f) continue;
+      if (nits > 36.5f) {
+        const float straight_luminance = Luminance(straight[y * WIDTH]);
+        const float own_luminance = Luminance(own_curve[y * WIDTH]);
+        under = std::min(under, Luminance(v35[y * WIDTH]) / std::max(straight_luminance, own_luminance));
+        stock_control = std::min(stock_control, own_luminance / straight_luminance);
+        power_control = std::min(power_control, straight_luminance / own_luminance);
+      }
+      const float ratio = Luminance(v35[y * WIDTH]) / Luminance(sdr[y * WIDTH]);
+      if (nits > 36.5f) {
+        bright = std::min(bright, ratio);
+        whole = std::min(whole, ratio / rolled(nits / 203.f));
+        continue;
+      }
+      shadows = std::max(shadows, std::abs(ratio - 1.f));
+      control = std::max(control, std::abs((Luminance(straight[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
+    }
+    std::printf("3b. WH2 burn %.2f: PsychoV35's grey off SDR's by %.4f to mid grey, x%.4f at least to white; above mid grey x%.5f at least of the "
+                "brighter of the two curves' pictures, x%.5f of SDR's under PsychoV35's own roll-off\n", burn, shadows, bright, under, whole);
+    CHECK(shadows <= 0.01f);
+    CHECK(under >= 0.999f && under < 1e8f);
+    CHECK(whole >= 0.999f && whole < 1e8f);
+  }
+  std::printf("3b. CONTROLS: the straight power alone off by %.3f; above mid grey the game's curve alone x%.3f of it, it x%.3f of that\n", control,
+              stock_control, power_control);
+  CHECK(control > 0.1f);
+  CHECK(stock_control < 0.99f && power_control < 0.99f);
 }
 
 // 4. Hue against the game's SDR ////////////////////////////////////////////////////////////////////////////////////
@@ -2176,6 +2219,7 @@ struct GammaGame {
   std::vector<float> modes;  // its Rendering Modes, PsychoV35 last
   std::vector<uint8_t> (*injection)(float mode, float encoding, float correction, float peak);
   Bindings bindings;
+  const Shader* table_before = nullptr;  // 7a's HDR modes: the shader reading its colour table as 242d6101's (7c judges how it reads it now)
   const Shader* v35_after = nullptr;  // 7a's PsychoV35 instead of `shader`'s (Warhammer III's, below)
 };
 
@@ -2191,6 +2235,34 @@ static Bindings Wh3GammaBindings(const std::vector<Float4>& scene) {
   b.words["g_gamma_output"] = F({2.f});
   b.words["g_inv_gamma_output"] = F({0.5f});
   return b;
+}
+
+// 7c. Warhammer's colour table (a strong one: the square) is read in HDR where Rendering Mode SDR reads it: grey of 0.05 - 0.7 of white,
+// PsychoV35 within 1 % of SDR (its own response there is 1: part 8). CONTROL: read as before (`table_before`) it misses by over 10 %.
+static void TestWh1ColourTable(const Shader& shader, const Shader& table_before) {
+  Bindings bindings = GammaBindings(Scene({{1.f, 1.f, 1.f}}, -4.3f, 0.08f, 1.f));
+  const auto lut = IdentityLut3D(32, 2.f);
+  for (const char* name : {"lut_texture_1", "lut_texture_2", "lut_texture_3"}) bindings.views[name] = lut;
+  const auto run = [&](const Shader& drawn, float mode) {
+    bindings.injection = GammaInjection<wh1::ShaderInjectData>(mode, 1.f, 1.f, 1000.f);
+    std::vector<Float3> linear;
+    for (const auto& o : Draw(drawn, bindings)) linear.push_back(Decode(o, 2.2f));
+    return linear;
+  };
+  const auto sdr = run(shader, 0.f);
+  const auto now = run(shader, 3.f);
+  const auto before = run(table_before, 3.f);
+  float worst = 0.f;
+  float control = 0.f;
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    const float input = std::exp2(-4.3f + (0.08f * static_cast<float>(y)));
+    if (input > 0.7f) break;
+    worst = std::max(worst, std::abs((Luminance(now[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
+    control = std::max(control, std::abs((Luminance(before[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
+  }
+  std::printf("7c. WH1's colour table in HDR against SDR's: off by %.4f; CONTROL read as before: %.3f\n", worst, control);
+  CHECK(worst <= 0.01f);
+  CHECK(control > 0.1f);
 }
 
 // a. Gamma Correction off (every mode) and Rendering Mode SDR: 242d6101's picture, the frame decoded with its gamma
@@ -2226,7 +2298,7 @@ static void TestGammaCorrection(const std::vector<GammaGame>& games) {
     double unchanged = 0.0;
     double control = 0.0;
     for (const float mode : game.modes) {
-      const Shader& now = ((game.v35_after != nullptr && mode == game.modes.back()) ? *game.v35_after : game.shader->after);
+      const Shader& now = ((game.v35_after != nullptr && mode == game.modes.back()) ? *game.v35_after : (game.table_before != nullptr && mode >= 0.5f) ? *game.table_before : game.shader->after);
       for (const float encoding : {0.f, 1.f, 2.f}) {
         for (const float correction : {0.f, 1.f}) {
           const auto after = run(now, mode, encoding, correction, 1000.f, FrameGamma(correction));
@@ -2719,6 +2791,7 @@ int main(int argc, char** argv) {
                        &shaders["th_t00"], &shaders["th_t01"], &wh1_tone_mapper, &shaders["g_wh1"].after, &wh2_tone_mapper,
                        &shaders["g_wh2"].after};
   if (!report_only) TestPsychoV35(chain);
+  if (!report_only) TestWh2Toe(chain, LoadPixelShader(after / "w2_t00_power.cso"), LoadPixelShader(after / "w2_t00_stock.cso"));
   if (!report_only) TestEdges(before, after, &chain);
   ReportHue(chain);
   ReportToe(chain);
@@ -2728,16 +2801,18 @@ int main(int argc, char** argv) {
   if (!report_only) {
     const Shader wh3_power = LoadPixelShader(after / "w_t00_power.cso");
     const Bindings gamma = GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f));
+    const Shader wh1_table = LoadPixelShader(after / "g_wh1_table.cso");
+    TestWh1ColourTable(shaders["g_wh1"].after, wh1_table);
     TestGammaCorrection({
         {"Rome II", &shaders["g_rome2"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<rome2::ShaderInjectData>, gamma},
-        {"WH1", &shaders["g_wh1"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<wh1::ShaderInjectData>, gamma},
+        {"WH1", &shaders["g_wh1"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<wh1::ShaderInjectData>, gamma, &wh1_table},
         {"WH2", &shaders["g_wh2"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<wh2::ShaderInjectData>, gamma},
         {"Troy", &shaders["g_troy"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<troy::ShaderInjectData>, gamma},
         {"Pharaoh", &shaders["g_pharaoh"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<pharaoh::ShaderInjectData>, gamma},
         {"WH3", &shaders["g_wh3"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<wh3::ShaderInjectData>,
          Wh3GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f)),
          // 7a's PsychoV35: t00 without its one new line, the game's own curve, which 242d6101 has not (part 8b judges that one).
-         &wh3_power},
+         nullptr, &wh3_power},
     });
   }
   std::printf("row-constant draws (tile control expects none shifted): %d\n", row_constant_draws);
