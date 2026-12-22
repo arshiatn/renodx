@@ -2167,9 +2167,10 @@ inline constexpr std::array<uint8_t, 5> SQRT_TAIL_BYTES = {0xf3, 0x0f, 0x51, 0xc
 // all the same: one rule for both places.
 // The plugin's own earlier blocks in that page count toward the gap (main.cpp near_code_ours): no byte in the 1 KiB
 // subpages of the row's block is written while the game runs; ours checked (gate = imm64 pointer to the DLL's data,
-// resume / handler pointers read only, WriteNearCode only at init), the loader's 32-byte hook blocks per 1.3.28. Only
-// a block known to be taken counts (a count too high would leave the gap short), and the first battle tick compares
-// those blocks with what init left, once (hooks.hpp near_code_watch).
+// resume / handler pointers read only, WriteNearCode only at init and, for the soldier loops' copies, at the game's
+// start before its main), the loader's 32-byte hook blocks per 1.3.28. Only a block known to be taken counts (a count too
+// high would leave the gap short), and the first battle tick compares those blocks with what init left, once (hooks.hpp
+// near_code_watch).
 inline constexpr size_t LEAD_GAP_BYTES = 0x400;
 
 // The PerfFix blocks step's forms (sites.h PfxBlock, main.cpp): our bytes for one of PerfFix 7.7.1's placed

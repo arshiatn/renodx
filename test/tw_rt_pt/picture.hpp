@@ -8,17 +8,20 @@
 // 200 m away, a plate 5 cm before its left half. Its second scene (CreateFarCorners): two planes 3 m apart, their corners 3 km
 // away, level or tilted (level, a point's height takes no rounding from its triangle's size). The box is an instance of its
 // own, so that it can move between two frames. HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
-// view between the two halves of the ground, through which a share of the paths passes.
+// view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
+// 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states.
 
 #pragma once
 
 #include <DirectXPackedVector.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
@@ -32,9 +35,28 @@
 
 namespace tw_rt_pt {
 
+// PICTURE_ODD (a program of its own): no whole blocks of 8 or 16 either way, as DLSS's Balanced 2227 x 1253.
+#if defined(PICTURE_ODD)
+inline constexpr bool ODD_PICTURE = true;
+inline constexpr uint32_t PICTURE_WIDTH = 251;
+inline constexpr uint32_t PICTURE_HEIGHT = 141;
+#else
+inline constexpr bool ODD_PICTURE = false;
 inline constexpr uint32_t PICTURE_WIDTH = 256;
 inline constexpr uint32_t PICTURE_HEIGHT = 144;
+#endif
 inline constexpr uint32_t PICTURE_PIXELS = PICTURE_WIDTH * PICTURE_HEIGHT;
+
+// Whether a rule had enough to judge: `least` was written for 256 x 144 and holds there; at another size there must be some,
+// printed beside that number.
+inline bool EnoughOf(size_t count, size_t least) {
+  if constexpr (ODD_PICTURE) {
+    std::printf("     %zu judged by the next line (at 256 x 144 at least %zu)\n", count, least);
+    return count > 0;
+  } else {
+    return count >= least;
+  }
+}
 
 using Row4 = std::array<float, 4>;
 
@@ -57,9 +79,14 @@ struct PathConstants {
   uint32_t reuse_tests = 0;
   std::array<uint32_t, 3> padding = {};
 };
-// rt_scene.hlsli RECORD_MASKED (here leaves without holes: the picture's triangles are opaque) and RECORD_THIN.
+// HangSheet's sheets. rt_scene.hlsli RECORD_MASKED (leaves without holes: their triangles are opaque) and RECORD_THIN.
 inline constexpr uint32_t LEAVES = 1;
 inline constexpr uint32_t CLOTH = 2;
+inline constexpr uint32_t HOLED_LEAVES = 4;
+// How the kernels see the holes. MICROMAPS_SOLID: every state solid, a control.
+enum class LeafForm : uint8_t { ALPHA_TESTED,
+                                MICROMAPS,
+                                MICROMAPS_SOLID };
 
 struct LightConstants {
   std::array<Row4, 128> lights = {};
@@ -147,6 +174,17 @@ class Picture {
     Quad({2.f, 2.5f, 2.f}, {0.f, 0.f, 3.f}, {3.f, 0.f, 0.f});
     sheet_triangle_ = static_cast<uint32_t>(packed_normals_.size());
     Quad({0.f, 0.f, -4.f}, {0.f, SHEET_HEIGHT, 0.f}, {0.f, 0.f, 12.f});
+    holed_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    constexpr float SQUARE = 0.3f;
+    for (uint32_t row = 0; row < 4; ++row) {
+      for (uint32_t column = 0; column < 40; ++column) {
+        Quad({0.f, static_cast<float>(row) * SQUARE, -4.f + (static_cast<float>(column) * SQUARE)}, {0.f, SQUARE, 0.f}, {0.f, 0.f, SQUARE});
+        const bool clear = ((column * column) + (3 * row * column) + (5 * row)) % 7 < 3;
+        // One place of the alpha texture for the whole square, as two halves: its solid part's middle or its clear one's.
+        uvs_.insert(uvs_.end(), 6, DirectX::PackedVector::XMConvertFloatToHalf(clear ? 0.75f : 0.25f) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(0.5f)} << 16));
+        micromap_states_.insert(micromap_states_.end(), 2, static_cast<int32_t>(clear ? D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT : D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE));
+      }
+    }
     return Fill();
   }
 
@@ -164,6 +202,10 @@ class Picture {
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
     defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
+    const bool micromaps = form_ != LeafForm::ALPHA_TESTED;
+    if (micromaps) {
+      defines.emplace_back(MICROMAPS_DEFINE);
+    }
     std::string name = file;
     for (const std::string& define : defines) name += " " + define;
     auto kernel = kernels_.find(name);
@@ -204,7 +246,8 @@ class Picture {
         std::swap(lights.light_previous[0], lights.light_previous[2]);
       }
     }
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, 0, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT};
+    constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     const std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
@@ -212,7 +255,9 @@ class Picture {
         {"picture_positions", texture(positions_)},
         {"previous_positions", texture(previous_positions_)},
         {"sun", texture(sun_)},
-        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 3}},
+        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 4}},
+        {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
+        {"alpha_atlas", texture(alpha_)},
         {"normal_pool", {.resource = normals_.Get(), .elements = static_cast<UINT>(packed_normals_.size())}},
         {"position_pool", {.resource = vertices_.Get(), .elements = static_cast<UINT>(corners_.size())}},
         {"guide_normals", texture(guide_normals_)},
@@ -250,16 +295,26 @@ class Picture {
     return gpu_->Execute();
   }
 
-  // The box this far along x from where it was built.
-  bool MoveBox(float along_x) {
-    box_offset_ = along_x;
+  // The box this far along x and z from where it was built.
+  bool MoveBox(float along_x, float along_z = 0.f) {
+    box_offset_ = {along_x, along_z};
     return BuildTopLevel();
   }
 
-  // The sheet hung up as LEAVES or CLOTH, or taken down (0).
-  bool HangSheet(uint32_t record_flags) {
-    sheet_flags_ = record_flags;
+  // The sheet hung up as LEAVES, CLOTH or HOLED_LEAVES, or taken down (0).
+  bool HangSheet(uint32_t sheet) {
+    sheet_ = sheet;
     SetRecords();
+    return BuildTopLevel();
+  }
+  std::string SheetName() const {
+    if (sheet_ == CLOTH) return "a cloth";
+    if (sheet_ == LEAVES) return "leaves";
+    return (form_ == LeafForm::ALPHA_TESTED) ? "leaves with holes" : "leaves with holes, _omm";
+  }
+  // The kernels' form from here on, and the leaves with holes built for it.
+  bool TakeForm(LeafForm form) {
+    form_ = form;
     return BuildTopLevel();
   }
 
@@ -341,8 +396,14 @@ class Picture {
     vertices_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
     normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
     const auto triangles = static_cast<uint32_t>(packed_normals_.size());
-    if (box_triangle_ == 0) box_triangle_ = sheet_triangle_ = triangles;
+    if (box_triangle_ == 0) box_triangle_ = sheet_triangle_ = holed_triangle_ = triangles;
     SetRecords();
+    if (!uvs_.empty()) uv_pool_ = gpu_->Upload(uvs_.data(), uvs_.size() * 4);
+    constexpr uint32_t ALPHA_SIZE = 16;
+    std::vector<uint8_t> alpha(size_t{ALPHA_SIZE} * ALPHA_SIZE);
+    for (size_t texel = 0; texel < alpha.size(); ++texel) alpha[texel] = (texel % ALPHA_SIZE < ALPHA_SIZE / 2) ? 255 : 0;
+    alpha_ = gpu_->Texture(ALPHA_SIZE, ALPHA_SIZE, DXGI_FORMAT_R8_UNORM);
+    gpu_->Fill(alpha_.Get(), 0, alpha.data(), 1);
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
     const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
     kept_light_ = gpu_->Writable(sizeof(kept));
@@ -369,12 +430,25 @@ class Picture {
     selection_ = gpu_->Writable(uint64_t{slice_} * 16);
     motion_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
     if (!gpu_->Execute()) return false;
-    return BuildMesh(0, box_triangle_, &bottom_[0]) && BuildMesh(box_triangle_, sheet_triangle_ - box_triangle_, &bottom_[1])
-           && BuildMesh(sheet_triangle_, triangles - sheet_triangle_, &bottom_[2]) && BuildTopLevel();
+    const uint32_t holed_triangles = triangles - holed_triangle_;
+    if (!BuildMesh(0, box_triangle_, &bottom_[0]) || !BuildMesh(box_triangle_, sheet_triangle_ - box_triangle_, &bottom_[1])
+        || !BuildMesh(sheet_triangle_, holed_triangle_ - sheet_triangle_, &bottom_[2]) || !BuildMesh(holed_triangle_, holed_triangles, &bottom_[HOLED_MESH], D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION)) {
+      return false;
+    }
+    if (gpu_->HasMicromaps() && holed_triangles != 0) {
+      for (const bool solid : {false, true}) {
+        if (solid) {
+          std::ranges::fill(micromap_states_, static_cast<int32_t>(D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE));
+        }
+        const ComPtr<ID3D12Resource> states = gpu_->Upload(micromap_states_.data(), micromap_states_.size() * 4);
+        if (!BuildMesh(holed_triangle_, holed_triangles, &bottom_[HOLED_MESH + (solid ? 2 : 1)], D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION, states.Get())) return false;
+      }
+    }
+    return BuildTopLevel();
   }
 
   void SetRecords() {
-    const std::array<std::array<uint32_t, 4>, 3> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_flags_ << 16, 0}}};
+    const std::array<std::array<uint32_t, 4>, 4> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, LEAVES << 16, std::bit_cast<uint32_t>(0.5f)}}};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
@@ -388,26 +462,34 @@ class Picture {
     return gpu_->Execute();
   }
 
-  bool BuildMesh(uint32_t first_triangle, uint32_t triangles, ComPtr<ID3D12Resource>* target) {
+  // `micromap_states`: each triangle's, whole (no micromap array, as the helper builds a mesh whose states are all whole).
+  bool BuildMesh(uint32_t first_triangle, uint32_t triangles, ComPtr<ID3D12Resource>* target, D3D12_RAYTRACING_GEOMETRY_FLAGS flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, ID3D12Resource* micromap_states = nullptr) {
     if (triangles == 0) return true;
-    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
-        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-                      .VertexCount = triangles * 3,
-                      .VertexBuffer = {.StartAddress = vertices_->GetGPUVirtualAddress() + (uint64_t{first_triangle} * 36), .StrideInBytes = 12}}};
+    const D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC mesh = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                                                           .VertexCount = triangles * 3,
+                                                           .VertexBuffer = {.StartAddress = vertices_->GetGPUVirtualAddress() + (uint64_t{first_triangle} * 36), .StrideInBytes = 12}};
+    D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
+    D3D12_RAYTRACING_GEOMETRY_DESC geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, .Flags = flags, .Triangles = mesh};
+    if (micromap_states != nullptr) {
+      linkage = {.OpacityMicromapIndexBuffer = {.StartAddress = micromap_states->GetGPUVirtualAddress(), .StrideInBytes = 4}, .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT};
+      geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES, .Flags = flags, .OmmTriangles = {.pTriangles = &mesh, .pOmmLinkage = &linkage}};
+    }
     return Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry}, target);
   }
 
   // The scene's meshes, each with its record's number as its instance's (`records`).
   bool BuildTopLevel() {
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
-    for (size_t mesh = 0; mesh < bottom_.size(); ++mesh) {
-      if (bottom_[mesh] == nullptr || (mesh == 2 && sheet_flags_ == 0)) continue;
-      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = 1, .AccelerationStructure = bottom_[mesh]->GetGPUVirtualAddress()};
+    for (size_t mesh = 0; mesh <= HOLED_MESH; ++mesh) {
+      const bool holed = mesh == HOLED_MESH;
+      const ComPtr<ID3D12Resource>& built = bottom_[holed ? mesh + static_cast<size_t>(form_) : mesh];
+      if (built == nullptr || (mesh == 2 && sheet_ != LEAVES && sheet_ != CLOTH) || (holed && sheet_ != HOLED_LEAVES)) continue;
+      // The leaves' mask: rt_scene.hlsli LEAVES.
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
       if (mesh == 1) {
-        instance.Transform[0][3] = box_offset_;
+        instance.Transform[0][3] = box_offset_[0];
+        instance.Transform[2][3] = box_offset_[1];
       }
       instances.push_back(instance);
     }
@@ -422,18 +504,23 @@ class Picture {
   std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
   std::vector<float> corners_;
   std::vector<uint32_t> packed_normals_;
+  std::vector<uint32_t> uvs_;             // the leaves with holes'
+  std::vector<int32_t> micromap_states_;  // a triangle's
   std::map<std::string, Kernel> kernels_;  // a pass's by its file and defines
   uint32_t slice_ = 0;
   uint32_t box_triangle_ = 0;    // the box's first
   uint32_t sheet_triangle_ = 0;  // the sheet's
-  uint32_t sheet_flags_ = 0;     // its record's; 0: not there
-  float box_offset_ = 0.f;
-  std::array<ComPtr<ID3D12Resource>, 3> bottom_;
+  uint32_t holed_triangle_ = 0;  // the leaves with holes'
+  uint32_t sheet_ = 0;           // HangSheet's; 0: not there
+  LeafForm form_ = LeafForm::ALPHA_TESTED;
+  std::array<float, 2> box_offset_ = {};
+  static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
+  std::array<ComPtr<ID3D12Resource>, 6> bottom_;
   ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
-  ComPtr<ID3D12Resource> offsets_buffer_, selection_;
+  ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_;
   std::vector<std::array<int8_t, 2>> offsets_;
 };
 

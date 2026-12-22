@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <span>
@@ -45,8 +46,13 @@ struct Kernel {
   ComPtr<ID3D12PipelineState> pipeline;
 };
 
+// The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
+inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
+
 class Gpu {
  public:
+  // D3D12\D3D12Core.dll in the current folder (run.ps1 lays it there): the Agility SDK's runtime, as in the helper; without
+  // it Windows' own. RENODX_TW_D3D12_DEBUG set (d3d12SDKLayers.dll beside it): the debug layer, its messages printed at the end.
   bool Create(const std::string& dxc_folder) {
     if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) return false;
     const HMODULE dxc = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
@@ -59,15 +65,55 @@ class Gpu {
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     DXGI_ADAPTER_DESC1 description = {};
     if (adapter == nullptr || FAILED(adapter->GetDesc1(&description)) || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) return false;
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_)))) return false;
+    wchar_t folder[MAX_PATH] = {};
+    GetCurrentDirectoryW(MAX_PATH, folder);
+    const std::filesystem::path agility = std::filesystem::path(folder) / L"D3D12";
+    ComPtr<ID3D12SDKConfiguration1> configuration;
+    ComPtr<ID3D12DeviceFactory> factory;
+    constexpr UINT AGILITY_SDK_VERSION = 621;
+    if (std::filesystem::exists(agility / L"D3D12Core.dll") && SUCCEEDED(D3D12GetInterface(CLSID_D3D12SDKConfiguration, IID_PPV_ARGS(&configuration)))
+        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, (agility.string() + "\\").c_str(), IID_PPV_ARGS(&factory)))) {
+      if (ComPtr<ID3D12Debug> debug; GetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr, 0) != 0 && SUCCEEDED(factory->GetConfigurationInterface(CLSID_D3D12Debug, IID_PPV_ARGS(&debug)))) {
+        debug->EnableDebugLayer();
+      }
+      factory->CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_));
+    }
+    if (device_ == nullptr && FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_)))) return false;
+    if (SUCCEEDED(device_.As(&messages_))) {
+      // Not faults: a buffer's first state (it always starts in COMMON) and the older CheckFeatureSupport.
+      std::array<D3D12_MESSAGE_ID, 2> notices = {static_cast<D3D12_MESSAGE_ID>(1328), static_cast<D3D12_MESSAGE_ID>(989)};
+      D3D12_MESSAGE_SEVERITY information = D3D12_MESSAGE_SEVERITY_INFO;
+      D3D12_INFO_QUEUE_FILTER filter = {.DenyList = {.NumSeverities = 1, .pSeverityList = &information, .NumIDs = static_cast<UINT>(notices.size()), .pIDList = notices.data()}};
+      messages_->PushStorageFilter(&filter);
+    }
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5));
     if (options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) return false;
+    D3D12_FEATURE_DATA_SHADER_MODEL model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
+    has_micromaps_ = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2 && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) && model.HighestShaderModel >= D3D_SHADER_MODEL_6_9;
     const D3D12_COMMAND_QUEUE_DESC queue = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     return SUCCEEDED(device_->CreateCommandQueue(&queue, IID_PPV_ARGS(&queue_)))
            && SUCCEEDED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator_)))
            && SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_.Get(), nullptr, IID_PPV_ARGS(&list_)))
            && SUCCEEDED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)));
+  }
+
+  bool HasMicromaps() const { return has_micromaps_; }
+
+  // The debug layer's warnings and errors so far (none without it).
+  void PrintMessages() const {
+    if (messages_ == nullptr) return;
+    size_t bad = 0;
+    const UINT64 stored = messages_->GetNumStoredMessages();
+    for (UINT64 index = 0; index < stored; ++index) {
+      SIZE_T size = 0;
+      messages_->GetMessage(index, nullptr, &size);
+      std::vector<uint8_t> bytes(size);
+      auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
+      if (FAILED(messages_->GetMessage(index, message, &size)) || message->Severity > D3D12_MESSAGE_SEVERITY_WARNING) continue;
+      if (++bad <= 20) std::printf("D3D12 %d: %s\n", static_cast<int>(message->ID), message->pDescription);
+    }
+    std::printf("D3D12's debug layer: %llu messages, %zu of them warnings or errors\n", stored, bad);
   }
 
   ID3D12Device5* Device() const { return device_.Get(); }
@@ -175,11 +221,12 @@ class Gpu {
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
   // what its reflection names. Kept in the program's folder (kernels\) by its preprocessed text: most of a run is DXC's.
   bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel) {
+    const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
     const std::wstring wide_include(include.begin(), include.end());
     std::vector<std::wstring> wide_defines;
     for (const std::string& define : defines) wide_defines.emplace_back(define.begin(), define.end());
-    std::vector<LPCWSTR> arguments = {wide_path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-enable-16bit-types", L"-I", wide_include.c_str()};
+    std::vector<LPCWSTR> arguments = {wide_path.c_str(), L"-T", micromaps ? L"cs_6_9" : L"cs_6_5", L"-E", L"main", L"-O3", L"-enable-16bit-types", L"-I", wide_include.c_str()};
     for (const std::wstring& define : wide_defines) {
       arguments.push_back(L"-D");
       arguments.push_back(define.c_str());
@@ -208,7 +255,7 @@ class Gpu {
     if (preprocessed == nullptr || FAILED(preprocessed->GetOutput(DXC_OUT_HLSL, IID_PPV_ARGS(&text), nullptr))) return false;
     uint64_t hash = 14695981039346656037ull;  // FNV-1a
     for (const char byte : std::span(static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize())) hash = (hash ^ static_cast<uint8_t>(byte)) * 1099511628211ull;
-    const std::wstring kept = std::format(L"kernels\\{:016x}_{}", hash, text->GetBufferSize());
+    const std::wstring kept = std::format(L"kernels\\{:016x}_{}{}", hash, text->GetBufferSize(), micromaps ? L"_69" : L"");
     const auto load = [&](const wchar_t* extension) {
       ComPtr<IDxcBlobEncoding> file;
       utils_->LoadFile((kept + extension).c_str(), nullptr, &file);
@@ -374,6 +421,8 @@ class Gpu {
   ComPtr<IDxcCompiler3> compiler_;
   ComPtr<IDxcIncludeHandler> includes_;
   ComPtr<ID3D12Device5> device_;
+  ComPtr<ID3D12InfoQueue> messages_;
+  bool has_micromaps_ = false;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12CommandAllocator> allocator_;
   ComPtr<ID3D12GraphicsCommandList4> list_;
