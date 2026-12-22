@@ -1,4 +1,5 @@
 // directionallight.hlsl ps30_main_lowdef: the same into an 8-bit target.
+// The game's saturate stands for its 8-bit target, which the add-on makes FP16: HDR keeps the light above white, as the highdef one.
 // standard_lighting_model_directional_light (lighting.hlsl): on foliage (IS_FOLIAGE: grass, leaves, flowers) the
 // sun's specular makes white specks that flicker with DLSS's jitter facing the sun (ATN debug13; 0 removes them,
 // v18). RenoDX: on IS_FOLIAGE pixels the sun's specular x Foliage Sun Glints (1: the game's).
@@ -712,6 +713,6 @@ void main(
     r0.xyz = r0.yyy * r0.xzw + r10.xyz;
     r7.xyz = r1.xyz * float3(255,255,255) + r0.xyz;
   }
-  o0.xyzw = saturate(r7.xyzw);
+  o0.xyzw = (HDR >= 1.f) ? max(float4(0,0,0,0), r7.xyzw) : saturate(r7.xyzw);
   return;
 }
