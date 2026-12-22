@@ -280,8 +280,8 @@ void TestLists(uint32_t rounds) {
       Task* const expected = ModelFetch(&model, &groups[0], skip_child);
       Task* const piece = Fetch(&groups[0], skip_child);
       ++fetches;
-      const bool unlinked = piece == nullptr || piece->in_queue != 0
-                            || (piece->previous == nullptr && piece->next == nullptr)
+      const bool unlinked = piece == nullptr
+                            || (piece->in_queue == 0 && piece->previous == nullptr && piece->next == nullptr)
                             || std::ranges::find(model, piece) != model.end();
       if (piece != expected || !Holds(model) || locks - locks_before != 1 || locks != unlocks || !unlinked) {
         ++wrong;
@@ -532,7 +532,7 @@ void TestStaysOut() {
 
   build(1, 2, LIMIT - 1);
   Expect(Fetch(&ours) == &tasks[1], "stays out: 4,095 tasks behind ours are passed");
-  build(1, 2, LIMIT);
+  build(2, 2, LIMIT);  // the drawing's second one is the head of the next call
   uint32_t before = locks;
   Expect(is_games(Fetch(&ours)) && locks - before == 2, "stays out: 4,096 are not");
   before = locks;
