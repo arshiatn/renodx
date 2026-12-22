@@ -84,6 +84,8 @@ inline std::vector<std::array<float, 4>> Draw(gpu::Device* gpu, const std::strin
       if (input.Register * 4 + component == shader.burn) part = "burn";
       // The rigid meshes' distance fade: a thousandth of this times the alpha.
       if (shader.burn == 8 * 4 && input.Register * 4 + component == 6 * 4 + 3) part = "1000.f";
+      // The leaves' occlusion by the crown: it darkens all their colour, the glow too. The formula leaves it out; 1 = none.
+      if (shader.burn == 2 * 4 + 3 && input.Register * 4 + component == 4 * 4 + 3) part = "1.f";
       value += (value.empty() ? "" : ", ") + part;
     }
     values += std::format("  result.v_{} = {}{}({});\n", name, type, components, value);
@@ -189,6 +191,8 @@ inline std::vector<std::array<float, 4>> Draw(gpu::Device* gpu, const std::strin
         gpu->device->CreateShaderResourceView(cells[cell].textures.at(name), nullptr, {view.ptr + bind.BindPoint * step});
       } else if (bind.Type == D3D_SIT_CBUFFER && name == "camera_VS_PS") {
         buffers.at(bind.BindPoint)[416 / 4] = cells[cell].time;
+        // The samples a pixel: the leaves' ps_5_0 forms write a coverage mask of that many bits.
+        buffers.at(bind.BindPoint)[560 / 4] = std::bit_cast<float>(1);
       } else if (bind.Type == D3D_SIT_CBUFFER && name == "vegetation_tint_colours") {
         std::fill_n(buffers.at(bind.BindPoint).begin(), 12, 1.f);
       }

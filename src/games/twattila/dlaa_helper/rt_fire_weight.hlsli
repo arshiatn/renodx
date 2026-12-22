@@ -13,7 +13,7 @@
 static const uint FIRE_NONE = 0u;    // no fire map, or it is read as rain noise alone (05EB66BA, 0069F57A); grass (39F985CD)
 static const uint FIRE_MESH = 1u;    // 066ED02C, 09498A96, TDD's 0056B78C (burn v8.x); units 1AC349E1, 20C2F9F5 (v8.z)
 static const uint FIRE_BRANCH = 2u;  // 1018EC96, TDD's 109870CB (v3.z)
-static const uint FIRE_LEAF = 3u;    // 75F9138C, EFA58B76, TDD's 613FCA73, D0A0255A (v2.w)
+static const uint FIRE_LEAF = 3u;    // 75F9138C, EFA58B76, TDD's 613FCA73, D0A0255A (v2.w); without their tint and crown occlusion
 static const uint FIRE_ROPE = 4u;    // 48582FE0 (v1.w)
 static const uint FIRE_CLOTH = 5u;   // 11EF5BB2 as weightedcloth (v10.y)
 
