@@ -600,6 +600,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   });
   twattila::reflex::Update(swapchain, aa.reflex, aa.frame_limit);
   twromeremastered::dlaa::contact = (twromeremastered::contact_shadows::rows.enabled != 0.f);
+  twromeremastered::dlaa::frame_gamma = (shader_injection.gamma_correction != 0.f ? 2.2f : 2.f);
   const bool drew_3d = post_drawn.exchange(false, std::memory_order_relaxed);
   twattila::frame_trace::OnPresent(false, drew_3d);
   if (drew_3d || twattila::frame_trace::Tracing()) {

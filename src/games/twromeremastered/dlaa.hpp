@@ -60,6 +60,9 @@ static twattila::feature_settings::AaSliders sliders;
 static bool rays = false;
 // Screen-space shadows (contact_shadows.hpp) are on: the main camera and the scene's depth kept without DLAA too.
 static bool contact = false;
+// The gamma the tone mapper's output is encoded with (shared.h EncodeFrame: 2.2, 2 with Gamma Correction Off): the
+// upscalers get the frame linear from it and give it back at it.
+static float frame_gamma = 2.2f;
 
 namespace internal {
 
@@ -75,10 +78,12 @@ constexpr uint32_t JITTER_PHASES = 8;
 constexpr UINT SRV_COUNT = 7;  // aa_dlaa_finish's t0-t6
 constexpr UINT UAV_COUNT = 3;  // aa_dlaa_prepare's u0-u2
 
-// aa.hlsli's aa_settings (DLAA reads the metrics and the Debug View's).
+// aa.hlsli's aa_settings (DLAA reads the metrics, the frame's gamma and the Debug View's).
 struct ShaderSettings {
   std::array<float, 4> metrics = {};
-  std::array<float, 12> smaa_and_cmaa2 = {};
+  std::array<float, 7> smaa_and_cmaa2 = {};
+  float frame_gamma = 2.f;
+  std::array<float, 4> smaa_subsample_indices = {};
   std::array<float, 4> dlaa_debug = {};
 };
 
@@ -176,6 +181,15 @@ inline std::array<float, 16> Transposed(const std::array<float, 16>& rows) {
     for (size_t column = 0; column < 4; ++column) columns[(column * 4) + row] = rows[(row * 4) + column];
   }
   return columns;
+}
+
+// aa_settings for a pass of `width` x `height`.
+inline ShaderSettings MakeShaderSettings(UINT width, UINT height, const std::array<float, 4>& dlaa_debug) {
+  return {
+      .metrics = {1.f / static_cast<float>(width), 1.f / static_cast<float>(height), static_cast<float>(width), static_cast<float>(height)},
+      .frame_gamma = frame_gamma,
+      .dlaa_debug = dlaa_debug,
+  };
 }
 
 // aa_taa for this frame.
@@ -711,13 +725,10 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
   const bool square_root = dlss && (preset == 12u || preset == 13u);
   // aa_dlaa_prepare at the tone mapper's size, aa_dlaa_finish at the output's (the input size its Debug View's).
   const auto update_settings = [&](UINT pass_width, UINT pass_height) {
-    const float pass_width_f = static_cast<float>(pass_width);
-    const float pass_height_f = static_cast<float>(pass_height);
-    const internal::ShaderSettings shader_settings = {
-        .metrics = {1.f / pass_width_f, 1.f / pass_height_f, pass_width_f, pass_height_f},
-        // The DLSS Debug View: its Motion Vectors (1) alone here (no object motion).
-        .dlaa_debug = {(sliders.debug_view != 0.f ? 1.f : 0.f), static_cast<float>(width), static_cast<float>(height), (square_root ? 1.f : 0.f)},
-    };
+    // The DLSS Debug View: its Motion Vectors (1) alone here (no object motion).
+    const internal::ShaderSettings shader_settings = internal::MakeShaderSettings(
+        pass_width, pass_height,
+        {(sliders.debug_view != 0.f ? 1.f : 0.f), static_cast<float>(width), static_cast<float>(height), (square_root ? 1.f : 0.f)});
     native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &shader_settings, 0, 0);
   };
   update_settings(width, height);

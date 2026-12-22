@@ -17,6 +17,8 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
 - Fixed: ray-traced sun shadows and Bend Screen-Space Shadows never showed at Shadow Resolution Low or Medium.
 - Fixed: Ray-Traced AO did nothing at the lowest in-game SSAO step (the Medium preset). With SSAO off it still can't.
 - Fixed: with DLSS, FSR or XeSS the edges of unit banners, the stars, the sun and the moon missed the upscaler's anti-aliasing.
+- Fixed: DLSS, FSR and XeSS read the picture with a slightly wrong gamma: edges between very bright and dark came out a
+  little too dark.
 - Changed: FXAA and SMAA run on the game's own shaders again (the add-on only adds its HDR targets).
 - Faster: the rays' setup runs once a frame, not at every shadow draw.
 - In game: contact shadows with Anti-Aliasing at Game's, and at 67% / 50% Resolution Scale the same length as at 100%;

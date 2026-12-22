@@ -914,6 +914,85 @@ Output main(uint id : SV_VertexID) {
       twromeremastered::contact_shadows::rows = {};
     }
 
+    // Bend's edge test below 100% (Edge Threshold): a deck 2 m below the eye (3 x 1 x 25 m, its far part 64 to 104 rows under
+    // the horizon) on a floor 3 m below it changes its depth by 1.0 to 1.6% a row at 100%, twice that drawn at a half: under
+    // the threshold (2%) at 100% and, by the render's share, at a half. With Ignore Edge Pixels an edge casts nothing: the
+    // deck's shadow stays as dark at a half as at 100% (within 0.1); CONTROL: the threshold not by the share: at least 0.2
+    // less. The sun low at the camera's left, the march thick enough to see the whole deck.
+    {
+      const double level = std::hypot(forward[0], forward[2]);
+      const auto toward_low_sun = normalized({-right[0], 0.5, -right[2]});
+      // A ray in the deck's frame: right, up from the floor, ahead.
+      const auto turned = [&](const std::array<double, 3>& v) {
+        return std::array<double, 3>{(v[0] * right[0]) + (v[2] * right[2]), v[1], ((v[0] * forward[0]) + (v[2] * forward[2])) / level};
+      };
+      const auto deck_hit = [](const std::array<double, 3>& origin, const std::array<double, 3>& direction) {
+        constexpr std::array<double, 3> DECK_MIN = {2., 0., 40.};
+        constexpr std::array<double, 3> DECK_MAX = {5., 1., 65.};
+        double enter = 0.;
+        double leave = 1e30;
+        for (int axis = 0; axis < 3; ++axis) {
+          const double inverse_direction = 1. / (direction[axis] != 0. ? direction[axis] : 1e-12);
+          const double first = (DECK_MIN[axis] - origin[axis]) * inverse_direction;
+          const double second = (DECK_MAX[axis] - origin[axis]) * inverse_direction;
+          enter = std::max(enter, std::min(first, second));
+          leave = std::min(leave, std::max(first, second));
+        }
+        return (enter <= leave && leave > 0.) ? enter : -1.;
+      };
+      std::array<float, 16> constants = frame_constants;
+      for (int axis = 0; axis < 3; ++axis) constants[8 + axis] = static_cast<float>(toward_low_sun[axis]);
+      const auto low_frame = ConstantBuffer(constants.data(), 64);
+      const auto low_sun = turned(toward_low_sun);
+      // The share of the deck's shadow on the floor that the march darkens, the scene drawn at 1 / `scale`.
+      const auto deck_dark = [&](UINT scale, float threshold) {
+        const UINT width = SIZE_X / scale;
+        const UINT height = SIZE_Y / scale;
+        std::vector<float> deck_depth(static_cast<size_t>(width) * height, 1.f);
+        std::vector<uint8_t> shadow(deck_depth.size(), 0);
+        for (UINT y = 0; y < height; ++y) {
+          for (UINT x = 0; x < width; ++x) {
+            const size_t at = (static_cast<size_t>(y) * width) + x;
+            auto far_point = Transform({(((x + 0.5) / width) * 2.) - 1., 1. - (((y + 0.5) / height) * 2.), 0.5, 1.}, inverse);
+            for (int k = 0; k < 3; ++k) far_point[k] = (far_point[k] / far_point[3]) - eye[k];
+            const std::array<double, 3> ray = {far_point[0], far_point[1], far_point[2]};
+            const auto direction = turned(ray);
+            const double deck = deck_hit({0., 3., 0.}, direction);
+            const double floor = (direction[1] < 0. ? -3. / direction[1] : -1.);
+            const double along = (deck > 0. && (floor < 0. || deck < floor) ? deck : floor);
+            if (along <= 0. || along * direction[2] > 400.) continue;
+            const auto drawn = Transform({eye[0] + (along * ray[0]), eye[1] + (along * ray[1]), eye[2] + (along * ray[2]), 1.}, view_projection);
+            deck_depth[at] = static_cast<float>(drawn[2] / drawn[3]);
+            shadow[at] = (along == floor && deck_hit({along * direction[0], 0., along * direction[2]}, low_sun) > 0.) ? 1 : 0;
+          }
+        }
+        const auto deck_texture = MakeTexture(width, height, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, deck_depth.data(), width * 4);
+        const std::vector<std::array<uint8_t, 2>> mask_bytes(deck_depth.size(), {255, 77});
+        const auto mask = MakeTexture(width, height, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, mask_bytes.data(), width * 2);
+        twromeremastered::contact_shadows::rows = {.enabled = 1.f, .thickness = 0.4f, .edge_threshold = threshold, .ignore_edges = 1.f};
+        twromeremastered::contact_shadows::internal::Draw(context1.Get(), Srv(deck_texture.Get()).Get(), battle, low_frame.Get(), Rtv(mask.Get()).Get(), {SIZE_X, SIZE_Y});
+        context->ClearState();
+        twromeremastered::contact_shadows::rows = {};
+        const auto red = ReadBack<std::array<uint8_t, 2>>(mask.Get());
+        size_t count = 0;
+        size_t dark = 0;
+        for (size_t at = 0; at < red.size(); ++at) {
+          count += shadow[at];
+          dark += (shadow[at] != 0 && red[at][0] < 128) ? 1 : 0;
+        }
+        CHECK(count > 500);
+        return static_cast<double>(dark) / static_cast<double>(std::max<size_t>(count, 1));
+      };
+      const double at_full = deck_dark(1, 0.02f);
+      const double at_half = deck_dark(2, 0.02f);
+      const double control = deck_dark(2, 0.01f);  // x 2 by the share: what 0.02 was without it
+      std::printf("contact shadows' edge test: %.3f of the deck's shadow dark at 100%%, %.3f drawn at a half; CONTROL the threshold not by the share %.3f\n",
+                  at_full, at_half, control);
+      CHECK(at_full > 0.3);
+      CHECK(std::abs(at_half - at_full) < 0.1);
+      CHECK(control < at_full - 0.2);
+    }
+
     // Softer Away from the Caster at the row's most (2 degrees): the penumbra (R16F) of the shadow's pixels against the CPU's
     // caster distance x tan(1 degree) x half the height x the projection's y scale / the view depth (the penumbra's cap
     // left out), as their median ratio, and its mean within 3 m of the pillar and past 7 m.

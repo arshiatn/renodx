@@ -8,7 +8,8 @@
 // 2. Left alone: a shadow cascade's (orthographic), another aspect's, rows 8-11 not rows 0-3 x 4-7, a 256-byte buffer, a
 //    read-only map, the row off. UpdateSubresource: the jittered camera uploaded instead (read back), true returned.
 // 3. The jitter: 0 unless DLAA ran the frame presented; then Halton (2, 3) over 8 frames, centred, all distinct.
-// 4. aa_dlaa_prepare: the depth passed through, the colour squared into BT.2020, the camera's motion from the depth (a
+// 4. aa_dlaa_prepare: the depth passed through, the colour linear from the frame's gamma
+//    (2.2, 2 with Gamma Correction Off; CONTROL: read as the other, off) into BT.2020, the camera's motion from the depth (a
 //    ground plane drawn with the jittered camera, the camera moved 2 m since) against the CPU's reprojection (worst 0.05
 //    px, mean 0.01); 0 after a reset. aa_dlaa_finish: NVIDIA's output = its input gives the frame back; with the DLSS
 //    Debug View's Motion Vectors (dlaa_debug.x 1) the motion's colour instead (16 px lit, still black).
@@ -443,10 +444,8 @@ int main(int argc, char** argv) {
   REQUIRE(SUCCEEDED(device->CreateComputeShader(__aa_dlaa_finish.data(), __aa_dlaa_finish.size(), nullptr, finish.GetAddressOf())));
   const auto settings_buffer = MakeBuffer(sizeof(dlaa::internal::ShaderSettings), D3D11_USAGE_DEFAULT);
   const auto taa_buffer = MakeBuffer(sizeof(dlaa::internal::TaaConstants), D3D11_USAGE_DEFAULT);
-  const dlaa::internal::ShaderSettings shader_settings = {
-      .metrics = {1.f / WIDTH, 1.f / HEIGHT, static_cast<float>(WIDTH), static_cast<float>(HEIGHT)},
-      .dlaa_debug = {0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f},
-  };
+  const dlaa::internal::ShaderSettings shader_settings =
+      dlaa::internal::MakeShaderSettings(WIDTH, HEIGHT, {0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f});
   context->UpdateSubresource(settings_buffer.Get(), 0, nullptr, &shader_settings, 0, 0);
   const auto frame_srv = srv(frame_texture.Get());
   const auto depth_srv = srv(depth_texture.Get());
@@ -486,21 +485,34 @@ int main(int argc, char** argv) {
   CHECK(largest > 0.5);
   CHECK(worst < 0.05);
   CHECK(total / motion.size() < 0.01);
-  const auto color = ReadBack<std::array<uint16_t, 4>>(color_out.Get(), WIDTH, HEIGHT);
-  double colour_worst = 0.;
-  for (size_t at = 0; at < color.size(); at += 7) {
-    const std::array<double, 3> encoded = {Half(frame[at][0]), Half(frame[at][1]), Half(frame[at][2])};
-    const std::array<double, 3> linear = {encoded[0] * encoded[0], encoded[1] * encoded[1], encoded[2] * encoded[2]};
-    const std::array<double, 3> bt2020 = {(0.6274040 * linear[0]) + (0.3292820 * linear[1]) + (0.0433136 * linear[2]),
-                                          (0.0690970 * linear[0]) + (0.9195400 * linear[1]) + (0.0113612 * linear[2]),
-                                          (0.0163916 * linear[0]) + (0.0880132 * linear[1]) + (0.8955950 * linear[2])};
-    for (int channel = 0; channel < 3; ++channel) {
-      colour_worst = std::max(colour_worst, std::abs(Half(color[at][channel]) - bt2020[channel]) / std::max(bt2020[channel], 1e-3));
+  // The colour prepare gave with the add-on's frame gamma at `setting`, against the frame linear from `gamma`.
+  const auto colour_off = [&](float setting, double gamma) {
+    dlaa::frame_gamma = setting;
+    const dlaa::internal::ShaderSettings gamma_settings = dlaa::internal::MakeShaderSettings(WIDTH, HEIGHT, shader_settings.dlaa_debug);
+    context->UpdateSubresource(settings_buffer.Get(), 0, nullptr, &gamma_settings, 0, 0);
+    run_prepare(false);
+    const auto color = ReadBack<std::array<uint16_t, 4>>(color_out.Get(), WIDTH, HEIGHT);
+    double colour_worst = 0.;
+    for (size_t at = 0; at < color.size(); at += 7) {
+      const std::array<double, 3> encoded = {Half(frame[at][0]), Half(frame[at][1]), Half(frame[at][2])};
+      const std::array<double, 3> linear = {std::pow(encoded[0], gamma), std::pow(encoded[1], gamma), std::pow(encoded[2], gamma)};
+      const std::array<double, 3> bt2020 = {(0.6274040 * linear[0]) + (0.3292820 * linear[1]) + (0.0433136 * linear[2]),
+                                            (0.0690970 * linear[0]) + (0.9195400 * linear[1]) + (0.0113612 * linear[2]),
+                                            (0.0163916 * linear[0]) + (0.0880132 * linear[1]) + (0.8955950 * linear[2])};
+      for (int channel = 0; channel < 3; ++channel) {
+        colour_worst = std::max(colour_worst, std::abs(Half(color[at][channel]) - bt2020[channel]) / std::max(bt2020[channel], 1e-3));
+      }
+      CHECK(color[at][3] == frame[at][3]);
     }
-    CHECK(color[at][3] == frame[at][3]);
-  }
-  std::printf("colour for NVIDIA: worst %.2e relative\n", colour_worst);
-  CHECK(colour_worst < 2e-3);
+    return colour_worst;
+  };
+  const double at_two = colour_off(2.f, 2.);
+  const double at_game = colour_off(2.2f, 2.2);  // last: the passes below at the game's
+  const double misread = colour_off(2.2f, 2.);
+  std::printf("colour for NVIDIA: worst %.2e relative at gamma 2.2, %.2e at 2.0; CONTROL 2.2 against 2.0's %.2e\n", at_game, at_two, misread);
+  CHECK(at_game < 2e-3);
+  CHECK(at_two < 2e-3);
+  CHECK(misread > 0.05);
 
   // NVIDIA's output = its input: the frame back.
   {
