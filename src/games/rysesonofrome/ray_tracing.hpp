@@ -304,6 +304,8 @@ inline const twattila::rt_scene::Host HOST = {
     },
     .capture_camera = internal::CaptureCamera,
     .scene_draw = internal::SceneDraw,
+    // Parallax walls and ground with cut-outs in the scene, the detail levels' fades no cut-outs.
+    .trace_masks = true,
     // At each vertex shader's creation: the waving ones noted; bones as rt_core's own test finds them.
     .skinned_code = [](std::span<const uint8_t> code) {
       if (internal::WavingVertexShader(code)) {

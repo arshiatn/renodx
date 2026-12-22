@@ -235,10 +235,9 @@ struct Applied {
 // game's SSDO amount out this frame (`replaces_ambient`), else the darker of the two. The traced sun's shadow alone in the
 // sun's channels with `replaces_sun` (the game's cascades' there dropped; the clouds' kept: KeepClouds), else the darker of the
 // two.
-inline Applied Apply(reshade::api::command_list* cmd_list, const Settings& settings, ID3D11ShaderResourceView* sun_visibility = nullptr,
-                     ID3D11ShaderResourceView* ambient_visibility = nullptr, bool replaces_ambient = false, bool replaces_sun = false) {
+inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3D11ShaderResourceView* sun_visibility,
+                     ID3D11ShaderResourceView* ambient_visibility, bool replaces_ambient, bool replaces_sun) {
   using internal::objects;
-  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   const bool clouds_drawn = std::exchange(objects.clouds_drawn, false);
   if (settings.strength <= 0.f && sun_visibility == nullptr && ambient_visibility == nullptr) {
     // Nothing to put in: the game's mask and occlusion are not held.
@@ -248,10 +247,8 @@ inline Applied Apply(reshade::api::command_list* cmd_list, const Settings& setti
     objects.occlusion_target.Reset();
     return {};
   }
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&context);
   ComPtr<ID3D11DeviceContext1> context1;
-  if (context == nullptr || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return {};
+  if (FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return {};
   ComPtr<ID3D11ShaderResourceView> depth;
   ComPtr<ID3D11ShaderResourceView> mask_view;
   ComPtr<ID3D11ShaderResourceView> occlusion_view;
@@ -358,6 +355,16 @@ inline Applied Apply(reshade::api::command_list* cmd_list, const Settings& setti
   context->OMSetRenderTargets(2, targets, nullptr);
   context->Draw(3, 0);
   return {.sun = sun_visibility != nullptr, .ambient = occlusion && ambient_visibility != nullptr};
+}
+
+// The same on ReShade's command list.
+inline Applied Apply(reshade::api::command_list* cmd_list, const Settings& settings, ID3D11ShaderResourceView* sun_visibility = nullptr,
+                     ID3D11ShaderResourceView* ambient_visibility = nullptr, bool replaces_ambient = false, bool replaces_sun = false) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+  if (context == nullptr) return {};
+  return Apply(context, settings, sun_visibility, ambient_visibility, replaces_ambient, replaces_sun);
 }
 
 // The game's device is going away: the addon's objects on it with it.
