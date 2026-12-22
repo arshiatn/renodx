@@ -81,7 +81,7 @@ struct Copy {
   std::vector<uint32_t> game_vertex;
 };
 
-std::vector<uint8_t> ReadFile(const std::string& path) {
+std::vector<uint8_t> ReadBytes(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
   std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
   if (bytes.empty()) {
@@ -173,7 +173,7 @@ int main(int argc, char** argv) {
   std::array<ComPtr<ID3D11InputLayout>, 6> layouts;
   const D3D11_SO_DECLARATION_ENTRY position_output = {.SemanticName = "SV_Position", .SemanticIndex = 0, .ComponentCount = 4};
   for (size_t at = 0; at < game_shaders.size(); ++at) {
-    const auto code = ReadFile(std::string(argv[2]) + "\\" + GAME_FILES[at] + ".cso");
+    const auto code = ReadBytes(std::string(argv[2]) + "\\" + GAME_FILES[at] + ".cso");
     if (FAILED(device.native->CreateVertexShader(code.data(), code.size(), nullptr, game_shaders[at].GetAddressOf()))
         || FAILED(device.native->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &position_output, 1, &TEXEL, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
                                                                       game_outputs[at].GetAddressOf()))
