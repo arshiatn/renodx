@@ -80,6 +80,7 @@
 #include <vector>
 
 #include "../cpu_isa.hpp"
+#include "../effect_calls.hpp"
 #include "../game_code.hpp"
 #include "../list_sort.hpp"
 #include "../loader_api.h"
@@ -7700,11 +7701,12 @@ int wmain(int argc, wchar_t** argv) {
     constexpr uint32_t UNIT_LOD = RowBit(ROW_UNIT_LOD);
     constexpr uint32_t SPRITES = RowBit(ROW_SPRITES);
     // Every row with a site but the sprite shadows row (which asks after the game code row). The sound guard row and
-    // the soldier runs row are among them: the relay, then the block for the loops' copies are the last two requests of
-    // an init, behind the stubs and the maths slots.
+    // the soldier runs row are among them: the relay, the block for the loops' copies and the effect calls' two jumps are the
+    // last requests of an init, behind the stubs and the maths slots.
     constexpr size_t SOUND_RELAY_BYTES = sound_guard::RELAY.size();
     constexpr size_t BEHIND_STUBS_BYTES =
-        MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES + (soldier_runs::COPY_ALIGNMENT - 1) + soldier_runs::COPY_BYTES;
+        MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES + (soldier_runs::COPY_ALIGNMENT - 1) + soldier_runs::COPY_BYTES
+        + (2 * effect_calls::JUMP_BLOCK_BYTES);
     constexpr uint32_t EVERY_ROW = [] {
       uint32_t rows = 0;
       for (const Site& site : SITES) {
@@ -7892,7 +7894,7 @@ int wmain(int argc, wchar_t** argv) {
                  && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes + BEHIND_STUBS_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: with more than the gap in front no lead is taken, the stubs right behind the other rows' "
-             "code, the sound guard's relay and the soldier loops' block last");
+             "code, the sound guard's relay, the soldier loops' block and the effect calls' jumps last");
       // The first battle tick compares the code in front of the stubs with what init left, once.
       Expect(watch_lines("unchanged since init") == 0 && tick_once() && watch_lines("unchanged since init") == 1
                  && tick_once() && watch_lines("unchanged since init") == 1 && watch_lines("CHANGED since init") == 0,
