@@ -48,7 +48,8 @@
 // resolve), the prepare pass
 // (light_bounce_prepare: light, position and normal per texel, t46-t47; with Multi-Bounce the last trace's output at
 // t41 too) and its levels at 1/2 to 1/32 of that
-// (light_bounce_levels: the trace's far samples read them, in the texture cache), then the trace (light_bounce_trace)
+// (light_bounce_levels: the trace's far samples read them, in the texture cache; in Attila's 64-bit build, PLANES_BUILT,
+// the planes of its samples first, light_bounce_planes), then the trace (light_bounce_trace)
 // into the raw target (light_bounce_trace, the history at t41 for Checkerboard), the resolve (light_bounce_resolve: this
 // frame and the last frames' bounce held within the frame's neighbourhood) into one of two history textures, reading
 // the other (t41) and the last frame's camera (b10, a copy made after each trace), and with the Denoiser
@@ -142,10 +143,30 @@ struct Passes {
   std::span<const uint8_t> apply_msaa;
   std::span<const uint8_t> apply_msaa_pixel;
 };
+// The trace whose samples are pieces of their surfaces' planes, with the published reach (light_bounce_trace.hlsli
+// LIGHT_BOUNCE_PLANES), the planes' pass and its own levels: where the add-on holds them, Attila's 64-bit build. Its 32-bit
+// build and every other add-on keep the capped trace.
+#if defined(_WIN64) && __has_include(<embed/light_bounce_trace_planes.h>)
+constexpr bool PLANES_BUILT = true;
+constexpr std::span<const uint8_t> SAMPLE_PLANES = __light_bounce_planes;
+constexpr std::span<const uint8_t> SAMPLE_PLANES_MSAA = __light_bounce_planes_ms;
+constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels_texel;
+constexpr std::span<const uint8_t> TRACE = __light_bounce_trace_planes;
+constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_planes_sh;
+#else
+constexpr bool PLANES_BUILT = false;
+constexpr std::span<const uint8_t> SAMPLE_PLANES = {};
+constexpr std::span<const uint8_t> SAMPLE_PLANES_MSAA = {};
+constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels;
+constexpr std::span<const uint8_t> TRACE = __light_bounce_trace;
+#if __has_include(<embed/light_bounce_apply_sh.h>)
+constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
+#endif
+#endif
 constexpr Passes PASSES = {
     .prepare = __light_bounce_prepare,
     .prepare_msaa = __light_bounce_prepare_ms,
-    .trace = __light_bounce_trace,
+    .trace = TRACE,
     .resolve = __light_bounce_resolve,
     .denoise = __light_bounce_denoise,
     .apply = __light_bounce_apply,
@@ -157,7 +178,7 @@ constexpr bool DIRECTIONAL_BUILT = true;
 constexpr Passes DIRECTIONAL_PASSES = {
     .prepare = __light_bounce_prepare_sh,
     .prepare_msaa = __light_bounce_prepare_ms_sh,
-    .trace = __light_bounce_trace_sh,
+    .trace = TRACE_DIRECTIONAL,
     .resolve = __light_bounce_resolve_sh,
     .denoise = __light_bounce_denoise_sh,
     .apply = __light_bounce_apply_sh,
@@ -176,6 +197,7 @@ constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply'
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
 constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts
+constexpr size_t RECEIVER_VIEW = 8;  // PLANES_BUILT's trace: the prepared geometry, the planes in its place at PREPARED_VIEW + 1
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
 // camera, the sun draw's camera, the Light Bounce constants.
@@ -240,6 +262,8 @@ struct DeviceObjects {
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare;
   ComPtr<ID3D11PixelShader> prepare_msaa;
+  ComPtr<ID3D11PixelShader> planes;  // PLANES_BUILT's, as planes_msaa and prepared_planes
+  ComPtr<ID3D11PixelShader> planes_msaa;
   ComPtr<ID3D11PixelShader> levels;
   ComPtr<ID3D11PixelShader> trace;
   ComPtr<ID3D11PixelShader> resolve;
@@ -262,6 +286,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> light_copy_srv;
   PreparedTarget prepared_light;
   PreparedTarget prepared_geometry;
+  PreparedTarget prepared_planes;
   UINT prepared_levels = 0;
   frame_history::Target traced;  // this frame's trace
   std::array<frame_history::Target, 2> history;
@@ -358,7 +383,10 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     };
     objects.failed =
         FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
-        || FAILED(device->CreatePixelShader(__light_bounce_levels.data(), __light_bounce_levels.size(), nullptr, objects.levels.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(LEVELS.data(), LEVELS.size(), nullptr, objects.levels.GetAddressOf()))
+        || (PLANES_BUILT
+            && (FAILED(device->CreatePixelShader(SAMPLE_PLANES.data(), SAMPLE_PLANES.size(), nullptr, objects.planes.GetAddressOf()))
+                || FAILED(device->CreatePixelShader(SAMPLE_PLANES_MSAA.data(), SAMPLE_PLANES_MSAA.size(), nullptr, objects.planes_msaa.GetAddressOf()))))
         || FAILED(device->CreateBlendState(&replace, objects.replace_blend.GetAddressOf()))
         || FAILED(device->CreateBlendState(&add, objects.add_blend.GetAddressOf()))
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()))
@@ -378,6 +406,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.light_copy_srv.Reset();
   objects.prepared_light = {};
   objects.prepared_geometry = {};
+  objects.prepared_planes = {};
   objects.traced = {};
   objects.history = {};
   objects.history_frames = {};
@@ -471,6 +500,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       || FAILED(device->CreateShaderResourceView(objects.light_copy.Get(), &copy_view, objects.light_copy_srv.GetAddressOf()))
       || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
       || !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
+      || (PLANES_BUILT && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
@@ -595,6 +625,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Resource(native, "bounce.light_copy", objects.light_copy.Get());
       pass_dump::Resource(native, "bounce.prepared_light", objects.prepared_light.texture.Get());
       pass_dump::Resource(native, "bounce.prepared_geometry", objects.prepared_geometry.texture.Get());
+      if (internal::PLANES_BUILT) {
+        pass_dump::Resource(native, "bounce.prepared_planes", objects.prepared_planes.texture.Get());
+      }
       pass_dump::Resource(native, "bounce.traced", objects.traced.texture.Get());
       pass_dump::Resource(native, "bounce.history_0", objects.history[0].texture.Get());
       pass_dump::Resource(native, "bounce.history_1", objects.history[1].texture.Get());
@@ -750,16 +783,26 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       objects.sh_traced = objects.directional && !rays;
       runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
       upload("bounce.constants_trace");
-      // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47).
+      // Else the prepared light and geometry's levels (PLANES_BUILT: the planes', drawn first), each from the one above (that
+      // level only, at t46-t47).
+      const internal::PreparedTarget& sampled_geometry = (internal::PLANES_BUILT ? objects.prepared_planes : objects.prepared_geometry);
       if (!rays) {
+        if (internal::PLANES_BUILT) {
+          const pass_timing::OwnPass mark(native, msaa ? "light_bounce_planes_ms" : "light_bounce_planes", pass_timing::Stage::PIXEL);
+          ID3D11RenderTargetView* planes_target = objects.prepared_planes.level_rtvs[0].Get();
+          native->OMSetRenderTargets(1, &planes_target, nullptr);
+          const ComPtr<ID3D11PixelShader>& planes = (msaa ? objects.planes_msaa : objects.planes);
+          native->PSSetShader(planes.Get(), nullptr, 0);
+          native->Draw(3, 0);
+        }
         const pass_timing::OwnPass mark(native, "light_bounce_levels", pass_timing::Stage::PIXEL);
         native->PSSetShader(objects.levels.Get(), nullptr, 0);
         for (UINT level = 1; level < objects.prepared_levels; ++level) {
           ID3D11RenderTargetView* level_targets[] = {objects.prepared_light.level_rtvs[level].Get(),
-                                                     objects.prepared_geometry.level_rtvs[level].Get()};
+                                                     sampled_geometry.level_rtvs[level].Get()};
           native->OMSetRenderTargets(2, level_targets, nullptr);
           ID3D11ShaderResourceView* above[] = {objects.prepared_light.level_srvs[level - 1].Get(),
-                                               objects.prepared_geometry.level_srvs[level - 1].Get()};
+                                               sampled_geometry.level_srvs[level - 1].Get()};
           native->PSSetShaderResources(internal::VIEWS_SLOT + internal::PREPARED_VIEW, 2, above);
           const D3D11_VIEWPORT level_viewport = {
               .Width = static_cast<FLOAT>(std::max(1u, prepared_desc.Width >> level)),
@@ -803,8 +846,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
       sh_inputs = {nullptr, nullptr, previous_sh.direction.srv.Get(), previous_sh.zonal.srv.Get()};
       if (!rays) {
+        if (internal::PLANES_BUILT) {
+          inputs[internal::PREPARED_VIEW + 1] = sampled_geometry.srv.Get();
+          inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();
+        }
         pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
              objects.trace.Get());
+        inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
       }
       // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
       // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
