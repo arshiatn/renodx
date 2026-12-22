@@ -1990,34 +1990,37 @@ constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 40> ATLAS_SUN_S
 // rays' and screen-space shadows go on their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the
 // skins' translucency lobe twice).
 // diffuse_rule 1: the skin model's 24 (skinlm), which light the G-buffer's colour as it is, no square (light_bounce.hlsli).
+// ao_slot: the game's ambient occlusion (s_ssao) in the single-sample builds. With the in-game SSAO off (every preset but the top
+// one) its pass is not drawn, and the rays' AO goes in here (rt_scene OnSunDraw). None: 2D77EEF9 and 820C7A2D, which read no
+// AO, and the game's MSAA builds (no rays there).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
-    {.shader_hash = 0x0AF04E16, .standard = true, .sun_direction = 0},
+    {.shader_hash = 0x0AF04E16, .standard = true, .sun_direction = 0, .ao_slot = 4},
     {.shader_hash = 0x2D77EEF9, .standard = true, .lighting_slot = 1, .sun_direction = 0},
-    {.shader_hash = 0x340CBE9D, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x4C4B1D0F, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x4CA464D1, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x57E876C4, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x6B22774C, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x6FC5ECEA, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x7A216579, .standard = true, .lighting_slot = 1, .sun_direction = 0, .shadowless = true},
-    {.shader_hash = 0x802A199A, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x81058A1E, .standard = true, .sun_direction = 0},
+    {.shader_hash = 0x340CBE9D, .standard = true, .sun_direction = 0, .ao_slot = 4},
+    {.shader_hash = 0x4C4B1D0F, .standard = true, .sun_direction = 0, .ao_slot = 6},
+    {.shader_hash = 0x4CA464D1, .standard = true, .sun_direction = 0, .ao_slot = 6},
+    {.shader_hash = 0x57E876C4, .standard = true, .sun_direction = 0, .ao_slot = 4},
+    {.shader_hash = 0x6B22774C, .standard = true, .sun_direction = 0, .ao_slot = 6},
+    {.shader_hash = 0x6FC5ECEA, .standard = true, .sun_direction = 0, .ao_slot = 4},
+    {.shader_hash = 0x7A216579, .standard = true, .lighting_slot = 1, .sun_direction = 0, .ao_slot = 4, .shadowless = true},
+    {.shader_hash = 0x802A199A, .standard = true, .sun_direction = 0, .ao_slot = 6},
+    {.shader_hash = 0x81058A1E, .standard = true, .sun_direction = 0, .ao_slot = 6},
     {.shader_hash = 0x820C7A2D, .standard = true, .lighting_slot = 1, .sun_direction = 0},
-    {.shader_hash = 0x9DECD766, .standard = true, .lighting_slot = 1, .sun_direction = 0, .shadowless = true},
-    {.shader_hash = 0xBA46D003, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x091A8FCC, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0x1A0532C0, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0x1B6DC4CE, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0x498A0B2F, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0x55568999, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0x56DCF011, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0x62AC2F63, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0x6DD888D9, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
-    {.shader_hash = 0x86DAA88A, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0xB2616A57, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
-    {.shader_hash = 0xFB3FC293, .sun_direction = 0, .diffuse_rule = 1.f},
-    {.shader_hash = 0xFC564308, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x9DECD766, .standard = true, .lighting_slot = 1, .sun_direction = 0, .ao_slot = 4, .shadowless = true},
+    {.shader_hash = 0xBA46D003, .standard = true, .sun_direction = 0, .ao_slot = 6},
+    {.shader_hash = 0x091A8FCC, .sun_direction = 0, .ao_slot = 6, .diffuse_rule = 1.f},
+    {.shader_hash = 0x1A0532C0, .sun_direction = 0, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0x1B6DC4CE, .sun_direction = 0, .ao_slot = 6, .diffuse_rule = 1.f},
+    {.shader_hash = 0x498A0B2F, .sun_direction = 0, .ao_slot = 6, .diffuse_rule = 1.f},
+    {.shader_hash = 0x55568999, .sun_direction = 0, .ao_slot = 6, .diffuse_rule = 1.f},
+    {.shader_hash = 0x56DCF011, .sun_direction = 0, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0x62AC2F63, .sun_direction = 0, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0x6DD888D9, .lighting_slot = 1, .sun_direction = 0, .ao_slot = 4, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0x86DAA88A, .sun_direction = 0, .ao_slot = 6, .diffuse_rule = 1.f},
+    {.shader_hash = 0xB2616A57, .lighting_slot = 1, .sun_direction = 0, .ao_slot = 4, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0xFB3FC293, .sun_direction = 0, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0xFC564308, .sun_direction = 0, .ao_slot = 6, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x006F587A, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_highdef
     {.shader_hash = 0x362108F9, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_highdef
