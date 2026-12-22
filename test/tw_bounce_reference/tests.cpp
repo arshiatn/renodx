@@ -34,6 +34,10 @@
 // grows with the reach, and S under the same reach, every room and every bar. Each planted fault once, on the smallest room that
 // shows it. An arm that failed a gated bar is drawn on only where S is compared with it (W2, W3); once S failed one, the rest
 // of the rooms is left out (every verdict is decided). The whole gate is then one process and one log (gate.py <folder> <tag>).
+// `--self`: no gate; G5's leak in single cells: S and four other forms with today's mean light, with one pixel's light at every
+// level, and with each of the two passes alone changed (LightForm).
+// `--dense --light` with `--shipped` and `--frame`: no gate; today's mean light and one pixel's (LightForm) on a recorded frame,
+// each against a dense march that reads every sample at full detail.
 // `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
@@ -154,8 +158,29 @@ struct Mutation {
   std::string to;
 };
 
-// Includes relative to the including file, as fxc; each mutation applied to its file (its line ends made LF first),
-// `matches[i]` counting the files where mutation i matched exactly once (-1000 where it matched more than once).
+// Each of `mutations` for the file at `path` applied to its `text` (its line ends made LF first), `matches[i]` counting the
+// files where mutation i matched exactly once (-1000 where it matched more than once).
+void Mutate(const std::string& path, const std::vector<Mutation>& mutations, std::vector<int>* matches, std::vector<char>* text) {
+  std::string source;
+  for (size_t i = 0; i < mutations.size(); ++i) {
+    if (!path.ends_with(mutations[i].file)) continue;
+    if (source.empty()) {
+      source.assign(text->begin(), text->end());
+      for (size_t at = source.find("\r\n"); at != std::string::npos; at = source.find("\r\n", at)) source.erase(at, 1);
+    }
+    const size_t at = source.find(mutations[i].from);
+    if (at == std::string::npos) continue;
+    if (source.find(mutations[i].from, at + 1) != std::string::npos) {
+      (*matches)[i] = -1000;
+      continue;
+    }
+    source.replace(at, mutations[i].from.size(), mutations[i].to);
+    ++(*matches)[i];
+  }
+  if (!source.empty()) text->assign(source.begin(), source.end());
+}
+
+// Includes relative to the including file, as fxc, each with its mutations.
 class Includes final : public ID3DInclude {
  public:
   Includes(std::string folder, const std::vector<Mutation>& mutations, std::vector<int>* matches)
@@ -169,23 +194,7 @@ class Includes final : public ID3DInclude {
     const std::string path = folder + "\\" + name;
     auto text = std::make_unique<std::vector<char>>(ReadFile(path));
     if (text->empty()) return E_FAIL;
-    std::string source;
-    for (size_t i = 0; i < mutations_.size(); ++i) {
-      if (!path.ends_with(mutations_[i].file)) continue;
-      if (source.empty()) {
-        source.assign(text->begin(), text->end());
-        for (size_t at = source.find("\r\n"); at != std::string::npos; at = source.find("\r\n", at)) source.erase(at, 1);
-      }
-      const size_t at = source.find(mutations_[i].from);
-      if (at == std::string::npos) continue;
-      if (source.find(mutations_[i].from, at + 1) != std::string::npos) {
-        (*matches_)[i] = -1000;
-        continue;
-      }
-      source.replace(at, mutations_[i].from.size(), mutations_[i].to);
-      ++(*matches_)[i];
-    }
-    if (!source.empty()) text->assign(source.begin(), source.end());
+    Mutate(path, mutations_, matches_, text.get());
     *data = text->data();
     *bytes = static_cast<UINT>(text->size());
     opened_.emplace_back(std::move(text), path.substr(0, path.find_last_of("\\/")));
@@ -204,7 +213,8 @@ class Includes final : public ID3DInclude {
 std::vector<char> Compile(const std::string& file, const char* profile, const std::vector<Mutation>& mutations = {},
                           bool* found = nullptr) {
   const std::string path = shader_folder + "\\" + file;
-  const auto text = ReadFile(path);
+  const auto unchanged = ReadFile(path);
+  auto text = unchanged;
   const D3D_SHADER_MACRO macros[] = {{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {nullptr, nullptr}};
   std::vector<int> matches(mutations.size(), 0);
   ComPtr<ID3DBlob> blob;
@@ -214,6 +224,7 @@ std::vector<char> Compile(const std::string& file, const char* profile, const st
   char cache[MAX_PATH] = {};
   if (GetEnvironmentVariableA("RENODX_TW_SHADER_CACHE", cache, sizeof(cache)) != 0) {
     std::vector<int> unread(mutations.size(), 0);
+    Mutate(path, mutations, &unread, &text);
     Includes reading(path.substr(0, path.find_last_of("\\/")), mutations, &unread);
     if (SUCCEEDED(D3DPreprocess(text.data(), text.size(), path.c_str(), macros, &reading, &blob, nullptr))) {
       uint64_t hash = 14695981039346656037ull;  // FNV-1a
@@ -228,6 +239,8 @@ std::vector<char> Compile(const std::string& file, const char* profile, const st
     }
     blob = nullptr;
   }
+  text = unchanged;
+  Mutate(path, mutations, &matches, &text);
   Includes includes(path.substr(0, path.find_last_of("\\/")), mutations, &matches);
   if (FAILED(D3DCompile(text.data(), text.size(), path.c_str(), macros, &includes, "main", profile,
                         D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &blob, &errors))) {
@@ -609,6 +622,16 @@ constexpr UINT TRACE_WIDTH = WIDTH / SCALE;
 constexpr UINT TRACE_HEIGHT = HEIGHT / SCALE;
 const UINT LEVELS = std::min<UINT>(6, std::bit_width(std::max(TRACE_WIDTH, TRACE_HEIGHT)));
 
+// The light a prepared texel holds. MEAN: today's, the mean of its block of pixels, each level the mean of 2 x 2, while its
+// place and normal are ONE pixel's. PICKED: that pixel's own light at every level, as NVIDIA Research's screen-space radiosity
+// keeps them together (Mara, McGuire, Nowrouzezahrai and Luebke 2016, "Deep G-Buffers for Stable Global Illumination
+// Approximation": DeepGBufferRadiosity_minify.pix takes colour, normal and depth from one rotated-grid texel; Therrien et al.'s
+// Algorithm 1 reads a sample's light and place at one pixel too). The two halves of it alone tell which pass mixes.
+enum class LightForm { MEAN, PICKED, LEVELS_PICKED, PREPARE_PICKED };
+constexpr int LIGHT_FORMS = 4;
+constexpr std::array<const char*, LIGHT_FORMS> LIGHT_FORM_NAMES = {"mean light (today)", "one pixel's light (NVIDIA's)", "prepare mean, levels one texel's",
+                                                                   "prepare one pixel's, levels mean"};
+
 // The prepared textures of one scene and light (prepare + levels, drawn once: no history, nothing moves), the trace's
 // target and the frames' sums (sum: added; peak: the largest of each texel over the frames; low: the smallest).
 struct Prepared {
@@ -619,6 +642,7 @@ struct Prepared {
   double near_plane = 0;
   std::vector<V3> cpu_normal;               // level 0's normals, decoded
   std::array<float, 3> light_max = {};      // level 0's largest light per channel (G6)
+  std::array<Texture, LIGHT_FORMS> lights;  // the other forms of `light` (LightForm; MEAN: `light` itself)
 };
 
 LightBounceConstants Settings(double radius, float thickness, UINT steps, bool auto_thickness, bool backface) {
@@ -644,6 +668,7 @@ LightBounceConstants Settings(double radius, float thickness, UINT steps, bool a
 struct Passes {
   ComPtr<ID3D11PixelShader> prepare, levels, accumulate;
   ComPtr<ID3D11PixelShader> prepare_plane;  // the prepare with F4 (S)
+  ComPtr<ID3D11PixelShader> prepare_picked, levels_picked;  // LightForm::PICKED's
   ComPtr<ID3D11BlendState> accumulate_blend;
 };
 
@@ -667,21 +692,30 @@ Prepared PrepareFrom(Views gbuffer, double near_plane, const Passes& passes) {
   const LightBounceConstants lb = Settings(3, THICKNESS, 32, false, false);
   SetConstants(12, &lb, sizeof(lb));
   gbuffer.emplace_back(41, prepared.history.srv.Get());
-  const auto levels = [&](const Texture& lit, const Texture& geometry) {
+  const auto levels = [&](const Texture& lit, const Texture& geometry, ID3D11PixelShader* shader) {
     for (UINT level = 1; level < LEVELS; ++level) {
-      Draw(passes.levels.Get(), {lit.rtvs[level].Get(), geometry.rtvs[level].Get()},
+      Draw(shader, {lit.rtvs[level].Get(), geometry.rtvs[level].Get()},
            {{46, lit.level_srvs[level - 1].Get()}, {47, geometry.level_srvs[level - 1].Get()}},
            std::max(TRACE_WIDTH >> level, 1u), std::max(TRACE_HEIGHT >> level, 1u));
     }
   };
   Draw(passes.prepare.Get(), {prepared.light.rtvs[0].Get(), prepared.geometry.rtvs[0].Get()}, gbuffer, TRACE_WIDTH, TRACE_HEIGHT);
-  levels(prepared.light, prepared.geometry);
+  levels(prepared.light, prepared.geometry, passes.levels.Get());
+  for (const LightForm form : {LightForm::PICKED, LightForm::LEVELS_PICKED, LightForm::PREPARE_PICKED}) {
+    // The same places drawn again, not read.
+    const Texture unread = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT, LEVELS);
+    Texture& lit = prepared.lights[static_cast<int>(form)];
+    lit = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
+    Draw(((form == LightForm::LEVELS_PICKED) ? passes.prepare : passes.prepare_picked).Get(), {lit.rtvs[0].Get(), unread.rtvs[0].Get()}, gbuffer,
+         TRACE_WIDTH, TRACE_HEIGHT);
+    levels(lit, unread, ((form == LightForm::PREPARE_PICKED) ? passes.levels : passes.levels_picked).Get());
+  }
   {
     // S's prepare: its light into a texture of its own, not read (every arm reads the one light above).
     const Texture unread = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
     Draw(passes.prepare_plane.Get(), {unread.rtvs[0].Get(), prepared.plane_geometry.rtvs[0].Get(), prepared.receiver_normal.rtvs[0].Get()}, gbuffer,
          TRACE_WIDTH, TRACE_HEIGHT);
-    levels(unread, prepared.plane_geometry);
+    levels(unread, prepared.plane_geometry, passes.levels.Get());
   }
   for (const auto& texel : ReadBack(prepared.plane_geometry)) prepared.cpu_plane.push_back(DecodeNormal(texel[1]));
   const auto lights_read = ReadBack(prepared.light);
@@ -750,9 +784,9 @@ struct Traced {
 // receiver's G-buffer normal beside it); C7: S on the G-buffer's normal.
 enum class Inputs { TODAY, PLANE, GBUFFER_AS_PLANE };
 
-Views TraceViews(const Prepared& prepared, Inputs inputs) {
+Views TraceViews(const Prepared& prepared, Inputs inputs, LightForm form = LightForm::MEAN) {
   const Texture& geometry = (inputs == Inputs::PLANE) ? prepared.plane_geometry : prepared.geometry;
-  Views views = {{41, prepared.history.srv.Get()}, {46, prepared.light.srv.Get()}, {47, geometry.srv.Get()}};
+  Views views = {{41, prepared.history.srv.Get()}, {46, ((form == LightForm::MEAN) ? prepared.light : prepared.lights[static_cast<int>(form)]).srv.Get()}, {47, geometry.srv.Get()}};
   if (inputs != Inputs::TODAY) views.emplace_back(48, prepared.receiver_normal.srv.Get());
   return views;
 }
@@ -760,7 +794,7 @@ Views TraceViews(const Prepared& prepared, Inputs inputs) {
 // The trace drawn for frames 0 to `frames` - 1, each frame added into `sum`, maxed into `peak` and minned into `low` on
 // the GPU (one read at the half cycle and one at the end).
 Traced Trace(const Prepared& prepared, const Passes& passes, ID3D11PixelShader* trace, Inputs inputs, LightBounceConstants lb,
-             const std::vector<size_t>& texels) {
+             const std::vector<size_t>& texels, LightForm form = LightForm::MEAN) {
   constexpr float ZERO[4] = {};
   constexpr float LOW_CLEAR[4] = {1e30f, 1e30f, 1e30f, 1e30f};
   context->ClearRenderTargetView(prepared.sum.rtvs[0].Get(), ZERO);
@@ -771,7 +805,7 @@ Traced Trace(const Prepared& prepared, const Passes& passes, ID3D11PixelShader* 
   for (UINT frame = 0; frame < frames; ++frame) {
     lb.frame = static_cast<float>(frame);
     SetConstants(12, &lb, sizeof(lb));
-    Draw(trace, {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, inputs), TRACE_WIDTH, TRACE_HEIGHT);
+    Draw(trace, {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, inputs, form), TRACE_WIDTH, TRACE_HEIGHT);
     Draw(passes.accumulate.Get(), {prepared.sum.rtvs[0].Get(), prepared.peak.rtvs[0].Get(), prepared.low.rtvs[0].Get()},
          {{0, prepared.traced.srv.Get()}}, TRACE_WIDTH, TRACE_HEIGHT, passes.accumulate_blend.Get());
     if (frame + 1 == frames / 2) half = ReadBack(prepared.sum);
@@ -820,9 +854,8 @@ struct Reference {
   std::vector<std::array<std::array<std::array<float, SURFACES>, 2>, DOMAINS>> share;
 };
 
-// RAYS cosine-weighted rays per reference texel from its exact place (the exact depth, also in G9d), around the
-// prepared normal (G9: the tilted one; rays below the geometric plane carry nothing); `seed` per texel.
-Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared& prepared, uint32_t seed) {
+// Sec. 6.1's reference texels and their surfaces, no light yet.
+Reference ReferenceTexels(const Scene& scene) {
   Reference reference;
   for (UINT y = REFERENCE_STRIDE / 2; y < TRACE_HEIGHT; y += REFERENCE_STRIDE) {
     for (UINT x = REFERENCE_STRIDE / 2; x < TRACE_WIDTH; x += REFERENCE_STRIDE) {
@@ -833,6 +866,13 @@ Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared
       reference.surface.push_back(scene.surface[pixel]);
     }
   }
+  return reference;
+}
+
+// RAYS cosine-weighted rays per reference texel from its exact place (the exact depth, also in G9d), around the
+// prepared normal (G9: the tilted one; rays below the geometric plane carry nothing); `seed` per texel.
+Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared& prepared, uint32_t seed) {
+  Reference reference = ReferenceTexels(scene);
   reference.share.resize(reference.texels.size());
   const auto texel_of = [](V3 q, double* px, double* py) {
     // The full-size pixel q projects to (the inverse of Position), and whether its trace texel is on screen.
@@ -962,6 +1002,9 @@ const Mutation DENSITY = {"light_bounce_trace.hlsli", "max((uint)LB.steps, 1u)",
 const Mutation ENDS = {"light_bounce_trace.hlsli", "const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);",
                        "if ((any(v0.xy - offset < 0.f) || any(v0.xy - offset >= viewport)) && (any(v0.xy + offset < 0.f) || any(v0.xy + offset >= viewport))) break;\n"
                        "        const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);"};
+// Every sample from level 0: no level's texel stands for its neighbours (--light's reference).
+const Mutation FULL_DETAIL = {"light_bounce_trace.hlsli", "const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);",
+                              "const uint level = 0u;"};
 const Mutation R5 = {"light_bounce_trace.hlsli", "const float thickness = LB.thickness * (1.f + 0.02f * distance);",
                      "const float thickness = (LB.radius / 5.f) * (1.f + 0.02f * distance);"};  // T:76, SSRT3's ratio
 const Mutation R12 = {"light_bounce_trace.hlsli", "const float thickness = LB.thickness * (1.f + 0.02f * distance);",
@@ -1175,6 +1218,14 @@ Mutation Element(const char* reach, const char* width, bool own_place = false) {
           "          // the receiver's plane, SSRTCS.compute:280): it covers nothing.\n"
           "          if (!(height > 0.001f)) continue;\n"};
 }
+// LightForm::PICKED: the prepare's light the pixel's whose depth and normal the texel holds, a level's its picked texel's.
+const Mutation PICKED_PIXEL = {"light_bounce_prepare.hlsli", "      light += pixel_light;\n", "      if (x == 0 && y == 0) light = pixel_light * (scale * scale);\n"};
+const Mutation PICKED_TEXEL = {"light_bounce_levels.ps_5_0.hlsl",
+                               "  o0 = 0.25f * (t_light_above.Load(int3(min(corner, last), 0))\n"
+                               "                + t_light_above.Load(int3(min(corner + uint2(1u, 0u), last), 0))\n"
+                               "                + t_light_above.Load(int3(min(corner + uint2(0u, 1u), last), 0))\n"
+                               "                + t_light_above.Load(int3(min(corner + 1u, last), 0)));\n",
+                               "  o0 = t_light_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));\n"};
 constexpr const char* DISK_REACH = "radius_texels";
 constexpr const char* SPHERE_REACH = "side_reach[(side + 1) / 2]";
 const Mutation EMITTER = {"light_bounce_trace.hlsli", "t_prepared_light.Load(int3(sample_texel, level))", "t_prepared_light.Load(int3(int2(v0.xy), 0))"};
@@ -1197,6 +1248,7 @@ struct Arm {
   bool reads_thickness = false;  // its draws depend on LB.thickness (the slab arms); the R/5 and R/12 arms' do not
   bool official = false;         // may be the official candidate (R2:1020-1023; O3c: the re-check's S4)
   Inputs inputs = Inputs::TODAY;
+  LightForm light = LightForm::MEAN;
   ComPtr<ID3D11PixelShader> shader;
 };
 
@@ -1253,6 +1305,8 @@ int main(int argc, char** argv) {
   bool step_counts = false;
   bool trim = false;
   bool compile_only = false;
+  bool self_cells = false;
+  bool light_forms = false;
   int timed_rounds = 0;
   bool first_only = false;
   int only_scene = -1;  // the block's scene to run (-1: every one)
@@ -1267,6 +1321,8 @@ int main(int argc, char** argv) {
     if (arg == "--steps") step_counts = true;
     if (arg == "--trim") trim = true;
     if (arg == "--compile") compile_only = true;
+    if (arg == "--self") self_cells = true;
+    if (arg == "--light") light_forms = true;
     if (arg == "--time" && i + 1 < argc) timed_rounds = std::atoi(argv[++i]);
     if (arg == "--first") first_only = true;
   }
@@ -1301,6 +1357,11 @@ int main(int argc, char** argv) {
     passes.prepare_plane = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {F4_NORMAL, F4_STORE}, &found));
     Invalid(passes.prepare_plane != nullptr && found, "source text of S's prepare (F4) found and compiled (2 mutations)");
     if (!passes.prepare_plane) return 3;
+    passes.prepare_picked = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {PICKED_PIXEL}, &found));
+    Invalid(passes.prepare_picked != nullptr && found, "source text of the prepare with one pixel's light found and compiled");
+    passes.levels_picked = PixelShader(Compile("light_bounce_levels.ps_5_0.hlsl", "ps_5_0", {PICKED_TEXEL}, &found));
+    Invalid(passes.levels_picked != nullptr && found, "source text of the levels with one texel's light found and compiled");
+    if (!passes.prepare_picked || !passes.levels_picked) return 3;
   }
   {
     // The frames' sums: each trace frame added into `sum`, maxed into `peak`, minned into `low` (RGBA32F, blended).
@@ -1332,11 +1393,11 @@ int main(int argc, char** argv) {
                                       flat("room+pole x5 r20", 5, true, 20)};
 
   // One frame of a trace, its raw output.
-  const auto trace_frame = [&](const Prepared& prepared, ID3D11PixelShader* shader, Inputs inputs, LightBounceConstants lb, UINT frame) {
+  const auto trace_frame = [&](const Prepared& prepared, ID3D11PixelShader* shader, Inputs inputs, LightBounceConstants lb, UINT frame, LightForm form = LightForm::MEAN) {
     lb.frame = static_cast<float>(frame);
     SetCamera(0);
     SetConstants(12, &lb, sizeof(lb));
-    Draw(shader, {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, inputs), TRACE_WIDTH, TRACE_HEIGHT);
+    Draw(shader, {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, inputs, form), TRACE_WIDTH, TRACE_HEIGHT);
     return ReadBack(prepared.traced);
   };
 
@@ -1352,7 +1413,8 @@ int main(int argc, char** argv) {
         {.name = "O1x + P", .mutations = {F1, R5, EXACT, reach}, .reach = Reach::P},
         {.name = "S + P [OURS]", .mutations = OwnForm({F1, reach}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE},
         {.name = "F1 + P, density", .mutations = {F1, reach, DENSITY}, .reach = Reach::P},
-        {.name = "density, ends", .mutations = {F1, reach, DENSITY, ENDS}, .reach = Reach::P}};
+        {.name = "density, ends", .mutations = {F1, reach, DENSITY, ENDS}, .reach = Reach::P},
+        {.name = "S + P, full detail", .mutations = OwnForm({F1, reach, FULL_DETAIL}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE}};
     std::vector<std::pair<size_t, UINT>> dense_runs = {{0, 32}, {1, 32}, {2, 32}, {3, 32}, {4, 32}, {5, 32}};  // arm, steps a side
     if (step_counts) dense_runs = {{0, 32}, {0, 64}, {0, 128}, {2, 32}, {2, 48}, {2, 64}, {2, 128}, {6, 32}, {7, 32}};
     for (Arm& arm : dense_arms) {
@@ -1361,6 +1423,10 @@ int main(int argc, char** argv) {
       arm.shader = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", arm.mutations, &found));
       Invalid(arm.shader != nullptr && found, "source text of %s found and compiled (%zu mutations)", arm.name.c_str(), arm.mutations.size());
       if (!arm.shader) return 3;
+    }
+    if (compile_only) {
+      std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
+      return (invalid == 0) ? 0 : 1;
     }
     // The dense marches of one prepared scene (frames 0-7), then every arm of `dense_runs` (`frames`) against each; `exact`: E_vis
     // (disk) at `texels`, what a dense march must match before it is a reference.
@@ -1489,6 +1555,38 @@ int main(int argc, char** argv) {
       }
       if (dense) {
         std::erase_if(every, [&](size_t i) { return sky[i]; });
+        if (light_forms) {
+          const std::vector<int> surfaces(every.size(), 0);
+          for (const Config& config : {SHIPPED, OFF_OFF}) {
+            std::printf("\n== %s, radius 20 m, %s: %zu texels\n", recorded.substr(recorded.find_last_of("\\/") + 1).c_str(), config.name, every.size());
+            const auto lit = [&](size_t arm, UINT steps, LightForm form) {
+              WaitQuiet();
+              return Trace(prepared, passes, dense_arms[arm].shader.Get(), dense_arms[arm].inputs,
+                           Settings(20, config.thickness, steps, config.auto_thickness, config.backface), every, form);
+            };
+            const UINT cycle = frames;
+            frames = 16;
+            // The light of level 0: the mean of its 4 x 4 pixels, and one pixel's.
+            const auto mean_light = Lum(lit(8, 1024, LightForm::MEAN).mean);
+            const auto pixel_light = Lum(lit(8, 1024, LightForm::PICKED).mean);
+            frames = cycle;
+            const Score references = Compare(pixel_light, mean_light, surfaces);
+            std::printf("   the full-detail march, one pixel's light against the mean's: bias %+.4f L1 %.4f\n", references.bias, references.error);
+            for (const auto& [arm, steps] : std::vector<std::pair<size_t, UINT>>{{5, 32}, {6, 32}, {0, 32}}) {
+              for (const LightForm form : {LightForm::MEAN, LightForm::PICKED, LightForm::LEVELS_PICKED}) {
+                const Traced traced = lit(arm, steps, form);
+                const auto values = Lum(traced.mean);
+                const Score mean = Compare(values, mean_light, surfaces);
+                const Score pixel = Compare(values, pixel_light, surfaces);
+                std::printf("   %-18s %-34s against full detail, mean light: bias %+.4f L1 %.4f | one pixel's light: %+.4f %.4f | half cycles %.4f\n",
+                            dense_arms[arm].name.c_str(), LIGHT_FORM_NAMES[static_cast<int>(form)], mean.bias, mean.error, pixel.bias, pixel.error,
+                            Compare(traced.first_half, traced.second_half, surfaces).error);
+              }
+            }
+            std::printf("   [%.0f s]\n", elapsed());
+          }
+          return (invalid == 0) ? 0 : 1;
+        }
         against_dense(prepared, recorded.c_str(), 20.f, every, nullptr);
         return 0;
       }
@@ -1585,6 +1683,13 @@ int main(int argc, char** argv) {
        .inputs = Inputs::PLANE},
       {.name = "S + P [OURS]", .mutations = OwnForm({F1, P}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .reads_thickness = true, .inputs = Inputs::PLANE},
       {.name = "F1 + P, density", .mutations = {F1, P, DENSITY}, .reach = Reach::P, .reads_thickness = true},
+      {.name = "S + P, one pixel's light [OURS]",
+       .mutations = OwnForm({F1, P}, Element(DISK_REACH, "1.f")),
+       .reach = Reach::P,
+       .reads_thickness = true,
+       .inputs = Inputs::PLANE,
+       .light = LightForm::PICKED},
+      {.name = "F1 + P, density, one pixel's light", .mutations = {F1, P, DENSITY}, .reach = Reach::P, .reads_thickness = true, .light = LightForm::PICKED},
   };
   // Printed, no arm of the contest (sec. 6.4): S with a body of two step spacings (k = 2) under the paper's reach in every
   // cell of every_arm, under cut + F3 on the floors in strips.
@@ -1628,21 +1733,26 @@ int main(int argc, char** argv) {
                        .mutations = std::move(mutations),
                        .reach = arm.reach,
                        .reads_thickness = arm.reads_thickness,
-                       .inputs = arm.inputs});
+                       .inputs = arm.inputs,
+                       .light = arm.light});
   }
   furnace.push_back({.name = "C8f on O1x: share x 1.01 + fill", .mutations = {F1, R5, EXACT, BRIGHTER, FILL}});
   furnace.push_back({.name = "C2f on O1x: light x 0.8 + fill", .mutations = {F1, R5, EXACT, DARKER, FILL}});
   furnace.push_back({.name = "C2d on O1x: frame 0 x 0.97 + fill", .mutations = {F1, R5, EXACT, FILL, DIP}});
   // --trim: the arms in question, the controls' bases (O1x; S + F3 for C9 and C10) and the controls.
-  const std::vector<std::string> in_question = {"C0 today", "F1 + P", "F1 + P, density", "S + P [OURS]"};
+  const std::vector<std::string> in_question = {"C0 today", "F1 + P", "F1 + P, density", "S + P [OURS]", "S + P, one pixel's light [OURS]",
+                                                "F1 + P, density, one pixel's light"};
   const auto drawn_in_trim = [&](const std::string& name) {
     const std::string arm = name.substr(0, name.find(" + fill"));
     return std::ranges::find(in_question, arm) != in_question.end() || arm == "O1x [OURS-part]" || name == "S + F3 [OURS]"
            || (name.size() > 1 && name[0] == 'C' && !name.starts_with("C0") && !name.ends_with("(printed)"));
   };
+  // --self: S and the forms whose receiver gate or exact places leave them no other self-light.
+  const std::vector<std::string> in_self_cells = {"S + P [OURS]", "O1c + P", "O1x + P", "F1 + P", "C0 today"};
   for (auto* list : {&arms, &printed_arms, &controls, &furnace}) {
     for (Arm& arm : *list) {
       if (trim && !drawn_in_trim(arm.name)) continue;
+      if (self_cells && std::ranges::find(in_self_cells, arm.name) == in_self_cells.end()) continue;
       bool found = true;
       arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
       Invalid(arm.shader != nullptr && found, "source text of %s found and compiled (%zu mutations)", arm.name.c_str(), arm.mutations.size());
@@ -1651,6 +1761,40 @@ int main(int argc, char** argv) {
   }
   if (compile_only) {
     std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
+    return (invalid == 0) ? 0 : 1;
+  }
+  if (self_cells) {
+    for (const Geometry& room : {four[0], four[2]}) {
+      const Scene scene = Build(room);
+      const Prepared channels = Prepare(scene, LightSet::CHANNELS, room, passes);
+      const Reference texels = ReferenceTexels(scene);
+      for (const Config& config : {OFF_OFF, SHIPPED}) {
+        std::printf("\n== %s, %s: each surface's own light on its own texels, mean over the 64 frames (largest texel)\n", room.name.c_str(), config.name);
+        for (const std::string& name : in_self_cells) {
+          const Arm& arm = *std::ranges::find(arms, name, &Arm::name);
+          for (const LightForm form : {LightForm::MEAN, LightForm::PICKED, LightForm::LEVELS_PICKED, LightForm::PREPARE_PICKED}) {
+            const Traced traced = Trace(channels, passes, arm.shader.Get(), arm.inputs, Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface),
+                                        texels.texels, form);
+            std::printf("   %-14s %-34s |", name.c_str(), LIGHT_FORM_NAMES[static_cast<int>(form)]);
+            for (int c = 0; c < 3; ++c) {
+              double sum = 0;
+              double largest = 0;
+              int count = 0;
+              for (size_t k = 0; k < traced.mean.size(); ++k) {
+                if (texels.surface[k] != GATED_SURFACES[c]) continue;
+                sum += traced.mean[k][c];
+                largest = std::max(largest, traced.mean[k][c]);
+                ++count;
+              }
+              std::printf(" %s %.4f %% (%.2f %%)", SURFACE_NAMES[GATED_SURFACES[c]], 100 * sum / std::max(count, 1), 100 * largest);
+            }
+            std::printf("\n");
+          }
+        }
+        std::printf("   [%.1f s]\n", elapsed());
+      }
+    }
+    std::printf("SELF CELLS: %d INVALID  [%.0f s]\n", invalid, elapsed());
     return (invalid == 0) ? 0 : 1;
   }
   const auto arm_named = [&](const std::string& name) -> const Arm& {
@@ -1703,7 +1847,7 @@ int main(int argc, char** argv) {
       std::exit(3);
     }
     const LightBounceConstants lb = Settings(state.room.radius, config.thickness, steps, config.auto_thickness, config.backface);
-    return drawn.emplace(key, Trace(prepared, passes, arm.shader.Get(), arm.inputs, lb, state.reference.texels)).first->second;
+    return drawn.emplace(key, Trace(prepared, passes, arm.shader.Get(), arm.inputs, lb, state.reference.texels, arm.light)).first->second;
   };
 
   const auto open_state = [&](const Geometry& room) {
@@ -1858,11 +2002,12 @@ int main(int argc, char** argv) {
   std::vector<const Arm*> strip_arms = every_arm;  // on the floors in strips
   strip_arms.push_back(&printed_arms[1]);
   const auto failed = [&](const Arm* arm) { return tallies[arm->name].failed > 0; };
-  const Arm* const own_form = &arm_named("S + P [OURS]");
+  const Arm* const own_form = &arm_named("S + P, one pixel's light [OURS]");
   std::vector<const Arm*> compared = strip_arms;  // --trim, outside block A: S and what it is compared with
   if (trim) {
     compared = {&arm_named("F1 + P"), &arm_named("F1 + P, density"), own_form};
-    every_arm = {&arms.front(), compared[0], compared[1], own_form};
+    // Block A alone also draws the two forms' other light (information).
+    every_arm = {&arms.front(), compared[0], compared[1], own_form, &arm_named("S + P [OURS]"), &arm_named("F1 + P, density, one pixel's light")};
     strip_arms = compared;
   }
   // The arms whose own bars alone a cell reads: --trim leaves out the ones that failed a bar before.
@@ -1873,7 +2018,7 @@ int main(int argc, char** argv) {
   // A scene starts: its part's name for gate.py; --trim: false once S failed a gated bar.
   const auto starts = [&](char block, size_t scene) {
     if (trim && block != 'A' && failed(own_form)) {
-      std::printf("\n== %c%zu left out: S + P failed a gated bar, every verdict is decided\n", block, scene);
+      std::printf("\n== %c%zu left out: S + P with one pixel's light failed a gated bar, every verdict is decided\n", block, scene);
       return false;
     }
     std::printf("@part\t%c%zu\n", block, scene);
@@ -2002,8 +2147,8 @@ int main(int argc, char** argv) {
               const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
               bool equal = true;
               for (UINT frame = 0; frame < 4; ++frame) {
-                const auto first = trace_frame(state.prepared, arm->shader.Get(), arm->inputs, lb, frame);
-                equal = equal && first == trace_frame(state.prepared, arm->shader.Get(), arm->inputs, lb, frame);
+                const auto first = trace_frame(state.prepared, arm->shader.Get(), arm->inputs, lb, frame, arm->light);
+                equal = equal && first == trace_frame(state.prepared, arm->shader.Get(), arm->inputs, lb, frame, arm->light);
               }
               Invalid(equal, "   A/A %s: the trace twice (frames 0-3) bit-equal", arm->name.c_str());
             }
@@ -2022,8 +2167,8 @@ int main(int argc, char** argv) {
                                      Config{"3.00 m (x 30), Auto on, Back-Face off", 30 * SHIPPED_THICKNESS, true, false}}) {
           const std::string cell = cell_name(room, config, 32);
           std::printf("  -- controls (%s)\n", cell.c_str());
-          for (const char* name : {"S + F3 [OURS]", "S + P [OURS]"}) {
-            if (trim && (config.auto_thickness || std::string(name) != "S + P [OURS]")) continue;
+          for (const char* name : {"S + F3 [OURS]", "S + P [OURS]", "S + P, one pixel's light [OURS]"}) {
+            if (trim && (config.auto_thickness || std::string(name) != own_form->name)) continue;
             const CellResult c5 = evaluate(state, arm_named(name), config, 32, false, cell);
             const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
               return c5.surfaces[surface].texels < 100 || std::abs(c5.surfaces[surface].bias) <= 0.12;
@@ -2204,7 +2349,7 @@ int main(int argc, char** argv) {
       for (const Config& config : {OFF_OFF, SHIPPED}) {
         const std::string cell = cell_name(room, config, 32);
         std::printf("  -- %s (Attila 64's own cell, not W1's: its quantum over the distance 7.7e-4 at the far wall)\n", cell.c_str());
-        for (const char* name : {"C0 today", "F1 + P", "F1 + P, density", "O1x + F3", "O1x + P", "O1c + P", "S + F3 [OURS]", "S + P [OURS]"}) {
+        for (const char* name : {"C0 today", "F1 + P", "F1 + P, density", "O1x + F3", "O1x + P", "O1c + P", "S + F3 [OURS]", "S + P, one pixel's light [OURS]"}) {
           if (trim && std::ranges::find(in_question, name) == in_question.end()) continue;
           const CellResult own = evaluate(state, arm_named(name), config, 32, false, cell);
           const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
@@ -2237,7 +2382,7 @@ int main(int argc, char** argv) {
   // G: G9g at 0.1 and 0.2 rad, 16 and 8 steps, printed: O1c, O1x and S under cut + F3 and under P (sec. 6.4).
   if (want('G')) {
     std::vector<const Arm*> lower = {&arm_named("O1c + F3"), &arm_named("O1x + F3"),      &arm_named("O1c + P"),
-                                           &arm_named("O1x + P"),  &arm_named("S + F3 [OURS]"), &arm_named("S + P [OURS]")};
+                                           &arm_named("O1x + P"),  &arm_named("S + F3 [OURS]"), own_form};
     if (trim) lower = still_in(strip_arms);
     rough('G', 0.1, 0, false, {16, 8}, lower);
     rough('G', 0.2, 2, false, {16, 8}, lower);

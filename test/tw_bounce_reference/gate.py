@@ -9,7 +9,7 @@ import re
 import sys
 
 PARTS = ('A0 A1 A2 A3 B0 B1 C0 C1 C2 C3 D0 D1 D2 D3 D4 E0 E1 E2 E3 F0 F1 F2 F3 G0 G1 G2 G3 H0 H1').split()
-OWN = {"today's reach": 'S [OURS]', 'cut + F3': 'S + F3 [OURS]', 'P': 'S + P [OURS]'}
+OWN = {"today's reach": 'S [OURS]', 'cut + F3': 'S + F3 [OURS]', 'P': "S + P, one pixel's light [OURS]"}
 SURFACES = ('side', 'floor', 'back')
 
 folder, tag = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -54,7 +54,7 @@ for line in broken:
 valid = not missing and not broken and len(builds) == 1 and c8[0] > 0
 print(f'C8 failed G6 in {c8[0]} of {c8[1]} cells ({"ok" if c8[0] > 0 else "INVALID"})')
 if left_out:
-    print(f'STOPPED EARLY: S + P failed a gated bar; left out, their controls not run either: {" ".join(left_out)}')
+    print(f'STOPPED EARLY: S + P with one pixel's light failed a gated bar; left out, their controls not run either: {" ".join(left_out)}')
 print('GATE', 'NOT VALID' if not valid else 'VALID for the parts read, W1 decided, W2 and W3 incomplete' if left_out else 'VALID')
 
 
