@@ -19,9 +19,10 @@ namespace twattila::dlaa_bridge {
 // not share R32G32_FLOAT. An older helper would view it as RG16F (NRD, ray tracing) or refuse it (DLSS), so it refuses
 // this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
+// v40 (no bytes, as v38): RT_SCENE_BOUNCE_SH asked. An older helper would leave the bounce at its texels and say nothing.
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 39;
+constexpr uint32_t VERSION = 40;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -145,6 +146,7 @@ constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
 // asks for none of the unified mode: its helper would run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = false;
+static_assert(!RT_UNIFIED_PATHS || VERSION > 40, "ReSTIR PT needs a VERSION of its own: a v40 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
@@ -408,7 +410,7 @@ constexpr uint32_t RT_PATH_REUSE_NEAR = 1u << 26;
 // Torch Light in Path-Traced GI (Experimental; a path-traced Light Bounce request's with the trace's local lights, older
 // helpers ignore it): the local lights on the screen's surfaces a path meets too, not only on those nobody saw.
 constexpr uint32_t RT_PATH_TORCH_LIGHT = 1u << 27;
-// Balanced ReSTIR Light (Experimental; a path-traced Light Bounce request's with RT_PATH_REUSE, older helpers ignore it):
+// Balanced ReSTIR Light (a path-traced Light Bounce request's with RT_PATH_REUSE, older helpers ignore it):
 // ReSTIR GI's spatial merge weighs the neighbours that could have made its sample (RTXDI's Basic bias correction), and
 // its history keeps a sample's stored light when it is checked again.
 constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
@@ -494,6 +496,15 @@ constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
 // the two it will read. A request the helper could not answer so holds rt_bounce_scale's texels: told from the resolved form
 // by the shared bounce's own first pixel, whose w is below 0 (minus the camera distance) in that form alone.
 constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
+// River Mirror in Rays (Experimental, R-2615; older helpers ignore it): Attila's battle rivers and lakes, where a ray meets
+// them, mirror 2 % of the light straight down, real water's (index 1.33 [NV: dxvk-remix rtx_water_sim.h:77
+// kWaterRefractiveIndex]), not what the game's own material stores for them (15 %, 10 % in its envmap builds), which goes in
+// without the bit as a material's number does in NVIDIA's programs. The sea and the campaign's water store 2 % already. It
+// holds for every ray of the frame: a Light Bounce or reflections request reads its frame's trace's.
+constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
+// The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
+// and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
+constexpr bool RT_WATER_HITS = false;
 // `jitter_x` / `jitter_y` are this frame's in the trace, Light Bounce and reflections requests too: what the depth was drawn
 // with and `rt_view_projection` does not hold, for NRD's cameraJitter (R-2633). Without it (older add-ons and recordings) they
 // still hold the last upscale's, a frame old, and are not read. 4096 is kept free (R-2413); older helpers ignore the bit.
@@ -569,7 +580,7 @@ struct Shared {
   uint64_t value = 0;
   uint32_t width = 0;   // the input's active size (its top-left; DLSS: the render size)
   uint32_t height = 0;
-  float jitter_x = 0.f;  // pixels, x right, y down (RT_SCENE_JITTER: in the ray tracing requests too)
+  float jitter_x = 0.f;  // pixels, x right, y down (RT_SCENE_JITTER: in the ray tracing requests too, the jitter less what rt_view_projection holds)
   float jitter_y = 0.f;
   uint32_t reset = 1;    // 1: no history (first frame, a cut)
   uint32_t preset = 0;   // NVSDK_NGX_DLSS_Hint_Render_Preset

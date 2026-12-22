@@ -2765,6 +2765,216 @@ static void TestKept() {
                     kept.targets.size() * 6, digest));
 }
 
+// T-BIND (R-2397): a soldier's draw also binds a geometry shader and its first record at b10 (soldier_motion.hpp). Before every draw both are
+// asked for: a soldier's own, else the game's. A draw behind a wrong geometry shader is counted and NEVER sent, nor any after it. The geometry shader here is a
+// harmless stand-in, the ordinary one that hands its triangle on: picture and motion must be those without it.
+static void TestSoldierBindings() {
+  enum Kind : size_t { UNITS, RIGID, WIND, DRAPED, SEA, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &CLOTH, &OCEAN};
+  constexpr UINT VERTICES = 3;
+  constexpr UINT PAGE = 256;
+  constexpr int FRAMES = 4;
+  std::vector<Host> hosts;
+  for (const Row* row : ROWS) hosts.push_back(MakeHost(*row, true, true));
+  // The triangle handed on with every output of the in-draw vertex shader (motion too, past the registers dxbc::FastGeometryShader leaves free).
+  const auto signature = [](const std::vector<uint8_t>& code, const char (&tag)[5]) {
+    std::vector<std::tuple<std::string, uint32_t, uint32_t, uint32_t, uint8_t>> elements;
+    twattila::dxbc::SignatureElement unused;
+    twattila::dxbc::FindSignatureElement(code, twattila::dxbc::Read(code), tag, [&](const twattila::dxbc::SignatureElement& element, uint32_t reg) {
+      elements.emplace_back(std::string(element.name), element.index, element.component_type, reg, element.mask);
+      return false;
+    }, &unused);
+    return elements;
+  };
+  const auto outputs = signature(hosts[UNITS].draw_code, "OSGN");
+  std::string text = "struct Vertex {\n";
+  for (size_t at = 0; at < outputs.size(); ++at) {
+    const auto& [name, index, type, reg, mask] = outputs[at];
+    text += std::format("  {}{} v{} : {}{};\n", (type == 1 ? "uint" : (type == 2 ? "int" : "float")), std::popcount(mask), at, name, index);
+  }
+  text += "};\n[maxvertexcount(3)] void main(triangle Vertex corners[3], inout TriangleStream<Vertex> stream) {\n"
+          "  for (uint c = 0; c < 3; ++c) stream.Append(corners[c]);\n}\n";
+  const auto stand_in_code = CompileText(text, "stand_in", "gs_4_0");
+  Require(!outputs.empty() && signature(stand_in_code, "ISGN") == outputs, "the stand-in geometry shader takes what the vertex shader gives");
+  ComPtr<ID3D11GeometryShader> stand_in;
+  Require(SUCCEEDED(device->CreateGeometryShader(stand_in_code.data(), stand_in_code.size(), nullptr, stand_in.GetAddressOf())), "the stand-in geometry shader");
+  ComPtr<ID3D11DeviceContext1> context1;
+  Require(SUCCEEDED(context.As(&context1)), "D3D11.1");
+  std::vector<uint32_t> first_records(64 * 4);
+  for (size_t slot = 0; slot < 4; ++slot) first_records[slot * 64] = static_cast<uint32_t>(slot * 64);
+  const auto records = MakeBuffer(static_cast<UINT>(first_records.size() * 4), D3D11_BIND_CONSTANT_BUFFER, first_records.data());
+  const std::vector<float> strange(64, 3.7f);
+  const auto game_record = MakeBuffer(256, D3D11_BIND_CONSTANT_BUFFER, strange.data());
+  const auto mirror_camera = MakeBuffer(36 * 16, D3D11_BIND_CONSTANT_BUFFER);
+  struct Seen {
+    std::vector<uint64_t> targets;
+    size_t draws = 0;
+    size_t soldiers = 0;  // in the draw, with our two bindings
+    size_t wrong = 0;     // draws with another geometry shader or record than their own
+    size_t unsent = 0;
+    size_t left = 0;  // after RestoreBindings: not the game's
+    size_t kept_wrong = 0;
+  };
+  // `numbered`: the soldiers' draws bind the stand-in and their records; else as every other game's.
+  const auto run = [&](bool numbered) {
+    std::vector<om::MotionShader> rows;
+    for (size_t kind = KINDS; kind-- > 0;) {
+      Start(&hosts[kind], *ROWS[kind]);
+      rows.insert(rows.begin(), hosts[kind].rows[0]);
+    }
+    om::Shaders shaders = om::internal::state.shaders;
+    shaders.shaders = rows;
+    shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+    shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
+    om::Install(shaders, [](ID3D11Buffer* camera, om::View* view) { return camera == main_camera && MakeView(camera, view); });
+    frame_number = 1000;
+    camera_now = Camera(-0.05f, 1.5f, -20.f);
+    time_now = 1.f;
+    Seen seen;
+    std::array<ComPtr<ID3D11Texture2D>, 4> textures;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+    for (size_t slot = 0; slot < textures.size(); ++slot) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = PAGE, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                         .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, textures[slot].GetAddressOf()))
+                  && SUCCEEDED(device->CreateShaderResourceView(textures[slot].Get(), nullptr, views[slot].GetAddressOf())), "a page");
+      std::vector<std::array<float, 4>> texels(size_t{PAGE} * 4);
+      for (size_t texel = 0; texel < texels.size(); ++texel) texels[texel][texel % 3] = 1.f;
+      context->UpdateSubresource(textures[slot].Get(), 0, nullptr, texels.data(), PAGE * 16, 0);
+    }
+    om::SetActive(true);
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      BeginFrame(Camera(0.05f * static_cast<float>(frame), 1.5f, -20.f), 0.1f);
+      main_camera = camera_constants.Get();
+      for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), std::array<float, 4>{}.data());
+      context->VSSetConstantBuffers(om::internal::RECORD_SLOT, 1, game_record.GetAddressOf());
+      size_t thing = 0;
+      // Whether what is bound is `geometry_shader` and `record` from `first` on.
+      const auto right = [&](ID3D11GeometryShader* geometry_shader, ID3D11Buffer* record, UINT first) {
+        ComPtr<ID3D11GeometryShader> bound;
+        context->GSGetShader(bound.GetAddressOf(), nullptr, nullptr);
+        ComPtr<ID3D11Buffer> buffer;
+        UINT at = 0;
+        UINT count = 0;
+        context1->VSGetConstantBuffers1(om::internal::RECORD_SLOT, 1, buffer.GetAddressOf(), &at, &count);
+        return std::pair{bound.Get() == geometry_shader, buffer.Get() == record && at == first};
+      };
+      // `form`: the soldier's triangles numbered by the stand-in, else by the vertex number (no geometry shader).
+      const auto draw = [&](size_t kind, bool form = false, UINT slot = 0, bool portrait = false) {
+        if (seen.unsent != 0) return;  // nothing more behind a wrong geometry shader, the add-on's own point draws neither
+        const Host& host = hosts[kind];
+        std::vector<float> vertex(host.vertex_stride / 4 * VERTICES);
+        for (size_t at = 0; at < vertex.size(); ++at) vertex[at] = 0.3f + (0.1f * static_cast<float>(at % 4));
+        const Rows placed = At(-9.0 + (static_cast<double>(thing % 20) * 0.95) + (0.05 * frame), 0.4 + (1.6 * static_cast<double>(thing / 20)), 0.0);
+        for (size_t of = 0; of < VERTICES; ++of) {
+          const auto value = [&](const std::string& semantic) { return &vertex[((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4]; };
+          value("POSITION0")[0] = (of == 1 ? 0.8f : 0.f) + (kind == DRAPED ? placed[3] : 0.f);
+          value("POSITION0")[1] = (of == 2 ? 1.2f : 0.f) + (kind == DRAPED ? placed[7] : 0.f);
+          value("POSITION0")[3] = 1.f;
+          if (kind == UNITS) {
+            for (size_t at = 0; at < 3; ++at) std::copy_n(placed.begin() + static_cast<std::ptrdiff_t>(at * 4), 4, value("TEXCOORD" + std::to_string(at)));
+            std::fill_n(value("TEXCOORD3"), 4, 0.f);
+          }
+        }
+        ++thing;
+        const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
+        const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &placed);
+        const std::array<ID3D11Buffer*, 4> constants = {(portrait ? mirror_camera : camera_constants).Get(), (kind == WIND ? wind_constants : other_constants).Get(),
+                                                        (kind == UNITS ? animation_constants : other_constants).Get(), other_constants.Get()};
+        const std::array<ID3D11Buffer*, 2> buffers = {vertices.Get(), instances.Get()};
+        const std::array<UINT, 2> strides = {host.vertex_stride, sizeof(Rows)};
+        constexpr std::array<UINT, 2> OFFSETS = {};
+        std::array<ID3D11ShaderResourceView*, 4> pages = {};
+        std::ranges::transform(views, pages.begin(), [](const auto& view) { return view.Get(); });
+        context->IASetInputLayout(host.layout.Get());
+        context->IASetVertexBuffers(0, 2, buffers.data(), strides.data(), OFFSETS.data());
+        context->VSSetShader(host.game_shader.Get(), nullptr, 0);
+        context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+        context->VSSetConstantBuffers(0, 4, constants.data());
+        context->VSSetShaderResources(0, 4, pages.data());
+        const reshade::api::descriptor_table_update set_buffers = {.binding = 0, .count = 4, .type = reshade::api::descriptor_type::constant_buffer};
+        const reshade::api::descriptor_table_update set_pages = {.binding = 0, .count = 4, .type = reshade::api::descriptor_type::shader_resource_view};
+        Raise<reshade::addon_event::push_descriptors>(&cmd_list, reshade::api::shader_stage::vertex, reshade::api::pipeline_layout{}, 0u, set_buffers);
+        Raise<reshade::addon_event::push_descriptors>(&cmd_list, reshade::api::shader_stage::vertex, reshade::api::pipeline_layout{}, 0u, set_pages);
+        om::internal::state.soldier = {};
+        if (numbered) {
+          om::internal::state.soldier = {.geometry_shader = (form ? stand_in : nullptr), .record = records, .first = slot * 16, .count = 16};
+        }
+        seen.kept_wrong += om::internal::WrongKeptSlots(context.Get());
+        Command command = MakeCommand(host, VERTICES, 1, 0, static_cast<UINT>(thing));
+        command.callback_data = &rows[kind];
+        bool draw_again = false;
+        const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
+        if (!drawn) om::internal::RestoreBindings(context.Get());  // OnMovingDraw
+        const bool ours = drawn && numbered && kind == UNITS;
+        const auto [geometry_right, record_right] =
+            right((ours && form ? stand_in.Get() : nullptr), (ours ? records : game_record).Get(), (ours ? slot * 16 : 0u));
+        ++seen.draws;
+        seen.soldiers += (ours ? 1u : 0u);
+        seen.wrong += (geometry_right && record_right ? 0u : 1u);
+        if (!geometry_right) {
+          ++seen.unsent;
+          context->GSSetShader(nullptr, nullptr, 0);
+          return;
+        }
+        context->DrawInstanced(VERTICES, 1, 0, 0);
+      };
+      const auto any_draw = [&] {  // OnAnyDraw, before a draw that is not a moving one
+        om::internal::RestoreBindings(context.Get());
+        const auto [geometry_right, record_right] = right(nullptr, game_record.Get(), 0);
+        seen.left += (geometry_right && record_right ? 0u : 1u);
+        if (!geometry_right) context->GSSetShader(nullptr, nullptr, 0);
+      };
+      BindGame(hosts[UNITS], nullptr, nullptr, depth_less.Get());
+      draw(UNITS, true, 0);
+      draw(UNITS, true, 1);
+      draw(RIGID);
+      draw(UNITS, true, 2);
+      draw(DRAPED);
+      draw(UNITS, true, 3);
+      draw(SEA);
+      draw(UNITS, true, 0);
+      draw(WIND);
+      draw(UNITS, false, 1);
+      draw(UNITS, true, 2);
+      draw(UNITS, false, 3);
+      draw(UNITS, false, 3);
+      draw(UNITS, true, 1);
+      draw(UNITS, true, 1, true);  // a portrait's view: no motion there, the game's own draw
+      draw(UNITS, true, 2);
+      any_draw();
+      draw(UNITS, true, 3);
+      // The game's own at b10, told.
+      context->VSSetConstantBuffers(om::internal::RECORD_SLOT, 1, game_record.GetAddressOf());
+      const reshade::api::descriptor_table_update record_set = {.binding = om::internal::RECORD_SLOT, .count = 1, .type = reshade::api::descriptor_type::constant_buffer};
+      Raise<reshade::addon_event::push_descriptors>(&cmd_list, reshade::api::shader_stage::vertex, reshade::api::pipeline_layout{}, 0u, record_set);
+      draw(UNITS, true, 3);
+      any_draw();
+      EndFrame();
+      const auto& objects = om::internal::state.objects;
+      seen.targets.push_back(Digest(ReadTexture(objects.drawn_motion.Get(), 8)));
+      seen.targets.push_back(Digest(ReadTexture(objects.drawn_depth.Get(), 4)));
+      for (const auto& color : colors) seen.targets.push_back(Digest(ReadTexture(color.Get(), 16)));
+      seen.targets.push_back(Digest(ReadTexture(depth_texture.Get(), 4)));
+    }
+    om::SetActive(false);
+    om::Uninstall();
+    om::internal::state.soldier = {};
+    return seen;
+  };
+  const Seen plain = run(false);
+  const Seen numbered = run(true);
+  size_t differ = 0;
+  for (size_t target = 0; target < plain.targets.size(); ++target) differ += (plain.targets[target] != numbered.targets[target] ? 1u : 0u);
+  const bool good = numbered.wrong == 0 && numbered.unsent == 0 && numbered.left == 0 && numbered.kept_wrong == 0 && differ == 0;
+  const bool drawn = plain.wrong == 0 && plain.left == 0 && numbered.soldiers == size_t{FRAMES} * 13;
+  Check(control_header.empty() ? good && drawn : !good,
+        control_header.empty() ? "T-BIND a soldier's geometry shader and record, every other draw the game's" : "CONTROL T-BIND " + control_header + " must fail",
+        std::format("{} draws, {} of soldiers with ours; {} with a wrong binding ({} not sent), {} left bound for the game's draws, {} kept slots wrong; {} of {} targets "
+                    "differ from those without",
+                    numbered.draws, numbered.soldiers, numbered.wrong, numbered.unsent, numbered.left, numbered.kept_wrong, differ, plain.targets.size()));
+}
+
 // CPU (R-2372 M1; part "cpu", only when named, no bar here): DrawObjectMotion's CPU time a frame over the 12-20 stress replay's
 // moving draws (its census, 1175 a frame): 848 of soldiers, 105 of rigid objects, 222 without a table, in 3 runs; the game's
 // shaders set again before 494 of them, 5 other animation pages, 529 with other constants, the soldiers' records of the first
@@ -3536,7 +3746,7 @@ int main(int argc, char** argv) try {
 
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
       {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
-      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept},
+      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
       {"surface", TestSurface},
