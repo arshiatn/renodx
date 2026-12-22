@@ -1093,6 +1093,9 @@ class HitTextures {
       if (in_place) {
         texture.version = run.version;
         Transition(&texture.now, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (texture.load.resource && texture.load.first == texture.now.first) {
+          RetireStored(&texture.load);  // an older change of these bytes that takes more lists: its others do not come any more
+        }
       } else {
         if (at_size && run.version == texture.version) continue;  // there already: the rest of a texture sent whole again
         const bool for_load = texture.load.resource && run.target_first == texture.load.first;

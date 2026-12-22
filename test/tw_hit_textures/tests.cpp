@@ -88,7 +88,12 @@
 #include "trace.h"
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW hit textures test";
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+static bool log_shown = true;  // `random_` starts the writer again and again
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  if (log_shown) {
+    std::printf("  log: %s\n", message);
+  }
+}
 
 namespace {
 namespace bridge_api = twattila::dlaa_bridge;
@@ -1834,6 +1839,7 @@ void Random(Game* game, uint32_t seed) {
     std::vector<uint64_t> whose;  // the mark's number
   };
   Marks marks;
+  log_shown = false;
   auto& writer = game->writer;
   if (seed % 4 == 3) {
     writer.test_refused_route_ = 0;

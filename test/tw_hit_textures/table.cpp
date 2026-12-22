@@ -23,9 +23,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "src/games/twattila/dlaa_helper/rt_hit_textures.hpp"
@@ -48,7 +50,9 @@ struct GameTexture {
   uint32_t mips = 0;
   uint32_t target = 0;  // the first mip the test wants
   bool keep_top = false;
-  uint32_t slow = 0;  // lists its next bytes take beside the first one
+  bool fixed = false;  // it keeps its size when the use is above the budget
+  uint32_t slow = 0;   // lists its next bytes take beside the first one
+  uint32_t later = 0;  // lists before they come at all
   // The add-on's.
   enum class State : uint32_t { FREE, NEW, LIVE, RELEASED } state = State::NEW;
   uint32_t id = 0;
@@ -76,6 +80,7 @@ struct World {
   uint64_t value = 0;
   uint32_t heap_lists = 1;  // a chunk is there so many lists after the one that asked for it
   uint32_t behind = 1;      // the fence
+  uint32_t send_later = 0;  // the add-on's pages are full: what the helper asks for comes so many lists later
   uint64_t game_bytes = 0;
   uint64_t budget = 1ull << 34;
   uint32_t next_id = hit::FIRST_ID;
@@ -193,6 +198,10 @@ struct World {
         }
       }
       if (texture.state != State::LIVE || !texture.sending) continue;
+      if (texture.later != 0) {
+        --texture.later;
+        continue;
+      }
       const bool whole = !texture.sent_before && texture.end == texture.mips && texture.slow == 0;
       const uint32_t mips = (texture.slow != 0 && texture.next + 1 < texture.end) ? 1 : texture.end - texture.next;
       texture.slow -= (texture.slow != 0) ? 1 : 0;
@@ -265,6 +274,7 @@ struct World {
       const uint32_t end = (whole ? texture->mips : want.held_first);
       if (want.first_mip < end) {
         Send(texture, want.first_mip, want.first_mip, end);
+        texture->later = send_later;
       } else {
         texture->sending = false;
       }
@@ -304,10 +314,11 @@ struct World {
       for (const GameTexture& texture : textures) {
         if (texture.state == State::FREE) continue;
         const uint32_t smallest = (texture.id < manager->textures_.size() ? manager->textures_[texture.id].minimum_first : texture.first);
-        const bool lowest = texture.state == State::RELEASED || (!texture.keep_top && manager->Used() > budget);
+        const bool lowest = texture.state == State::RELEASED || (!texture.keep_top && !texture.fixed && manager->Used() > budget);
         manager->test_first_mip_[texture.id] = static_cast<uint8_t>(lowest ? smallest : std::min(texture.target, smallest));
       }
       Record(kind);
+      manager->TestWorkerIdle();  // what it destroys is judged by this list's fence
     }
     card.completed = std::max<uint64_t>(card.completed, value - std::min<uint64_t>(value, behind));
     ReadAnswer();
@@ -433,17 +444,18 @@ enum Event : uint32_t {
   NO_HEAP_THREE,
   HALF_HEAP,
   NEW_PAGES,
+  CROWD,
   EVENTS
 };
 constexpr std::array<const char*, EVENTS> EVENT_NAMES = {
     "nothing", "let go of", "let go of and drawn again", "its old size again", "another size", "an opacity source now", "written", "written in two lists", "written in six lists", "budget down", "budget up", "budget tight",
     "memory free", "memory short", "a list did not run", "a list lost", "others change", "others go", "a second large one", "a second small one", "a second one takes the budget", "no heap", "no heap three times",
-    "half a heap", "new pages"};
-constexpr std::array<uint32_t, EVENTS> WEIGHTS = {0, 1, 2, 1, 1, 1, 1, 1, 6, 1, 1, 1, 2, 1, 2, 1, 12, 1, 1, 1, 1, 1, 1, 1, 1};
+    "half a heap", "new pages", "twenty others change all the time"};
+constexpr std::array<uint32_t, EVENTS> WEIGHTS = {0, 1, 2, 1, 1, 1, 1, 1, 6, 1, 1, 1, 2, 1, 2, 1, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 constexpr uint32_t FIRST_LISTS = 4;
 constexpr uint32_t GAPS = 4;
-constexpr uint32_t TIMES = 7;  // a chunk takes 1 to 3 lists with the fence 1 or 3 behind, and one with memory not short
-constexpr uint32_t ROWS = ROLES * EVENTS * EVENTS * FIRST_LISTS * GAPS * TIMES;
+constexpr uint32_t TIMES = 10;  // a chunk takes 1 to 3 lists; the fence 1 or 3 behind, or 2 and the bytes two lists later; and memory not short
+constexpr uint32_t ROWS = uint32_t{ROLES} * EVENTS * EVENTS * FIRST_LISTS * GAPS * TIMES;
 constexpr uint32_t QUIET = 60;
 constexpr uint32_t CALM = 20;
 
@@ -455,6 +467,7 @@ struct Row {
   uint32_t second_list = 0;
   uint32_t heap_lists = 1;
   uint32_t behind = 1;
+  uint32_t send_later = 0;
   bool memory_short = true;
   explicit Row(uint32_t number) {
     const auto take = [&number](uint32_t count) { return std::exchange(number, number / count) % count; };
@@ -462,7 +475,8 @@ struct Row {
       memory_short = false;
     } else {
       heap_lists = 1 + (time % 3);
-      behind = 1 + (time / 3 * 2);
+      behind = std::array{1u, 3u, 2u}[time / 3];
+      send_later = (time / 3 == 2 ? 2 : 0);
     }
     first_list = take(FIRST_LISTS);
     second_list = first_list + take(GAPS);
@@ -473,7 +487,7 @@ struct Row {
   [[nodiscard]] bool Has(Event event) const { return first == event || second == event; }
   [[nodiscard]] std::string Name() const {
     return std::string(ROLE_NAMES[role]) + "; " + EVENT_NAMES[first] + " in list " + std::to_string(first_list) + ", " + EVENT_NAMES[second] + " in list " + std::to_string(second_list) + "; a chunk takes "
-           + std::to_string(heap_lists) + ", the fence " + std::to_string(behind) + " behind" + (memory_short ? "" : ", memory not short");
+           + std::to_string(heap_lists) + ", the fence " + std::to_string(behind) + " behind" + (send_later != 0 ? ", bytes two lists later" : "") + (memory_short ? "" : ", memory not short");
   }
 };
 
@@ -496,19 +510,22 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
   }
   world.Add(a);
   // 384 KiB each: six fill a chunk but for 256 KiB, three fill it beside A.
-  for (uint32_t index = 0; index < FILLERS; ++index) world.Add({.width = 512, .height = 512, .mips = 10, .target = (from_top || index < 6) ? 0u : 3u});
+  for (uint32_t index = 0; index < FILLERS; ++index) world.Add({.width = 512, .height = 512, .mips = 10, .target = (from_top || index < 6) ? 0u : 3u, .fixed = true});
+  const size_t crowd = world.textures.size();
+  for (uint32_t index = 0; index < 20 && row.Has(CROWD); ++index) world.Add({.width = 128, .height = 128, .mips = 8, .target = 1, .fixed = true});
+  const size_t crowd_end = world.textures.size();
   for (uint32_t step = 0; step < 16; ++step) world.Step();
   if (!room) {
-    // Memory short: the empty chunks go; and no place left in the small ones, but where the second texture is to find one.
+    // Memory short: the empty chunks go; and no place left in the small ones, but where others are to find one.
     world.game_bytes = NO_MEMORY_LEFT;
     for (uint32_t round = 0; round < 4; ++round) {
       for (uint32_t step = 0; step < 4; ++step) world.Step();
-      if (row.Has(SECOND_TAKES_BUDGET)) continue;
+      if (row.Has(SECOND_TAKES_BUDGET) || row.Has(CROWD)) continue;
       for (const auto& one : world.manager->pools_[Manager::POOL_SMALL].heaps) {
         for (const auto& [unit, count] : one->free) {
           for (uint32_t left = count; left != 0;) {
             const uint32_t units = std::min(left, 64u);
-            world.Add({.view = DXGI_FORMAT_B8G8R8A8_UNORM, .width = 64, .height = 16 * units, .mips = 1});
+            world.Add({.view = DXGI_FORMAT_B8G8R8A8_UNORM, .width = 64, .height = 16 * units, .mips = 1, .fixed = true});
             left -= units;
           }
         }
@@ -522,6 +539,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
   if (!world.broken.empty()) return {.broken = "before the row: " + world.broken};
   world.heap_lists = (room ? 1 : row.heap_lists);
   world.behind = row.behind;
+  world.send_later = row.send_later;
   world.trace = trace;
   const uint64_t used = world.manager->Used();
   constexpr uint64_t LARGEST_CUT = 384 * KIB;
@@ -533,6 +551,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
   uint32_t write_until = 0;
   uint32_t draw_at = UINT32_MAX;
   uint32_t others_until = 0;
+  uint32_t crowd_until = 0;
   const auto write = [&](uint32_t slow) {
     GameTexture& texture = world.textures[0];
     if (texture.state != State::LIVE) return;
@@ -540,7 +559,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
     texture.slow = slow;
     World::Send(&texture, texture.first, texture.first, texture.mips);
   };
-  const uint32_t lists = row.second_list + 1 + QUIET + (row.Has(OTHERS_CHANGE) || row.Has(WRITE_SIX) ? 16 : 0);
+  const uint32_t lists = row.second_list + 1 + QUIET + (row.Has(OTHERS_CHANGE) || row.Has(WRITE_SIX) || row.Has(CROWD) ? 16 : 0);
   uint32_t calm_heaps = 0;
   uint32_t calm_let_go = 0;
   uint32_t calm_sizes = 0;
@@ -631,21 +650,24 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
           seconds.push_back(world.Add({.view = DXGI_FORMAT_B8G8R8A8_UNORM, .width = 128, .height = 128, .mips = 8, .target = 1}));
           break;
         case SECOND_TAKES_BUDGET:
-          // The last filler wants its mip 2, and the budget has room for A's change or for that.
-          world.textures[FILLERS].target = 2;
-          world.budget = used + (1424 * KIB) + LARGEST_CUT;
+          // The last filler wants its mip 1 (128 KiB), and the budget has room for A's change or for that.
+          world.textures[FILLERS].target = 1;
+          world.budget = used + (1472 * KIB) + LARGEST_CUT;
           break;
         case NO_HEAP:
-          world.card.no_memory = (room ? 0 : 6);
+          world.card.no_memory = (room ? 0 : 2);
           break;
         case NO_HEAP_THREE:
-          world.card.no_memory = (room ? 0 : 18);
+          world.card.no_memory = (room ? 0 : 6);
           break;
         case HALF_HEAP:
           world.card.no_memory = (room ? 0 : 1);
           break;
         case NEW_PAGES:
           ++world.pages;
+          break;
+        case CROWD:
+          crowd_until = number + 12;
           break;
         default:
           break;
@@ -665,6 +687,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
         texture.target ^= 1u;
       }
     }
+    for (size_t index = crowd; index < crowd_end; ++index) world.textures[index].target = (number < crowd_until && number / 2 % 2 == 0) ? 0 : 1;
     world.Step(kind);
   }
   world.Close();
@@ -699,7 +722,9 @@ std::string Judge(uint32_t number, uint32_t process, bool trace, uint32_t* chunk
     }
     return ends;
   }
-  if (row.memory_short && played.unused > 2 * (WEIGHTS[row.first] + WEIGHTS[row.second])) return "chunks let go of without a texture: " + std::to_string(played.unused);
+  // The update is an event of its own: whole in one list by the time its chunk comes, it goes over the texture and needs none.
+  const uint32_t events = WEIGHTS[row.first] + WEIGHTS[row.second] + (row.role == UPDATE ? 1 : 0);
+  if (row.memory_short && played.unused > 2 * events) return "chunks let go of without a texture: " + std::to_string(played.unused);
   return "";
 }
 
@@ -725,8 +750,12 @@ constexpr uint32_t AHEAD_ROWS = 40 * 4 * 3;
 std::string Ahead(uint32_t number, uint32_t process) {
   World world(process, 40 * MIB);
   world.heap_lists = 1 + (number % 3);
+  world.Add({.width = 1024, .height = 1024, .mips = 11});
+  world.Add({.width = 64, .height = 64, .mips = 1});
+  // First full, so that no chunk is empty: then both kinds are asked for ahead in the same list.
+  world.card.others = 40 * MIB;
+  for (uint32_t list = 0; list < 20; ++list) world.Step();
   world.card.others = (number / 3) * (256 * KIB);
-  world.Add({.width = 512, .height = 512, .mips = 10});
   const uint32_t made = world.card.heaps_made;
   uint32_t calm_made = 0;
   uint32_t calm_let_go = 0;

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -32,7 +33,7 @@ struct Card {
   std::atomic<uint32_t> heaps_made = 0;
   std::atomic<uint32_t> heaps_unused = 0;      // gone without a texture ever in them
   std::atomic<uint32_t> no_memory = 0;         // so many calls for a heap fail from now on
-  uint32_t no_place = 0;                       // the formats (a bit for each of the first 32 of NO_PLACE) no texture is made of now
+  uint32_t no_place = 0;                       // a bit for each of NO_PLACE: no texture of that format is made now
   uint64_t list = 0;                           // the one that is recorded
   std::atomic<uint64_t> completed = 0;         // the last one the card is done with
   std::atomic<uint32_t> destroyed_early = 0;
@@ -173,8 +174,8 @@ struct List final : Child<ID3D12GraphicsCommandList2> {
   void STDMETHODCALLTYPE SetGraphicsRootDescriptorTable(UINT, D3D12_GPU_DESCRIPTOR_HANDLE) override {}
   void STDMETHODCALLTYPE SetComputeRoot32BitConstant(UINT, UINT, UINT) override {}
   void STDMETHODCALLTYPE SetGraphicsRoot32BitConstant(UINT, UINT, UINT) override {}
-  void STDMETHODCALLTYPE SetComputeRoot32BitConstants(UINT, UINT, (Num32BitValuesToSet*sizeof(UINT)) const void*, UINT) override {}
-  void STDMETHODCALLTYPE SetGraphicsRoot32BitConstants(UINT, UINT, (Num32BitValuesToSet*sizeof(UINT)) const void*, UINT) override {}
+  void STDMETHODCALLTYPE SetComputeRoot32BitConstants(UINT, UINT, const void*, UINT) override {}
+  void STDMETHODCALLTYPE SetGraphicsRoot32BitConstants(UINT, UINT, const void*, UINT) override {}
   void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override {}
   void STDMETHODCALLTYPE SetGraphicsRootConstantBufferView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override {}
   void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override {}
