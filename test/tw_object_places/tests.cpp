@@ -444,6 +444,7 @@ class Game {
       context_->VSSetShader(vertex_shaders_[moving].Get(), nullptr, 0);
       core::SceneShader shader = {.hash = hashes_[moving]};
       shader.dynamic = object.every_frame || (marked_ && object.moves);
+      shader.every_draw = every_draw && shader.dynamic;
       if (object.material != 0) {
         shader.uv_scale_slot = 3;
         context_->PSSetConstantBuffers(3, 1, materials_[object.material - 1].GetAddressOf());
@@ -481,7 +482,7 @@ class Game {
     stream_code_ = {Compile("tw_capture", "vs_5_0"), Compile("tw_rows", "vs_5_0")};
     device_.native->CreateVertexShader(game_code->GetBufferPointer(), game_code->GetBufferSize(), nullptr, vertex_shaders_[0].ReleaseAndGetAddressOf());
     const auto span_of = [](ID3DBlob* blob) { return std::span(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize()); };
-    stream_shader_ = {{.hash = 0x5EED0100, .capture_shader = span_of(stream_code_[0].Get())}};
+    stream_shader_[0] = {.hash = 0x5EED0100, .capture_shader = span_of(stream_code_[0].Get())};
     if (form == STREAM_PLACED) stream_shader_[0].rows_shader = span_of(stream_code_[1].Get());
     const std::array<D3D11_INPUT_ELEMENT_DESC, 4> elements = {{
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -598,6 +599,7 @@ class Game {
   std::string missing_names;
   int64_t capture_ticks = 0;
   size_t maps = SHADOW_MAPS;
+  bool every_draw = false;  // the host says SceneShader::every_draw of what is captured every frame
 #ifdef PLACES_BASE
   bool every_caster = true;
 #else
@@ -1144,6 +1146,11 @@ void PlayEveryFrame(Game* game, Style style) {
   }
   for (Object& object : game->objects) object.passes = 2;
   frames("each is drawn in two passes", 6, true, [] {});
+#ifndef PLACES_BASE
+  game->every_draw = true;
+  frames("the host says every_draw of them", 6, true, [] {});
+  game->every_draw = false;
+#endif
   if (casters) {
     game->every_caster = true;
     captured += 3 * TRIANGLES;

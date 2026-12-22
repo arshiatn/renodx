@@ -2750,8 +2750,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     native->VSGetShaderResources(0, static_cast<UINT>(textures.size()), textures.data());
   }
-  // Without its object's place: rather an object twice than one of two missing.
-  const bool every_draw = shader.every_draw || (host.object_engine != nullptr && !told_by_place && !cascade_draw);
+  // Its place in the key tells its copies apart: once a frame, however many passes draw it. Without it, rather an object twice than one of
+  // two missing.
+  const bool every_draw = !told_by_place && (shader.every_draw || (host.object_engine != nullptr && !cascade_draw));
   const UINT identity_slots = (placed ? 1u : static_cast<UINT>(input.vertex_buffers.size()));
   input.ReadVertexBuffers(identity_slots);
   input.ReadIndexBuffer();
