@@ -299,6 +299,15 @@ void BuildRuntimeData() {
   custom_shaders[0x8BF6B657].code = __light_twin_tone_mapper_t00;
   custom_shaders[0x95398068].code = __light_twin_tone_mapper_t09;
   custom_shaders[0x6E20B0EF].code = __light_twin_tone_mapper_t10;
+  // The others below 100% render scale: no read past the 3D's edge.
+  custom_shaders[0x2C8169CA].code = __edge_hold_tone_mapper_t01;
+  custom_shaders[0xFEA9F9E2].code = __edge_hold_tone_mapper_t02;
+  custom_shaders[0xBA446301].code = __edge_hold_tone_mapper_t03;
+  custom_shaders[0xB7FBF3E2].code = __edge_hold_tone_mapper_t04;
+  custom_shaders[0xA2D88FCD].code = __edge_hold_tone_mapper_t05;
+  custom_shaders[0xCC79C76F].code = __edge_hold_tone_mapper_t06;
+  custom_shaders[0x836B7901].code = __edge_hold_tone_mapper_t07;
+  custom_shaders[0xF42FDDC6].code = __edge_hold_tone_mapper_t08;
 #endif
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
   twattila::rt_scene::TakePointShadowLightCodes(&custom_shaders);
