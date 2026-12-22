@@ -33,6 +33,7 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/reflex.hpp"
 #include "../twattila/texture_lod_bias.hpp"
+#include "../twattila/upscaler_feed.hpp"
 
 // DLAA, FSR and XeSS at 100% through the TW helper's bridge (Graphics, off by default; divinity2.tsv D2-9). The game has
 // no TAA, jitter or motion vectors (FXAA and SMAA only, EngineShaders.pak). R1 / R1b (level A): every scene draw of the
@@ -54,6 +55,8 @@ using Microsoft::WRL::ComPtr;
 // The page's anti-aliasing rows (feature_settings::AppendAa, graphics_page.hpp): method 0 the game's, 5 DLSS (DLAA), 6
 // FSR, 7 XeSS (the helper's, in DLSS's place); DLSS's preset, frame generation and Reflex.
 static twattila::feature_settings::AaSliders sliders;
+// DLSS Square Root (Experimental): the scene's square root into presets L and M (OnApplyLut).
+static float dlss_square_root = 0.f;
 // Ray tracing (ray_tracing.hpp) is on: the main camera and the scene's depth are kept without DLAA too, the bridge made
 // with its ray tracing textures and kept.
 static bool rays = false;
@@ -593,13 +596,18 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
     return;
   }
 
-  // DLSS's presets L and M crush dark tones on a linear frame: its square root for them (Attila's c243f7c4). FSR and XeSS
-  // take the frame as it is, and the camera's near, far and field of view from its projection (row vectors: the rows'
-  // transpose, without the jitter).
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   const bool dlss = aa.method == twattila::anti_aliasing::Method::DLAA;
   const uint32_t preset = aa.dlaa_preset;
-  const bool square_root = dlss && (preset == 12u || preset == 13u);
+  // Ray Reconstruction only on the guides the rays wrote this frame (ray_tracing.hpp).
+  const bool reconstructing = aa.ray_reconstruction && guides_written && bridge.guides;
+  // Before the tone mapper every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]. DLSS Square
+  // Root, off [OURS: ATN's choice to compare, as in Divinity: Original Sin; this game's tone mapper takes no black point off,
+  // so its deepest blacks reach DLSS as they are]: the shared rule's root for L and M, never under Ray Reconstruction.
+  const auto color_stage = ((dlss_square_root != 0.f && !reconstructing) ? twattila::upscaler_feed::ColorStage::TONE_MAPPED
+                                                                         : twattila::upscaler_feed::ColorStage::SCENE_LINEAR);
+  const bool square_root = twattila::upscaler_feed::SquareRootFeed(color_stage, twattila::upscaler_feed::NamedPreset(preset, 1.f),
+                                                                   reconstructing, dlss, true);
   const float width_f = static_cast<float>(width);
   const float height_f = static_cast<float>(height);
   const internal::ShaderSettings shader_settings = {
@@ -644,14 +652,14 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
   bind(objects.prepare.Get(), {input.Get(), depth.Get()}, {bridge.color.uav.Get(), bridge.depth.uav.Get(), bridge.motion.uav.Get()});
   native->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   bind(nullptr, {}, {});
+  // The camera as row vectors (the rows' transpose), without the jitter: Ray Reconstruction's, and FSR's and XeSS's near, far
+  // and field of view.
   const std::array<float, 16> view_to_clip = internal::Transposed(camera.projection);
-  // Ray Reconstruction only on the guides the rays wrote this frame (ray_tracing.hpp), the camera as row vectors.
   const twattila::dlaa_bridge::RayReconstruction reconstruction = {
       .preset = aa.ray_reconstruction_preset,
       .world_to_view = internal::Transposed(camera.view),
       .view_to_clip = view_to_clip,
   };
-  const bool reconstructing = aa.ray_reconstruction && guides_written && bridge.guides;
   const bool resolved = twattila::dlaa_bridge::Evaluate(native, width, height, camera.jitter[0], -camera.jitter[1], !continued, preset,
                                                         (reconstructing ? &reconstruction : nullptr), (dlss ? nullptr : &view_to_clip),
                                                         {.fsr_sharpness = aa.fsr_sharpness});

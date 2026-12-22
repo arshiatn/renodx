@@ -64,7 +64,8 @@
 //    shadows nothing there, Bend off leaves the mask alone).
 // 13. Through OnApplyLut and LightBounce, a helper of the test's own answering the bridge: the upscaler is told to start its
 //    history again on the frame the camera jumped 60 m (CONTROLS: the first frame, a still camera, the frame after); NRD's
-//    bounce goes on screen as it is (CONTROL: without NRD the average of two frames).
+//    bounce goes on screen as it is (CONTROL: without NRD the average of two frames). The colour DLSS gets: the scene's
+//    light as it is for every preset and Ray Reconstruction, its square root only for L and M with DLSS Square Root on.
 // 14. Bloom (bloom.hpp and bloom00): the row multiplies the glow once, in the chain's last draw, onto that chain's scene
 //    (CONTROLS: another chain's scene, the row in every pass).
 // 15. Fog (fog.hpp): the row in the game's PerFrame upload, read by the game's DeferredFog (0xBEB56048) and a particle's
@@ -2420,6 +2421,67 @@ int main(int argc, char** argv) {
                 after);
     CHECK(jumped == 1u);
     CHECK(first == 1u && still == 0u && after == 0u);
+
+    // The colour DLSS gets of a grey 0.25, and what the bridge says of it (RT_PATH_COLOR_SQUARE_ROOT for the paths).
+    {
+      constexpr std::array<float, 4> GREY = {.25f, .25f, .25f, 1.f};
+      context->ClearUnorderedAccessViewFloat(lut_input.uav.Get(), GREY.data());
+      struct Feed {
+        const char* name;
+        float method;
+        float preset;  // the row's: K, M, L, NVIDIA's
+        bool reconstruct;
+        bool root_with_row;
+      };
+      constexpr std::array<Feed, 6> FEEDS = {{
+          {"DLSS K", 5.f, 0.f, false, false},
+          {"DLSS M", 5.f, 1.f, false, true},
+          {"DLSS L", 5.f, 2.f, false, true},
+          {"DLSS NVIDIA's (K at 100%)", 5.f, 3.f, false, false},
+          {"Ray Reconstruction, L picked", 5.f, 2.f, true, false},
+          {"FSR, L picked", 6.f, 2.f, false, false},
+      }};
+      for (const Feed& feed : FEEDS) {
+        for (const float row : {0.f, 1.f}) {
+          dlaa::sliders = {.method = feed.method, .dlaa_preset = feed.preset, .ray_reconstruction = (feed.reconstruct ? 1.f : 0.f), .reflection_distance_hint = 0.f};
+          dlaa::dlss_square_root = row;
+          dlaa::rays = feed.reconstruct;
+          dlaa::guides = feed.reconstruct;
+          bridge.guides = feed.reconstruct;
+          bridge.ray_tracing = feed.reconstruct;
+          bridge.upscaler = twattila::anti_aliasing::UpscalerOf(twattila::feature_settings::AaSettings(dlaa::sliders).method);
+          next_frame();
+          if (feed.reconstruct) dlaa::NoteGuides();
+          upload_moved(60.1f);
+          state.depth = bridge.depth.srv;
+          state.depth_size = {WIDTH, HEIGHT};
+          state.depth_frame = state.frame;
+          context->OMSetRenderTargets(1, lut_rtv.GetAddressOf(), nullptr);
+          context->PSSetShaderResources(0, 1, lut_input.srv.GetAddressOf());
+          dlaa::OnApplyLut(&mock_list);
+          dlaa::OnApplyLutDrawn(&mock_list);
+          ID3D11ShaderResourceView* no_view = nullptr;
+          context->PSSetShaderResources(0, 1, &no_view);
+          context->OMSetRenderTargets(0, nullptr, nullptr);
+          CHECK(state.evaluated_frame == state.frame);
+          const double got = Half(ReadBack<std::array<uint16_t, 4>>(bridge.color.texture.Get(), WIDTH, HEIGHT)[0][0]);
+          const bool root = row != 0.f && feed.root_with_row;
+          std::printf("%s, DLSS Square Root %s: grey 0.25 reaches it as %.4f (want %.2f), Ray Reconstruction asked %u, the bridge says root %d\n", feed.name,
+                      (row != 0.f ? "on" : "off"), got, (root ? .5 : .25), shared.ray_reconstruction, bridge.color_square_root ? 1 : 0);
+          CHECK(std::abs(got - (root ? .5 : .25)) < 2e-3);
+          CHECK(bridge.color_square_root == root);
+          CHECK((shared.ray_reconstruction != 0u) == feed.reconstruct);
+        }
+      }
+      dlaa::sliders = {.method = 5.f};
+      dlaa::dlss_square_root = 0.f;
+      dlaa::rays = false;
+      dlaa::guides = false;
+      bridge.guides = false;
+      bridge.ray_tracing = false;
+      bridge.color_square_root = false;
+      bridge.upscaler = twattila::anti_aliasing::UpscalerOf(aa.method);
+    }
 
     // b. LightBounce at Full, a still camera, the light 1 and then 3: NRD's result as it is (one frame, the apply's own
     //    texel); CONTROL without NRD: the two frames' average, the apply's gather.

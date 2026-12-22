@@ -246,7 +246,10 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   orthographic camera are left alone), the camera's motion from the depth, the
   helper on PPApplyLUT's input (the linear scene) with the result bound in its
   place. The game's SMAA weights are not drawn (its blend then copies) and
-  FXAA is copied. Frame generation's HUD-less image is CombineUI_HDR's input.
+  FXAA is copied. Every upscaler and Ray Reconstruction get the scene's light as
+  it is, NVIDIA's form before a tone mapper; DLSS Square Root (Experimental, off)
+  gives presets L and M its square root instead: steadier blacks, a little less
+  fine detail. Frame generation's HUD-less image is CombineUI_HDR's input.
   A camera that jumps (a portrait click, a fast travel) starts the upscaler's,
   frame generation's and the bounce's history again: no ghost of the old view.
 - **Texture LOD Bias** (Sharper by default, with an upscaler on): the materials'
