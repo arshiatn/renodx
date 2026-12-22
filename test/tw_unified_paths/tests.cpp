@@ -17,6 +17,8 @@
 //    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
 // T8 ReSTIR GI's reuse check (Balanced ReSTIR Light): each of its three values in the bounce's own word; the RT/PT button
 //    takes Ray Traced, the other two buttons the row's Basic.
+// T9 River Mirror in Rays: the trace's scene flag at its second value alone, the row (the game's 15 % by default) only with a
+//    helper that reads it.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -83,6 +85,7 @@ struct Words {
   uint32_t di = 0;
   uint32_t paths = 0;
   uint32_t restir = 0;
+  uint32_t scene = 0;
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -452,8 +455,10 @@ struct PageRows {
   std::vector<renodx::utils::settings::Setting*> settings;
   page::Bindings bindings;
 };
-static PageRows& Page() {
-  static PageRows rows;
+static PageRows& Page(bool with_river_mirror = true) {
+  static PageRows shown;
+  // The page of a helper without water at hits: made anew each time, its rows kept to the end (they point into it).
+  PageRows& rows = (with_river_mirror ? shown : *new PageRows);
   if (rows.settings.empty()) {
     namespace feature = twattila::feature_settings;
     feature::AppendSss(&rows.settings, &rows.shadows);
@@ -473,6 +478,7 @@ static PageRows& Page() {
     bindings.light_ratio = &rows.light_ratio;
     bindings.torch_di = true;
     bindings.unified = true;
+    bindings.river_mirror = with_river_mirror;
     bindings.every_row = false;
     page::Apply(&rows.settings, bindings);
     renodx::utils::settings::settings = &rows.settings;
@@ -598,11 +604,33 @@ static bool ReuseCheck(Scene* scene) {
   return rays == 2.f && no_rays == 1.f && rays_again == 2.f && reset == 1.f;
 }
 
+static bool RiverMirror(Scene* scene) {
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  core::Sliders sliders;
+  for (const float value : {0.f, 1.f, 0.f}) {
+    sliders.river_mirror = value;
+    scene->settings.river_real_water = core::SettingsOf(sliders, aa_sliders, 1.f).river_real_water;
+    const Bounced frame = BounceFrame(scene, {});
+    EXPECT(frame.trace.has_value() && ((frame.trace->scene & bridge_api::RT_SCENE_RIVER_REAL_WATER) != 0u) == (value == 1.f));
+  }
+  const auto find = [](PageRows* rows) -> renodx::utils::settings::Setting* {
+    const auto found = std::ranges::find(rows->settings, std::string("RayTracedRiverMirror"), &renodx::utils::settings::Setting::key);
+    return (found == rows->settings.end()) ? nullptr : *found;
+  };
+  PageRows& rows = Page();
+  PageRows& helper_without = Page(false);
+  renodx::utils::settings::settings = &rows.settings;
+  const auto* row = find(&rows);
+  EXPECT(find(&helper_without) == nullptr && row != nullptr && row->default_value == 0.f && row->labels.size() == 2 && !row->tooltip.empty());
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
 };
-static constexpr std::array<Gate, 10> GATES = {{
+static constexpr std::array<Gate, 11> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -613,6 +641,7 @@ static constexpr std::array<Gate, 10> GATES = {{
     {"T7 the page in the mode", PageInTheMode},
     {"T3 the mode left after 200 frames", ModeLeft},
     {"T8 the reuse's check", ReuseCheck},
+    {"T9 the river's mirror", RiverMirror},
 }};
 
 int main() {
@@ -682,7 +711,7 @@ int main() {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags});
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u);
       shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;

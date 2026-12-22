@@ -496,6 +496,15 @@ constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
 // the two it will read. A request the helper could not answer so holds rt_bounce_scale's texels: told from the resolved form
 // by the shared bounce's own first pixel, whose w is below 0 (minus the camera distance) in that form alone.
 constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
+// River Mirror in Rays (Experimental, R-2615; older helpers ignore it): Attila's battle rivers and lakes, where a ray meets
+// them, mirror 2 % of the light straight down, real water's (index 1.33 [NV: dxvk-remix rtx_water_sim.h:77
+// kWaterRefractiveIndex]), not what the game's own material stores for them (15 %, 10 % in its envmap builds), which goes in
+// without the bit as a material's number does in NVIDIA's programs. The sea and the campaign's water store 2 % already. It
+// holds for every ray of the frame: a Light Bounce or reflections request reads its frame's trace's.
+constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
+// The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
+// and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
+constexpr bool RT_WATER_HITS = false;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

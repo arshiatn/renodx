@@ -87,7 +87,13 @@ $mutants = @(
   @{ N = 33; Gate = 9; File = 'graphics_page.hpp'; What = 'the RT/PT button at Basic'; Anchor = 'renodx::utils::settings::UpdateSettings(changes);'
      Edit = 'auto values = changes; if (tw_unified_mutant == 33) { for (auto& [key, value] : values) { if (key == "RayTracedReuseBalanced") value = 1.f; } } renodx::utils::settings::UpdateSettings(values);' },
   @{ N = 34; Gate = 9; File = 'rt_core.hpp'; What = 'Ray Traced asked as Basic'; Anchor = '((runtime.settings.reuse_balanced == 2) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED'
-     Edit = '((runtime.settings.reuse_balanced == 2 && tw_unified_mutant != 34) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED' }
+     Edit = '((runtime.settings.reuse_balanced == 2 && tw_unified_mutant != 34) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED' },
+  @{ N = 35; Gate = 10; File = 'rt_core.hpp'; What = 'real water asked at the game''s mirror'; Anchor = '(runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER'
+     Edit = '((runtime.settings.river_real_water || tw_unified_mutant == 35) ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER' },
+  @{ N = 36; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row with a helper that does not read it'; Anchor = 'if (b.river_mirror) {'
+     Edit = 'if (b.river_mirror || tw_unified_mutant == 36) {' },
+  @{ N = 37; Gate = 10; File = 'rt_scene.hpp'; What = 'the river row without effect'; Anchor = '.river_real_water = sliders.river_mirror != 0.f,'
+     Edit = '.river_real_water = sliders.river_mirror != 0.f && tw_unified_mutant != 37,' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

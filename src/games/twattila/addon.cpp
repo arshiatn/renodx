@@ -3564,6 +3564,7 @@ void ConfigureAddon() {
                                              .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
                                              // The slider's place only with a helper that has ReSTIR PT.
                                              .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
+                                             .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
