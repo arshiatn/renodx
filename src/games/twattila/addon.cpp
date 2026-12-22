@@ -1408,6 +1408,7 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 // The game's shadows-off sun builds (dx11_sm_3_0 and sm_4_1 _ms without enable_shadows: 837C91EB, CA3AAE00, 592DA747,
 // D40229F1, 66A4E910, B3D8781B, 0969A752, B8693711) have no shadow of their own: the rays' and screen-space shadows go on
 // their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the skins' translucency lobe twice).
+// diffuse_rule 1: the skin model's 24 (ps30_skinlm_* / ps41_skinlm_*), whose G-buffer colour is no square root (light_bounce.hlsli).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x4816852C, .standard = true},
@@ -1424,18 +1425,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xE7BAB48E, .standard = true},
     {.shader_hash = 0xFAD02810, .standard = true},
     {.shader_hash = 0xFE8DFAA1, .standard = true},
-    {.shader_hash = 0x00D1F51E},
-    {.shader_hash = 0x085807B8},
-    {.shader_hash = 0x23E4B7D8},
-    {.shader_hash = 0x39BCCAB9},
-    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
-    {.shader_hash = 0x6202730B},
-    {.shader_hash = 0x94E77C68},
-    {.shader_hash = 0xBA04D236},
-    {.shader_hash = 0xCC911898},
-    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
-    {.shader_hash = 0xD620D623},
-    {.shader_hash = 0xDF104626},
+    {.shader_hash = 0x00D1F51E, .diffuse_rule = 1.f},
+    {.shader_hash = 0x085807B8, .diffuse_rule = 1.f},
+    {.shader_hash = 0x23E4B7D8, .diffuse_rule = 1.f},
+    {.shader_hash = 0x39BCCAB9, .diffuse_rule = 1.f},
+    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0x6202730B, .diffuse_rule = 1.f},
+    {.shader_hash = 0x94E77C68, .diffuse_rule = 1.f},
+    {.shader_hash = 0xBA04D236, .diffuse_rule = 1.f},
+    {.shader_hash = 0xCC911898, .diffuse_rule = 1.f},
+    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0xD620D623, .diffuse_rule = 1.f},
+    {.shader_hash = 0xDF104626, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
@@ -1449,18 +1450,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
-    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_highdef
-    {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0x2E104183, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0x44519729, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0x52252829, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0x8414658A, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0x8D6F220D, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0xB0B816EB, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xB5D97BD8, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_lowdef
-    {.shader_hash = 0xCE41C3F9, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
+    {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x2E104183, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x44519729, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x52252829, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x8414658A, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x8D6F220D, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0xB0B816EB, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xB5D97BD8, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xCE41C3F9, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
 }};
 
 // DLAA's object motion (twattila/anti_aliasing.hpp): the swaying main-pass vertex shaders (grass, leaves, branches at

@@ -48,6 +48,7 @@
 #include "./light_bounce.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./material_id.hpp"
+#include "./output_bindings.hpp"
 #endif
 #include "./object_motion.hpp"
 #include "./reflex.hpp"
@@ -911,6 +912,15 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     return view != nullptr && view_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D;
   });
   if (!single_sample) return false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The game's stencil as it is now (the skin; the water drawn over it since): its texture may be the game's target here.
+  constexpr UINT STENCIL_SLOT = 11;  // aa_rr_guides.cs game_stencil
+  const OutputsOff outputs_off(native);
+  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;
+  native->CSGetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+  ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
+  native->CSSetShaderResources(STENCIL_SLOT, 1, &stencil);
+#endif
   auto& bridge = dlaa_bridge::bridge;
   ComPtr<ID3D11ComputeShader> game_shader;
   native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
@@ -971,6 +981,9 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
           counts[3], counts[4], counts[5], counts[6], counts[7], counts[8]));
     }
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  native->CSSetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+#endif
   return true;
 }
 
@@ -1332,7 +1345,11 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     && compute(__aa_cmaa2_resolve, &objects.cmaa2_resolve)
                     && compute(__aa_taa_resolve, &objects.taa_resolve) && compute(__aa_taa_sharpen, &objects.taa_sharpen)
                     && compute(__aa_dlaa_prepare, &objects.dlaa_prepare) && compute(__aa_dlaa_finish, &objects.dlaa_finish)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                    && compute(__aa_rr_guides_models, &objects.rr_guides)
+#else
                     && compute(__aa_rr_guides, &objects.rr_guides)
+#endif
                     && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
