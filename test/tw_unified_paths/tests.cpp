@@ -521,6 +521,14 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(std::ranges::none_of(HIDDEN, shown));
   EXPECT(std::ranges::all_of(OWN, shown) && shown("PathTracingBounces") && enabled("PathTracingBounces"));
   EXPECT(!shown("PathTracedUnified"));
+  // Short Ray Light Fix does not run in the mode: a saved one greys Shader Execution Reordering at ReSTIR GI alone.
+  rows.rays.path_short_range = 1.f;
+  const bool reorders_in_the_mode = enabled("RayTracedPathSer");
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
+  const bool reorders_without = enabled("RayTracedPathSer");
+  rows.rays.path_short_range = 0.f;
+  EXPECT(reorders_in_the_mode && !reorders_without && enabled("RayTracedPathSer"));
   // Without an upscaler no path is traced, whatever the slider's place.
   rows.aa.method = 0.f;
   for (const int method : {page::GI_PATHS, page::GI_UNIFIED}) {

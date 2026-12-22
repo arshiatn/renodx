@@ -75,6 +75,8 @@ $mutants = @(
      Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && !(tw_unified_mutant == 27 && unified_on()); },' },
   @{ N = 30; Gate = 7; File = 'graphics_page.hpp'; What = 'Steady Bounce Light without its own greying'; Anchor = 'return feature_settings::Upscaling(*b.aa) && not_unified();'
      Edit = 'return (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 30) && not_unified();' },
+  @{ N = 31; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering greyed by a row that does not run'; Anchor = '!SettingsOf(*sliders, *aa, 1.f).path_short_range'
+     Edit = '(tw_unified_mutant == 31 ? sliders->path_short_range == 0.f : !SettingsOf(*sliders, *aa, 1.f).path_short_range)' },
   # 28's edit is mutant 4's line.
   @{ N = 28; Gate = 8; File = 'rt_core.hpp'; What = 'the learned light in a frame without Ray Reconstruction'; Anchor = 'const bool unified_sky = UnifiedAsked();'
      Edit = 'const bool unified_sky = UnifiedAsked();' },
