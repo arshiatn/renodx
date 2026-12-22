@@ -289,6 +289,7 @@ class ReuseTest {
   static constexpr uint32_t WALK_STARTS = 128;
   // The bar has to see ground within 1 m of the horse that is 6 % too dark: 3.8 % of the truth's light there, on 154 to 202 pixels.
   // ((5 + 3) x the spread of a start's difference / that)^2 = 363 starts at most (pair1, frame 36): 5 = the bar's errors, 3 in hand.
+  // With 384 it sees that ground in each of the three frames on pair1 and on pair3; 128 starts missed it at frame 36.
   static constexpr uint32_t STEADY_STARTS = 384;
   void WalkPlays(const View& view, const std::vector<uint32_t>& judged = {24, 36, 48}, uint32_t starts = WALK_STARTS) {
     Plays plays(&crew_, view.name);
@@ -632,7 +633,8 @@ class ReuseTest {
     Ended(ran, "P-6: the plays");
   }
   // P-10: bar M. The moves' shadow rays among last frame's things, and the temporal pass without its shadow test, change nothing the
-  // bar sees in this room (at most 1.2 % on the face that trails): printed, no controls. Those are reuse_judge.py's own cases and `unshadowed`.
+  // bar sees in this room with 128 starts (at most 1.2 % on the face that trails): printed, no controls, not among the horse's 384
+  // steady ones. The controls are reuse_judge.py's own cases and `unshadowed`.
   static std::vector<Form> ArmsAndTwoMore() {
     std::vector<Form> forms = {Pair(1), Pair(3)};
     forms.push_back(Named(Pair(1), "pair1_last_scene"));
