@@ -214,13 +214,15 @@
 //    with t46 bound Warhammer's cubes' light the game's AO alone (K x f(a)), Warhammer II's output bit-identical to t46
 //    unbound; at 0.5 Warhammer's cubes' light K x (0.5 f(a) + 0.5 t46), its water K x (0.5 + 0.5 t46), its march's light
 //    still alone; Warhammer II's output the mean of 0 and 1 (it is linear in the strength). CONTROLS: 0.5 differs from 1.
-// 33. Ray Reconstruction's specular albedo with its Fresnel (twwarhammer2/aa_rr_guides, as Attila's: twattila/rr_specular.hlsli
+// 33. Ray Reconstruction's specular albedo with its Fresnel (both games' aa_rr_guides, as Attila's: twattila/rr_specular.hlsli
 //    at this view): RunGuides' camera (b0: inverse view-projection identity, the camera at z 3, texel (1, 1) of 4 x 4), 6
 //    normals x gloss 0.3 / 0.8 x specular colour 0.04 / 0.3 against RrSpecularAlbedo itself at the worked-out NdotV and the
-//    lobe's linear roughness (a reference compute shader including the same file), Squared Lobe on and off; water (flags 64)
+//    linear roughness (Warhammer: the lobe's; Warhammer II: 1 - gloss, its sun's own, whatever Squared Lobe says; a
+//    reference compute shader including the same file), Squared Lobe on and off; water (flags 64)
 //    F0 0.02 at roughness 0.03, and at 0.06 with Softer Water Reflections; diffuse albedo, normals and roughness bit-identical to
 //    the guides with the bare specular colour. The sky (channels 1 and 3 zero, a colour in channel 2): diffuse 0.5, the rest 0;
-//    a gloss of 0.97 roughness 0. CONTROL: the Fresnel's specular differs from the bare colour.
+//    a gloss of 0.97 roughness 0 / 0.03. CONTROLS: the Fresnel's specular differs from the bare colour; the other game's
+//    roughness is over 0.05 off without Squared Lobe.
 // 34. The SSR resolves the add-ons ship (the build's embed/0x6B80E35B.cso, twwarhammer2.include's 0x7E1CDD0A.cso)
 //    against the game's bytes on the GPU (tw_test::Adapter) at 3840 x 2160, the add-on's features off (t45-t47
 //    unbound, cb13 0): parts 2's and 27's inputs, WH1 5 runs (radiance, the march's distance and confidence, water),
@@ -4865,11 +4867,13 @@ static void TestReflectionOcclusionStrength(const std::string& games) {
 }
 
 // Part 33.
-static void TestGuideFresnel(const std::string& games) {
-  const std::string path = games + "/twwarhammer2/aa_rr_guides.cs_5_0.hlsl";
-  const std::string source = ReadText(path);
-  const auto guides = ComputeShader(source, path);
-  const auto bare_guides = ComputeShader(Without(source, "RrSpecularAlbedo(specular, lobe_roughness, n_dot_v)", "specular"), path + " (bare specular colour)");
+static void TestGuideFresnel(const std::string& games, bool lobe) {
+  const std::string path = games + (lobe ? "/twwarhammer" : "/twwarhammer2") + "/aa_rr_guides.cs_5_0.hlsl";
+  const std::string shared_path = games + "/twwarhammer2/aa_rr_guides.cs_5_0.hlsl";
+  const auto guides = ComputeShader(ReadText(path), path);
+  const auto bare_guides = ComputeShader((lobe ? "#define GUIDES_LOBE_ROUGHNESS\n" : "")
+                                             + Without(ReadText(shared_path), "RrSpecularAlbedo(specular, linear_roughness, n_dot_v)", "specular"),
+                                         shared_path + " (bare specular colour)");
   const std::array<std::array<float, 2>, 6> normals = {{{0.62f, 0.55f}, {0.71f, 0.6f}, {0.83f, 0.53f}, {0.58f, 0.7f}, {0.9f, 0.66f}, {0.66f, 0.72f}}};
   int cases = 0;
   int fresnel_misses = 0;
@@ -4877,6 +4881,7 @@ static void TestGuideFresnel(const std::string& games) {
   int water_misses = 0;
   int others_same = 0;
   int differs = 0;
+  int other_games = 0;
   float largest = 0.f;
   for (const auto& normal : normals) {
     const float theta = (normal[0] * 3.14159265f) - 1.57079633f;
@@ -4889,7 +4894,8 @@ static void TestGuideFresnel(const std::string& games) {
           const SunScene scene = {.albedo = 0.5f, .normal = normal, .gloss = gloss, .specular = specular};
           const auto ours = RunGuides(guides.Get(), scene, 0.f, squared_lobe);
           const auto bare = RunGuides(bare_guides.Get(), scene, 0.f, squared_lobe);
-          const float roughness = LobeRoughness(gloss, squared_lobe);
+          const float roughness = lobe ? LobeRoughness(gloss, squared_lobe) : (1.f - gloss);
+          other_games += (!squared_lobe && std::fabs(ours[3][0] - (lobe ? (1.f - gloss) : LobeRoughness(gloss))) > 0.05f) ? 1 : 0;
           const float miss = std::fabs(ours[1][0] - ReferenceSpecularAlbedo(games, specular, roughness, n_dot_v));
           largest = std::max(largest, miss);
           fresnel_misses += (miss > 1e-4f) ? 1 : 0;
@@ -4916,14 +4922,16 @@ static void TestGuideFresnel(const std::string& games) {
   const auto sky = RunGuides(guides.Get(), {.albedo = 0.8f, .normal = {0.f, 0.f}, .gloss = 0.f, .specular = 0.f});
   const bool sky_right = std::fabs(sky[0][0] - 0.5f) < 2e-5f && sky[1][0] == 0.f && sky[2][0] == 0.f && sky[2][1] == 0.f && sky[2][2] == 0.f && sky[3][0] == 0.f;
   const float mirror = RunGuides(guides.Get(), {.albedo = 0.5f, .normal = normals[0], .gloss = 0.97f, .specular = 0.3f})[3][0];
+  CHECK(other_games == cases / 2, "RR guides: CONTROL the other game's roughness off in %d of %d", other_games, cases / 2);
   CHECK(fresnel_misses == 0 && roughness_misses == 0 && water_misses == 0 && others_same == cases && differs > cases / 2,
         "RR specular Fresnel: %d misses of %d (largest %.3g), roughness %d, water %d, others the same %d, CONTROL %d differ", fresnel_misses, cases, largest,
         roughness_misses, water_misses, others_same, differs);
-  CHECK(sky_right && mirror == 0.f, "RR guides: the sky's %g %g %g %g, a mirror's roughness %g", sky[0][0], sky[1][0], sky[2][0], sky[3][0], mirror);
-  std::printf("RR guides (WH1 / WH2): specular albedo %d of %d cases within 1e-4 of RrSpecularAlbedo at the worked-out NdotV and the lobe's roughness (largest "
+  const bool mirror_right = std::fabs(mirror - (lobe ? 0.f : 0.03f)) < 2e-5f;
+  CHECK(sky_right && mirror_right, "RR guides: the sky's %g %g %g %g, a mirror's roughness %g", sky[0][0], sky[1][0], sky[2][0], sky[3][0], mirror);
+  std::printf("RR guides (%s): specular albedo %d of %d cases within 1e-4 of RrSpecularAlbedo at the worked-out NdotV and its roughness (largest "
               "%.3g), roughness %d misses; water F0 0.02 at 0.03 and 0.06 %d misses; diffuse albedo, normals, roughness as with the bare colour %d; the sky "
-              "0.5 / 0 / 0 / 0 %s, a mirror 0 %s; CONTROL differs from the bare colour %d\n",
-              cases - fresnel_misses, cases, largest, roughness_misses, water_misses, others_same, sky_right ? "yes" : "NO", mirror == 0.f ? "yes" : "NO", differs);
+              "0.5 / 0 / 0 / 0 %s, gloss 0.97 %s; CONTROLS differs from the bare colour %d, the other game's roughness off %d of %d\n",
+              lobe ? "Warhammer, the lobe's roughness" : "Warhammer II, 1 - gloss", cases - fresnel_misses, cases, largest, roughness_misses, water_misses, others_same, sky_right ? "yes" : "NO", mirror_right ? "yes" : "NO", differs, other_games, cases / 2);
 }
 
 // Part 34 (R-640).
@@ -5612,7 +5620,7 @@ int main(int argc, char** argv) {
       {30, [&] { TestResolveOneOcclusion(games); }},
       {31, [&] { TestWh2AmbientReaders(games, argv[3]); }},
       {32, [&] { TestReflectionOcclusionStrength(games); }},
-      {33, [&] { TestGuideFresnel(games); }},
+      {33, [&] { TestGuideFresnel(games, true), TestGuideFresnel(games, false); }},
       {34, [&] { TestResolvesOnGameBits(argv[1], argv[2], argv[3]); }},
       {35, [&] { TestFogDofOnGameBits(argv[1], argv[3]); }},
       {36, [&] { TestLightRenderShare(argv[1], argv[2], argv[3]); }},

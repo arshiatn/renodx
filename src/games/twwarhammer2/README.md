@@ -442,7 +442,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.ad
   Shadows light the right places.
 - New: **Dead Unit Detail Distance** (where dead soldiers turn into flat sprites; twwarhammer2/dead_units.hpp) and two presets,
   **With my 4x / 8x unit sizes** and **With vanilla unit sizes** (Attila's values).
-- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's, water's and the roughness.
+- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's and water's.
 - Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
 - PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
 - The Depth of Field slider also works on the four tone mappers with the game's own blur in them.

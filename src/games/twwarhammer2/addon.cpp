@@ -2970,7 +2970,6 @@ bool AttachAddon() {
   // Ray tracing's at the sun draws first: its trace for the screen-space shadows and the AO filter after it.
   // The point lights' diffuse scale: D96A8DC3's literal 0x389FB405 (7.615242e-05; Warhammer III's, Pharaoh's).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
-  rt_host.lobe_roughness_guide = true;  // aa_rr_guides, as Attila's
   rt_host.local_light_scale = 7.615242e-05f;
   // The shadow pass's casters (cascade_keep) as Pharaoh's: its constants kept, world positions; its atlas the sun's one R32 map.
   rt_host.cascade_world = true;
