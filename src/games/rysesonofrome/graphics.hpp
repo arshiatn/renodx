@@ -507,7 +507,7 @@ struct QualityCvar {
   // Non-zero: written in the CryAnimation console object at this offset (AnimationCvars), for ca_ cvars the console
   // refuses. `cvar` then points at the value.
   size_t animation_offset = 0;
-  // True: a VF_CHEAT int the console refuses, written at the static its registration binds (engine_memory::FindIntCvar).
+  // True: a VF_CHEAT int the console refuses, written at the static its registration binds (engine_memory::FindStaticCvar).
   bool static_int = false;
   int from_choice = 0;  // the option's items below this one keep the in-game value
   void* cvar = nullptr;  // ICVar*
@@ -1145,27 +1145,34 @@ int texture_lod_bias_choice = 2;  // Present thread (the overlay runs in it): 0 
 // the main view's now (OnBindViewports).
 std::atomic<uint64_t> main_view_size = 0;
 std::atomic_bool main_view_bound = false;
-// While DLSS / DLAA runs (AA mode not Off), renderer statics written directly (FindIntCvar; the game's values come
+// While DLSS / DLAA runs (AA mode not Off), renderer statics written directly (FindStaticCvar; the game's values come
 // back with Off and at unload). r_TexNoAnisoAlphaTest 0: anisotropic filtering also on alpha-tested textures (foliage,
 // fences, cloth; read while drawing, +0x18338EB; its ICVar refuses sets, flags 0x800100). r_DeferredShadingFilterGBuffer
 // 0: no smoothing of normals and gloss against sparkling highlights (DLSS / DLAA calm them; fine surface detail stays;
 // ATN: armour still shimmers a little with DLAA, the same without the HDR addon: the game's specular aliasing; the
 // filter's smoothing was an option in v56, removed: off gives much better highlights; v108: the game's on request,
-// gbuffer_filter).
+// gbuffer_filter). r_MotionBlurMaxViewDist without a limit: the game gives an object its own motion only nearer than this
+// (32 m; read at +0x1819A33 and +0x181D4B4 alone, both to set the object's motion flags), so the upscalers, Ray
+// Reconstruction and frame generation took everything farther as still. NVIDIA: "Motion vectors for all scenes, materials
+// and objects are accurate" (DLSS Programming Guide 3.6). The game's own motion blur keeps its limit: mb00 takes the
+// camera's motion past motion_blur_range, as the game does. Frame generation needs an AA mode, so it is covered.
+std::atomic<float> motion_blur_range = 0.f;  // the game's limit in metres while it is raised, else 0 (addon.cpp, mb00)
 std::atomic_bool gbuffer_filter = false;  // the game's G-buffer filter kept with DLSS / DLAA (ReShade.ini)
 struct RendererPin {
   const char* name;
-  int value;  // while DLSS / DLAA runs
+  int value;  // while DLSS / DLAA runs (`game_float`: a float's bits)
   const std::atomic_bool* keep_game = nullptr;  // while it holds true, the game's value stays
+  std::atomic<float>* game_float = nullptr;     // a float cvar: its game's value while pinned, else 0
   bool searched = false;
   int* address = nullptr;
   std::string details;  // where, or why not; for the log
   bool set = false;
   int game_value = 0;
 };
-std::array<RendererPin, 2> renderer_pins = {{
+std::array<RendererPin, 3> renderer_pins = {{
     {.name = "r_TexNoAnisoAlphaTest", .value = 0},
     {.name = "r_DeferredShadingFilterGBuffer", .value = 0, .keep_game = &gbuffer_filter},
+    {.name = "r_MotionBlurMaxViewDist", .value = std::bit_cast<int>(100000.f), .game_float = &motion_blur_range},
 }};  // Present thread
 bool attached = false;
 
@@ -2887,10 +2894,16 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     for (auto& pin : renderer_pins) {
       if (!pin.searched) {
         pin.searched = true;
-        const auto found = rysesonofrome::engine_memory::FindIntCvar(pin.name);
-        pin.address = found.value;
-        pin.details = found.details;
-        renodx::utils::log::i("[Ryse DLSS] ", found.details);
+        const auto take = [&pin](const auto& found) {
+          pin.address = reinterpret_cast<int*>(found.value);
+          pin.details = found.details;
+          renodx::utils::log::i("[Ryse DLSS] ", found.details);
+        };
+        if (pin.game_float != nullptr) {
+          take(rysesonofrome::engine_memory::FindStaticCvar<float>(pin.name));
+        } else {
+          take(rysesonofrome::engine_memory::FindStaticCvar<int>(pin.name));
+        }
       }
       if (pin.address == nullptr) continue;
       const std::atomic_ref<int> value(*pin.address);
@@ -2902,11 +2915,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           pin.set = true;
         }
         if (current != pin.value) {
+          pin.game_value = current;  // also one the game sets meanwhile
           value.store(pin.value, std::memory_order_relaxed);
         }
       } else if (pin.set) {
         value.store(pin.game_value, std::memory_order_relaxed);
         pin.set = false;
+      }
+      if (pin.game_float != nullptr) {
+        pin.game_float->store(pin.set ? std::bit_cast<float>(pin.game_value) : 0.f, std::memory_order_relaxed);
       }
     }
   }
@@ -3030,7 +3047,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
             entry.cvar = (animation_cvars != nullptr ? animation_cvars + entry.animation_offset : nullptr);
           } else if (entry.static_int) {
             entry.looked_up = true;
-            auto found = rysesonofrome::engine_memory::FindIntCvar(entry.name);
+            auto found = rysesonofrome::engine_memory::FindStaticCvar<int>(entry.name);
             entry.cvar = found.value;
             renodx::utils::log::i("[Ryse DLSS] ", found.details);
           } else if (entry.engine_offset == 0) {
@@ -3106,7 +3123,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   const int desired = (mode != AAMode::OFF ? GAME_JITTER_MODE : -1);
   if (desired >= 0 && !control.searched) {
     control.searched = true;
-    const auto found = rysesonofrome::engine_memory::FindIntCvar("r_PostAAMode");
+    const auto found = rysesonofrome::engine_memory::FindStaticCvar<int>("r_PostAAMode");
     control.value = found.value;
     control.details = found.details;
     if (found.value != nullptr) {
@@ -3756,7 +3773,11 @@ inline void DrawAntiAliasing(bool advanced) {
   ImGui::TextWrapped("%s", twattila::texture_lod_bias::Report().c_str());
   for (const auto& pin : renderer_pins) {
     if (pin.address != nullptr) {
-      ImGui::Text("%s: %d%s", pin.name, *pin.address, (pin.set ? std::format(" (the game's: {})", pin.game_value).c_str() : ""));
+      const auto text = [&pin](int value) {
+        return (pin.game_float != nullptr) ? std::format("{}", std::bit_cast<float>(value)) : std::format("{}", value);
+      };
+      ImGui::Text("%s: %s%s", pin.name, text(*pin.address).c_str(),
+                  (pin.set ? std::format(" (the game's: {})", text(pin.game_value)).c_str() : ""));
     } else if (pin.searched) {
       ImGui::TextWrapped("%s not found: %s", pin.name, pin.details.c_str());
     }

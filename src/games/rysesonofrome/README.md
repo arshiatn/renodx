@@ -104,7 +104,7 @@ GetString, +0x38 Set(int), +0x40 Set(float)).
 | `taa00_0x121C45E4` | TAA (SMAA 1TX style). |
 | `post00_0xD0B247FF`, `post01_0xB022AFEA`, `post02_0xC3A469C1`, `post03_0xCC6DF78E` | Film grain, with or without sharpening and lens flares (red-channel shift). `post.hlsli`. Texel offsets (sharpening taps, lens flare shift, chromatic aberration) from t0's size, not PS_ScreenSize: the DLSS addon draws this pass again at the display size with the render size there (7x too strong at 14%, fix25). |
 | `upscale00_0xCD8548F6` | Native upscaling (Rendering Resolution below 100%). |
-| `mb00_0x799A5EB8` | Motion blur velocity pack (its own target; the TAA's velocity is untouched). Camera part (static scenery at that depth) and object part (object velocity minus it) scaled apart, before the stock length limit. |
+| `mb00_0x799A5EB8` | Motion blur velocity pack (its own target; the TAA's velocity is untouched). Camera part (static scenery at that depth) and object part (object velocity minus it) scaled apart, before the stock length limit. With DLSS / DLAA on, objects past the game's 32 m blur by the camera alone, as in the game (`motion_blur_range`). |
 | `dof00_0x910E0E0C` | Depth of field composite (before the tonemap). Depth of Field slider. |
 | `shafts00_0x4DFAE399`, `shafts01_0xF1FCED4E` | Sun shafts mask (sky depth x 1.32 x (r + g + b)) and radial blur (run twice). Stock, saturated: their quarter-size RGBA8 targets clamped to 0-1; upgraded to FP16 (back buffer aspect) the mask passed 1 far and the shafts were about 4x larger and blinding, also in SDR (ATN, fix22). |
 | `video00_0x37ABF6CF`, `video01_0xC1F889A4` | Scaleform YUV / YUVA videos (8-bit planes, BT.601 limited), shown at Paper White; Video Highlights. |

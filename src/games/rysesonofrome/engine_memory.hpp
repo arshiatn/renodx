@@ -17,11 +17,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "../../utils/log.hpp"
 
-// The game's memory: CryEngine int console variables and small code patches. The exe's code is decrypted at
+// The game's memory: CryEngine console variables held in statics and small code patches. The exe's code is decrypted at
 // start (Steam DRM), so search only after the game runs.
 namespace rysesonofrome::engine_memory {
 
@@ -61,14 +62,18 @@ inline std::vector<Section> ReadableSections() {
 
 }  // namespace internal
 
-struct IntCvar {
-  int* value = nullptr;
+template <typename Value>
+struct StaticCvar {
+  Value* value = nullptr;
   std::string details;  // what was found where, or what was seen; for the log
 };
 
 // REGISTER_CVAR2(name, &static_int, ...): the code that loads the name (lea rdx) loads the static's address
 // (lea r8) within a few instructions. The renderer reads the static every frame, so writing it sets the cvar.
-inline IntCvar FindIntCvar(std::string_view name) {
+// `Value`: int or float, as the game registers it; a value it cannot have (an int over 64, a float below 0 or over
+// 100000) is another static.
+template <typename Value>
+StaticCvar<Value> FindStaticCvar(std::string_view name) {
   const auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
   std::vector<internal::Section> code;
   std::vector<internal::Section> readonly;
@@ -122,16 +127,16 @@ inline IntCvar FindIntCvar(std::string_view name) {
           if (next < range.begin || next + 7 > range.end) continue;
           const uint8_t* target = lea_target(next, 0x4C, 0x05);
           if (target == nullptr) continue;
-          int value = -1;
-          const bool usable = reinterpret_cast<uintptr_t>(target) % alignof(int) == 0 && inside(writable, target, sizeof(int));
+          Value value = -1;
+          const bool usable = reinterpret_cast<uintptr_t>(target) % alignof(Value) == 0 && inside(writable, target, sizeof(Value));
           if (usable) std::memcpy(&value, target, sizeof(value));
-          if (!usable || value < 0 || value > 64) {
+          if (!(usable && value >= 0 && value <= (std::is_same_v<Value, float> ? 100000 : 64))) {
             seen += std::format(" [code +{:#x}: r8 +{:#x}{}]", at - base, target - base,
                                 (usable ? std::format(" = {}", value) : std::string(" not data")));
             continue;
           }
           return {
-              .value = reinterpret_cast<int*>(const_cast<uint8_t*>(target)),
+              .value = reinterpret_cast<Value*>(const_cast<uint8_t*>(target)),
               .details = std::format("{} at +{:#x} (code +{:#x}), value {}", name, target - base, at - base, value),
           };
         }
@@ -144,7 +149,7 @@ inline IntCvar FindIntCvar(std::string_view name) {
       }
     }
   }
-  return {.details = std::format("{}: name at +{:#x}, {} code references, no int found{}", name, text - base, references, seen)};
+  return {.details = std::format("{}: name at +{:#x}, {} code references, no value found{}", name, text - base, references, seen)};
 }
 
 // A few code bytes, replaced while applied.

@@ -83,7 +83,7 @@ Part of the one Ryse add-on since the rym_ merge round (2026-11-15): `graphics.h
   samplers (material textures; post passes filter linear or point, shadow maps compare) are bound again after its
   PSSetSamplers (ReShade raises push_descriptors after the call) as cached clones with MipLODBias +
   log2(render / display width), minus 1 (Sharper) or 2 (Sharpest). DLAA: no bias.
-- While DLSS / DLAA runs (AA mode not Off), two renderer statics are written directly (FindIntCvar), the game's values
+- While DLSS / DLAA runs (AA mode not Off), renderer statics are written directly (FindStaticCvar), the game's values
   back with Off and at unload: r_TexNoAnisoAlphaTest 0 (anisotropic filtering also on foliage, fences, cloth; read
   while drawing, +0x18338EB; its ICVar refuses sets, flags 0x800100) and r_DeferredShadingFilterGBuffer 0 (no
   smoothing of normals / gloss against specular shimmer, which DLSS / DLAA calm; finer surface detail and highlights).
@@ -444,7 +444,7 @@ the shoulder and knee helpers or slave_02: from LOD 1 on they keep their default
   e_DecalsMaxUpdatesPerFrame 4 (up to 256).
 - Advanced **Reflection test (temporary)** for the soldiers' blurry, greyish armour reflections (ATN): no screen-space
   reflections, them at quarter resolution, no env probes, no reflection occlusion (r_ssdo 2), no rain wetness, e_GI 1.
-  Renderer statics written in memory (FindIntCvar), e_GI through the console. How the tiled lighting (cs 0x897232B5)
+  Renderer statics written in memory (FindStaticCvar), e_GI through the console. How the tiled lighting (cs 0x897232B5)
   builds the reflection: probe cubemap at mip 6 x (1 - gloss), x max(0.3, 1 - r_ssdoAmount 4 x the directional
   occlusion toward it) when r_ssdo is 3 (SSDOParams.y, +0x1894c8f), then lerp to the screen-space reflections by their
   alpha. Those are traced at half resolution (ps 0xE0B7E115: 4 + 28 x gloss linear steps along 1.5 x the pixel's
@@ -753,7 +753,7 @@ the game settings is drawn in the Experimental warning's color.
   quality shadows (e_ShadowsHighQualityMode 1-3: extra cascades / fitted to the depth of field / to last frame's
   scene), View-aligned shadows (e_GsmViewSpace 1), Indirect light (r_SSII 1), Grass tessellation
   (e_MergedMeshesTesselationSupport 1), Enemies skip their taunt (agent_skipTauntBeforeAttack 1, read before each
-  attack at +0x146a571; VF_CHEAT: QualityCvar::static_int, written at the static FindIntCvar finds). All flags 0
+  attack at +0x146a571; VF_CHEAT: QualityCvar::static_int, written at the static FindStaticCvar finds). All flags 0
   except the last (console sets).
 - The orange heading: "(brackets: at Very High)" removed; a second line: the heaviest options (Screen-space
   reflections GPU, Detail distance CPU and GPU).
@@ -995,3 +995,7 @@ shaders' bytecode (when an addon keeps it). Found the sun shadow mask's cascade 
 - Jitter: by default the addon's own stands still while the game is paused (armour glints flickered); "always on" is a
   choice. A jitter over half a pixel is refused, and the page asks for as many positions as the render scale needs.
 - The page's counts of lights and particles are a button for one frame.
+- Moving soldiers and objects farther than 32 m get their own motion in DLSS, DLAA, FSR, XeSS, Ray Reconstruction and frame
+  generation: they smeared, because the game writes none past `r_MotionBlurMaxViewDist` (32 m). Raised while an AA mode is
+  on, the game's value back with Off. The game's motion blur keeps its 32 m (blended hair and glass on moving objects past it
+  may blur a little more). Cost: about 0.05 - 0.2 ms in crowds (an estimate, not measured).

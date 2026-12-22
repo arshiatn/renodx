@@ -1789,6 +1789,8 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   } else {
     shader_injection.ao_method = shader_injection.ssao_mode;
   }
+  // The game's motion blur keeps its range while the upscaler's motion goes farther (graphics.hpp's renderer_pins).
+  shader_injection.motion_blur_range = rysesonofrome::graphics::motion_blur_range.load(std::memory_order_relaxed);
   // The Light Bounce in place of the game's indirect light (graphics.hpp's r_SSII row) while it runs.
   rysesonofrome::graphics::own_light_bounce.store(shader_injection.light_bounce > 0.f, std::memory_order_relaxed);
   // What the helper serves this frame (graphics.hpp adds the upscaler and frame generation): the ray tracing, its guides

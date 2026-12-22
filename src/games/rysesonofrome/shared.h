@@ -103,6 +103,9 @@ struct ShaderInjectData {
   // ray-traced AO (the SSDO's amount 0: the rays' goes in at the tiled lighting), 3 Path-Traced Ambient.
   float ao_method;
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  // Appended (mb00): the game's range in metres of the objects' own motion blur while graphics.hpp raises
+  // r_MotionBlurMaxViewDist for the upscalers; 0: not raised.
+  float motion_blur_range;
 };
 
 #define SI  shader_injection
