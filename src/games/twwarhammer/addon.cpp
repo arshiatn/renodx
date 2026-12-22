@@ -2708,10 +2708,10 @@ bool AttachAddon() {
   // Ray-Traced Water Reflections (F2CCEF86): the guides again from the sun draw's G-buffer channels, the water drawn into
   // them since (TW_HOST's RewriteGuides reads PS slots 0-2: the reflection pass is compute).
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
-  // The campaign map's scale, from this game's own models: a large campaign tree stands about 4.8 units, its battle trees 29 m
-  // (oak) and 45 m (spruce), so a metre is 0.07 to 0.12 units (Warhammer III's 0.1 too). The scale the map places them at is
-  // not read.
-  rt_host.campaign_metre = 0.1f;
+  // The campaign map's scale: 17 objects have a campaign and a battle model of one shape, and with the scale the map's file
+  // places each at they stand at 0.041 units a metre (5,463 placed, the median; 10 to 90 %: 0.027 to 0.064; the map has no
+  // one scale). Its trees, drawn at about a third of their model, agree.
+  rt_host.campaign_metre = 0.04f;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
     renodx::utils::command_action::Register(

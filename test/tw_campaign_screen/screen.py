@@ -70,6 +70,10 @@ def judge(sources, folder, clang):
       failures.append(f"{game}: the present doesn't set units_per_metre from RangeScale() right before light_bounce::Update")
     elif COUNTDOWN in addon and addon.index(COUNTDOWN) > addon.index(PRESENT):
       failures.append(f"{game}: units_per_metre is set before the map's frames are counted down")
+    said = "takes its Radius and Thickness at the map's scale" in sources[f"src/games/{game}/README.md"]
+    known = "campaign_metre = " in addon and COUNTDOWN in addon
+    if said != known:
+      failures.append(f"{game}: the README {'promises' if said else 'does not name'} the map's scale, the add-on {'sets' if known else 'never sets'} it")
   tests = sorted(path.relative_to(sources.root).as_posix() for path in (sources.root / "test").rglob("*.cpp"))
   filled = 0
   for path in tests:

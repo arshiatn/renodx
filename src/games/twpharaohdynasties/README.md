@@ -57,6 +57,8 @@ with DLSS: no smear.
 
 ## Next release: notes draft
 
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 10 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).

@@ -1644,8 +1644,26 @@ void OnInitDevice(reshade::api::device*) {
                               shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f);
 }
 
+// What only the campaign map draws: the shroud's plane (both in all 10 of ATN's campaign traces, in no battle's)
+// and its sea in each of its 16 pixel shaders (campaign_sea low to ultra, by the shadow setting: the water table's). Their
+// frames take the map's world scale (frame_history::campaign_frames).
+constexpr std::array<uint32_t, 22> CAMPAIGN_SHADERS = {
+    0x5E171391, 0x14856F8D, 0x31AF02FE, 0x6CD776CC, 0x9BEEA3C8, 0xDE096B5E, 0xD71305F1, 0xCF12BB0F, 0x55CABB08, 0x659D3BC7,
+    0x2E12E239, 0x2AD79ECA, 0x5D77B117, 0x2E660037, 0x9DB8B110, 0x3F289065, 0xDD32A3BC, 0xB17A0632, 0xCA6428C5, 0xDBCA18D4,
+    0x5F53DEE8, 0x2C1F9FA0,
+};
+constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  twattila::frame_history::campaign_frames.store(2, std::memory_order_relaxed);
+  return {};
+};
+
 void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
+    campaign_frames.fetch_sub(1, std::memory_order_relaxed);
+  }
+  // FSR's view-space unit (Shared::metres_per_unit), as Attila's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   // Before any setting is read this frame (as Attila's): DLSS never starts on another vendor's GPU, a saved DLSS or a
   // preset's is XeSS on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -2130,6 +2148,10 @@ bool AttachAddon() {
   // Water Clarity and Caustics: every row a material water (the patched copy swapped in at the draw), as Pharaoh's.
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
+  for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -2262,6 +2284,10 @@ bool AttachAddon() {
   // water drawn into them since, and its R16G16B16A16F light copied, as Pharaoh's.
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
   rt_host.light_copy = __rt_light_copy;
+  // The campaign map's scale: the game's own. Its ambient occlusion takes every length at a tenth there (radii 1 and 3.4,
+  // distance 10; a battle's 9.96, 33.9 and 99.6; all 10 of ATN's campaign traces), as Pharaoh's (the map has no one scale).
+  rt_host.campaign_metre = 0.1f;
+  rt_host.campaign_sea_level = false;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
   twattila::rt_scene::InstallCutOutMasks(CUT_OUT_MASKS);
   // The point lights (ATN's session 3: two instanced draws a frame, VS 6CFF8F83 with PS 143A02ED after the sun draw; 64-byte
@@ -2339,6 +2365,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   twattila::water_reflections::Uninstall();
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
+  renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   tw::engine_tweaks::Uninstall(graphics_options);

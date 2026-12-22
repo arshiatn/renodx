@@ -2108,6 +2108,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
     campaign_frames.fetch_sub(1, std::memory_order_relaxed);
   }
+  // FSR's view-space unit (Shared::metres_per_unit), as Attila's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   // Before any setting is read this frame (as Attila's): DLSS never starts on another vendor's GPU, a saved DLSS or a
   // preset's is XeSS on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -2927,6 +2929,9 @@ bool AttachAddon() {
   rt_host.scene_release = true;
   // The sun shaders read their AO as the whole view, also below 100% (view_share::WHOLE_TEXTURES' s_ssao): ours has the render's size.
   rt_host.sun_ao_whole_view = true;
+  // The campaign map's scale: Attila's 0.04. The map is as large as Attila's (679 by 555 units), its buildings stand at the
+  // same 0.42 of their models, its trees at 0.025 to 0.035 units a metre (the map has no one scale).
+  rt_host.campaign_metre = 0.04f;
   // The shadow pass's banners (cascade_keep): world positions from the game's own constants; that pass comes before the
   // G-buffer (all 13 traces with a banner in it).
   rt_host.cascade_world = true;

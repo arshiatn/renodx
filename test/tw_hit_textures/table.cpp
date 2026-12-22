@@ -71,7 +71,7 @@ enum Arm : uint32_t {
   THREE_TOPS = 16,      // three of the others are opacity sources
   KEYS_LATE = 32,       // a texture's content key is there four lists later
   NEVER_OUT = 64,       // a lost list's request never goes out, six in a row
-  PAGES_FULL = 128,     // the first bytes of a texture come two lists after its define
+  PAGES_FULL = 128,     // the first bytes of a texture come in the list after its define, which is written before a loss of the define is known
   ALL_ARMS = 255,
   AGAIN_BEFORE = 256,   // planted fault: a lost list goes again as it did before review 5 (its M1)
 };
@@ -232,7 +232,7 @@ struct World {
           ++first_textures;
           texture.first = hit::FirstOfMinimum(texture.width, texture.height, texture.mips, hit::PAGES[hit::FamilyOf(texture.view).kind].unit_texels, true);
           Send(&texture, texture.first, texture.first, texture.mips);
-          texture.later = ((arms & PAGES_FULL) != 0 ? 2 : 0);
+          texture.later = ((arms & PAGES_FULL) != 0 ? 1 : 0);
         }
       }
       if (texture.state != State::LIVE || !texture.sending) continue;
@@ -282,7 +282,7 @@ struct World {
       texture->state = State::NEW;
       if ((arms & AGAIN_BEFORE) != 0) continue;
       Send(texture, texture->first, texture->first, texture->mips);
-      texture->later = ((arms & PAGES_FULL) != 0 ? 2 : 0);
+      texture->later = ((arms & PAGES_FULL) != 0 ? 1 : 0);
     }
     for (const hit::Run& run : frame.runs) {
       GameTexture* texture = Find(run.id);

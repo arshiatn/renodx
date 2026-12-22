@@ -575,6 +575,7 @@ Rays rays;
 
 void Present(const Rows& rows) {
   settings.ssao_mode = settings.ssao_strength = settings.ssao_radius = 1.f;
+  settings.units_per_metre = 1.f;
   settings.ssao_thickness = 0.15f;
   settings.ssao_quality = settings.ssao_directions = 1.f;
   settings.ssao_temporal = rows.temporal ? 1.f : 0.f;

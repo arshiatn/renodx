@@ -1789,6 +1789,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
     campaign_frames.fetch_sub(1, std::memory_order_relaxed);
   }
+  // FSR's view-space unit (Shared::metres_per_unit), as Attila's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twattila::particle_layer::Update(swapchain);
@@ -2574,6 +2576,9 @@ bool AttachAddon() {
   rt_host.scene_release = true;
   // The sun shaders read their AO as the whole view, also below 100% (view_share::WHOLE_TEXTURES' s_ssao): ours has the render's size.
   rt_host.sun_ao_whole_view = true;
+  // The campaign map's scale is the makers' own: its sea dims what lies in it by exp(-10 d) a unit, a battle's by exp(-0.4 d) a
+  // metre (the water rows above), so a unit is 25 m.
+  rt_host.campaign_metre = 0.04f;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
   twattila::ao_readers::Install(AO_READERS);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test

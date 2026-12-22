@@ -2604,8 +2604,25 @@ void OnInitDevice(reshade::api::device*) {
       shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
 }
 
+// What only the campaign map draws: its ground (rigidterrain's; both in all 14 of ATN's campaign traces, in no battle's)
+// and its sea in each of its 16 pixel shaders (campaign_sea low to ultra, by the shadow setting: the water table's). Their
+// frames take the map's world scale (frame_history::campaign_frames).
+constexpr std::array<uint32_t, 17> CAMPAIGN_SHADERS = {
+    0x1E864815, 0x9CDEAD46, 0xCF051012, 0x6DB6D751, 0x87BEF758, 0xBF868CB7, 0x68C9F797, 0xD3E14854, 0x762EFE50, 0xF64DBB81,
+    0xC0804990, 0x3CD00F55, 0x66E7C0C3, 0x18794243, 0x88927D58, 0x9DC3974A, 0x61417411,
+};
+constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  twattila::frame_history::campaign_frames.store(2, std::memory_order_relaxed);
+  return {};
+};
+
 void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
+    campaign_frames.fetch_sub(1, std::memory_order_relaxed);
+  }
+  // FSR's view-space unit (Shared::metres_per_unit), as Attila's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   // Before any setting is read this frame (as Attila's): DLSS never starts on another vendor's GPU, a saved DLSS or a
   // preset's is XeSS on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -3364,6 +3381,10 @@ bool AttachAddon() {
   // Water Clarity and Caustics: every row a material water (the patched copy swapped in at the draw).
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
+  for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -3497,6 +3518,12 @@ bool AttachAddon() {
   // since (TW_HOST's RewriteGuides reads PS slots 0-2, stale at backward_ssr's dispatch), and its R16G16B16A16F light copied.
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
   rt_host.light_copy = __rt_light_copy;
+  // The campaign map's scale: the game's own. Its ambient occlusion takes every length at a tenth there (radii 1 and 3.4,
+  // distance 10; a battle's 9.96, 33.9 and 99.6; all 14 of ATN's campaign traces). The 48 objects that have a campaign and a
+  // battle model of one shape agree (median 0.096 units a metre as placed; pyramids and walls 0.013 to 0.022, rocks and
+  // cliffs 0.06 to 0.19: the map has no one scale).
+  rt_host.campaign_metre = 0.1f;
+  rt_host.campaign_sea_level = false;
   // No ambient occlusion pass: ssao01 D42C3523 binds only its own constants (ssao2_PS at b0, the linear depth at t0), no
   // camera, so the trace and the rays' AO stay at the sun draws (their t_ssao at ao_slot).
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
@@ -3598,6 +3625,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
+  renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   twattila::anti_aliasing::Uninstall();
