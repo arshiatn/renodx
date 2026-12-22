@@ -467,6 +467,11 @@ int HelperStub(char** argv) {
     strcpy_s(shared->status, "stub: no device");
     return static_cast<int>(bridge_api::HELPER_EXIT_NO_D3D11);
   }
+  // A helper of an older bridge: a block newer than it is refused before any other field is read (main.cpp).
+  if (wchar_t version[8] = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", version, static_cast<DWORD>(std::size(version))) != 0
+                               && shared->version > std::wcstoul(version, nullptr, 10)) {
+    return static_cast<int>(bridge_api::HELPER_EXIT_VERSION);
+  }
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12CommandQueue> queue;
   if (GetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DEVICE", nullptr, 0) != 0) {
@@ -1061,7 +1066,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v38)", .bridge_version = 38});
     run({.name = "an older addon's block (v39)", .bridge_version = 39});
     run({.name = "an older addon's block (v40)", .bridge_version = 40});
-    run({.name = "this addon's block (v41)", .bridge_version = 41});
+    run({.name = "an older addon's block (v41)", .bridge_version = 41});
+    run({.name = "an older addon's block (v42)", .bridge_version = 42});
+    run({.name = "this addon's block (v43)", .bridge_version = 43});
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
     std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
@@ -1585,6 +1592,32 @@ int main(int argc, char** argv) {
   bridge_api::Shutdown();
   CheckClosed();
   std::puts("PASS: a helper that stops at start shows its own reason; 100 more frames log nothing");
+
+  // R-2381 H1: this add-on beside the helper of the bridge before it: the block refused, said once, DLSS and ray tracing off.
+  // Control: a helper that takes this version reads the same block and is ready.
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", std::to_wstring(bridge_api::VERSION - 1).c_str());
+  const unsigned exits_before_refusal = exit_lines.load();
+  Check(bridge_api::internal::Start(device), "start a helper of the bridge before this one");
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", nullptr);
+  Check(WaitForSingleObject(bridge.process, END_LIMIT) == WAIT_OBJECT_0, "the older helper refused the block");
+  Reached([&] { return bridge.watchdog.failed.load(); });
+  Check(ExitLogged(exits_before_refusal, "exit code 0x00000003: another bridge version", false), "the refusal logged with its meaning");
+  warnings_before = warnings.load();
+  for (int frame = 0; frame < 100; ++frame) {
+    Check(!bridge_api::Prepare(device, 16, 16, true, true) && !RequestAs(game, bridge_api::EVALUATE, HEALTHY)
+              && !bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = 16, .height = 16}),
+          "DLSS and ray tracing off beside an older helper");
+    bridge_api::BeforeSharedWrites(game.context.Get());
+  }
+  Check(bridge.failed && warnings.load() == warnings_before + 1, "an older helper is said once, not at every call");
+  bridge_api::Shutdown();
+  CheckClosed();
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", std::to_wstring(bridge_api::VERSION).c_str());
+  StartReady(game, "start a helper of this bridge (control)");
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", nullptr);
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: an older helper refuses this bridge's block: one line, DLSS and ray tracing off for 100 frames, no crash");
 
   // Healthy: the answer first, the GPU work 100 ms later; then half a minute with nothing asked. Nothing may end the helper.
   StartReady(game, "start healthy control", WITH_DEVICE);
