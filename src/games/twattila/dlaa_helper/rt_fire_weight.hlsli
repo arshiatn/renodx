@@ -59,14 +59,24 @@ float FireWeight(uint form, FireInputs inputs) {
   return saturate((dark + embers) * glow * covered * (1.f - max(burn - 0.025f, 0.f)));
 }
 
+// The burn's factor in FireWeight, the same at every point of a surface: a mean without it changes slowly (rt_fire_lights
+// FIRE_AREA). Cloth has none, each of its points burns in its turn. Not positive past the burn's end.
+float FireBurnFactor(uint form, float burn) { return (form == FIRE_CLOTH) ? 1.f : burn * (1.f - max(burn - 0.025f, 0.f)); }
+
 static const float FIRE_BRIGHTEST = 0.0855f;  // on a black material with full embers at a burn of 0.5125
 
-// The part of a torch's light that its fire's triangles give at path hits; the torch itself gives the rest there. `area`: m2 of
-// area x weight over all of them. [OURS: all of it from 0.2 m2 of the brightest glow on, the disk of 0.25 m radius that the
-// torch's own shadows already have (rt_lights.hlsli). On less, the whole light would be a smaller and brighter lamp than the
-// torch it replaces. RTXPT's emitters have no torch beside them. A share, no switch: the weight rises from 0 with the burn and
-// falls again towards its end, and the light at hits changes with who gives it.]
-float FireShare(float area) { return min(area / (0.2f * FIRE_BRIGHTEST), 1.f); }
+// The part of a torch's light that its fire's triangles give at path hits is FireReach(W) x the mean of FireAlight over W; the
+// torch itself gives the rest there (rt_fire_lights FIRE_TWIN). [OURS: RTXPT's emitters have no torch beside them. Shares, no
+// switch: each rises from 0, and the light at hits changes with who gives it.]
+// By size, `area` = W, m2 of area x weight over all its triangles: all from 0.2 m2 of the brightest glow on, the disk of 0.25 m
+// radius that the torch's own shadows already have (rt_lights.hlsli). On less, the whole light would be a smaller and brighter
+// lamp than the torch it replaces.
+float FireReach(float area) { return min(area / (0.2f * FIRE_BRIGHTEST), 1.f); }
+
+// By burn: the glow's own rise and fall, burn x (1.025 - burn) above, as a part of its peak and without the 2.5 % that are left
+// at its end. A torch the game draws in a burnt-out house, or in one that has just caught, stays the torch the artist put there:
+// by size alone 35 m2 of black wall would take its light.
+float FireAlight(float burn) { return saturate(4.f * burn * (1.f - burn)); }
 
 // A burning placement's radiance is FireWeight x this RGB scale: its point lights' own light, shared out. As three halves in
 // 1/64: a strong light over a small fire passes a half's largest number. The list uses the same rounded value as the hits.
