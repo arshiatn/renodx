@@ -1728,41 +1728,49 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
               && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel_shader)),
           "cut-outs: %s: no code", hash);
     if (!pixel_shader) continue;
-    // A vertex shader with this pixel shader's inputs, register for register: each a float (a zero's bits are every type's), as the
-    // compiler packs no uint beside a float, which the game's signatures do.
+    // A vertex shader with this pixel shader's inputs, register for register: with their own types, or each a float (a zero's bits are
+    // every type's): the game's passes need one or the other.
     D3D11_SHADER_DESC shader_desc = {};
     reflection->GetDesc(&shader_desc);
-    std::string members;
-    std::string writes;
-    std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs;
-    for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
-      D3D11_SIGNATURE_PARAMETER_DESC input = {};
-      reflection->GetInputParameterDesc(index, &input);
-      if (input.SystemValueType == D3D_NAME_IS_FRONT_FACE) continue;
-      inputs.push_back(input);
-      const int components = std::popcount(static_cast<uint32_t>(input.Mask));
-      members += std::format("float{} m{} : {}{};", components, index, input.SemanticName, input.SemanticIndex);
-      if (input.SystemValueType == D3D_NAME_POSITION) {
-        writes += std::format("o.m{} = float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);", index);
-      } else if (std::string_view(input.SemanticName) == "TEXCOORD" && input.SemanticIndex == row.uv && components >= 2) {
-        writes += std::format("o.m{}.xy = uv;", index);
-      }
-    }
-    const std::string source = "struct O {" + members + "}; O main(uint id : SV_VertexID) { O o = (O)0; float2 uv = float2((id << 1) & 2, id & 2);" + writes + "return o; }";
-    ComPtr<ID3DBlob> blob;
     ComPtr<ID3D11VertexShader> vertex_shader;
-    const bool compiled = SUCCEEDED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &blob, nullptr))
-                          && SUCCEEDED(device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &vertex_shader));
-    CHECK(compiled, "cut-outs: %s: no vertex shader for it", hash);
-    if (!compiled) continue;
-    ComPtr<ID3D11ShaderReflection> vertex_reflection;
-    D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&vertex_reflection));
-    for (UINT index = 0; index < inputs.size(); ++index) {
-      D3D11_SIGNATURE_PARAMETER_DESC output = {};
-      vertex_reflection->GetOutputParameterDesc(index, &output);
-      CHECK(output.Register == inputs[index].Register && output.Mask == inputs[index].Mask, "cut-outs: %s: %s%u in another register", hash,
-            inputs[index].SemanticName, inputs[index].SemanticIndex);
+    for (const bool own_types : {true, false}) {
+      std::string members;
+      std::string writes;
+      std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs;
+      for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
+        D3D11_SIGNATURE_PARAMETER_DESC input = {};
+        reflection->GetInputParameterDesc(index, &input);
+        if (input.SystemValueType == D3D_NAME_IS_FRONT_FACE) continue;
+        inputs.push_back(input);
+        const int components = std::popcount(static_cast<uint32_t>(input.Mask));
+        const char* type = "float";
+        if (own_types && input.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32) {
+          type = (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? "uint" : "int";
+        }
+        members += std::format("{}{} m{} : {}{};", type, components, index, input.SemanticName, input.SemanticIndex);
+        if (input.SystemValueType == D3D_NAME_POSITION) {
+          writes += std::format("o.m{} = float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);", index);
+        } else if (std::string_view(input.SemanticName) == "TEXCOORD" && input.SemanticIndex == row.uv && components >= 2) {
+          writes += std::format("o.m{}.xy = uv;", index);
+        }
+      }
+      const std::string source = "struct O {" + members + "}; O main(uint id : SV_VertexID) { O o = (O)0; float2 uv = float2((id << 1) & 2, id & 2);" + writes + "return o; }";
+      ComPtr<ID3DBlob> blob;
+      ComPtr<ID3D11ShaderReflection> vertex_reflection;
+      if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &blob, nullptr))
+          || FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&vertex_reflection)))) {
+        continue;
+      }
+      bool same_registers = true;
+      for (UINT index = 0; index < inputs.size(); ++index) {
+        D3D11_SIGNATURE_PARAMETER_DESC output = {};
+        vertex_reflection->GetOutputParameterDesc(index, &output);
+        same_registers = same_registers && output.Register == inputs[index].Register && output.Mask == inputs[index].Mask;
+      }
+      if (same_registers && SUCCEEDED(device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &vertex_shader))) break;
     }
+    CHECK(vertex_shader != nullptr, "cut-outs: %s: no vertex shader with its inputs' registers", hash);
+    if (!vertex_shader) continue;
     const auto wrong_pixels = [&](UINT slot) {
       context->ClearState();
       context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
