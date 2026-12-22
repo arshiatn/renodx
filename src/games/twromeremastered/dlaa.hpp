@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -26,6 +27,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/frame_generation.hpp"
@@ -119,13 +121,19 @@ struct State {
   uint64_t depth_frame = 0;
   std::array<float, 16> previous_view_projection = {};
   uint64_t evaluated_frame = 0;
+  // The camera of evaluated_frame and when it was, for the camera cuts (twattila/camera_cut.hpp).
+  twattila::camera_cut::Pose previous_pose;
+  std::chrono::steady_clock::time_point previous_time;
+  twattila::camera_cut::Tracker cut_tracker;
   std::vector<std::string> said;  // each status line once
 };
 static State state;
 // The texture LOD bias's main view (twattila/texture_lod_bias.hpp): the tone mapper's size (width << 32 | height) while
-// DLSS / FSR / XeSS draw in Feral's upscaler's place below 100% Resolution Scale, else 0; OnBindViewports' answer.
+// DLSS / FSR / XeSS run, else 0; OnBindViewports' answer; and whether this frame's tone mapper has drawn (at 100% the UI
+// after it has the scene's size: no bias there).
 static std::atomic<uint64_t> lod_bias_view = 0;
 static std::atomic_bool main_view = false;
+static std::atomic_bool tone_mapped = false;
 
 // Below 100% Resolution Scale: Feral's upscaler drew the frame before, its target larger than `width` x `height` (the
 // tone mapper's). state.mutex held.
@@ -322,20 +330,22 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     state.jitter = ((sliders.method != 0.f && state.evaluated_frame == state.frame)
                         ? std::array<float, 2>{halton(phase, 2) - 0.5f, halton(phase, 3) - 0.5f}
                         : std::array<float, 2>{});
-    // The texture LOD bias for the next frames while upscaled: log2 of the render / output width, minus 1 (sharper) or 2;
-    // XeSS: src: XeSS SR developer guide 3.0.2 (doc/xess_sr_developer_guide_english.md:90-94, :495-502), its bias is
-    // log2(render / output) with no -1, so the default (Sharper) gives Intel's and Sharpest one step past it.
+    // The texture LOD bias for the next frames, at 100% too: log2 of the render / output width, minus the choice's steps
+    // for sharper [NV: DLSS Programming Guide 310.9.16 3.5: log2(render / display) - 1, -1 for DLAA], as Attila's
+    // (anti_aliasing.hpp's OnPresent); XeSS: src: XeSS SR developer guide 3.0.2 (doc/xess_sr_developer_guide_english.md:90-94,
+    // :495-502), its bias is log2(render / output) with no -1, so the default (Sharper) gives Intel's and Sharpest one step
+    // past it.
     const auto aa = twattila::feature_settings::AaSettings(sliders);
     const int choice = aa.texture_lod_bias;
-    if (choice != 0 && upscaled) {
+    if (choice != 0 && sliders.method != 0.f && state.evaluated_frame == state.frame) {
       const bool xess = twattila::anti_aliasing::UpscalerOf(aa.method) == twattila::dlaa_bridge::UPSCALER_XESS;
-      bias = std::log2(static_cast<float>(state.display[0]) / static_cast<float>(state.upscaler[0]))
-             - static_cast<float>(xess ? std::max(choice - 2, 0) : (choice - 1));
+      bias = -std::log2(ratio) - twattila::texture_lod_bias::SharperSteps(choice, xess);
       view = (static_cast<uint64_t>(state.display[0]) << 32u) | state.display[1];
     }
     ++state.frame;
   }
   lod_bias_view.store(view, std::memory_order_relaxed);
+  tone_mapped.store(false, std::memory_order_relaxed);
   twattila::texture_lod_bias::SetTracking(queue, bias != 0.f);
   twattila::texture_lod_bias::SetBias(bias);
   // Turned off (and no rays): the helper's DLAA and the shared textures let go (made again when turned on).
@@ -429,14 +439,21 @@ inline bool MainCamera(internal::Camera* camera) {
   return true;
 }
 
-// DLAA ran this frame: the game's SMAA passes after it find no edges (its blend then copies the frame).
 // The render's share of the output's width (the tone mapper's over the upscaler's below 100%; 1 at 100%).
+// What the scene is shown at (Feral's upscaler's target below 100%, else the tone mapper's; 0 before one drew).
+inline std::array<UINT, 2> ScreenSize() {
+  const std::shared_lock lock(internal::state.mutex);
+  const auto [width, height] = internal::state.display;
+  return internal::OutputSize(width, height);
+}
+
 inline float RenderScale() {
   const std::shared_lock lock(internal::state.mutex);
   const auto [width, height] = internal::state.display;
   return internal::BelowFullScale(width, height) ? static_cast<float>(width) / static_cast<float>(internal::state.upscaler[0]) : 1.f;
 }
 
+// DLAA ran this frame: the game's SMAA passes after it find no edges (its blend then copies the frame).
 inline bool Evaluated() {
   const std::shared_lock lock(internal::state.mutex);
   return internal::state.evaluated_frame == internal::state.frame;
@@ -446,10 +463,11 @@ inline bool Evaluated() {
 inline void OnToneMapped(reshade::api::command_list* cmd_list) {
   using internal::objects;
   using internal::state;
-  if (sliders.method == 0.f || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  if (!internal::CameraWanted() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+  internal::tone_mapped.store(true, std::memory_order_relaxed);
   ComPtr<ID3D11RenderTargetView> target_view;
   native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
   if (!target_view) return;
@@ -461,6 +479,12 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
   target->GetDesc(&target_desc);
   const UINT width = target_desc.Width;
   const UINT height = target_desc.Height;
+  if (sliders.method == 0.f) {
+    // The game's anti-aliasing: the main camera is still told by this size (JitterCamera) for the contact shadows.
+    const std::unique_lock lock(state.mutex);
+    state.display = {width, height};
+    return;
+  }
 
   const auto report = [&](const std::string& status) {
     const std::unique_lock lock(state.mutex);
@@ -475,6 +499,8 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
   std::array<float, 16> previous_view_projection = {};
   bool continued = false;
   bool camera_seen = false;
+  twattila::camera_cut::Pose pose;
+  const auto now = std::chrono::steady_clock::now();
   // Below 100% (the upscaler drew the frame before, its target larger): DLSS to the upscaler's size, with the rays too (their
   // captures at the render size: rt_core's Host::depth_at_render_size); else DLAA at the tone mapper's.
   std::array<UINT, 2> output = {};
@@ -487,6 +513,19 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
     if (state.depth_frame == state.frame) depth = state.depth;
     previous_view_projection = state.previous_view_projection;
     continued = state.evaluated_frame + 1 == state.frame;
+    pose.position = camera.position;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      for (size_t component = 0; component < 3; ++component) pose.axes[axis][component] = camera.view[(component * 4) + axis];
+    }
+    // A camera cut (a click on the minimap, a cutscene's next shot): the history starts again on its first frame [NV: DLSS
+    // Programming Guide 310.9.16 3.13], told as Attila's (twattila/camera_cut.hpp); the game gives no cut flag. A battle's
+    // unit is a metre; the campaign map's is not known, a jump its limit misses there is told by the turn or not at all.
+    if (!continued) {
+      state.cut_tracker = {};
+    } else if (camera_seen) {
+      const float seconds = std::max(std::chrono::duration<float>(now - state.previous_time).count(), 1e-4f);
+      continued = !twattila::camera_cut::Test(state.previous_pose, pose, seconds, twattila::camera_cut::MOVE_LIMIT, &state.cut_tracker).cut;
+    }
   }
   const bool fp16_target = target_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || target_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS;
   if (!fp16_target || target_desc.SampleDesc.Count != 1 || (target_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0) {
@@ -682,6 +721,8 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
     state.evaluated_frame = state.frame;
     state.upscaled_frame = (upscaled ? state.frame : 0u);
     state.previous_view_projection = camera.view_projection;
+    state.previous_pose = pose;
+    state.previous_time = now;
   }
   if (upscaled) {
     report(std::format("on, DLSS {}x{} to {}x{} (Resolution Scale below 100%).", width, height, output[0], output[1]));
@@ -699,7 +740,7 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
 inline bool Upscale(reshade::api::command_list* cmd_list) {
   using internal::objects;
   using internal::state;
-  if (sliders.method == 0.f || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return false;
+  if (!internal::CameraWanted() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return false;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   ComPtr<ID3D11RenderTargetView> target_view;
@@ -727,13 +768,46 @@ inline bool Upscale(reshade::api::command_list* cmd_list) {
   return true;
 }
 
+// The game's FXAA after DLAA (or before Feral's upscaler): its input copied into its target in its place (true: not
+// drawn), so it does not blur DLSS's picture (as Divinity 2's); the game's draw where the two differ in size or format.
+inline bool SkipFxaa(reshade::api::command_list* cmd_list) {
+  if (sliders.method == 0.f || !Evaluated() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return false;
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  ComPtr<ID3D11RenderTargetView> target_view;
+  native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  ComPtr<ID3D11ShaderResourceView> input;
+  native->PSGetShaderResources(0, 1, input.GetAddressOf());
+  if (!target_view || !input) return false;
+  ComPtr<ID3D11Resource> target_resource;
+  target_view->GetResource(target_resource.GetAddressOf());
+  ComPtr<ID3D11Resource> source_resource;
+  input->GetResource(source_resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> target;
+  ComPtr<ID3D11Texture2D> source;
+  if (target_resource == source_resource || FAILED(target_resource.As(&target)) || FAILED(source_resource.As(&source))) return false;
+  D3D11_TEXTURE2D_DESC target_desc = {};
+  target->GetDesc(&target_desc);
+  D3D11_TEXTURE2D_DESC source_desc = {};
+  source->GetDesc(&source_desc);
+  if (source_desc.Width != target_desc.Width || source_desc.Height != target_desc.Height || source_desc.Format != target_desc.Format
+      || source_desc.MipLevels != target_desc.MipLevels || source_desc.ArraySize != target_desc.ArraySize
+      || source_desc.SampleDesc.Count != target_desc.SampleDesc.Count) {
+    return false;
+  }
+  native->CopyResource(target.Get(), source.Get());
+  return true;
+}
+
 inline void Install() {
   reshade::register_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::register_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::register_event<reshade::addon_event::present>(internal::OnPresent);
   reshade::register_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
-  twattila::texture_lod_bias::SetMainView([] { return internal::main_view.load(std::memory_order_relaxed); });
+  twattila::texture_lod_bias::SetMainView([] {
+    return internal::main_view.load(std::memory_order_relaxed) && !internal::tone_mapped.load(std::memory_order_relaxed);
+  });
   reshade::register_event<reshade::addon_event::bind_viewports>(internal::OnBindViewports);
   reshade::register_event<reshade::addon_event::bind_viewports>(twattila::texture_lod_bias::OnBindViewports);
   reshade::register_event<reshade::addon_event::init_sampler>(twattila::texture_lod_bias::OnInitSampler);

@@ -5,9 +5,7 @@ struct ShaderInjectData {
   float peak_white_nits;
   float diffuse_white_nits;
   float graphics_white_nits;
-  float gamma_correction;
-  // float custom_brightness;
-  float peak_test;
+  float gamma_correction;  // 1: the frame as gamma 2.2 (the game's), 0: as 2.0 (FRAME_GAMMA)
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (gamma 2.2; Peak, Paper White and UI unused)
   // float whiteclip;
 
@@ -125,9 +123,12 @@ struct ShaderInjectData {
 #define ROME_V35_EXPOSURE           1.1f
 
 #define SI shader_injection
-#define HDR_PEAK max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.0001f) //added guard
-#define HDR_INTSCALING SI.diffuse_white_nits / SI.graphics_white_nits
-#define HDR_STOPS log2(HDR_MAXEXPECTED / HDR_PEAK)
+#define HDR_PEAK (max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.0001f))
+#define HDR_INTSCALING (SI.diffuse_white_nits / SI.graphics_white_nits)
+// The gamma of the frame between the passes that write it at Paper White and the swap chain proxy's decode, as the other
+// Total War mods' (twattila/frame_gamma.hlsli). This game's picture is made for gamma 2.2, theirs for 2.0: On changes
+// nothing here, Off shows it as gamma 2.0.
+#define FRAME_GAMMA ((SI.gamma_correction != 0.f) ? 2.2f : 2.f)
 
 // PsychoV30 keeps a fixed 1.0 exposure, 0.18 input/output anchors, full target
 // gamut projection, BT.2020 target volume (BT.709 on Output SDR), and automatic compression. The
@@ -201,6 +202,17 @@ ShaderInjectData OutputShaderInjection(ShaderInjectData data) {
 #define SI OutputShaderInjection(shader_injection)
 
 #include "../../shaders/renodx.hlsl"
+
+// Each gamma a constant of its own, so that On keeps its bits.
+float3 EncodeFrame(float3 color) {
+  if (SI.gamma_correction != 0.f) return renodx::color::gamma::EncodeSafe(color, 2.2f);
+  return renodx::color::gamma::EncodeSafe(color, 2.f);
+}
+
+float3 DecodeFrame(float3 color) {
+  if (SI.gamma_correction != 0.f) return renodx::color::gamma::DecodeSafe(color, 2.2f);
+  return renodx::color::gamma::DecodeSafe(color, 2.f);
+}
 
 #endif
 

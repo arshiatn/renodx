@@ -51,8 +51,8 @@ void main(
   if (HDR >= 1.f && SI.video_autohdr > 0.f && SI.video_dithering != 0.f) {
     o0.xyz += (frac(52.9829189f * frac(dot(floor(v0.xy), float2(0.06711056f, 0.00583715f)))) - 0.5f) / 255.f;
   }
-  o0.xyz = renodx::color::gamma::EncodeSafe(
-      AutoHdrHighlights(renodx::color::gamma::DecodeSafe(saturate(o0.xyz)), SI.video_autohdr)
+  o0.xyz = EncodeFrame(
+      AutoHdrHighlights(DecodeFrame(saturate(o0.xyz)), SI.video_autohdr)
       * (SI.diffuse_white_nits / SI.graphics_white_nits));
   return;
 }

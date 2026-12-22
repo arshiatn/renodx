@@ -109,6 +109,7 @@ void ApplyResetPreset() {
   // are intentionally preserved.
   renodx::utils::settings::UpdateSettings({
       {"tonemapper", 1.f},
+      {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
 
       // PsychoV30
@@ -588,6 +589,7 @@ void OnPostDraw(reshade::api::command_list* cmd_list, uint32_t hash) {
 
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*, const reshade::api::rect*,
                uint32_t, const reshade::api::rect*) {
+  if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
   // on Intel's, else FSR (Attila's).
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -628,8 +630,9 @@ constexpr uint32_t TREE_AO_PIXEL_SHADER = 0x94FFC07C;
 // ResolveMainColor's permutations (resolve.hlsli: t00-t11): DLAA after whichever drew.
 constexpr std::array<uint32_t, 12> TONE_MAPPER_SHADERS = {0xB72063D6, 0xEC84B8D1, 0x28D6CB27, 0x0257CFFE, 0xD32CFCB5, 0x4371A094,
                                                          0xB1E8D323, 0xFDCB3015, 0xF951F1D4, 0xEBA25E29, 0x93290942, 0x62890EAF};
-// SMAA's edge detection and blending weights (one permutation each; its blend 3FCAE7F4 copies the frame without edges).
+// SMAA's edge detection and blending weights (one permutation each; its blend copies the frame without edges).
 constexpr std::array<uint32_t, 2> SMAA_EDGE_AND_WEIGHT_SHADERS = {0x4167F389, 0x15857D78};
+constexpr uint32_t SMAA_BLEND_SHADER = 0x3FCAE7F4;
 // The exe's upscaler below 100% Resolution Scale (VS 9F3C9B3D): DLSS's result in its place (dlaa.hpp Upscale).
 constexpr std::array<uint32_t, 4> UPSCALER_PIXEL_SHADERS = {0xF27A8C95, 0x3C19543E, 0x4770CC47, 0xC0AFE726};
 
@@ -664,25 +667,42 @@ void ClearOutputToOne(reshade::api::command_list* cmd_list, bool compute, std::a
   }
 }
 
-#define UpgradeRTVReplaceShader(value)                                                                \
-  {                                                                                                   \
-      value,                                                                                          \
-      {                                                                                               \
-          .crc32 = value,                                                                             \
-          .code = __##value,                                                                          \
-          .on_draw = [](auto* cmd_list) {                                                             \
-            OnPostDraw(cmd_list, value);                                                              \
-            auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
-            bool changed = false;                                                                     \
-            for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
-            }                                                                                         \
-            if (changed) {                                                                            \
-              renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
-              renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0}); \
-            }                                                                                         \
-            return true; },                                                                           \
-      },                                                                                              \
+// A post pass is about to draw: its targets are RenoDX's 16-bit clones from here.
+void UpgradePostTargets(reshade::api::command_list* cmd_list, uint32_t hash) {
+  OnPostDraw(cmd_list, hash);
+  auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);
+  bool changed = false;
+  for (auto rtv : rtvs) {
+    changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);
+  }
+  if (changed) {
+    renodx::mods::swapchain::FlushDescriptors(cmd_list);
+    renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0});
+  }
+}
+
+#define UpgradeRTVReplaceShader(value)              \
+  {                                                 \
+      value,                                        \
+      {                                             \
+          .crc32 = value,                           \
+          .code = __##value,                        \
+          .on_draw = [](auto* cmd_list) {           \
+            UpgradePostTargets(cmd_list, value);    \
+            return true; },                         \
+      },                                            \
+  }
+
+// The game's own FXAA (its bytes): copied through while DLSS, FSR or XeSS runs (dlaa.hpp SkipFxaa).
+#define UpgradeRTVFxaa(value)                                       \
+  {                                                                 \
+      value,                                                        \
+      {                                                             \
+          .crc32 = value,                                           \
+          .on_draw = [](auto* cmd_list) {                           \
+            UpgradePostTargets(cmd_list, value);                    \
+            return !twromeremastered::dlaa::SkipFxaa(cmd_list); },  \
+      },                                                            \
   }
 
 renodx::mods::shader::CustomShaders custom_shaders;
@@ -696,9 +716,9 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .aa_labels = {"Game's", "", "", "", "", "DLSS", "FSR (Experimental)", "XeSS (Experimental)"},
     .aa_tooltip = "Game's: the game's own (SMAA, FXAA or off).\n"
                   "DLSS: NVIDIA's (RTX): DLAA at 100% Resolution Scale, below it in place of the game's upscaler. It replaces\n"
-                  "the game's SMAA. FSR: AMD's, FSR 4 on Radeon RX 6000 and newer, else 3.1. XeSS: Intel's, any GPU. Both in\n"
+                  "the game's SMAA or FXAA. FSR: AMD's, FSR 4 on Radeon RX 6000 and newer, else 3.1. XeSS: Intel's, any GPU. Both in\n"
                   "DLSS's place. Ray tracing needs one of them. Needs renodx-tw-dlaa64.exe and its DLLs in the game folder.",
-    .in_game_aa_note = "In-game FXAA must be Off for DLSS, FSR, XeSS and Frame Generation.",
+    .in_game_aa_note = "In-game MSAA must be Off for DLSS, FSR, XeSS and Bend Screen-Space Shadows. Any other in-game Anti-Aliasing works.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling back to its default: the game's shadows and AO.",
     .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480). The rest of this page at its default.",
     .rays_tooltip = "Ray-traced sun shadows and ambient occlusion at my settings. The rest of this page at its default.\n"
@@ -726,11 +746,19 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0xEBA25E29),
       UpgradeRTVReplaceShader(0x93290942),
       UpgradeRTVReplaceShader(0x62890EAF),
-      UpgradeRTVReplaceShader(0x602CD6AB), //fxaa01
-      UpgradeRTVReplaceShader(0x3FCAE7F4), //smaa02
-      UpgradeRTVReplaceShader(0xEEFF2F33), //fxaa00
-      // UpgradeRTVReplaceShader(0xA03BE4CE),
-      // UpgradeRTVReplaceShader(EMPTY),
+      // The game's own bytes from here: FXAA (its luma in alpha; its twin, green as the luma), SMAA's blend.
+      UpgradeRTVFxaa(0xEEFF2F33),
+      UpgradeRTVFxaa(0x602CD6AB),
+      {
+          SMAA_BLEND_SHADER,
+          {
+              .crc32 = SMAA_BLEND_SHADER,
+              .on_draw = [](auto* cmd_list) {
+                UpgradePostTargets(cmd_list, SMAA_BLEND_SHADER);
+                return true;
+              },
+          },
+      },
       __ALL_CUSTOM_SHADERS,
   };
   // The game's own bytes (no code): the Test rows' hooks after the shadow mask and AO passes; the mask's resolve reads the
@@ -821,41 +849,6 @@ void BuildRuntimeData() {
         .labels = {"Simple", "Advanced"},
         .is_global = true,
     },
-    // Gamma Correction //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BULLET,
-    //     .label = "Correct Windows' washed out gamma decode.",
-    //     .section = "Gamma Correction",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "gamma_correction",
-    //     .binding = &shader_injection.gamma_correction,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Enable Correction",
-    //     .section = "Gamma Correction",
-    //     .tooltip = "Emulate Gamma 2.2 EOTF.\n(Attached to Scene Paper White.)",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "(Google Slides) Further Explanation & Test",
-    //     .section = "Gamma Correction",
-    //     .group = "button-line-1",
-    //     .on_change = []() {
-    //       renodx::utils::platform::LaunchURL("https://docs.google.com/presentation/d/e/2PACX-1vSXeLHlbm6repcS7fels1-SXYGRmzziRrnuJ8nDO8J5rsWV3dT1-nVyCKp0Tj_stwx-9qlCI-N6rYIT/pub?start=false&loop=false&slide=id.g3e007eafba8_0_0");
-    //     },
-    // },
-    // Peak //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "peak_test",
-    //     .binding = &shader_injection.peak_test,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 0.f,
-    //     .label = "Calibration",
-    //     .section = "Peak",
-    //     .tooltip = "3 rectangles within a large one.\n\n- Left: Not Visible.\n- Middle: Barely Visible.\n- Right: Easily Visible.\n\n(Ofc, you can always set lower to personal pref.)",
-    // },
-    
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
         .label = "Use these in-game settings: Gamma 50% and Brightness 100%.",
@@ -931,11 +924,22 @@ void BuildRuntimeData() {
         .labels = {"SDR", "HDR (Extended)", "HDR (PsychoV30)", "HDR (PsychoV31)", "HDR (PsychoV35)"},
     },
     new renodx::utils::settings::Setting{
+        .key = "gamma_correction",
+        .binding = &shader_injection.gamma_correction,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Gamma Correction",
+        .section = "General",
+        .tooltip = "The game's picture as a gamma 2.2 display shows it (the game is made for it), in every Rendering Mode.\n"
+                   "Off: as gamma 2.0: lighter shadows; highlights stay.",
+        .labels = {"Off (Gamma 2.0)", "On (Gamma 2.2)"},
+    },
+    new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Recommended",
         .section = "Presets",
         .group = "preset-line-1",
-        .tooltip = "HDR (PsychoV35) and Video AutoHDR 0.20, the rest at its default.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
+        .tooltip = "HDR (PsychoV35), Video AutoHDR 0.20 and Bloom 5%, the rest at its default.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
         .on_change = []() {
           ApplyPsychoRecommended();
         },
@@ -1736,8 +1740,6 @@ bool configured = false;
 bool attached = false;
 bool addon_registered = false;
 
-}  // namespace
-
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
@@ -1754,9 +1756,9 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
     setting->can_reset = true;
     break;
   }
-
-  // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
 }
+
+}  // namespace
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
 extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: ROME REMASTERED by ATN";
@@ -1999,7 +2001,7 @@ void ConfigureAddon() {
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     // Decided again for each new swap chain (device_loss's create_swapchain, before the swapchain mod's): Auto follows
-    // Windows HDR as before (scRGB, else SDR).
+    // Windows HDR (HDR10, else SDR).
     twattila::output_encoding::Configure({
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
