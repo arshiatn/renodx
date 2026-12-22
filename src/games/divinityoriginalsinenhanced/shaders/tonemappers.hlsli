@@ -80,15 +80,13 @@ float4 Apply(float3 scene_linear,
 
   r0.xyz = scene_linear;
 
-  float p = HDR_PEAK;
+  float p = DIVINITY_PEAK;
   p = renodx::color::correct::Gamma(p, false, 2.2);
 
   float3 sdr, hdr;
   Rolloff(r0.xyz, Params, sdr, hdr);
 
   if (use_pragmap) {
-    r0.xyz = hdr;
-
     r0.xyz = pow(max(hdr, 0.f), 1.f / 2.2f);
     r0 = ColorMatrixGrading(r0.xyz, ColorMatrix);
     r0.w = r0.w / (r0.w + 1);
@@ -168,13 +166,15 @@ float3 Hable(float3 x, float4 params) {
 // HDR (Extended): UC2 Extended (Musa & DabVeed) on the scene: the game's Hable up to its knee (third derivative root),
 // its tangent there above it, per channel. Above 1 each channel rolls off to Peak on its own (Neutwo), as SDR clips
 // each channel: bright fire turns yellow / white at its core (Ryse fix32; a brightest-channel roll-off kept fire salmon).
+// With no room above white (Output SDR; Peak at Paper White) the whole of the game's Hable instead, which reaches 1 at its
+// own white 11.2: the tangent above the knee would clip from about 1.5 on.
 float3 ApplyExtendedOnScene(float3 scene, float4 params, float peak) {
   float coeffs[6] = { params.x, params.y, 0.1f, params.z, 0.01f, 0.3f };
   const float white_precompute = 1.f / ApplyCurve(11.2f, coeffs[0], coeffs[1], coeffs[2], coeffs[3], coeffs[4], coeffs[5]);
   Uncharted2::Config::Uncharted2ExtendedConfig uc2_config =
       Uncharted2::Config::CreateUncharted2ExtendedConfig(coeffs, white_precompute);
-  // No usable knee (odd curve constants): plain Hable, only the shoulder below adds HDR.
-  if (!(uc2_config.pivot_point > 0.f && Uncharted2::Derivative(uc2_config.pivot_point, coeffs[0], coeffs[1], coeffs[2],
+  // No room above white, or no usable knee (odd curve constants: only the shoulder below adds HDR): plain Hable.
+  if (peak <= 1.f || !(uc2_config.pivot_point > 0.f && Uncharted2::Derivative(uc2_config.pivot_point, coeffs[0], coeffs[1], coeffs[2],
                                                                 coeffs[3], coeffs[4], coeffs[5]) > 0.f)) {
     uc2_config.pivot_point = 11.2f;
   }
@@ -232,7 +232,9 @@ float3 LimitToPeak(float3 color, float peak) {
 float4 ApplyOnScene(float3 scene, float4 params, row_major float4x4 color_matrix, float3 source_color, float3 target_color,
                     bool psycho35) {
   const float peak = DIVINITY_PEAK;
-  const float hue_clip = (psycho35 ? SI.hue_clip : SI.ext_hue_clip);
+  // Extended without room above white is the game's curve itself (ApplyExtendedOnScene): it clips the hues on its own.
+  const float extended_hue_clip = (peak > 1.f ? SI.ext_hue_clip : 0.f);
+  const float hue_clip = (psycho35 ? SI.hue_clip : extended_hue_clip);
   float3 untonemapped = scene;
   [branch]
   if (hue_clip > 0.f) {

@@ -1,6 +1,27 @@
 # Total War: ROME REMASTERED (RenoDX HDR, ATN)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Texture LOD Bias on All Textures and
+  NVIDIA Reflex on, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
+
+### Fixes (2026-12-22; built only, not run in game)
+
+- New: **Gamma Correction** (General). On (default): the picture as before, gamma 2.2, what this game is made for. Off:
+  as gamma 2.0 shows it, lighter shadows; highlights stay.
+- Fixed: **Bend Screen-Space Shadows** never showed with Anti-Aliasing at Game's.
+- Fixed: contact shadows got longer on screen below 100% Resolution Scale; now the same length at every scale.
+- Fixed: a short smear of the old picture after a camera cut with DLSS, FSR or XeSS (their history starts again).
+- Fixed: textures a little too soft with DLSS, FSR or XeSS at 100% Resolution Scale (NVIDIA's sharper bias there too).
+- Fixed: the game's FXAA blurred the picture again after DLSS, FSR or XeSS; it is left out while they run.
+- Fixed: PsychoV31's **Gamut Compression** now moves smoothly between 0 and 1 (was off or full).
+- Changed: FXAA and SMAA run on the game's own shaders again (the add-on only adds its HDR targets).
+- Faster: the rays' setup runs once a frame, not at every shadow draw.
+- In game: contact shadows with Anti-Aliasing at Game's, and at 67% / 50% Resolution Scale the same length as at 100%;
+  a click on the minimap with DLSS: no smear; Gamma Correction off / on: only shadows and midtones change.
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -215,7 +236,7 @@ shake; the log's DLSS line; the helper's "Upscaling: DLSS ... to 3840 x 2160".
 Test (ATN): Resolution Scale 100% to 67% and back, in the menu and in a battle: no crash; ReShade.log has "Swap chain
 rebuilt at ...: the game's format 87 for the upgraded 10." once.
 
-## v11 (2026-11-14, phase I part 4; stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+## v11 (2026-11-14, phase I part 4; installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - Graphics (Experimental, Advanced, off): **Frame Generation** (Off, 2x-6x, Dynamic: NVIDIA DLSS Frame Generation through
   the TW helper; needs DLAA, a windowed or borderless game, the game's VSync off). The HUD-less image is the tone mapper's

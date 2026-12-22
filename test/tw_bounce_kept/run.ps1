@@ -49,8 +49,10 @@ function Test-StaticBars([string]$Root) {
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
     $argument = & $count $lines 'objects\.traced_rays, &held\);'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
-    if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne 4) {
-      $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, 4 lines)"
+    # Attila's fifth: Shown()'s one-texel read of NRD's bounce.
+    $known = $(if ($file -like 'twattila*') { 5 } else { 4 })
+    if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne $known) {
+      $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, $known lines)"
     }
   }
   # The readout's tile (r907fx2): light_bounce.hpp STEP_TILE = the shader's STEP_THREADS x STEP_TEXELS.
@@ -83,8 +85,8 @@ function Test-StaticBars([string]$Root) {
   $match = [regex]::Match($bridge, 'constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = (\d+);')
   $helper = & $code (Join-Path $games 'twattila\dlaa_helper\rt_d3d12.hpp')
   $keeps = @($helper | ForEach-Object { [regex]::Matches($_, 'path_ambient_frame_ \+ (\d+) >= frame') } | ForEach-Object { $_.Groups[1].Value })
-  if (-not $match.Success -or $keeps.Count -ne 2 -or @($keeps | Where-Object { $_ -ne $match.Groups[1].Value }).Count -ne 0) {
-    $failed += "helper pin: PATH_KEEP_LIGHT_FRAMES $($match.Groups[1].Value), the helper's keeps: $($keeps -join ', ') (want 2, each that value)"
+  if (-not $match.Success -or $keeps.Count -ne 3 -or @($keeps | Where-Object { $_ -ne $match.Groups[1].Value }).Count -ne 0) {
+    $failed += "helper pin: PATH_KEEP_LIGHT_FRAMES $($match.Groups[1].Value), the helper's keeps: $($keeps -join ', ') (want 3: the own sky's history, the light kept, its age; each that value)"
   }
   return $failed
 }
@@ -150,7 +152,7 @@ $mutantList = @(
   @{ Name = 'M19'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1'
      Old = 'const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame'; New = 'const bool can_hold = history_stands' },
   @{ Name = 'M20'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1'
-     Old = "`n                        && runtime.bounce_call_layout == layout;"; New = ';' },
+     Old = "`n                        && runtime.bounce_call_layout == layout && "; New = "`n                        && " },
   @{ Name = 'M21'; File = 'twattila\rt_core.hpp'; Kills = 'H1'
      Old = 'runtime.plain_resolves = 0;  // its bounce brought'; New = '// its bounce brought' },
   @{ Name = 'M22'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R3'
@@ -185,7 +187,7 @@ $mutantList = @(
      Old = '(runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)'; New = '(runtime.paths_replace ? dlaa_bridge::RT_PATH_AMBIENT : 0u)' },
   # r907fx2: the `smoothed` fix reverted to its 8c7fc18b1 form (F+1 alone): P2's frame-18 draw (F+2) shows `denoised`.
   @{ Name = 'M37'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
-     Old = '&& !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);'
+     Old = "`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
      New = '&& !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);' },
   @{ Name = 'M38'; File = 'twattila\light_bounce.hpp'; Kills = 'R-907'; Old = 'constexpr UINT STEP_TILE = 64;'; New = 'constexpr UINT STEP_TILE = 32;' },
   # fq1798 S2: the held frame with the Denoiser and Directional both on (P2's call 22) smooths the shown SH, not its resolve's.
@@ -194,6 +196,8 @@ $mutantList = @(
   # rv907fx2o NIT 3: an 8 x 8 split keeps STEP_TILE 64 (the tile bar passes) but rounds 64 + 6 times, not STEP_RELATIVE's 24.
   @{ Name = 'M40'; File = 'twattila\light_bounce_step.cs_5_0.hlsl'; Kills = 'R-907'
      Old = '#define STEP_THREADS 16'; New = '#define STEP_THREADS 8'; Old2 = '#define STEP_TEXELS 4'; New2 = '#define STEP_TEXELS 8' },
+  # 12-22: the bounce resolved at every pixel (NRD's SH mode) gone with the denoiser: `traced` is older than the last bounce.
+  @{ Name = 'M41'; File = 'twattila\rt_core.hpp'; Kills = 'B11'; Old = "      runtime.bounce_size = {};`n"; New = '' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
