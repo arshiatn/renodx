@@ -12,7 +12,7 @@
 
 namespace twattila::dlaa_helper {
 
-// The fire passes' room (rt_fire_lights.cs_6_5.hlsl): places, used or not.
+// The fire passes' room (rt_fire_lights.hlsl): places, used or not.
 struct FireBlocks {
   uint32_t triangles;
   uint32_t clusters;
