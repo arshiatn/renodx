@@ -44,6 +44,7 @@ enum class HitTextureFault : uint32_t {
   CUT_IN_RECORD_ONLY,
   LARGER_OF_OLD_AND_NEW,
   GAME_LEFT_OUT,
+  ROWS_KEPT_AT_RESTART,
 };
 #endif
 
@@ -87,6 +88,7 @@ class HitTextures {
       return false;
     }
     adapter_ = adapter;
+    game_process_ = game_process;
     heap_ = heap;
     first_descriptor_ = first_descriptor;
     descriptor_size_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -121,6 +123,23 @@ class HitTextures {
     const auto& input = block_->to_helper;
     if (std::exchange(epoch_, input.epoch) != input.epoch) {
       Restart();
+    }
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    const bool reset_now = fault_ != HitTextureFault::ROWS_KEPT_AT_RESTART || input.session == session_;
+#else
+    constexpr bool reset_now = true;
+#endif
+    if (reset_now && std::exchange(rows_reset_, false)) {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      test_rows_.clear();
+#endif
+      // Before anything else, also where this list takes nothing of the add-on's: from here on no trace names what Restart
+      // retired with the lists before this one.
+      auto barrier = Barrier(table_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+      list->ResourceBarrier(1, &barrier);
+      list->CopyBufferRegion(table_.Get(), 0, zeros_.Get(), 0, TABLE_BYTES);
+      std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+      list->ResourceBarrier(1, &barrier);
     }
     if (input.session != session_ || input.serial == taken_) return;
     taken_ = input.serial;
@@ -174,6 +193,7 @@ class HitTextures {
     policy_ = {};
     related_.clear();
     probes_wanted_.clear();
+    for (Probe& probe : probes_) retired_.push_back({.resource = std::move(probe.buffer), .value = probe.value});  // a list may still write it
     probes_.clear();
     probe_done_ = probe_passed_ = 0;
     forgotten_.clear();
@@ -206,7 +226,16 @@ class HitTextures {
   HitTextureFault fault_ = HitTextureFault::NONE;
   uint64_t test_budget_ = 0;                // 0: the card's
   uint64_t test_card_ = 0;                  // 0: this one's
-  uint32_t test_freed_in_flight_ = 0;       // frees before the fence passed their last list
+  uint32_t test_freed_in_flight_ = 0;       // frees before the fence passed the last list that may read them
+  // A guard: the descriptors in the table's rows as the last list leaves them, and the last list whose trace could read each.
+  // What Retire would free against it is counted and kept, so that no fault of this class reaches the card.
+  std::vector<uint32_t> test_rows_;
+  std::map<uint32_t, uint64_t> test_named_;
+  void TestTraced(uint64_t value) {
+    for (const uint32_t descriptor : test_rows_) {
+      if (descriptor != UINT32_MAX) test_named_[descriptor] = value;
+    }
+  }
   bool test_targets_ = false;               // each id's first mip from test_first_mip_ in place of the policy's
   std::vector<uint8_t> test_first_mip_;
   [[nodiscard]] uint32_t TestCount() const { return static_cast<uint32_t>(textures_.size()); }
@@ -426,6 +455,15 @@ class HitTextures {
 #endif
     std::erase_if(retired_, [&](Stored& stored) {
       if (stored.value > completed) return false;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      if (const auto named = test_named_.find(stored.descriptor);
+          std::ranges::find(test_rows_, stored.descriptor) != test_rows_.end() || (named != test_named_.end() && named->second > completed)) {
+        if (stored.descriptor != UINT32_MAX) {
+          ++test_freed_in_flight_;
+          return false;
+        }
+      }
+#endif
       if (stored.descriptor != UINT32_MAX) {
         free_descriptors_.push_back(stored.descriptor);
       }
@@ -466,8 +504,9 @@ class HitTextures {
         retired_.push_back({.resource = std::move(pages_[kind]), .value = value_});  // the lists before this one read it
         fixed_bytes_ -= page_bytes_[kind];
       }
-      const auto handle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(input.pages[kind]));
-      if (handle == nullptr) continue;
+      if (input.route == hit_textures::ROUTE_NONE || !hit_textures::OnRoute(kind, input.route)) continue;
+      HANDLE handle = nullptr;
+      if (FAILED(device_->OpenSharedHandleByName(hit_textures::PageName(game_process_, pages_serial_, kind).c_str(), GENERIC_ALL, &handle))) continue;
       if (SUCCEEDED(device_->OpenSharedHandle(handle, IID_PPV_ARGS(pages_[kind].ReleaseAndGetAddressOf())))) {
         const D3D12_RESOURCE_DESC desc = pages_[kind]->GetDesc();
         page_bytes_[kind] = device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -614,6 +653,8 @@ class HitTextures {
       } else {
         if (texture.load.resource && texture.load.first != run.target_first) {
           if (!at_size) continue;  // for a size not wanted any more
+          // The add-on may have been asked for that load meanwhile: it stays at this size, else its bytes and this load never meet.
+          wants_.push_back({run.id, texture.now.first});
           RetireStored(&texture.load);
         }
         // Without a load: a texture's first mips, or a change of its bytes that takes more than one list.
@@ -660,9 +701,10 @@ class HitTextures {
       }
       texture.now = std::exchange(texture.load, {});
       texture.version = texture.load_version;
-      SetRow(id);
       if (id < hit_textures::FIRST_ID) {
-        probes_wanted_.push_back(id);
+        probes_wanted_.push_back(id);  // no row: nothing reads it, and it goes again with this list
+      } else {
+        SetRow(id);
       }
     }
   }
@@ -980,13 +1022,6 @@ class HitTextures {
     flush(barriers_);
     auto barrier = Barrier(table_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
     list->ResourceBarrier(1, &barrier);
-    if (std::exchange(rows_reset_, false)) {
-      list->CopyBufferRegion(table_.Get(), 0, zeros_.Get(), 0, TABLE_BYTES);
-      barrier = Barrier(table_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-      list->ResourceBarrier(1, &barrier);
-      std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-      list->ResourceBarrier(1, &barrier);
-    }
     for (const auto& [id, row] : rows_) {
       const auto words = std::bit_cast<std::array<UINT, sizeof(HitTextureEntry) / sizeof(UINT)>>(row);
       std::array<D3D12_WRITEBUFFERIMMEDIATE_PARAMETER, words.size()> writes = {};
@@ -994,6 +1029,10 @@ class HitTextures {
         writes[word] = {table_->GetGPUVirtualAddress() + (uint64_t{id} * sizeof(HitTextureEntry)) + (word * sizeof(UINT)), words[word]};
       }
       list->WriteBufferImmediate(static_cast<UINT>(writes.size()), writes.data(), nullptr);
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      test_rows_.resize(std::max<size_t>(test_rows_.size(), size_t{id} + 1), UINT32_MAX);
+      test_rows_[id] = (row.mips != 0 ? row.descriptor : UINT32_MAX);
+#endif
     }
     barrier = Barrier(table_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     list->ResourceBarrier(1, &barrier);
@@ -1073,6 +1112,7 @@ class HitTextures {
   ComPtr<ID3D12Resource> feedback_;
   ComPtr<ID3D12Resource> zeros_;
   ComPtr<ID3D12Resource> transit_;
+  uint32_t game_process_ = 0;
   uint32_t pages_serial_ = 0;
   std::array<ComPtr<ID3D12Resource>, hit_textures::PAGE_KINDS> pages_;
   std::array<uint64_t, hit_textures::PAGE_KINDS> page_bytes_ = {};

@@ -188,8 +188,7 @@ struct ToHelper {
   uint32_t serial = 0;   // one more with every list
   uint32_t epoch = 0;    // one more with every page writer that starts from nothing (its device made again): so does the helper
   uint32_t route = ROUTE_NONE;
-  uint32_t pages_serial = 0;             // one more when `pages` holds new handles (the helper's own; it closes them)
-  std::array<uint64_t, PAGE_KINDS> pages = {};
+  uint32_t pages_serial = 0;  // one more with new pages, which the helper opens by PageName
   // The game process's own video memory in use (DXGI_QUERY_VIDEO_MEMORY_INFO::CurrentUsage, asked there): the helper's own
   // query does not see it [OURS: Remix is in the game's process, so its number holds the game's, rtx_texture_manager.cpp:1640].
   uint64_t game_bytes = 0;
@@ -225,6 +224,12 @@ struct Block {
 };
 
 inline std::wstring BlockName(uint32_t game_process) { return L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(game_process) + L"_textures"; }
+
+// The pages go by name, not by handle: a handle's number stays in the block after the helper closed it, and a second texture
+// manager in the same process would open and close whatever has that number by then.
+inline std::wstring PageName(uint32_t game_process, uint32_t pages_serial, uint32_t kind) {
+  return BlockName(game_process) + L"_page_" + std::to_wstring(pages_serial) + L"_" + std::to_wstring(kind);
+}
 
 // The probes (one a page kind, ids below FIRST_ID): a texture of known bytes sent as any other, which the helper compares.
 constexpr uint32_t FIRST_ID = 1 + PAGE_KINDS;

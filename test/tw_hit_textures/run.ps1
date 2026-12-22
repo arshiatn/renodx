@@ -2,7 +2,7 @@
 # between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card.
 # -Step build: shaders and exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the cells, under a
 # shared ticket of tools/tw's GPU lock; -Validate: the helper under D3D12's debug layer (slower). -Cells: names, comma-separated (default: every cell and planted fault but the 4 GiB one).
-param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [switch]$Validate)
+param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -26,7 +26,7 @@ if ($Step -eq 'build') {
   exit 0
 }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1')
-$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_hit_textures' -Kind shared -SettleS 0 -NeedVramGb $NeedVramGb -NeedRamGb $NeedRamGb
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_hit_textures' -Kind $Kind -SettleS 0 -NeedVramGb $NeedVramGb -NeedRamGb $NeedRamGb
 $failed = 0
 if ($Validate) { $env:RENODX_TW_TEST_VALIDATE = '1' }
 try {
@@ -36,7 +36,10 @@ try {
     $null = $process.Handle
     if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; continue }
     Get-Content "$out\$($cell -replace ':', '_').txt"
-    if (Test-Path "$out\helper.txt") { Get-Content "$out\helper.txt" -TotalCount 20 }
+    for ($try = 0; $try -lt 30; ++$try) {  # the helper's: its own as long as it runs, which ends with the game
+      try { Move-Item -Force "$out\helper.txt" "$out\$($cell -replace ':', '_').helper.txt" -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }
+    }
+    Get-Content "$out\$($cell -replace ':', '_').helper.txt" -TotalCount 20 -ErrorAction SilentlyContinue
     if ($process.ExitCode -ne 0) { ++$failed; Get-Content "$out\$($cell -replace ':', '_').err.txt" }
   }
 } finally {

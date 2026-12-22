@@ -212,7 +212,6 @@ class PageWriter {
     input.epoch = epoch_;
     input.route = route_;
     input.pages_serial = pages_serial_;
-    input.pages = page_handles_;
     input.game_bytes = GameBytes();
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (test_game_bytes_ != 0) {
@@ -356,6 +355,7 @@ class PageWriter {
     }
     // New memory is zeroed; `bytes` last, which the helper checks.
     serial_ = block_->to_helper.serial;
+    pages_serial_ = block_->to_helper.pages_serial;
     epoch_ = block_->to_helper.epoch + 1;
     block_->to_helper.epoch = epoch_;
     block_->version = BLOCK_VERSION;
@@ -377,8 +377,8 @@ class PageWriter {
     if (route_ == ROUTE_NONE) {
       route_ = ROUTE_BYTES;
     }
-    pages_ = {};
-    page_handles_ = {};
+    ClosePages();
+    ++pages_serial_;
     for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) {
       if (!OnRoute(kind, route_)) continue;
       const bool decoded = route_ == ROUTE_DECODED;
@@ -391,35 +391,37 @@ class PageWriter {
       const CD3D11_UNORDERED_ACCESS_VIEW_DESC uav(D3D11_UAV_DIMENSION_TEXTURE2D, read_format);
       Page& page = pages_[kind];
       Microsoft::WRL::ComPtr<IDXGIResource1> resource;
-      HANDLE handle = nullptr;
-      HANDLE theirs = nullptr;
       const bool made = SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, page.texture.GetAddressOf()))
                         && SUCCEEDED(device_->CreateShaderResourceView(page.texture.Get(), &srv, page.srv.GetAddressOf()))
                         && (!decoded || SUCCEEDED(device_->CreateUnorderedAccessView(page.texture.Get(), &uav, page.uav.GetAddressOf())))
                         && SUCCEEDED(page.texture.As(&resource))
-                        && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle))
-                        && DuplicateHandle(GetCurrentProcess(), handle, dlaa_bridge::bridge.process, &theirs, 0, FALSE, DUPLICATE_SAME_ACCESS);
-      if (handle != nullptr) {
-        CloseHandle(handle);
-      }
+                        && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                                                  PageName(GetCurrentProcessId(), pages_serial_, kind).c_str(), &page_handles_[kind]));
       if (!made) {
         NextRoute(std::format("a page of kind {} could not be shared", kind));
         return false;
       }
-      page_handles_[kind] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(theirs));
     }
-    ++pages_serial_;
     pages_made_ = true;
     probing_ = true;
     probes_sent_ = false;
     return true;
   }
 
+  void ClosePages() {
+    pages_ = {};
+    for (HANDLE& handle : page_handles_) {
+      if (handle != nullptr) {
+        CloseHandle(std::exchange(handle, nullptr));
+      }
+    }
+  }
+
   void EndRoute(const std::string& reason) {
     route_ = ROUTE_NONE;
     route_known_ = true;
     probing_ = false;
-    pages_ = {};
+    ClosePages();
     renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}.", reason));
   }
   void NextRoute(const std::string& reason) {
@@ -981,8 +983,7 @@ class PageWriter {
     hashes_uav_.Reset();
     constants_.Reset();
     passes_ = {};
-    pages_ = {};
-    page_handles_ = {};
+    ClosePages();
     adapter_.Reset();
     device_.Reset();
     list_ = {};
@@ -1023,7 +1024,7 @@ class PageWriter {
   bool probing_ = false;
   bool probes_sent_ = false;
   std::array<Page, PAGE_KINDS> pages_;
-  std::array<uint64_t, PAGE_KINDS> page_handles_ = {};
+  std::array<HANDLE, PAGE_KINDS> page_handles_ = {};  // held as long as the pages: an object's name ends with its last handle
   uint32_t pages_serial_ = 0;
   std::array<Shelf, PAGE_KINDS> shelves_;
   bool waited_ = false;
