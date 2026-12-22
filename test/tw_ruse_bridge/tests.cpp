@@ -969,9 +969,9 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> settings(settings_desc.ByteWidth);
     std::memcpy(settings.data(), mapped.pData, settings.size());
     devices.context->Unmap(settings_copy.Get(), 0);
-    vbao_reference::Frame shaded_frame = {.depth = reinterpret_cast<const float*>(start_depth.data()), .width = WIDTH, .height = HEIGHT};
-    REQUIRE(settings.size() >= sizeof(shaded_frame.settings));
-    std::memcpy(shaded_frame.settings.data(), settings.data(), sizeof(shaded_frame.settings));
+    vbao_reference::Frame formula_input = {.depth = reinterpret_cast<const float*>(start_depth.data()), .width = WIDTH, .height = HEIGHT};
+    REQUIRE(settings.size() >= sizeof(formula_input.settings));
+    std::memcpy(formula_input.settings.data(), settings.data(), sizeof(formula_input.settings));
     // A grid over the frame, and as many pixels again spread over those beside the plateau (the darkest, at its edges).
     struct Sample {
       size_t index;
@@ -979,7 +979,7 @@ int main(int argc, char** argv) {
     };
     std::array<std::vector<Sample>, 2> samples;
     const auto add_sample = [&](std::vector<Sample>* set, size_t index) {
-      set->push_back({index, vbao_reference::Occlusion(shaded_frame, static_cast<int>(index % WIDTH), static_cast<int>(index / WIDTH))});
+      set->push_back({index, vbao_reference::Occlusion(formula_input, static_cast<int>(index % WIDTH), static_cast<int>(index / WIDTH))});
     };
     constexpr size_t GRID = 120;
     for (size_t y = GRID / 2 + 1; y < HEIGHT; y += GRID) {
