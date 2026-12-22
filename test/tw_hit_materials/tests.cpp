@@ -508,7 +508,8 @@ static ComPtr<ID3D11ShaderResourceView> MakeView(const std::vector<float>& texel
   }
   return view;
 }
-static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout) {
+constexpr size_t VIEW_DOWN_WORD = (14 * 4) + 2;
+static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout, float view_down = 0.f) {
   Frame frame;
   const auto reflection = dxbc::ReadReflection(vs);
   if (!reflection) return frame;
@@ -520,6 +521,9 @@ static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout) 
       if (binding.name == "camera_VS_PS") {
         const bool cards = layout == material::Layout::BILLBOARD || layout == material::Layout::IMPOSTER;
         for (size_t i = 0; i < 3; ++i) values[i] = (cards ? SUN[i] * FAR_CAMERA : 0.f);
+        // TDD's far trees lean back by the cube of how far the picture's camera looks down (inv_view's forward axis, its height:
+        // c14.z); a card turned to the sun stands.
+        if (layout == material::Layout::BILLBOARD) values[VIEW_DOWN_WORD] = view_down;
         // Under the plants: the game leans none.
         if (layout == material::Layout::CAMPAIGN_VEGETATION) values[1] = -1000.f;
       }
@@ -904,8 +908,15 @@ static void CheckValues() {
       Check(false, std::format("V1 0x{:08X} ({}): a draw failed", test.game, test.capture));
       continue;
     }
+    size_t other_words = 0;
+    float farthest = 0;
+    for (size_t i = 0; i < world.size() && i < old_capture.size(); ++i) {
+      other_words += (world[i] != old_capture[i] ? 1 : 0);
+      if (i % 4 != 3) farthest = std::max(farthest, std::abs(std::bit_cast<float>(world[i]) - std::bit_cast<float>(old_capture[i])));
+    }
     Check(!world.empty() && world == old_capture && same_rows == rows_compared,
-          std::format("V0 0x{:08X} {}: slot 0 as before ({} rows' words)", test.game, test.capture, rows_compared));
+          std::format("V0 0x{:08X} {}: slot 0 as before ({} of {} words off, by {:.1e} at most; {} rows' words)", test.game, test.capture, other_words,
+                      world.size(), farthest, rows_compared));
     const Result result = Compare(layout, test.game, outputs, game, kept, weights);
     Check(result.Passed(), std::format("{} 0x{:08X} {}: {}", test.game == 0x758C250B ? "V1r" : "V1", test.game, test.capture, result.Text()));
     const auto control = [&](const std::string& name, const Kept& wrong, bool with_lengths) {
@@ -916,6 +927,12 @@ static void CheckValues() {
         std::printf("  the control '%s' passed on 0x%08X\n", name.c_str(), test.game);
       }
     };
+    if (test.game == 0x17ABBE84 || test.game == 0x235B26C7 || test.game == 0x5818842F) {
+      const auto leaning = WordsOf(StreamOut(vs, streams, MakeFrame(vs, layout, -0.9f), outputs.entries, {outputs.stride}, corners), 0,
+                                   outputs.stride * CORNERS);
+      const Result leant = Compare(layout, test.game, outputs, leaning, kept, weights);
+      Check(leant.near_off > 0.1, std::format("V1 0x{:08X} control, the picture's camera looks down: {}", test.game, leant.Text()));
+    }
     if (!kept.instance.empty()) {
       Kept wrong = kept;
       std::ranges::rotate(wrong.instance, wrong.instance.begin() + material::INSTANCE_WORDS);
@@ -930,6 +947,30 @@ static void CheckValues() {
                             [](const material::Input& input) { return input.encoding == material::Encoding::VECTOR || input.encoding == material::Encoding::CODES; })) {
       control("the lengths left out", kept, false);
     }
+  }
+  // A sail with an emblem draws the whole sail: the sail's captures take its vertices (addon.cpp's scene table), the position
+  // within 1e-5 of the game's.
+  for (const auto& [game, capture] : {std::pair(0xB2CCA764u, "rt_capture_sail_sm3"), std::pair(0xE9C34FABu, "rt_capture_sail_sm41")}) {
+    const auto vs = GameShader(game, "vs");
+    Streams streams;
+    if (vs.empty() || !MakeStreams(vs, material::Layout::SAIL, VERTICES, INSTANCES, &streams)) {
+      Check(false, std::format("V1s 0x{:08X}: no shader or no input layout", game));
+      continue;
+    }
+    const Frame frame = MakeFrame(vs, material::Layout::SAIL);
+    GameOutputs outputs;
+    ReadOutputs(vs, &outputs);
+    const auto truth = WordsOf(StreamOut(vs, streams, frame, outputs.entries, {outputs.stride}, corners), 0, outputs.stride * CORNERS);
+    const auto world = WordsOf(StreamOut(AddonShader(capture), streams, frame, {&WORLD_ENTRY, 1}, {16}, corners), 0, 16 * CORNERS);
+    const auto place = outputs.places.find({"TEXCOORD", 1});
+    float off = (truth.empty() || world.empty() || place == outputs.places.end() ? 1e9f : 0.f);
+    float reach = 0;
+    for (size_t i = 0; off < 1e9f && i < size_t{CORNERS} * 3; ++i) {
+      const float value = std::bit_cast<float>(truth[(i / 3 * outputs.stride / 4) + static_cast<size_t>(place->second[i % 3])]);
+      off = std::max(off, std::abs(value - std::bit_cast<float>(world[(i / 3 * 4) + (i % 3)])));
+      reach = std::max(reach, std::abs(value));
+    }
+    Check(off <= 1e-5f && reach > 0.5f, std::format("V1s 0x{:08X} {}: the position off by {:.1e} at most, of {:.1f}", game, capture, off, reach));
   }
   for (const auto& [name, counts] : controls) {
     Check(counts[0] != 0 && counts[1] == 0, std::format("V1 control, {}: fails on {} of {} shaders", name, counts[0] - counts[1], counts[0]));

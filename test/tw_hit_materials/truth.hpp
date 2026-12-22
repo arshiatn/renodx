@@ -102,7 +102,7 @@ class Painter {
     D3D11_SHADER_DESC desc = {};
     reflection->GetDesc(&desc);
     context_->ClearState();
-    if (!BindInputs(reflection.Get(), desc, code, &drawn.error)) return drawn;
+    if (!BindInputs(hash, reflection.Get(), desc, code, &drawn.error)) return drawn;
     BindResources(reflection.Get(), desc, planted, &drawn.skin);
     BindConstants(reflection.Get(), desc, planted);
     // Targets of the outputs' own component types.
@@ -155,7 +155,7 @@ class Painter {
 
   // A vertex shader whose outputs lie in the registers and components the pixel shader reads (D3D11 links them by those), and
   // its three vertices' values.
-  bool BindInputs(ID3D11ShaderReflection* reflection, const D3D11_SHADER_DESC& desc, const std::vector<uint8_t>& code, std::string* error) {
+  bool BindInputs(uint32_t hash, ID3D11ShaderReflection* reflection, const D3D11_SHADER_DESC& desc, const std::vector<uint8_t>& code, std::string* error) {
     std::map<UINT, std::vector<D3D11_SIGNATURE_PARAMETER_DESC>> registers;
     for (UINT i = 0; i < desc.InputParameters; ++i) {
       D3D11_SIGNATURE_PARAMETER_DESC input = {};
@@ -239,6 +239,7 @@ void main(uint id : SV_VertexID, out Output o)
       return false;
     }
     std::array<std::array<float, 4>, 3 * 32> values = {};
+    const bool decal = material::FamilyOf(hash) == material::Family::RIGIDPROJECTEDDECAL;
     const float replaced = static_cast<float>(rng_() % 4u);  // the instance colour's w: 1 to 3 pick which layer it tints
     for (UINT vertex = 0; vertex < 3; ++vertex) {
       for (const auto& [index, elements] : registers) {
@@ -250,6 +251,8 @@ void main(uint id : SV_VertexID, out Output o)
             // The world position; the frame (units' and rigid objects'; a skewed one).
             if (semantic == "TEXCOORD" && element.SemanticIndex == 0) value = Random(-40.f, 40.f);
             if (semantic == "TEXCOORD" && element.SemanticIndex >= 2 && element.SemanticIndex <= 4) value = Random(-1.f, 1.f);
+            // A projected decal's box (its size's root) round what the random camera makes of the depth.
+            if (decal && semantic == "TEXCOORD" && element.SemanticIndex == 3 && component < 3) value = Random(40.f, 60.f);
             // The rigid objects' fade in thousandths: 0, nothing dissolved.
             if (semantic == "TEXCOORD" && element.SemanticIndex == 5 && component == 3 && element.Mask == 0xF) value = Random(0.f, 0.9f);
             if ((semantic == "NORMAL" || (semantic == "POSITION" && element.SemanticIndex == 1)) && component == 3) value = replaced;
@@ -363,7 +366,8 @@ void main(uint id : SV_VertexID, out Output o)
           if (name == "g_weather_type") value = std::bit_cast<float>(planted.rain ? 1 : 0);
           if (name == "g_shroud_enabled") value = (planted.shroud ? 1.f : 0.f);
           if (name == "g_dissolve_enable" || name == "g_unlit") value = 0.f;
-          if (name == "g_num_of_samples") value = std::bit_cast<float>(1);
+          // The *_ms shaders discard where alpha + 0.1 of these samples is less than one: 4, as the textures below have.
+          if (name == "g_num_of_samples") value = std::bit_cast<float>(4);
           if (name == "g_screen_size" || name == "g_viewport_dimensions") value = (word % 4 < 2 ? float(SIDE) : 1.f / float(SIDE));
           values[word] = value;
         }

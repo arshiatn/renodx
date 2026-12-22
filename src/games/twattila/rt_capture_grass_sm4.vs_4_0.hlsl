@@ -109,6 +109,9 @@ void GameMain(
   r0.yw = r2.xy * r0.yy;
   r2.xz = float2(0.5,0.5) * r0.yw;
   r2.y = 0;
+#if defined(RT_CAPTURE_VALUES)
+  const float rt_lift = r0.z;
+#endif
   r0.yzw = r0.zzz * float3(0,2.33333325,0) + r2.xyz;
   r1.xyz = r1.xyz + r0.yzw;
   r1.w = 1;
@@ -129,7 +132,13 @@ void GameMain(
   r3.x = dot(v5.xyz, r2.xyz);
   r3.y = dot(v6.xyz, r2.xyz);
   r3.z = dot(v7.xyz, r2.xyz);
+#if defined(RT_CAPTURE_VALUES)
+  // The line below with the lift multiplied apart: were its product the position's too, the driver would round some positions
+  // another way (their last bit) than in the version without values.
+  r0.xyz = float3(r0.y, rt_lift, r0.w) * (r0.x * float3(1,2.33333325,1)) + r3.xyz;
+#else
   r0.xyz = r0.yzw * r0.xxx + r3.xyz;
+#endif
   r0.w = dot(r0.xyz, r0.xyz);
   r0.w = rsqrt(r0.w);
   o4.xyz = r0.xyz * r0.www;
