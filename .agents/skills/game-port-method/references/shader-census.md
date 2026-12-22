@@ -16,7 +16,7 @@ Rules for the map, whatever tool makes it:
 
 - **A verdict needs a code line, not a name.** Names (`particles`, `fog`, a cbuffer called `camera_VS_PS`) sort the work, the bytes decide. A game without reflection names must get the same families by shape.
 - **"No" and "not looked at" are two answers.** Every shader appears for every need; a family that prints nothing for a game is a blind spot until a hand sample says otherwise.
-- **A hand sample first**: about 40 shaders a game, all stages, read from the disassembly before the tool's answers are seen, then compared. On 2026-12-22 the older census was wrong or silent on 17 of 41 in Attila and 28 of 39 in Tales, so a game that "went through the census" before that day is mapped again.
+- **A hand sample first**: about 40 shaders a game, all stages, read from the disassembly before the tool's answers are seen, then compared. On 2026-12-22 the older census was wrong or silent on 17 of 41 in Attila and 28 of 39 in Tales, so a game that "went through the census" before that day is mapped again. What it missed: whole families in games without reflection names, and world shaders whose inputs look like a screen pass (Attila's terrain G-buffer among them).
 - **The count closes**: packs, dump, records, verdicts, the add-on's tables: each equals the one before or the difference is named, with a must-fail control (a dropped pack, a dropped record).
 - A change of a table or a classifier reruns the map. One reader per game then checks the misses by hand before anything is coded.
 
@@ -87,7 +87,7 @@ Each patch family's rule runs over every record of its family, and each shader g
 ## What unified PT, RR and the other RT work take from these records
 
 - The sun term and the ambient cube a path tracer replaces are constants of the sun draws (direction, colour, the six cube colours), read from their records; the shadow map's constants and its atlas by build sit beside them.
-- Who keeps the game's light: Attila's forward and alpha passes (1,393 read the ambient cube, 696 the sun map) are never the deferred sun draw. A path tracer that replaces the sun and ambient in the deferred pass handles these too, or they keep the game's light beside ours.
+- Who keeps the game's light: Attila's forward and alpha passes (1,019 read the sun map) are never the deferred sun draw. A path tracer that replaces the sun and ambient in the deferred pass handles these too, or they keep the game's light beside ours.
 - The G-buffer targets every sun draw binds, and each channel's decode in its code, are the guides' and the hit materials' source.
 - Each unit G-buffer PS's discard source (the diffuse alpha at a fixed cut against a dissolve fade on an interpolant) is the alpha-test input for any-hit and opacity micromaps.
 - MSAA builds get no rays by design (Attila traces none with the game's MSAA on): their rows are "not this family" in the ray families, not gaps, and stay rows to check in family a.
