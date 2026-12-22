@@ -20,8 +20,8 @@ void main(
   const float3 world = float3(local.x * turn_cos + local.z * turn_sin, local.y, local.z * turn_cos - local.x * turn_sin) + v2.xyz;
   world_uv = RtWorldUv(world, float2(v0.w, v1.w));
 #if defined(RT_CAPTURE_VALUES)
-  rt_values = RtFrameValues(float2(v0.w, v1.w), 0,
-                            float3(v1.x * turn_cos + v1.z * turn_sin, v1.y, v1.z * turn_cos - v1.x * turn_sin), 0.f, 0.f);
+  rt_values = RtVectorValues(float2(v0.w, v1.w), 0.f, 0.f,
+                             float3(v1.x * turn_cos + v1.z * turn_sin, v1.y, v1.z * turn_cos - v1.x * turn_sin));
 #endif
   position = 0.f;
 }

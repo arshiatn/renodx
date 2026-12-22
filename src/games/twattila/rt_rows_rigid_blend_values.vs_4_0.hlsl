@@ -27,4 +27,7 @@ void main(
   motion_record = uint4(motion_unit.x, motion_unit.w, 0u, 0u);
   rt_values = (RtInstanceValues)0;
   rt_values.words0.xy = asuint(v9.zw);
+  rt_values.words4 = asuint(v6);
+  rt_values.words8 = asuint(v7);
+  rt_values.words12 = asuint(v8);
 }

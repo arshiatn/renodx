@@ -197,7 +197,7 @@ void main(
   motion_world = RtWorldUv(world.xyz / world.w, o3.xy);
 #if defined(RT_CAPTURE_VALUES)
   // The third word: this copy's shrink, which its rows carry and the game's normal does not (rt_material_inputs.hpp, Turn::GRASS).
-  rt_values = RtUnitFrameValues(o3.xy, float2(RtGrassShrink(float3(v5.w, v6.w, v7.w), camera_position.xyz), 0.f), asuint(o1.w), o4.xyz, 0.f, 0.f);
+  rt_values = RtVectorValues(o3.xy, RtGrassShrink(float3(v5.w, v6.w, v7.w), camera_position.xyz), o1.w, o4.xyz);
 #endif
   motion_position = 0.f;
 }

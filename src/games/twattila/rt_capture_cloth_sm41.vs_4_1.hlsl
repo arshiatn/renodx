@@ -101,7 +101,7 @@ void main(
   const float4 world = o0;
   motion_world = world;
 #if defined(RT_CAPTURE_VALUES)
-  rt_values = RtFrameValues(o4.xy, 0, o3.xyz, 0.f, 0.f);
+  rt_values = RtVectorValues(o4.xy, 0.f, 0.f, o3.xyz);
 #endif
   motion_position = 0.f;
 }

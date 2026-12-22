@@ -198,7 +198,7 @@ void main(
   motion_world = world;
 #endif
 #if defined(RT_CAPTURE_VALUES)
-  rt_values = RtUnitFrameValues(o2.xy, o2.zw, RtColourBits(o10), o3.xyz, o4.xyz, o5.xyz);
+  rt_values = RtCodesFrameValues(o2.xy, o2.zw, o10, v2, v3, v4);
 #endif
   motion_position = 0.f;
 }

@@ -250,7 +250,7 @@ void main(
   const float4 world = o0;
   motion_world = world;
 #if defined(RT_CAPTURE_VALUES)
-  rt_values = RtUnitFrameValues(o5.xy, 0.f, RtColourBits(v5), o2.xyz, o3.xyz, o4.xyz);
+  rt_values = RtCodesFrameValues(o5.xy, 0.f, v5, v2, v3, v4);
 #endif
   motion_position = 0.f;
 }

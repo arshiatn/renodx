@@ -10,15 +10,17 @@
 //   V1 every word LAYOUT_INPUTS lists: a UV or another passed-on number, a colour code and an instance's vector bit for bit; a
 //      direction within 0.01 degrees, and unit where it is kept as a direction alone (within 1e-4); a vector's length within
 //      1e-4 of itself; a texture-blend tile's UV, worked out of the kept UV and the draw's constants, within 1e-6 of itself;
-//      an input the game does not hand out fails but for NOT_HANDED_OUT's;
-//   V1n the vectors interpolated and normalized as the pixel shaders do, at 1,000 random points of each triangle: within 0.01
-//      degrees (the design's bar). Random corners cancel out where no mesh of the game's does: see V1m;
+//      an input the game does not hand out fails but for NOT_HANDED_OUT's. In every bar a value that is not finite fails;
+//   V1n the vectors interpolated and normalized as the pixel shaders do, at 1,000 random points of each triangle, 0.01 degrees:
+//      the exact kinds (Exact() below) at most one point in a million past it, which is the game's own last float bit; the
+//      packed kinds' are information, V1m is their bar: random corners cancel out where no mesh of the game's does;
 //   V1m the same on the game's own meshes (real_corners.py: 4,096 triangles of each vertex kind, evenly picked), at 100 points a
-//      triangle: 99.9 % of the points within 0.01 degrees, the worst told; a triangle moves with its first corner's bones;
-//   V1p a placed copy: instance A's words turned to instance B by the rows (rt_place's rows B x inverse(rows A), then the
-//      input's Turn) against the game's vectors of B, within 0.01 degrees: rows that turn, scale and mirror, then ones that
-//      scale each axis on its own (0.5 to 2: a copy's turn from another's is then skewed), and ones that do so no more than the
-//      game's do (MOST_UNEVEN); grass at distances up to 100 m;
+//      triangle: the exact kinds no point past 0.01 degrees (the texture blends and the rocks on the rigid objects' corners),
+//      the packed ones 99.9 % within it, the worst told; a triangle moves with its first corner's bones;
+//   V1p a placed copy: instance A's words turned to instance B by the rows (the input's Turn: rt_place's rows B x inverse(rows
+//      A), or B's own rows) against the game's vectors of B, within 0.01 degrees: rows that turn, scale and mirror, then ones
+//      that scale each axis on its own, by no more than the game's do (MOST_UNEVEN), then by 0.5 to 2 (a copy's turn from
+//      another's is then skewed); grass at distances up to 100 m;
 //   V1u the trees stand upright with their values (rt_core.hpp SceneShader::upright_rows_shader): a corner of the rest form's
 //      values version, moved from instance A to B by the upright rows' values version, lies within 1 mm of the game's own at B
 //      where the vertex follows the upright rows alone (no sway); the same along the ground;
@@ -33,7 +35,22 @@
 //   CONTROLS (each must fail): an instance's words one instance off; two words swapped; the lengths left out (units, trees,
 //   cloth, sails, campaign plants); one input dropped from the table; the copy through a colour's clamp to 8 bits; a tile's UV
 //   by the next tile's constants; the grass turned by its rows alone; the cases without the cut-outs; the camera looking down
-//   on the leaning cards and plants; V1m's directions cut to 12 bits a number; an upright rest form placed by the ground's rows (V1u: the values version leans again).
+//   on the leaning cards and plants; V1m's directions cut to 12 bits a number, its codes to 7 bits; an upright rest form placed
+//   by the ground's rows (V1u: the values version leans again); the rows beside the words one instance off, and left out; a
+//   kept vector that is no number.
+// Which form a kind's vectors have, and its bar (the review's rulings, 12-22; NVIDIA keeps a game's vector as three floats of the
+// mesh and turns it by the instance at the hit, dxvk-remix surface_interaction.slangh:269-279, RTXPT the same with three 8-bit
+// codes, DonutGeometryHelpers.hlsli:203-217):
+//   rigid objects, rocks, texture blends: the mesh's own codes, the instance's rows at the hit: exact, NVIDIA's form;
+//   trees: the mesh's own 16-bit floats, all eight words, turned by the rows along the ground: the game turns a tree's normal by
+//     them alone, whichever rows its shape stands by: exact;
+//   campaign trees: the mesh's own codes, summed by the rows' components as the game does: exact;
+//   grass, cloth, campaign plants: one vector and three free words: the game's own floats: exact;
+//   soldiers: packed. Bones blend a corner's vectors, so no instance's rows can turn the mesh's own; three vectors as floats are 9
+//     words, and every packed form of NVIDIA's leaves out their lengths, which the game weighs its corners by: V1m's bar;
+//   sails: packed. Their UV, scroll and three colours leave two words, a pair and a length: V1m's bar as the soldiers' same words,
+//     not measured on a sail's own mesh;
+//   ropes: packed. Three vectors of a ribbon that the shader itself turns to the camera, in three words: V1m's bar, as the sails.
 // Card families turned to the sun instead of the camera (far trees, sprite soldiers) are held with the camera far away in the
 // sun's direction; the far trees' card values (computed twice over, from the camera and from the sun) within 1e-3.
 // tests.exe <tree root> <packs: the folder holding twattila\cso and twattila_tdd\cso> <census_places.py's file> <the dump's cso folder>
@@ -58,6 +75,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <random>
@@ -83,11 +101,15 @@ static std::filesystem::path tree_root;
 static std::filesystem::path packs_root;
 static std::filesystem::path dump_root;
 static int failures = 0;
-static int interpolation_failures = 0;  // of them V1n's
 
 static void Check(bool passed, const std::string& what) {
   std::printf("%s %s\n", passed ? "PASS" : "FAIL", what.c_str());
   if (!passed) ++failures;
+}
+
+// Of values that must be small the largest; one that is not finite counts as the worst there is.
+static void Worst(double* worst, double value) {
+  if (!(value <= *worst)) *worst = (std::isfinite(value) ? value : 1e30);
 }
 
 static std::vector<uint8_t> Load(const std::filesystem::path& path) {
@@ -609,7 +631,7 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
       for (const auto& element : streams->elements) {
         if (element.InputSlot != 0) continue;
         const UINT index = element.SemanticIndex;
-        const bool vector = (layout == material::Layout::RIGID ? std::string_view(element.SemanticName) == "NORMAL" : index >= first);
+        const bool vector = (layout == material::Layout::RIGID || layout == material::Layout::BLEND ? std::string_view(element.SemanticName) == "NORMAL" : index >= first);
         // The soldiers' second and third stand behind their UV.
         const UINT which = (layout == material::Layout::UNIT && index > first + 1 ? index - first - 1 : index - first);
         const bool bones = layout == material::Layout::UNIT && index == 1;
@@ -788,17 +810,6 @@ static Vector Direction(uint32_t word) {
   return v;
 }
 
-static Vector Codes(uint32_t word) {
-  Vector v;
-  for (size_t i = 0; i < 3; ++i) v[i] = (double((word >> (i * 8)) & 0xFF) * 2.0 / 255.0) - 1.0;
-  return v;
-}
-
-static double KeptLength(const uint32_t* words, uint8_t which) {
-  const uint64_t pair = words[material::LENGTHS_WORD] | (uint64_t{words[material::LENGTHS_WORD + 1]} << 32);
-  return std::bit_cast<float>(static_cast<uint32_t>((pair >> (21 * which)) & 0x1FFFFF) << 10);
-}
-
 // Of the two 16-bit floats in a word.
 static float HalfOf(uint32_t word, size_t which) {
   const uint32_t code = (word >> (16 * which)) & 0xFFFF;
@@ -807,20 +818,72 @@ static float HalfOf(uint32_t word, size_t which) {
   return (code & 0x8000) != 0 ? -size : size;
 }
 
-// Encoding::HALF_VECTOR turned as Turn::OWN_ROWS says: `words` its two, `instance` the INSTANCE words.
-static Vector ByOwnRows(const uint32_t* words, const uint32_t* instance) {
-  Vector turned = {};
+static bool IsVector(const material::Input& input) {
+  return input.source == material::Source::VERTEX && input.encoding != material::Encoding::FLOAT && input.encoding != material::Encoding::UNORM8
+         && input.encoding != material::Encoding::HALF;
+}
+// No vector of the layout's is rounded to a direction.
+static bool Exact(material::Layout layout) {
+  return std::ranges::none_of(material::LAYOUT_INPUTS[static_cast<size_t>(layout)], [](const material::Input& input) {
+    return input.encoding == material::Encoding::DIRECTION || input.encoding == material::Encoding::VECTOR;
+  });
+}
+// The vector's length is the game's too, no unit's.
+static bool KeepsLength(const material::Input& input) {
+  return input.encoding == material::Encoding::VECTOR || input.encoding == material::Encoding::HALF_VECTOR
+         || (input.encoding == material::Encoding::FLOAT_VECTOR && input.turn != material::Turn::GRASS)
+         || (input.encoding == material::Encoding::CODES && input.turn == material::Turn::NONE);
+}
+
+// A corner's vector as its `words` hold it, and turned where the instance's own rows do that at the hit: `instance` its INSTANCE
+// words, `rows` the rows version's first three outputs for it. What a placement turns (Turn::BY_ROWS, GRASS) is left as kept.
+static Vector KeptVector(const material::Input& input, const uint32_t* words, const uint32_t* instance, const uint32_t* rows) {
+  std::array<double, 4> kept = {};
+  const uint32_t* word = words + input.word;
+  switch (input.encoding) {
+    case material::Encoding::HALF_VECTOR:
+      for (size_t i = 0; i < 4; ++i) kept[i] = HalfOf(word[i / 2], i % 2);
+      break;
+    case material::Encoding::FLOAT_VECTOR:
+      for (size_t i = 0; i < 3; ++i) kept[i] = std::bit_cast<float>(word[i]);
+      break;
+    case material::Encoding::CODES:
+      for (size_t i = 0; i < 3; ++i) kept[i] = (double((*word >> (i * 8)) & 0xFF) * 2.0 / 255.0) - 1.0;
+      break;
+    default:
+      std::ranges::copy(Direction(*word), kept.begin());
+      if (input.encoding == material::Encoding::VECTOR) {
+        const uint64_t lengths = words[material::LENGTHS_WORD] | (uint64_t{words[material::LENGTHS_WORD + 1]} << 32);
+        for (double& component : kept) component *= std::bit_cast<float>(static_cast<uint32_t>((lengths >> (21 * input.length)) & 0x1FFFFF) << 10);
+      }
+      break;
+  }
+  Vector v = {kept[0], kept[1], kept[2]};
+  const uint32_t* own_rows = (input.turn == material::Turn::ROWS_BESIDE    ? rows
+                              : input.turn == material::Turn::OWN_ROWS     ? instance + material::OWN_ROWS
+                              : input.turn == material::Turn::BACK_BY_ROWS ? instance
+                                                                           : nullptr);
+  if (own_rows == nullptr) return v;
+  const bool back = input.turn == material::Turn::BACK_BY_ROWS;
+  v = {};
   for (size_t row = 0; row < 3; ++row) {
-    for (size_t i = 0; i < 4; ++i) {
-      turned[row] += double(HalfOf(words[i / 2], i % 2)) * std::bit_cast<float>(instance[material::OWN_ROWS + (row * 4) + i]);
+    for (size_t i = 0; i < (back ? 3 : 4); ++i) {
+      v[back ? i : row] += kept[back ? row : i] * std::bit_cast<float>(own_rows[(row * 4) + i]);
     }
   }
-  return turned;
+  if (input.encoding == material::Encoding::CODES) {
+    const double length = Length(v);
+    for (double& component : v) component /= length;
+  }
+  return v;
 }
 
 static double Angle(const Vector& a, const Vector& b) {
   const Vector cross = {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
-  return std::atan2(Length(cross), (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2])) * 57.29577951308232;
+  const double across = Length(cross);
+  const double along = (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+  if (across == 0 && along == 0) return std::numeric_limits<double>::quiet_NaN();  // one of them is nothing
+  return std::atan2(across, along) * 57.29577951308232;
 }
 
 // The game's outputs a corner: a semantic's four components' place in its stream.
@@ -873,6 +936,7 @@ struct Result {
 struct Kept {
   std::vector<uint32_t> vertex;    // VERTEX_WORDS a corner
   std::vector<uint32_t> instance;  // INSTANCE_WORDS an instance
+  std::vector<uint32_t> rows;      // the rows version's rows and record, 16 words an instance
 };
 
 // `weights`: the points inside each triangle for V1n.
@@ -914,7 +978,7 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
             return std::abs(((uv - row[i % 2]) / row[2 + (i % 2)]) - truth) / std::max(std::abs(truth), 1e-3);
           };
           const size_t tile = (size_t{input.index} * 2) + (i / 2);
-          result.tile = std::max(result.tile, off(tile));
+          Worst(&result.tile, off(tile));
           next_off = std::max(next_off, off(tile + 1));
         }
       }
@@ -943,10 +1007,10 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
           const auto value = [&](size_t i) { return double(std::bit_cast<float>(words[input.word + i])); };
           const auto truth = [&](size_t i) { return double(std::bit_cast<float>(game_word(corner, i))); };
           if (input.index == 0) {
-            for (size_t i = 0; i < 4; ++i) result.near_off = std::max(result.near_off, std::abs(value(i) - truth(i)));
+            for (size_t i = 0; i < 4; ++i) Worst(&result.near_off, std::abs(value(i) - truth(i)));
           } else {
             // Which view and how far to the next: one number round the circle of four.
-            result.near_off = std::max(result.near_off, std::abs(std::remainder(value(2) + value(3) - truth(2) - truth(3), 4.0)));
+            Worst(&result.near_off, std::abs(std::remainder(value(2) + value(3) - truth(2) - truth(3), 4.0)));
             // The view alone, where a last bit can not turn it into the next one.
             if (truth(3) > 1e-3 && truth(3) < 1.0 - 1e-3) result.view += (value(2) != truth(2) ? 1 : 0);
           }
@@ -961,30 +1025,21 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
           result.bits += (std::abs((std::bit_cast<float>(game_word(corner, i)) * 255.f) - code) > 1e-3f ? 1 : 0);
         }
       } else {
-        const uint32_t* instance = (kept.instance.empty() ? nullptr : &kept.instance[corner / VERTICES * material::INSTANCE_WORDS]);
-        Vector v = (input.encoding == material::Encoding::CODES         ? Codes(words[input.word])
-                    : input.encoding == material::Encoding::HALF_VECTOR ? ByOwnRows(&words[input.word], instance)
-                                                                        : Direction(words[input.word]));
-        if (input.turn == material::Turn::BACK_BY_ROWS) {
-          Vector turned = {};
-          for (size_t row = 0; row < 3; ++row) {
-            for (size_t i = 0; i < 3; ++i) turned[i] += v[row] * std::bit_cast<float>(instance[(row * 4) + i]);
-          }
-          const double length = Length(turned);
-          for (size_t i = 0; i < 3; ++i) v[i] = turned[i] / length;
-        }
+        const size_t instance = corner / VERTICES;
+        Vector v = KeptVector(input, words, kept.instance.empty() ? nullptr : &kept.instance[instance * material::INSTANCE_WORDS],
+                              kept.rows.empty() ? nullptr : &kept.rows[instance * 16]);
         const Vector truth = game_vector(corner);
         const double length = Length(truth);
-        const double made = Length(v);  // 1 but of a vector kept as the mesh has it
+        const double made = Length(v);  // 1 but of a vector kept with its length
         if (length == 0 && made == 0) continue;  // a few of the game's trees have corners without a tangent, all zeros: ours[corner] is
         for (double& value : v) value /= made;
-        const double kept_length = (!with_lengths ? 1.0 : input.encoding == material::Encoding::VECTOR ? KeptLength(words, input.length) : made);
-        result.angle = std::max(result.angle, Angle(v, truth));
-        result.length = std::max(result.length, std::abs(kept_length - length) / length);
+        const double kept_length = (with_lengths ? made : 1.0);
+        Worst(&result.angle, Angle(v, truth));
+        Worst(&result.length, std::abs(kept_length - length) / length);
         for (size_t i = 0; i < 3; ++i) ours[corner][i] = v[i] * kept_length;
       }
     }
-    if (input.encoding == material::Encoding::FLOAT || input.encoding == material::Encoding::UNORM8 || input.encoding == material::Encoding::HALF) continue;
+    if (!IsVector(input)) continue;
     // An angle's tangent, squared: no root a point.
     const double bar = std::pow(std::tan(0.01 / 57.29577951308232), 2);
     double most = 0;
@@ -1009,9 +1064,9 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
         const bool nothing = truth == Vector{} && mine == Vector{};
         const double tangent = (along > 0 ? across / (along * along) : nothing ? 0 : 1e30);
         const double whole = 0.5 * ((weight[0] * lengths[0]) + (weight[1] * lengths[1]) + (weight[2] * lengths[2]));
-        most = std::max(most, tangent);
-        if ((truth[0] * truth[0]) + (truth[1] * truth[1]) + (truth[2] * truth[2]) > whole * whole) most_clear = std::max(most_clear, tangent);
-        result.points_off += (tangent > bar ? 1 : 0);
+        Worst(&most, tangent);
+        if ((truth[0] * truth[0]) + (truth[1] * truth[1]) + (truth[2] * truth[2]) > whole * whole) Worst(&most_clear, tangent);
+        result.points_off += (tangent <= bar ? 0 : 1);
       }
       result.points += weights.size();
     }
@@ -1171,14 +1226,14 @@ static void CheckValues() {
       const auto rows = StreamOut(AddonShader(test.values_rows), streams, frame, Entries(has_rows ? 4 : 0, 4),
                                   has_rows ? std::vector<UINT>{64, 64} : std::vector<UINT>{64}, points);
       kept.instance = WordsOf(rows, has_rows ? 1 : 0, 64 * INSTANCES);
+      if (has_rows) kept.rows = WordsOf(rows, 0, 64 * INSTANCES);
       if (*test.rows != '\0') {
         // The batch's row carries one number more for the values version, which its own compute reads.
         const auto old_rows = WordsOf(StreamOut(AddonShader(test.rows), streams, frame, Entries(4, 0), {64}, points), 0, 64 * INSTANCES);
-        const auto new_rows = WordsOf(rows, 0, 64 * INSTANCES);
-        for (size_t i = 0; i < old_rows.size() && i < new_rows.size(); ++i) {
+        for (size_t i = 0; i < old_rows.size() && i < kept.rows.size(); ++i) {
           if (layout == material::Layout::UNIT && i % 16 == 14) continue;
           ++rows_compared;
-          same_rows += (old_rows[i] == new_rows[i] ? 1 : 0);
+          same_rows += (old_rows[i] == kept.rows[i] ? 1 : 0);
         }
       }
     }
@@ -1198,10 +1253,13 @@ static void CheckValues() {
     const Result result = Compare(layout, test.game, outputs, game, kept, frame, weights);
     Check(result.Passed(), std::format("{} 0x{:08X} {}: {}", test.game == 0x758C250B ? "V1r" : "V1", test.game, test.capture, result.Text()));
     if (result.points != 0) {
-      const bool within = result.inside <= 0.01;
-      Check(within, std::format("V1n 0x{:08X} {}: {:.4f} deg at most, {} of {} points past 0.01; {:.4f} where the corners leave half their length", test.game,
-                                test.capture, result.inside, result.points_off, result.points, result.inside_clear));
-      if (!within) ++interpolation_failures;
+      const std::string told = std::format("V1n 0x{:08X} {}: {:.4f} deg at most, {} of {} points past 0.01; {:.4f} where the corners leave half their length",
+                                           test.game, test.capture, result.inside, result.points_off, result.points, result.inside_clear);
+      if (Exact(layout)) {
+        Check(result.points_off * 1'000'000 <= result.points, told);
+      } else {
+        std::printf("INFO %s (packed: V1m's bar)\n", told.c_str());
+      }
     }
     if (layout == material::Layout::BLEND) {
       Check(result.next_tile > 0.01, std::format("V1 0x{:08X} control, each tile's UV by the next tile's constants: {:.1e} off", test.game, result.next_tile));
@@ -1231,16 +1289,25 @@ static void CheckValues() {
       std::ranges::rotate(wrong.instance, wrong.instance.begin() + material::INSTANCE_WORDS);
       control("an instance off", wrong, true);
     }
+    if (layout == material::Layout::RIGID) {
+      Kept wrong = kept;
+      std::ranges::rotate(wrong.rows, wrong.rows.begin() + 16);
+      control("the rows beside the words an instance off", wrong, true);
+      for (size_t i = 0; i < wrong.rows.size(); ++i) wrong.rows[i] = std::bit_cast<uint32_t>(i % 16 < 12 && i % 16 % 5 == 0 ? 1.f : 0.f);
+      control("the rows beside the words left out", wrong, true);
+    }
+    for (const material::Input& input : material::LAYOUT_INPUTS[static_cast<size_t>(layout)]) {
+      if (input.encoding != material::Encoding::FLOAT_VECTOR) continue;
+      Kept wrong = kept;
+      wrong.vertex[input.word + 1] = 0x7FC00000u;
+      control("one corner's vector is no number", wrong, true);
+    }
     Kept wrong = kept;
     for (size_t corner = 0; corner < CORNERS; ++corner) {
       std::swap(wrong.vertex[corner * material::VERTEX_WORDS], wrong.vertex[(corner * material::VERTEX_WORDS) + 5]);
     }
     control("two words swapped", wrong, true);
-    if (std::ranges::any_of(material::LAYOUT_INPUTS[static_cast<size_t>(layout)],
-                            [](const material::Input& input) {
-                              return input.encoding == material::Encoding::VECTOR || input.encoding == material::Encoding::CODES
-                                     || input.encoding == material::Encoding::HALF_VECTOR;
-                            })) {
+    if (std::ranges::any_of(material::LAYOUT_INPUTS[static_cast<size_t>(layout)], KeepsLength)) {
       control("the lengths left out", kept, false);
     }
   }
@@ -1259,14 +1326,14 @@ static void CheckValues() {
     const auto truth = WordsOf(StreamOut(vs, streams, frame, outputs.entries, {outputs.stride}, corners), 0, outputs.stride * CORNERS);
     const auto world = WordsOf(StreamOut(AddonShader(capture), streams, frame, {&WORLD_ENTRY, 1}, {16}, corners), 0, 16 * CORNERS);
     const auto place = outputs.places.find({"TEXCOORD", 1});
-    float off = (truth.empty() || world.empty() || place == outputs.places.end() ? 1e9f : 0.f);
+    double off = (truth.empty() || world.empty() || place == outputs.places.end() ? 1e9 : 0.0);
     float reach = 0;
-    for (size_t i = 0; off < 1e9f && i < size_t{CORNERS} * 3; ++i) {
+    for (size_t i = 0; off < 1e9 && i < size_t{CORNERS} * 3; ++i) {
       const float value = std::bit_cast<float>(truth[(i / 3 * outputs.stride / 4) + static_cast<size_t>(place->second[i % 3])]);
-      off = std::max(off, std::abs(value - std::bit_cast<float>(world[(i / 3 * 4) + (i % 3)])));
+      Worst(&off, std::abs(double(value) - std::bit_cast<float>(world[(i / 3 * 4) + (i % 3)])));
       reach = std::max(reach, std::abs(value));
     }
-    Check(off <= 1e-5f && reach > 0.5f, std::format("V1s 0x{:08X} {}: the position off by {:.1e} at most, of {:.1f}", game, capture, off, reach));
+    Check(off <= 1e-5 && reach > 0.5f, std::format("V1s 0x{:08X} {}: the position off by {:.1e} at most, of {:.1f}", game, capture, off, reach));
   }
   for (const auto& [name, counts] : controls) {
     Check(counts[0] != 0 && counts[1] == 0, std::format("V1 control, {}: fails on {} of {} shaders", name, counts[0] - counts[1], counts[0]));
@@ -1337,10 +1404,7 @@ static void CheckPlaced() {
       float least_shrink = 1;  // the grass's planted range
       float most_shrink = 0;
       for (const material::Input& input : material::LAYOUT_INPUTS[static_cast<size_t>(layout)]) {
-        if (input.source != material::Source::VERTEX || input.encoding == material::Encoding::FLOAT || input.encoding == material::Encoding::UNORM8
-            || input.encoding == material::Encoding::HALF) {
-          continue;
-        }
+        if (!IsVector(input)) continue;
         const auto place = outputs.places.find({std::string(input.semantic), input.index});
         for (size_t b = 0; b < INSTANCES; ++b) {
           const size_t a = ((b * 7) + 13) % INSTANCES;  // never b
@@ -1348,16 +1412,14 @@ static void CheckPlaced() {
           const auto value = [&](size_t word) { return double(std::bit_cast<float>(values[(b * material::INSTANCE_WORDS) + word])); };
           for (size_t vertex = 0; vertex < VERTICES; ++vertex) {
             const uint32_t* words = &kept[((a * VERTICES) + vertex) * material::VERTEX_WORDS];
-            Vector v = (input.encoding == material::Encoding::CODES         ? Codes(words[input.word])
-                        : input.encoding == material::Encoding::HALF_VECTOR ? ByOwnRows(&words[input.word], &values[a * material::INSTANCE_WORDS])
-                                                                            : Direction(words[input.word]));
-            if (input.encoding == material::Encoding::VECTOR) {
-              for (double& component : v) component *= KeptLength(words, input.length);
-            }
+            const auto kept_at = [&](size_t instance) {
+              return KeptVector(input, words, has_values ? &values[instance * material::INSTANCE_WORDS] : nullptr, &rows[instance * 16]);
+            };
+            const Vector v = kept_at(a);
             Vector by_rows = {};
             for (size_t r = 0; r < 3; ++r) by_rows[r] = (transform[r][0] * v[0]) + (transform[r][1] * v[1]) + (transform[r][2] * v[2]);
-            Vector turned = v;
-            if (input.turn == material::Turn::BY_ROWS || input.turn == material::Turn::GRASS) turned = by_rows;
+            const bool placed = input.turn == material::Turn::BY_ROWS || input.turn == material::Turn::GRASS;
+            Vector turned = (placed ? by_rows : kept_at(b));
             if (input.turn == material::Turn::GRASS) {
               const double built = std::bit_cast<float>(words[material::GRASS_BUILT_SHRINK]);
               double up = 0;
@@ -1366,21 +1428,14 @@ static void CheckPlaced() {
               least_shrink = std::min(least_shrink, static_cast<float>(built));
               most_shrink = std::max(most_shrink, static_cast<float>(built));
             }
-            if (input.turn == material::Turn::BACK_BY_ROWS) {
-              turned = {};
-              for (size_t r = 0; r < 3; ++r) {
-                for (size_t i = 0; i < 3; ++i) turned[i] += v[r] * value((r * 4) + i);
-              }
-            }
-            if (input.turn == material::Turn::OWN_ROWS) turned = ByOwnRows(&words[input.word], &values[b * material::INSTANCE_WORDS]);
             Vector truth;
             for (size_t i = 0; i < 3; ++i) {
               truth[i] = std::bit_cast<float>(game[(((b * VERTICES) + vertex) * outputs.stride / 4) + static_cast<size_t>(place->second[i])]);
             }
-            angle = std::max(angle, Angle(turned, truth));
+            Worst(&angle, Angle(turned, truth));
             rows_alone = std::max(rows_alone, Angle(by_rows, truth));
             unturned = std::max(unturned, Angle(v, truth));
-            if (input.encoding == material::Encoding::VECTOR || input.encoding == material::Encoding::HALF_VECTOR) length_off = std::max(length_off, std::abs((Length(turned) / Length(truth)) - 1.0));
+            if (KeepsLength(input)) Worst(&length_off, std::abs((Length(turned) / Length(truth)) - 1.0));
           }
         }
       }
@@ -1400,59 +1455,71 @@ static void CheckRealCorners(const std::filesystem::path& path) {
   const auto bytes = Load(path);
   uint32_t kinds = 0;
   if (bytes.size() >= 8) std::memcpy(&kinds, bytes.data() + 4, 4);
-  constexpr std::array<std::string_view, 5> CAPTURES = {"rt_capture_rigid_sm3", "rt_capture_unit_sm3", "rt_capture_unit_4_bones_sm3",
-                                                        "rt_capture_branch_rest_upright", "rt_capture_leaf_rest_upright"};
+  // Each kind's captures.
+  constexpr std::array<std::array<std::string_view, 5>, 5> CAPTURES = {{
+      {"rt_capture_rigid_sm3", "rt_capture_rigid_sm41", "rt_capture_rigid_terrain_blend_sm3", "rt_capture_rigid_blend_sm3", "rt_capture_rigid_blend_wind_sm3"},
+      {"rt_capture_unit_sm3"},
+      {"rt_capture_unit_4_bones_sm3"},
+      {"rt_capture_branch_rest_upright"},
+      {"rt_capture_leaf_rest_upright"},
+  }};
   Check(kinds == CAPTURES.size(), std::format("V1m {} kinds of vertex in {}", kinds, path.string()));
   if (kinds != CAPTURES.size()) return;
   const auto weights = PointWeights(100);
   const Range1D range = {VERTICES, INSTANCES, 0, 0};
   size_t at = 8;
-  for (const std::string_view capture : CAPTURES) {
+  for (const auto& captures : CAPTURES) {
     uint32_t triangles = 0;
     std::memcpy(&triangles, bytes.data() + at, 4);
     std::vector<RealCorner> corners(size_t{triangles} * 3);
     std::memcpy(corners.data(), bytes.data() + at + 4, corners.size() * sizeof(RealCorner));
     at += 4 + (corners.size() * sizeof(RealCorner));
-    const Case& test = *std::ranges::find(CASES, capture, &Case::capture);
-    const material::Layout layout = LayoutOfCapture(capture);
-    const auto vs = GameShader(test.game, "vs");
-    GameOutputs outputs;
-    ReadOutputs(vs, &outputs);
-    const Frame frame = MakeFrame(vs, layout, {.real_bones = true});
-    const bool octahedral = std::ranges::any_of(material::LAYOUT_INPUTS[static_cast<size_t>(layout)], [](const material::Input& input) {
-      return input.encoding == material::Encoding::DIRECTION || input.encoding == material::Encoding::VECTOR;
-    });
-    Result whole;
-    Result cut;  // the control
-    for (size_t first = 0; first + VERTICES <= corners.size(); first += VERTICES) {
-      Streams streams;
-      if (!MakeStreams(vs, layout, VERTICES, INSTANCES, &streams, Placed{.corners = std::span(corners).subspan(first, VERTICES)})) break;
-      const auto game = WordsOf(StreamOut(vs, streams, frame, outputs.entries, {outputs.stride}, range), 0, outputs.stride * CORNERS);
-      Kept kept = {.vertex = WordsOf(StreamOut(AddonShader(std::string(capture) + "_values"), streams, frame, Entries(1, 2), {16, 32}, range), 1, 32 * CORNERS),
-                   .instance = WordsOf(StreamOut(AddonShader(test.values_rows), streams, frame, Entries(4, 4), {64, 64}, {1, INSTANCES, 0, 0}), 1, 64 * INSTANCES)};
-      if (game.empty() || kept.vertex.empty() || kept.instance.empty()) break;
-      const auto add = [&](Result* sum) {
-        const Result result = Compare(layout, test.game, outputs, game, kept, frame, weights);
-        sum->points += result.points;
-        sum->points_off += result.points_off;
-        sum->inside = std::max(sum->inside, result.inside);
-        sum->angle = std::max(sum->angle, result.angle);
-      };
-      add(&whole);
-      if (octahedral) {
-        for (size_t word = 0; word < kept.vertex.size(); ++word) {
-          if (word % material::VERTEX_WORDS >= 5) kept.vertex[word] &= 0xFFF0FFF0u;
+    for (const std::string_view capture : captures) {
+      if (capture.empty()) continue;
+      const Case& test = *std::ranges::find(CASES, capture, &Case::capture);
+      const material::Layout layout = LayoutOfCapture(capture);
+      const auto vs = GameShader(test.game, "vs");
+      GameOutputs outputs;
+      ReadOutputs(vs, &outputs);
+      const Frame frame = MakeFrame(vs, layout, {.real_bones = true});
+      const bool exact = Exact(layout);
+      const bool halves = layout == material::Layout::BRANCH || layout == material::Layout::LEAF;
+      Result whole;
+      Result cut;  // the control
+      for (size_t first = 0; first + VERTICES <= corners.size(); first += VERTICES) {
+        Streams streams;
+        if (!MakeStreams(vs, layout, VERTICES, INSTANCES, &streams, Placed{.corners = std::span(corners).subspan(first, VERTICES)})) break;
+        const auto game = WordsOf(StreamOut(vs, streams, frame, outputs.entries, {outputs.stride}, range), 0, outputs.stride * CORNERS);
+        const auto rows = StreamOut(AddonShader(test.values_rows), streams, frame, Entries(4, 4), {64, 64}, {1, INSTANCES, 0, 0});
+        Kept kept = {.vertex = WordsOf(StreamOut(AddonShader(std::string(capture) + "_values"), streams, frame, Entries(1, 2), {16, 32}, range), 1, 32 * CORNERS),
+                     .instance = WordsOf(rows, 1, 64 * INSTANCES),
+                     .rows = WordsOf(rows, 0, 64 * INSTANCES)};
+        if (game.empty() || kept.vertex.empty() || kept.instance.empty()) break;
+        const auto add = [&](Result* sum) {
+          const Result result = Compare(layout, test.game, outputs, game, kept, frame, weights);
+          sum->points += result.points;
+          sum->points_off += result.points_off;
+          Worst(&sum->inside, result.inside);
+          Worst(&sum->angle, result.angle);
+        };
+        add(&whole);
+        if (!halves) {
+          for (size_t word = 0; word < kept.vertex.size(); ++word) {
+            if (word % material::VERTEX_WORDS >= 5) kept.vertex[word] &= (exact ? 0xFEFEFEFEu : 0xFFF0FFF0u);
+          }
+          add(&cut);
         }
-        add(&cut);
+      }
+      // Every triangle of the file, 64 copies of each, three vectors.
+      const size_t expected = size_t{triangles} / (VERTICES / 3) * (CORNERS / 3) * weights.size() * 3;
+      const auto share = [](const Result& result) { return 100.0 * static_cast<double>(result.points_off) / static_cast<double>(std::max<size_t>(result.points, 1)); };
+      Check(whole.points == expected && (exact ? whole.points_off == 0 : share(whole) <= 0.1),
+            std::format("V1m 0x{:08X} {}: {} triangles of the game's meshes, {:.5f} % of {} points past 0.01 deg, {:.4f} at most; at the corners {:.5f}", test.game,
+                        capture, triangles, share(whole), whole.points, whole.inside, whole.angle));
+      if (!halves) {
+        Check(share(cut) > 0.1, std::format("V1m 0x{:08X} control, {}: {:.2f} % of the points past 0.01 deg", test.game, exact ? "7 bits a code" : "12 bits a number", share(cut)));
       }
     }
-    // Every triangle of the file, 64 copies of each, three vectors.
-    const size_t expected = size_t{triangles} / (VERTICES / 3) * (CORNERS / 3) * weights.size() * 3;
-    const auto share = [](const Result& result) { return 100.0 * static_cast<double>(result.points_off) / static_cast<double>(std::max<size_t>(result.points, 1)); };
-    Check(whole.points == expected && share(whole) <= 0.1,
-          std::format("V1m 0x{:08X} {}: {} triangles of the game's meshes, {:.5f} % of {} points past 0.01 deg, {:.4f} at most; at the corners {:.5f}", test.game,
-                      capture, triangles, share(whole), whole.points, whole.inside, whole.angle));
-    if (octahedral) Check(share(cut) > 0.1, std::format("V1m 0x{:08X} control, 12 bits a number: {:.2f} % of the points past 0.01 deg", test.game, share(cut)));
   }
 }
 
@@ -1490,7 +1557,7 @@ static void CheckStanding() {
             apart[r] = placement[r][3] - std::bit_cast<float>(game[(((b * VERTICES) + vertex) * outputs.stride / 4) + static_cast<size_t>(world->second[r])]);
             for (size_t c = 0; c < 3; ++c) apart[r] += placement[r][c] * std::bit_cast<float>(shape[(((a * VERTICES) + vertex) * 4) + c]);
           }
-          most = std::max(most, Length(apart));
+          Worst(&most, Length(apart));
         }
         off = {std::max(off.first, most), std::min(off.second, most)};
       }
@@ -1984,7 +2051,6 @@ int main(int argc, char** argv) {
     CheckBatch();
     CheckCarrier();
   }
-  std::printf("%s: %d failed (%d of them V1n's); peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, interpolation_failures,
-              tw_test::PrivateGb(true));
+  std::printf("%s: %d failed; peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, tw_test::PrivateGb(true));
   return failures == 0 ? 0 : 1;
 }
