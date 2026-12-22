@@ -5,12 +5,19 @@
 // D1 every texel the game writes: colour, specular colour, reflectance, F0 and gloss within 2/255, the normal within 1 degree.
 //    Left out: texels where the game's own answer moves by more than half of that when each input moves by one part in a million
 //    (all to one side, or each to its own), 0.5 % of a writer's at most.
-// D2 the alpha cuts where the game's shader cuts.
-// D3 is RUNS: rain, snow, time, the editor's view without maps, fades.
-// D4 skin converts to metalness 0 and F0 0.04, grass has no F0.
+// D2 the alpha cuts where the game's shader cuts; the writers whose depth pre-pass cut them (CUT_BEFORE) have the form of the
+//    sibling that cuts; the game cuts something with every other writer that can.
+// D3 is RUNS: weather, snow, time, the editor's view without maps, fades.
+// D4 skin converts to metalness 0, F0 0.04 and its own gloss; grass and the floor to Remix's legacy surface.
 // D5 CONTROLS (Fault): each fails on every writer that has the part.
+// D6 what the G-buffer does not show: FireWeight of the inputs a hit hands on is the glow in the colour of D1, within 2/255 of the
+//    brightest one's; the fire map is read where FireUv of the form it hands on says; an instance dissolves and fades by its words.
+// D7 a layer's map that is not on the card (MaterialMissing) leaves the layer out; grass whose writer binds no dissolve map is not
+//    cut away. CONTROLS: 0 for the dirt map, 0 for the dissolve map.
+// D8 each map is read at the level of its own place: the area it covers as the hit moves. CONTROL: the first UV's level for all.
 // L3 the address modes: a texture through the sampler that the four bits beside its number name (address.hlsl), and through the
-//    game's own, from UV -2 to 3, within 1/255. CONTROLS: a clamped texture read with wrap; U and V the other way round.
+//    game's own, from UV -2 to 3, within 1/255. CONTROLS: a clamped texture read with wrap; U and V the other way round. A decal
+//    array's layer by MaterialTexture is the one D3D reads, slices from -2 to 14 of 5. CONTROL: not held to the last.
 // decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso> <address.cso>
 #include "../tw_device.hpp"
 
@@ -46,6 +53,8 @@ constexpr float NORMAL_BAR = 1.f;  // degrees
 constexpr double MOVE = 1e-6;
 constexpr size_t MOVED = 8;  // pictures: all inputs to one side, then each to its own, three times; there and back
 constexpr double LEFT_OUT = 0.005;
+constexpr float LAYER_BAR = 1e-4f;  // D7
+constexpr float LEVEL_BAR = 0.05f;  // D8
 constexpr size_t MAPS = MATERIAL_MAPS;
 constexpr size_t SLICES = 16;
 // The emblem sail's multisampled builds write a literal white (truth_tests.cpp's WHITE): their cut alone is compared.
@@ -55,6 +64,7 @@ constexpr std::array<uint32_t, 3> NO_MATERIAL = {0x17F0F5DC, 0x41741DC5, 0x3FE6A
 
 struct Run {
   bool rain = false;
+  bool other_weather = false;  // the game's weather 2, which is no rain
   float snow = 0;
   float time = 0;
   float fade = 1;  // of the instance
@@ -71,15 +81,15 @@ constexpr float LATE = 41.7f;
 constexpr auto RUNS = std::to_array<Run>({
     {.rain = false, .snow = 0.f, .time = EARLY},
     {.rain = true, .snow = 0.f, .time = LATE, .fade = 0.7f},
-    {.rain = false, .snow = 0.6f, .time = LATE, .highlight = 0.1f},
+    {.rain = false, .other_weather = true, .snow = 0.6f, .time = LATE, .highlight = 0.1f},
     {.rain = true, .snow = 0.6f, .time = EARLY, .untextured = true},
     {.rain = false, .snow = 1.f, .time = EARLY, .grey = 0.4f},
     {.rain = true, .snow = 1.f, .time = LATE, .fade = 0.56f},
-    {.rain = false, .snow = 0.6f, .time = EARLY, .dissolves = true},
+    {.rain = false, .other_weather = true, .snow = 0.6f, .time = EARLY, .dissolves = true},
     {.rain = true, .snow = 0.f, .time = EARLY, .unlit = true, .highlight = 0.15f, .grey = 0.3f},
     {.rain = false, .snow = 1.f, .time = LATE, .untextured = true},
     {.rain = true, .snow = 1.f, .time = EARLY, .snows_on_it = false},
-    {.rain = false, .snow = 0.f, .time = LATE, .fade = 0.48f},
+    {.rain = false, .other_weather = true, .snow = 0.f, .time = LATE, .fade = 0.48f},
     {.rain = true, .snow = 0.6f, .time = LATE},
 });
 
@@ -99,18 +109,32 @@ enum class Fault : uint8_t {
   MAPS_ONE_OFF,
   BLACK_FACTIONS,
   OTHER_INSTANCE,
+  RAIN_WITH_ANY_WEATHER,
+  WHOLE_FAR_TREES,
   COUNT,
 };
 constexpr std::array<const char*, static_cast<size_t>(Fault::COUNT)> FAULT_NAMES = {
     "none", "no faction colours", "no decal", "no dirt", "no blood", "no fire", "no rain", "no snow", "reflectance 1", "F0 without the reflectance",
-    "the other run's time", "a bitangent made of the other two", "the maps one off", "faction colours 0", "another instance's values"};
+    "the other run's time", "a bitangent made of the other two", "the maps one off", "faction colours 0", "another instance's values",
+    "rain with any weather", "far trees whole beside the camera"};
+
+// decode.hlsl's.
+constexpr uint32_t MUTANT_BITANGENT = 1;
+constexpr uint32_t MUTANT_REFLECTANCE = 2;
+constexpr uint32_t MUTANT_F0 = 3;
+constexpr uint32_t MUTANT_FIRE = 4;
+constexpr uint32_t MUTANT_HALF_FIRE = 5;
+constexpr uint32_t MUTANT_LEVELS = 6;
+// Beside a map's number + 1: the game binds nothing to it, else it is not on the card; its texels are 0, whatever it is.
+constexpr uint32_t MISSING_UNBOUND = 0x100;
+constexpr uint32_t MISSING_ZERO = 0x200;
 
 // decode.hlsl's Parameters.
 struct Parameters {
   uint32_t form = 0;
   uint32_t mutant = 0;
   uint32_t map_shift = 0;
-  uint32_t spare = 0;
+  uint32_t missing = 0;
   std::array<Words, 3> low = {};
   std::array<Words, 3> high = {};
   std::array<uint32_t, material::INSTANCE_WORDS> instance = {};
@@ -139,13 +163,15 @@ struct Parameters {
   Floats cloth_back = {};
   std::array<float, 2> grass_middle_normal = {};
   float grass_far_addition = 0;
-  float spare_2 = 0;
+  float tree_begin = 0;
   Floats grass_middle = {};
   Floats grass_near = {};
+  std::array<float, 3> tree_camera = {};
+  float tree_end = 0;
   std::array<Floats, 9> blend_scale = {};
   std::array<Floats, 17> blend_constant = {};
 };
-static_assert(sizeof(Parameters) == 64 * 16);
+static_assert(sizeof(Parameters) == 65 * 16);
 
 struct Result {
   std::array<float, 3> colour;
@@ -306,6 +332,9 @@ static Case MakeCase(material::Layout layout, const Run& run, std::mt19937* rng)
       set(0, run.highlight);
       set(1, run.grey);
       break;
+    case material::Layout::BRANCH:
+      set(2, run.snow == 0.f ? random(0.f, 0.1f) : random(0.1f, 0.9f));  // hardly burnt: soot fills the holes
+      break;
     case material::Layout::LEAF:
       set(1, random(0.f, 0.2f));
       set(2, random(0.05f, 0.5f));
@@ -446,6 +475,7 @@ struct Shader {
   bool skin = false;
   float covers = 0;       // over 0: a writer of covered samples; the first of four has one from this alpha on
   float covers_to = 1e9;  // and to this one
+  bool cut_before = false;  // CUT_BEFORE
 };
 
 // The texels of a draw as the lights read them (truth.hpp's Texel, without what this test does not use).
@@ -468,6 +498,7 @@ struct Differences {
   size_t left_out = 0;
   size_t wrong = 0;      // of them, over a bar
   size_t cut_wrong = 0;
+  size_t cut = 0;  // texels the game cut
   std::array<float, 6> worst = {};  // colour, specular colour, reflectance, F0, gloss, normal (degrees)
   float worst_metal = 0;            // D4
 
@@ -476,6 +507,7 @@ struct Differences {
     left_out += other.left_out;
     wrong += other.wrong;
     cut_wrong += other.cut_wrong;
+    cut += other.cut;
     for (size_t i = 0; i < worst.size(); ++i) worst[i] = std::max(worst[i], other.worst[i]);
     worst_metal = std::max(worst_metal, other.worst_metal);
   }
@@ -598,7 +630,7 @@ class Bench {
     }
     set("time_in_sec", {run.time});
     set("g_snowing_intensity", {run.snow});
-    set("g_weather_type", {run.rain ? 1. : 0.});
+    set("g_weather_type", {run.rain ? 1. : run.other_weather ? 2. : 0.});
     set("g_wind", {random(-0.5f, 0.5f), random(-0.5f, 0.5f)});
     set("g_unlit", {run.unlit ? 1. : 0.});
     set("g_dissolve_enable", {run.dissolves ? 1. : 0.});
@@ -613,6 +645,11 @@ class Bench {
     set("g_far_addition", {0.1});
     set("g_gamma_output", {2.2});
     set("sail_scale", {1.5});
+    // The camera beside a far tree's card, which a hit has where it is (the game measures from the point its atlas pushes out).
+    set("g_tree_displacement_radius", {0});
+    set("g_billboard_cull_camera_position", {made.camera[0], made.camera[1], made.camera[2]});
+    set("g_billboard_cull_distance_begin", {60});
+    set("g_billboard_cull_distance_end", {made.distance + 5});
     for (int i = 0; i < 8; ++i) {
       set(std::format("g_texture{}_offset_scale", i), {random(0.f, 0.3f), random(0.f, 0.3f), random(0.4f, 1.f), random(0.4f, 1.f)});
       set(std::format("global_alpha{}", i), {random(0.02f, 0.12f)});
@@ -627,7 +664,7 @@ class Bench {
     return constants;
   }
 
-  // What the decode reads of them, by the role map; `missing`: by name, what the map has no place for (S4 adds them).
+  // What the decode reads of them, by the role map; `missing`: by name, what the map does not name.
   static Parameters MakeParameters(const Shader& shader, const Case& made, const std::array<std::vector<uint32_t>, 14>& constants) {
     Parameters parameters = {.form = shader.form, .instance = made.instance};
     for (size_t corner = 0; corner < 3; ++corner) {
@@ -681,6 +718,9 @@ class Bench {
     missing("g_mid_distance_slope", parameters.grass_middle_normal.data(), 4);
     missing("g_mid_distance_normal_strength", &parameters.grass_middle_normal[1], 4);
     missing("g_near_distance_details", parameters.grass_near.data(), 12);
+    missing("g_billboard_cull_camera_position", parameters.tree_camera.data(), 12);
+    missing("g_billboard_cull_distance_begin", &parameters.tree_begin, 4);
+    missing("g_billboard_cull_distance_end", &parameters.tree_end, 4);
     return parameters;
   }
 
@@ -906,6 +946,13 @@ static float Largest(const std::array<float, 3>& a, const std::array<float, 3>& 
   return largest;
 }
 
+// Remix's legacy surface, of the floor and of grass [NV: rtx_materials.h:631-638]: roughness 0.7, metalness 0.1.
+static float LegacyOff(const Result& result) {
+  std::array<float, 3> f0 = {};
+  for (size_t c = 0; c < 3; ++c) f0[c] = 0.04f + (0.1f * (result.colour[c] - 0.04f));
+  return std::max({std::abs(result.roughness - 0.7f), std::abs(result.metalness - 0.1f), Largest(result.base, result.colour), Largest(result.surface_f0, f0)});
+}
+
 static std::vector<uint8_t> LeftOut(const Shader& shader, const std::vector<Truth>& truth, const std::array<std::vector<Truth>, MOVED>& moved) {
   const Compared what = WhatOf(shader);
   std::vector<uint8_t> left_out(truth.size());
@@ -925,6 +972,11 @@ static std::vector<uint8_t> LeftOut(const Shader& shader, const std::vector<Trut
   return left_out;
 }
 
+// Drawn after a depth pre-pass that cut them (rt_material_form_table.hpp): their own discards are not the game's cut. Each beside
+// the sibling that cuts for itself, whose cut D2 compares.
+constexpr std::array<std::pair<uint32_t, uint32_t>, 6> CUT_BEFORE = {{{0x109870CB, 0x21D2EC72}, {0x22F7372A, 0x1018EC96}, {0x75F9138C, 0xC220BF1E},
+                                                                      {0x7B0FF908, 0x39F985CD}, {0x99C223BF, 0x613FCA73}, {0xA196A465, 0x23A8968D}}};
+
 static Differences Compare(const Shader& shader, const std::vector<Truth>& truth, const std::vector<uint8_t>& left_out, const std::vector<Result>& results) {
   const Compared what = WhatOf(shader);
   const bool skin = (shader.form & MATERIAL_SKIN) != 0;
@@ -939,11 +991,17 @@ static Differences Compare(const Shader& shader, const std::vector<Truth>& truth
     const Result& b = results[i];
     const float cut_off = (shader.covers > 0 ? shader.covers : b.cut_off);
     const bool kept = b.alpha >= cut_off && b.alpha < shader.covers_to;
-    if (a.written != kept && !(std::abs(b.alpha - cut_off) <= COLOUR_BAR || std::abs(b.alpha - shader.covers_to) <= COLOUR_BAR)) ++differences.cut_wrong;
-    if (!a.written) continue;
+    if (!shader.cut_before && a.written != kept && !(std::abs(b.alpha - cut_off) <= COLOUR_BAR || std::abs(b.alpha - shader.covers_to) <= COLOUR_BAR)) ++differences.cut_wrong;
+    if (!a.written) {
+      ++differences.cut;
+      continue;
+    }
     ++differences.texels;
-    if (skin) differences.worst_metal = std::max({differences.worst_metal, std::abs(b.metalness), Largest(b.surface_f0, {0.04f, 0.04f, 0.04f}), Largest(b.base, b.colour)});
-    if (grass) differences.worst_metal = std::max(differences.worst_metal, Largest(b.f0, {}));
+    if (skin) {
+      differences.worst_metal = std::max({differences.worst_metal, std::abs(b.metalness), std::abs(b.roughness - (1.f - b.gloss)), Largest(b.surface_f0, {0.04f, 0.04f, 0.04f}),
+                                          Largest(b.base, b.colour)});
+    }
+    if (grass) differences.worst_metal = std::max({differences.worst_metal, Largest(b.f0, {}), LegacyOff(b)});
     if (!what.colours) continue;
     const std::array<float, 6> off = {
         Largest(a.colour, b.colour),
@@ -989,6 +1047,8 @@ static bool Applies(Fault fault, const Shader& shader, const Run& run) {
     case Fault::OTHER_TIME:      return burns || has(MATERIAL_WIND) || (run.rain && has(MATERIAL_RAIN) && !has(MATERIAL_TDD_WEATHER));
     case Fault::MADE_BITANGENT:  return lit && (object || tree || kind == MATERIAL_KIND_CAMPAIGN_TREE);
     case Fault::MAPS_ONE_OFF:    return true;
+    case Fault::RAIN_WITH_ANY_WEATHER: return run.other_weather && (has(MATERIAL_RAIN) || tree);
+    case Fault::WHOLE_FAR_TREES: return shader.variables.contains("g_billboard_cull_distance_end");
     // (The unlit limbs and the texture-less plants, cloth, sails and imposters read none.)
     case Fault::OTHER_INSTANCE:  return lit && (object || tree || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_ROPE || kind == MATERIAL_KIND_BILLBOARD
                                                || kind == MATERIAL_KIND_BLEND || kind == MATERIAL_KIND_CAMPAIGN_TREE);
@@ -1011,17 +1071,74 @@ static Parameters Faulty(Fault fault, const Shader& shader, Parameters parameter
       }
       break;
     case Fault::NO_RAIN:                parameters.rain = 0; break;
+    case Fault::RAIN_WITH_ANY_WEATHER:  parameters.rain = 1; break;
+    case Fault::WHOLE_FAR_TREES:        parameters.tree_end = 0; break;
     case Fault::NO_SNOW:                parameters.snow = 0; break;
-    case Fault::REFLECTANCE_ONE:        parameters.mutant = 2; break;
-    case Fault::F0_WITHOUT_REFLECTANCE: parameters.mutant = 3; break;
+    case Fault::REFLECTANCE_ONE:        parameters.mutant = MUTANT_REFLECTANCE; break;
+    case Fault::F0_WITHOUT_REFLECTANCE: parameters.mutant = MUTANT_F0; break;
     case Fault::OTHER_TIME:             parameters.time = (parameters.time == EARLY ? LATE : EARLY); break;
-    case Fault::MADE_BITANGENT:         parameters.mutant = 1; break;
+    case Fault::MADE_BITANGENT:         parameters.mutant = MUTANT_BITANGENT; break;
     case Fault::MAPS_ONE_OFF:           parameters.map_shift = 1; break;
     case Fault::BLACK_FACTIONS:         parameters.faction = {}; break;
     case Fault::OTHER_INSTANCE:         parameters.instance = other.instance; break;
     default: break;
   }
   return parameters;
+}
+
+// D6. A decode of MUTANT_FIRE (MUTANT_HALF_FIRE: the control) against the glow, the fire map's place and the instance's words.
+struct Hidden {
+  size_t glowing = 0;
+  float glow = 0;
+  float place = 0;
+  float words = 0;
+};
+static Hidden CompareHidden(const Shader& shader, const Parameters& parameters, const std::vector<Result>& results) {
+  const bool rigid = (shader.form & MATERIAL_KIND) == MATERIAL_KIND_RIGID;
+  const bool shows_maps = parameters.untextured == 0 || (shader.form & MATERIAL_UNLIT) != 0;
+  Hidden hidden;
+  for (const Result& result : results) {
+    if (result.normal[2] != 0 && result.colour[2] == 0) {
+      const float off = std::abs(result.colour[0] - result.colour[1]);
+      hidden.glow = (off <= hidden.glow ? hidden.glow : off);
+      hidden.glowing += (result.colour[0] > 0.01f ? 1 : 0);
+    }
+    hidden.place = std::max(hidden.place, result.normal[0]);
+    const bool dissolves = rigid && parameters.dissolves != 0 && shows_maps;
+    hidden.words = std::max(hidden.words, std::abs(result.alpha - (dissolves ? 1.f : 0.f)));
+    if (dissolves) hidden.words = std::max(hidden.words, std::abs(result.normal[1] - (std::floor(static_cast<float>(Number(parameters.instance[3]))) * 0.001f)));
+  }
+  return hidden;
+}
+// The run's parameters without weather and the campaign's colours.
+static Parameters HiddenParameters(const Shader& shader, Parameters parameters, uint32_t mutant) {
+  const bool unit = (shader.form & MATERIAL_KIND) == MATERIAL_KIND_UNIT;
+  parameters.mutant = mutant;
+  parameters.rain = 0;
+  parameters.snow = 0;
+  if (unit) {
+    for (const size_t word : {4, 5, 7}) parameters.instance[word] = 0;
+  } else if ((shader.form & MATERIAL_KIND) == MATERIAL_KIND_RIGID) {
+    for (const size_t word : {9, 10}) parameters.instance[word] = 0;
+  }
+  return parameters;
+}
+
+// D7. The maps whose layer is out when they are not there, and the layer. (Not a unit's skin's faction mask: it has a fourth colour
+// over it.)
+constexpr std::array<std::pair<uint32_t, uint32_t>, 7> LAYER_MAPS = {{{MATERIAL_MAP_COLOUR_MASK, MATERIAL_FACTION}, {MATERIAL_MAP_DECAL_MASK, MATERIAL_DECAL},
+                                                                      {MATERIAL_MAP_DECAL_DIFFUSE, MATERIAL_DECAL}, {MATERIAL_MAP_DECAL_DIFFUSES, MATERIAL_DECAL},
+                                                                      {MATERIAL_MAP_DIRT, MATERIAL_DIRT}, {MATERIAL_MAP_DIRT_MASK, MATERIAL_DIRT},
+                                                                      {MATERIAL_MAP_BLOOD, MATERIAL_BLOOD}}};
+// The largest difference of two decodes in what the lights read.
+static float Apart(const std::vector<Result>& a, const std::vector<Result>& b) {
+  float largest = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const float off = std::max({Largest(a[i].colour, b[i].colour), Largest(a[i].specular, b[i].specular), Largest(a[i].normal, b[i].normal), std::abs(a[i].gloss - b[i].gloss),
+                                std::abs(a[i].reflectance - b[i].reflectance)});
+    largest = (off <= largest ? largest : off);
+  }
+  return largest;
 }
 
 // L3. The game's sampler as a capture finds it at a draw: its description.
@@ -1039,6 +1156,8 @@ static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, c
   ComPtr<ID3D11ComputeShader> kernel;
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> view;
+  ComPtr<ID3D11Texture2D> layers;
+  ComPtr<ID3D11ShaderResourceView> layers_view;
   ComPtr<ID3D11Buffer> results;
   ComPtr<ID3D11UnorderedAccessView> results_view;
   ComPtr<ID3D11Buffer> staging;
@@ -1046,6 +1165,12 @@ static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, c
   device->CreateComputeShader(code.data(), code.size(), nullptr, kernel.GetAddressOf());
   device->CreateTexture2D(&texture_desc, &texture_init, texture.GetAddressOf());
   device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf());
+  constexpr std::array<uint32_t, 5> LAYERS = {0, 1, 2, 3, 4};  // each its own number
+  const D3D11_TEXTURE2D_DESC layers_desc = {1, 1, 1, static_cast<UINT>(LAYERS.size()), DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  std::array<D3D11_SUBRESOURCE_DATA, LAYERS.size()> layers_init = {};
+  for (size_t i = 0; i < LAYERS.size(); ++i) layers_init[i] = {&LAYERS[i], 4, 0};
+  device->CreateTexture2D(&layers_desc, layers_init.data(), layers.GetAddressOf());
+  device->CreateShaderResourceView(layers.Get(), nullptr, layers_view.GetAddressOf());
   device->CreateBuffer(&results_desc, nullptr, results.GetAddressOf());
   device->CreateUnorderedAccessView(results.Get(), nullptr, results_view.GetAddressOf());
   device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
@@ -1058,7 +1183,7 @@ static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, c
     device->CreateSamplerState(&desc, made.GetAddressOf());
     return made;
   };
-  // The helper's static samplers: U by the number's low two bits, V by its high two.
+  // The helper's samplers: U by the number's low two bits, V by its high two.
   std::array<ComPtr<ID3D11SamplerState>, MATERIAL_SAMPLERS> owned;
   std::array<ID3D11SamplerState*, MATERIAL_SAMPLERS> samplers = {};
   for (uint32_t i = 0; i < MATERIAL_SAMPLERS; ++i) {
@@ -1067,13 +1192,14 @@ static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, c
   }
   context->ClearState();
   context->CSSetShader(kernel.Get(), nullptr, 0);
-  context->CSSetShaderResources(0, 1, view.GetAddressOf());
+  const std::array<ID3D11ShaderResourceView*, 2> views = {view.Get(), layers_view.Get()};
+  context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   context->CSSetConstantBuffers(0, 1, parameters.GetAddressOf());
   context->CSSetUnorderedAccessViews(0, 1, results_view.GetAddressOf(), nullptr);
-  const auto read = [&](uint32_t word, ID3D11SamplerState* game) {
+  const auto read = [&](uint32_t word, ID3D11SamplerState* game, uint32_t array = 0) {
     context->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
     if (game != nullptr) context->CSSetSamplers(0, 1, &game);
-    const std::array<uint32_t, 4> values = {word, game != nullptr ? 1u : 0u, 0, 0};
+    const std::array<uint32_t, 4> values = {word, game != nullptr ? 1u : 0u, array, 0};
     context->UpdateSubresource(parameters.Get(), 0, nullptr, values.data(), 0, 0);
     context->Dispatch(truth::SIDE / 8, truth::SIDE / 8, 1);
     context->CopyResource(staging.Get(), results.Get());
@@ -1103,18 +1229,29 @@ static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, c
       D3D11_SAMPLER_DESC found = {};
       made->GetDesc(&found);
       const auto game = read(0, made.Get());
-      const float off = apart(game, read(material::PackMaterialTexture(77, found.AddressU, found.AddressV), nullptr));
+      const float off = apart(game, read(material::PackMaterialTexture(77, found.AddressU, found.AddressV, 1), nullptr));
       worst = std::max(worst, off);
       if (off > BAR) which += std::format(" {}-{}", MODES[u - 1], MODES[v - 1]);
       if (u == D3D11_TEXTURE_ADDRESS_CLAMP || v == D3D11_TEXTURE_ADDRESS_CLAMP) {
-        wrapped = std::min(wrapped, apart(game, read(material::PackMaterialTexture(77, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP), nullptr)));
+        wrapped = std::min(wrapped, apart(game, read(material::PackMaterialTexture(77, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP, 1), nullptr)));
       }
-      if (u != v) swapped = std::min(swapped, apart(game, read(material::PackMaterialTexture(77, found.AddressV, found.AddressU), nullptr)));
+      if (u != v) swapped = std::min(swapped, apart(game, read(material::PackMaterialTexture(77, found.AddressV, found.AddressU, 1), nullptr)));
     }
   }
   Check(worst <= BAR && kernel && view && results_view, std::format("L3 16 pairs of address modes against the game's own sampler: {:.4f} off at most{}", worst, which));
   Check(wrapped > BAR, std::format("L3 control, a clamped texture read with wrap: {:.2f} off at least", wrapped));
   Check(swapped > BAR, std::format("L3 control, U and V the other way round: {:.2f} off at least", swapped));
+  // x: the layer that the game's array is read at, y: MaterialTexture's, z: without its limit; w: of the two numbers that are none.
+  size_t other_layers = 0;
+  size_t past = 0;
+  for (const Floats& slice : read(material::PackMaterialTexture(77, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP, static_cast<uint32_t>(LAYERS.size())), nullptr, 1)) {
+    other_layers += (slice[0] != slice[1] || slice[3] != 0 ? 1 : 0);
+    past += (slice[0] != slice[2] ? 1 : 0);
+  }
+  constexpr uint32_t CLAMPED = material::PackMaterialTexture(77, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 1);
+  constexpr bool CLAMPS = material::PackMaterialTexture(77, 0, 0, 1) == CLAMPED && material::PackMaterialTexture(77, D3D11_TEXTURE_ADDRESS_MIRROR_ONCE, D3D11_TEXTURE_ADDRESS_MIRROR_ONCE, 1) == CLAMPED;
+  Check(other_layers == 0 && CLAMPS && layers_view, std::format("L3 {} slices of an array of {}: another layer than D3D11's {} times; no sampler clamps", truth::TEXELS, LAYERS.size(), other_layers));
+  Check(past > 0, std::format("L3 control, the slice without the array's limit: another layer {} times", past));
 }
 
 int main(int argc, char** argv) {
@@ -1144,9 +1281,22 @@ int main(int argc, char** argv) {
   size_t failed_bind = 0;
   size_t wrong_writers = 0;
   size_t cut_writers = 0;
+  size_t uncut_writers = 0;  // that can cut, but the game never did
   size_t loose_writers = 0;  // more left out than LEFT_OUT
   size_t metal_writers = 0;
   size_t empty_writers = 0;
+  size_t fires = 0;
+  Hidden hidden;
+  float least_control = 1e9f;
+  size_t left_layers = 0;  // D7
+  float layer_off = 0;
+  float least_tilt = 1e9f;
+  size_t kept_grass = 0;
+  size_t control_grass = 0;
+  double level_reads = 0;  // D8
+  float level_off = 0;
+  size_t scaled_writers = 0;
+  size_t unscaled_reads = 0;  // of them, with no map that is off by the first UV's level
   double most_left_out = 0;
   std::array<size_t, static_cast<size_t>(Fault::COUNT)> tried = {};
   std::array<std::vector<uint32_t>, static_cast<size_t>(Fault::COUNT)> missed;
@@ -1173,6 +1323,8 @@ int main(int argc, char** argv) {
       continue;
     }
     ++compared;
+    shader.cut_before = std::ranges::find(CUT_BEFORE, hash, &std::pair<uint32_t, uint32_t>::first) != CUT_BEFORE.end();
+    float first_level_off = 0;
     Differences all;
     std::array<bool, static_cast<size_t>(Fault::COUNT)> applied = {};
     std::array<bool, static_cast<size_t>(Fault::COUNT)> caught = {};
@@ -1217,6 +1369,49 @@ int main(int argc, char** argv) {
                       b.normal[1], b.normal[2], b.alpha);
         }
       }
+      const Hidden shown = CompareHidden(shader, parameters, bench.Decode(HiddenParameters(shader, parameters, MUTANT_FIRE)));
+      hidden = {hidden.glowing + shown.glowing, std::max(hidden.glow, shown.glow), std::max(hidden.place, shown.place), std::max(hidden.words, shown.words)};
+      if (r == 0 && shown.glowing > 0) {
+        ++fires;
+        least_control = std::min(least_control, CompareHidden(shader, parameters, bench.Decode(HiddenParameters(shader, parameters, MUTANT_HALF_FIRE))).glow);
+      }
+      for (const auto& [map, layer] : LAYER_MAPS) {
+        const bool fourth = map == MATERIAL_MAP_COLOUR_MASK && (form & MATERIAL_BODY) != 0;
+        if (r != 0 || (form & layer) == 0 || fourth || shader.map.Slot(static_cast<material::Role>(map)) == material::NO_SLOT) continue;
+        Parameters other = parameters;
+        other.form &= ~layer;
+        const auto without = bench.Decode(other);
+        other = parameters;
+        other.missing = map + 1;
+        const float off = Apart(bench.Decode(other), without);
+        ++left_layers;
+        layer_off = std::max(layer_off, off);
+        if (off > LAYER_BAR && printed[form]++ < 2) std::printf("  0x%08X without its map %u: %.4f off the form without the layer\n", hash, map, off);
+        if (map != MATERIAL_MAP_DIRT) continue;
+        other.missing |= MISSING_ZERO;
+        const auto tilted = bench.Decode(other);
+        float most = 0;
+        for (size_t i = 0; i < tilted.size(); ++i) most = std::max(most, Degrees(tilted[i].normal, without[i].normal));
+        least_tilt = std::min(least_tilt, most);
+      }
+      if ((form & MATERIAL_KIND) == MATERIAL_KIND_GRASS && shader.cut_before) {
+        const auto kept = [&](uint32_t missing) {
+          Parameters other = parameters;
+          other.missing = missing;
+          const auto grass = bench.Decode(other);
+          return static_cast<size_t>(std::ranges::count_if(grass, [](const Result& result) { return result.alpha >= result.cut_off; }));
+        };
+        kept_grass += kept((MATERIAL_MAP_DISSOLVE + 1) | MISSING_UNBOUND);
+        control_grass += kept((MATERIAL_MAP_DISSOLVE + 1) | MISSING_ZERO);
+      }
+      Parameters stepped = parameters;
+      stepped.mutant = MUTANT_LEVELS;
+      for (const Result& result : bench.Decode(stepped)) {
+        level_reads += result.colour[2];
+        if (!(result.colour[0] <= LEVEL_BAR) && printed[form]++ < 2) std::printf("  0x%08X run %zu: map %.0f is read %.2f levels off\n", hash, r, result.alpha, result.colour[0]);
+        level_off = (result.colour[0] <= level_off ? level_off : result.colour[0]);
+        first_level_off = std::max(first_level_off, result.colour[1]);
+      }
       std::mt19937 other_rng((static_cast<uint32_t>(r + 1) * 104729u) ^ hash);
       Run other_run = RUNS[(r + 1) % RUNS.size()];
       other_run.highlight = (run.highlight == 0 ? 0.3f : 0.f);
@@ -1238,8 +1433,18 @@ int main(int argc, char** argv) {
     most_left_out = std::max(most_left_out, left_out);
     wrong_writers += (all.wrong != 0 ? 1 : 0);
     cut_writers += (all.cut_wrong != 0 ? 1 : 0);
+    if ((form & MATERIAL_CUTS) != 0 && shader.covers == 0 && !shader.cut_before && all.cut == 0) {
+      ++uncut_writers;
+      std::printf("  0x%08X never cut by the game\n", hash);
+    }
+    const uint32_t kind = form & MATERIAL_KIND;
+    const bool scaled = (form & (MATERIAL_DECAL | MATERIAL_DIRT | MATERIAL_TILED_DIRT | MATERIAL_BLOOD | MATERIAL_FIRE | MATERIAL_SNOW)) != 0 || kind == MATERIAL_KIND_BRANCH
+                        || kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_SAIL || kind == MATERIAL_KIND_ROPE
+                        || kind == MATERIAL_KIND_BILLBOARD || kind == MATERIAL_KIND_CAMPAIGN_TREE;
+    scaled_writers += (scaled ? 1 : 0);
+    unscaled_reads += (scaled && first_level_off <= LEVEL_BAR ? 1 : 0);
     loose_writers += (left_out > LEFT_OUT ? 1 : 0);
-    metal_writers += (all.worst_metal > 1e-6f ? 1 : 0);
+    metal_writers += (all.worst_metal > 1e-5f ? 1 : 0);
     empty_writers += (all.texels < truth::TEXELS ? 1 : 0);
     if ((all.wrong != 0 || all.cut_wrong != 0 || left_out > LEFT_OUT || all.texels < truth::TEXELS) && printed[form]++ < 2) {
       std::printf("  0x%08X form %06X: %zu texels, %.2f %% left out;%s\n", hash, form, all.texels, left_out * 100, line.c_str());
@@ -1260,8 +1465,23 @@ int main(int argc, char** argv) {
   Check(wrong_writers == 0 && failed_bind == 0 && loose_writers == 0 && empty_writers == 0,
         std::format("D1 {} writers' materials; {} with a texel over the bar, {} not drawn, {} with more than 0.5 % left out (at most {:.3f} %), {} with too few texels", compared,
                     wrong_writers, failed_bind, loose_writers, most_left_out * 100, empty_writers));
-  Check(cut_writers == 0, std::format("D2 the alpha cuts where the game's shader does: otherwise in {} writers", cut_writers));
-  Check(metal_writers == 0, std::format("D4 skin metalness 0 and F0 0.04, grass F0 0: not in {} writers", metal_writers));
+  Check(cut_writers == 0 && uncut_writers == 0, std::format("D2 the alpha cuts where the game's shader does: otherwise in {} writers; {} that can cut never did", cut_writers, uncut_writers));
+  const auto form_of = [](uint32_t hash) { return std::ranges::find(material::WRITER_FORMS, hash, &material::WriterForm::hash)->form; };
+  Check(std::ranges::all_of(CUT_BEFORE, [&](const auto& pair) { return form_of(pair.first) == form_of(pair.second) && (form_of(pair.first) & MATERIAL_CUTS) != 0; }),
+        "D2 the writers after a depth pre-pass have the form of the sibling that cuts");
+  float floor_off = 0;
+  for (const Result& result : bench.Decode({.form = MATERIAL_KIND_FLOOR, .own_rows = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}})) floor_off = std::max(floor_off, LegacyOff(result));
+  Check(metal_writers == 0 && floor_off <= 1e-5f, std::format("D4 skin a plain dielectric with its gloss, grass and the floor Remix's legacy surface: not in {} writers, the floor {:.1e} off", metal_writers, floor_off));
+  constexpr float GLOW_BAR = COLOUR_BAR * 0.0855f;  // of FIRE_BRIGHTEST
+  Check((fires > 0 || only != 0) && hidden.glow <= GLOW_BAR && hidden.place <= 1e-5f && hidden.words <= 1e-6f,
+        std::format("D6 {} glowing texels of {} writers: FireWeight {:.1e} off the colour's glow (bar {:.1e}), the fire map's UV {:.1e}, the words {:.1e}", hidden.glowing, fires, hidden.glow, GLOW_BAR,
+                    hidden.place, hidden.words));
+  Check(least_control > GLOW_BAR || only != 0, std::format("D6 control, half the burn: {:.1e} off at least", least_control));
+  Check((left_layers > 0 || only != 0) && layer_off <= LAYER_BAR && (kept_grass > 0 || only != 0),
+        std::format("D7 {} layers whose map is not on the card: {:.1e} off the form without the layer; grass without a dissolve map keeps {} texels", left_layers, layer_off, kept_grass));
+  Check((least_tilt > NORMAL_BAR && control_grass == 0) || only != 0, std::format("D7 controls, 0 for the dirt map: {:.0f} degrees off at least; 0 for the dissolve map: {} texels of grass left", least_tilt, control_grass));
+  Check(level_reads > 0 && level_off <= LEVEL_BAR, std::format("D8 {:.0f} reads at the level of their own place: {:.4f} off at most", level_reads, level_off));
+  Check(unscaled_reads == 0, std::format("D8 control, the first UV's level for all maps: off in {} of {} writers with a scaled map", scaled_writers - unscaled_reads, scaled_writers));
   Check(unnamed == 0, std::format("D writers: {} compared, {} of the game's debug views take the floor, {} neither", compared, floor, unnamed));
   for (size_t f = 1; f < missed.size(); ++f) {
     std::string which;

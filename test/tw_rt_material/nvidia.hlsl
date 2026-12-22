@@ -15,12 +15,16 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_hit_textures.hlsli"
 
-struct NoInputs {
-  float4 Sample(uint map, float3 place) { return 0.f; }
+#include "../../src/games/twattila/rt_material_forms.h"
+
+// No maps but the colour maps, one texel all over.
+static float4 test_texel = 0.f;
+struct TestInputs {
+  float4 Sample(uint map, float3 place, float unit_level) { return (map == MATERIAL_MAP_DIFFUSE || map == MATERIAL_MAP_BURNT) ? test_texel : 0.f; }
   float4 BlendScale(uint index) { return 0.f; }
   float4 BlendConstant(uint index) { return 0.f; }
 };
-#define MATERIAL_INPUTS NoInputs
+#define MATERIAL_INPUTS TestInputs
 #include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
 
 cbuffer Test : register(b0) {
@@ -179,6 +183,57 @@ void Level(uint3 id : SV_DispatchThreadID) {
   test_results[at + 8u] = Read(1u, MaterialLimitLevel(shaded, size, mips));
 }
 
+// 12 distances x 3 slopes x 5 maps read at another UV than the material's first: UV x 1, 4, 10 and 50 (dirt, dissolve, rain) and
+// the world's xz x 0.07 (snow). RTXPT's level of that UV, ours, and the CONTROL, one level for all maps.
+[numthreads(36, 1, 1)]
+void ScaledLevel(uint3 id : SV_DispatchThreadID) {
+  static const float SCALES[5] = {1.f, 4.f, 10.f, 50.f, 0.07f};
+  const float3x3 identity = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
+  const LevelCell cell = MakeCell(id.x);
+  const float3 edges[2] = {cell.corners[1] - cell.corners[0], cell.corners[2] - cell.corners[0]};
+  const float2 uv_edges[2] = {cell.uvs[1] - cell.uvs[0], cell.uvs[2] - cell.uvs[0]};
+  const float2 world_edges[2] = {edges[0].xz, edges[1].xz};
+  const float first = MaterialUnitLevel(cell.width, cell.ray, cell.face, edges, uv_edges, 0.f);
+  const float world = MaterialUnitLevel(cell.width, cell.ray, cell.face, edges, world_edges, 0.f);
+  const RayCone cone = RayCone::make(cell.width, 0.f);
+  for (uint k = 0u; k < 5u; ++k) {
+    float2 uvs[3];
+    for (uint i = 0u; i < 3u; ++i) uvs[i] = SCALES[k] * (k < 4u ? cell.uvs[i] : cell.corners[i].xz);
+    const float nvidia = cone.computeLOD(computeRayConeTriangleLODValue(cell.corners, uvs, identity), cell.ray, cell.face, true);
+    test_results[id.x * 10u + k] = MaterialScaledLevel(k < 4u ? first : world, SCALES[k]) - nvidia;
+    test_results[id.x * 10u + 5u + k] = first - nvidia;
+  }
+}
+
+// 5 kinds that divide a colour by its alpha, hit where both are one code: the largest of the colour (the plain quotient, the
+// CONTROL, is 1); then 8 normal maps that are not on the card: how far off straight up.
+[numthreads(13, 1, 1)]
+void Guards(uint3 id : SV_DispatchThreadID) {
+  static const uint FORMS[5] = {MATERIAL_KIND_RIGID | MATERIAL_DIVIDES, MATERIAL_KIND_LEAF, MATERIAL_KIND_GRASS, MATERIAL_KIND_BILLBOARD, MATERIAL_KIND_CAMPAIGN_PLANT};
+  static const uint NORMALS[8] = {MATERIAL_MAP_NORMAL, MATERIAL_MAP_DECAL_NORMAL, MATERIAL_MAP_DECAL_NORMALS, MATERIAL_MAP_SNOW_NORMALS,
+                                  MATERIAL_MAP_TREE_NORMALS, MATERIAL_MAP_WIND_0, MATERIAL_MAP_WIND_1, MATERIAL_MAP_MIDDLE_NORMAL};
+  if (id.x >= 5u) {
+    test_results[id.x] = Largest(MaterialMapNormal(MaterialMissing(NORMALS[id.x - 5u], true, 0.f)), float3(0.f, 0.f, 1.f));
+    return;
+  }
+  const uint form = FORMS[id.x] | MATERIAL_CUTS;
+  MaterialDraw draw = (MaterialDraw)0;
+  for (uint i = 0u; i < 3u; ++i) draw.tints[i] = 1.f;
+  draw.grass_middle = float4(100.f, 1.f, 0.f, 0.f);
+  draw.grass_near = float3(100.f, 1.f, 0.f);
+  draw.grass_far_scale = 100.f;
+  MaterialPoint hit = (MaterialPoint)0;
+  hit.uv.z = 1.f;
+  hit.normal = float3(0.f, 1.f, 0.f);
+  hit.across = float3(1.f, 0.f, 0.f);
+  hit.along = float3(0.f, 0.f, 1.f);
+  if (id.x == 0u) hit.instance[0].w = 1000.5f;  // its fade
+  TestInputs inputs;
+  test_texel = MATERIAL_CODE;
+  const float3 colour = MaterialDecode(inputs, form, draw, (MaterialFrame)0, hit).colour;
+  test_results[id.x] = any(isnan(colour)) ? 1e9f : max(colour.r, max(colour.g, colour.b));
+}
+
 float3 Hemisphere(inout uint state) {
   float3 direction = Sphere(state);
   direction.z = max(abs(direction.z), 0.001f);
@@ -256,6 +311,47 @@ void Furnace(uint3 id : SV_DispatchThreadID) {
   for (uint k = 0u; k < 4u; ++k) test_results[id.x * 4u + k] = sum[k] / 4096.f;
 }
 
+// Meshes whose normals lie on either side of their triangles (cards, copies captured mirrored). 2 numbers a hit: the shading
+// normal's distance from RTXPT's, which turns each corner's to the triangle's side first (DonutGeometryHelpers.hlsli:67-70,
+// :207-212); the CONTROL's, the side by the winding alone.
+struct MeshHit {
+  float3 face;
+  float3 mesh;    // the corners' normals between them
+  float3 turned;  // the same, each on the triangle's side
+  float3 ray;
+};
+MeshHit MakeMeshHit(uint index) {
+  uint state = Start(index);
+  MeshHit hit;
+  const float3 a = 4.f * Sphere(state);
+  const float3 b = 4.f * Sphere(state);
+  hit.face = normalize(cross(a, b));
+  const float own = (index & 1u) != 0u ? 1.f : -1.f;
+  float3 weights = Random3(state) + 0.01f;
+  weights /= weights.x + weights.y + weights.z;
+  hit.mesh = 0.f;
+  hit.turned = 0.f;
+  for (uint i = 0u; i < 3u; ++i) {
+    const float bend = 0.5f * Random(state);
+    const float3 corner = normalize(own * hit.face + bend * Sphere(state));
+    hit.mesh += weights[i] * corner;
+    hit.turned += weights[i] * (dot(corner, hit.face) >= 0.f ? corner : -corner);
+  }
+  hit.ray = Sphere(state);
+  return hit;
+}
+
+[numthreads(64, 1, 1)]
+void MeshNormals(uint3 id : SV_DispatchThreadID) {
+  const MeshHit hit = MakeMeshHit(id.x);
+  ShadingData nvidia = ShadingData::make();
+  nvidia.V = -hit.ray;
+  nvidia.N = dot(-hit.ray, hit.face) >= 0.f ? normalize(hit.turned) : -normalize(hit.turned);
+  nvidia.AdjustShadingNormalAndComputeTangentSpace(true, true);
+  test_results[id.x * 2u] = Largest(MaterialTurnNormals(hit.face, hit.mesh, normalize(hit.mesh), hit.ray).shading, nvidia.N);
+  test_results[id.x * 2u + 1u] = Largest(MaterialTurnNormals(hit.face, hit.face, normalize(hit.mesh), hit.ray).shading, nvidia.N);
+}
+
 // 6 numbers a hit: the face normal looks at the ray (0: it does), the shading normal's distance from RTXPT's, the starts of a
 // reflected and of a transmitted ray on the wrong side, the control's (a start along the shading normal), RTXPT's face normal.
 [numthreads(64, 1, 1)]
@@ -277,7 +373,7 @@ void Normals(uint3 id : SV_DispatchThreadID) {
   nvidia.N = front ? shading : -shading;
   nvidia.AdjustShadingNormalAndComputeTangentSpace(true, true);
 
-  const MaterialNormals ours = MaterialTurnNormals(flat_normal, shading, ray);
+  const MaterialNormals ours = MaterialTurnNormals(flat_normal, flat_normal, shading, ray);
   // RTXPT's own start, 100 of its small steps out so that a float shows the side.
   const float scale = 100.f * max(abs(place.x), max(abs(place.y), abs(place.z)));
   const float3 to_side = -ray;

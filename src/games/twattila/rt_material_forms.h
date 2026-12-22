@@ -13,7 +13,9 @@
 #endif
 
 #define MATERIAL_KIND                0xFu
-#define MATERIAL_KIND_FLOOR          0u  // no decode: Remix's legacy material (the game's debug views and atlas makers)
+// The game's debug views and atlas makers: no decode, Remix's legacy material. 0 is a form: a writer that has none
+// (rt_material_form_table.hpp) must not be decoded.
+#define MATERIAL_KIND_FLOOR          0u
 #define MATERIAL_KIND_RIGID          1u
 #define MATERIAL_KIND_UNIT           2u
 #define MATERIAL_KIND_BRANCH         3u
@@ -45,8 +47,8 @@
 #define MATERIAL_WIND         0x40000u  // two scrolling normal maps
 #define MATERIAL_SYMBOL       0x80000u  // a sail's emblem
 #define MATERIAL_UNLIT        0x100000u  // the colour map alone, as it is stored
-#define MATERIAL_CUTS         0x200000u  // the writer cuts; without it nothing of the surface is cut
-#define MATERIAL_NO_CLIP      0x400000u  // it cuts, but not all its kind does: units not by the colour map, leaves without their fade
+#define MATERIAL_CUTS         0x200000u  // the writer or its depth pre-pass cuts; without it nothing of the surface is cut
+#define MATERIAL_NO_CLIP      0x400000u  // a unit's writer that cuts, but not by its colour map
 #define MATERIAL_SAMPLES      0x800000u  // a unit's MSAA build: its alpha is the shaded one, blood and fire fill the holes
 
 // The textures of a form, in rt_material.hpp's Role order (its first 34 roles) and the two after them.
@@ -83,19 +85,25 @@
 #define MATERIAL_MAP_FAR_DIFFUSE     37u
 #define MATERIAL_MAPS                38u
 
-// A texture in a material's record: its number (HIT_TEXTURE_COUNT) and beside it how the game's sampler of the same name (the
-// decal arrays': s_decal_diffuse, s_decal_normal) addresses it, D3D's mode - 1 (wrap, mirror, clamp, border) for U, then V. The
-// four bits number the helper's static samplers: U = number & 3, V = number >> 2.
+// A texture in a material's record: its number (HIT_TEXTURE_COUNT), how the game's sampler of the same name (the decal arrays':
+// s_decal_diffuse, s_decal_normal) addresses it, D3D's mode - 1 (wrap, mirror, clamp, border) for U, then V, and an array's
+// layers. The four address bits number a sampler of the helper's sampler heap, U = number & 3, V = number >> 2 [NV: Remix, each
+// material's sampler out of a heap]: SamplerDescriptorHeap[], shader model 6.6. (D3D12 has no arrays of static samplers.)
 #define MATERIAL_TEXTURE_NUMBER 0xFFFFu
 #define MATERIAL_ADDRESS_SHIFT  16u
 #define MATERIAL_SAMPLERS       16u
+#define MATERIAL_LAYERS_SHIFT   20u
 
 #ifdef __cplusplus
 namespace twattila::rt_material {
 
-// `address_u`, `address_v`: D3D11_TEXTURE_ADDRESS_MODE's or D3D12's numbers (they are the same).
-constexpr uint32_t PackMaterialTexture(uint32_t number, uint32_t address_u, uint32_t address_v) {
-  return number | ((((address_u - 1u) & 3u) | (((address_v - 1u) & 3u) << 2u)) << MATERIAL_ADDRESS_SHIFT);
+// D3D's sampler when the game binds none clamps; mirror-once lies nearest to clamp.
+constexpr uint32_t MaterialAddress(uint32_t mode) { return mode >= 1u && mode <= 4u ? mode - 1u : 2u; }
+
+// `address_u`, `address_v`: D3D11_TEXTURE_ADDRESS_MODE's or D3D12's numbers (they are the same), 0 with no sampler bound.
+// `layers`: the array's.
+constexpr uint32_t PackMaterialTexture(uint32_t number, uint32_t address_u, uint32_t address_v, uint32_t layers) {
+  return number | ((MaterialAddress(address_u) | (MaterialAddress(address_v) << 2u)) << MATERIAL_ADDRESS_SHIFT) | (layers << MATERIAL_LAYERS_SHIFT);
 }
 
 }  // namespace twattila::rt_material

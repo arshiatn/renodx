@@ -5,7 +5,9 @@
 
 // The game's material at a ray hit (R-2386): the values its G-buffer writer would have stored there (MaterialDecode), then
 // NVIDIA's form of them (MaterialSurfaceOf), the texture level a ray reads (MaterialUnitLevel) and the rough shine
-// (MaterialShine*). [NV: RTXPT, Rtxpt/Shaders; Donut, include/donut/shaders]
+// (MaterialShine*). [NV: RTXPT, Rtxpt/Shaders; Donut, include/donut/shaders] RTXPT's methods are written new here (its files'
+// licence does not allow a copy under this file's); the conversion is glTF's (MIT,
+// docs/licenses/GLTF_SPECULAR_GLOSSINESS_LICENSE.txt).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_
 
@@ -13,9 +15,11 @@
 #include "./rt_fire_weight.hlsli"
 
 // Nothing is bound here. The includer defines MATERIAL_INPUTS, a struct's name (fxc has no templates, and the test compiles
-// this with it), whose methods read its own bindings:
-//   float4 Sample(uint map, float3 place);  MATERIAL_MAP_* at the hit's level, wrapped or clamped as the game's own sampler
-//                                           does (review M5); place.z: an array's slice
+// this with it), before it includes this file, and the struct's methods after it. They read its own bindings:
+//   float4 Sample(uint map, float3 place, float unit_level);  MATERIAL_MAP_* through MaterialSampler, wrapped or clamped as the
+//                                           game's own sampler does; place.z: an array's slice, for MaterialTexture; unit_level:
+//                                           MaterialUnitLevel of the UV this map is read at, for MaterialLimitLevel. Where there
+//                                           is nothing to read: MaterialMissing
 //   float4 BlendScale(uint index);          a register of the texture-blend families' constants: texture_scale,
 //   float4 BlendConstant(uint index);       texture_blend_PS
 
@@ -49,6 +53,8 @@ struct MaterialDraw {
   float4 grass_middle;         // g_mid_distance_details
   float2 grass_middle_normal;  // its slope, its strength
   float3 grass_near;           // g_near_distance_details
+  float3 tree_camera;  // The Dawnless Days' far trees: g_billboard_cull_camera_position,
+  float2 tree_range;   // g_billboard_cull_distance_begin and _end; 0 for all others
 };
 
 // What the game's pixel shader reads at the point (rt_material_inputs.hpp).
@@ -60,6 +66,12 @@ struct MaterialPoint {
   float3 across;
   float3 along;
   float4 instance[4];
+  // The includer's: MaterialUnitLevel of the first UV, the second (MATERIAL_TILED_DIRT) and the world's xz. A map read at one times
+  // a scale is as much coarser as the scale's log2 (RTXPT's triangle value is that of the UV a texture is read at
+  // [NV: TexLODHelpers.hlsli:146-160], and the game's own derivatives are too).
+  float level;
+  float second_level;
+  float world_level;
 };
 
 struct MaterialDecoded {
@@ -77,6 +89,16 @@ struct MaterialDecoded {
 
 static const float3 MATERIAL_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
 static const float MATERIAL_CODE = 1.f / 255.f;
+
+// A colour is divided by its alpha as the game does, but a hit reads both at the cone's level, where holes and leaf are mixed: near
+// 0 the quotient is white or no number. [OURS: the game divides at the level it cuts at, so never by less than its cut-off; NVIDIA
+// has no such division.]
+static const float MATERIAL_LEAST_ALPHA = 4.f / 255.f;
+
+float MaterialLog2(float x) { return log2(clamp(x, 1.175494351e-38f, 3.402823466e+38f)); }
+
+// `level` of a map read at the UV x `scale`.
+float MaterialScaledLevel(float level, float2 scale) { return level + 0.5f * MaterialLog2(abs(scale.x * scale.y)); }
 
 float MaterialSmooth(float t) { return t * t * (3.f - 2.f * t); }
 
@@ -186,16 +208,18 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
       hit.along += weights[corner] * vectors[2];
     }
   }
+  if (kind == MATERIAL_KIND_BILLBOARD) hit.normal = float3(hit.colour.z, 0.f, hit.colour.w);  // its card's front, for MaterialTurnNormals
   return hit;
 }
 
 // ---- The layers
 
 // The game's fire over a colour and its alpha, in FireWeight's words. `fire_form`: which of its UVs.
-float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float burn, float time, inout FireInputs fire) {
+float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float level, float burn, float time, inout FireInputs fire) {
   const float2 fire_uv = FireUv(fire_form, uv);
-  fire.still = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv, 0.f)).zw;
-  fire.scroll = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv + float2(0.f, FIRE_SCROLL * time), 0.f)).x;
+  const float fire_level = MaterialScaledLevel(level, FireUv(fire_form, 1.f));
+  fire.still = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv, 0.f), fire_level).zw;
+  fire.scroll = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv + float2(0.f, FIRE_SCROLL * time), 0.f), fire_level).x;
   fire.burn = burn;
   const float dark = saturate(1.f - 15.f * dot(colour.rgb, MATERIAL_LUMINANCE));
   const float embers = min(10.f * pow(max(fire.still.x, 0.f), 1.8f), 1.f);
@@ -207,11 +231,11 @@ float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float
 }
 
 // Two scrolling normal maps (flags and burning cloth in the wind).
-float3 MaterialWindNormal(MATERIAL_INPUTS inputs, float2 uv, float time) {
+float3 MaterialWindNormal(MATERIAL_INPUTS inputs, float2 uv, float level, float time) {
   const float first = 1.f + 0.5f * sin(0.67f * time) * sin(1.5f * time) * sin(0.2f * time);
   const float second = 1.f + 0.5f * sin(0.87f * time) * sin(2.5f * time) * sin(0.3f * time);
-  const float3 a = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_WIND_0, float3(uv + 0.2f * (0.8f * time + 0.8f * first), 0.f)));
-  const float3 b = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_WIND_1, float3(uv + float2(0.5f, 0.2f) * (0.2f * time + 0.5f * second), 0.f)));
+  const float3 a = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_WIND_0, float3(uv + 0.2f * (0.8f * time + 0.8f * first), 0.f), level));
+  const float3 b = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_WIND_1, float3(uv + float2(0.5f, 0.2f) * (0.2f * time + 0.5f * second), 0.f), level));
   return normalize(a + float3(0.4f * second * b.xy, b.z));
 }
 
@@ -221,26 +245,26 @@ float MaterialTddSnow(float snow) { return 0.415f + 0.09f * snow * (2.f - snow);
 float MaterialSnowDepth(float squared) { return 4.f * saturate(squared - 0.8f) + 0.2f * min(1.25f * squared, 1.f); }
 
 // The two scales of the snow's own normals, 0.0005 and 0.07 a metre.
-float3 MaterialSnowNormal(MATERIAL_INPUTS inputs, float3 place, float scale) {
-  return MaterialMapNormal(inputs.Sample(MATERIAL_MAP_SNOW_NORMALS, float3(place.xz * scale, 0.f)));
+float3 MaterialSnowNormal(MATERIAL_INPUTS inputs, MaterialPoint hit, float scale) {
+  return MaterialMapNormal(inputs.Sample(MATERIAL_MAP_SNOW_NORMALS, float3(hit.place.xz * scale, 0.f), MaterialScaledLevel(hit.world_level, scale)));
 }
 
 // How much of the point is under snow. `tangent_y`, `upright`: TDD's (the normal map's y; the mesh's own normal, 0 to 1).
-float MaterialSnowCover(MATERIAL_INPUTS inputs, uint form, MaterialFrame frame, float3 place, float3 normal, float tangent_y, float upright) {
+float MaterialSnowCover(MATERIAL_INPUTS inputs, uint form, MaterialFrame frame, MaterialPoint hit, float3 normal, float tangent_y, float upright) {
   const bool tdd = (form & MATERIAL_TDD_WEATHER) != 0u;
   if (tdd && (form & MATERIAL_KIND) != MATERIAL_KIND_GRASS) {
     const float snow = MaterialTddSnow(frame.snow);
     const float lit = 0.53f + 0.1f * tangent_y;
     return saturate(30.f * (0.5f * MaterialSnowDepth(snow * snow) + 3.f * snow * min(lit, 1.f - lit) * (2.f - snow) * upright - 1.f));
   }
-  const float3 bent = normalize(normal + 0.1f * MaterialSnowNormal(inputs, place, 0.0005f).xzy);
+  const float3 bent = normalize(normal + 0.1f * MaterialSnowNormal(inputs, hit, 0.0005f).xzy);
   const float facing = saturate(-dot(normalize(float3(frame.wind.x, -1.f, frame.wind.y)), bent));
   const float cover = saturate(200.f * (facing - (1.f - 0.7f * MaterialSnowDepth(frame.snow * frame.snow))));
   return tdd ? cover : MaterialSmooth(cover);  // TDD's grass: the game's own cover with a straight edge
 }
 
-float3 MaterialSnowDetail(MATERIAL_INPUTS inputs, MaterialFrame frame, float3 place) {
-  return normalize(MaterialSnowNormal(inputs, place, 0.07f) + 2.f * length(frame.wind) * MaterialSnowNormal(inputs, place, 0.0005f));
+float3 MaterialSnowDetail(MATERIAL_INPUTS inputs, MaterialFrame frame, MaterialPoint hit) {
+  return normalize(MaterialSnowNormal(inputs, hit, 0.07f) + 2.f * length(frame.wind) * MaterialSnowNormal(inputs, hit, 0.0005f));
 }
 
 // The campaign's highlight of a chosen army and its grey of a passed one.
@@ -268,7 +292,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
 
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f));
+  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
   float3 colour = diffuse.rgb;
   float alpha = diffuse.a;
   const bool unlit = (form & MATERIAL_UNLIT) != 0u;
@@ -288,9 +312,9 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     decoded.normal = normalize(hit.normal);
     return decoded;
   }
-  if ((form & MATERIAL_DIVIDES) != 0u) colour /= alpha;
+  if ((form & MATERIAL_DIVIDES) != 0u) colour /= max(alpha, MATERIAL_LEAST_ALPHA);
 
-  const float3 mask = ((form & MATERIAL_FACTION) != 0u) ? inputs.Sample(MATERIAL_MAP_COLOUR_MASK, float3(uv, 0.f)).rgb : 0.f;
+  const float3 mask = ((form & MATERIAL_FACTION) != 0u) ? inputs.Sample(MATERIAL_MAP_COLOUR_MASK, float3(uv, 0.f), hit.level).rgb : 0.f;
   for (uint i = 0u; i < 3u && (form & MATERIAL_FACTION) != 0u; ++i) {
     // An instance's own colour (w: which of the three it takes) in the faction's place, white in the other two's.
     float3 tint = draw.faction[i];
@@ -301,61 +325,64 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     colour = lerp(colour, colour * tint, mask[i]);
   }
 
-  const float4 gloss_map = inputs.Sample(MATERIAL_MAP_GLOSS, float3(uv, 0.f));
+  const float4 gloss_map = inputs.Sample(MATERIAL_MAP_GLOSS, float3(uv, 0.f), hit.level);
   float gloss = gloss_map.x;
   float reflectance = gloss_map.y;
   if ((form & MATERIAL_VERTEX_GLOSS) != 0u) {
     gloss = hit.colour.a;
     reflectance = hit.colour.a;
   }
-  float3 specular = inputs.Sample(MATERIAL_MAP_SPECULAR, float3(uv, 0.f)).rgb;
-  float3 tangent = untextured ? hit.normal : MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f)));
+  float3 specular = inputs.Sample(MATERIAL_MAP_SPECULAR, float3(uv, 0.f), hit.level).rgb;
+  float3 tangent = untextured ? hit.normal : MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f), hit.level));
 
   if ((form & MATERIAL_DECAL) != 0u) {
-    const float2 place = (uv - draw.decal_rect.xy) / (draw.decal_rect.zw - draw.decal_rect.xy);
+    const float2 rectangle = draw.decal_rect.zw - draw.decal_rect.xy;
+    const float2 place = (uv - draw.decal_rect.xy) / rectangle;
+    const float decal_level = MaterialScaledLevel(hit.level, 1.f / rectangle);
     if (all(place >= 0.f) && all(place <= 1.f)) {
       const bool sliced = (form & MATERIAL_DECAL_ARRAY) != 0u;
       const float3 at = float3(place, !sliced ? 0.f : unit ? hit.instance[0].z : hit.instance[1].x);
-      const float4 decal = inputs.Sample(sliced ? MATERIAL_MAP_DECAL_DIFFUSES : MATERIAL_MAP_DECAL_DIFFUSE, at)
-                           * inputs.Sample(MATERIAL_MAP_DECAL_MASK, float3(uv, 0.f)).w;
+      const float4 decal = inputs.Sample(sliced ? MATERIAL_MAP_DECAL_DIFFUSES : MATERIAL_MAP_DECAL_DIFFUSE, at, decal_level)
+                           * inputs.Sample(MATERIAL_MAP_DECAL_MASK, float3(uv, 0.f), hit.level).w;
       colour = decal.rgb + colour * (1.f - decal.a);
       specular = lerp(specular, decal.rgb, decal.a);
       reflectance *= 1.f - 0.5f * decal.a;
-      tangent = lerp(tangent, MaterialMapNormal(inputs.Sample(sliced ? MATERIAL_MAP_DECAL_NORMALS : MATERIAL_MAP_DECAL_NORMAL, at)), decal.a);
+      tangent = lerp(tangent, MaterialMapNormal(inputs.Sample(sliced ? MATERIAL_MAP_DECAL_NORMALS : MATERIAL_MAP_DECAL_NORMAL, at, decal_level)), decal.a);
     }
   }
   const float2 tiled = uv * draw.tile_interval;
+  const float tiled_level = MaterialScaledLevel(hit.level, draw.tile_interval);
   const bool samples = (form & MATERIAL_SAMPLES) != 0u;
   if ((form & MATERIAL_DIRT) != 0u) {
-    const float4 dirt = inputs.Sample(MATERIAL_MAP_DIRT, float3(dirt_offset + tiled, 0.f));
-    const float dirt_mask = inputs.Sample(MATERIAL_MAP_DIRT_MASK, float3(uv, 0.f)).w;
+    const float4 dirt = inputs.Sample(MATERIAL_MAP_DIRT, float3(dirt_offset + tiled, 0.f), tiled_level);
+    const float dirt_mask = inputs.Sample(MATERIAL_MAP_DIRT_MASK, float3(uv, 0.f), hit.level).w;
     colour = lerp(colour, float3(0.03f, 0.025f, 0.02f), dirt_mask * dirt.w);
     specular *= 1.f - 0.99f * dirt_mask * dirt.w;
     tangent = normalize(float3(tangent.xy + dirt_mask * (2.f * dirt.xy - 1.f), tangent.z));
   }
   if ((form & MATERIAL_TILED_DIRT) != 0u) {
-    const float4 detail = inputs.Sample(MATERIAL_MAP_DETAIL, float3(tiled, 0.f));
-    const float clean = inputs.Sample(MATERIAL_MAP_ALPHA_MASK, float3(hit.uv.zw, 0.f)).x;
+    const float4 detail = inputs.Sample(MATERIAL_MAP_DETAIL, float3(tiled, 0.f), tiled_level);
+    const float clean = inputs.Sample(MATERIAL_MAP_ALPHA_MASK, float3(hit.uv.zw, 0.f), hit.second_level).x;
     colour *= lerp(detail.rgb, 1.f, saturate(clean * lerp(1.f, detail.w, clean)));
   }
   if ((form & MATERIAL_WIND) != 0u) {
     // Burning cloth: its damage, then each of its points burns in its turn, from the alpha's low end.
     const float damage = hit.instance[2].y;
-    const float4 damaged = inputs.Sample(MATERIAL_MAP_DAMAGED, float3(uv, 0.f));
+    const float4 damaged = inputs.Sample(MATERIAL_MAP_DAMAGED, float3(uv, 0.f), hit.level);
     colour *= lerp(1.f, damaged.rgb, damage);
     burn = hit.instance[2].z;
     const float left = diffuse.a - (1.7f * burn - 0.7f);
     decoded.fire_form = FIRE_CLOTH;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = colour;
-    const float4 burnt = MaterialBurn(inputs, FIRE_CLOTH, float4(colour, diffuse.a), uv, 1.f - MaterialSmooth(saturate(left / 0.7f)), frame.time, decoded.fire);
+    const float4 burnt = MaterialBurn(inputs, FIRE_CLOTH, float4(colour, diffuse.a), uv, hit.level, 1.f - MaterialSmooth(saturate(left / 0.7f)), frame.time, decoded.fire);
     colour = burnt.rgb;
     if (samples) decoded.alpha = burnt.a;
     if (damaged.a < damage || left < 0.f) decoded.alpha = 0.f;
     decoded.fire.burn = burn;
-    tangent = normalize(tangent + MaterialWindNormal(inputs, uv, frame.time));
+    tangent = normalize(tangent + MaterialWindNormal(inputs, uv, hit.level, frame.time));
   } else if ((form & MATERIAL_BLOOD) != 0u) {
-    const float wet = saturate(0.9f * blood - (1.f - inputs.Sample(MATERIAL_MAP_BLOOD, float3(dirt_offset + 0.75f * tiled, 0.f)).w));
+    const float wet = saturate(0.9f * blood - (1.f - inputs.Sample(MATERIAL_MAP_BLOOD, float3(dirt_offset + 0.75f * tiled, 0.f), MaterialScaledLevel(tiled_level, 0.75f)).w));
     if (wet > 0.f) {
       const float dry = (1.f - wet) * (1.f - wet);
       const bool dark = saturate(dot(colour, MATERIAL_LUMINANCE)) < 0.225f;
@@ -371,7 +398,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     decoded.fire_form = FIRE_MESH;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = colour;
-    const float4 burnt = MaterialBurn(inputs, FIRE_MESH, float4(colour, diffuse.a), uv, burn, frame.time, decoded.fire);
+    const float4 burnt = MaterialBurn(inputs, FIRE_MESH, float4(colour, diffuse.a), uv, hit.level, burn, frame.time, decoded.fire);
     colour = burnt.rgb;
     if (samples) decoded.alpha = burnt.a;
   }
@@ -392,12 +419,12 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
       const float2 at = uv * (level ? 50.f : 2.5f) + float2(-0.7f, 0.66f) * run;
       gloss += 0.3f;
       reflectance += 0.2f;
-      specular += 0.6f * inputs.Sample(MATERIAL_MAP_FIRE, float3(at, 0.f)).x;
+      specular += 0.6f * inputs.Sample(MATERIAL_MAP_FIRE, float3(at, 0.f), MaterialScaledLevel(hit.level, level ? 50.f : 2.5f)).x;
     }
   }
   if ((form & MATERIAL_SNOW) != 0u && hit.instance[1].w > 0.f && frame.snow > 0.f) {
-    const float cover = MaterialSnowCover(inputs, form, frame, hit.place, world, tangent.y, untextured ? 0.f : saturate(4.f * normal.y));
-    const float3 detail = MaterialSnowDetail(inputs, frame, hit.place);
+    const float cover = MaterialSnowCover(inputs, form, frame, hit, world, tangent.y, untextured ? 0.f : saturate(4.f * normal.y));
+    const float3 detail = MaterialSnowDetail(inputs, frame, hit);
     gloss = lerp(gloss, 0.f, cover);
     reflectance = lerp(reflectance, 0.2f, cover);
     colour = lerp(colour, 0.4f, cover);
@@ -414,7 +441,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
   }
   reflectance *= (1.f - highlight) * (1.f - grey);
   if ((form & MATERIAL_SKIN) != 0u) {
-    specular = inputs.Sample(MATERIAL_MAP_SKIN_MASK, float3(uv, 0.f)).rgb;
+    specular = inputs.Sample(MATERIAL_MAP_SKIN_MASK, float3(uv, 0.f), hit.level).rgb;
   } else {
     specular = lerp(specular, dot(specular, MATERIAL_LUMINANCE).xxx, grey);
   }
@@ -426,13 +453,14 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
   return decoded;
 }
 
-// Branches and leaves: a burnt colour map, the fire, then weather of their own.
+// Branches and leaves: a burnt colour map, the fire, then weather of their own. Not here: The Dawnless Days' leaves within
+// g_leaf_cull_distance of the camera, which only the picture leaves out.
 MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const bool leaf = (form & MATERIAL_KIND) == MATERIAL_KIND_LEAF;
   const float2 uv = hit.uv.xy;
   const float burn = hit.instance[0].z;
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f));
-  const float4 burnt = inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f));
+  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
+  const float4 burnt = inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f), hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.fire_form = leaf ? FIRE_LEAF : FIRE_BRANCH;
@@ -441,20 +469,20 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   decoded.fire.burnt = burnt.rgb;
   float4 colour = float4(lerp(diffuse.rgb, burnt.rgb, burn), lerp(diffuse.a, burnt.a, leaf ? saturate(burn) : burn));
   if (leaf) {
-    const float pattern = inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 10.f, 0.f)).x;
-    const float fade = ((form & MATERIAL_NO_CLIP) != 0u) ? 0.f : hit.instance[0].y;
+    const float pattern = inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 10.f, 0.f), MaterialScaledLevel(hit.level, 10.f)).x;
+    const float fade = hit.instance[0].y;
     const float opacity = saturate(colour.a);
     decoded.alpha = min(opacity * pattern - (0.05f + burn * burn), opacity - fade * saturate(pattern + fade) - 0.5f) + 0.5f;
-    if (diffuse.a > 0.f) colour.rgb /= diffuse.a;
+    colour.rgb /= max(diffuse.a, MATERIAL_LEAST_ALPHA);
   }
-  colour = MaterialBurn(inputs, decoded.fire_form, colour, uv, burn, frame.time, decoded.fire);
+  colour = MaterialBurn(inputs, decoded.fire_form, colour, uv, hit.level, burn, frame.time, decoded.fire);
   if (!leaf) decoded.alpha = colour.a;
 
-  const float4 gloss_map = inputs.Sample(MATERIAL_MAP_GLOSS, float3(uv, 0.f));
+  const float4 gloss_map = inputs.Sample(MATERIAL_MAP_GLOSS, float3(uv, 0.f), hit.level);
   decoded.gloss = gloss_map.x;
   decoded.reflectance = gloss_map.y;
-  decoded.specular = inputs.Sample(MATERIAL_MAP_SPECULAR, float3(uv, 0.f)).rgb;
-  const float3 tangent = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f)));
+  decoded.specular = inputs.Sample(MATERIAL_MAP_SPECULAR, float3(uv, 0.f), hit.level).rgb;
+  const float3 tangent = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f), hit.level));
   const float3 normal = normalize(hit.normal);
   const float3 across = normalize(hit.across);
   const float3 along = normalize(hit.along);
@@ -478,8 +506,8 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   }
   if (tdd) colour.rgb *= open;
   if (frame.snow > 0.f) {
-    const float cover = MaterialSnowCover(inputs, form, frame, hit.place, world, tangent.y, leaf ? 1.f : saturate(4.f * normal.y));
-    const float3 detail = MaterialSnowDetail(inputs, frame, hit.place);
+    const float cover = MaterialSnowCover(inputs, form, frame, hit, world, tangent.y, leaf ? 1.f : saturate(4.f * normal.y));
+    const float3 detail = MaterialSnowDetail(inputs, frame, hit);
     decoded.gloss = lerp(decoded.gloss, 0.f, cover);
     decoded.reflectance = lerp(decoded.reflectance, 0.2f, cover);
     colour.rgb = lerp(colour.rgb, 0.4f, cover);
@@ -496,38 +524,40 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
 MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const float2 uv = hit.uv.xy;
   const float burn = saturate(hit.instance[0].x);
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f));
-  const float4 burnt = inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f));
+  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
+  const float4 burnt = inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f), hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
+  decoded.gloss = 0.3f;  // Remix's legacy pair, as the floor's (MaterialSurfaceOf)
   float3 colour = lerp(diffuse.rgb, burnt.rgb, burn);
   const float opacity = saturate(lerp(diffuse.a, burnt.a, burn));
-  const float pattern = lerp(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 100.f, 0.f)).x, 1.1f, burn);
+  const float pattern = lerp(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 100.f, 0.f), MaterialScaledLevel(hit.level, 100.f)).x, 1.1f, burn);
   decoded.alpha = min(opacity * pattern - (0.01f + burn * burn), opacity - 0.5f) + 0.5f;
-  if (diffuse.a > 0.f) colour /= diffuse.a;
+  colour /= max(diffuse.a, MATERIAL_LEAST_ALPHA);
   FireInputs unused = (FireInputs)0;  // no fire light from grass (FIRE_NONE)
-  colour = MaterialBurn(inputs, FIRE_BRANCH, float4(colour, 1.f), uv, burn, frame.time, unused).rgb;
+  colour = MaterialBurn(inputs, FIRE_BRANCH, float4(colour, 1.f), uv, hit.level, burn, frame.time, unused).rgb;
 
   // The ground's own details and far map: grass takes the ground's colour with the distance.
   const float distance_to_camera = length(hit.place - frame.camera);
   const float middle = saturate(distance_to_camera / draw.grass_middle.x);
   const float3 middle_place = float3(hit.place.xz / draw.grass_middle.y, 0.f);
+  const float middle_level = MaterialScaledLevel(hit.world_level, 1.f / draw.grass_middle.y);
   const float3 near_place = float3(hit.place.xz / draw.grass_near.y, 0.f);
-  colour = lerp(colour, colour * inputs.Sample(MATERIAL_MAP_MIDDLE_COLOUR, middle_place).x, middle * draw.grass_middle.w);
-  colour = lerp(colour, colour * inputs.Sample(MATERIAL_MAP_NEAR_COLOUR, near_place).x,
+  colour = lerp(colour, colour * inputs.Sample(MATERIAL_MAP_MIDDLE_COLOUR, middle_place, middle_level).x, middle * draw.grass_middle.w);
+  colour = lerp(colour, colour * inputs.Sample(MATERIAL_MAP_NEAR_COLOUR, near_place, MaterialScaledLevel(hit.world_level, 1.f / draw.grass_near.y)).x,
                 (1.f - saturate(distance_to_camera / draw.grass_near.x)) * draw.grass_near.z);
   const float3 far_place = float3(0.5f + float2(hit.place.x, -hit.place.z) / draw.grass_far_scale, 0.f);
-  const float3 ground = inputs.Sample(MATERIAL_MAP_FAR_DIFFUSE, far_place).rgb;
+  const float3 ground = inputs.Sample(MATERIAL_MAP_FAR_DIFFUSE, far_place, MaterialScaledLevel(hit.world_level, 1.f / draw.grass_far_scale)).rgb;
   colour = lerp(colour, ground * ground, saturate(1.f - hit.uv.z + draw.grass_far_addition));
 
   float3 world = hit.normal;
   const float slope = MaterialSmooth(saturate((world.y - draw.grass_middle_normal.x) / (1.f - draw.grass_middle_normal.x)));
-  world.xz += MaterialMapNormal(inputs.Sample(MATERIAL_MAP_MIDDLE_NORMAL, middle_place)).xy * draw.grass_middle_normal.y * middle * (1.f - slope);
+  world.xz += MaterialMapNormal(inputs.Sample(MATERIAL_MAP_MIDDLE_NORMAL, middle_place, middle_level)).xy * draw.grass_middle_normal.y * middle * (1.f - slope);
   if (frame.snow > 0.f) {
-    const float cover = MaterialSnowCover(inputs, form, frame, hit.place, world, world.y, 1.f);
+    const float cover = MaterialSnowCover(inputs, form, frame, hit, world, world.y, 1.f);
     colour = lerp(colour, 0.4f, cover);
-    world = lerp(world, MaterialSnowDetail(inputs, frame, hit.place).xzy, min(0.7f * cover, 1.f - world.y));
+    world = lerp(world, MaterialSnowDetail(inputs, frame, hit).xzy, min(0.7f * cover, 1.f - world.y));
   }
   decoded.colour = colour;
   decoded.normal = normalize(world);
@@ -537,18 +567,25 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
 // A far tree's card: two of its atlas's four views, by the pattern each point takes one of.
 MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const bool tdd = (form & MATERIAL_TDD_WEATHER) != 0u;
-  const float pattern = inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(hit.uv.xy * 10.f, 0.f)).x;
+  const float pattern = inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(hit.uv.xy * 10.f, 0.f), MaterialScaledLevel(hit.level, 10.f)).x;
   const float view = 0.25f * hit.uv.z;
   float2 at = hit.uv.xy + float2(view, 0.f);
   if (pattern < hit.uv.w) at.x = hit.uv.x + (tdd ? frac(view + 0.255f) : view + 0.25f);
   const float burn = tdd ? ((pattern < hit.instance[0].w) ? 1.f : 0.f) : hit.instance[0].w;
-  const float4 colour = lerp(inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(at, 0.f)), inputs.Sample(MATERIAL_MAP_BURNT, float3(at, 0.f)), burn);
-  const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f)).xyz - 1.f;
+  const float4 colour = lerp(inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(at, 0.f), hit.level), inputs.Sample(MATERIAL_MAP_BURNT, float3(at, 0.f), hit.level), burn);
+  const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f), hit.level).xyz - 1.f;
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
   decoded.alpha = min(pattern - hit.instance[0].z, colour.a - 0.5f) + 0.5f;
-  decoded.colour = colour.rgb / colour.a * MaterialTint(draw.tints, hit.instance[0].y);
+  // The Dawnless Days take the card away where the camera is near and the tree itself stands there. (Their distance is to the point
+  // that the atlas pushes out of the card, a crown's radius off at most.)
+  const float away = length(hit.place - draw.tree_camera);
+  if (away <= draw.tree_range.y) {
+    const float whole = (away - draw.tree_range.x) / (draw.tree_range.y - draw.tree_range.x);
+    if (whole + inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(hit.uv.xy, 0.f), hit.level).x < 1.f) decoded.alpha = 0.f;
+  }
+  decoded.colour = colour.rgb / max(colour.a, MATERIAL_LEAST_ALPHA) * MaterialTint(draw.tints, hit.instance[0].y);
   const float3 world = float3(bent.z * hit.colour.z - bent.x * hit.colour.x, -bent.y, bent.z * hit.colour.w - bent.x * hit.colour.y);
   decoded.normal = normalize(world);
   if (frame.snow > 0.f) {
@@ -559,7 +596,7 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
       const float lit = 0.53f + 0.1f * (grain * (1.f - grain) - 0.16f);
       cover = saturate(30.f * (0.5f * MaterialSnowDepth(snow * snow) + 3.f * snow * (1.f - lit) * (2.f - snow) - 1.f));
     } else {
-      cover = MaterialSnowCover(inputs, form, frame, hit.place, normalize(world + float3(0.f, 0.1f, 0.f)), 0.f, 1.f);
+      cover = MaterialSnowCover(inputs, form, frame, hit, normalize(world + float3(0.f, 0.1f, 0.f)), 0.f, 1.f);
     }
     decoded.colour = lerp(decoded.colour, 0.4f, cover);
     decoded.reflectance = 0.2f * cover;
@@ -575,7 +612,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
   float2 wind = 0.f;
   float3 over = float3(0.f, 0.f, 1.f);
   if ((form & MATERIAL_WIND) != 0u) {
-    const float3 ripple = MaterialWindNormal(inputs, uv, frame.time + inputs.BlendScale(8u).x);
+    const float3 ripple = MaterialWindNormal(inputs, uv, hit.level, frame.time + inputs.BlendScale(8u).x);
     wind = 0.02f * hit.colour.w * hit.colour.x * ripple.xy;
     over = lerp(over, 0.5f * ripple + 0.5f, hit.colour.w);
   }
@@ -586,7 +623,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
     const float4 frame_of = inputs.BlendScale(i);
     const float2 at = (uv - frame_of.xy) / frame_of.zw + wind;
     const bool inside = all(at >= 0.f) && all(at <= 1.f);
-    const float4 texel = inside ? inputs.Sample(MATERIAL_MAP_BLEND_0 + i, float3(frame_of.xy + at * frame_of.zw, 0.f)) : float4(1.f, 1.f, 1.f, 0.f);
+    const float4 texel = inside ? inputs.Sample(MATERIAL_MAP_BLEND_0 + i, float3(frame_of.xy + at * frame_of.zw, 0.f), hit.level) : float4(1.f, 1.f, 1.f, 0.f);
     const uint alpha_word = 47u + i;
     const float global_alpha = inputs.BlendConstant(alpha_word >> 2u)[alpha_word & 3u];
     opacity *= max(1.f - global_alpha, texel.a);
@@ -602,7 +639,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
     const float share = ((vertical ? uv.y : uv.x) < 1.f - height.y) ? 0.f : height.x * max(global_alpha, texel.a);
     colour = layer * share + colour * (1.f - share);
   }
-  const float3 tangent = normalize(over + MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv + wind, 0.f))));
+  const float3 tangent = normalize(over + MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv + wind, 0.f), hit.level)));
   const float3 world = normalize(hit.across) * tangent.x + normalize(hit.along) * tangent.y + normalize(hit.normal) * tangent.z;
   const float3 sun = -inputs.BlendConstant(16u).xyz;
   const float shine = 0.05f * pow(abs(dot(world, normalize(sun + normalize(frame.camera - hit.place)))), 5.f);
@@ -619,7 +656,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
 MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const uint kind = form & MATERIAL_KIND;
   const float2 uv = hit.uv.xy;
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f));
+  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = diffuse.a;
@@ -630,30 +667,30 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
     decoded.gloss = 0.1f;
     if (any(draw.cloth_front != draw.cloth_back)) decoded.colour = lerp(draw.cloth_back, draw.cloth_front, diffuse.r);
   } else if (kind == MATERIAL_KIND_SAIL) {
-    decoded.alpha = inputs.Sample(MATERIAL_MAP_ALPHA, float3((uv.x + hit.uv.z) * draw.sail_scale, uv.y, 0.f)).x;
+    decoded.alpha = inputs.Sample(MATERIAL_MAP_ALPHA, float3((uv.x + hit.uv.z) * draw.sail_scale, uv.y, 0.f), MaterialScaledLevel(hit.level, float2(draw.sail_scale, 1.f))).x;
     decoded.colour *= hit.colour.rgb;
     decoded.specular = (form & MATERIAL_SYMBOL) != 0u ? 1.f : 0.f;
   } else if (kind == MATERIAL_KIND_ROPE) {
     // Round across its width.
     const float side = 2.f * uv.x - 1.f;
     const float3 round = sqrt(max(1.f - side * side, 0.f)) * hit.normal + side * hit.across;
-    const float4 bent = 2.f * inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f)) - 1.f;
+    const float4 bent = 2.f * inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f), hit.level) - 1.f;
     decoded.normal = normalize(hit.along * bent.x - cross(hit.along, round) * bent.w + round * bent.z);
     decoded.fire_form = FIRE_ROPE;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = diffuse.rgb;
-    decoded.colour = MaterialBurn(inputs, FIRE_ROPE, float4(diffuse.rgb, 1.f), uv, hit.instance[0].x, frame.time, decoded.fire).rgb;
+    decoded.colour = MaterialBurn(inputs, FIRE_ROPE, float4(diffuse.rgb, 1.f), uv, hit.level, hit.instance[0].x, frame.time, decoded.fire).rgb;
   } else if (kind == MATERIAL_KIND_IMPOSTER) {
     // It stores the picture's view direction for a normal: the hit takes its card's own (rt_material_inputs.hpp).
     decoded.normal = 0.f;
     decoded.colour = MaterialCampaign(lerp(diffuse.rgb, pow(saturate(hit.colour.rgb), draw.gamma), hit.colour.a), hit.uv.z, hit.uv.w);
   } else if (kind == MATERIAL_KIND_CAMPAIGN_PLANT) {
-    decoded.colour /= diffuse.a;
+    decoded.colour /= max(diffuse.a, MATERIAL_LEAST_ALPHA);
     decoded.specular = 0.f;
   } else {
-    const float pattern = pow(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 10.001f, 0.f)).x, 2.2f);
+    const float pattern = pow(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 10.001f, 0.f), MaterialScaledLevel(hit.level, 10.001f)).x, 2.2f);
     decoded.alpha = diffuse.a * pattern - length(hit.place - frame.camera) * draw.campaign_tree_fade + 0.5f;
-    const float3 tangent = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f)));
+    const float3 tangent = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f), hit.level));
     decoded.normal = normalize(normalize(hit.across) * tangent.x + normalize(hit.along) * tangent.y + decoded.normal * tangent.z);
   }
   return decoded;
@@ -667,7 +704,7 @@ MaterialDecoded MaterialDecode(MATERIAL_INPUTS inputs, uint form, MaterialDraw d
       // Remix's legacy default [NV: rtx_materials.h:609-640], in RTXPT's metal-rough words (MaterialSurfaceOf).
       decoded = (MaterialDecoded)0;
       decoded.fade = 1.f;
-      decoded.colour = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(hit.uv.xy, 0.f)).rgb;
+      decoded.colour = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(hit.uv.xy, 0.f), hit.level).rgb;
       decoded.alpha = 1.f;
       decoded.gloss = 0.3f;
       decoded.normal = 0.f;
@@ -718,7 +755,8 @@ float MaterialCutOff(uint form) {
 // ---- NVIDIA's form of the material
 
 struct MaterialSurface {
-  float3 base_colour;  // the hybrid's slot takes it whole [NV: IntroSample, MaterialEvalSimplified.hlsli:47-76]
+  float3 base_colour;  // the hybrid's slot takes it whole (IntroSample's takes its base colour whole [NV: MaterialEvalSimplified.hlsli:
+                       // 47-76]; that it is the conversion's is the design check 9, M1)
   float metalness;
   float3 diffuse;      // the unified's: base_colour x (1 - metalness), its shine brings the rest
   float3 f0;
@@ -764,10 +802,11 @@ MaterialSurface MaterialSurfaceOf(uint form, MaterialDecoded decoded) {
   if ((form & MATERIAL_SKIN) == 0u && kind != MATERIAL_KIND_GRASS && kind != MATERIAL_KIND_FLOOR) {
     return MaterialConvert(decoded.colour, MaterialF0(form, decoded), decoded.gloss);
   }
-  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole.
+  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole. The floor and grass: Remix's legacy roughness 0.7 and
+  // metalness 0.1 [NV: rtx_materials.h:631-638].
   MaterialSurface surface;
   surface.base_colour = decoded.colour;
-  surface.metalness = (kind == MATERIAL_KIND_FLOOR) ? 0.1f : 0.f;
+  surface.metalness = (kind == MATERIAL_KIND_FLOOR || kind == MATERIAL_KIND_GRASS) ? 0.1f : 0.f;
   surface.diffuse = surface.base_colour * (1.f - surface.metalness);
   surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
   surface.roughness = 1.f - decoded.gloss;
@@ -784,27 +823,67 @@ struct MaterialNormals {
   float3 shading;
 };
 
-// `face`: the triangle's by its winding; `ray`: the direction it was hit from. `shading`: MaterialDecoded's (0: none). A back
-// side turns both; a shading normal that faces away from the view is pulled back towards it [NV:
-// PathTracerSurfaceBridgeDonut.hlsli:363-370, ShadingData.hlsli:225-229].
-MaterialNormals MaterialTurnNormals(float3 face, float3 shading, float3 ray) {
+// `face`: the triangle's, of either sign; `mesh`: MaterialPoint's normal, the mesh's own; `shading`: MaterialDecoded's (0: none);
+// `ray`: the direction it was hit from. The side of the triangle that the mesh's normal lies on is the surface's front, whatever
+// the winding says: seen from the other one the shading normal turns round [NV: RTXPT turns each corner's normal to the
+// triangle's side, then all of them to the ray, DonutGeometryHelpers.hlsli:207-212, PathTracerSurfaceBridgeDonut.hlsli:360-365;
+// Remix the same, surface_interaction.slangh:281-282]. A shading normal that faces away from the view is pulled back towards it
+// [NV: ShadingData.hlsli:225-229].
+MaterialNormals MaterialTurnNormals(float3 face, float3 mesh, float3 shading, float3 ray) {
   static const float EARLIER = 0.05f;
-  const float side = dot(face, ray) <= 0.f ? 1.f : -1.f;
   MaterialNormals normals;
-  normals.face = side * face;
-  normals.shading = all(shading == 0.f) ? normals.face : side * shading;
+  normals.face = dot(face, ray) <= 0.f ? face : -face;
+  normals.shading = all(shading == 0.f) ? normals.face : dot(mesh, normals.face) < 0.f ? -shading : shading;
   const float away = (max(-EARLIER, dot(ray, normals.shading) + 1e-4f) + EARLIER) / (1.f + EARLIER);
   normals.shading = normalize(normals.shading - away * ray);
   return normals;
 }
 
-// ---- The texture level and its sampler
+// ---- A texture, its sampler and its level
 
-// Of a texture's word in a material's record (MATERIAL_TEXTURE_NUMBER): which of the helper's MATERIAL_SAMPLERS static samplers
-// reads it, the game's own sampler's two address modes [NV: Remix keeps the game's sampler, rtx_scene_manager.cpp:2104-2126].
+// Of a texture's word in a material's record (MATERIAL_TEXTURE_NUMBER): which sampler of the helper's sampler heap reads it
+// (MATERIAL_SAMPLERS of them), the game's own sampler's two address modes [NV: Remix keeps the game's sampler,
+// rtx_scene_manager.cpp:2104-2126].
 uint MaterialSampler(uint texture_word) { return (texture_word >> MATERIAL_ADDRESS_SHIFT) & (MATERIAL_SAMPLERS - 1u); }
 
-float MaterialLog2(float x) { return log2(clamp(x, 1.175494351e-38f, 3.402823466e+38f)); }
+// Its number at a slice, D3D's rule: rounded, held to the array's last layer (each layer has a number of its own, one after the
+// other). 0: the game binds nothing; MATERIAL_TEXTURE_NUMBER: it does, but the card has no copy of it.
+uint MaterialTexture(uint texture_word, float slice) {
+  const uint number = texture_word & MATERIAL_TEXTURE_NUMBER;
+  if (number == 0u || number == MATERIAL_TEXTURE_NUMBER) return number;
+  return number + min(uint(round(max(slice, 0.f))), max(texture_word >> MATERIAL_LAYERS_SHIFT, 1u) - 1u);
+}
+
+// What a map reads where there is nothing to read. The game binds nothing (not `bound`): 0, as D3D reads it, but 1 for the
+// dissolve's pattern: grass drawn after its depth pre-pass binds none, the pre-pass has cut it. The card has no copy, or none yet:
+// what leaves the map's layer out. `stand_in`: the surface's colour as a hit without textures has it. [OURS: these are the roles
+// of the game's textures.]
+float4 MaterialMissing(uint map, bool bound, float3 stand_in) {
+  if (map == MATERIAL_MAP_DISSOLVE) return 1.f;
+  if (!bound) return 0.f;
+  switch (map) {
+    case MATERIAL_MAP_DIFFUSE:
+    case MATERIAL_MAP_BURNT:         return float4(stand_in, 1.f);
+    case MATERIAL_MAP_FAR_DIFFUSE:   return float4(sqrt(stand_in), 1.f);  // the grass squares it
+    case MATERIAL_MAP_NORMAL:
+    case MATERIAL_MAP_DECAL_NORMAL:
+    case MATERIAL_MAP_DECAL_NORMALS:
+    case MATERIAL_MAP_SNOW_NORMALS:
+    case MATERIAL_MAP_TREE_NORMALS:
+    case MATERIAL_MAP_WIND_0:
+    case MATERIAL_MAP_WIND_1:
+    case MATERIAL_MAP_MIDDLE_NORMAL: return float4(127.f, 127.f, 255.f, 127.f) * MATERIAL_CODE;  // straight up (MaterialMapNormal)
+    case MATERIAL_MAP_DIRT:          return float4(0.5f, 0.5f, 0.f, 0.f);
+    case MATERIAL_MAP_ALPHA_MASK:
+    case MATERIAL_MAP_DETAIL:
+    case MATERIAL_MAP_ALPHA:
+    case MATERIAL_MAP_DAMAGED:
+    case MATERIAL_MAP_MIDDLE_COLOUR:
+    case MATERIAL_MAP_NEAR_COLOUR:   return 1.f;
+    // (A texture blend's: as outside of its frame.)
+    default: return (map >= MATERIAL_MAP_BLEND_0 && map < MATERIAL_MAP_BLEND_0 + 8u) ? float4(1.f, 1.f, 1.f, 0.f) : 0.f;
+  }
+}
 
 // RTXPT's ray cones [NV: TexLODHelpers.hlsli:114-160]: the level a texture of 1 x 1 texel would be read at, for all textures of
 // the material. `width`: the cone's at the hit; `face`: the FLAT normal (the triangle is where the texels lie), with more detail

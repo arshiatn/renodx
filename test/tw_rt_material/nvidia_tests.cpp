@@ -5,8 +5,9 @@
 
 // rt_material.hlsli's NVIDIA forms beside NVIDIA's own functions, on the GPU (nvidia.hlsl; R-2386, the design's section 9).
 // C the material's conversion (Donut), and what the hybrid takes of it. L the texture level (RTXPT's ray cones and its limit),
-// read through rt_hit_textures.hlsli's table. S the rough shine (RTXPT's BxDF.hlsli): value, chance, directions, white furnace.
-// N which normal does what (RTXPT's ShadingData.hlsli). Every CONTROL must be caught.
+// read through rt_hit_textures.hlsli's table; of maps read at another UV than the first; and what a coarse level's thin alpha and
+// a normal map that is not there give. S the rough shine (RTXPT's BxDF.hlsli): value, chance, directions, white furnace.
+// N which normal does what (RTXPT's ShadingData.hlsli), and the side a mesh's normals lie on. Every CONTROL must be caught.
 // nvidia_tests.exe <repository> <the folder of dxcompiler.dll and dxil.dll> <RTXPT> <Donut's include folder>
 #include <algorithm>
 #include <array>
@@ -198,6 +199,27 @@ void CheckLevels(Runner* runner) {
   for (size_t control = 0; control < CONTROLS.size(); ++control) Check(caught[control] > BAR, std::format("L control, {}: {:.2f} levels off", CONTROLS[control], caught[control]));
 }
 
+void CheckScaledLevels(Runner* runner) {
+  const auto columns = Columns(runner->Run("ScaledLevel", LEVEL_CELLS, 1, 10), 10);
+  constexpr double BAR = 0.05;
+  double worst = 0;
+  double least = 1e9;  // of the control's four maps that are no plain UV
+  for (size_t k = 0; k < 5; ++k) worst = std::max(worst, columns[k].largest);
+  for (size_t k = 1; k < 5; ++k) least = std::min(least, columns[5 + k].largest);
+  Check(worst <= BAR, std::format("L4 the level of maps read at UV x 1, 4, 10, 50 and over the world: {:.4f} off RTXPT's at most", worst));
+  Check(least > BAR, std::format("L4 control, one level for all maps: {:.2f} to {:.2f} levels off", least, columns[8].largest));
+}
+
+void CheckGuards(Runner* runner) {
+  const auto numbers = runner->Run("Guards", 13, 1, 1);
+  constexpr float BAR = 0.25f + 1e-5f;
+  const float brightest = *std::max_element(numbers.begin(), numbers.begin() + 5);
+  const float darkest = *std::min_element(numbers.begin(), numbers.begin() + 5);
+  const float tilted = *std::max_element(numbers.begin() + 5, numbers.end());
+  Check(brightest <= BAR && darkest > 0, std::format("L6 a colour of one code over an alpha of one code, 5 kinds: {:.3f} to {:.3f} (the plain quotient is 1)", darkest, brightest));
+  Check(tilted <= 1e-6f, std::format("L6 a normal map that is not on the card: {:.1e} off straight up", tilted));
+}
+
 void CheckShine(Runner* runner) {
   const auto columns = Columns(runner->Run("Shine", ITEMS, ITEMS / 64, 4), 4);
   constexpr double BAR = 1e-4;
@@ -236,6 +258,12 @@ void CheckNormals(Runner* runner) {
   Check(columns[4].mean > 0, std::format("N control, rays that start along the shading normal: {:.1f} % on the wrong side", columns[4].mean * 100));
 }
 
+void CheckMeshNormals(Runner* runner) {
+  const auto columns = Columns(runner->Run("MeshNormals", ITEMS, ITEMS / 64, 2), 2);
+  Check(columns[0].largest <= 1e-4, std::format("N2 {} hits of meshes with normals on either side of their triangles: {:.1e} off RTXPT's", ITEMS, columns[0].largest));
+  Check(columns[1].largest > 1e-4, std::format("N2 control, the side by the winding alone: {:.2f} off", columns[1].largest));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -246,8 +274,11 @@ int main(int argc, char** argv) {
   Runner runner(&device, root + "\\test\\tw_rt_material\\nvidia.hlsl", {"-I", std::string(argv[3]) + "\\Rtxpt\\Shaders", "-I", argv[4]});
   CheckConversion(&runner);
   CheckLevels(&runner);
+  CheckScaledLevels(&runner);
+  CheckGuards(&runner);
   CheckShine(&runner);
   CheckNormals(&runner);
+  CheckMeshNormals(&runner);
   std::printf("%s: %d failed; %.1f s, peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, double(GetTickCount64() - start) / 1000.0, tw_test::PrivateGb(true));
   return failures == 0 ? 0 : 1;
 }
