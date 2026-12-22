@@ -5,7 +5,7 @@
 - New: **Dead Unit Detail Distance** (after Unit Detail Distance): how far dead soldiers keep their full model; 1 is the
   game's. Only units with a flat far model change. `test/tw_warhammer3_dead_units` runs it on the shipped game code.
 - Fixed: **PsychoV35's shadows** follow the game's at every map's tone mapping burn (Warhammer II's table, both games have the
-  same curve): at burn 0.02 - 0.2 dark greys were up to about twice as bright as the game's (`test/tw_psychov35` part 8).
+  same curve): at burn 0.02 - 0.2 greys of 1 - 15 nits were up to 1.5 x the game's, now within 5 % (`test/tw_psychov35` part 8).
 - Fixed: **below 100 % render scale with Gamma Correction off** the upscalers' passes decode and encode the picture at
   gamma 2.0, as it is (they used 2.2).
 - Fixed: a camera cut (minimap click, cutscene) resets the upscaler's history: no smear of the old picture.
