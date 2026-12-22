@@ -16,14 +16,16 @@
 //           it; nothing destroyed early, no place given twice or not at its alignment, no wrong barrier or copy; at the end every
 //           texture that is drawn has its newest bytes; memory short: at most one chunk of each kind an event goes unused.
 //   probes  no memory for a probe of kind 0 or 1 in any of 6 lists: none that is answered is awaited, the probing ends.
-//   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none made or let go of in the last 40.
+//   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none of them let go of without a
+//           texture ever in it, none made or let go of in the last 40.
 //   jitter  the same, and the game's use goes up and down by 512 KiB every five lists: no chunk made in the last 200.
 //   refused the PC gives no chunk or only small ones, the card is far from full: no chunk made, let go of or asked for in 200 lists.
 //   first   an opacity source and textures of lower ids want their finest mip in the same list, room for one: the source has it.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
+//   found   the random rows that showed a fault once.
 // table.exe [threads] [every so many of the rows] [from this row on; after 0 the rows alone] [only rows with this event]
 // table.exe random <threads> <rows> <first seed> [arms, else each seed its own]
-// table.exe row <number> | one <seed> [arms]: one row, list by list.
+// table.exe row <number> | one <seed> [arms] | <group> <number>: one row, list by list.
 #include "../no_dialogs.hpp"
 
 #include <array>
@@ -465,9 +467,9 @@ struct World {
           Broke("an answered probe is awaited");
         }
       }
-      // Those that Change begins. An update of more than one list has its second texture, or waits for the room for it, beside the
-      // 16: the game's write can not be refused.
-      if (std::ranges::count_if(manager->textures_, [&](const auto& texture) { return (texture.now.resource || texture.load.resource) && manager->Changing(texture) && !(texture.now.resource && texture.cut_value <= manager->completed_ && (!texture.load.resource || texture.load.first == texture.now.first)); })
+      // Those that Change begins. A texture's first bytes and an update that take more than one list have their new texture, or
+      // wait for the room for it, beside the 16: the game's write can not be refused.
+      if (std::ranges::count_if(manager->textures_, [&](const auto& texture) { return texture.now.resource && (texture.cut_value > manager->completed_ || (texture.load.resource && texture.load.first != texture.now.first)); })
           > 16) {
         Broke("more than 16 changes");
       }
@@ -499,7 +501,11 @@ struct World {
       }
       std::printf(";");
     }
-    for (const GameTexture* texture : {&textures.front(), &textures.back()}) {
+    for (uint32_t id = 1; id < hit::FIRST_ID && id < manager->textures_.size() && probing; ++id) {
+      std::printf(" probe %u%s%s;", id, manager->textures_[id].awaited ? " awaited" : "", (manager->probe_done_ & (1u << (id - 1))) != 0 ? " done" : "");
+    }
+    for (size_t index = 0; index < textures.size(); index += std::max<size_t>(textures.size() - 1, 1)) {
+      const GameTexture* texture = &textures[index];
       if (texture->id >= manager->textures_.size()) continue;
       const auto& held = manager->textures_[texture->id];
       std::printf(" %u: state %u wants %u holds %d%s%s;", texture->id, static_cast<uint32_t>(texture->state), texture->target, held.now.resource ? static_cast<int>(held.now.first) : -1,
@@ -540,6 +546,11 @@ struct World {
     for (const auto& pool : manager->pools_) {
       if (pool.waiting) Broke("one waits at the end");
       if (pool.asked) Broke("a chunk on its way at the end");
+      uint64_t free = 0;
+      for (const auto& one : pool.heaps) {
+        for (const auto& [unit, units] : one->free) free += (one->own ? 0 : units * Manager::UNIT);
+      }
+      if (free != pool.free_bytes) Broke("a kind's free bytes are not what its chunks have free");
     }
     if (std::ranges::any_of(manager->textures_, [](const auto& texture) { return texture.load.resource || texture.awaited; })) Broke("a change on its way at the end");
     if (card.destroyed_early != 0 || manager->test_freed_in_flight_ != 0) Broke("something destroyed early");
@@ -882,11 +893,12 @@ std::string Judge(uint32_t number, uint32_t process, bool trace) {
 // No memory for the probes' textures of kind 0 and 1, in every order over so many lists.
 constexpr uint32_t PROBE_LISTS = 6;
 constexpr uint32_t PROBE_ROWS = 3u << (2 * PROBE_LISTS);
-std::string Probes(uint32_t number, uint32_t process) {
+std::string Probes(uint32_t number, uint32_t process, bool trace) {
   World world(process, 40 * MIB);
   world.game_bytes = NO_MEMORY_LEFT;
   world.behind = 1 + (number % 3);
   world.probing = true;
+  world.trace = trace;
   for (uint32_t list = 0; list < PROBE_LISTS + 16; ++list) {
     world.card.no_place = (list < PROBE_LISTS ? ((number / 3) >> (2 * list)) & 3u : 0u);
     world.Step();
@@ -898,8 +910,9 @@ std::string Probes(uint32_t number, uint32_t process) {
 
 // Nothing happens but that the card is so full.
 constexpr uint32_t AHEAD_ROWS = 40 * 4 * 3;
-std::string Ahead(uint32_t number, uint32_t process) {
+std::string Ahead(uint32_t number, uint32_t process, bool trace) {
   World world(process, 40 * MIB);
+  world.trace = trace;
   world.heap_lists = 1 + (number % 3);
   world.Add({.width = 1024, .height = 1024, .mips = 11});
   world.Add({.width = 64, .height = 64, .mips = 1});
@@ -908,6 +921,7 @@ std::string Ahead(uint32_t number, uint32_t process) {
   for (uint32_t list = 0; list < 20; ++list) world.Step();
   world.card.others = (number / 3) * (256 * KIB);
   const uint32_t made = world.card.heaps_made;
+  const uint32_t unused = world.card.heaps_unused;
   uint32_t calm_made = 0;
   uint32_t calm_let_go = 0;
   for (uint32_t list = 0; list < 160; ++list) {
@@ -918,14 +932,16 @@ std::string Ahead(uint32_t number, uint32_t process) {
     world.Step();
   }
   if (world.card.heaps_made - made > 4) world.Broke("chunks made: " + std::to_string(world.card.heaps_made - made));
+  if (world.card.heaps_unused != unused) world.Broke("chunks made ahead and let go of at once: " + std::to_string(world.card.heaps_unused - unused));
   if (world.card.heaps_made != calm_made || world.manager->test_heaps_let_go_ != calm_let_go) world.Broke("chunks come or go in the last lists");
   world.Close();
   return world.broken;
 }
 
 // As Ahead, and the game's use goes up and down by a little around every place.
-std::string Jitter(uint32_t number, uint32_t process) {
+std::string Jitter(uint32_t number, uint32_t process, bool trace) {
   World world(process, 40 * MIB);
+  world.trace = trace;
   world.heap_lists = 1 + (number % 3);
   world.Add({.width = 1024, .height = 1024, .mips = 11});
   world.Add({.width = 64, .height = 64, .mips = 1});
@@ -947,8 +963,9 @@ std::string Jitter(uint32_t number, uint32_t process) {
 // The PC gives no whole chunk any more (its commit limit), though the card is far from full and less than half a chunk is free.
 constexpr std::array<uint64_t, 5> REFUSED_ABOVE = {200, 100, 40, 12, 5};  // MiB, of a chunk's 320
 constexpr uint32_t REFUSED_ROWS = 2 * REFUSED_ABOVE.size();
-std::string Refused(uint32_t number, uint32_t process) {
+std::string Refused(uint32_t number, uint32_t process, bool trace) {
   World world(process, 8192 * MIB);
+  world.trace = trace;
   world.Add({.width = 1024, .height = 1024, .mips = 11});
   world.Add({.width = 64, .height = 64, .mips = 1});
   for (uint32_t list = 0; list < 20; ++list) world.Step();
@@ -966,8 +983,9 @@ std::string Refused(uint32_t number, uint32_t process) {
 
 // The policy's order of two raises is the ids'; an opacity source is paid first.
 constexpr uint32_t FIRST_ROWS = 3 * 3 * 2 * 3;
-std::string First(uint32_t number, uint32_t process) {
+std::string First(uint32_t number, uint32_t process, bool trace) {
   World world(process, 40 * MIB);
+  world.trace = trace;
   world.heap_lists = 1 + (number % 3);
   world.behind = 1 + (number / 3 % 3);
   const uint32_t others = 1 + (number / 18);
@@ -1009,6 +1027,9 @@ std::string Random(uint32_t seed, uint32_t process, std::optional<uint32_t> arms
   const Played with_room = Play(row, process, true, false);
   return with_room.broken.empty() ? Play(row, process, false, trace).broken : "with room: " + with_room.broken;
 }
+
+// Seed and arms: a raise given up beside its texture's own cut (review 5, N1).
+constexpr std::array<std::pair<uint32_t, uint32_t>, 2> FOUND = {{{4462, FENCE_JUMPS}, {6773, FENCE_JUMPS}}};
 
 // `play` for every number below `count`; it names the row ("" : not one) and says what broke. The exit code.
 int RunAll(const char* name, uint32_t threads, uint32_t count, const std::function<std::string(uint32_t number, uint32_t process, std::string* row)>& play) {
@@ -1062,7 +1083,7 @@ int main(int count, char** arguments) {
     std::puts(broken.empty() ? "PASS" : broken.c_str());
     return broken.empty() ? 0 : 1;
   }
-  if (mode == "random") {
+  if (mode == "random" && count > 3) {
     const uint32_t seed = given(4, 0);
     const auto arms = given_arms(5);
     return RunAll("random", given(2, 4), given(3, 0), [&](uint32_t number, uint32_t process, std::string* row) {
@@ -1073,10 +1094,16 @@ int main(int count, char** arguments) {
   struct Group {
     const char* name;
     uint32_t rows;
-    std::function<std::string(uint32_t number, uint32_t process)> play;
+    std::function<std::string(uint32_t number, uint32_t process, bool trace)> play;
   };
   const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
-                             Group{"random", 6000, [](uint32_t number, uint32_t process) { return Random(number, process, std::nullopt, false); }}};
+                             Group{"random", 6000, [](uint32_t number, uint32_t process, bool trace) { return Random(number, process, std::nullopt, trace); }},
+                             Group{"found", FOUND.size(), [](uint32_t number, uint32_t process, bool trace) { return Random(FOUND[number].first, process, FOUND[number].second, trace); }}};
+  if (const auto group = std::ranges::find(groups, mode, &Group::name); group != groups.end()) {
+    const std::string broken = group->play(given(2, 0), 0x80000000u + (GetCurrentProcessId() * 16), true);
+    std::puts(broken.empty() ? "PASS" : broken.c_str());
+    return broken.empty() ? 0 : 1;
+  }
   const uint32_t every = given(2, 1);
   const uint32_t from = given(3, 0);
   const uint32_t event = given(4, EVENTS);
@@ -1092,6 +1119,6 @@ int main(int count, char** arguments) {
     const Group* group = groups.data();
     for (; number >= group->rows; ++group) number -= group->rows;
     *row = std::string(group->name) + " " + std::to_string(number);
-    return group->play(number, process);
+    return group->play(number, process, false);
   });
 }
