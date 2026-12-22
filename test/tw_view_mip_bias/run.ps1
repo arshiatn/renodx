@@ -1,7 +1,7 @@
 # talesofarise_dlss/constant_mirror.hpp's Texture LOD bias added to the game's MaterialTextureMipBias (tests.cpp, the graphics
-# card for the buffer's desc only, under a shared ticket of the GPU lock; -NoLock: the caller holds it). Built over this tree's talesofarise_dlss folder (must pass) and over -Control's (default the main
-# checkout's, from before the fix: must fail). x64 (Tales of Arise and Expeditions: Rome are 64-bit).
-param([string]$Control = 'D:\Dev\renodx\src\games\talesofarise_dlss', [string]$OutDir = '', [switch]$NoLock)
+# card for the buffer's desc only, under a shared ticket of the GPU lock; -NoLock: the caller holds it). Built over this tree's talesofarise_dlss folder (must pass) and over -Control's (default the commit's
+# before the fix, a6fa85669, out of git: must fail). x64 (Tales of Arise and Expeditions: Rome are 64-bit).
+param([string]$Control = '', [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -14,6 +14,15 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_view_mip_bias' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
+if ($Control -eq '') {
+  $before = Join-Path $testBuild 'before_fix'
+  New-Item -ItemType Directory -Force -Path $before | Out-Null
+  & git -C $repairRoot archive -o (Join-Path $testBuild 'before_fix.tar') 'a6fa85669^' src/games/talesofarise_dlss src/utils
+  if ($LASTEXITCODE -ne 0) { throw 'No a6fa85669^ in this repository: pass -Control' }
+  & "$env:SystemRoot\System32\tar.exe" -xf (Join-Path $testBuild 'before_fix.tar') -C $before
+  if ($LASTEXITCODE -ne 0) { throw 'The control folder was not unpacked' }
+  $Control = Join-Path $before 'src\games\talesofarise_dlss'
+}
 foreach ($build in @(@('view_mip_bias', (Join-Path $repairRoot 'src\games\talesofarise_dlss')), @('view_mip_bias_control', $Control))) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $build[1] /I "$external\reshade" /I "$external\reshade\include" "$testRoot\tests.cpp" "/Fe:$($build[0]).exe" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib dxgi.lib
   if ($LASTEXITCODE -ne 0) { throw "View mip bias test compile failed ($($build[0]))" }

@@ -17,7 +17,7 @@ $includes = @($Include, $repairRoot, "$repairRoot\external\reshade", "$repairRoo
   Where-Object { $_ } | ForEach-Object { '/I'; $_ }
 $ErrorActionPreference = 'Continue'
 foreach ($name in 'd3d11_tests', 'cpu_readable_tests') {
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32_LEAN_AND_MEAN -Wno-deprecated-declarations `
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /DWIN32_LEAN_AND_MEAN -Wno-deprecated-declarations `
       @includes (Join-Path $PSScriptRoot "$name.cpp") "/Fe:$name.exe" /link d3d11.lib d3d12.lib d3dcompiler.lib dxgi.lib version.lib 2>&1 | ForEach-Object { "$_" }
   if ($LASTEXITCODE -ne 0) { throw "$name compile failed" }
 }
