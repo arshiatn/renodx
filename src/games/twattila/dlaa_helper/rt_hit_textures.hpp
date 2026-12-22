@@ -1251,9 +1251,11 @@ class HitTextures {
   // samples of its own would run it twice on the same ones]. Remix counts the larger of a texture's old and new size and may
   // pass its budget; here both are counted, by their own bytes, and it is not passed (W2, check M2). At most MAX_LOADS on their
   // way at once, the cuts among them until their larger textures are gone. A texture that waits for a heap is one of them, with
-  // its bytes, so that nothing that begins after it keeps it out of the heap made for it.
+  // its bytes, so that nothing that begins after it keeps it out of the heap made for it. One whose first bytes found no room
+  // is none: it has nothing yet, and up to 32 of them a list would hold up the cuts that give memory back.
   void Change() {
-    auto changes = static_cast<uint32_t>(std::ranges::count_if(textures_, [this](const Texture& texture) { return Changing(texture); }));
+    auto changes = static_cast<uint32_t>(
+        std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
     for (const Pool& pool : pools_) changes += (pool.waiting && !Changing(textures_[pool.waiting->id])) ? 1u : 0u;
     raises_.clear();
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
