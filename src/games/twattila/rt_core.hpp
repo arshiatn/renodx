@@ -57,6 +57,7 @@
 #include "./frame_trace.hpp"
 #include "./light_stacks.hpp"
 #include "./nvapi.hpp"
+#include "./pixel_coverage.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
 
@@ -102,6 +103,7 @@ struct Settings {
   bool sun_shadows = false;
   bool ambient_occlusion = false;
   float ambient_range = 2.f;  // metres
+  bool ambient_nrd_range = false;  // NRD's AO reaches as NVIDIA's (dlaa_bridge.h RT_SCENE_AO_NRD_RANGE), not `ambient_range`
   uint32_t ambient_rays = 2;
   bool ambient_quarter = false;  // a quarter of the rays (one pixel of each 2 x 2 traced a frame, in turn)
   // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
@@ -175,9 +177,10 @@ struct Settings {
   bool fast_leaves = false;
   float grass_shadow_range = 0.f;
   float grass_range = 0.f;
-  // Grass Shadow Fix (Experimental, on; off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER): under NRD the grass's soft shadow edge
-  // from the first blade the sun's ray meets, not the nearest one (a second search through the grass).
-  bool grass_shadow_fix = true;
+  // Grass Shadow Fix (Experimental, off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER, the nearest blade, NVIDIA's one nearest hit a
+  // ray [NV: NRD-Sample TraceOpaque.cs.hlsl:677-692]): on, NRD's soft shadow edge in grass from the first blade the sun's
+  // ray meets.
+  bool grass_shadow_fix = false;
   // Units Ray Tracing Range (Experimental; older helpers ignore it): units farther than these metres are out of the scene
   // (0: all in).
   float units_range = 0.f;
@@ -387,9 +390,6 @@ struct SmokeVertexShader {
   bool behaviours_at_cb3 = false;
 };
 
-// SceneShader::uv_scale_slot: none.
-constexpr UINT NO_UV_SCALE = UINT_MAX;
-
 struct SceneShader {
   uint32_t hash = 0;
   std::span<const uint8_t> capture_shader;
@@ -462,11 +462,14 @@ struct SceneShader {
   bool indirect = false;  // its indirect draws too (the game's GPU-culled grass): CaptureIndirect
   const char* uv_semantic = nullptr;
   UINT uv_semantic_index = 0;
-  // A mask read at the UV times a material register (SceneCoverage with Host::mask_uv_scales): that register's pixel shader
-  // constant buffer slot (NO_UV_SCALE: none), the register and its components for u and v (u's, v's << 2).
-  UINT uv_scale_slot = NO_UV_SCALE;
-  UINT uv_scale_register = 0;
-  UINT uv_scale_components = 0;
+  // The mask's UV as the pixel shader makes it of `uv_semantic`'s (SceneCoverage with Host::mask_uv_scales; null: as it comes), that
+  // UV's first component there, and the mask's channel.
+  const MaskTransform* mask_transform = nullptr;
+  UINT uv_component = 0;
+  UINT mask_channel = 3;
+  // Its material's own cut-off (SceneCoverage; a table or a constant known on the CPU: LimitAt): the atlas holds the mask moved so that
+  // it lies at the helper's 0.5. With it no alpha_cutoff. Null: alpha_cutoff, or 0.5. It must live as long as the draw.
+  const MaskLimit* mask_limit = nullptr;
   UINT mask_slot = 0;
   std::span<const PixelMask> pixel_masks;
   std::span<const uint8_t> tessellated_keep;
@@ -535,12 +538,12 @@ struct Host {
   UINT camera_slot = 0;
   bool (*capture_camera)(ID3D11DeviceContext* native, Camera* camera) = nullptr;
   bool (*scene_draw)(ID3D11DeviceContext* native, SceneShader* shader) = nullptr;
-  // The alpha test's cut-off of the masked draws SceneCoverage finds (their SceneShader::alpha_cutoff, the bridge's
-  // rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
+  // The alpha test's cut-off of the masked draws SceneCoverage finds whose own it can't tell (no SceneShader::mask_limit: their
+  // SceneShader::alpha_cutoff, the bridge's rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
   float leaf_cutoff = 0.f;
-  // SceneCoverage also takes masks read at the UV times a material register (Tales' masked prepass): the register copied at
-  // each draw, its UVs scaled in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such draws
-  // stay out of the scene, as before.
+  // SceneCoverage also takes masks read at the UV scaled, turned or moved (MaskTransform; Tales' masked prepass): its constants
+  // copied at each draw, the UVs made in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such
+  // draws stay out of the scene.
   bool mask_uv_scales = false;
   // Whether a vertex shader's code has bone inputs (null: BLENDINDICES in its input signature).
   bool (*skinned_code)(std::span<const uint8_t> code) = nullptr;
@@ -639,7 +642,7 @@ constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
 constexpr UINT WORLD_TEXELS = 8u << 20;
 constexpr UINT WORLD_BASE = MAX_VERTICES - WORLD_TEXELS;
 constexpr UINT MAX_TREE_VERTICES = 3u << 20;
-// Host::mask_uv_scales: a frame's scaled masks at most (past them, such draws stay out of that frame's scene).
+// Host::mask_uv_scales: a frame's masks at a moved UV at most (past them, such draws stay out of that frame's scene).
 constexpr UINT MAX_UV_SCALES = 16384;
 // As the helper's: meshes unseen this long are released there, and forgotten here.
 constexpr uint64_t RELEASE_FRAMES = 3600;
@@ -787,7 +790,8 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> indirect_probe;  // the indirect draws' numbers of an earlier frame (CaptureIndirect)
   ComPtr<ID3D11Buffer> indirect_probe_source;  // and the game's buffer they are copied from (let go with the scene: ForgetScene)
   ComPtr<ID3D11ShaderResourceView> captured_uv_srv;
-  // Host::mask_uv_scales: the frame's scaled masks (Runtime::uv_scales) and each one's material register, for rt_vertices.
+  // Host::mask_uv_scales: the frame's masks at a moved UV (Runtime::uv_scales) and each one's MaskTransform::MAX_REGISTERS constants,
+  // for rt_vertices.
   ComPtr<ID3D11Buffer> uv_scale_ranges;
   ComPtr<ID3D11ShaderResourceView> uv_scale_ranges_srv;
   ComPtr<ID3D11Buffer> uv_scales;
@@ -804,6 +808,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> sun_shader;
   ComPtr<ID3D11ComputeShader> occlusion_shader;
   ComPtr<ID3D11ComputeShader> atlas_shader;
+  ComPtr<ID3D11Buffer> atlas_limit;  // a mask's cut-off for rt_atlas (AtlasLimit, then its constants)
+  ComPtr<ID3D11ShaderResourceView> atlas_limit_srv;
   ComPtr<ID3D11SamplerState> linear_wrap;
   ComPtr<ID3D11VertexShader> fullscreen_shader;
   ComPtr<ID3D11PixelShader> ambient_shader;
@@ -824,6 +830,7 @@ struct DeviceObjects {
   // The sun's occlusion for the patched sun shaders (the display's size).
   ComPtr<ID3D11Texture2D> occlusion;
   ComPtr<ID3D11ShaderResourceView> occlusion_srv;
+  frame_history::Target resolved_bounce;  // NRD's SH mode's Light Bounce: a value each render pixel (ResolvedBounce)
   ComPtr<ID3D11UnorderedAccessView> occlusion_uav;
   // Tracing at the sun draws: their AO with the traced ambient visibility in its place (the display's size, RGBA16F).
   ComPtr<ID3D11ComputeShader> combine_shader;
@@ -1092,6 +1099,23 @@ struct PositionConstants {
 // of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
 constexpr uint64_t UNIFIED_READY_MS = 120000;
 
+// MaskSteps as rt_steps.hlsli reads them: each its operation, left step << 8, right step << 16, then a number's bits.
+using PackedSteps = std::array<std::array<uint32_t, 2>, MaskSteps::MAX_STEPS>;
+inline PackedSteps PackSteps(const MaskSteps& from) {
+  PackedSteps packed = {};
+  for (size_t index = 0; index < from.steps.size(); ++index) {
+    const MaskSteps::Step& step = from.steps[index];
+    packed[index] = {static_cast<uint32_t>(step.operation) | (uint32_t{step.left} << 8) | (uint32_t{step.right} << 16), step.number};
+  }
+  return packed;
+}
+
+// rt_atlas' `limit`: a MaskLimit's steps, factor and offset; its constants behind.
+struct AtlasLimit {
+  std::array<uint32_t, 4> counts = {};
+  PackedSteps steps = {};
+};
+
 struct Runtime {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
@@ -1120,9 +1144,21 @@ struct Runtime {
   std::vector<dlaa_bridge::RtCapture> captures;
   // Flat: its clear keeps its room, so a frame's inserts allocate nothing once a frame as large was seen.
   gtl::flat_hash_set<uint64_t> captured_keys;
-  // Host::mask_uv_scales: this frame's scaled masks by first captured vertex (first vertex, vertices, the register's components for
-  // u and v), their registers in DeviceObjects::uv_scales in this order.
-  std::vector<std::array<uint32_t, 4>> uv_scales;
+  // Host::mask_uv_scales: this frame's masks at a moved UV by first captured vertex, as rt_vertices reads them (their constants in
+  // DeviceObjects::uv_scales in this order).
+  struct UvScale {
+    uint32_t first_vertex = 0;
+    uint32_t vertices = 0;
+    std::array<uint32_t, 2> matrix = {};  // MaskTransform::matrix, 8 bits each: u' and v'
+    PackedSteps steps = {};
+    UvScale() = default;
+    UvScale(const MaskTransform& transform, uint32_t first_vertex, uint32_t vertices)
+        : first_vertex(first_vertex), vertices(vertices), steps(PackSteps(transform)) {
+      for (size_t entry = 0; entry < transform.matrix.size(); ++entry) matrix[entry / 3] |= uint32_t{transform.matrix[entry]} << (8 * (entry % 3));
+      matrix[0] |= static_cast<uint32_t>(transform.steps.size()) << 24;
+    }
+  };
+  std::vector<UvScale> uv_scales;
   std::array<float, 16> main_view_projection = {};  // from this frame's main-view captures, for the cascades' (they come later)
   uint64_t main_view_frame = 0;
   // The last frame a scene draw reached Capture or MarkDrawn (main_view_frame only moves with a main-view capture: a known
@@ -1371,6 +1407,8 @@ struct Runtime {
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
+  bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
+  bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
   // The Light Bounce's calls (its caller's resolves) since the last that gave it the paths' sky (traced with
   // RT_PATH_AMBIENT, or kept); none (UINT64_MAX) while the caller's history holds no sky (made again: TraceLightBounce
   // `held`). Calls, not presents: the history only moves at a resolve.
@@ -1409,9 +1447,9 @@ struct Runtime {
   std::array<float, 3> traced_position = {};          // its camera's place
   bool camera_moving = false;                         // it moved at the last trace: every placed mesh is placed every frame
   int logged_bounce = 0;  // the ray-traced Light Bounce's last state, as logged: 0 screen-space, 1 kept, 2 traced
-  // The atlas's textures (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
+  // The atlas's textures by AtlasKey (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
   // slices and the frame each was last used.
-  std::unordered_map<ID3D11Resource*, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
+  std::unordered_map<uint64_t, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
   // The diffuse maps of the meshes the game's shadow pass alpha-tests: each carries this number (CUT_OUT_TEXTURE), so the
   // note goes with its texture (kept by address here, another texture made there was cut out by mistake); how many do.
   uint32_t cut_out_scene = 1;
@@ -1433,6 +1471,9 @@ struct Runtime {
 };
 
 static Runtime runtime;
+// Whether the Light Bounce's passes show ResolvedBounce (rt_scene.hpp Install, Attila 64 alone): RT_SCENE_BOUNCE_SH is asked
+// only for them.
+static bool resolved_bounce_shown = false;
 // The addon's (Install), kept while installed.
 static std::span<const SceneShader> scene_shaders;
 static std::span<const uint32_t> cut_out_pixel_shaders;  // sorted
@@ -1451,23 +1492,7 @@ static std::unordered_map<uint32_t, std::vector<uint8_t>> game_code;
 static std::span<const SmokeVertexShader> smoke_vertex_shaders;
 static std::span<const SmokePixelShader> smoke_pixel_shaders;
 static std::unordered_map<uint32_t, bool> skinned_code;
-// A scene draw's pixel shader (host.scene_draw: SceneCoverage): solid (none, or its discards dither only), alpha-tested
-// against its t0 at the input `uv_semantic` (xy: an opacity mask), or left out (t0 read otherwise: a tiled or computed
-// mask); by the native shader (ReShade's pipeline handle; runtime.mutex).
-enum class Coverage : uint8_t {
-  SOLID,
-  MASKED,
-  LEFT_OUT,
-};
-struct PixelCoverage {
-  Coverage coverage = Coverage::SOLID;
-  std::string uv_semantic;
-  UINT uv_index = 0;
-  // MASKED at the UV times a constant buffer register (SceneShader::uv_scale_slot's).
-  UINT uv_scale_slot = NO_UV_SCALE;
-  UINT uv_scale_register = 0;
-  UINT uv_scale_components = 0;
-};
+// Each pixel shader's coverage (pixel_coverage.hpp), by the native shader (ReShade's pipeline handle), for SceneCoverage.
 // Its own lock, never runtime.mutex: destroy_pipeline (OnDestroyPipeline) also fires inside the D3D11 calls CaptureDraw
 // makes under runtime.mutex (D3D11 deletes a released shader at a later draw), and a second lock of runtime.mutex on that
 // thread threw (Expeditions' first rays, 2026-11-15).
@@ -1641,6 +1666,15 @@ inline bool NrdAsked(const Settings& settings) {
 // SceneRenderer.cpp:890-898: without RR its REBLUR; ours not yet, R-2412.] Under the lock.
 inline bool UnifiedAsked() {
   return runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;
+}
+
+// Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
+// Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
+// for the AO, the sun and the path-traced Light Bounce's SH mode.
+inline bool TraceTakesGuides(const Settings& settings, bool nrd) {
+  return (settings.ambient_occlusion && settings.ambient_half)
+         || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && settings.path_tracing)));
 }
 
 // A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
@@ -1969,17 +2003,27 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && created(device->CreateDepthStencilState(&depth_desc, objects.no_depth.GetAddressOf()), "the depth state")
          && created(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()), "the passes' constants")
          && created(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()), "the sun's constants");
+  if (made) {
+    // Without it masks keep the game's one cut-off.
+    const D3D11_BUFFER_DESC limit_desc = {.ByteWidth = sizeof(AtlasLimit) + (MaskSteps::MAX_REGISTERS * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    D3D11_SHADER_RESOURCE_VIEW_DESC limit_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    limit_view.Buffer.NumElements = limit_desc.ByteWidth / 16;
+    if (SUCCEEDED(device->CreateBuffer(&limit_desc, nullptr, objects.atlas_limit.GetAddressOf()))) {
+      device->CreateShaderResourceView(objects.atlas_limit.Get(), &limit_view, objects.atlas_limit_srv.GetAddressOf());
+    }
+  }
   if (made && host.mask_uv_scales) {
-    const D3D11_BUFFER_DESC uv_scales_desc = {.ByteWidth = MAX_UV_SCALES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_BUFFER_DESC ranges_desc = {.ByteWidth = MAX_UV_SCALES * sizeof(Runtime::UvScale), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     D3D11_SHADER_RESOURCE_VIEW_DESC ranges_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-    ranges_view.Buffer.NumElements = MAX_UV_SCALES;
-    D3D11_SHADER_RESOURCE_VIEW_DESC registers_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-    registers_view.Buffer.NumElements = MAX_UV_SCALES;
-    if (FAILED(device->CreateBuffer(&uv_scales_desc, nullptr, objects.uv_scale_ranges.GetAddressOf()))
+    ranges_view.Buffer.NumElements = MAX_UV_SCALES * (sizeof(Runtime::UvScale) / 16);
+    D3D11_SHADER_RESOURCE_VIEW_DESC registers_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    registers_view.Buffer.NumElements = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS;
+    if (FAILED(device->CreateBuffer(&ranges_desc, nullptr, objects.uv_scale_ranges.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(objects.uv_scale_ranges.Get(), &ranges_view, objects.uv_scale_ranges_srv.GetAddressOf()))
-        || FAILED(device->CreateBuffer(&uv_scales_desc, nullptr, objects.uv_scales.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&registers_desc, nullptr, objects.uv_scales.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(objects.uv_scales.Get(), &registers_view, objects.uv_scales_srv.GetAddressOf()))) {
-      objects.uv_scales.Reset();  // the scaled masks then stay out of the scene
+      objects.uv_scales.Reset();  // the masks at a moved UV then stay out of the scene
     }
   }
   if (std::ranges::any_of(scene_shaders, &SceneShader::tessellated)) {
@@ -2063,9 +2107,40 @@ inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, s
   native->Dispatch(groups_x, groups_y, 1);
 }
 
-// The atlas slice holding the opacity mask `texture` (copied into a free slice when new; the least recently used one
-// unused for RELEASE_FRAMES reused); false: none free, or no atlas.
-inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, uint32_t* slice) {
+// Runtime::atlas_slices' key: the texture's address, the mask's channel in the bits its alignment leaves free, its cut-off in an
+// address' free upper bits: a texture two materials cut elsewhere has two slices.
+// [OURS: by the test's code, not by its constants' values, which only the GPU knows: a texture and a shader make a material.]
+inline uint64_t AtlasKey(ID3D11Resource* texture, UINT channel, const MaskLimit* limit = nullptr) {
+  uint64_t key = reinterpret_cast<uintptr_t>(texture) | channel;
+  if (limit != nullptr) {
+    const PackedSteps steps = PackSteps(*limit);
+    uint32_t hash = renodx::utils::hash::ComputeCRC32(reinterpret_cast<const uint8_t*>(steps.data()), sizeof(steps));
+    for (const MaskSteps::Register& constant : limit->registers) hash = (hash * 31) + (constant.slot << 16) + constant.index;
+    key ^= uint64_t{(hash ^ (hash >> 16)) & 0xFFFF} << 48;
+  }
+  return key;
+}
+
+// A constant buffer register the game's pixel shader has bound (16 bytes of `buffer`); false: none there.
+inline bool BoundConstant(ID3D11DeviceContext* native, uint32_t hash, const MaskSteps::Register& constant, ComPtr<ID3D11Buffer>* buffer, D3D11_BOX* bytes) {
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  if (auto* context1 = Context1(native, hash); context1 != nullptr) {
+    context1->PSGetConstantBuffers1(constant.slot, 1, buffer->ReleaseAndGetAddressOf(), &first_constant, &constant_count);
+  } else {
+    native->PSGetConstantBuffers(constant.slot, 1, buffer->ReleaseAndGetAddressOf());
+  }
+  if (!*buffer) return false;
+  D3D11_BUFFER_DESC desc = {};
+  (*buffer)->GetDesc(&desc);
+  const UINT at = (first_constant + constant.index) * 16;
+  *bytes = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
+  return at + 16 <= desc.ByteWidth;
+}
+
+// The atlas slice holding the opacity mask, `channel` of `texture` (copied into a free slice when new; the least recently used
+// one unused for RELEASE_FRAMES reused); false: none free, or no atlas.
+inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, const SceneShader& shader, uint32_t* slice) {
   auto& objects = runtime.objects;
   auto& atlas = dlaa_bridge::bridge.rt_atlas;
   if (!atlas.uav) return false;
@@ -2078,7 +2153,8 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   }
   ComPtr<ID3D11Resource> resource;
   texture->GetResource(resource.GetAddressOf());
-  if (const auto found = runtime.atlas_slices.find(resource.Get()); found != runtime.atlas_slices.end()) {
+  const uint64_t key = AtlasKey(resource.Get(), shader.mask_channel, shader.mask_limit);
+  if (const auto found = runtime.atlas_slices.find(key); found != runtime.atlas_slices.end()) {
     *slice = found->second.second;
     runtime.slice_used[*slice] = runtime.frame;
     return true;
@@ -2091,7 +2167,7 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   }
   *slice = runtime.free_slices.back();
   runtime.free_slices.pop_back();
-  runtime.atlas_slices.emplace(resource.Get(), std::pair{resource, *slice});
+  runtime.atlas_slices.emplace(key, std::pair{resource, *slice});
   runtime.slice_used[*slice] = runtime.frame;
   float mip = 0.f;
   if (ComPtr<ID3D11Texture2D> texture2d; SUCCEEDED(resource.As(&texture2d))) {
@@ -2103,8 +2179,26 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   ComPtr<ID3D11SamplerState> game_sampler;
   native->CSGetSamplers(0, 1, game_sampler.GetAddressOf());
   native->CSSetSamplers(0, 1, objects.linear_wrap.GetAddressOf());
-  const std::array<uint32_t, 4> copy = {*slice, std::bit_cast<uint32_t>(mip), dlaa_bridge::RT_ATLAS_SIZE, 0};
-  Dispatch(native, objects.atlas_shader.Get(), {texture, nullptr}, {atlas.uav.Get(), nullptr}, copy.data(), sizeof(copy),
+  bool limited = shader.mask_limit != nullptr && objects.atlas_limit_srv;
+  if (limited) {
+    const AtlasLimit limit = {
+        .counts = {static_cast<uint32_t>(shader.mask_limit->steps.size()), shader.mask_limit->factor, shader.mask_limit->offset, 0u},
+        .steps = PackSteps(*shader.mask_limit),
+    };
+    const D3D11_BOX steps = {.left = 0, .top = 0, .front = 0, .right = sizeof(limit), .bottom = 1, .back = 1};
+    native->UpdateSubresource(objects.atlas_limit.Get(), 0, &steps, &limit, 0, 0);
+    for (size_t index = 0; index < shader.mask_limit->registers.size() && limited; ++index) {
+      ComPtr<ID3D11Buffer> buffer;
+      D3D11_BOX bytes = {};
+      limited = BoundConstant(native, shader.hash, shader.mask_limit->registers[index], &buffer, &bytes);
+      if (limited) {
+        native->CopySubresourceRegion(objects.atlas_limit.Get(), 0, static_cast<UINT>(sizeof(limit) + (index * 16)), 0, 0, buffer.Get(), 0, &bytes);
+      }
+    }
+  }
+  constexpr uint32_t HAS_LIMIT = 4;  // rt_atlas' `channel`
+  const std::array<uint32_t, 4> copy = {*slice, std::bit_cast<uint32_t>(mip), dlaa_bridge::RT_ATLAS_SIZE, shader.mask_channel | (limited ? HAS_LIMIT : 0u)};
+  Dispatch(native, objects.atlas_shader.Get(), {texture, limited ? objects.atlas_limit_srv.Get() : nullptr}, {atlas.uav.Get(), nullptr}, copy.data(), sizeof(copy),
            dlaa_bridge::RT_ATLAS_SIZE / 8, dlaa_bridge::RT_ATLAS_SIZE / 8);
   native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
   return true;
@@ -2847,7 +2941,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       // A leaf's slice stays in use while it is drawn.
       if (kept_mask != nullptr) {
-        if (const auto found = runtime.atlas_slices.find(read_mask_resource()); found != runtime.atlas_slices.end()) {
+        if (const auto found = runtime.atlas_slices.find(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)); found != runtime.atlas_slices.end()) {
           runtime.slice_used[found->second.second] = runtime.frame;
         }
       }
@@ -3089,8 +3183,8 @@ void Capture(Context& command, const SceneShader& shader) {
   // in use is never reused; without one they leave the scene).
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
     if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
-        || (!runtime.atlas_slices.contains(read_mask_resource()) && runtime.atlas_slices.size() >= dlaa_bridge::RT_ATLAS_SLICES / 4 * 3)
-        || !AtlasSlice(native, mask.Get(), &slice)) {
+        || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)) && runtime.atlas_slices.size() >= dlaa_bridge::RT_ATLAS_SLICES / 4 * 3)
+        || !AtlasSlice(native, mask.Get(), shader, &slice)) {
       cut_out = false;
       foliage = false;
       mask.Reset();
@@ -3199,34 +3293,31 @@ void Capture(Context& command, const SceneShader& shader) {
   // (clip-space games take that path already).
   const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed);
   const bool clip_uv = clip_space && foliage && shader.uv_semantic != nullptr;
-  // SceneShader::uv_scale_slot: its material register (16 bytes of the bound buffer) copied beside its vertices for rt_vertices.
-  // Out of this frame's scene when that register isn't bound or the frame's room is full.
-  ComPtr<ID3D11Buffer> material;
-  D3D11_BOX material_register = {};
-  if (clip_uv && shader.uv_scale_slot != NO_UV_SCALE) {
-    UINT first_constant = 0;
-    UINT constant_count = 0;
-    if (auto* context1 = Context1(native, shader.hash); context1 != nullptr) {
-      context1->PSGetConstantBuffers1(shader.uv_scale_slot, 1, material.GetAddressOf(), &first_constant, &constant_count);
-    } else {
-      native->PSGetConstantBuffers(shader.uv_scale_slot, 1, material.GetAddressOf());
+  // SceneShader::mask_transform: its constants (16 bytes of a bound buffer each) copied beside its vertices for
+  // rt_vertices. Out of this frame's scene when one isn't bound or the frame's room is full.
+  struct MaterialRegister {
+    ComPtr<ID3D11Buffer> buffer;
+    D3D11_BOX bytes = {};
+  };
+  std::array<MaterialRegister, MaskTransform::MAX_REGISTERS> material_registers;
+  const bool uv_scaled = clip_uv && shader.mask_transform != nullptr;
+  if (uv_scaled) {
+    if (!objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
+    const std::vector<MaskTransform::Register>& asked = shader.mask_transform->registers;
+    for (size_t index = 0; index < asked.size(); ++index) {
+      if (!BoundConstant(native, shader.hash, asked[index], &material_registers[index].buffer, &material_registers[index].bytes)) return;
     }
-    D3D11_BUFFER_DESC material_desc = {};
-    if (material) material->GetDesc(&material_desc);
-    const UINT at = (first_constant + shader.uv_scale_register) * 16;
-    if (!material || at + 16 > material_desc.ByteWidth || !objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
-    material_register = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
   }
   const size_t index = ((placed || !clip_space) ? listed_index : 0u);
   if ((placed && index >= objects.rows_shaders.size()) || (!clip_space && index >= objects.capture_shaders.size())) return;
   // Leaves wait for a slice of the atlas (none: not in the scene this frame).
-  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), &slice))) {
+  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     if (dynamic) {
       count_scene(MISSING_MASK);
     }
     return;
   }
-  if (sway && (!mask || !AtlasSlice(native, mask.Get(), &slice))) {
+  if (sway && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     sway = false;
     sway_answer = MISSING_MASK;
   }
@@ -3328,12 +3419,15 @@ void Capture(Context& command, const SceneShader& shader) {
     const uint32_t streamed_shader =
         shader.tessellated ? renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::domain_shader, &command.bound_state_cache)
                            : shader.hash;
-    const auto [made, first] = (clip_uv ? objects.game_uv_outputs : objects.game_outputs).try_emplace(streamed_shader);
+    // One vertex shader serves pixel shaders that read their masks at different outputs: a stream output for each.
+    const uint32_t streamed = streamed_shader ^ (clip_uv ? ((shader.uv_semantic_index * 4) + shader.uv_component) * 0x9E3779B1u : 0u);
+    const auto [made, first] = (clip_uv ? objects.game_uv_outputs : objects.game_outputs).try_emplace(streamed);
     if (first) {
       const auto code = game_code.find(streamed_shader);
       const std::array<D3D11_SO_DECLARATION_ENTRY, 2> entries = {{
           {.SemanticName = "SV_POSITION", .SemanticIndex = 0, .ComponentCount = 4},
-          {.SemanticName = shader.uv_semantic, .SemanticIndex = shader.uv_semantic_index, .ComponentCount = 2, .OutputSlot = 1},
+          {.SemanticName = shader.uv_semantic, .SemanticIndex = shader.uv_semantic_index, .StartComponent = static_cast<BYTE>(shader.uv_component),
+           .ComponentCount = 2, .OutputSlot = 1},
       }};
       constexpr std::array<UINT, 2> STRIDES = {16, 8};
       const UINT outputs = clip_uv ? 2 : 1;
@@ -3838,10 +3932,13 @@ void Capture(Context& command, const SceneShader& shader) {
   if (traced && cascade_draw) {
     Count(CENSUS_SUN_KEPT);
   }
-  if (material) {
-    native->CopySubresourceRegion(objects.uv_scales.Get(), 0, static_cast<UINT>(runtime.uv_scales.size()) * 16, 0, 0, material.Get(), 0,
-                                  &material_register);
-    runtime.uv_scales.push_back({next_vertex, texels, shader.uv_scale_components & 3u, shader.uv_scale_components >> 2});
+  if (uv_scaled) {
+    for (size_t index = 0; index < shader.mask_transform->registers.size(); ++index) {
+      const auto& [buffer, bytes] = material_registers[index];
+      const auto to = static_cast<UINT>(((runtime.uv_scales.size() * MaskTransform::MAX_REGISTERS) + index) * 16);
+      native->CopySubresourceRegion(objects.uv_scales.Get(), 0, to, 0, 0, buffer.Get(), 0, &bytes);
+    }
+    runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);
   }
   next_vertex += texels + row_texels;
   if (dynamic) {
@@ -4343,10 +4440,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
           .world_part = {WORLD_BASE, static_cast<uint32_t>(runtime.uv_scales.size()), 0, 0},
       };
       const UINT vertex_groups = (runtime.captured_vertices + 255) / 256;
-      // Host::mask_uv_scales: the frame's scaled masks at t2 / t3 (the game's views there put back).
+      // Host::mask_uv_scales: the frame's masks at a moved UV at t2 / t3 (the game's views there put back).
       BoundSlots<ID3D11ShaderResourceView, 2> game_views;
       if (!runtime.uv_scales.empty()) {
-        const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size()) * 16, .bottom = 1, .back = 1};
+        const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size() * sizeof(Runtime::UvScale)), .bottom = 1, .back = 1};
         native->UpdateSubresource(objects.uv_scale_ranges.Get(), 0, &ranges, runtime.uv_scales.data(), 0, 0);
         native->CSGetShaderResources(2, 2, game_views.data());
         const std::array<ID3D11ShaderResourceView*, 2> scale_views = {objects.uv_scale_ranges_srv.Get(), objects.uv_scales_srv.Get()};
@@ -4580,15 +4677,21 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     seen.traced_frame = runtime.frame;
     seen.traced_instances = seen.instances;
   }
-  // Half Resolution (NVIDIA)'s normal is the G-buffer's [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66]: this frame's guides before
-  // the request, at every anti-aliasing method (d_r1994 4.2 step 0).
-  if (runtime.settings.ambient_occlusion && runtime.settings.ambient_half && host.trace_guides != nullptr && depth != nullptr) {
+  // This frame's guides before the request, at every anti-aliasing method (d_r1994 4.2 step 0).
+  const bool nrd = NrdAsked(runtime.settings);
+  if (TraceTakesGuides(runtime.settings, nrd) && host.trace_guides != nullptr && depth != nullptr) {
     host.trace_guides(native, depth);
   }
   if (runtime.settings.torch_di && depth != nullptr) {
     depth->GetResource(runtime.trace_depth.ReleaseAndGetAddressOf());
   }
   const bool unified_ask = UnifiedAsked();
+  // NRD's Light Bounce below the render size in SH mode, resolved at each pixel's own normal ("must-have" there [NV: NRD
+  // README.md:657], at Full its NORMAL mode as the sample's default): the paths' alone, with the G-buffer's normals, while the
+  // helper says it could (its answer to the last requests: with rows it could not, the texels' grid and its passes).
+  runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
+                            && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
+                            && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4607,7 +4710,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.light_steady ? dlaa_bridge::RT_LIGHT_STEADY : 0u)
                | ((lights && lights_in_bounce) ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | ((lights && light_ratio) ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
                | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_RECONSTRUCTED : 0u)
-               | (NrdAsked(runtime.settings) ? dlaa_bridge::RT_NRD : 0u)
+               | (nrd ? dlaa_bridge::RT_NRD : 0u)
                | (runtime.settings.start_past ? dlaa_bridge::RT_START_PAST : 0u)
                | (runtime.settings.sheets_unselfed ? dlaa_bridge::RT_SHEETS_UNSELFED : 0u)
                | (runtime.settings.one_at_a_place ? dlaa_bridge::RT_ONE_AT_A_PLACE : 0u)
@@ -4652,7 +4755,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
+                     | (((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
+                     | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u),
       .leaf_cutoff = leaf_cutoff,
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
@@ -4791,8 +4896,13 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const std::unique_lock lock(runtime.mutex);
   const std::array<UINT, 3> layout = {width, height, scale};
   const bool history_stands = (held != nullptr && *held);
+  auto& bridge = dlaa_bridge::bridge;
+  // This frame's request asked for the bounce at every render pixel: objects.resolved_bounce takes it whole, and holds the
+  // frame before when this one is held. A request the helper could not answer so left its texels there: the apply tells by
+  // the picture itself (light_bounce_apply.hlsli).
+  const bool resolved = runtime.bounce_sh_asked;
   const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame
-                        && runtime.bounce_call_layout == layout;
+                        && runtime.bounce_call_layout == layout && runtime.bounce_resolved == resolved;
   if (held != nullptr) {
     *held = false;
     // Its history made again: no paths' sky in it.
@@ -4822,7 +4932,6 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     runtime.plain_resolves = 0;  // its bounce brought the paths' sky: a keep needs `replacing`
     return true;
   };
-  auto& bridge = dlaa_bridge::bridge;
   if (!runtime.settings.light_bounce || runtime.traced_frame != runtime.frame || !bridge.ray_tracing || !bridge.rt_light.texture
       || width > bridge.width || height > bridge.height) {
     return keep_last();
@@ -4910,7 +5019,22 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                           " (", width, " x ", height, ", ", request.rays, " rays).");
   }
   if (!bounced) return kept;
-  native->CopySubresourceRegion(traced, 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &region);
+  if (!resolved) {
+    runtime.objects.resolved_bounce = {};
+    native->CopySubresourceRegion(traced, 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &region);
+  } else if (!hold) {
+    frame_history::Target& target = runtime.objects.resolved_bounce;
+    D3D11_TEXTURE2D_DESC made = {};
+    if (target.texture) target.texture->GetDesc(&made);
+    if ((made.Width != bridge.width || made.Height != bridge.height)
+        && !frame_history::MakeTarget(runtime.objects.device.Get(), bridge.width, bridge.height, DXGI_FORMAT_R16G16B16A16_FLOAT, &target)) {
+      target = {};
+      return false;
+    }
+    const D3D11_BOX pixels = {.left = 0, .top = 0, .front = 0, .right = runtime.traced_size[0], .bottom = runtime.traced_size[1], .back = 1};
+    native->CopySubresourceRegion(target.texture.Get(), 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &pixels);
+  }
+  runtime.bounce_resolved = resolved;
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
   if (runtime.path_ambient_on) {
@@ -4923,7 +5047,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_scale = scale;
   runtime.bounce_size = {width, height};
   if (held != nullptr) {
-    *held = hold;
+    *held = hold && !resolved;
   }
   // Each held frame (rare: the warm-up's end, the row turned on, the paths back), for the picture line's readout
   // (light_bounce RENODX_TW_BOUNCE_STEP): its history's calls since the sky, the dwell its window is judged on.
@@ -4936,107 +5060,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   return true;
 }
 
-// A pixel shader's coverage: whether it discards, and where it samples t0: at an input (MASKED), at an input times a constant
-// buffer register (the instruction right before the sample `mul rN.xy, vM.xy, cbS[R].xy`, either order: MASKED with that
-// register; Tales' masked prepass), else left out.
-inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
-  constexpr uint32_t OP_DISCARD = 13, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_B = 74;
-  constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8;
-  constexpr uint32_t SWIZZLE_MODE = 1;
-  const dxbc::Program program = dxbc::Read(code);
-  const auto& tokens = program.tokens;
-  if (tokens.empty()) return {.coverage = Coverage::LEFT_OUT};
-  // An operand's tokens at `at` (0: relative indexing, which these operands do not use, or malformed).
-  const auto operand_length = [&](size_t at) -> size_t {
-    if (at >= tokens.size()) return 0;
-    const uint32_t token = tokens[at];
-    size_t length = 1 + (token >> 31);
-    if (((token >> 12) & 0xFF) == 4) return length + (((token & 3) == 2) ? 4 : 1);  // immediate32
-    for (uint32_t dimension = 0; dimension < ((token >> 20) & 3); ++dimension) {
-      if (((token >> (22 + (3 * dimension))) & 7) != 0) return 0;
-      ++length;
-    }
-    return length;
-  };
-  const auto type = [&](size_t at) { return (tokens[at] >> 12) & 0xFF; };
-  const auto first_index = [&](size_t at) { return tokens[at + 1 + (tokens[at] >> 31)]; };
-  bool discards = false;
-  bool sampled_elsewhere = false;
-  uint32_t uv_register = UINT32_MAX;
-  PixelCoverage scaled = {.coverage = Coverage::MASKED};
-  std::array<uint32_t, 2> uv_components = {0, 1};  // the input's components the UV's u and v are (a scaled one's)
-  // The mul at `mul` (an instruction's start) writes the temp the sample's `address` reads, its u and v components from an input
-  // times a constant buffer register (no saturate, no modifiers): that into `scaled`, the input's register and components.
-  const auto scaled_uv = [&](size_t mul, size_t address) -> bool {
-    if (mul == 0 || (tokens[mul] & 0x7FF) != OP_MUL || ((tokens[mul] >> 13) & 1) != 0 || (tokens[mul] >> 31) != 0) return false;
-    const size_t destination = mul + 1;
-    const size_t first = destination + operand_length(destination);
-    const size_t second = first + operand_length(first);
-    if (first == destination || second == first || second + operand_length(second) != mul + dxbc::Length(tokens, mul)) return false;
-    if (type(destination) != OPERAND_TEMP || ((tokens[destination] >> 2) & 3) != 0 || first_index(destination) != first_index(address)
-        || ((tokens[address] >> 2) & 3) != SWIZZLE_MODE) {
-      return false;
-    }
-    const size_t input = (type(first) == OPERAND_CONSTANT_BUFFER) ? second : first;
-    const size_t constants = (input == first) ? second : first;
-    if (type(input) != OPERAND_INPUT || type(constants) != OPERAND_CONSTANT_BUFFER || ((tokens[constants] >> 20) & 3) != 2
-        || ((tokens[input] | tokens[constants]) >> 31) != 0 || ((tokens[input] >> 2) & 3) != SWIZZLE_MODE
-        || ((tokens[constants] >> 2) & 3) != SWIZZLE_MODE) {
-      return false;
-    }
-    const uint32_t written = (tokens[destination] >> 4) & 0xF;
-    const uint32_t read = (tokens[address] >> 4) & 0xFF;
-    const uint32_t u = read & 3;
-    const uint32_t v = (read >> 2) & 3;
-    if (((written >> u) & 1) == 0 || ((written >> v) & 1) == 0) return false;
-    const uint32_t input_swizzle = (tokens[input] >> 4) & 0xFF;
-    const uint32_t constant_swizzle = (tokens[constants] >> 4) & 0xFF;
-    uv_register = first_index(input);
-    uv_components = {(input_swizzle >> (2 * u)) & 3, (input_swizzle >> (2 * v)) & 3};
-    scaled.uv_scale_slot = tokens[constants + 1];
-    scaled.uv_scale_register = tokens[constants + 2];
-    scaled.uv_scale_components = ((constant_swizzle >> (2 * u)) & 3) | (((constant_swizzle >> (2 * v)) & 3) << 2);
-    return true;
-  };
-  size_t previous = 0;
-  for (size_t at = 2; at < tokens.size();) {
-    const uint32_t opcode = tokens[at] & 0x7FF;
-    const size_t length = dxbc::Length(tokens, at);
-    if (length == 0) return {.coverage = Coverage::LEFT_OUT};
-    discards = discards || opcode == OP_DISCARD;
-    if (opcode >= OP_SAMPLE && opcode <= OP_SAMPLE_B) {
-      // Past the extended opcode tokens: the destination, the address, the resource.
-      size_t operand = at + 1;
-      for (bool extended = (tokens[at] >> 31) != 0; extended && operand < at + length; ++operand) extended = (tokens[operand] >> 31) != 0;
-      const size_t address = operand + operand_length(operand);
-      const size_t resource = address + operand_length(address);
-      if (address > operand && resource > address && resource + 1 < at + length && type(resource) == OPERAND_RESOURCE
-          && tokens[resource + 1 + (tokens[resource] >> 31)] == 0) {
-        const bool input = type(address) == OPERAND_INPUT;
-        if (input && uv_register == UINT32_MAX) {
-          uv_register = first_index(address);
-        } else if (!input && !(type(address) == OPERAND_TEMP && uv_register == UINT32_MAX && scaled_uv(previous, address))) {
-          sampled_elsewhere = true;
-        }
-      }
-    }
-    previous = at;
-    at += length;
-  }
-  if (!discards || (uv_register == UINT32_MAX && !sampled_elsewhere)) return {};
-  // The UV's element: a scaled one's u and v its first two components (as its stream output takes them).
-  dxbc::SignatureElement uv;
-  if (sampled_elsewhere || uv_register == UINT32_MAX
-      || !dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& element, uint32_t found) {
-           return found == uv_register && (scaled.uv_scale_slot == NO_UV_SCALE || ((element.mask >> uv_components[0]) & 1) != 0);
-         }, &uv)
-      || (scaled.uv_scale_slot != NO_UV_SCALE
-          && (uv_components[0] != static_cast<uint32_t>(std::countr_zero(uv.mask)) || uv_components[1] != uv_components[0] + 1))) {
-    return {.coverage = Coverage::LEFT_OUT};
-  }
-  scaled.uv_semantic = std::string(uv.name);
-  scaled.uv_index = uv.index;
-  return scaled;
+// After a TraceLightBounce that returned true: the rays' bounce resolved at every render pixel (NRD's SH mode; rgb, w the
+// camera distance), to be drawn one to one in place of the caller's `traced`; null: `traced` holds it.
+inline ComPtr<ID3D11ShaderResourceView> ResolvedBounce() {
+  const std::unique_lock lock(runtime.mutex);
+  return runtime.bounce_resolved ? runtime.objects.resolved_bounce.srv : nullptr;
 }
 
 // A pipeline going away: its pixel shader's coverage with it (its handle may come back).
@@ -5436,6 +5464,7 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
 };
 
 // The Light Bounce's trace (path traced when on) for a host's own bounce passes: see internal::TraceLightBounce.
+using internal::ResolvedBounce;
 using internal::TraceLightBounce;
 
 // The game's units in a metre: Host::campaign_metre on the campaign map, else 1.
@@ -5606,6 +5635,14 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ambient = nrd && settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
+  if (!dlaa_bridge::bridge.nrd_ask_bounce) {
+    runtime.objects.resolved_bounce = {};  // its memory with the bounce or the denoiser off, or Ray Reconstruction on
+    if (runtime.bounce_resolved) {
+      // The caller's `traced` holds an older bounce than the one that just went: no miss keeps it (TraceLightBounce).
+      runtime.bounce_size = {};
+      runtime.bounce_resolved = false;
+    }
+  }
   if (!settings.smoke_shadows && !settings.stream_particles) {
     runtime.particle_stream = {};
     runtime.particles = 0;
@@ -6407,7 +6444,7 @@ bool TorchDiLightDraw(reshade::api::command_list* cmd_list, const LightDraw& lig
 }
 
 // A scene draw's pixel shader (the one bound; host.scene_draw's): its alpha test into `shader` (foliage: the UV's
-// input, Host::leaf_cutoff's cut-off); false: left out of the scene (a mask read some other way).
+// input, its own cut-off or Host::leaf_cutoff's); false: left out of the scene (a mask read some other way).
 inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
@@ -6415,16 +6452,22 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
   const std::shared_lock lock(internal::pixel_coverage_mutex);
   const auto found = internal::pixel_coverage.find(reinterpret_cast<uint64_t>(pixel_shader.Get()));
   if (found == internal::pixel_coverage.end() || found->second.coverage == internal::Coverage::LEFT_OUT) return false;
-  // A mask at a scaled UV: in the scene only where the host scales its UVs.
-  if (found->second.uv_scale_slot != NO_UV_SCALE && !internal::host.mask_uv_scales) return false;
+  // A mask at a moved UV: in the scene only where the host's rt_vertices makes it.
+  if (!found->second.transform.steps.empty() && !internal::host.mask_uv_scales) return false;
   if (found->second.coverage == internal::Coverage::MASKED) {
     shader->foliage = true;
     shader->uv_semantic = found->second.uv_semantic.c_str();
     shader->uv_semantic_index = found->second.uv_index;
-    shader->uv_scale_slot = found->second.uv_scale_slot;
-    shader->uv_scale_register = found->second.uv_scale_register;
-    shader->uv_scale_components = found->second.uv_scale_components;
-    if (internal::host.leaf_cutoff != 0.f) shader->alpha_cutoff = internal::host.leaf_cutoff;
+    shader->uv_component = found->second.uv_component;
+    shader->mask_slot = found->second.mask_slot;
+    shader->mask_channel = found->second.mask_channel;
+    shader->mask_transform = found->second.transform.steps.empty() ? nullptr : &found->second.transform;
+    if (!found->second.limit.steps.empty()) {
+      shader->mask_limit = &found->second.limit;
+      shader->alpha_cutoff = 0.f;
+    } else if (internal::host.leaf_cutoff != 0.f) {
+      shader->alpha_cutoff = internal::host.leaf_cutoff;
+    }
   }
   return true;
 }

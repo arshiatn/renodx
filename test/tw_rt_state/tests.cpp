@@ -976,7 +976,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         runtime.atlas_generation = bridge_api::bridge.rt_atlas_generation;
         runtime.free_slices.clear();
         runtime.atlas_slices.clear();
-        runtime.atlas_slices.emplace(mask_resource.Get(), std::pair{mask_resource, 5u});
+        runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(mask_resource.Get(), 3), std::pair{mask_resource, 5u});
       };
       for (uint32_t frame = 0; frame < PLACE_TURNS * 8; ++frame) {  // its set is looked after in its turns alone
         slice();
