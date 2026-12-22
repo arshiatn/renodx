@@ -1376,6 +1376,12 @@ struct Runtime {
   bool paths_replace = false;
   uint64_t ambient_off_frame = UINT64_MAX;     // Path-Traced Ambient: the frame objects.ambient_lighting was copied in
   ComPtr<ID3D11Buffer> ambient_off_source;     // from this buffer of the game's (compared only; to the present: Update)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Our AO on the game's ambient (rt_scene.hpp OnMultiBounceDraw): its t51 texel (0, 1) and the device it was asked of. Not in
+  // `objects`: it is drawn with no ray row on too.
+  ComPtr<ID3D11ShaderResourceView> ambient_kept;
+  ComPtr<ID3D11Device> ambient_kept_device;
+#endif
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
@@ -4582,7 +4588,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.debug_log ? dlaa_bridge::RT_DETAILS : 0u)
                | (std::array<uint32_t, 6>{0u, 1u, 2u, 2u, 3u, 3u}[std::min(runtime.settings.smoke_quality, 5u)] << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT),
       .kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      // The paths' first ray ends at the smaller of the bounce's reach and this one (rt_path.hlsli FirstRange): with no AO of its own the
+      // request carries the bounce's, or a hidden AO Range would cut the bounce and let the sky in behind it.
+      .ambient_range = ((runtime.settings.path_ambient && !runtime.settings.ambient_occlusion) ? runtime.settings.light_bounce_range
+                                                                                               : runtime.settings.ambient_range) * RangeScale(),
+#else
       .ambient_range = runtime.settings.ambient_range * RangeScale(),
+#endif
       .ambient_rays = runtime.settings.ambient_rays,
       .sun_softness = runtime.settings.sun_softness,
       .frame = static_cast<uint32_t>(runtime.frame),
@@ -6494,6 +6507,12 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::runtime.game_ao.Reset();
   internal::runtime.ambient_off_source.Reset();
   internal::runtime.trace_depth.Reset();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (internal::runtime.ambient_kept_device.Get() == native) {
+    internal::runtime.ambient_kept.Reset();
+    internal::runtime.ambient_kept_device.Reset();
+  }
+#endif
   internal::runtime.indirect_arguments_buffer.Reset();
   if (internal::runtime.objects.device.Get() == native) {
     internal::runtime.objects = {};

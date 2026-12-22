@@ -15,6 +15,25 @@
 - **Peak**'s Reset value follows the display too. Your Peak stays as it is.
 - ReShade compiles your effects again at each such change (it does so for every change of the colour space).
 
+## Dev, CPU page (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
+  results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
+
+## Dev, ambient light (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: **Ray-Traced Light Bounce Range** is 1000 m, NVIDIA's value, and goes up to it (50 m before). A preset saved at
+  the old 50 m takes the new one once.
+- Changed: the traced light bounce now lights skin, leaves and grass with all of its light, as in NVIDIA's form. Before, they got
+  0.6 or 0.8 of it, so they can look brighter.
+- Changed: with Global Illumination off, our ambient occlusion darkens bright surfaces less than dark ones, as light that
+  bounces in a corner does.
+
+## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
+  surface.
+
 ## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the
@@ -22,8 +41,10 @@
 - Changed: **Torch and Fire Shadows** without ray tracing, at 100% render scale: the skipping of torches too far away to
   matter now works in those night battles too. It switched itself off there before.
 - New (64-bit, off by default): **Path-Traced Torch Light (Experimental)**, NVIDIA's RTXDI: where many torches and fires
-  overlap, a few sampled rays light a pixel instead of one ray to each fire. Needs Ray Reconstruction and Torch and Fire
-  Shadows. In a frame where it can't run, the game lights its torches as before.
+  overlap, a few rays picked among all of them light a pixel. Set Torch and Fire Shadow Lights to 128 for it: at 32 it
+  hardly changes the picture. Torch light then has no ambient occlusion, as in NVIDIA's form, so corners near torches are
+  lighter. Needs Ray Reconstruction and Torch and Fire Shadows. In a frame where it can't run, the game lights its torches
+  as before. **Importance-Sampled Torch Shadows** and **Steady Torch Shadows** are greyed out while it is on.
 - Fixed: where two torch lights stand at one place, each now has its own ray-traced shadow. Before, both took the same
   one, so a few spots only the wider light reaches had no shadow.
 
