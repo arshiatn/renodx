@@ -19,7 +19,7 @@ How the maintainer's ports are planned and checked, whatever the engine. This fi
 
 | File | Read when |
 |---|---|
-| [references/shader-census.md](references/shader-census.md) | Steps 1 and 2: the shader map, the census tool, the families, the coverage verdicts |
+| [references/shader-census.md](references/shader-census.md) | Steps 1 and 2: the shader map (commands, columns, rules), the coverage verdicts, the other whole-dump checks |
 | [references/rt-pt-parts.md](references/rt-pt-parts.md) | Planning or porting any ray tracing or path tracing: each part, NVIDIA's form, what it needs from the game, the denoiser's inputs |
 | [references/official-way.md](references/official-way.md) | Any design: which form is the default, how to cite it, when an own form is allowed, parked forms, guards |
 | [references/measurement.md](references/measurement.md) | Any test, gate, reference, profile or bench, and the maintainer's test list |
@@ -29,7 +29,7 @@ How the maintainer's ports are planned and checked, whatever the engine. This fi
 | [references/engines.md](references/engines.md) | Unreal Engine 4, CryEngine, D3D9, Divinity; where shader sources come from; decompiler traps |
 | [references/addon-split.md](references/addon-split.md) | Deciding between one add-on and two |
 | [references/hdr-only-snapshot.md](references/hdr-only-snapshot.md) | Releasing any HDR add-on |
-| [scripts/shader_audit.py](scripts/shader_audit.py) | One ledger row per shader with its motion, render-scale and ray-caster verdicts; usage and exit codes at the top of the file, rules in `scripts/audit_rules/` |
+| [scripts/shader_audit.py](scripts/shader_audit.py) | Tales of Arise and Expeditions: Rome only (no other game has rules in it: use the shader map): one ledger row per shader with its motion, render-scale and ray-caster verdicts; its core is frozen, a change goes through the coordinator; usage and exit codes at the top of the file, rules in `scripts/audit_rules/` |
 
 Before editing C++, read `AGENTS.md`, `src/games/AGENTS.md` and `docs/CXX_STYLE.md`.
 
