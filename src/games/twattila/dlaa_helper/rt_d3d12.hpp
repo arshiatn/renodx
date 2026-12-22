@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -17308,22 +17309,63 @@ class RtScene12 {
   static bool ReadPlaybackFile(const std::filesystem::path& path, PlaybackFile* file, std::string* report) {
     std::error_code error;
     const uint64_t size = std::filesystem::file_size(path, error);
-    file->data.resize(error ? 0u : size);
-    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s).
-    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
-    const uint64_t parts = std::max<uint64_t>(file->data.size() / PART_BYTES, 1);
-    std::vector<std::future<bool>> reads;
-    for (uint64_t part = 0; part < parts; ++part) {
-      const uint64_t begin = part * file->data.size() / parts;
-      const uint64_t end = (part + 1) * file->data.size() / parts;
-      reads.push_back(std::async(std::launch::async, [&path, at = file->data.data() + begin, begin, end] {
-        std::ifstream in(path, std::ios::binary);
-        return in.seekg(static_cast<std::streamoff>(begin)) && in.read(reinterpret_cast<char*>(at), static_cast<std::streamsize>(end - begin));
-      }));
+    try {
+      file->data.resize(error ? 0u : size);
+    } catch (const std::bad_alloc&) {
+      *report = std::format("{} could not be read: no memory for its {} bytes", path.string(), size);
+      return false;
     }
-    const bool read = std::ranges::count_if(reads, [](std::future<bool>& part) { return !part.get(); }) == 0;
-    if (error || file->data.size() < sizeof(file->header) || !read) {
-      *report = std::format("{} could not be read", path.string());
+    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s): the bytes each got, and why it
+    // stopped before its end.
+    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
+    constexpr uint64_t READ_BYTES = uint64_t{64} << 20;
+    const auto read_parts = [&](std::vector<uint8_t>* to) {
+      const uint64_t parts = std::max<uint64_t>(to->size() / PART_BYTES, 1);
+      std::vector<std::future<std::pair<uint64_t, DWORD>>> reads;
+      for (uint64_t part = 0; part < parts; ++part) {
+        const uint64_t begin = part * to->size() / parts;
+        const uint64_t bytes = ((part + 1) * to->size() / parts) - begin;
+        reads.push_back(std::async(std::launch::async, [&path, at = to->data() + begin, begin, bytes] {
+          std::pair<uint64_t, DWORD> result = {0, ERROR_SUCCESS};
+          auto& [got, failure] = result;
+          const HANDLE in = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+          if (in == INVALID_HANDLE_VALUE) {
+            failure = GetLastError();
+            return result;
+          }
+          while (got < bytes && failure == ERROR_SUCCESS) {
+            const uint64_t offset = begin + got;
+            OVERLAPPED place = {.Offset = static_cast<DWORD>(offset), .OffsetHigh = static_cast<DWORD>(offset >> 32)};
+            DWORD read = 0;
+            if (!ReadFile(in, at + got, static_cast<DWORD>(std::min(bytes - got, READ_BYTES)), &read, &place)) {
+              failure = GetLastError();
+            }
+            got += read;
+          }
+          CloseHandle(in);
+          return result;
+        }));
+      }
+      std::pair<uint64_t, DWORD> whole = {0, ERROR_SUCCESS};
+      for (auto& part : reads) {
+        const auto [got, failure] = part.get();
+        whole.first += got;
+        if (whole.second == ERROR_SUCCESS) {
+          whole.second = failure;
+        }
+      }
+      return whole;
+    };
+    // What Windows could still commit, for the lines of a failed read.
+    const auto free_commit = [] {
+      PERFORMANCE_INFORMATION memory = {.cb = sizeof(memory)};
+      GetPerformanceInfo(&memory, sizeof(memory));
+      return std::format("{:.1f} GB of commit free", static_cast<double>((memory.CommitLimit - memory.CommitTotal) * memory.PageSize) / (1u << 30));
+    };
+    const auto [got, failure] = read_parts(&file->data);
+    if (error || size < sizeof(file->header) || got != size) {
+      *report = std::format("{} could not be read: {}, {} of {} bytes read, error {}; {}", path.string(),
+                            error ? std::format("its size: error {}", error.value()) : std::string("its size known"), got, file->data.size(), failure, free_commit());
       return false;
     }
     std::memcpy(&file->header, file->data.data(), sizeof(file->header));
@@ -17333,8 +17375,11 @@ class RtScene12 {
                             file->header.bridge_version, recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION);
       return false;
     }
+    uint64_t chunk_at = 0;  // the last chunk begun and its header
+    recording::ChunkHeader chunk = {};
     for (uint64_t at = sizeof(file->header);;) {
-      recording::ChunkHeader chunk = {};
+      chunk_at = at;
+      chunk = {};
       if (at + sizeof(chunk) > file->data.size()) break;
       std::memcpy(&chunk, file->data.data() + at, sizeof(chunk));
       at += sizeof(chunk);
@@ -17360,7 +17405,23 @@ class RtScene12 {
         file->resources.push_back({.name = std::move(name), .bytes = bytes.subspan(sizeof(columns)), .columns = columns});
       }
     }
-    *report = std::format("{} is truncated", path.string());
+    // Read whole, but its chunks leave it: read again, so the line tells a bad file (the same bytes) from a bad read.
+    std::vector<uint8_t> again;
+    bool read_again = false;
+    try {
+      again.resize(size);
+      read_again = read_parts(&again).first == size;
+    } catch (const std::bad_alloc&) {
+      again.clear();
+    }
+    const auto differs = std::ranges::mismatch(file->data, again).in1;
+    *report = std::format(
+        "{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in the {} bytes read (the file has {} now); {}; {}", path.string(),
+        chunk_at, chunk.kind, chunk.name_bytes, chunk.bytes, size, std::filesystem::file_size(path, error),
+        !read_again                         ? std::string("it could not be read again")
+        : (differs == file->data.end())     ? std::string("a second read gave the same bytes")
+                                            : std::format("a second read differs from byte {} on: the first read was wrong", differs - file->data.begin()),
+        free_commit());
     return false;
   }
   // A file ReadAhead reads for LoadPlayback: its path, its bytes (ReadPlaybackFile's), its report, whether it was read.
