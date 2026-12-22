@@ -15,10 +15,17 @@
 - Fixed: **god rays and glow in HDR** fade over a bright sky as in SDR; they vanished there.
 - Fixed: **the game's colour grading in HDR** reads its colour table where SDR does.
 - Fixed: **Smoke Shadows** at every shadow, effects and MSAA setting.
-- Fixed: **walls and buildings missing from the rays**: 15 more materials (about 390 models: city walls, terraces,
-  ground around buildings) block the ray-traced light and shadows.
+- Fixed: **walls and buildings missing from the rays**: 18 more materials (about 570 models: city walls, terraces,
+  ground around buildings, houses with lit windows) block the ray-traced light and shadows.
 - Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every
   dirt, blood, fire and fog-of-war variant (they were solid there).
+- Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
+  their ray-traced shadow moves with them.
+- Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
+- Fixed: **campaign characters just outside the view** keep their shadow (Shadow Casters Out of View).
+- Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
+- Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes of ships, tents and buildings had
+  no shadow without it, as the rays replace the game's.
 - Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
   exposure every time on NVIDIA cards.
 - Changed: **Filmgrain** starts at 1, the game's own grain (a saved value is cleared once).

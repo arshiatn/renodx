@@ -1724,7 +1724,7 @@ constexpr std::array<uint32_t, 1> PARTICLE_LAYER_DISPATCH_READERS = {0xBAF987B3}
 constexpr twattila::rt_scene::LightInstances PARTICLE_LIGHTS = {.stream_shader = __rt_particle_lights, .enabled = &particle_light_shadows_row};
 
 // Ray Reconstruction's guides again after the water (water_troy 833E7963 writes the G-buffer after the sun draws, and the
-// sky dome 9CF980D0 draws after it, once a frame in every data-run trace): from the first sun draw's channels.
+// sky dome draws after it, once a frame in every data-run trace: 9CF980D0 in battle, 0EB1D26A on the campaign map): from the first sun draw's channels.
 constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -1736,20 +1736,38 @@ constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renod
 
 // The rays replace the per-frame shadow maps' sun shadow, always (one method: ATN 2026-11-16, no Multiply row; sun_test V54
 // below: P1-P3 0 of 2,752,512 values, CONTROL P3c 1,486,680): the sun draws reading the per-frame atlas (g_tShadowBuffer_SM50 t3 through
-// sShadowBuffer_SM50 s2, its only reads of s2; the other 13 sun shaders read the kept baked map alone or no map, and all
-// of them sample another texture with s2) take every comparison there as lit (an ALWAYS sampler) where the rays' shadow is
+// sShadowBuffer_SM50 s2, its only reads of s2; six others read the kept baked map alone; the rest read no map and sample another texture with s2) take every comparison there as lit (an ALWAYS sampler) where the rays' shadow is
 // bound at t49, so their patched comparisons (screen_space_shadows.hpp Patch, each x the rays' visibility) give the rays'
-// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) stays the game's, and so do
-// the atlas's other readers (water, rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after
+// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) goes the same way (ATN #30); the
+// game's stay the atlas's other readers (water, rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after
 // the draw (finalize: the Light Bounce draws the sun draw itself and bypasses). Skip the Shadow Maps: rt_scene's
 // Ray-Traced Shadows Only skips the atlas's draws (its learned map is Host::cascade_target's, so never the baked one). WARP on
 // the game's bytes with the traces' constants: tools\tw\pharaoh\sun_test (P). The hook: twattila/sun_replace_maps.hpp.
-constexpr std::array<uint32_t, 12> ATLAS_SUN_SHADERS = {0xF883F5B2, 0xFA856110, 0x1549C88A, 0xE238D4C7, 0x24FD1318, 0x6AFC2ACA,
-                                                        0xC701CDD0, 0xE5A6A379, 0x3323BDCC, 0x47DDD6EE, 0x955658C3, 0xF4E19A48};
+constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 18> ATLAS_SUN_SHADERS = {{
+    {.hash = 0xF883F5B2, .baked_sampler_slot = 1},
+    {.hash = 0xFA856110, .baked_sampler_slot = 1},
+    {.hash = 0x1549C88A, .baked_sampler_slot = 1},
+    {.hash = 0xE238D4C7, .baked_sampler_slot = 1},
+    {.hash = 0x24FD1318, .baked_sampler_slot = 1},
+    {.hash = 0x6AFC2ACA, .baked_sampler_slot = 1},
+    {.hash = 0xC701CDD0, .baked_sampler_slot = 1},
+    {.hash = 0xE5A6A379, .baked_sampler_slot = 1},
+    {.hash = 0x3323BDCC, .baked_sampler_slot = 1},
+    {.hash = 0x47DDD6EE, .baked_sampler_slot = 1},
+    {.hash = 0x955658C3, .baked_sampler_slot = 1},
+    {.hash = 0xF4E19A48, .baked_sampler_slot = 1},
+    // Baked shadows alone (a lower in-game Shadows; no atlas): their only comparisons are the baked map's, by s1.
+    {.hash = 0x5FF8081D, .sampler_slot = 1},
+    {.hash = 0x6C317272, .sampler_slot = 1},
+    {.hash = 0x8213B16B, .sampler_slot = 1},
+    {.hash = 0xC69A7EEB, .sampler_slot = 1},
+    {.hash = 0x0F955270, .sampler_slot = 1},
+    {.hash = 0x64FD79C8, .sampler_slot = 1},
+}};
 constexpr float RAYS_REPLACE_MAPS = 1.f;  // sun_replace_maps' row, always on
 float rays_skip_cascades_row = 0.f;
-// Rarer Objects in the Rays (Experimental, as Attila's): families drawn in no trace (SCENE_SHADERS' held_row).
-float rays_untraced_casters_row = 0.f;
+// Rarer Objects in the Rays (on, AttachAddon): families drawn in no trace (SCENE_SHADERS' held_row).
+float rays_untraced_casters_row = 1.f;
 // Fog Shadows (FOG_SHADERS): in a draw where rt_scene's fog hook (InstallFogShadows, registered before this) bound this frame's
 // rays at t43, our copy (shaders/battlefog00, 04, 05: no march through the shadow maps, the sun's light in the fog x the
 // rays) draws in its place and the game's shader is bound again after it (finalize); otherwise the game's own bytes.
@@ -2045,7 +2063,9 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 26> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 27> MOTION_SHADERS = {{
+    // The rigid_default family (walls, gates, props, arrows): 6A599241's vertex layout and position to the instruction.
+    {.hash = 0x1ACBD907, .motion_shader = __motion_rigid_rigidambientmapground_6a59, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_6a59},
     {.hash = 0x07936F02, .motion_shader = __motion_unit_weighted_0793, .kind = MotionKind::UNIT},
     {.hash = 0x15389925, .motion_shader = __motion_unit_weighted_standard_4_feat_1538, .kind = MotionKind::UNIT},
     {.hash = 0x2A6B49A6, .motion_shader = __motion_grass_vfx_phar_grass_flame_ti_2a6b},
@@ -2082,21 +2102,22 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 26> MOTION_SHADERS =
 // draws and 15.9 M indices in the six traces as 5BB18374's), the sea (water_troy 833E7963) and effects (vfx_spline_border 0051B762,
 // ash 1B1F50CA). Only its G-buffer pixel shaders below are in the scene: the 26 the battle, siege and campaign traces drew
 // (v58: the campaign's settlements and cliffs, D24616D0, 0.33 M triangles a frame, and 4 from the 2026-10-27 trace; tools\tw\pharaoh\v58\
-// coverage.tsv), and the 15 other materials of the game's models that have a solid G-buffer (12-22, from the models in the
-// packs; in no trace). Left out: the night windows' glow (rigid_building_emissive 2296AAB0: discarded whole by day), skies,
-// ghosts and water. Cut out: CUT_OUT_MASKS; the others solid (no discard; a dither, t_dither.x; or a blend mask's test that can't
+// coverage.tsv), and the 18 other materials of the game's models that have a G-buffer (12-22, from the models in the packs; in no trace).
+// Left out: skies and water. Cut out: CUT_OUT_MASKS; the others solid (no discard; a dither, t_dither.x; or a blend mask's test that can't
 // fire: the three walls and terrain blends discard where 1 - mask.w x (1 - fade) or fade x mask.y is below 0, never for a
 // texture's 0-1 values).
-constexpr std::array<twattila::rt_scene::PixelMask, 41> BUILDING_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 44> BUILDING_MASKS = {{
     {.pixel_shader = 0x0119F5B9},  // rigid_default_alpha_test (t_diffuse.w, t1)
     {.pixel_shader = 0x0842DFD4},  // phar_rigid_battle_blendmask_3tex_walls_sett (t_mask_texture.w, can't fire)
     {.pixel_shader = 0x14C2986C},  // phar_rigid_battle_blendmask_4tex
     {.pixel_shader = 0x1ABDA979},  // phar_rigid_battle_blendmask_4tex_walls_uv2
+    {.pixel_shader = 0x2296AAB0},  // rigid_building_emissive (all discarded where g_dynamic_light_scale <= 0.2; as Troy's D64BE263)
     {.pixel_shader = 0x23D56657},  // clutter_default
     {.pixel_shader = 0x246D4945},  // rigid_default_alpha_colorise (t_diffuse.w)
     {.pixel_shader = 0x2B2C6C82},  // rigid_default_colorize (t0 dither)
     {.pixel_shader = 0x2C625B86},  // phar_rigid_battle_blendmask_4tex_walls_sett
     {.pixel_shader = 0x3907635C},  // phar_rigid_battle_blendmask_3tex_statue
+    {.pixel_shader = 0x48F4F02D},  // ice_test
     {.pixel_shader = 0x4E4C1961},  // rigid_emissive (t6 dither)
     {.pixel_shader = 0x509F97FB},  // phar_rigid_battle_blendmask_3tex_terrain
     {.pixel_shader = 0x538067F6},  // phar_rigid_battle_blendmask_3tex_walls (t_mask_texture.w, can't fire)
@@ -2112,6 +2133,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 41> BUILDING_MASKS = {{
     {.pixel_shader = 0x85E52BED},  // phar_rigid_battle_blendmask_2tex
     {.pixel_shader = 0x8EFA45A0},  // phar_rigid_battle_blendmask_3tex_uv2_noise_sand
     {.pixel_shader = 0x97572547},  // phar_rigid_battle_blendmask_3tex
+    {.pixel_shader = 0xA1FDD509},  // rigid_ethereal_standard (t_diffuse.w, t1)
     {.pixel_shader = 0xA5A850D3},  // phar_rigid_battle_blendmask_3tex_uv2
     {.pixel_shader = 0xA6C653E1},  // phar_rigid_building_default_colorise
     {.pixel_shader = 0xAC279A1B},  // phar_rigid_default_alpha (t_diffuse.w)
@@ -2131,12 +2153,12 @@ constexpr std::array<twattila::rt_scene::PixelMask, 41> BUILDING_MASKS = {{
     {.pixel_shader = 0xF7040CEE},  // phar_rigid_battle_1tex_sett
 }};
 
-// 1ACBD907's and 6A599241's alpha-tested materials (sorted): each discards where t_diffuse (t0; 0119F5B9 t1).w is below 0.5 at TEXCOORD1.xy
+// 1ACBD907's and 6A599241's alpha-tested materials (sorted): each discards where t_diffuse (t0; 0119F5B9 and A1FDD509 t1).w is below 0.5 at TEXCOORD1.xy
 // (the vertex's TEXCOORD0.xy, the VS's o2) without the game's MSAA, the helper's cut-out (LEAF_ALPHA_CUTOFF 0.5); captured with
 // that UV (rt_capture_rigid_default_cut_out, rt_capture_rigid_standard_cut_out). WARP on the game's bytes:
 // tools\tw\warp_tests\pharaoh\cut_out_v52, trees_v58. 6A599241's with no such run are its other G-buffer builds with the
 // same test at the same UV (12-22, read from every build's bytes).
-constexpr std::array<twattila::rt_scene::PixelMask, 54> CUT_OUT_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 55> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x0119F5B9, .slot = 1},  // rigid_default_alpha_test
     {.pixel_shader = 0x04732520},  // rigidwithdecalmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x0829A510},  // rigidwithdecaldirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
@@ -2174,6 +2196,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 54> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x900A1A15},  // rigidwithdecalmesh gbuffer_alpha_test
     {.pixel_shader = 0x910E8B96},  // rigidwithdecaldirtmesh gbuffer_shroud
     {.pixel_shader = 0x9CE6CBE7},  // rigidwithdirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xA1FDD509, .slot = 1},  // rigid_ethereal_standard
     {.pixel_shader = 0xA575D79C},  // rigidtileddirtmapmesh gbuffer_alpha_test
     {.pixel_shader = 0xA76DDB7B},  // rigidambientmapfiremesh gbuffer_shroud
     {.pixel_shader = 0xAC279A1B},  // phar_rigid_default_alpha
@@ -2211,11 +2234,12 @@ constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_MASKS = {{{
 // of its diffuse map's alpha (t2.w at (TEXCOORD0.w, TEXCOORD1.w)), Troy's 74B2E609's test; its MSAA G-buffer 191C5CCD stays
 // out (no rays under the game's MSAA), and so does its z-prefill B39D02A5 (the same draw again).
 constexpr std::array<twattila::rt_scene::PixelMask, 1> VEGETATION_MASKS = {{{.pixel_shader = 0xEB0089B4, .slot = 2}}};
-constexpr std::array<twattila::rt_scene::SceneShader, 38> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 39> SCENE_SHADERS = {{
     {.hash = 0x377DE0D5, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0xDCC840AF, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0xFAB7BA95, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
-    {.hash = 0x1ACBD907, .capture_shader = __rt_capture_rigid_default, .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true, .pixel_masks = BUILDING_MASKS},
+    {.hash = 0x1ACBD907, .capture_shader = __rt_capture_rigid_default, .rows_shader = __motion_record_rigid_rigidambientmapground_6a59,
+     .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true, .pixel_masks = BUILDING_MASKS},
     {.hash = 0x6A599241, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidambientmapground_6a59,
      .cut_out_shader = __rt_capture_rigid_standard_cut_out, .clip_cut_outs = true},
     // The campaign's palms and trees (rigidstandard vs40_main_campaign_trees): 6A599241's vertex shader and instance rows, then
@@ -2270,6 +2294,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 38> SCENE_SHADERS = {{
     {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0xDC5FE525, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0xBC8DA38B, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
+    // weighted vs40_shadow_4_bones: the campaign's characters (its outputs BC8DA38B's).
+    {.hash = 0xABD5FCB0, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     {.hash = 0x731EF7DD, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     {.hash = 0x039A9620, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     {.hash = 0x5AFB107C, .dynamic = true, .cascade_keep = __rt_outside_view_branch},
@@ -3269,18 +3295,26 @@ bool AttachAddon() {
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 
+  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  for (auto* setting : settings) {
+    if (setting->key == "RayTracedUntracedCasters") {
+      setting->default_value = 1.f;
+      setting->label = "Rarer Objects in the Rays";
+    }
+  }
+
   // Rows saved at an old default, cleared once: Smoke Shadows and Sprite Soldier Shadows were saved hidden at RT/PT's 1
   // (SetRaysPresetDefaults) until they showed, Experimental and off. Rays Replace Shadow Maps was saved at its old
   // Experimental 0; the row is gone since (the rays always replace) and nothing reads the key. Sky Debanding was saved at
   // its old Medium (default, Reset and every Recommended); now off in every preset, as Attila's. Shadow Casters Out of View
-  // was saved at its old 0 (on since 545b99ced, ATN 31). Filmgrain (1 is the game's) and Exposure Meter Fix were saved at
-  // their old 0.
+  // was saved at its old 0 (on since 545b99ced, ATN 31). Filmgrain (1 is the game's), Exposure Meter Fix and Rarer
+  // Objects in the Rays were saved at their old 0.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracedSmokeShadows"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracedSpriteShadows"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
   twattila::graphics_page::ClearSavedRows(4, {"sky_deband"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedUnitsOutOfView"});
-  twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix"});
+  twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix", "RayTracedUntracedCasters"});
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
@@ -3324,7 +3358,7 @@ bool AttachAddon() {
   // Shadow Maps through Ray-Traced Shadows Only (rt_settings.shadows_only, OnPresent).
   // The baked far map too (s1 sBakedShadowBuffer: in all 12 sun draws only its 10 comparisons of t1; ATN #30, "ours
   // replaces the game's").
-  twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS, 2, 1);
+  twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS);
   twattila::rt_scene::InstallShadowsOnly();
   // The frame trace (the data run): renodx_trace_now next to the exe traces the next frame, and FrameTrace's frame also
   // at 100% (twattila/frame_trace.hpp). The sun light draws' (standard and skin) and the tone mapper's constants once
@@ -3439,8 +3473,10 @@ bool AttachAddon() {
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
-  renodx::utils::command_action::Register(
-      OnSkyDomeGuides, {.shader_hash = 0x9CF980D0, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t sky_dome : {0x9CF980D0u, 0x0EB1D26Au}) {
+    renodx::utils::command_action::Register(
+        OnSkyDomeGuides, {.shader_hash = sky_dome, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   // Last on the particle draws: the smoke's capture and the fires' lights see the game's targets and camera; the camera's
   // target size at c31 (as Troy's).
   twattila::particle_layer::Install(PARTICLE_LAYER_SHADERS, PARTICLE_LAYER_READERS,
