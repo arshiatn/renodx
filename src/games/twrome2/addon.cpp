@@ -12,6 +12,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
+#include <format>
 #include <initializer_list>
 #include <shared_mutex>
 #include <span>
