@@ -35,7 +35,8 @@
 // 9. White noise under Ray Reconstruction (R-2015): 1 AO ray a pixel beside a tall wall (open or not by the ray's turn
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
-//    turn's and the 8 x 8 blocks'. CONTROL CONTROL_TURNS_SWAPPED (each form where the other belongs) fails both.
+//    turn's for the AO, none for the torches either (R-2379, ATN 12-20 Q32). CONTROL CONTROL_TURNS_SWAPPED (the AO's forms
+//    swapped, the torches' 8 x 8 blocks in both) fails each.
 // 10. The reflections' samples as they come (PATH_REFLECT_WHOLE, Ray Reconstruction the one denoiser; fixed values in either
 //    mode): the pass's outputs are this frame's alone (bit for bit the same over two different last frames), the history's
 //    textures stay untouched, the sky gets light 0, share 0, open 1 over what the last frame left there; under the roof
@@ -2043,7 +2044,7 @@ int main(int argc, char** argv) {
     if (!holds) ++failures;
   }
 
-  // 9. White noise under Ray Reconstruction, the block's and the gradient's turns without it.
+  // 9. White noise under Ray Reconstruction, without it the AO's gradient turn and the torches' white noise too.
   {
     constexpr uint32_t SIDE = 512;
     constexpr uint32_t FRAMES = 8;
@@ -2088,7 +2089,8 @@ int main(int argc, char** argv) {
     const std::array<std::array<float, 4>, 4> above = {{{2.f / (SIDE * PIXEL), 0.f, 0.f, 0.f}, {0.f, 0.f, -2.f / (SIDE * PIXEL), 0.f}, {}, {0.f, 0.f, 0.f, 1.f}}};
 
     const std::array<const char*, 3> names = {"AO's turn", "torch turns", "torch picks by importance"};
-    // The forms without Ray Reconstruction, their correlations to the right, below and in the next frame. The AO: the gradient
+    // The shared forms (the AO's without Ray Reconstruction, the torches' the control's).
+    // Their correlations to the right, below and in the next frame. The AO: the gradient
     // noise of the pixel and frame under 1/2 (computed). The turns: 7 of them, (slot + frame + x / 8 + y / 8 * 7) % 7 == 0: the
     // pixel to the right is in the same block for 448 of 511 pairs and in another turn else, the blocks of a column share
     // theirs, and the next frame is another turn (-(1/7) / (6/7)). The picks: one number a block (448 of 511), new each frame.
@@ -2166,12 +2168,13 @@ int main(int argc, char** argv) {
           const bool white = std::all_of(correlations.begin(), correlations.end(), [&](double value) { return std::abs(value) <= bound; });
           const bool shared = std::equal(correlations.begin(), correlations.end(), shared_forms[site].begin(),
                                          [](double value, double form) { return std::abs(value - form) <= 0.02; });
-          const bool want_white = reconstructed != control;  // the control's shader takes the other form each way
+          const bool own_white = reconstructed || site != 0;  // the torches' draws are the pixel's own in both modes
+          const bool want_white = own_white != control;       // the control's shader takes the other form
           const bool holds = mean > 0.02 && mean < 0.98 && other == 0 && (want_white ? (white && !shared) : (shared && !white));
           std::printf("%s 9 %s %s%s: share %.4f, correlation right %.4f, below %.4f, next frame %.4f: %s (%s)\n", holds ? "PASS" : "FAIL", names[site],
                       reconstructed ? "under Ray Reconstruction" : "without it", control ? " CONTROL CONTROL_TURNS_SWAPPED" : "", mean, correlations[0],
                       correlations[1], correlations[2], white ? "white" : (shared ? "shared between pixels" : "neither"),
-                      control ? "must be the other form" : (reconstructed ? "must be white" : "must be shared"));
+                      control ? "must be the other form" : (own_white ? "must be white" : "must be shared"));
           if (!holds) ++failures;
         }
       }
