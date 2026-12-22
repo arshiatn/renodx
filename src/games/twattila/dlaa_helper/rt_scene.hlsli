@@ -502,10 +502,11 @@ static bool OccludedReaching(float3 origin, float3 direction, float range, uint 
 #define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
 #endif
 
-// Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
+// The old rays' (CONTROL_SURFACE_LEAVES_CULLED, CONTROL_SUN_START_TWO_STEPS), no player's since R-2609:
+// whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
 // opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
 // walked every field it crossed). A ray goes on through every culled one (through a canopy 5x the cost of alpha tests
-// ending at the first leaf), so only from surfaces facing away from the sun. Solid cut-outs (CUT_OUTS: a fence, a thatched
+// ending at the first leaf), so the sun's only from surfaces facing away from it. Solid cut-outs (CUT_OUTS: a fence, a thatched
 // house) block where their alpha test passes, in a query of their own: culled with the leaves, every part of a building
 // without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
 // opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
