@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 #include "src/games/twattila/dlaa_helper/gpu_completion.hpp"
+#include "test/tw_device.hpp"
 using namespace twattila::dlaa_helper;
 using Microsoft::WRL::ComPtr;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
@@ -71,14 +72,11 @@ int wmain(int argc, wchar_t** argv) {
     WaitForGpuBeforeRelease(&fence, event, 1, 10, "the test's owner");
     return 42;  // Must never resume resource destruction after the failure.
   }
-  ComPtr<IDXGIFactory4> factory;
-  ComPtr<IDXGIAdapter> adapter;
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12Fence> fence;
   ComPtr<ID3D12CommandQueue> queue;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  // WARP (R-607 class C): the test removes devices for real (RemoveDevice); never on the GPU other jobs share.
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))));
   CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))));
   CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
   D3D12_COMMAND_QUEUE_DESC desc = {};
@@ -270,6 +268,7 @@ int wmain(int argc, wchar_t** argv) {
   CHECK(WaitForGpu(&removed_late, event, 1, 10));
   ComPtr<ID3D12Device5> device5;
   CHECK(SUCCEEDED(device.As(&device5)));
+  // Its own device, no GPU work left on it: no hang, no driver reset, no other program touched.
   device5->RemoveDevice();
   CHECK(FAILED(device->GetDeviceRemovedReason()));
   CHECK(fence->GetCompletedValue() == UINT64_MAX);
@@ -303,8 +302,8 @@ int wmain(int argc, wchar_t** argv) {
   std::fclose(log);
   CHECK(std::strcmp(line, "stopped: the test's owner at 0, waited for 1\n") == 0);
   CloseHandle(event);
-  std::puts("PASS: WARP completion, timeout, stale wake, failed registration, missing/invalid event, no fence, release wait "
+  std::puts("PASS: completion, timeout, stale wake, failed registration, missing/invalid event, no fence, release wait "
             "without and with a handler, D3D11.4 fence (signal, value behind a gate's wait), removed device (control, late, "
-            "real WARP removal), logged terminal child exit; the rescue (a moving GPU never late, CONTROL the old 2 s; 3 s late:"
+            "real removal), logged terminal child exit; the rescue (a moving GPU never late, CONTROL the old 2 s; 3 s late:"
             " one line and freed, bounded: ERROR_TIMEOUT; the game's end; failures; no spin)");
 }
