@@ -21,21 +21,23 @@
 // Early Soldier Sort: the task that sorts the soldiers a frame draws starts before the game updates its effects, not
 // after.
 //
-// Once a frame, on the main thread, the game's pass over a scene (PASS) first updates the scene (SCENE_UPDATE: mostly
-// the effects) and then calls every scene node's own update. The model node's starts one task per draw list, each by
-// the same rule: flag 0 = flag 1 and start. The soldier list's task runs longest, so the main thread waits for it when
-// it draws. Its input is complete before the pass begins; SceneUpdateEntry, the hook at SCENE_UPDATE's entry (PASS is its
-// only caller), does that rule for the soldier list of every model node and passes on. The node's own update then
-// finds the flag set. The task, the join, the list's reset and the order of the list stay the game's, or the
-// loader's where it replaced one. [OURS; the 32-bit add-on's design of the same start.]
+// At least once a frame, on the main thread, the game's pass over a scene (PASS) first updates the scene (SCENE_UPDATE:
+// mostly the effects) and then calls every scene node's own update. The model node's starts one task per draw list, each
+// by the same rule: flag 0 = flag 1 and start. The soldier list's task runs longest, so the main thread waits for it
+// when it draws. Its input is complete before the pass begins; SceneUpdateEntry, the hook at SCENE_UPDATE's entry (PASS
+// is its only caller), does that rule for the soldier list of every model node and passes on. The node's own update then
+// finds the flag set. The task, the join, the list's reset and the order of the list stay the game's, or the loader's
+// where it replaced one. [OURS; the 32-bit add-on's design of the same start.]
 //
 // Why nothing touches the list between the two places (read from the game's code, which CODE_RANGES holds):
 // - A soldier enters a list only with a matrix list (SOLDIER_ADD returns without one), one in simulated cloth only with
 //   its cloth's instance (CLOTH_ADD). What adds models inside the window, the effects and the terrain's decals, passes
 //   neither.
-// - The list's reset waits for the task and clears the flag itself. The one other clear, NODE_FREE, frees every record of
-//   every list and waits for nothing; NodeFreeEntry makes it wait. The wait takes one signal of the task per start, so
-//   the flag is cleared with it: the 32-bit form, which leaves the flag set, would make the next wait never return.
+// - The list's reset waits for the task and clears the flag itself. The one other clear, NODE_FREE, frees every record
+//   of every list and waits for nothing. The one caller found, the bake of the far soldiers' pictures (0x32d8e02), has
+//   reset this node just before (0x32d90c7), so the flag is 0 there; for a caller nobody found, NodeFreeEntry makes it
+//   wait. The wait takes one signal of the task per start, so the flag is cleared with it: the 32-bit form, which
+//   leaves the flag set, would make the next wait never return.
 // - The sky's capture runs whole passes and draws of the same scene inside the window. Each of its draws comes after a
 //   pass of its own (CAPTURE_DRAW), so the flag at every join is what it is without an early start.
 // - A scene with models registered since its last frame registers all nodes' models again inside the window. That writes

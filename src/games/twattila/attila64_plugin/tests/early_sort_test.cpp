@@ -208,7 +208,8 @@ enum Act : uint32_t {
   ACT_NODE_OUT,
   ACT_FREE,
   ACT_RESET,
-  ACT_SOLDIER  // what the game never does in a window (the check mode's case)
+  // What the game never does in a window: a soldier enters a list, behind the end of a sort that was started early.
+  ACT_SOLDIER
 };
 struct Action {
   Act act = ACT_PASS;
@@ -325,7 +326,15 @@ ATTILA64_GAME_CALL void SceneUpdate(uint8_t* scene) {
         }
         break;
       }
-      case ACT_SOLDIER: AddSoldier(action.value, 0, 0, 0, 0); break;
+      case ACT_SOLDIER: {
+        Task& sort = tasks[NodeOf(node)][0];
+        if (sort.in_flight != 0) {
+          sort.done.acquire();
+          sort.done.release();
+        }
+        AddSoldier(NodeOf(node), 0, 0, 0, 0);
+        break;
+      }
     }
   }
   --depth;
@@ -393,6 +402,7 @@ struct Result {
   std::array<uint32_t, NODES> other_starts = {};
   uint32_t other_updates = 0;
   uint64_t soldiers = 0;  // in the outputs
+  uint64_t listed = 0;    // in the meshes' lists at the same moment, merged or not
   bool clean = true;
 };
 
@@ -406,6 +416,7 @@ void Digest(Result* result) {
   };
   for (uint32_t index = 0; index < SceneNodes(); ++index) {
     if (!IsModel(SceneNode(index))) continue;
+    result->listed += early_sort::CountSoldiers(SceneNode(index));
     uint8_t* list = SceneNode(index) + LISTS_AT;
     add_list(list, node_clears::LIST_COUNT, node_clears::LIST_ITEMS);
     result->soldiers += add_list(list, node_clears::LIST_MERGED, 0x38);
@@ -624,6 +635,26 @@ void TestCheckMode() {
   Run(shape, {{.window = {{ACT_SOLDIER, 1}}}}, early_sort::MODE_CHECK, false);
   Expect(early_sort::state.resets == 15 && early_sort::state.differences == 1 && LineWith("1 with soldiers added after"),
          "check mode: a soldier added in the window is told");
+}
+
+// Why the check mode exists: the game draws a soldier that is added inside the window, the early start does not. The
+// frame is then the game's without that soldier, and the next one too: nothing of it is left behind.
+void TestLateSoldier() {
+  // Without other soldiers the late one is also its mesh's first, which puts the mesh into the node's list.
+  for (const uint32_t others : {200u, 0u}) {
+    const Shape shape = {.soldiers = others, .seed = 9};
+    const std::vector<Frame> frames = {{.window = {{ACT_SOLDIER, 1}}}, {}};
+    const Result game = Run(shape, frames, early_sort::MODE_OFF, false);
+    const Result without = Run(shape, {{}, {}}, early_sort::MODE_OFF, false);
+    const Result ours = Run(shape, frames, early_sort::MODE_ON, false);
+    if (!ours.clean) PrintFaults("late soldier");
+    std::printf("  late soldier, %u others: drawn %llu by the game, %llu by ours; in ours' lists %llu\n", others, game.soldiers,
+                ours.soldiers, ours.listed);
+    Expect(game.clean && without.clean && game.soldiers == without.soldiers + 1 && game.listed == game.soldiers,
+           "late soldier: the game draws it");
+    Expect(ours.clean && ours.listed == ours.soldiers + 1, "late soldier: ours has it in a list and does not draw it");
+    Expect(ours.drawn == without.drawn, "late soldier: ours is the game without it, the next frame too");
+  }
 }
 
 ATTILA64_GAME_CALL void NoUpdate(uint8_t* /*scene*/) {}
@@ -849,6 +880,7 @@ int wmain(int argc, wchar_t** argv) {
   TestOrders();
   TestFree();
   TestCheckMode();
+  TestLateSoldier();
   TestRandom((argc > 2) ? static_cast<uint32_t>(_wtoi(argv[2])) : 1000);
   TestCost();
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
