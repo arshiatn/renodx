@@ -30,6 +30,7 @@
 #include "./constant_mirror.hpp"
 #include "./rt_outside_view_uv_gs.h"
 #include "./shadow_skip.hpp"
+#include "./torch_shadows.hpp"
 #include "./upscaling.hpp"
 #include "../twwarhammer3/rt_outside_view_gs.h"
 #include "../talesofarise_dlss/matrix.hpp"
@@ -217,13 +218,23 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
 // draws every frame, shadow_skip::SunMap: the cascades and the characters' own, not the far map it keeps): rt_core's cascade
 // capture, every frame, its shadow vertex shader with the main view's matrix in PER_FRAME (Host::cascade_view_slot / _row) and
 // a triangle in the view collapsed (the G-buffer's draw has it): Warhammer III's rt_outside_view for the solid casters (ps
-// 0x78B445B5), rt_outside_view_uv for the alpha-tested ones (ps 0x9112241F: the diffuse map's alpha at TEXCOORD0).
+// 0x78B445B5), rt_outside_view_uv for the alpha-tested ones (ps 0x9112241F: the diffuse map's alpha at TEXCOORD0). With Torch
+// and Lamp Shadows the casters of the chosen lamps' squares in the lamps' atlas too, the same way (torch_shadows::TakeCaster).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   static constexpr float ALWAYS = 1.f;  // SceneShader::dynamic_row's: every frame, but no character (Characters Ray Tracing Range)
   std::array<ID3D11RenderTargetView*, 4> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
   native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_view.GetAddressOf());
   const bool depth_only = targets[0] == nullptr;
+  if (torch_shadows::TakesCasters() && (depth_only || torch_shadows::CasterAsked())) {
+    static_assert(torch_shadows::internal::MOST_CORNERS < twattila::rt_scene::internal::MAX_DYNAMIC_VERTICES / 4 * 3);
+    uint32_t scene_corners = 0;
+    {
+      const std::shared_lock lock(twattila::rt_scene::internal::runtime.mutex);
+      scene_corners = twattila::rt_scene::internal::runtime.dynamic_vertices;
+    }
+    torch_shadows::Settle(scene_corners);
+  }
   const bool moves = targets[3] != nullptr;
   bool gbuffer = static_cast<bool>(depth_view);
   for (size_t index = 0; index < targets.size(); ++index) {
@@ -241,12 +252,23 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   if (depth_only && depth_view && casters_out_of_view.load(std::memory_order_relaxed)) {
     ComPtr<ID3D11Resource> map;
     depth_view->GetResource(map.GetAddressOf());
-    if (!rysesonofrome::shadow_skip::SunMap(reinterpret_cast<uintptr_t>(map.Get()))) return false;
+    const bool sun_map = rysesonofrome::shadow_skip::SunMap(reinterpret_cast<uintptr_t>(map.Get()));
+    if (!sun_map && !torch_shadows::IsAtlas(reinterpret_cast<uintptr_t>(map.Get()))) return false;
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
     shader->dynamic = true;
-    shader->every_draw = true;  // as below; once a map, a caster in two of them twice
-    return twattila::rt_scene::SceneCoverage(native, shader);
+    shader->every_draw = true;  // as below; a caster in two maps once (torch_shadows::TakeOnce)
+    const bool covered = twattila::rt_scene::SceneCoverage(native, shader);
+    const bool skinned = twattila::rt_scene::SkinnedVertexShader(shader->hash);
+    bool camera_known = false;
+    {
+      auto& runtime = twattila::rt_scene::internal::runtime;
+      const std::shared_lock lock(runtime.mutex);
+      camera_known = runtime.main_view_frame == runtime.frame;
+    }
+    // Before this frame's main view rt_core takes no caster: none is marked as taken there.
+    if (sun_map) return covered && (!camera_known || torch_shadows::TakeSunCaster(native, skinned));
+    return torch_shadows::TakeCaster(native, map.Get(), shader->hash, skinned, covered && camera_known);
   }
   if (!gbuffer) return false;
   ComPtr<ID3D11DepthStencilState> depth_state;
@@ -293,7 +315,10 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   // copies of a mesh apart.
   shader->every_draw = true;
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
-  if (shader->dynamic) return true;
+  if (shader->dynamic) {
+    torch_shadows::CountCorners();
+    return true;
+  }
   shader->mesh = RigidMesh(native);
   const std::unique_lock lock(state.mutex);
   if (moves) {
@@ -301,6 +326,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   }
   if (moves || state.moved_meshes.contains(shader->mesh) || state.waving_shaders.contains(shader->hash)) {
     shader->dynamic_row = &ALWAYS;
+    torch_shadows::CountCorners();
   }
   return true;
 }
@@ -558,6 +584,36 @@ inline void BindLightingInputs(ID3D11DeviceContext* context, bool game_reflectio
   state.game_batch_first = first;
   state.game_batch_count = count;
   state.batch_bound = true;
+}
+
+// particle_counts.hpp's light list callback: Torch and Lamp Shadows' lamps to the helper, for the next frame's trace. Their
+// colour only ranks them: the paths and the fog take none of their light.
+inline void OnLights(const uint8_t* cull, size_t cull_stride, const uint8_t* shade, uint32_t most_entries) {
+  if (!torch_shadows::Active()) return;
+  std::array<float, 3> camera = {};
+  {
+    const std::shared_lock lock(internal::state.mutex);
+    std::ranges::copy_n(internal::state.camera.position.begin(), camera.size(), camera.begin());
+  }
+  for (const auto& lamp : torch_shadows::NoteLights(cull, cull_stride, shade, most_entries, camera)) {
+    twattila::rt_scene::AddLocalLight({.light = lamp.place_reach, .colour = lamp.colour, .shadows_only = true});
+  }
+}
+
+// What this frame's trace holds of those lamps, for torch_shadows::Apply (empty: none traced; rt_core's BindLocalLights' rule).
+inline torch_shadows::Traced TracedLamps() {
+  if (!torch_shadows::Active()) return {};
+  const auto& runtime = twattila::rt_scene::internal::runtime;
+  const auto& bridge = twattila::dlaa_bridge::bridge;
+  const std::shared_lock lock(twattila::rt_scene::internal::runtime.mutex);
+  if (runtime.traced_frame != runtime.frame || !runtime.lights_traced || runtime.lights_back_frame == runtime.frame) return {};
+  return {
+      .positions = bridge.rt_positions.srv.Get(),
+      .lit_bits = bridge.rt_light_mask.srv.Get(),
+      .light_list = runtime.objects.light_constants.Get(),
+      .lamps = runtime.lights,
+      .render_size = {runtime.traced_size[0], runtime.traced_size[1]},
+  };
 }
 
 // Whether BindLightingInputs has ours at the coming dispatch's t6 (graphics.hpp OnLightingDispatch).
