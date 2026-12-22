@@ -58,20 +58,8 @@ bool IsAdvancedSettings() {
   return current_settings_mode >= 1.f;
 }
 
-bool IsAcesFix() {
-  return shader_injection.tonemap_type == 1.f;
-}
-
-bool IsAcesTweaked() {
-  return shader_injection.tonemap_type == 2.f;
-}
-
 bool IsPsychoV30() {
   return shader_injection.tonemap_type == 3.f;
-}
-
-bool IsPsychoV35() {
-  return shader_injection.tonemap_type == 4.f;
 }
 
 bool IsModded() {
@@ -79,11 +67,11 @@ bool IsModded() {
 }
 
 bool ShowACESSettings() {
-  return IsAdvancedSettings() && IsAcesFix();
+  return IsAdvancedSettings() && shader_injection.tonemap_type == 1.f;
 }
 
 bool ShowACEStweakedSettings() {
-  return IsAdvancedSettings() && IsAcesTweaked();
+  return IsAdvancedSettings() && shader_injection.tonemap_type == 2.f;
 }
 
 bool ShowPsychoSettings() {
@@ -91,11 +79,11 @@ bool ShowPsychoSettings() {
 }
 
 bool ShowPsychoV35Settings() {
-  return IsAdvancedSettings() && IsPsychoV35();
+  return IsAdvancedSettings() && shader_injection.tonemap_type == 4.f;
 }
 
-// Hue Clip Emulation's default: 80 as the other per-channel ACES games until test/tw_psychov35 part 6's hue report
-// and ATN's eye give D2's own.
+// Hue Clip Emulation's default: test/tw_psychov35 part 6's hue report against this game's SDR picture (fire within 0.2
+// degrees at 80; 48 hues on average 3.0 at 60, 3.1 at 80).
 constexpr float HUE_CLIP_DEFAULT = 80.f;
 
 // PsychoV35's defaults that follow the game's response (shared.h): its darker shadows and stronger colours.
@@ -165,8 +153,6 @@ renodx::mods::shader::CustomShaders custom_shaders = {
     __ALL_CUSTOM_SHADERS
 };
 
-
-
 // Settings //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 renodx::utils::settings::Settings settings = {
     new renodx::utils::settings::Setting{
@@ -179,40 +165,6 @@ renodx::utils::settings::Settings settings = {
         .labels = {"Simple", "Advanced"},
         .is_global = true,
     },
-    // Gamma Correction //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BULLET,
-    //     .label = "Correct Windows' washed out gamma decode.",
-    //     .section = "Gamma Correction",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "gamma_correction",
-    //     .binding = &shader_injection.gamma_correction,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Enable Correction",
-    //     .section = "Gamma Correction",
-    //     .tooltip = "Emulate Gamma 2.2 EOTF.\n(Attached to Scene Paper White.)",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "(Google Slides) Further Explanation & Test",
-    //     .section = "Gamma Correction",
-    //     .group = "button-line-1",
-    //     .on_change = []() {
-    //       renodx::utils::platform::LaunchURL("https://docs.google.com/presentation/d/e/2PACX-1vSXeLHlbm6repcS7fels1-SXYGRmzziRrnuJ8nDO8J5rsWV3dT1-nVyCKp0Tj_stwx-9qlCI-N6rYIT/pub?start=false&loop=false&slide=id.g3e007eafba8_0_0");
-    //     },
-    // },
-    // Peak //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "peak_test",
-    //     .binding = &shader_injection.peak_test,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 0.f,
-    //     .label = "Calibration",
-    //     .section = "Peak",
-    //     .tooltip = "3 rectangles within a large one.\n\n- Left: Not Visible.\n- Middle: Barely Visible.\n- Right: Easily Visible.\n\n(Ofc, you can always set lower to personal pref.)",
-    // },
     // The modded modes' LUT ignores the game's Brightness / Contrast / HDR Max Nits / Paper White (frozen shaper domain,
     // shared.h); its Gamma Correction is open past 1 (PPGammaCorrection not drawn at 1, divinity2.tsv).
     new renodx::utils::settings::Setting{
@@ -228,23 +180,10 @@ renodx::utils::settings::Settings settings = {
         .can_reset = false,
         .label = "Peak",
         .section = "General",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         .is_enabled = IsModded,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "whiteclip",
-    //     .binding = &shader_injection.whiteclip,
-    //     .default_value = 1.f,
-    //     .label = "Clip",
-    //     .section = "Peak",
-    //     .tooltip = "Raise to increase clipping in highlights.",
-    //     .min = 0.1f,
-    //     .max = 2.f,
-    //     .format = "%.2f",
-    // },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "diffuse_white_nits",
@@ -255,8 +194,6 @@ renodx::utils::settings::Settings settings = {
         .min = 1.f,
         .max = 500.f,
         .is_enabled = IsModded,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "graphics_white_nits",
@@ -267,8 +204,6 @@ renodx::utils::settings::Settings settings = {
         .min = 1.f,
         .max = 500.f,
         .is_enabled = IsModded,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "tonemap_type",
@@ -308,8 +243,8 @@ renodx::utils::settings::Settings settings = {
         .label = "SDR (monitors without HDR)",
         .section = "Presets",
         .group = "preset-buttons-0",
-        .tooltip = "For SDR monitors: Rendering Mode Off (the game's own picture).\n"
-                   "Turn HDR off in the game's graphics options too.",
+        .tooltip = "For SDR monitors: every image setting at its default, Rendering Mode Off (the game's own picture).\n"
+                   "With Windows HDR off the game shows SDR by itself.",
         .tint = 0xFFC107,
         .on_change = []() {
           ApplyResetPreset();
@@ -324,16 +259,11 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Vanilla+ (PsychoV30) with Fire Colour Correction, Bloom 0.44.\n"
                    "Peak, Paper White, UI, Settings Mode and Output are kept.",
         .on_change = []() {
-            renodx::utils::settings::UpdateSetting("tonemap_type", 3.f);
-            renodx::utils::settings::UpdateSetting("exposure", 1.00f);
-            renodx::utils::settings::UpdateSetting("highlights", 1.00f);
-            renodx::utils::settings::UpdateSetting("shadows", 1.00f);
-            renodx::utils::settings::UpdateSetting("contrast", 1.00f);
-            renodx::utils::settings::UpdateSetting("saturation", 1.00f);
-            renodx::utils::settings::UpdateSetting("cone_response_exponent", 1.00f);
-            renodx::utils::settings::UpdateSetting("fire_color_strength", 0.45f);
-            renodx::utils::settings::UpdateSetting("fire_color_hue", 0.65f);
-            renodx::utils::settings::UpdateSetting("bloom", 0.44f);
+          ApplyResetPreset();
+          renodx::utils::settings::UpdateSettings({
+              {"tonemap_type", 3.f},
+              {"bloom", 0.44f},
+          });
         },
     },
     new renodx::utils::settings::Setting{
@@ -344,16 +274,15 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Vanilla+ (Tweaked ACES) with a little less contrast, Fire Colour Correction, Bloom 0.44.\n"
                    "Peak, Paper White, UI, Settings Mode and Output are kept.",
         .on_change = []() {
-            renodx::utils::settings::UpdateSetting("tonemap_type", 2.f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_exposure", 1.f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_contrast", 0.88f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_highlights", 1.f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_shadows", 1.05f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_saturation", 1.f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_highlight_saturation", 1.f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_fire_color_strength", 0.49f);
-            renodx::utils::settings::UpdateSetting("aces_tweaked_fire_color_hue", 0.39f);
-            renodx::utils::settings::UpdateSetting("bloom", 0.44f);
+          ApplyResetPreset();
+          renodx::utils::settings::UpdateSettings({
+              {"tonemap_type", 2.f},
+              {"aces_tweaked_contrast", 0.88f},
+              {"aces_tweaked_shadows", 1.05f},
+              {"aces_tweaked_fire_color_strength", 0.49f},
+              {"aces_tweaked_fire_color_hue", 0.39f},
+              {"bloom", 0.44f},
+          });
         },
     },
     new renodx::utils::settings::Setting{
@@ -364,16 +293,15 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Vanilla+ (PsychoV30) with contrast and colour closer to the game's, Bloom 0.44.\n"
                    "Peak, Paper White, UI, Settings Mode and Output are kept.",
         .on_change = []() {
-            renodx::utils::settings::UpdateSetting("tonemap_type", 3.f);
-            renodx::utils::settings::UpdateSetting("exposure", 1.00f);
-            renodx::utils::settings::UpdateSetting("highlights", 1.00f);
-            renodx::utils::settings::UpdateSetting("shadows", 0.95f);
-            renodx::utils::settings::UpdateSetting("contrast", 1.06f);
-            renodx::utils::settings::UpdateSetting("saturation", 1.00f);
-            renodx::utils::settings::UpdateSetting("cone_response_exponent", 1.11f);
-            renodx::utils::settings::UpdateSetting("fire_color_strength", 0.50f);
-            renodx::utils::settings::UpdateSetting("fire_color_hue", 0.65f);
-            renodx::utils::settings::UpdateSetting("bloom", 0.44f);
+          ApplyResetPreset();
+          renodx::utils::settings::UpdateSettings({
+              {"tonemap_type", 3.f},
+              {"shadows", 0.95f},
+              {"contrast", 1.06f},
+              {"cone_response_exponent", 1.11f},
+              {"fire_color_strength", 0.50f},
+              {"bloom", 0.44f},
+          });
         },
     },
     // PsychoV30 //////////////////////////////////////////////////////////////////////////////////////
@@ -606,8 +534,6 @@ renodx::utils::settings::Settings settings = {
         .is_visible = ShowACEStweakedSettings,
     },
 
-
-
     // Independent fire controls. Existing unprefixed keys belong to Psycho.
     new renodx::utils::settings::Setting{
         .key = "vanilla_fire_color_strength",
@@ -684,31 +610,13 @@ renodx::utils::settings::Settings settings = {
 
 
     // Extra //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "dof",
-    //     .binding = &shader_injection.dof,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Depth of Field",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle depth of field effect.",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "uvdistort",
-    //     .binding = &shader_injection.uvdistort,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Lens Distortion",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle lens distortion on color.",
-    // },
     new renodx::utils::settings::Setting{
         .key = "bloom",
         .binding = &shader_injection.bloom,
         .default_value = 1.f,
         .label = "Bloom",
         .section = "Extra",
-        .tooltip = "Bloom multiplier.",
+        .tooltip = "How strong the glow around bright things is. 1: the game's.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -732,7 +640,8 @@ renodx::utils::settings::Settings settings = {
         .default_value = 1.f,
         .label = "Sun Shadow Softness (Experimental)",
         .section = "Extra",
-        .tooltip = "How soft the sun's shadows get away from what casts them. 1: the game's.",
+        .tooltip = "How soft the sun's shadows get away from what casts them. 1: the game's.\n"
+                   "Needs the in-game PCSS shadow filter. No effect with ray-traced shadows.",
         .min = 0.25f,
         .max = 3.f,
         .format = "%.2f",
@@ -789,66 +698,18 @@ renodx::utils::settings::Settings settings = {
         .is_enabled = [] { return shader_injection.auto_exposure_highlight_protection != 0.f; },
         .is_visible = IsAdvancedSettings,
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vignette",
-    //     .binding = &shader_injection.vignette,
-    //     .default_value = 1.f,
-    //     .label = "Vignette",
-    //     .section = "Extra",
-    //     .tooltip = "Multiplier on vignette mask.",
-    //     .min = 0.f,
-    //     .max = 1.f,
-    //     .format = "%.2f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "filmgrain",
-    //     .binding = &shader_injection.filmgrain,
-    //     .default_value = 1.f,
-    //     .label = "Film Grain",
-    //     .section = "Extra",
-    //     .tooltip = "Multiplier on film grain effect.",
-    //     .min = 0.f,
-    //     .max = 1.f,
-    //     .format = "%.2f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "lut",
-    //     .binding = &shader_injection.lut,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "LUT (Debug)",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle color grading via LUT.",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "ui",
-    //     .binding = &shader_injection.ui,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "UI (Debug)",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle UI elements, enough for screenshot in pause menu.",
-    // },
-
-    // FPS Limit //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "fps_limit",
-    //     .binding = &renodx::utils::swapchain::fps_limit,
-    //     .default_value = 0.f,
-    //     .can_reset = true,
-    //     .label = "Value",
-    //     .section = "FPS Limit",
-    //     .min = 0.f,
-    //     .max = 240.f,
-    // },
 };
 
 
 bool initialized = false;
+// No Peak saved at the add-on's start (the game's first preset): a first start.
+bool peak_never_saved = false;
 
 constexpr uint32_t LUT_BUILDER_HASH = 0x7016F292;  // t00, PPComputeLUT (HDR and SDR LUTs)
 constexpr uint32_t APPLY_LUT_HASH = 0xC5E7DE4B;    // t01, PPApplyLUT: DLAA on its input (dlaa.hpp)
 constexpr uint32_t COMBINE_UI_HASH = 0x2EDB0AFA;   // ui00, CombineUI_HDR: its t0 is frame generation's HUD-less picture
+constexpr uint32_t BLOOM_FIRST_HASH = 0xCB13821E;  // PPBloomScaleBiasDownsampleAndBlur: the scene at its t0
+constexpr uint32_t BLOOM_ADD_HASH = 0xB2119AB1;    // bloom00, PPBloomUpsampleAndBlur: five a chain, the last onto the scene
 constexpr uint32_t SIGHT_HASH = 0xA3A4EC44;        // outlines00, EoCSight_HDR: binds PerView b12
 constexpr uint32_t ORTHO_SIGHT_HASH = 0x5C4137E2;  // outlines02, the orthographic camera's EoCSight_HDR
 // The game's own bytes (no code), level A in R1 / R1b (EngineShaders.pak names): LinearizeDepth reads the scene's depth at
@@ -875,7 +736,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
         "Needs renodx-tw-dlaa64.exe and its DLLs in the game folder.",
     .in_game_aa_note = "DLSS, FSR and XeSS take the place of the game's SMAA or FXAA: any in-game Anti-Aliasing works.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing back to its default: the game's shadows and AO.",
-    .no_rays_tooltip = "The game's own shadows and ambient occlusion. The rest of this page at its default.",
+    .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), GT-VBAO and GT-VBGI. The rest of this page at its default.",
     .rays_tooltip = "Ray-traced sun shadows, ambient occlusion, global illumination and reflections at my settings. The rest of\n"
                     "this page at its default.\n"
                     "Needs an upscaler (Anti-Aliasing above). Restart the game after turning ray tracing on.",
@@ -935,6 +796,21 @@ void AppendConstants(reshade::api::command_list* cmd_list, bool compute, UINT sl
   talesofarise::frame_trace::internal::Append(line);
 }
 
+// The bloom chain's scene, only compared (no reference held).
+const ID3D11Resource* bloom_scene = nullptr;
+
+// The resource a draw's pixel shader reads at t0, only compared.
+const ID3D11Resource* PixelInput(reshade::api::command_list* cmd_list) {
+  auto* context = talesofarise::frame_trace::internal::NativeContext(cmd_list);
+  if (context == nullptr) return nullptr;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+  context->PSGetShaderResources(0, 1, &view);
+  if (view == nullptr) return nullptr;
+  Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+  view->GetResource(&resource);
+  return resource.Get();
+}
+
 // The frame trace's frame (Time Each Pass has its own present event); the helper's rows for the next frame.
 void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*, const reshade::api::rect*,
                uint32_t, const reshade::api::rect*) {
@@ -954,6 +830,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
       .preset = aa.frame_preset,
       .hud_recomposition = aa.hud_recomposition,
       .debug_view = aa.frame_debug_view,
+      .sdr_output = swapchain->get_color_space() == reshade::api::color_space::srgb_nonlinear,
   });
   twattila::reflex::Update(swapchain, aa.reflex, aa.frame_limit);
 }
@@ -961,7 +838,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
 }  // namespace
 
 namespace divinity2::test_hooks {
-// RENODX_TW_PROFILE has nothing to record here (no ray-tracing scene).
+// RENODX_TW_PROFILE: this add-on records no profile.
 inline void StartProfile() {
   renodx::utils::log::w("[Divinity 2] Test: RENODX_TW_PROFILE: no profile in this add-on.");
 }
@@ -972,23 +849,19 @@ inline void StartProfile() {
 
 // DllMain //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
-  auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  auto white_level = 203.f;
-  if (!peak.has_value()) {
-    peak = 1000.f;
-  }
-
-  // find and set
-  for (auto& setting : settings) {
+// Peak's Reset value: the display's. A player's first start with HDR on takes it too.
+void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
+  const auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
+  for (auto* setting : settings) {
     if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak.value();
-    setting->max = std::max(peak.value(), setting->max);
+    setting->default_value = peak.value_or(1000.f);
+    setting->max = std::max(setting->default_value, setting->max);
     setting->can_reset = true;
     break;
   }
-
-  // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
+  if (peak.has_value() && std::exchange(peak_never_saved, false)) {
+    renodx::utils::settings::UpdateSetting("peak_white_nits", peak.value());
+  }
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
@@ -1020,40 +893,16 @@ void ConfigureAddon() {
       },
   };
 
-  // // Resource Upgrades
-  // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-  //     renodx::mods::swapchain::resource_upgrade_infos.push_back({
-  // #else
-  //     renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-  // #endif
-  //     .old_format = reshade::api::format::r10g10b10a2_unorm,
-  //     .new_format = reshade::api::format::r16g16b16a16_float,
-  //     .ignore_size = true,
-  //     .use_resource_view_cloning = true, //TODO: needed?
-  //     .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-  //     .usage_include = reshade::api::resource_usage::render_target,
-  // });
-
-  // Appended Settings (HDR10)
-  {
-      auto* setting = new renodx::utils::settings::Setting{
-          .key = "SwapChainEncoding",
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
-          .label = "Output",
-          .section = "Output (Restart Required)",
-          // .tooltip = "HDR10: 10bit, enough quality (banding?).\nscRGB: 16bit, overkill quality.",
-          // .labels = {"HDR10", "scRGB"},
-          .tooltip = "HDR10: 10bit",
-          .labels = {"HDR10"},
-          .is_global = true,
-      };
-      renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
-      auto v = setting->GetValue();
-      shader_injection.swap_chain_encoding = v;
-      renodx::mods::swapchain::SetUseHDR10(v == 0);
-      settings.push_back(setting);
-  }
+  // The game sets its chain's colour space itself, on a new chain and when its display changes (EoCApp.exe: HDR10 where
+  // the display's own colour space is G2084, else sRGB): HDR with Windows HDR on, its SDR picture without. The swap chain
+  // mod would set HDR10 again after every resize, over the SDR picture too.
+  renodx::mods::swapchain::SetUseHDR10(true);
+  renodx::mods::swapchain::set_color_space = false;
+  settings.push_back(new renodx::utils::settings::Setting{
+      .value_type = renodx::utils::settings::SettingValueType::TEXT,
+      .label = "The game follows Windows HDR: HDR10 with it on, SDR with it off.",
+      .section = "Output (Restart Required)",
+  });
 
   // Experimental, off (D2-8b): the game keeps its scene (lighting, forward passes, bloom, PPApplyLUT's input) in
   // R11G11B10_FLOAT, 6 / 6 / 5 mantissa bits. On, its back-buffer-shaped R11G11B10F render targets are created as RGBA16F
@@ -1186,6 +1035,9 @@ void ConfigureAddon() {
         divinity2::dlaa::OnApplyLut(cmd_list);
       } else if (hash == COMBINE_UI_HASH) {
         divinity2::dlaa::KeepPicture(cmd_list);
+      } else if (hash == BLOOM_ADD_HASH) {
+        const ID3D11Resource* base = PixelInput(cmd_list);
+        shader_injection.bloom_onto_scene = (base != nullptr && base == bloom_scene) ? 1.f : 0.f;
       } else if (std::ranges::find(divinity2::ray_tracing::internal::SUN_MASK_SHADERS, hash)
                      != divinity2::ray_tracing::internal::SUN_MASK_SHADERS.end()
                  && divinity2::ray_tracing::ReplaceSunMask(cmd_list)) {
@@ -1213,6 +1065,14 @@ void ConfigureAddon() {
       return true;
     };
   }
+  // The scene the bloom chain starts from (the portrait's chain comes first, on its own).
+  custom_shaders[BLOOM_FIRST_HASH] = {
+      .crc32 = BLOOM_FIRST_HASH,
+      .on_draw = [](reshade::api::command_list* cmd_list) {
+        bloom_scene = PixelInput(cmd_list);
+        return true;
+      },
+  };
   // After DLAA its input goes back; the rays' Debug View over its output.
   custom_shaders[APPLY_LUT_HASH].on_drawn = [](reshade::api::command_list* cmd_list) {
     divinity2::dlaa::OnApplyLutDrawn(cmd_list);
@@ -1442,17 +1302,11 @@ void ConfigureAddon() {
                                              .rays_preset_as_attila = true,
                                              .path_ambient_tested = false,
                                              .rays_tested = false,
+                                             .screen_space_tested = false,
                                              .has_fog_shadows = false,
                                              .every_row = false});
   const std::vector<std::string> page_sections = twattila::graphics_page::Sections();
   for (auto* setting : settings) {
-    // No RT/PT (Recommended) as Attila's: GT-VBAO too, while its row's default stays the game's AO.
-    if (setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == "No RT/PT (Recommended)") {
-      setting->on_change = [apply = setting->on_change] {
-        apply();
-        renodx::utils::settings::UpdateSettings({{"ssao_mode", 1.f}});
-      };
-    }
     if (std::ranges::find(page_sections, setting->section) == page_sections.end()) continue;
     setting->is_visible = [shown = setting->is_visible] { return IsAdvancedSettings() && (shown == nullptr || shown()); };
   }
@@ -1483,8 +1337,8 @@ bool AttachAddon() {
 
   // GT-VBGI joins Global Illumination: presets that had it off keep it off (SettingsRevision 2).
   talesofarise::ue_light_bounce::KeepSavedGiOff(2);
-  // Auto Thickness on by default (ATN 2026-11-22): presets saved at the old default (off) take the new one, once.
-  twattila::graphics_page::ClearSavedRows(3, {"ssao_auto_thickness", "light_bounce_auto_thickness"});
+  float saved_peak = 0.f;
+  peak_never_saved = !reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), "peak_white_nits", saved_peak);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
@@ -1493,8 +1347,8 @@ bool AttachAddon() {
       || divinity2::ray_tracing::sliders.light_bounce != 0.f || divinity2::ray_tracing::sliders.reflections != 0.f) {
     divinity2::ray_tracing::Install();
   }
-  // Before the swap chain mod (below): a removed device's chain let go, the no-frame limit and stall log after it. The
-  // output stays HDR10 (no Output choice to decide, no flip chain let go before the next).
+  // Before the swap chain mod (below): a removed device's chain let go, the stall log after it. The output is the
+  // game's own (no Output choice to decide, no flip chain let go before the next).
   twattila::device_loss::Install();
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);

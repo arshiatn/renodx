@@ -97,10 +97,9 @@ float3 Calibrate(float3 native_nits, float paper_white, float peak_nits, bool pe
   float scene_scale = paper_white / REFERENCE_PAPER_WHITE;
   float3 output_nits = native_nits * scene_scale;
   float source_peak = REFERENCE_PEAK_NITS * scene_scale;
-  // The curve's scene-linear 1.0 output is about 107.437 reference nits.
-  // Keep a positive shoulder interval even for a low peak / high paper white.
+  // Keep a positive shoulder interval even for a low peak / high paper white: at most half the peak.
   if (per_channel && peak_nits < source_peak) {
-    float knee = min(ToneMap(1.f) * scene_scale, peak_nits * 0.5f);
+    float knee = min(paper_white, peak_nits * 0.5f);  // nothing at or below Paper White is dimmed
     output_nits = float3(Shoulder(output_nits.r, knee, source_peak, peak_nits),
                          Shoulder(output_nits.g, knee, source_peak, peak_nits),
                          Shoulder(output_nits.b, knee, source_peak, peak_nits));
@@ -112,6 +111,7 @@ float3 Calibrate(float3 native_nits, float paper_white, float peak_nits, bool pe
 
   float mapped_channel = highest_channel;
   if (source_peak != peak_nits) {
+    // The curve's scene-linear 1.0 output is about 107.437 reference nits.
     float knee = min(ToneMap(1.f) * scene_scale, peak_nits * 0.5f);
     mapped_channel = Shoulder(highest_channel, knee, source_peak, peak_nits);
   }

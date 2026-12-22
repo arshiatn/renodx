@@ -1,5 +1,5 @@
-#ifndef SRC_TEMPLATE_SHARED_H_
-#define SRC_TEMPLATE_SHARED_H_
+#ifndef SRC_GAMES_DIVINITY2ORIGINALSINDEFINITIVE_SHARED_H_
+#define SRC_GAMES_DIVINITY2ORIGINALSINDEFINITIVE_SHARED_H_
 
 struct ShaderInjectData {
   float peak_white_nits;
@@ -89,6 +89,9 @@ struct ShaderInjectData {
   // 1 = the game's: PPVignette(_HDR)'s mask (vignette00 / 01) and DeferredFog's height and distance fog (fog00 / 01) x these.
   float vignette;
   float fog_strength;
+
+  // bloom00: 1 on the chain's last pass, onto the scene (addon.cpp): Bloom multiplies the glow once.
+  float bloom_onto_scene;
 };
 
 #define SI shader_injection
@@ -141,4 +144,4 @@ cbuffer shader_injection : register(b10) {
 
 #endif
 
-#endif  // SRC_TEMPLATE_SHARED_H_
+#endif  // SRC_GAMES_DIVINITY2ORIGINALSINDEFINITIVE_SHARED_H_
