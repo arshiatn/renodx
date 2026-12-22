@@ -66,6 +66,7 @@
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
 #include "./forward_census.hpp"
+#include "./forward_shadows.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
@@ -284,6 +285,11 @@ void BuildRuntimeData() {
   };
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
   twattila::rt_scene::TakePointShadowLightCodes(&custom_shaders);
+  // The reflections' two blurs (reflections_blur_x, _y, _y_half): the game's own shaders draw, ours are for whole ray-traced
+  // reflections alone.
+  for (const uint32_t hash : {0xAEA114D4u, 0xEAF8F13Bu, 0x81D33CEFu}) {
+    custom_shaders.erase(hash);
+  }
   // The reflections' draws (ssr00, ssr01; ssr02-05 their Shader Model 4 / 4.1 builds): the ray-traced reflections, else the
   // depth pyramid (rt_scene.hpp, ssr_hiz.hpp). The game's MSAA builds (ssr06, ssr07) have neither.
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
@@ -1748,12 +1754,19 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x9AEE504E, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .patch_triangles = true, .held_row = &rays_untraced_casters_row},
     // Rocks and cliffs blended into the terrain (rigidterrainblend): its depth pass (its material pass has no camera).
     {.hash = 0xE03E161C, .capture_shader = __rt_capture_rigid_terrain_blend_sm3, .rows_shader = __motion_record_rigid_terrain_blend_sm3},
-    {.hash = 0x77B993FD, .capture_shader = __rt_capture_branch_sm3, .rows_shader = __motion_record_tree},
-    {.hash = 0xB8C3E83D, .capture_shader = __rt_capture_branch_sm41, .rows_shader = __motion_record_tree},
-    {.hash = 0x6EEF4062, .capture_shader = __rt_capture_branch_sm5, .rows_shader = __motion_record_tree},
-    {.hash = 0x46C616F0, .capture_shader = __rt_capture_leaf_sm3, .rows_shader = __motion_record_tree, .foliage = true},
-    {.hash = 0x5B880546, .capture_shader = __rt_capture_leaf_sm41, .rows_shader = __motion_record_tree, .foliage = true},
-    {.hash = 0xCABCB9D1, .capture_shader = __rt_capture_leaf_sm5, .rows_shader = __motion_record_tree, .foliage = true},
+    // Trees: a still copy stands by the rows its vertices follow, in its rest pose (SceneShader::upright_rows_shader; test/tw_plant_rays).
+    {.hash = 0x77B993FD, .capture_shader = __rt_capture_branch_sm3, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch},
+    {.hash = 0xB8C3E83D, .capture_shader = __rt_capture_branch_sm41, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch},
+    {.hash = 0x6EEF4062, .capture_shader = __rt_capture_branch_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch},
+    {.hash = 0x46C616F0, .capture_shader = __rt_capture_leaf_sm3, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+    {.hash = 0x5B880546, .capture_shader = __rt_capture_leaf_sm41, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+    {.hash = 0xCABCB9D1, .capture_shader = __rt_capture_leaf_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
     // Batched Unit Capture (on by default): the units' compact draws (weightedcommon vs30_main: 2 bones a vertex; main_4_bones: 4;
     // each with or without dismemberment) streamed as their mesh and rows, their corners their capture version's own code in one
     // pass (test/tw_rays_captures B).
@@ -4614,6 +4627,13 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  if constexpr (ATTILA64) {
+    // Every build of the sea: rt_positions lifts the pixels under it onto it only in frames marked as the campaign's.
+    for (const uint32_t shader_hash : twattila::forward_shadows::CAMPAIGN_SEA) {
+      renodx::utils::command_action::Register(
+          OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
+  }
   for (const uint32_t shader_hash : GRASS_VERTEX_SHADERS) {
     renodx::utils::command_action::Register(
         OnGrassDumpDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -4636,12 +4656,16 @@ bool AttachAddon() {
   } else {
     twattila::shadow_pass::Install();
   }
-  // The game's forward passes in Attila 64 (G1 S2; the 32-bit add-on is frozen) at the shadow's end in every shadow build,
-  // SV_Position's xy declared.
-  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64, ATTILA64);
+  if constexpr (ATTILA64) {
+    // The game's forward passes and their t49, in the main view alone (R-2041).
+    twattila::forward_shadows::Install();
+  } else {
+    // The 32-bit add-on is frozen: each comparison of the four.
+    twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS);
+    twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS);
+  }
+  // The particles' as before (their layer's own gate).
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
-  // Their t49 in the main view alone (G1 S4); the particles' as before (their layer's own gate).
-  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
   for (const auto& water : WATER_SHADERS) {

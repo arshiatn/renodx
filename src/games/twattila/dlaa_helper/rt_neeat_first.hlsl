@@ -21,7 +21,7 @@ struct NeeatFirstSurface {
   // W: a pick of such a torch, or of one past number 128, is thrown away; right on average, noisier with thousands of them.]
   float3 LightAt(uint light) {
     if (light >= 128u || SetBit(surface.members, light) == 0u) return 0.f;
-    return DiLight(surface.texel, surface.position, light);
+    return DiLight(surface.texel, surface.position, DiLightOf(light, false));
   }
 };
 
