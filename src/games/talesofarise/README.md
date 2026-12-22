@@ -1,5 +1,13 @@
 # RenoDX — Tales of Arise (UE4 4.21, DX11)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
+  Game's GI Under the Open Sky, Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, and Ray-Traced Shadow
+  Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m and Path Tracing Bounces 1.
+
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy. Built from the
 Expeditions: Rome mod: its CombineLUTs is the same UE 4.21 shader (only two HDR output-device branches differ),
 and the post-tonemap handling is the same.
@@ -30,10 +38,15 @@ holds what the bridge is asked for, shared with Expeditions: Rome), as in the To
 (`ngx_backend.hpp`, `rr_d3d12.hpp`) and Streamline frame generation are gone (no NVIDIA DLL in the add-on, no
 `nvsdk_ngx` link; `talesofarise` left the root CMake NGX block). The input preparation (`0x7A1E0D01`) writes the helper's
 colour, motion and depth (1 - UE's reversed depth: the helper's runs forward); Ray Reconstruction's guides (`0x7A1E0D31`)
-go into the bridge's textures; FSR and XeSS get the forward projection. The ray tracing stays in-process for now (its own
-D3D12 device, `talesofarise_dlss/rt_shadows.hpp`, its outputs at the lighting pass's t41-t44): its port to the helper's
-`twattila/rt_scene.hpp` (as Expeditions' `ray_tracing.hpp`) is still open. Without the helper (the HDR-only download)
+go into the bridge's textures; FSR and XeSS get the forward projection. The ray tracing runs in-process by default (its own
+D3D12 device, `talesofarise_dlss/rt_shadows.hpp`, its outputs at the lighting pass's t41-t44); Ray Tracing in the Helper
+(Experimental, off; `ray_tracing.hpp`) traces the same effects in the helper by the official methods. Without the helper (the HDR-only download)
 Anti-Aliasing stays at the game's TAA and the rows show the full-download note.
+
+Fixes 2026-12-22 (built only, not run in game): the DLSS and ray tracing part's are in `README_DLSS.md`. Here: window and
+render sizes that are no multiple of 4 keep HDR; Hue Clip Emulation no longer turns blue skies past the game's own SDR hue
+(at the default 70 bright skies change a little: check one against SDR); PsychoV31's backup curve follows Exposure too;
+Sun Haze at 0 leaves no black pixels; the two Recommended buttons set Video AutoHDR to 0.2.
 
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing
 in the Helper too) now uses RTXDI's Basic bias correction; its row stays hidden. About 0.2 ms heavier. The denoiser is
@@ -175,7 +188,7 @@ v34: **AO Halo Fix** (Extra, Advanced, `ao_halo_fix`, default On). ATN's Halo te
 (x 1 nearly everywhere, y marks foliage) and the light t4 showed none. Bandai's AO (ao00-11: 6 compute, 6 pixel shader
 permutations, E243580F traced) sums 9 samples of its R16F depth pyramid at NDC offsets (radius 100 -> 2 / 150 -> 10
 with depth) as max(0, dot(v, n)) / (|v|^2 + 0.01) with no range check, so a sample on a character in front of a bush
-counts as nearly open. The fix (shared.h AoHaloKeep): a sample more than 0.1 x depth + 20 cm in front of the pixel is
+counts as nearly open. The fix (shared.h AoHaloTerm): a sample more than 0.1 x depth + 20 cm in front of the pixel is
 left out and the sum scaled by 9 / kept. The temporary Halo test is removed.
 v35: AO Halo Fix, part 2 (ATN on v34: the halo much smaller, bright spots behind grass gone too, a thin ring left around
 the whole character): Bandai's AO blurs (aoblur00-07: horizontal 0x8D9AC9A4, vertical + temporal 0x8C5387E3 /

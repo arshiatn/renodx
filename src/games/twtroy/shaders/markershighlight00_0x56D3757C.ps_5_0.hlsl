@@ -96,11 +96,8 @@ void main(
   r1.y = r1.y ? r1.z : 1;
   r1.x = r1.y * r1.x;
   o0.w = r1.x * r0.w;
-  o0.w = saturate(r1.x * r0.w);
   o0.xyz = float3(10, 10, 10) * r0.xyz;
 
-  // o0.xyz = renodx::color::gamma::DecodeSafe(o0.xyz);
   if (HDR >= 0.5f) o0.xyz *= SI.someindicators *0.39f;
-  // o0.xyz = renodx::color::gamma::EncodeSafe(o0.xyz);
   return;
 }

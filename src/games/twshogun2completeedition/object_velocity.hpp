@@ -32,8 +32,8 @@
 // rigidvertexwind: their instance rows, carried to the next frame by its placement table), sails, sail symbols and ropes
 // (vertices the CPU moves: last frame's captured), the ocean and the water plane (the camera's motion at their own
 // depth); its constants are copied from the draw's camera on the GPU (it has last frame's view-projection and time, and
-// both jitters). Before DLSS runs (game_dlss's evaluation), velocity_merge.cs puts that motion, in the game's
-// convention, where it is the final surface into a copy of the game's motion vectors, which DLSS then gets.
+// both jitters). Before the game's DLSS or FSR runs (game_dlss's evaluation), velocity_merge.cs puts that motion, in the game's
+// convention, where it is the final surface into a copy of the game's motion vectors, which the upscaler then gets.
 namespace twshogun2::object_velocity {
 
 using Microsoft::WRL::ComPtr;
@@ -43,9 +43,15 @@ using twattila::object_motion::MotionKind;
 namespace internal {
 
 // The game's vertex shaders whose draws move on their own (tools\tw\attila_motion\port_motion.py, MOTION_DUMP=
-// dump_shader_shogun2_pack).
-constexpr std::array<twattila::object_motion::MotionShader, 7> MOTION_SHADERS = {{
+// dump_shader_shogun2_pack). Ships' own shader (rigidambientmapmesh_mtb 3E7B4490) places its corner as
+// rigidstandard's 41913E64 does and has its inputs in its registers; burning ones (rigidburning E872F033) take the vertex's own w; banner
+// plates and crests (rigidtextureblend E093C89F) carry last frame's rows themselves. None of their pixel shaders writes the game's
+// velocity.
+constexpr std::array<twattila::object_motion::MotionShader, 10> MOTION_SHADERS = {{
     {.hash = 0x41913E64, .motion_shader = __motion_rigid_standard, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
+    {.hash = 0x3E7B4490, .motion_shader = __motion_rigid_standard, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
+    {.hash = 0xE093C89F, .motion_shader = __motion_banner_plate},
+    {.hash = 0xE872F033, .motion_shader = __motion_rigid_burning, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
     {.hash = 0x0798A33F, .motion_shader = __motion_rigid_vertex_wind, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertex_wind},
     {.hash = 0xD5EA871E, .motion_shader = __motion_sail, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail},
     {.hash = 0xB6498207, .motion_shader = __motion_sail_symbol, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_symbol},
@@ -121,11 +127,16 @@ inline ID3D11ShaderResourceView* ReadThrough(ID3D11Device* device, ID3D11Resourc
 
 }  // namespace internal
 
-// Present: the next frame, its moving draws drawn again while the game's DLSS runs.
+// Present: the next frame, its moving draws drawn again while the game's DLSS runs; the game's textures let go when not.
 inline void OnPresent(bool dlss_running) {
   {
     const std::unique_lock lock(internal::state.mutex);
     ++internal::state.frame;
+    if (!dlss_running) {
+      internal::state.depth.Reset();
+      internal::state.objects.game_velocity = {};
+      internal::state.objects.game_depth = {};
+    }
   }
   twattila::object_motion::SetActive(dlss_running && internal::enabled.load(std::memory_order_relaxed));
 }

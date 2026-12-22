@@ -7,7 +7,7 @@ struct ShaderInjectData {
   float graphics_white_nits;
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (10-bit, gamma 2.2)
 
-  float hdr;  // 0 SDR, 1 HDR (Extended: UE Filmic Extended), 2 HDR (PsychoV31)
+  float hdr;  // 0 SDR, 1 HDR (Extended: UE Filmic Extended), 2 HDR (PsychoV31), 3 HDR (PsychoV35)
   float bloom;
   float vignette;
   float sharpening;
@@ -19,8 +19,7 @@ struct ShaderInjectData {
   float contrast;  // x PsychoV31's own (1)
   float saturation;
   float highlight_saturation;
-  float roll_off;      // 0 latest, 1 default, 2 soonest
-  float game_shadows;  // 0 PsychoV31's, 1 the game's toe below mid gray
+  float roll_off;  // 0 latest, 1 default, 2 soonest
 
   float godrays;
   float volumetric_fog;  // multiplier (experimental)
@@ -66,7 +65,7 @@ struct ShaderInjectData {
 #define HDR SI.hdr
 
 // PsychoV35's slider defaults here: the game's own response (the film curve's toe below mid gray, its colour at equal
-// lightness), Highlight Contrast keeping PsychoV35's highlights. Minimax-fitted on WARP against the game's SDR through
+// lightness), Highlight Contrast keeping PsychoV35's highlights. Minimax-fitted against the game's SDR through
 // lut00 at Unreal 4.23's default film settings (level B: no trace has the game's; tests/v35_fit.cpp); the other
 // PsychoV35 sliders keep Musa's defaults. Musa's own (1) for now: the 2026-11-22 run found no fit within 5 % that keeps
 // the highlights within 15 % at 1000 / 203 (the shared rule); the test prints the 20 % fit as an option for ATN.

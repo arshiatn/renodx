@@ -1,5 +1,5 @@
 // Tales of Arise ambient occlusion (Bandai, pixel shader permutation 08). From 0x3A849493.ps_5_0.cso
-// (3Dmigoto, 2026-10-09 dumps). AoHaloKeep (shared.h): the AO halo fix.
+// (3Dmigoto, 2026-10-09 dumps). AoHaloTerm (shared.h): the AO halo fix.
 #include "../shared.h"
 
 Texture2D<float4> t2 : register(t2);

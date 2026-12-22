@@ -1,5 +1,58 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
+
+- Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or
+  up to where the game clips (off) it is now the game's SDR picture exactly; brighter parts go on into HDR. Bright parts
+  just above that are up to 20 % (on) or 31 % (off) darker than in the last version, which had them too bright; the
+  brightest are as before.
+- Fixed: god rays and glow faded where the HDR picture was bright instead of where the game's picture is (every HDR mode).
+- Fixed: the game's colour grading was read at a slightly wrong brightness in the HDR modes (a small tint in normal tones).
+- Fixed: **Smoke Shadows** work for all ten kinds of smoke, also with the game's MSAA and lower effect settings (were two).
+- Fixed: the scene behind menus keeps its colours' brightness: each colour rolls off on its own, the whole is no longer dimmed.
+- Fixed: lens flares follow Paper White and Lens Flare in Rendering Mode SDR too.
+- Fixed: **Depth of Field** (Extra) works in photo mode.
+- Fixed: the sky under DLSS Ray Reconstruction gets the values NVIDIA's guide asks for.
+- Fixed: Sky Debanding works on the battle sky's shader model 4.1 version; PsychoV31's Gamut Compression moves smoothly from
+  0 to 1; the unit markers' highlight is no longer cut at white by the add-on.
+- Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
+  exposure every time on NVIDIA cards.
+- Changed: **Recommended** sets PsychoV30's Highlight Hue Shift to 1 (was 2). PsychoV35, which Recommended uses, ignores
+  it: you only see it if you switch to PsychoV30 afterwards.
+- Changed: **Shadow Map Size** (Experimental) also works at the second highest Shadows setting (the game's: 4096).
+- Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
+  their ray-traced shadow moves with them.
+- Fixed: **cliffs, a palace, a balcony and campaign settlements missing from the rays** (4 materials) cast ray-traced shadows.
+- Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every dirt,
+  blood, fire and fog-of-war variant (they were solid there).
+- Fixed: **campaign trees and banners** no longer smear as they sway with DLSS, FSR, XeSS and frame generation.
+- Fixed: **ray-traced sun shadows and contact shadows with in-game Shadows Off** did nothing (the sun lit everything), in every MSAA setting too.
+- Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes had no shadow without it, as the
+  rays replace the game's.
+- Fixed: **campaign ground outside the picture casts ray-traced shadows where it is made of its own pieces** (cliffs, coasts:
+  38232691 in the shadow pass) with **Hills Out of View** (Experimental, off) on; look at a low sun near the picture's edge.
+- Fixed: **parts of the campaign's ground missing from the rays** (meshes of the map's own, 347B13ED): it blocks the
+  ray-traced light and shadows now.
+- Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
+- Fixed: **some soldiers' ray-traced shadows** (26A41B7D, the models with four bones a vertex) had parts metres away: the rays now
+  see them as the game draws them.
+
+To check in game: god rays and glow against a bright sky in HDR (Extended) and PsychoV35, DOF off and on; HDR (Extended)
+against Rendering Mode SDR; Smoke Shadows in a burning siege with MSAA; photo mode with Depth of Field 0 and 2; Shadow Map
+Size 16384 at the second highest Shadows setting (log: "shadow map size found").
+
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it.
+- Fixed: Fog Shadows and Specular Occlusion that an older version had saved as on, without any ray-traced effect, are cleared once.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -191,11 +244,11 @@ under Fog Strength and the sky-cylinder prefab EF212374 (need a trace that draws
 Audio Memory, Faster Game CPU Code, the unit / building / campaign detail hooks and values, 50 test rows, Fog & Sky
 Smoothing, Modded Auto Exposure, Attila's SSR rows, the ropes and sail emblems in the rays.
 
-### v54 (2026-11-14: RT/PT as Attila's; stamped and installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
+### v54 (2026-11-14: RT/PT as Attila's; installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - **RT/PT now matches Attila's preset** (ATN 2026-11-14; page dump against Attila's): Far Tree and Smoke Shadows and Water Caustics on, Light Through Foliage 0.5 (rests under the rays); of this game's own rows Shadow Casters Out of View on (as Warhammer III's), Rays Replace and Skip the Shadow Maps and Hills Out of View off. Defaults, labels and No RT/PT as before.
 
-### Round v53 (2026-11-14, stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### Round v53 (2026-11-14, installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - **New (Experimental): Water Clarity and Water Caustics** (under Reflections and Water). Clarity 1 is the game's look; higher lets you see deeper into rivers, lakes and the sea. Caustics (off; battles only) adds rippling light on the bed. They use Pharaoh's rows on Troy's 68 water shaders (every sea, lake and river variant). WARP (`tools/tw/troy/water`, Pharaoh's water test on Troy's bytes): all 68 give the game's bits at the defaults; Clarity and the caustics match the game with its opacity or refraction scaled (worst 4.8e-7). Every control moves.
 - **New (Experimental, off; on in RT/PT): ray-traced Water Reflections.** Rivers and the sea reflect what the rays find, also off screen, in place of the game's screen-space reflections. Pharaoh's hooks are now shared code (`twattila/water_reflections.hpp`, Pharaoh unchanged), on Troy's twins of the same chain, and Troy's reflection shader got the rays in Pharaoh's form. WARP (`tools/tw/troy/water/ssr_rays`): with no rays bound it gives the game's bits at 100%, 50% and 67%. With the rays it matches the expected blend (worst 3.4e-6), including below 100%, where it reads the render pixel. Specular Occlusion halves the game's cube to the bit. Every control fails.
@@ -696,7 +749,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twtroy.addon64`
 - Shader packs (dump `bin\cmd_Decompiler-1.3.16\dump_shader_twtroy_pack`): photo01-04 = hdr_to_screen
   ps40_main_photo / ps50_main_photo_ms with and without distortion (photo mode had no HDR before), with the Film Grain
   and Distortion sliders; dof01 = dof00 for MSAA (ps50_dof_preprocess_ms: god rays / glow sliders, finite depth).
-- Not needed: the god ray blurs' wide / rgba permutations (the mod's blurs are stock), hdr_tone_mapper's basic /
+- Not needed: the god ray blurs' wide / rgba permutations (the game's own blurs run), hdr_tone_mapper's basic /
   constant / reinhard / passthrough tone mappers (Troy uses the ACES one, t00).
 - About: credits, ATN's Ko-fi.
 

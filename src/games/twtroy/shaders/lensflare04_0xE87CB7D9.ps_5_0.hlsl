@@ -4,7 +4,7 @@
 // one-sided UV gradient, and lense_flare_3 is multiplied by it, by intensity squared,
 // and by a hard 20x before being added over lense_flare_2. That 20x blows out on
 // purpose - stock's UNORM target clipped it to a white core, the saturate in
-// ApplyTroyLensFlare restores that, and SI.lensflare is the way to push it back up.
+// LensFlare restores that, and SI.lensflare is the way to push it back up.
 //
 // DECOMPILER BUG. All three inputs pack into v1, and 3Dmigoto names scalar inputs after
 // the register, so it emitted "float w1 : COLOR0" twice and read w1.x for all three.
@@ -16,7 +16,7 @@
 // signature order below so the compiler repacks v1 as stock did.
 //
 // Draws after t01 (467-471) so it never gets t01's paper-white multiply and would sit
-// at UI brightness; ApplyTroyLensFlare applies the same ratio, in linear because the
+// at UI brightness; LensFlare (highlights.hlsli) applies the same ratio, in linear because the
 // frame is gamma-encoded by then. Not god rays - those are composited inside t01.
 
 SamplerState lense_flare_sampler_s : register(s0);
@@ -26,24 +26,7 @@ Texture2D<float4> lense_flare_3_texture : register(t1);
 
 // 3Dmigoto declarations
 #define cmp -
-#include "../shared.h"
-
-
-// Shared by all five lens flare passes. Stock colour in, final colour out.
-float4 ApplyTroyLensFlare(float4 stock_color)
-{
-  // Restores the write clamp the upgraded FP16 target no longer provides.
-  float4 flare = saturate(stock_color);
-
-  if (HDR >= 0.5f)
-  {
-    // Scale in linear with the frame's gamma (the swap chain proxy's decode), by the same ratio t01 applies to the
-    // scene: at Lens Flare 1 and Paper White = UI the game's add.
-    flare.xyz = EncodeFrame(DecodeFrame(flare.xyz) * (SI.lensflare * (SI.diffuse_white_nits / SI.graphics_white_nits)));
-  }
-
-  return flare;
-}
+#include "../highlights.hlsli"
 
 
 void main(
@@ -79,6 +62,6 @@ void main(
   stock_color.xyz = r0.yzw * r0.xxx + r1.xyz;
   stock_color.w = w1.x;                   // ASM 14: v1.z, i.e. COLOR0
 
-  o0.xyzw = ApplyTroyLensFlare(stock_color);
+  o0.xyzw = LensFlare(stock_color);
   return;
 }

@@ -5,10 +5,13 @@
 
 // Global Illumination through the rays (ray_tracing.hpp): the resolved bounce added to the scene right after
 // ClusteredLightingWithSSAO (additive blend, RGB). Each lit pixel (as DeferredSky lights it: not the far plane, not the
-// unlit shading model) gathers the bounce texels around it (3 x 3, by distance, by how near their surface lies to its
-// plane and by their normals), times its diffuse colour as the game's IBL diffuse takes it (base colour x (1 - metal
-// mask), PBR.shdh DecodeGBufferData) and the strength. Normals: GBuffer1's stereographic view-space normal turned to the
-// world by the view's rotation transposed (DeferredSky's invViewMatrix).
+// unlit shading model) takes the bounce, times its diffuse colour as the game's IBL diffuse takes it (base colour x (1 -
+// metal mask), PBR.shdh DecodeGBufferData) and the strength. Normals: GBuffer1's stereographic view-space normal turned to
+// the world by the view's rotation transposed (DeferredSky's invViewMatrix).
+// At a texel a pixel under Ray Reconstruction or NRD (settings.z): the pixel's own texel alone, no filter of ours [NV:
+// DLSS-RR Integration Guide 310.9.16 3.5: samples with minimal correlation, one denoiser]. Else the bounce texels around it
+// [OURS: an edge-aware upsample of the coarser texels, and the only spatial filter where neither denoiser runs]: 3 x 3, by
+// distance, by how near their surface lies to its plane and by their normals.
 Texture2D<float4> resolved : register(t0);            // the light arriving per bounce texel (scale x scale render pixels)
 Texture2D<float4> resolved_positions : register(t1);  // their surfaces (w: distance, 0 the sky)
 Texture2D<float4> positions : register(t2);           // the render pixels' (the helper's)
@@ -19,7 +22,7 @@ Texture2D<float> linear_depth : register(t6);         // 1: the far plane
 
 cbuffer apply : register(b0) {
   uint4 sizes;      // xy the bounce texels, zw the render size
-  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4)
+  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4), z 1: a denoiser has it
   float4 view[3];   // the View's rows (its rotation in xyz)
 };
 
@@ -36,8 +39,11 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
   const float4 position = positions.Load(int3(pixel, 0));
   const uint shading_model = (uint(round(surface.w * 255.f)) >> 1u) & 3u;
   if (linear_depth.Load(int3(pixel, 0)) == 1.f || shading_model == 1u || position.w <= 0.f) return 0.f;
-  const float3 normal = WorldNormal(pixel);
   const int scale = int(settings.y);
+  const float3 received = gbuffer2.Load(int3(pixel, 0)).rgb * (1.f - surface.z) * settings.x;
+  [branch]
+  if (settings.z != 0.f && scale == 1) return float4(resolved.Load(int3(pixel, 0)).rgb * received, 0.f);
+  const float3 normal = WorldNormal(pixel);
   const float2 centre = (float2(pixel) + .5f) / float(scale) - .5f;
   const int2 base = int2(round(centre));
   float3 light = 0.f;
@@ -59,6 +65,5 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
     }
   }
   if (weights <= 1.0001435e-4f) return 0.f;
-  const float3 diffuse = gbuffer2.Load(int3(pixel, 0)).rgb * (1.f - surface.z);
-  return float4(light / weights * diffuse * settings.x, 0.f);
+  return float4(light / weights * received, 0.f);
 }

@@ -7,7 +7,7 @@ struct ShaderInjectData {
   float graphics_white_nits;
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (gamma 2.2; Peak, Paper White and UI unused)
 
-  float hdr;  // 0 SDR, 1 HDR (Extended: UE Filmic Extended), 2 HDR (PsychoV31)
+  float hdr;  // 0 SDR, 1 HDR (Extended: UE Filmic Extended), 2 HDR (PsychoV31), 3 HDR (PsychoV35)
   float bloom;
   float vignette;
   float sharpening;
@@ -24,7 +24,7 @@ struct ShaderInjectData {
   float saturation;
   float highlight_saturation;
   float roll_off;      // 0 latest, 1 default, 2 soonest
-  float game_shadows;  // 0 PsychoV31's, 1 the game's toe below mid gray
+  float game_shadows;  // 0 PsychoV31's, 1 the game's toe below mid gray (no row sets it: always 0)
   float highlight_contrast;      // above mid gray, 1 PsychoV31's own
   float shadow_contrast;         // below mid gray, 1 PsychoV31's own
   float flare;                   // 0 none, deeper blacks above it
@@ -91,6 +91,9 @@ struct ShaderInjectData {
   float screen_space_shadows;
   float gtvbgi;
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  // sunshadow00: 1 the traced sun (t40) takes the place of the game's shadow map (the helper's rays), 0 the darker of both
+  // (the in-process rays, which leave characters' own pixels to the map).
+  float rays_replace_sun_shadows;
 };
 
 #define SI  shader_injection
@@ -128,7 +131,7 @@ cbuffer shader_injection : register(b13) {
 // something far in front (a character before a bush) adds almost nothing, as if open, so a ring around every
 // character and object lost its occlusion (the bright halo, stock game; ATN's Halo test: the AO 20-35% brighter within
 // ~50 pixels of the character at 4K). AO Halo Fix: samples more than `limit` in front of the pixel (twice the AO's
-// reach at that depth, at least 5% of the depth + 10 cm; v34: 10% + 20 cm left a thin halo where the character stands
+// reach at that depth, at least 5% of the depth + 10 cm [OURS: a look choice of ATN's on the game's own AO, no SDK form]; v34: 10% + 20 cm left a thin halo where the character stands
 // close to the bush) stand for what they hide: AoHaloTerm sets them aside, AoHaloSum adds back the larger of their
 // own occlusion and the visible samples' average for each (as if the hidden part looked like the visible rest). The
 // average alone (v34-v37) also lightened crevices under overhangs, whose samples on the overhang really shade them

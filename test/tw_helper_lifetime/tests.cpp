@@ -41,6 +41,7 @@ std::atomic<bool> fail_exit_read = false;
 std::atomic<unsigned> processes_created = 0;
 std::atomic<unsigned> warnings = 0;
 HANDLE child_witness = nullptr;
+std::wstring helper_copy;  // the helper started from this copy instead (tw_battle_start's cold_start)
 // The rescue's (the watcher's thread makes it): read by the test's thread; whether it was in the helper's job as
 // CreateProcessW returned (a job close then ends it even if it never ran).
 std::atomic<HANDLE> rescue_witness = nullptr;
@@ -331,7 +332,7 @@ BOOL WINAPI TestCreateProcessW(LPCWSTR application, LPWSTR command, LPSECURITY_A
     return FALSE;
   }
   ++processes_created;
-  const BOOL created = CreateProcessW(application, command, process_attributes, thread_attributes, inherit, flags, environment,
+  const BOOL created = CreateProcessW((helper_copy.empty() || rescue) ? application : helper_copy.c_str(), command, process_attributes, thread_attributes, inherit, flags, environment,
                                       directory, startup, information);
   if (created && rescue) {
     HANDLE witness = nullptr;
@@ -687,6 +688,21 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
                               bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
+    const auto read_log = [&] {
+      std::string log;
+      if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+          file != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER size = {};
+        DWORD got = 0;
+        GetFileSizeEx(file, &size);
+        log.resize(static_cast<size_t>(size.QuadPart));
+        ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
+        log.resize(got);
+        CloseHandle(file);
+      }
+      return log;
+    };
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
             "a second set at once");
@@ -706,7 +722,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       // Ray tracing's release counts its device (rt_device), in the same idle wake as Ray Reconstruction's, after it.
       Reached([&] { return bridge.shared->rt_device != device_before; }, bridge.process);
       released_ms = ms_since(ready);
-      Sleep(1500);
+      Reached([&] { return read_log().find("Off for 10 s: its memory released") != std::string::npos; }, bridge.process);
+      Sleep(500);
     }
     Sleep(start.lead_ms);
     long block_ms = -1;
@@ -771,6 +788,16 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
               "off after the bridge's whole wait");
       } else if (start.warm_delay_ms != 0 && start.first_answer_ms != 0) {
         Check(block_ms > 20000, "a harness's first answer waits for the late warm-ahead, past the answers' 20 s");
+      }
+      if (start.upgrade) {
+        // A request waits at most 3 s for the rays' making (R-748): a trace opens them once they are made.
+        const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
+        Check(Reached([&] {
+                bridge_api::TraceScene(game.context.Get(), trace);
+                get_past();
+                return read_log().find("Ray tracing opened in") != std::string::npos;
+              }, bridge.process),
+              "the rays opened once made");
       }
       if (start.idle_trace) {
         // An empty scene's trace: its answer (traced or not) is what counts, the log says the rest.
@@ -852,18 +879,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                   block_ms);
       return;
     }
-    std::string log;
-    if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        file != INVALID_HANDLE_VALUE) {
-      LARGE_INTEGER size = {};
-      DWORD got = 0;
-      GetFileSizeEx(file, &size);
-      log.resize(static_cast<size_t>(size.QuadPart));
-      ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
-      log.resize(got);
-      CloseHandle(file);
-    }
+    const std::string log = read_log();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
@@ -1043,7 +1059,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v36)", .bridge_version = 36});
     run({.name = "an older addon's block (v37)", .bridge_version = 37});
     run({.name = "an older addon's block (v38)", .bridge_version = 38});
-    run({.name = "this addon's block (v39)", .bridge_version = 39});
+    run({.name = "an older addon's block (v39)", .bridge_version = 39});
+    run({.name = "an older addon's block (v40)", .bridge_version = 40});
+    run({.name = "this addon's block (v41)", .bridge_version = 41});
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
     std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "

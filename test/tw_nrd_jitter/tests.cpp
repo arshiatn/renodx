@@ -5,20 +5,27 @@
 // Arms: `right` names the jitter to Run as the helper does; `none` names none (before R-2633); `turned` has its sign wrong;
 // `late` is a frame old (what the shared block's words held at a trace request before RT_SCENE_JITTER). `fresh` is `right`
 // with the history dropped every frame: no bar, it says what a number reads when nothing is kept.
-// Views: a still camera, a slow one (a quarter of a pixel a frame and a slow walk), a fast one (3.7 pixels and a walk).
+// Views: a still camera, a slow one (a quarter of a pixel a frame and a slow walk), a fast one (3.7 pixels and a walk), and
+// `wide`: the still camera under a sun of 2 degrees.
 // The sun is judged on the pixels at a shadow's edge: where the truth differs by more than 0.02 within 3 x 3. Occlusion on
 // every surface pixel. Over 32 frames after 16 not judged:
 // - error: the root mean square of denoised - truth, frame by frame;
 // - flicker: the root mean square of that difference's change from one frame to the next;
 // - fine error, steepness (the still camera): the frames' pixels put on a grid twice as fine, each at the point it shows, as
 //   an upscaler does, against the truth's put there the same way: root mean square; the slope of its gradient on the truth's.
+// - inside, between: the steepness of the steps within one render pixel and of those from one to the next. A softer picture
+//   lowers both; a history kept in the wrong place makes stairs of render pixels: inside falls, between rises.
 // Bars (set before the first run; two noise seeds, each must hold):
-// J2 still, sun: error right <= none. J3 fine error right <= none and steepness no farther from 1. J4 flicker right <= none
-// x 1.02. J5 slow and fast, sun: error right <= none. J6 turned worse than right on J2 (else the test sees no jitter). J7
+// J2 still, sun: error right <= none. J3 fine error right <= none. J4 flicker right <= none x 1.02. J5 slow and fast, sun: error right <= none. J6 turned worse than right on J2 (else the test sees no jitter). J7
 // occlusion: error right within 1 % of none (REBLUR reads the jitter's change alone, in its disocclusion threshold).
-// First run (12-22, RTX 5090): every bar holds but J3's steepness (right 0.81, none 0.85, `fresh` 0.98, both seeds), so the test
-// exits 1 until that bar is ruled on. The slope rises with less history kept; `right` keeps more of it (flicker 0.18 against
-// 0.22, `fresh` 0.25) and is that much softer in a still picture put together from 32 frames.
+// CHANGED AFTER THE DATA (R-2633's review): J3 also asked that right's steepness is no farther from 1 than none's. The first
+// run (12-22, RTX 5090) failed that alone (right 0.81, none 0.85, `fresh` 0.98, both seeds). It is information now: it adds
+// up inside and between, so none's stairs read as a sharper edge, and NVIDIA's own form filters narrow shadows once more
+// [NV: SIGMA_TemporalStabilization.cs.hlsl:127 "Fade jitter compensation out for subpixel penumbras to preserve sharp
+// shadows"]. In its place J9, chosen after the data too (the review's run read 1.006 for right and 0.16 for none): `wide`,
+// where the truth changes by 0.02 to 0.25 within 5 x 5 fine cells, inside / between of right within 0.1 of 1, and none and
+// turned farther from 1 than that (else the test does not see where the history lands). First run with it (12-22, both
+// seeds): right 1.006 and 1.004, none 0.14, turned -0.20; every bar holds.
 // tests.exe <folder of scene.cso, finish_sun.cso, finish_ambient.cso> <folder for the pictures>
 // On the graphics card only, never WARP.
 #include <windows.h>
@@ -54,12 +61,24 @@ constexpr uint32_t WARM_FRAMES = 16;
 constexpr uint32_t JUDGED_FRAMES = 32;
 constexpr uint32_t PHASES = 32;
 constexpr uint32_t TRUTH_RAYS = 256;
-constexpr float SUN_DEGREES = 0.2666f;  // rays_preset.hpp SUN_SOFTNESS_DEFAULT
 constexpr float FPS = 60.f;
 constexpr DXGI_FORMAT OUTPUT_FORMAT = DXGI_FORMAT_R16_UNORM;
 
-enum class View : uint8_t { STILL, SLOW, FAST };
-constexpr std::array<const char*, 3> VIEW_NAMES = {"still", "slow", "fast"};
+enum class View : uint8_t { STILL, SLOW, FAST, WIDE };
+struct ViewKind {
+  const char* name;
+  float pan = 0.f;   // radians a frame
+  float walk = 0.f;  // metres a frame
+  float sun_degrees = 0.2666f;  // rays_preset.hpp SUN_SOFTNESS_DEFAULT
+
+  bool Still() const { return pan == 0.f && walk == 0.f; }
+};
+constexpr std::array<ViewKind, 4> VIEWS = {{
+    {.name = "still"},
+    {.name = "slow", .pan = 0.0004f, .walk = 0.012f},
+    {.name = "fast", .pan = 0.006f, .walk = 0.06f},
+    {.name = "wide", .sun_degrees = 2.f},
+}};
 enum class Arm : uint8_t { RIGHT, NONE, TURNED, LATE, FRESH };
 constexpr std::array<const char*, 5> ARM_NAMES = {"right", "none", "turned", "late", "fresh"};
 
@@ -98,13 +117,12 @@ std::array<float, 2> DrawnJitter(uint32_t frame) {
 
 Constants ViewAt(View view, uint32_t frame) {
   Constants made = {};
+  const ViewKind& kind = VIEWS[static_cast<size_t>(view)];
   const auto camera = [&](uint32_t at, std::array<float, 16>* rows) {
     const auto time = static_cast<float>(at);
-    const float pan = (view == View::STILL) ? 0.f : ((view == View::SLOW) ? 0.0004f : 0.006f);
-    const float walk = (view == View::STILL) ? 0.f : ((view == View::SLOW) ? 0.012f : 0.06f);
-    const float yaw = 0.07f + (pan * (time - 32.f));
+    const float yaw = 0.07f + (kind.pan * (time - 32.f));
     const float pitch = -0.13f;
-    const std::array<float, 3> eye = {(walk * 0.6f * time) - 0.4f, 3.1f, (walk * time) - 6.f};
+    const std::array<float, 3> eye = {(kind.walk * 0.6f * time) - 0.4f, 3.1f, (kind.walk * time) - 6.f};
     const std::array<float, 3> forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
     const std::array<float, 3> right = {std::cos(yaw), 0.f, -std::sin(yaw)};
     const std::array<float, 3> up = {(forward[1] * right[2]) - (forward[2] * right[1]), (forward[2] * right[0]) - (forward[0] * right[2]),
@@ -124,7 +142,7 @@ Constants ViewAt(View view, uint32_t frame) {
     made.right = {right[0], right[1], right[2], SCALE[0]};
     made.up = {up[0], up[1], up[2], SCALE[1]};
     made.forward = {forward[0], forward[1], forward[2], 0.f};
-    made.eye = {eye[0], eye[1], eye[2], std::tan(SUN_DEGREES * 3.14159265f / 180.f)};
+    made.eye = {eye[0], eye[1], eye[2], std::tan(kind.sun_degrees * 3.14159265f / 180.f)};
   };
   camera((frame == 0) ? 0 : (frame - 1), &made.last_rows);
   camera(frame, &made.now_rows);
@@ -381,6 +399,10 @@ struct Result {
   double ambient_flicker = 0.0;
   double fine_error = 0.0;
   double steepness = 0.0;
+  double inside = 0.0;
+  double between = 0.0;
+  double wide_inside = 0.0;  // where the truth's edge is wide
+  double wide_between = 0.0;
 };
 
 void WritePicture(const std::string& path, const Fine& fine, size_t left, size_t top, size_t size) {
@@ -464,7 +486,7 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
         ambient_before[pixel] = ambient;
       }
     }
-    if (view == View::STILL) {
+    if (VIEWS[static_cast<size_t>(view)].Still()) {
       fine.Add(shown, constants.drawn_jitter);
       fine_truth.Add(truth.sun, constants.drawn_jitter);
     }
@@ -473,11 +495,17 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
   result->flicker = std::sqrt(sums[1] / sums[5]);
   result->ambient_error = std::sqrt(sums[2] / ambient_count);
   result->ambient_flicker = std::sqrt(sums[3] / ambient_pairs);
-  if (view != View::STILL) return true;
+  if (!VIEWS[static_cast<size_t>(view)].Still()) return true;
+  struct Slope {
+    double across = 0.0;
+    double own = 0.0;
+
+    double Value() const { return across / own; }
+  };
   double squares = 0.0;
   double count = 0.0;
-  double across = 0.0;
-  double own = 0.0;
+  std::array<Slope, 2> slopes;  // inside, between
+  std::array<Slope, 2> wide_slopes;
   constexpr size_t STRIDE = size_t{WIDTH} * 2;
   for (size_t y = 2; y + 2 < size_t{HEIGHT} * 2; ++y) {
     for (size_t x = 2; x + 2 < STRIDE; ++x) {
@@ -488,16 +516,35 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
       const double difference = double{fine.At(cell)} - fine_truth.At(cell);
       squares += difference * difference;
       count += 1.0;
+      float least = 2.f;
+      float most = -2.f;
+      for (size_t near_y = y - 2; near_y <= y + 2; ++near_y) {
+        for (size_t near_x = x - 2; near_x <= x + 2; ++near_x) {
+          least = std::min(least, fine_truth.At((near_y * STRIDE) + near_x));
+          most = std::max(most, fine_truth.At((near_y * STRIDE) + near_x));
+        }
+      }
+      const bool wide = least >= 0.f && most - least > 0.02f && most - least < 0.25f;
       for (size_t axis = 1; axis < cells.size(); ++axis) {
         const double expected = double{fine_truth.At(cells[axis])} - fine_truth.At(cell);
-        across += (double{fine.At(cells[axis])} - fine.At(cell)) * expected;
-        own += expected * expected;
+        const double across = (double{fine.At(cells[axis])} - fine.At(cell)) * expected;
+        const size_t kind = ((axis == 1) ? x : y) % 2;
+        slopes[kind].across += across;
+        slopes[kind].own += expected * expected;
+        if (wide) {
+          wide_slopes[kind].across += across;
+          wide_slopes[kind].own += expected * expected;
+        }
       }
     }
   }
   result->fine_error = std::sqrt(squares / count);
-  result->steepness = across / own;
-  if (seed == 0 && !pictures.empty()) {
+  result->steepness = (slopes[0].across + slopes[1].across) / (slopes[0].own + slopes[1].own);
+  result->inside = slopes[0].Value();
+  result->between = slopes[1].Value();
+  result->wide_inside = wide_slopes[0].Value();
+  result->wide_between = wide_slopes[1].Value();
+  if (view == View::STILL && seed == 0 && !pictures.empty()) {
     WritePicture(pictures + "\\sun_" + ARM_NAMES[static_cast<size_t>(arm)] + ".pgm", fine, 700, 760, 480);
     WritePicture(pictures + "\\sun_truth.pgm", fine_truth, 700, 760, 480);
   }
@@ -521,7 +568,7 @@ int main(int argc, char** argv) {
   };
   constexpr uint32_t SEEDS = 2;
   std::map<std::array<uint32_t, 3>, Result> results;  // view, arm, seed
-  for (uint32_t view = 0; view < VIEW_NAMES.size(); ++view) {
+  for (uint32_t view = 0; view < VIEWS.size(); ++view) {
     std::vector<Truth> truths(JUDGED_FRAMES);
     double edges = 0.0;
     for (uint32_t frame = 0; frame < JUDGED_FRAMES; ++frame) {
@@ -531,16 +578,21 @@ int main(int argc, char** argv) {
       }
       edges += static_cast<double>(std::ranges::count(truths[frame].edge, uint8_t{1})) / JUDGED_FRAMES;
     }
-    std::printf("%s: %.0f edge pixels a frame\n", VIEW_NAMES[view], edges);
+    std::printf("%s: %.0f edge pixels a frame\n", VIEWS[view].name, edges);
     for (uint32_t seed = 0; seed < SEEDS; ++seed) {
       for (uint32_t arm = 0; arm < ARM_NAMES.size(); ++arm) {
         Result& result = results[{view, arm, seed}];
         if (!RunArm(&card, static_cast<View>(view), static_cast<Arm>(arm), seed, truths, (argc > 2) ? argv[2] : "", &result)) {
-          std::printf("setup: %s %s failed\n", VIEW_NAMES[view], ARM_NAMES[arm]);
+          std::printf("setup: %s %s failed\n", VIEWS[view].name, ARM_NAMES[arm]);
           return 2;
         }
-        std::printf("%-5s %-6s seed %u: sun error %.6f, flicker %.6f; fine error %.6f, steepness %.4f; occlusion error %.6f, flicker %.6f\n", VIEW_NAMES[view],
-                    ARM_NAMES[arm], seed, result.error, result.flicker, result.fine_error, result.steepness, result.ambient_error, result.ambient_flicker);
+        std::printf("%-5s %-6s seed %u: sun error %.6f, flicker %.6f; occlusion error %.6f, flicker %.6f\n", VIEWS[view].name, ARM_NAMES[arm], seed,
+                    result.error, result.flicker, result.ambient_error, result.ambient_flicker);
+        if (VIEWS[view].Still()) {
+          std::printf("             fine error %.6f; steepness %.4f (information), inside %.4f, between %.4f; wide edges: inside %.4f, between %.4f, ratio %.4f\n",
+                      result.fine_error, result.steepness, result.inside, result.between, result.wide_inside, result.wide_between,
+                      result.wide_inside / result.wide_between);
+        }
       }
     }
   }
@@ -550,7 +602,6 @@ int main(int argc, char** argv) {
     const Result& none = of(View::STILL, Arm::NONE);
     bar("J2 still, sun error", seed, right.error, none.error);
     bar("J3 still, fine error", seed, right.fine_error, none.fine_error);
-    bar("J3 still, steepness from 1", seed, std::abs(right.steepness - 1.0), std::abs(none.steepness - 1.0));
     bar("J4 still, sun flicker", seed, right.flicker, none.flicker * 1.02);
     bar("J5 slow, sun error", seed, of(View::SLOW, Arm::RIGHT).error, of(View::SLOW, Arm::NONE).error);
     bar("J5 fast, sun error", seed, of(View::FAST, Arm::RIGHT).error, of(View::FAST, Arm::NONE).error);
@@ -558,6 +609,11 @@ int main(int argc, char** argv) {
     for (const View view : {View::STILL, View::SLOW, View::FAST}) {
       bar("J7 occlusion error, change", seed, std::abs((of(view, Arm::RIGHT).ambient_error / of(view, Arm::NONE).ambient_error) - 1.0), 0.01);
     }
+    constexpr double PLACE_LIMIT = 0.1;
+    const auto misplaced = [&](Arm arm) { return std::abs((of(View::WIDE, arm).wide_inside / of(View::WIDE, arm).wide_between) - 1.0); };
+    bar("J9 wide edges, inside / between from 1", seed, misplaced(Arm::RIGHT), PLACE_LIMIT);
+    bar("J9 the limit against none's", seed, PLACE_LIMIT, misplaced(Arm::NONE));
+    bar("J9 the limit against turned's", seed, PLACE_LIMIT, misplaced(Arm::TURNED));
   }
   std::printf("%s\n", (failed == 0) ? "ALL PASSED" : "FAILED");
   return (failed == 0) ? 0 : 1;

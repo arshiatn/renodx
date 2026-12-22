@@ -1,5 +1,5 @@
-#ifndef SRC_TEMPLATE_SHARED_H_
-#define SRC_TEMPLATE_SHARED_H_
+#ifndef SRC_GAMES_DIVINITY2ORIGINALSINDEFINITIVE_SHARED_H_
+#define SRC_GAMES_DIVINITY2ORIGINALSINDEFINITIVE_SHARED_H_
 
 struct ShaderInjectData {
   float peak_white_nits;
@@ -80,6 +80,17 @@ struct ShaderInjectData {
 
   // Experimental, 1 = the game's: the PCSS sun shadows' light size (tan of the sun's angle) x this.
   float sun_shadow_softness;
+
+  // Experimental, 0 = off: Modded Auto Exposure (autoexposure00, PPDownSampleLog2), each metered sample at most
+  // 2^headroom_stops x the exposed scene's steady average.
+  float auto_exposure_highlight_protection;
+  float auto_exposure_highlight_headroom_stops;
+
+  // 1 = the game's: PPVignette(_HDR)'s mask (vignette00 / 01) x this.
+  float vignette;
+
+  // bloom00: 1 on the chain's last pass, onto the scene (bloom.hpp): Bloom multiplies the glow once.
+  float bloom_onto_scene;
 };
 
 #define SI shader_injection
@@ -132,4 +143,4 @@ cbuffer shader_injection : register(b10) {
 
 #endif
 
-#endif  // SRC_TEMPLATE_SHARED_H_
+#endif  // SRC_GAMES_DIVINITY2ORIGINALSINDEFINITIVE_SHARED_H_

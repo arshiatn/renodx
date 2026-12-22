@@ -12,6 +12,8 @@
 //    motion texture, and a play-back's denoiser after Restore against the one it was saved from.
 // 2. REBLUR's (radiance, occlusion) and SIGMA's settings at 30 / 60 / 121 / 240 fps, on the reset frame and 1, 3, 10 and
 //    100 frames after it, at a metre of 1 and of 1 / 25 unit, whole and quarter rate, the frame rate through NrdFrameClock.
+//    And the pair's of resampled light (R-2412) at 24 to 144 fps against RTXDI FullSample's (fdbd9b3 UserInterface.h:237,
+//    UserInterface.cpp:1730-1743), every other field the library's.
 // 3. The frame clock against NRIFramework's formula, and what a reset is: the first frame, `restart`, a skipped frame, a
 //    second call in one frame; not a new rect size.
 // Prints a FAIL line with the row's name for each row that differs. run.ps1 also builds this against one changed copy of
@@ -418,6 +420,25 @@ bool TestSettings(const Helper& helper) {
       shadow.maxStabilizedFrameNum = rate.shadow;             // :2215-2217, not held by a reset
       shadow.checkerboardMode = nrd::CheckerboardMode::OFF;  // the helper's; the sample's default is WHITE (:280, :4207)
       ExpectSame("sigma", twattila::dlaa_helper::NrdShadowSettings(fps, TOWARD), shadow);
+    }
+  }
+  // FullSample's 0.334 s: min(uint(0.334 fps + 0.5), 40), a sixth of it (2 at least) for the fast history.
+  struct ResampledFrames {
+    float fps = 0.f;
+    uint32_t whole = 0;
+    uint32_t fast = 0;
+  };
+  constexpr std::array<ResampledFrames, 6> RESAMPLED = {{{24.f, 8, 2}, {30.f, 10, 2}, {60.f, 20, 3}, {100.f, 33, 5}, {121.f, 40, 6}, {144.f, 40, 6}}};
+  for (const ResampledFrames& rate : RESAMPLED) {
+    for (const float units_per_metre : {1.f, 1.f / 25.f}) {
+      nrd::ReblurSettings expected = {};
+      expected.maxAccumulatedFrameNum = rate.whole;
+      expected.maxFastAccumulatedFrameNum = rate.fast;
+      expected.maxStabilizedFrameNum = rate.whole;
+      expected.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
+      expected.enableAntiFirefly = true;
+      expected.hitDistanceParameters.A = 3.f * units_per_metre;  // the front's packing
+      ExpectSame("resampled", twattila::dlaa_helper::NrdResampledSettings(rate.fps, units_per_metre), expected);
     }
   }
   // Below 1 fps the sample still accumulates one frame (:2206's max).

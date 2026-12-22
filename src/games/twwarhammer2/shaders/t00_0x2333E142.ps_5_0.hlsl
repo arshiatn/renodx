@@ -127,13 +127,19 @@ void main(
   float slope = 1.f + (x_mid * inv_w) / (1.f + x_mid * inv_w) - x_mid / (1.f + x_mid);
   float scene_y = dot(hdr_color, float3(0.212599993f, 0.715200007f, 0.0722000003f));
   float handoff_y = 0.18f * pow(max(scene_y / x_mid, 0.f), slope);
+  // PsychoV35: the game's own curve below mid grey (its shadows at every burn), above it the larger of the two: never under
+  // the game's curve, never under the power (Warhammer III's t00; test/tw_psychov35 part 8b). Y <= 0 stays black.
+  const float stock_x = max(scene_y, 0.f);
+  const float stock_y = stock_x * (1.f + stock_x * inv_w) / (1.f + stock_x);
+  if (HDR >= 3.5f) {
+    handoff_y = (stock_x < x_mid) ? stock_y : max(handoff_y, stock_y);
+  }
   hdr_color *= (scene_y > 0.f) ? handoff_y / scene_y : 0.f;
 
   // PsychoV35: Hue Clip Emulation toward the hue the stock Extended Reinhard (on the luminance) and its per-channel clip
   // give (twattila/psycho35.hlsli).
   [branch]
   if (HDR >= 3.5f && SI.hue_clip > 0.f && handoff_y > 0.f) {
-    const float stock_y = scene_y * (1.f + scene_y * inv_w) / (1.f + scene_y);
     hdr_color = renodx::tonemap::psychov::HueClip(hdr_color, stock_y / handoff_y, SI.hue_clip);
   }
 
