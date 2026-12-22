@@ -969,6 +969,9 @@ struct Verdict {
   bool still = false;      // both cameras are the same but for the jitter, and the motion is a finished one
   size_t standing = 0;     // then: what stands to 0.01 px, its own motion's sum and how many have exactly none
   size_t exactly_zero = 0;
+  size_t unwritten = 0;       // of them: nothing written on its own, and how many of those have exactly none
+  size_t unwritten_none = 0;
+  size_t none = 0;  // pixels, the sky's too, whose finished motion is exactly 0
   std::array<double, 2> rest = {};
   double camera_motion = 0.0;  // its largest, pixels
   size_t no_owner = 0;
@@ -1036,6 +1039,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
           const auto sky = SkyMotion(a, b, x, y);
           const double error = std::hypot(double(given.motion[at].x) - sky[0], double(given.motion[at].y) - sky[1]);
           ++verdict.sky;
+          verdict.none += (given.motion[at].x == 0.f && given.motion[at].y == 0.f) ? 1 : 0;
           verdict.sky_right += (error <= std::max(PIXEL_BAR, HalfStep(sky[0], sky[1]))) ? 1 : 0;
           verdict.sky_worst = std::max(verdict.sky_worst, error);
           if (far_w > 0.0 && std::isfinite(far_w)) {
@@ -1069,6 +1073,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
       const auto [camera_x, camera_y] = camera_motion(ndc_x, ndc_y, w);
       verdict.camera_motion = std::max(verdict.camera_motion, std::hypot(camera_x, camera_y));
       const Float4& own = given.motion[at];
+      verdict.none += (given.finished && own.x == 0.f && own.y == 0.f) ? 1 : 0;
       const bool known = own.z == 2.f;
       const bool final_one = known || given.finished;
       const double error = std::hypot((final_one ? double(own.x) : camera_x) - motions.x, (final_one ? double(own.y) : camera_y) - motions.y);
@@ -1088,6 +1093,8 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
         verdict.rest[0] += own.x;
         verdict.rest[1] += own.y;
         verdict.exactly_zero += (own.x == 0.f && own.y == 0.f) ? 1 : 0;
+        verdict.unwritten += (own.z == 0.f) ? 1 : 0;
+        verdict.unwritten_none += (own.z == 0.f && own.x == 0.f && own.y == 0.f) ? 1 : 0;
       }
       if (const double alone = std::hypot(camera_x - motions.x, camera_y - motions.y); alone > bar) {
         ++counts.moving;
@@ -1161,6 +1168,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
   if (below(verdict.sky_right, verdict.sky, 1000, 0.999)) fail("G2", "the sky");
   if (below(rest.moving_right, rest.moving, 500, 0.95)) fail("G3", "the small ones");
   if (worse(rest)) fail("G3", "the small ones worse than nothing written");
+  if (verdict.still && below(verdict.unwritten_none, verdict.unwritten, 1000, 0.999)) fail("G2", "the still camera");
   if (verdict.still && verdict.standing >= 1000
       && !std::ranges::all_of(verdict.rest, [&](double sum) { return std::abs(sum / double(verdict.standing)) <= 0.01; })) {
     fail("G2", "the still camera");
@@ -1186,6 +1194,9 @@ static void PrintVerdict(const std::string& what, const Verdict& verdict) {
               (verdict.sky == 0 ? std::string("no sky looked at") : std::format("the sky {} of {} right (worst {:.3f} px; the far plane's own motion is up to {:.3f} px from the sky's)", verdict.sky_right,
                                                                                 verdict.sky, verdict.sky_worst, verdict.far_plane)).c_str(),
               verdict.worst_floor, verdict.camera_motion, (failed.empty() ? "PASS" : ("fails " + failed).c_str()));
+  if (verdict.none != 0 && verdict.none == verdict.judged + verdict.sky && verdict.camera_motion >= 2.0) {
+    std::printf("  the motion is 0 everywhere although the camera moved: the add-on started again there (a cut, or no DLSS in the frame before), no verdict\n");
+  }
   if (verdict.camera_motion < 2.0) std::printf("  the camera (nearly) stood still: its part of the motion is not judged\n");
   if (verdict.still) {
     const double all = double(std::max<size_t>(verdict.standing, 1));
@@ -1828,6 +1839,7 @@ static bool SelfTest(const fs::path& folder) {
 }  // namespace judge
 
 int main(int argc, char** argv) try {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::vector<std::string> arguments(argv + 1, argv + argc);
   const auto option = [&](const char* name) -> std::string {
     const auto found = std::ranges::find(arguments, name);
@@ -1911,8 +1923,7 @@ int main(int argc, char** argv) try {
   }
   for (const uint32_t shader : allowed) {
     if (std::ranges::find(judged.pairs.shaders, shader) != judged.pairs.shaders.end() || b.not_run.contains(shader) || judged.a.not_run.contains(shader)) continue;
-    std::printf("--allow %08X: no draw of this frame\n", shader);
-    return 2;
+    std::printf("--allow %08X: no draw of this frame, nothing let go by it\n", shader);
   }
   if (!given) {
     std::printf("the frame's motion can not be read: give one with --motion\n");
