@@ -248,14 +248,15 @@ class ReuseTest {
     Ended(ran, "still: the plays");
   }
 
-  // The soft edge: 16 starts, each the mean of frames 40 to 103.
+  // The soft edge: each start the mean of frames 40 to 103. 16 starts leave an error of 0.45 % a band, bar B asks for 0.33 %.
+  static constexpr uint32_t EDGE_STARTS = 32;
   void EdgePlays() {
     Plays plays(&crew_, part_);
     plays.Line("view name=edge edge=rows");
     if (!plays.SaveTruth("edge_truth", crew_.Truth(Edge(false), 0)) || !plays.SaveTruth("edge_open", crew_.Truth(Edge(true), 0))) return Ended(false, "edge: the truths");
     plays.Line(std::format("truth view=edge file=edge_truth.npy without=edge_open.npy paths={},{}", TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
-    const bool ran = plays.Mean(Edge(false), NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, 16), 40, 103) && plays.Mean(Edge(false), NearForm(Setting::SHIPPED, 1), 0, StartsFrom(0, 16), 40, 103)
-                     && plays.Mean(Edge(false), Unshadowed(), 0, StartsFrom(0, 16), 40, 103);
+    const bool ran = plays.Mean(Edge(false), NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, EDGE_STARTS), 40, 103) && plays.Mean(Edge(false), NearForm(Setting::SHIPPED, 1), 0, StartsFrom(0, EDGE_STARTS), 40, 103)
+                     && plays.Mean(Edge(false), Unshadowed(), 0, StartsFrom(0, EDGE_STARTS), 40, 103);
     for (const char* line : {"judge bar=B view=edge setting=u arm=near1", "judge bar=B view=edge setting=s arm=near1", "judge bar=B view=edge setting=u arm=unshadowed"}) plays.Line(line);
     Ended(ran, "edge: the plays");
   }
@@ -555,7 +556,7 @@ class ReuseTest {
     forms.push_back(Named(Pair(1), "pair1_unshadowed"));
     forms.back().move_defines = {"MUTANT_BRIDGE_VIS_1"};
     for (const Form& form : forms) {
-      ran = ran && plays.Mean(Edge(false), form, 0, StartsFrom(0, 16), 40, 103);
+      ran = ran && plays.Mean(Edge(false), form, 0, StartsFrom(0, EDGE_STARTS), 40, 103);
       plays.Line(std::format("judge bar=B view=edge setting={} arm={}", static_cast<char>(form.setting), form.name));
     }
     Ended(ran, "P-5: the plays");

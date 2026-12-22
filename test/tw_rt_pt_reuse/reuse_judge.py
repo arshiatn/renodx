@@ -206,7 +206,9 @@ def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,)):
     mean = np.zeros(truth.y.shape)
     for _, plane in arm:
         mean += np.asarray(plane[..., :3], "f8") @ LUMA / len(arm)
-    marks = [crossings((p * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12)) for p in (truth.y, mean)]
+    # 10, 50 and 90 % of the way from the truth's darkest line to fully lit: what covers the panel sends some light itself.
+    dark = np.convolve(line, np.ones(9) / 9, "valid").min()
+    marks = [crossings(((p * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12) - dark) / (1 - dark)) for p in (truth.y, mean)]
     if None in marks:
         return UNJUDGED if verdict == PASS else verdict, "; ".join(texts) + "; B2: no whole edge in the picture"
     (t10, t50, t90), (a10, a50, a90) = marks
