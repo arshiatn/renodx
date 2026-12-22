@@ -1,18 +1,31 @@
-// The ambient occlusion's noise, filter and history in NVIDIA's form (twattila/noise.hlsli, ao_denoise.hlsli and the arms of
-// bitmask_ssao.hlsli, AO_TEST_ARM): design D4 ao_noise, section 5.1's B1-B3, on WARP at 3840 x 2160 (the passes are the arms'
-// own .cso files, built by arms.py with the add-on build's flags).
+// The ambient occlusion's noise, filter and history in NVIDIA's form (twattila/noise.hlsli, ao_denoise.hlsli and NR11's arms
+// of bitmask_ssao.hlsli, AO_TEST_ARM, built from arms.py's ARMS_COMMIT): design D4 ao_noise, section 5.1's B1-B3, on WARP at
+// 3840 x 2160 (the passes are the arms' own .cso files, built by arms.py with the add-on build's flags). The shipped files
+// are N* (ruling_nr11.md) and W under Ray Reconstruction at Full: R shows their filter byte-equal to arm Nstar's and their
+// raw pass's pictures bit-equal to Nstar's and W's, B3 their resolve's and upsample's pictures bit-equal to Nstar's but where
+// an object's motion is not known (there the camera's, brief 12-20 10:0x), so every bar of those arms is the shipped form's.
 //   B1  the tile and the white noise as numbers, the pixel an AO texel stands for, each arm's step offsets and where its
 //       samples lie.
 //   B2  the 4 x 4 filter: the tile cancels on a plane, one lit texel's share, no tap across a 6 % step, nothing from outside
 //       the view, a view that starts elsewhere.
 //   B3  the history: the 6 turns settle, old values go, a still camera under jitter keeps a line sharp, a moved box reads its
 //       own old texel, a moving camera finds the old place, every reset gives this frame's AO. At 100 % and with a 67 % view.
-//   R   the raw pass's wiring: today's arm is the shipped shader's picture, the replicate's offset, the step offsets, white
-//       noise straight into the game's target, the tile's directions estimate white noise's AO; arm X's edges.
+//   R   the raw pass's wiring: the shipped passes are Nstar's and W's, the replicate's offset, the step offsets, white noise
+//       straight into the game's target, the tile's directions estimate white noise's AO; arm X's edges.
+//   V16 (brief 12-20 10:0x (2)) the motion where Attila's battles are fought, as tw_before_tonemap B18: the AO history's
+//       (the shipped AoAccumulateAt, its motion written out) and the reflections' history place (the shipped ssr_resolve.cs,
+//       the same), at 32 bits against the game's float32 rows in doubles. This frame's eye at the map's origin, 300 m and
+//       1 km from it; surfaces 3 to 30 m and 30 m to 2 km away, each its own bars; near 1 m and far 13008.5 m (a
+//       recording's), near 0.1 m and far 100 km; a new jitter a frame (added in float32 as JitterCamera uploads it); still,
+//       moving, turning, both fast. Ours: the rows from this frame's eye as anti_aliasing.hpp HistoryCamerasNow makes them;
+//       the control: the game's matrices (today's).
+//       Bars: the AO's still camera exactly 0; 99.9 % within 1e-2 pixels, none above 0.1; never farther than the game's
+//       matrices, the mean by 1e-5 pixels, the worst by 1e-3; the game's matrices miss the 99.9 % at 1 km (the control).
+//       The reflections' place projects through the inverse: no exact 0 for a still camera by its form, its bars the rest.
 // Each CONTROL must fail its bar (a line "PASS CONTROL" says that it did); mutants.py has the wrong arms that must fail. The
 // bars were written before any data (d_ao_noise.md 25e941e1, ruling_ao_arms.md); the other R ones are this test's own, about
 // wiring alone.
-// tests.exe <repository> <arms folder>
+// tests.exe <repository> <arms folder> <the arms' tree (arms.py --tree)> [test]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -55,6 +68,7 @@ constexpr double FIELD_OF_VIEW = 1.0472;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 std::string arms_root;
+std::string arms_tree;  // ARMS_COMMIT's sources: the arms' probes compile from them, the shipped ones from the repository
 int failures = 0;
 
 void Check(bool passed, const char* format, ...) {
@@ -307,14 +321,14 @@ Matrix ViewOf(const Eye& eye) {
   return move * turn;
 }
 
-Matrix ProjectionOf(const Eye& eye, const Size& size, bool jittered) {
+Matrix ProjectionOf(const Eye& eye, const Size& size, bool jittered, const std::array<double, 2>& planes) {
   const double y = 1.0 / std::tan(0.5 * FIELD_OF_VIEW);
   Matrix projection = {};
   projection[0][0] = y / Aspect(size);
   projection[1][1] = y;
-  projection[2][2] = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+  projection[2][2] = planes[1] / (planes[1] - planes[0]);
   projection[2][3] = 1.0;
-  projection[3][2] = -NEAR_PLANE * FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+  projection[3][2] = -planes[0] * planes[1] / (planes[1] - planes[0]);
   if (jittered) {
     projection[2][0] = 2.0 * eye.jitter[0] / size.pixels[0];
     projection[2][1] = -2.0 * eye.jitter[1] / size.pixels[1];
@@ -340,12 +354,12 @@ void Put(Registers* registers, size_t first, const Matrix& matrix) {
   }
 }
 
-// camera_VS_PS as drawn (with the jitter).
-Registers CameraOf(const Eye& eye, const Size& size, bool jittered = true) {
+// camera_VS_PS as drawn (with the jitter); `planes`: near, far.
+Registers CameraOf(const Eye& eye, const Size& size, bool jittered = true, const std::array<double, 2>& planes = {NEAR_PLANE, FAR_PLANE}) {
   Registers registers = {};
   for (int i = 0; i < 3; ++i) registers[0][i] = static_cast<float>(eye.position[i]);
   const Matrix view = ViewOf(eye);
-  const Matrix projection = ProjectionOf(eye, size, jittered);
+  const Matrix projection = ProjectionOf(eye, size, jittered, planes);
   Put(&registers, 1, view);
   Put(&registers, 5, projection);
   Put(&registers, 9, view * projection);
@@ -368,6 +382,7 @@ struct HistoryConstants {  // bitmask_ssao.hlsli ao_history_motion
   uint32_t view_texels[2];
   uint32_t object_motion;
   uint32_t padding[3];
+  std::array<std::array<float, 4>, 4> inverse;
 };
 
 struct Frame {
@@ -377,20 +392,22 @@ struct Frame {
   bool object_motion = false;
   bool jittered_cameras = false;  // CONTROL: the motion from the cameras as drawn, as today's resolve
   bool texture_for_view = false;  // CONTROL: the textures' size in the view's place
+  std::array<double, 2> planes = {NEAR_PLANE, FAR_PLANE};
 };
 
 void SetFrame(const Size& size, const Frame& frame, float ssao_frame = 1.f) {
-  const Registers camera = CameraOf(frame.now, size);
-  const Registers before = CameraOf(frame.before, size);
+  const Registers camera = CameraOf(frame.now, size, true, frame.planes);
+  const Registers before = CameraOf(frame.before, size, true, frame.planes);
   SetConstants(0, camera.data(), sizeof(camera));
   SetConstants(10, before.data(), sizeof(before));
   const std::array<std::array<float, 4>, 3> resolve = {{{0, 0, 0, 0}, {0, 0, float(WIDTH), float(HEIGHT)}, {float(FIELD_OF_VIEW), 0, 0, 0}}};
   SetConstants(1, resolve.data(), sizeof(resolve));
   HistoryConstants constants = {.history = static_cast<uint32_t>(frame.history), .object_motion = frame.object_motion ? 1u : 0u};
-  const Registers now_free = CameraOf(frame.now, size, frame.jittered_cameras);
-  const Registers before_free = CameraOf(frame.before, size, frame.jittered_cameras);
+  const Registers now_free = CameraOf(frame.now, size, frame.jittered_cameras, frame.planes);
+  const Registers before_free = CameraOf(frame.before, size, frame.jittered_cameras, frame.planes);
   std::copy_n(now_free.begin() + 9, 4, constants.now.begin());
   std::copy_n(before_free.begin() + 9, 4, constants.before.begin());
+  std::copy_n(camera.begin() + 21, 4, constants.inverse.begin());  // b0's, as drawn: the game's matrices (V16's control)
   for (int i = 0; i < 3; ++i) constants.camera[i] = static_cast<float>(frame.before.position[i]);
   for (int axis = 0; axis < 2; ++axis) {
     constants.view_pixels[axis] = size.pixels[axis];
@@ -493,15 +510,22 @@ std::vector<std::string> DefinesOf(const std::string& arm) {
   std::exit(1);
 }
 
-// Every include from its own file's folder, as fxc finds them (D3DCompile's standard handler loses the nested ones).
+// Every include from its own file's folder, as fxc finds them (D3DCompile's standard handler loses the nested ones); a
+// patch (a file's name, a text in it, what replaces it) writes out what a shipped text computes (V16).
 class Includes final : public ID3DInclude {
  public:
-  explicit Includes(std::filesystem::path folder) : root_(std::move(folder)) {}
+  explicit Includes(std::filesystem::path folder, std::vector<std::array<std::string, 3>> patches = {}) : root_(std::move(folder)), patches_(std::move(patches)) {}
   HRESULT __stdcall Open(D3D_INCLUDE_TYPE, const char* name, const void* parent, const void** data, UINT* bytes) override {
     const std::filesystem::path path = (parent == nullptr ? root_ : files_.at(parent).folder) / name;
     std::ifstream file(path, std::ios::binary);
     if (!file) return E_FAIL;
     auto content = std::make_unique<std::string>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    for (const auto& [file_name, text, replacement] : patches_) {
+      if (path.filename() != file_name) continue;
+      const size_t at = content->find(text);
+      if (at == std::string::npos) return E_FAIL;
+      content->replace(at, text.size(), replacement);
+    }
     *data = content->data();
     *bytes = static_cast<UINT>(content->size());
     files_[*data] = {.folder = path.parent_path(), .content = std::move(content)};
@@ -515,6 +539,7 @@ class Includes final : public ID3DInclude {
     std::unique_ptr<std::string> content;
   };
   std::filesystem::path root_;
+  std::vector<std::array<std::string, 3>> patches_;
   std::map<const void*, File> files_;
 };
 
@@ -623,8 +648,9 @@ void TestSteps(const std::string& repository) {
   constexpr UINT SPAN = 16;
   constexpr int TURNS = 24;
   const Size size = SizeOf(1, 1, false);
-  for (const std::string arm : {"N", "N-J", "N-S", "N-L"}) {
-    const ComPtr<ID3D11ComputeShader> shader = CompileProbe(repository, ARM_PROBE, DefinesOf(arm));
+  for (const std::string arm : {"N", "N-J", "N-S", "N-L", "shipped"}) {
+    const ComPtr<ID3D11ComputeShader> shader = CompileProbe((arm == "shipped") ? repository : arms_tree, ARM_PROBE, DefinesOf(arm));
+    const bool linear = arm == "N-L" || arm == "shipped";
     const auto offset_of = [&](UINT x, UINT y, int turn) {
       if (arm == "N-J") return PIXELS[y & 3][x & 3];
       if (arm == "N-S") return std::fmod(PIXELS[y & 3][x & 3] + FRAMES[(turn / 6) & 3], 1.f);
@@ -647,29 +673,31 @@ void TestSteps(const std::string& repository) {
         for (UINT y = 0; y < 4; ++y) {
           for (UINT step = 0; step < steps; ++step) {
             const double t = (step + double{offset_of(0, y, turn)}) / steps;
-            places += std::abs(along[size_t{y} * steps + step][0] - (arm == "N-L" ? t : t * t)) > 1e-6;
+            places += std::abs(along[size_t{y} * steps + step][0] - (linear ? t : t * t)) > 1e-6;
           }
         }
       }
     }
     Check(offsets == 0 && others == 0 && places == 0, "B1 steps, arm %s, 24 turns: %zu pixels have another step offset than %s, %zu another direction or z than the tile, %zu samples lie off %s (bar 0)",
-          arm.c_str(), offsets, (arm == "N-J" || arm == "N-S") ? "SSRT3's table" : "1", others, places, arm == "N-L" ? "k / n (RTXPT's even steps)" : "((k + offset) / n)^2");
+          arm.c_str(), offsets, (arm == "N-J" || arm == "N-S") ? "SSRT3's table" : "1", others, places, linear ? "k / n (RTXPT's even steps)" : "((k + offset) / n)^2");
   }
   // White noise: each step's offset 0.618034 after the last one's (XeGTAO's stepBaseNoise).
-  const ComPtr<ID3D11ComputeShader> shader = CompileProbe(repository, ARM_PROBE, DefinesOf("W"));
-  SetFrame(size, {.history = History::NONE}, -5.f);
-  const auto noise = RunProbe(shader.Get(), NOISE, 0, SPAN, SPAN);
-  const auto white = RunProbe(repository, WHITE, 5, SPAN, SPAN);
-  const auto along = RunProbe(shader.Get(), STEPS, 0, 32, SPAN);
-  size_t wrong = 0, places = 0;
-  for (UINT y = 0; y < SPAN; ++y) {
-    for (UINT x = 0; x < SPAN; ++x) wrong += noise[y * SPAN + x] != white[y * SPAN + x];
-    for (UINT step = 0; step < 32; ++step) {
-      const double t = (step + std::fmod(white[y * SPAN][1] + 0.618034 * step, 1.0)) / 32.0;
-      places += std::abs(along[y * 32 + step][0] - t * t) > 1e-5;
+  for (const std::string arm : {"W", "shipped"}) {
+    const ComPtr<ID3D11ComputeShader> shader = CompileProbe((arm == "shipped") ? repository : arms_tree, ARM_PROBE, DefinesOf(arm));
+    SetFrame(size, {.history = History::NONE}, -5.f);
+    const auto noise = RunProbe(shader.Get(), NOISE, 0, SPAN, SPAN);
+    const auto white = RunProbe(repository, WHITE, 5, SPAN, SPAN);
+    const auto along = RunProbe(shader.Get(), STEPS, 0, 32, SPAN);
+    size_t wrong = 0, places = 0;
+    for (UINT y = 0; y < SPAN; ++y) {
+      for (UINT x = 0; x < SPAN; ++x) wrong += noise[y * SPAN + x] != white[y * SPAN + x];
+      for (UINT step = 0; step < 32; ++step) {
+        const double t = (step + std::fmod(white[y * SPAN][1] + 0.618034 * step, 1.0)) / 32.0;
+        places += std::abs(along[y * 32 + step][0] - t * t) > 1e-5;
+      }
     }
+    Check(wrong == 0 && places == 0, "B1 steps, %s at code -5: %zu pixels have another noise than WhiteNoise's frame 5, %zu samples lie off their place (bar 0)", arm.c_str(), wrong, places);
   }
-  Check(wrong == 0 && places == 0, "B1 steps, arm W: %zu pixels have another noise than WhiteNoise's frame 5, %zu samples lie off their place (bar 0)", wrong, places);
 }
 
 struct WhiteWord {
@@ -1069,10 +1097,18 @@ const std::vector<double> THREE_THINGS = {0.15, 0.15 + 4.0 / 16.0, 0.15 + 9.0 / 
 void TestSignal() {
   for (const bool partial : {false, true}) {
     for (const Size& size : {SizeOf(1, 1, partial), SizeOf(4, 3, partial)}) {
-      for (const char* arm : {"N", "N-C", "N-CU"}) {
+      for (const char* arm : {"N", "N-C", "N-CU", "Nstar"}) {
         const Signal signal = RunSignal(arm, size, ONE_THING, 0.8);
         Check(signal.ratio <= 0.11, "B3 six turns, arm %s (%s): a swing of %.3f keeps %.3f of itself (bar 0.11)", arm, size.Name().c_str(), signal.swing, signal.ratio);
       }
+    }
+  }
+  // The shipped clamp (Nstar's; N-C's is NR11's 1.5) is NRD's 1.1 sigma (NRDSettings.h:301; ruling_ao2.md Z5); its floor is
+  // ours (OURS-2), for this.
+  for (const bool partial : {false, true}) {
+    for (const Size& size : {SizeOf(1, 1, partial), SizeOf(4, 3, partial)}) {
+      const Signal bare = RunSignal("C-floor", size, ONE_THING, 0.8);
+      Check(bare.ratio > 0.11, "CONTROL B3 six turns, Nstar's clamp without its floor (%s): a swing of %.3f keeps %.3f", size.Name().c_str(), bare.swing, bare.ratio);
     }
   }
   const Size size = SizeOf(1, 1, false);
@@ -1200,16 +1236,19 @@ void TestLine() {
 // One frame on a history whose every texel tells its place.
 void TestMotion() {
   // Both projections of a point and the motion between them as `precise` instructions (D3D11.3 functional spec 22.3.2):
-  // WARP never refactors, so only the code can tell that a driver must not either.
-  for (const char* pass : {"ao_resolve", "ao_upsample"}) {
-    const std::vector<char> code = ReadPass(arms_root + "\\N\\" + pass + ".cso");
+  // WARP never refactors, so only the code can tell that a driver must not either. From b11's first row the motion reads to
+  // the view's size (c9): arm N's two kinds each project twice (12 dp4, 2 div); the shipped form (V16) picks each kind's
+  // rows with movc on one path, its own inverse first (4 + 3 + 3 dp4, 3 div).
+  for (const std::string pass : {"N\\ao_resolve", "N\\ao_upsample", "shipped\\ao_resolve", "shipped\\ao_upsample"}) {
+    const bool one_path = pass.starts_with("shipped");
+    const std::vector<char> code = ReadPass(arms_root + "\\" + pass + ".cso");
     ComPtr<ID3DBlob> listing;
-    Require(D3DDisassemble(code.data(), code.size(), 0, nullptr, &listing), pass);
+    Require(D3DDisassemble(code.data(), code.size(), 0, nullptr, &listing), pass.c_str());
     std::istringstream lines(std::string(static_cast<const char*>(listing->GetBufferPointer()), listing->GetBufferSize()));
     size_t projections = 0, divisions = 0, loose = 0;
     bool inside = false;
     for (std::string line; std::getline(lines, line);) {
-      inside = inside || line.find("cb11[0]") != std::string::npos;
+      inside = inside || line.find("cb11[0]") != std::string::npos || line.find("cb11[11]") != std::string::npos;
       if (!inside) continue;
       std::istringstream words(line);
       std::string operation;
@@ -1220,7 +1259,8 @@ void TestMotion() {
       loose += rounds && line.find("[precise") == std::string::npos;
       if (line.find("cb11[9]") != std::string::npos) break;
     }
-    Check(projections >= 12 && divisions >= 2 && loose == 0, "B3 the motion's code, arm N's %s: %zu dp4 and %zu div, %zu instructions a driver may fuse (bar 0)", pass, projections, divisions, loose);
+    Check(projections >= (one_path ? 10u : 12u) && divisions >= (one_path ? 3u : 2u) && loose == 0,
+          "B3 the motion's code, %s: %zu dp4 and %zu div, %zu instructions a driver may fuse (bar 0)", pass.c_str(), projections, divisions, loose);
   }
 
   constexpr std::array<UINT, 4> BOX = {1300, 700, 260, 180};  // left, top, width, height: where the box is now
@@ -1341,6 +1381,62 @@ void TestMotion() {
       }
       Check(wrong == 0, "B3 the clamp (arm N-C, %s), object motion %s: %zu pixels held or let go wrongly (bar 0)", size.Name().c_str(), known ? "known" : "off", wrong);
     }
+
+    // The box's motion drawn again but not known (its stored depth negative, motion.hlsli MOTION_NOT_KNOWN): the camera's
+    // motion and the clamp, the picture without object motion bit for bit (brief 12-20 10:0x). Arm Nstar took it as known.
+    std::vector<std::array<uint32_t, 2>> unknown = motion;
+    for (auto& texel : unknown) {
+      if (texel[1] != 0u) texel[1] = std::bit_cast<uint32_t>(-std::bit_cast<float>(texel[1]));
+    }
+    const Texture not_known = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT, unknown.data(), 8);
+    const auto differ_unbound = [&](const char* arm) {
+      const Passes passes_of(arm);
+      SetFrame(size, {.object_motion = true});
+      passes_of.Upsample(size, depth, light, old, old, target, &not_known);
+      const auto with_word = Read(target, 0, 0, size.pixels[0], size.pixels[1]);
+      passes_of.Upsample(size, depth, light, old, old, target);
+      const auto without = Read(target, 0, 0, size.pixels[0], size.pixels[1]);
+      size_t differ = 0;
+      for (size_t i = 0; i < with_word.size(); ++i) differ += with_word[i] != without[i];
+      return differ;
+    };
+    const size_t shipped_unknown = differ_unbound("shipped");
+    const size_t star_unknown = differ_unbound("Nstar");
+    Check(shipped_unknown == 0, "B3 motion not known (shipped, %s): %zu pixels differ from the picture without object motion (bar 0)", size.Name().c_str(), shipped_unknown);
+    Check(star_unknown > 0, "CONTROL B3 motion not known taken as known (arm Nstar, %s): %zu pixels differ", size.Name().c_str(), star_unknown);
+
+    // Everywhere else the shipped history is N*'s: its resolve's history and its upsample's picture are arm Nstar's, bit
+    // for bit, with the box's motion drawn again, drawn by the game, or not bound; the camera moving and jittered.
+    const auto history_and_picture = [&](const char* arm, int source) {
+      const Passes passes_of(arm);
+      const Texture next = passes_of.MakeHistory(size);
+      passes_of.Resolve(size, depth, input, old, next, (source == 0 ? &redrawn : nullptr));
+      passes_of.Upsample(size, depth, input, old, next, target, (source == 0 ? &redrawn : nullptr), (source == 1 ? &in_draw : nullptr), (source == 1 ? &in_draw_depth : nullptr));
+      std::vector<Texel> seen = Read(next);
+      const auto picture = Read(target, 0, 0, size.pixels[0], size.pixels[1]);
+      seen.insert(seen.end(), picture.begin(), picture.end());
+      return seen;
+    };
+    size_t star_differ = 0;
+    size_t unclamped = 0;
+    for (const int source : {0, 1, 2}) {
+      Eye now = {}, before = {};
+      before.position[0] -= 0.05;
+      before.position[1] += 0.02;
+      now.jitter = Jitter(3);
+      before.jitter = Jitter(2);
+      SetFrame(size, {.now = now, .before = before, .object_motion = true});
+      const auto shipped = history_and_picture("shipped", source);
+      const auto star = history_and_picture("Nstar", source);
+      const auto plain = history_and_picture("N", source);
+      for (size_t i = 0; i < shipped.size(); ++i) {
+        star_differ += shipped[i] != star[i];
+        unclamped += shipped[i] != plain[i];
+      }
+    }
+    Check(star_differ == 0, "B3 shipped = N*'s history (%s): the resolve's history and the upsample's picture, the box's motion known, the game's, not bound: %zu texels differ from Nstar's (bar 0)",
+          size.Name().c_str(), star_differ);
+    Check(unclamped > 0, "CONTROL B3 the same against arm N (no clamp, %s): %zu texels differ", size.Name().c_str(), unclamped);
 
     // Every reset: this frame's AO, bit for bit.
     const Texture noise = MakeAo(WIDTH, HEIGHT, [&](UINT x, UINT y) { return Texel{TileValue(x, y, 1), plane_distance(x, y, PLANE)}; });
@@ -1576,11 +1672,30 @@ size_t Differ(const std::vector<Texel>& first, const std::vector<Texel>& second)
 void TestRaw() {
   const Size size = SizeOf(4, 3, false);
   const Texture depth = SceneTexture(size);
-  const auto shipped = Raw("shipped", size, depth, 5.f);
-  const size_t today = Differ(Raw("O", size, depth, 5.f), shipped);
-  Check(today == 0, "R arm O's raw AO with no offset: %zu texels differ from the shipped shader's (bar 0)", today);
-  const size_t moved = Differ(Raw("O", size, depth, 5.f, {1u, 2u}), shipped);
-  Check(moved > shipped.size() / 10, "R the replicate's offset reaches arm O's noise: %zu texels change", moved);
+  const auto today = Raw("O", size, depth, 5.f);
+  const size_t moved = Differ(Raw("O", size, depth, 5.f, {1u, 2u}), today);
+  Check(moved > today.size() / 10, "R the replicate's offset reaches arm O's noise: %zu texels change", moved);
+
+  // The shipped files are NR11's N*: the filter as arm Nstar built it, byte for byte (the resolve and the upsample: B3's
+  // pictures, as they take only a known motion as the point's own); the raw pass (one shader for the tile and for white
+  // noise) Nstar's picture at every code from 0 up, W's below 0.
+  const bool filter_bytes = ReadPass(arms_root + "\\shipped\\ao_denoise.cso") == ReadPass(arms_root + "\\Nstar\\ao_denoise.cso");
+  size_t star = 0;
+  for (const Size& at : {size, SizeOf(1, 1, false), SizeOf(2, 1, true)}) {
+    const Texture at_depth = SceneTexture(at);
+    for (const float code : {0.f, 1.f, 2.f, 7.f, 24.f}) star += Differ(Raw("shipped", at, at_depth, code), Raw("Nstar", at, at_depth, code));
+  }
+  const Size full = SizeOf(1, 1, false);
+  const Texture full_depth = SceneTexture(full);
+  size_t white_codes = 0;
+  for (const float code : {-8.f, -9.f, -1048576.f}) white_codes += Differ(Raw("shipped", full, full_depth, code), Raw("W", full, full_depth, code));
+  Check(filter_bytes && star == 0 && white_codes == 0,
+        "R shipped = N* / W: the filter byte-equal to Nstar's: %s; the raw pass at codes 0, 1, 2, 7, 24 (3/4, Full, Half with a 67 %% view): %zu texels differ from Nstar's; at -8, -9, -2^20 (Full): %zu from W's (bar yes, 0, 0)",
+        filter_bytes ? "yes" : "no", star, white_codes);
+  const size_t squared = Differ(Raw("shipped", size, depth, 1.f), Raw("N", size, depth, 1.f));
+  const size_t next_white = Differ(Raw("shipped", full, full_depth, -9.f), Raw("W", full, full_depth, -8.f));
+  Check(squared > today.size() / 10 && next_white > today.size() / 10,
+        "CONTROL R the same against N's steps (t x t) at code 1: %zu texels differ; W's next frame: %zu", squared, next_white);
 
   const auto tile = Raw("N", size, depth, 1.f);
   const size_t period = Differ(Raw("N", size, depth, 1.f, {4u, 8u}), tile);
@@ -1604,7 +1719,6 @@ void TestRaw() {
   Check(linear > tile.size() / 10 && hilbert > tile.size() / 10 && todays_place > tile.size() / 20, "R arms N-L, X and N-U are not N: %zu, %zu, %zu texels differ", linear, hilbert, todays_place);
 
   // The white noise goes straight to the game's target (its AO in every channel); W-U keeps the distance for its upsample.
-  const Size full = SizeOf(1, 1, false);
   const auto white = Raw("W", full, depth, -8.f);
   const auto kept = Raw("W-U", size, depth, -8.f);
   size_t split = 0, distances = 0;
@@ -1617,41 +1731,6 @@ void TestRaw() {
     }
   }
   Check(split == 0 && distances == 0, "R white noise: %zu pixels of arm W hold anything but the AO alone, %zu texels of arm W-U a wrong distance (bar 0, 0)", split, distances);
-
-  // The raw pass that ships under Ray Reconstruction (ao_pass.hpp Update's negative frames) is arm W's; the game's blurs
-  // and, below Full, the upsample still follow it (arm W+b). One operation differs: arm W rounds the pixel's uv and adds a
-  // sample's offset to it, the shipped shader's `mad` rounds the two once, so a sample on a texel's edge reads the texel
-  // beside it here and there (arm W with the shipped uv line: 0 pixels differ, on WARP and on an RTX 5090 both). One slice
-  // at Strength 1: every difference is whole sectors of 32. The largest has no bar of its own: at a depth edge one sample
-  // moved to the other surface can change its whole side of the slice. The bar a row and a column: 0.1 % of the pixels,
-  // scattered evenly, puts more than 22 in one of them less than once in a million pictures; another noise changes about a
-  // third of every one.
-  struct Other {
-    size_t pixels = 0, parts = 0, row = 0, column = 0;
-    double largest = 0.0, mean = 0.0;
-  };
-  const auto other_aos = [&](const std::vector<Texel>& seen) {
-    Other other;
-    std::vector<size_t> rows(HEIGHT), columns(WIDTH);
-    for (size_t i = 0; i < seen.size(); ++i) {
-      const double difference = double{seen[i][0]} - white[i][0], sectors = 32.0 * std::abs(difference);
-      if (difference == 0.0) continue;
-      ++other.pixels, ++rows[i / WIDTH], ++columns[i % WIDTH];
-      other.parts += std::abs(sectors - std::round(sectors)) > 1e-4;
-      other.largest = std::max(other.largest, sectors);
-      other.mean += difference / static_cast<double>(seen.size());
-    }
-    other.row = std::ranges::max(rows), other.column = std::ranges::max(columns);
-    return other;
-  };
-  const Other shipped_white = other_aos(Raw("shipped", full, depth, -8.f));
-  const Other next_frame = other_aos(Raw("shipped", full, depth, -9.f));
-  const Other without = other_aos(Raw("shipped", full, depth, 8.f));
-  Check(shipped_white.pixels <= white.size() / 1000 && next_frame.pixels > white.size() / 10 && without.pixels > white.size() / 10,
-        "R the shipped shader under Ray Reconstruction: %zu pixels' AO differ from arm W's (bar 0.1 %%), %zu from the next frame's; CONTROL frame 8 without it: %zu", shipped_white.pixels, next_frame.pixels, without.pixels);
-  Check(shipped_white.parts == 0 && shipped_white.row <= 22 && shipped_white.column <= 22 && next_frame.row > 22 && next_frame.column > 22,
-        "R those differences: the largest %.0f sectors of 32, %zu no whole sectors (bar 0), the mean's %+.1e; at most %zu in a row and %zu in a column (bar 22), the next frame's %zu and %zu",
-        shipped_white.largest, shipped_white.parts, shipped_white.mean, shipped_white.row, shipped_white.column, next_frame.row, next_frame.column);
 }
 
 // What each arm's noise alone does to the AO's mean: the occlusion over the blocks where white noise finds any, against it.
@@ -1713,11 +1792,314 @@ void TestBias() {
 
 }  // namespace
 
+// ------------------------------------------------------------------------------------------------------------------ V16
+
+// The motion where Attila's battles are fought (the header's V16; tw_before_tonemap B18's rows).
+void TestFromEye(const std::string& repository) {
+  const std::filesystem::path folder = std::filesystem::path(repository) / "src/games/twattila";
+  const auto text_of = [&](const char* name) {
+    std::ifstream file(folder / name, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  };
+  // The shipped texts with what they compute written out: the AO's motion (ao_resolve: float4(motion, 0, 0) at each AO
+  // texel's point) and the reflections' history place in pixels (ssr_resolve.cs).
+  const std::string motion_line = "  if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * ao_view_pixels;";
+  Includes includes(folder, {{"bitmask_ssao.hlsli", motion_line, motion_line + "\n  return motion;"}});
+  const std::string resolve_text = text_of("ao_resolve.ps_5_0.hlsl");
+  const std::array<D3D_SHADER_MACRO, 4> macros = {{{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"}, {nullptr, nullptr}}};
+  ComPtr<ID3DBlob> code, errors;
+  if (resolve_text.empty() || FAILED(D3DCompile(resolve_text.data(), resolve_text.size(), "ao_resolve.ps_5_0.hlsl", macros.data(), &includes, "main", "ps_5_0",
+                                                D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
+    std::printf("FAIL setup: the AO's motion: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "its text not found");
+    std::exit(1);
+  }
+  ComPtr<ID3D11PixelShader> ao_motion;
+  Require(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &ao_motion), "the AO's motion");
+  std::string ssr_text = text_of("ssr_resolve.cs_5_0.hlsl");
+  const std::string place_line = "  const float2 history_uv = before.xy / before.w * float2(0.5f, -0.5f) + 0.5f;";
+  const size_t place_at = ssr_text.find(place_line);
+  if (place_at == std::string::npos) {
+    std::printf("FAIL setup: the reflections' history place not found in ssr_resolve.cs\n");
+    std::exit(1);
+  }
+  ssr_text.insert(place_at + place_line.size(), "\n  t_rw_result[pixel] = float4(history_uv * g_size, 0.f, 1.f);\n  return;");
+  const ComPtr<ID3D11ComputeShader> ssr_place = CompileProbe(repository, ssr_text.c_str(), {});
+
+  // ssr_resolve.cs's b2 (ssr_hiz.hpp ResolveSettings).
+  struct SsrSettings {
+    float size[2];
+    float inverse_size[2];
+    float denoise;
+    float reset;
+    float history_weight;
+    float from_eye;
+    float texture_inverse_size[2];
+    float padding[2];
+    std::array<std::array<float, 4>, 4> inverse;
+    std::array<std::array<float, 4>, 4> previous;
+  };
+  const Size size = SizeOf(1, 1, false);
+  const Texture ao_target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
+  D3D11_TEXTURE2D_DESC place_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
+                                     .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  ComPtr<ID3D11Texture2D> place_texture, place_staging;
+  ComPtr<ID3D11UnorderedAccessView> place_view;
+  Require(device->CreateTexture2D(&place_desc, nullptr, &place_texture), "the place");
+  Require(device->CreateUnorderedAccessView(place_texture.Get(), nullptr, &place_view), "the place");
+  place_desc.Usage = D3D11_USAGE_STAGING;
+  place_desc.BindFlags = 0;
+  place_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  Require(device->CreateTexture2D(&place_desc, nullptr, &place_staging), "the place");
+
+  // The surfaces (B18's): the left half 3 to 30 m away, the right half 30 m to 2 km; a reflection 1 to 100 m long, every
+  // 13th a miss (the resolve's 1000 m).
+  std::vector<double> distances(size_t{WIDTH} * HEIGHT);
+  std::vector<std::array<float, 2>> hits(distances.size());
+  for (uint32_t texel = 0; texel < distances.size(); ++texel) {
+    const double random = ((texel * 2654435761u) >> 8) / double(1u << 24);
+    const double other = (((texel ^ 0x9E3779B9u) * 2246822519u) >> 8) / double(1u << 24);
+    distances[texel] = (texel % WIDTH < WIDTH / 2) ? 3. * std::pow(10., random) : 30. * std::pow(2000. / 30., random);
+    hits[texel] = (texel % 13 == 0) ? std::array<float, 2>{0.f, 0.f} : std::array<float, 2>{static_cast<float>(std::pow(100., other)), 1.f};
+  }
+  const Texture hit = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT, hits.data(), 8);
+
+  // camera_VS_PS's rows (they act on column vectors) as the game uploads them, in doubles; the inverse; a place's clip.
+  const auto rows_of = [](const Registers& registers, size_t first) {
+    std::array<double, 16> rows;
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) rows[(row * 4) + column] = registers[first + row][column];
+    }
+    return rows;
+  };
+  const auto inverse_of = [](const std::array<double, 16>& rows) {
+    Matrix transposed;
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) transposed[column][row] = rows[(row * 4) + column];
+    }
+    const Matrix inverse = Inverse(transposed);
+    std::array<double, 16> inverse_rows;
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) inverse_rows[(row * 4) + column] = inverse[column][row];
+    }
+    return inverse_rows;
+  };
+  const auto apply = [](const std::array<double, 16>& rows, const std::array<double, 4>& place) {
+    std::array<double, 4> clip = {};
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) clip[row] += rows[(row * 4) + column] * place[column];
+    }
+    return clip;
+  };
+  // anti_aliasing.hpp HistoryCamerasNow's rows: float32 rows from this frame's eye (frame_history::RowsFromEye) in doubles,
+  // stored as float32.
+  const auto from_eye = [](std::array<double, 16> rows, const Registers& eye_camera) {
+    for (size_t row = 0; row < rows.size(); row += 4) {
+      for (size_t axis = 0; axis < 3; ++axis) rows[row + 3] += rows[row + axis] * eye_camera[0][axis];
+    }
+    return rows;
+  };
+  const auto stored = [](const std::array<double, 16>& rows) {
+    std::array<std::array<float, 4>, 4> registers;
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) registers[row][column] = static_cast<float>(rows[(row * 4) + column]);
+    }
+    return registers;
+  };
+  // camera_VS_PS as the add-on uploads it (anti_aliasing.hpp JitterCamera): the game's float32 registers without the
+  // jitter, its clip share added in float32 to the projection's and the view-projection's x and y, the inverses again.
+  const auto jitter_of = [](const Eye& eye) { return std::array<float, 2>{static_cast<float>(2. * eye.jitter[0] / WIDTH), static_cast<float>(-2. * eye.jitter[1] / HEIGHT)}; };
+  const auto uploaded = [&](const Eye& eye, const std::array<double, 2>& planes) {
+    Registers registers = CameraOf(eye, size, false, planes);
+    const auto [jitter_x, jitter_y] = jitter_of(eye);
+    registers[5][2] += jitter_x;
+    registers[6][2] += jitter_y;
+    for (size_t component = 0; component < 4; ++component) {
+      registers[9][component] += jitter_x * registers[12][component];
+      registers[10][component] += jitter_y * registers[12][component];
+    }
+    const auto projection_inverse = stored(inverse_of(rows_of(registers, 5)));
+    const auto inverse = stored(inverse_of(rows_of(registers, 9)));
+    std::copy(projection_inverse.begin(), projection_inverse.end(), registers.begin() + 17);
+    std::copy(inverse.begin(), inverse.end(), registers.begin() + 21);
+    return registers;
+  };
+  // The reflections' history places (x, y in pixels) with b2 = `settings`.
+  const auto places = [&](const SsrSettings& settings, const Texture& depth) {
+    SetConstants(2, &settings, sizeof(settings));
+    const std::array<ID3D11ShaderResourceView*, 4> views = {hit.view.Get(), hit.view.Get(), depth.view.Get(), hit.view.Get()};
+    context->CSSetShader(ssr_place.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    context->CSSetUnorderedAccessViews(0, 1, place_view.GetAddressOf(), nullptr);
+    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+    ID3D11UnorderedAccessView* no_view = nullptr;
+    context->CSSetUnorderedAccessViews(0, 1, &no_view, nullptr);
+    context->CopyResource(place_staging.Get(), place_texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Require(context->Map(place_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the place");
+    std::vector<std::array<float, 4>> read(size_t{WIDTH} * HEIGHT);
+    for (UINT y = 0; y < HEIGHT; ++y) std::memcpy(read.data() + size_t{y} * WIDTH, static_cast<const std::byte*>(mapped.pData) + size_t{y} * mapped.RowPitch, size_t{WIDTH} * 16);
+    context->Unmap(place_staging.Get(), 0);
+    return read;
+  };
+
+  struct Misses {
+    size_t pixels = 0;
+    size_t above = 0;  // 1e-2 pixels
+    double worst = 0.;
+    double sum = 0.;
+    void Add(double error) {
+      ++pixels;
+      // Not a number: above every bar.
+      above += !(error <= 1e-2);
+      worst = std::max(worst, std::isnan(error) ? std::numeric_limits<double>::max() : error);
+      sum += error;
+    }
+    [[nodiscard]] double Share() const { return double(above) / double(std::max<size_t>(pixels, 1)); }
+    [[nodiscard]] double Mean() const { return sum / double(std::max<size_t>(pixels, 1)); }
+  };
+  struct Path {
+    const char* name;
+    double metres;   // a frame
+    double radians;  // a frame
+  };
+  constexpr std::array<Path, 4> PATHS = {{{"still", 0., 0.}, {"moving", 0.17, 0.}, {"turning", 0., 0.005}, {"both, fast", 1.5, 0.03}}};
+  // Near and far: a recording's of Attila, and a near plane ten times closer (the more the inverse's w row cancels).
+  constexpr std::array<std::array<double, 2>, 2> PROJECTIONS = {{{1., 13008.5}, {0.1, 100000.}}};
+  constexpr std::array<const char*, 2> SURFACES = {"3 to 30 m", "30 m to 2 km"};
+  constexpr std::array<const char*, 2> PASSES = {"the AO's motion", "the reflections' history place"};
+  const auto look_from = [](double metres, const Path& path, int frame) {
+    // Attila's battles lie this way from the origin (a recording's eye: -812.8, 92.4, 424.2).
+    const double way = path.metres * frame;
+    Eye eye;
+    eye.position = {(-0.8818 * metres) + (0.8 * way), (0.1002 * metres) + (0.1 * way), (0.4602 * metres) + (0.59 * way)};
+    eye.yaw = 0.7 + (path.radians * frame);
+    eye.jitter = Jitter(frame);
+    return eye;
+  };
+  size_t still_moved = 0;
+  for (const auto& planes : PROJECTIONS) {
+    std::vector<float> depths(distances.size());
+    for (size_t texel = 0; texel < depths.size(); ++texel) depths[texel] = static_cast<float>(planes[1] / (planes[1] - planes[0]) * (1. - (planes[0] / distances[texel])));
+    const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depths.data(), 4);
+    for (const double metres : {0., 300., 1000.}) {
+      // A pass's, by surface: ours, the game's matrices', the jitter added again in doubles (CamerasFromEye's form; the
+      // reflections' alone: anti_aliasing.hpp HistoryCameras' [OURS]).
+      std::array<std::array<std::array<Misses, 2>, 3>, 2> misses = {};
+      for (const Path& path : PATHS) {
+        for (int frame = 1; frame <= 2; ++frame) {
+          const Eye now = look_from(metres, path, frame);
+          const Eye before = look_from(metres, path, frame - 1);
+          const Registers drawn = uploaded(now, planes);
+          const Registers drawn_before = uploaded(before, planes);
+          const Registers now_free = CameraOf(now, size, false, planes);
+          const Registers before_free = CameraOf(before, size, false, planes);
+          const auto now_rows = rows_of(now_free, 9);
+          const auto before_rows = rows_of(before_free, 9);
+          const auto before_drawn_rows = rows_of(drawn_before, 9);
+          const auto eye_inverse = stored(inverse_of(from_eye(rows_of(drawn, 9), drawn)));
+
+          // The AO: b0 as uploaded, b11 the game's matrices (today's: b0's inverse, both frames' rows without the jitter,
+          // the last camera's place), then ours.
+          SetFrame(size, {.now = now, .before = before, .planes = planes});
+          SetConstants(0, drawn.data(), sizeof(drawn));
+          HistoryConstants game = {.history = static_cast<uint32_t>(History::KNOWN), .view_pixels = {WIDTH, HEIGHT}, .view_texels = {WIDTH, HEIGHT}};
+          std::copy_n(now_free.begin() + 9, 4, game.now.begin());
+          std::copy_n(before_free.begin() + 9, 4, game.before.begin());
+          std::copy_n(drawn.begin() + 21, 4, game.inverse.begin());
+          for (size_t axis = 0; axis < 3; ++axis) game.camera[axis] = drawn_before[0][axis];
+          SetConstants(11, &game, sizeof(game));
+          Draw(ao_motion.Get(), ao_target, WIDTH, HEIGHT, {{0, &depth}});
+          const auto game_motion = Read(ao_target);
+          HistoryConstants ours = {.now = stored(from_eye(now_rows, drawn)), .before = stored(from_eye(before_rows, drawn)), .history = static_cast<uint32_t>(History::KNOWN),
+                                   .view_pixels = {WIDTH, HEIGHT}, .view_texels = {WIDTH, HEIGHT}, .inverse = eye_inverse};
+          for (size_t axis = 0; axis < 3; ++axis) ours.camera[axis] = static_cast<float>(double{drawn_before[0][axis]} - double{drawn[0][axis]});
+          SetConstants(11, &ours, sizeof(ours));
+          Draw(ao_motion.Get(), ao_target, WIDTH, HEIGHT, {{0, &depth}});
+          const auto our_motion = Read(ao_target);
+
+          // The reflections: b0 this frame's camera as uploaded, b1 the last frame's, b2 without and with ours.
+          SetConstants(1, drawn_before.data(), sizeof(drawn_before));
+          SsrSettings settings = {.size = {float(WIDTH), float(HEIGHT)}, .inverse_size = {1.f / WIDTH, 1.f / HEIGHT}, .denoise = 1.f, .reset = 0.f, .history_weight = 0.85f,
+                                  .from_eye = 0.f, .texture_inverse_size = {1.f / WIDTH, 1.f / HEIGHT}};
+          const auto game_places = places(settings, depth);
+          settings.from_eye = 1.f;
+          settings.inverse = eye_inverse;
+          settings.previous = stored(from_eye(before_drawn_rows, drawn));
+          const auto our_places = places(settings, depth);
+          const auto jitter_again = [&](const Registers& free, const Eye& eye) {
+            auto rows = from_eye(rows_of(free, 9), drawn);
+            const auto jitter = jitter_of(eye);
+            for (size_t component = 0; component < 4; ++component) {
+              rows[component] += jitter[0] * rows[12 + component];
+              rows[4 + component] += jitter[1] * rows[12 + component];
+            }
+            return rows;
+          };
+          settings.inverse = stored(inverse_of(jitter_again(now_free, now)));
+          settings.previous = stored(jitter_again(before_free, before));
+          const auto again_places = places(settings, depth);
+
+          // The truth: the rows as drawn in doubles, a texel's place from the camera, then in both frames'.
+          const auto drawn_inverse = inverse_of(rows_of(drawn, 9));
+          for (size_t texel = 0; texel < depths.size(); ++texel) {
+            const size_t x = texel % WIDTH;
+            const size_t surface = (x < WIDTH / 2) ? 0 : 1;
+            std::array<double, 4> world = apply(drawn_inverse, {((double(x) + 0.5) / WIDTH * 2.) - 1., 1. - ((double(texel / WIDTH) + 0.5) / HEIGHT * 2.), double(depths[texel]), 1.});
+            const double w = world[3];
+            for (double& axis : world) axis /= w;
+            const auto here = apply(now_rows, world);
+            const auto there = apply(before_rows, world);
+            std::array<double, 2> motion = {};
+            if (there[3] > 0.) motion = {((there[0] / there[3]) - (here[0] / here[3])) * 0.5 * WIDTH, ((there[1] / there[3]) - (here[1] / here[3])) * -0.5 * HEIGHT};
+            for (size_t arm = 0; arm < 2; ++arm) {
+              const Texel& seen = (arm == 0 ? our_motion : game_motion)[texel];
+              misses[0][arm][surface].Add(std::max(std::abs(double(seen[0]) - motion[0]), std::abs(double(seen[1]) - motion[1])));
+            }
+            if (path.metres == 0. && path.radians == 0.) still_moved += our_motion[texel][0] != 0.f || our_motion[texel][1] != 0.f;
+            // The reflected point: along the view ray from this frame's eye, as long as the hit (a miss: 1000 m).
+            std::array<double, 3> ray = {world[0] - double{drawn[0][0]}, world[1] - double{drawn[0][1]}, world[2] - double{drawn[0][2]}};
+            const double length = std::sqrt((ray[0] * ray[0]) + (ray[1] * ray[1]) + (ray[2] * ray[2]));
+            const double reflected = (hits[texel][1] > 0.f) ? double(hits[texel][0]) : 1000.;
+            const auto seen_before = apply(before_drawn_rows, {world[0] + (ray[0] / length * reflected), world[1] + (ray[1] / length * reflected), world[2] + (ray[2] / length * reflected), 1.});
+            if (!(seen_before[3] > 0.)) continue;
+            const std::array<double, 2> place = {((seen_before[0] / seen_before[3] * 0.5) + 0.5) * WIDTH, ((seen_before[1] / seen_before[3] * -0.5) + 0.5) * HEIGHT};
+            for (size_t arm = 0; arm < 3; ++arm) {
+              const auto& seen = (arm == 0 ? our_places : arm == 1 ? game_places : again_places)[texel];
+              misses[1][arm][surface].Add(std::max(std::abs(double(seen[0]) - place[0]), std::abs(double(seen[1]) - place[1])));
+            }
+          }
+        }
+      }
+      for (size_t pass = 0; pass < PASSES.size(); ++pass) {
+        for (size_t surface = 0; surface < SURFACES.size(); ++surface) {
+          const Misses& ours = misses[pass][0][surface];
+          const Misses& game = misses[pass][1][surface];
+          Check(ours.pixels != 0 && ours.Share() <= 0.001 && ours.worst <= 0.1 && ours.Mean() <= game.Mean() + 1e-5 && ours.worst <= game.worst + 1e-3,
+                "V16 %s, near %.1f m, %4.0f m from the origin, %-12s: above 1e-2 px %.4f %% (bar 0.1), the worst %.5f px (bar 0.1 and the game's + 1e-3), the mean %.2e (bar the game's + 1e-5); "
+                "the game's matrices %.4f %%, %.5f, %.2e",
+                PASSES[pass], planes[0], metres, SURFACES[surface], ours.Share() * 100., ours.worst, ours.Mean(), game.Share() * 100., game.worst, game.Mean());
+          if (metres == 1000. && surface == 0) {
+            Check(game.Share() > 0.001, "CONTROL V16 %s, near %.1f m, 1 km from the origin, 3 to 30 m: the game's matrices miss the 99.9 %%: %.4f %% above 1e-2 px", PASSES[pass], planes[0],
+                  game.Share() * 100.);
+          }
+          if (pass == 1 && metres == 1000. && surface == 0) {
+            const Misses& again = misses[pass][2][surface];
+            Check(again.Share() > 0.001, "CONTROL V16 %s, near %.1f m, 1 km from the origin, 3 to 30 m: the jitter added again in doubles misses the 99.9 %%: %.4f %% above 1e-2 px, the worst %.5f",
+                  PASSES[pass], planes[0], again.Share() * 100., again.worst);
+          }
+        }
+      }
+    }
+  }
+  Check(still_moved == 0, "V16 the AO's motion, a still camera under jitter (both projections, 0, 300 and 1000 m): %zu pixels not exactly 0 (bar 0)", still_moved);
+}
+
 int main(int argc, char** argv) {
-  if (argc < 3) return 2;
+  if (argc < 4) return 2;
   const std::string repository = argv[1];
   arms_root = argv[2];
-  const std::string only = (argc > 3) ? argv[3] : "";
+  arms_tree = argv[3];
+  const std::string only = (argc > 4) ? argv[4] : "";
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   Require(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "device");
   constexpr const char* FULL_SCREEN = R"(
@@ -1750,6 +2132,7 @@ Output main(uint id : SV_VertexID) {
       {"tile", [&] { TestTile(repository); }}, {"steps", [&] { TestSteps(repository); }}, {"white", [&] { TestWhite(repository); }}, {"place", [&] { TestPlace(repository); }},
       {"window", TestWindow}, {"filter", TestFilter}, {"view", TestOtherView}, {"intel", TestIntel}, {"signal", TestSignal}, {"settle", TestSettle}, {"line", TestLine},
       {"motion", TestMotion}, {"still", TestStillTexel}, {"moving", TestMovingCamera}, {"body", TestOneBody}, {"raw", TestRaw}, {"bias", TestBias},
+      {"eye", [&] { TestFromEye(repository); }},
   };
   for (const auto& [name, test] : tests) {
     if (!only.empty() && only != name) continue;

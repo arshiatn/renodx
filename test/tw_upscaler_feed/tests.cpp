@@ -6,10 +6,12 @@
 //    CONTROL 1: 8 / scale^2 rounded up (the rule before) misses a row. CONTROL 2: rounded down misses a row.
 // J2 each phase's Halton value equals the rule's before (the radical inverse written out here) bit for bit, (0, 1).
 // J3 Custom 1 - 100 % at 3840 x 2160: at least 8 (32), never 0, growing as the size shrinks; 1 %: its count printed.
-// F1 the feed's table: before the tone mapper linear for every preset; after it the root for L, M and Ray
-//    Reconstruction, K and NVIDIA's default (0) linear; FSR and XeSS linear everywhere.
+// F1 the feed's table: before the tone mapper linear for every preset; after it, with DLSS Input at Square Root, the root for
+//    L, M and Ray Reconstruction, K linear; at Linear (R-2387) nothing; FSR and XeSS linear everywhere.
 // F2 NVIDIA's preset per mode (3.12): DLAA, Quality, Balanced K, Performance M, Ultra Performance L; 77 % K; Custom the
-//    closest mode's, at both sides of each half-way scale.
+//    closest mode's, at both sides of each half-way scale. NGX's Default (0) is judged as that one, a named preset as itself.
+// F3 Auto's mode (R-2382; the RTX UI guide's default modes): 3840 x 2160 Performance, 2560 x 1440 and 1920 x 1080 Quality, larger
+//    Ultra Performance, smaller 100 %; the wide displays by their pixels.
 #include <windows.h>
 
 #include <algorithm>
@@ -121,10 +123,13 @@ int main() {
   for (const uint32_t preset : {0u, feed::PRESET_K, feed::PRESET_L, feed::PRESET_M}) {
     for (const bool reconstruct : {false, true}) {
       const bool dark = reconstruct || preset == feed::PRESET_L || preset == feed::PRESET_M;
-      Check(!feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, true), "F1", "DLSS before the tone mapper: linear");
-      Check(feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, true) == dark, "F1", "DLSS after the tone mapper");
-      Check(!feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, false)
-                && !feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, false),
+      Check(!feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, true, true), "F1", "DLSS before the tone mapper: linear");
+      Check(feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, true, true) == dark, "F1", "DLSS after the tone mapper");
+      Check(!feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, true, false)
+                && !feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, true, false),
+            "F1", "DLSS Input at Linear");
+      Check(!feed::SquareRootFeed(feed::ColorStage::TONE_MAPPED, preset, reconstruct, false, true)
+                && !feed::SquareRootFeed(feed::ColorStage::SCENE_LINEAR, preset, reconstruct, false, true),
             "F1", "FSR and XeSS: linear");
     }
   }
@@ -137,9 +142,29 @@ int main() {
                                       PresetRow{0.58f, feed::PRESET_K}, PresetRow{0.5f, feed::PRESET_M}, PresetRow{1.f / 3.f, feed::PRESET_L},
                                       PresetRow{0.55f, feed::PRESET_K}, PresetRow{0.53f, feed::PRESET_M}, PresetRow{0.42f, feed::PRESET_M},
                                       PresetRow{0.41f, feed::PRESET_L}, PresetRow{0.01f, feed::PRESET_L}}) {
+    Check(feed::NamedPreset(feed::PRESET_DEFAULT, scale) == preset, "F2", "NGX's Default judged as the mode's named preset");
+    for (const uint32_t named : {feed::PRESET_K, feed::PRESET_L, feed::PRESET_M}) {
+      Check(feed::NamedPreset(named, scale) == named, "F2", "a named preset stays itself");
+    }
     if (feed::NvidiaPreset(scale) == preset) continue;
     std::printf("  scale %.4f: preset %u, want %u\n", scale, feed::NvidiaPreset(scale), preset);
     Check(false, "F2", "NVIDIA's preset");
+  }
+
+  namespace bridge = twattila::dlaa_bridge;
+  struct AutoRow {
+    Size output;
+    bridge::RenderSizesMode mode;
+  };
+  for (const auto& [output, mode] : {AutoRow{{3840, 2160}, bridge::RENDER_SIZES_PERFORMANCE}, AutoRow{{2560, 1440}, bridge::RENDER_SIZES_QUALITY},
+                                     AutoRow{{1920, 1080}, bridge::RENDER_SIZES_QUALITY}, AutoRow{{1920, 1200}, bridge::RENDER_SIZES_QUALITY},
+                                     AutoRow{{2560, 1441}, bridge::RENDER_SIZES_PERFORMANCE}, AutoRow{{3440, 1440}, bridge::RENDER_SIZES_PERFORMANCE},
+                                     AutoRow{{5120, 1440}, bridge::RENDER_SIZES_PERFORMANCE}, AutoRow{{5120, 2160}, bridge::RENDER_SIZES_ULTRA_PERFORMANCE},
+                                     AutoRow{{5120, 2880}, bridge::RENDER_SIZES_ULTRA_PERFORMANCE}, AutoRow{{7680, 4320}, bridge::RENDER_SIZES_ULTRA_PERFORMANCE},
+                                     AutoRow{{1600, 900}, bridge::RENDER_SIZES_DLAA}}) {
+    if (feed::AutoMode(output[0], output[1]) == mode) continue;
+    std::printf("  %u x %u: mode %u, want %u\n", output[0], output[1], feed::AutoMode(output[0], output[1]), mode);
+    Check(false, "F3", "Auto's mode");
   }
 
   std::printf("UPSCALER FEED: %s\n", (failures == 0 ? "ALL PASSED" : "FAILED"));
