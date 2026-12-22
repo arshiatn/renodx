@@ -126,7 +126,7 @@ $failed = 0
 foreach ($program in $programs) {
   $mode = if ($Which -eq 'time') { 'time' } else { $program }
   $log = Join-Path $OutDir "$mode.log"
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $mode" -Kind $(if ($Quiet) { 'exclusive' } else { 'shared' }) -NeedVramGb 2 -NeedRamGb 3 -SettleS 0
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $mode" -Kind $(if ($Quiet) { 'exclusive' } else { 'shared' }) -NeedVramGb 2 -NeedRamGb $(if ($program -eq 'faults') { 5 } else { 3 }) -SettleS 0
   try {
     $started = Get-Date
     $test = Start-Process -FilePath (Join-Path $OutDir "late_light_$program.exe") -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList "`"$Dumps;$DumpsTdd`"", "`"$twattila`"", $mode

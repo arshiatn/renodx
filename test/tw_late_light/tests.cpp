@@ -567,6 +567,7 @@ void MakeScene(const View& view) {
       .depth_target = scene.late_depth.rtv.Get(), .depth = scene.late_depth.srv.Get(), .surface_target = scene.late_surface.rtv.Get(), .surface = scene.late_surface.srv.Get(), .visibility = scene.visibility.srv.Get(), .tint = scene.tint.srv.Get(), .tint_target = scene.tint.uav.Get(), .width = WIDTH, .height = HEIGHT};
   host_state.frame = {.number = host_state.frame.number + 1, .shadows_only = true, .traced = true, .occluded = true, .occlusion = scene.bed_occlusion.srv.Get(), .tint = scene.bed_tint.srv.Get(), .render_size = {view.width, view.height}, .textures = textures};
   scene.blend.Reset();
+  scene.caustics_bound = false;
   SetCamera(MakeCamera({0.0, 3.0, 0.0}, 0.2));
   // The bed, 1.5 m under the water: its depth, as the game's copy has it.
   static const Mesh bed = Grid({0, 0}, -1.5, 0.0, 1.0, 3000.0, 1.6);
