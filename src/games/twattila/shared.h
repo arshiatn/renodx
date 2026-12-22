@@ -147,6 +147,8 @@ struct ShaderInjectData {
   float ssao_sky;  // GT-VBAO: 1 Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, 64-bit, Experimental)
 
   float sdr_linear_output;  // 1: Output SDR on an scRGB swap chain (Windows HDR went off in game, output_encoding.hpp Follow)
+
+  float game_mid_tones;  // Game's Own Mid Tones (Experimental): 1 the S-curve and the colour matrix read AttilaMidToneScale's copy
 };
 
 #define SI shader_injection
@@ -172,6 +174,14 @@ struct ShaderInjectData {
       SI.purity_scale, 1.f, 100.f, 1.f, 1.f, 0, SI.cone_response_exponent,       \
       0.18f, 0.18f, 1.f, (ATTILA_SDR_OUTPUT ? 0 : 1), 1.f, 0.f, SI.hue_shift)
 
+
+// Game's Own Mid Tones: the scale of the copy the HDR modes read the game's grade on (its S-curve in tone_mapper.hlsli, its
+// colour matrix in hdr_to_screen.hlsli); dividing by it afterwards gives the HDR range back. The HDR rules' SDR LUT bridge
+// (.agents/skills/game-port-method/references/hdr-review-rules.md: given by ShortFuse and Musa, written down by boostedwarr),
+// "a smooth shoulder that is the identity below its start", with Musa's C-infinity roll-off by the largest channel: to 0.5
+// the grade is the game's own, the copy never passes 1. [OURS] the start 0.5 (R-2444): from 0.66, the game's scene limit, the
+// graded ramp fell again in 4 of the game's 874 weathers, from 0.5 in none.
+#define AttilaMidToneScale(color) renodx::tonemap::c_infinity_rolloff::ComputeMaxChannelScale((color), 1.f, 0.5f)
 
 // For the modded auto exposure
 #define AutoExposureHighlightProtection     SI.auto_exposure_highlight_protection

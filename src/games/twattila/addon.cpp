@@ -738,6 +738,19 @@ void BuildRuntimeData() {
         .labels = {"Off", "On"},
         .is_enabled = [] { return IsHDRMode() && IsHdrOutput() && shader_injection.video_autohdr > 0.f; },
     },
+    // Mid tones: no preset writes the row (ApplyHDRPreset).
+    new renodx::utils::settings::Setting{
+        .key = "game_mid_tones",
+        .binding = &shader_injection.game_mid_tones,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Game's Own Mid Tones (Experimental)",
+        .section = "Extra (Experimental)",
+        .tooltip = "Gives mid tones exactly the game's contrast and colors. Without it they are a little too dark or too\n"
+                   "bright in some weathers. Spots right at white can get a little darker or brighter; sun and fire stay.",
+        .labels = {"Off", "On"},
+        .is_enabled = IsHDRMode,
+    },
     // Auto Exposure //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_highlight_protection",

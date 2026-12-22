@@ -26,6 +26,13 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, the game's own mid tones (2026-12-22; built only, not installed, not run in game)
+
+- New: **Game's Own Mid Tones (Experimental)** (HDR & Effects, Extra (Experimental); off by default, no restart; the HDR
+  Rendering Modes only). Mid tones get exactly the game's contrast curve and colour matrix; without it they are up to 18 %
+  too dark or 13 % too bright in some weathers. Spots right at white can get a little darker or brighter; sun and fire stay.
+  Reset and the presets leave it as you set it. Uses Musa's C-infinity roll-off. Test: `test/tw_mid_tones`.
+
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
