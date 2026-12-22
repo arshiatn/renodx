@@ -2,8 +2,6 @@
 // Alpha is the diffuse alpha times a linear fade over ~2000 units from the camera.
 //
 // Stock ends with a hard 20x on g_spline_colour - the biggest of the three indicators.
-// Nothing clamps it once the target is FP16, in SDR as well as HDR, so the saturate is
-// unconditional and SI.someindicators is not. 1.0 on the slider is exactly stock.
 
 cbuffer camera : register(b0)
 {
@@ -76,16 +74,15 @@ void main(
   r0.x = -r0.x * 0.000500000024 + 1;
   r0.x = max(0, r0.x);
   r0.y = t_diffuse.Sample(s_diffuse_s, v1.xy).w;
-  o0.w = saturate(r0.y * r0.x);
+  o0.w = r0.x * r0.y;
+  o0.xyz = float3(20,20,20) * g_spline_colour.xyz;
 
-  // saturate() restores the write clamp in BOTH modes - the target is FP16 in SDR too,
-  // so without it stock's 20x reads thousands of nits there as well. The slider stays
-  // HDR-only.
-  o0.xyz = saturate(float3(20,20,20) * g_spline_colour.xyz);
-
-  o0.xyz = renodx::color::gamma::DecodeSafe(o0.xyz);
-  if (HDR >= 0.5f) o0.xyz *= SI.someindicators;
-  o0.xyz = renodx::color::gamma::EncodeSafe(o0.xyz);
+  // Drawn into the linear FP16 light buffer before the tone mapper (Troy's trace of the same shader source, R16G16B16A16F).
+  // Rendering Mode SDR: the game's output. HDR: held to 1 as before, the slider in linear light.
+  if (HDR >= 0.5f) {
+    o0 = saturate(o0);
+    o0.xyz *= SI.someindicators;
+  }
 
   return;
 }

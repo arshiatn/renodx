@@ -78,7 +78,14 @@ void main(
   r0.xy = g_black_and_white_points.SampleLevel(g_black_and_white_points_sampler_s, float2(0.5,0.5), 0).xy;
   r0.x = r0.y + -r0.x;
   r0.x = r0.x * g_bloom_point_above_white_point + r0.y;
-  // Stock: one tap of the source per bloom texel; bloom_filter.hlsli: its every pixel there, averaged.
+  // Rendering Mode SDR: the game's one tap of the source per bloom texel; HDR: bloom_filter.hlsli, every source pixel there,
+  // averaged.
+  if (HDR < 1.f) {
+    o0 = BloomHighPassTap(g_hdr_rgb_texture.SampleLevel(
+                              g_hdr_rgb_texture_sampler_s, (g_vpos_texel_offset + v0.xy) * g_render_target_recip_size.xy, 0),
+                          r0.x);
+    return;
+  }
   o0 = BloomHighPassAveraged(g_hdr_rgb_texture, g_vpos_texel_offset + v0.xy, g_render_target_recip_size.xy, r0.x);
   return;
 }

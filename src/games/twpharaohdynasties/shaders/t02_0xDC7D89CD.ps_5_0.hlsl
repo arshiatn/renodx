@@ -224,7 +224,7 @@ Texture2D<float4> rain_texture : register(t8);
 
 #include "../hdr_to_screen.hlsli"
 
-// Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
+// Rendering Mode SDR: the game's one bilinear tap of the bloom; HDR: bloom_filter.hlsli's cubic B-spline over 4 x 4 texels.
 #define BLOOM_SAMPLE_ONLY
 #include "../../twattila/bloom_filter.hlsli"
 #include "../../twattila/render_scale.hlsli"
@@ -242,7 +242,7 @@ void main(
   int hdr_mode = (HDR < 0.5f) ? 0 : ((HDR < 1.5f) ? 1 : 2);
   const bool is_hdr = (hdr_mode != 0);
 
-  // Native strength kept; the user multiplier only applies in HDR.
+  // Native strength kept; x the slider.
   const float god_rays_multiplier   = SI.godrays;
   const float glow_multiplier       = SI.bloom;
   const float film_grain_multiplier = is_hdr ? SI.filmgrain : 1.f;
@@ -326,7 +326,7 @@ void main(
     r7.z = sqrt(r0.w);
     r2.x = (int)r2.z | (int)r2.y;
     if (r2.x != 0) {
-      r2.xyz = SampleBloomSmooth(glow_texture1, r0.xy).xyz;
+      r2.xyz = SampleBloom(glow_texture1, glow_sampler_s, r0.xy).xyz;
       r0.z = r0.z * r0.z;
       r2.xyz = r2.xyz * r0.zzz * glow_multiplier;
       r0.z = cmp(0 != glow_depth_masking);

@@ -135,12 +135,11 @@ void main(
     float ui_white = max(SI.graphics_white_nits, 0.0001f);
     float ceiling = max(SI.peak_white_nits / ui_white, 1.0001f);
 
-    float max_channel = max(backdrop.r, max(backdrop.g, backdrop.b));
-    if (max_channel > 1.f)
-    {
-      float mapped = 1.f + renodx::tonemap::Neutwo(max_channel - 1.f, ceiling - 1.f);
-      backdrop *= mapped / max_channel;
-    }
+    // Each channel rolls off to Peak on its own above white, as the tone mappers do (hdr_to_screen.hlsli's peak shoulder).
+    const float3 over = max(backdrop - 1.f, 0.f);
+    backdrop = min(backdrop, 1.f)
+               + float3(renodx::tonemap::Neutwo(over.r, ceiling - 1.f), renodx::tonemap::Neutwo(over.g, ceiling - 1.f),
+                        renodx::tonemap::Neutwo(over.b, ceiling - 1.f));
 
     o0.xyz = EncodeFrame(backdrop);
     return;

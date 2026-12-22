@@ -81,8 +81,15 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
-  // Stock: one tap of the source per bloom texel; bloom_filter.hlsli: its every pixel there, averaged.
   const float cutoff = (g_luma_white_point - g_luma_black_point) * g_bloom_point_above_white_point + g_luma_white_point;
+  // Rendering Mode SDR: the game's one tap of the source per bloom texel; HDR: bloom_filter.hlsli, every source pixel there,
+  // averaged.
+  if (HDR < 1.f) {
+    o0 = BloomHighPassTap(g_hdr_rgb_texture.SampleLevel(
+                              g_hdr_rgb_texture_sampler_s, (g_vpos_texel_offset + v0.xy) * g_render_target_recip_size.xy, 0),
+                          cutoff);
+    return;
+  }
   o0 = BloomHighPassAveraged(g_hdr_rgb_texture, g_vpos_texel_offset + v0.xy, g_render_target_recip_size.xy, cutoff);
   return;
 }

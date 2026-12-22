@@ -38,15 +38,13 @@ void main(
   r1.x = 2;
 
   // Stock is o0.xyzw = r0.xyzw * r1.xxxw, i.e. 2x on RGB and the texture alpha on w.
-  // saturate() restores the write clamp in BOTH modes - the target is FP16 in SDR too,
-  // so without it stock's overbright reads thousands of nits there as well. The slider
-  // stays HDR-only.
-  o0.xyz = saturate(r0.xyz * r1.xxx);
+  o0.xyzw = r1.xxxw * r0.xyzw;
 
-  o0.xyz = renodx::color::gamma::DecodeSafe(o0.xyz);
-  if (HDR >= 0.5f) o0.xyz *= SI.someindicators;
-  o0.xyz = renodx::color::gamma::EncodeSafe(o0.xyz);
-
-  o0.w = saturate(r0.w * r1.w);
+  // Drawn into the linear FP16 light buffer before the tone mapper (Troy's trace of the same shader source, R16G16B16A16F).
+  // Rendering Mode SDR: the game's output. HDR: held to 1 as before, the slider in linear light.
+  if (HDR >= 0.5f) {
+    o0 = saturate(o0);
+    o0.xyz *= SI.someindicators;
+  }
   return;
 }
