@@ -133,6 +133,7 @@ struct SoldierFit
   float from;
   float next;
   float3 place;     // where the record stood
+  uint bones;       // its PastBones
   bool other_pose;  // another record stood there too, with another bone row
 };
 
@@ -143,15 +144,16 @@ SoldierFit NoFit()
   fit.from = MOTION_FAR;
   fit.next = MOTION_FAR;
   fit.place = 0.f;
+  fit.bones = 0u;
   fit.other_pose = false;
   return fit;
 }
 
-void Offer(uint record, float3 place, float from, float tie, inout SoldierFit fit)
+void Offer(uint record, float3 place, uint bones, float from, float tie, inout SoldierFit fit)
 {
   if (fit.record == record + 1u) return;
   const bool twin = fit.record != 0u && distance(place, fit.place) < tie;
-  if (twin && PastBones(record) != PastBones(fit.record - 1u)) {
+  if (twin && bones != fit.bones) {
     fit.other_pose = true;
   }
   if (fit.record == 0u || from < fit.from || (from == fit.from && record + 1u < fit.record)) {
@@ -162,6 +164,7 @@ void Offer(uint record, float3 place, float from, float tie, inout SoldierFit fi
     fit.record = record + 1u;
     fit.from = from;
     fit.place = place;
+    fit.bones = bones;
   } else if (!twin) {
     fit.next = min(fit.next, from);
   }
@@ -212,6 +215,8 @@ uint NearestRecord(uint step, uint id, uint4 rows[3], uint4 block, out float fro
         if (step == PAST_AHEAD && (entry & 1u) == 0u && (at.w & SOLDIER_STANDS) == 0u) continue;
         if (distance(asfloat(at.xyz), place) >= reach) continue;
         const uint record = entry >> 1;
+        // In the first walk; the second asks after the rows.
+        if (walk == 0u && !same && soldier_taken_by[record] != SOLDIER_NOBODY) continue;
         if (!any_mesh && any(soldier_past_blocks[record / SOLDIER_BLOCK].xy != block.xy)) continue;
         uint4 past_rows[3];
         ReadPastRows(record, past_rows);
@@ -228,22 +233,22 @@ uint NearestRecord(uint step, uint id, uint4 rows[3], uint4 block, out float fro
         }
         [branch]
         if (same) {
-          if (SameBits(past_rows, rows)) Offer(record, past_place, 0.f, tie, ahead_fit);
+          if (SameBits(past_rows, rows)) Offer(record, past_place, PastBones(record), 0.f, tie, ahead_fit);
           continue;
         }
-        if (soldier_taken_by[record] != SOLDIER_NOBODY) continue;
         const uint4 state = soldier_past_states[record * SOLDIER_STATE_TEXELS];
         const float3 way = SoldierVelocity(state) * soldier_time_step;
         const float3 come = place - past_place;
         const float from_ahead = length(come - way);
         // One that was only seen, standing: he may start from there, no more is known of him.
         if (from_ahead >= own && !SoldierPlaced(state)) continue;
-        Offer(record, past_place, from_ahead, tie, ahead_fit);
+        const uint bones = PastBones(record);
+        Offer(record, past_place, bones, from_ahead, tie, ahead_fit);
         if (step != PAST_AHEAD) {
           const float squared = dot(way, way);
           const float done = (squared > 0.f) ? saturate(dot(come, way) / squared) : 0.f;
-          Offer(record, past_place, length(come - way * done), tie, way_fit);
-          Offer(record, past_place, min(from_ahead, length(come)), tie, near_fit);
+          Offer(record, past_place, bones, length(come - way * done), tie, way_fit);
+          if (!any_mesh) Offer(record, past_place, bones, min(from_ahead, length(come)), tie, near_fit);
         }
       }
       if (next != 0u) motion_walk_cut = true;
@@ -394,10 +399,14 @@ uint SiblingCell(uint4 rows[3], uint bones)
   return MotionCell(asint(uint3(rows[0].w, rows[1].w, rows[2].w)), bones, soldier_last_sibling_cell);
 }
 
-// The answer of another part drawn with the same rows and bone row, of the first such instance; x 0: none has one.
-uint2 SiblingPast(uint4 rows[3], uint bones)
+// The answer of another part drawn with the same rows and bone row, of the first such instance that has one; x 0: none has.
+// `waits`: one before this one has none either, so that one asks for both (PAST_ANY). An answer being written meanwhile is
+// the same one.
+uint2 SiblingPast(uint id, uint4 rows[3], uint bones, out bool waits)
 {
   uint first = SOLDIER_NOBODY;
+  uint2 answer = 0u;
+  waits = false;
   uint next = soldier_sibling_cells[SiblingCell(rows, bones)];
   [loop]
   for (uint steps = 0u; next != 0u && steps < MOTION_LIST_STEPS; ++steps) {
@@ -405,14 +414,18 @@ uint2 SiblingPast(uint4 rows[3], uint bones)
     next = soldier_sibling_next[sibling];
     uint4 sibling_rows[3];
     ReadRows(sibling, sibling_rows);
-    if (sibling < first && SameBits(sibling_rows, rows)
-        && SoldierBones(soldier_blocks[sibling / SOLDIER_BLOCK], soldier_records[sibling * 4u + 3u].x) == bones) {
+    if (!SameBits(sibling_rows, rows)
+        || SoldierBones(soldier_blocks[sibling / SOLDIER_BLOCK], soldier_records[sibling * 4u + 3u].x) != bones) continue;
+    const uint2 past = uint2(soldier_pasts[sibling * 2u], soldier_pasts[sibling * 2u + 1u]);
+    if (past.x == SOLDIER_OPEN || past.y == SOLDIER_OPEN) {
+      waits = waits || sibling < id;
+    } else if (past.x != 0u && sibling < first) {
       first = sibling;
+      answer = past;
     }
   }
   if (next != 0u) motion_walk_cut = true;
-  if (first == SOLDIER_NOBODY) return 0u;
-  return uint2(soldier_pasts[first * 2u], soldier_pasts[first * 2u + 1u]);
+  return answer;
 }
 
 // Settles the last step's ask: the record is the instance's that took it, and its twin's (the same mesh drawn again with
@@ -501,7 +514,7 @@ void Guess(uint id, uint4 rows[3], uint4 block)
           }
         }
         const bool leads = fit < MOTION_OWN * scale;
-        if (leads) Offer(record, past_place, fit, MOTION_TIE * scale, lead);
+        if (leads) Offer(record, past_place, PastBones(record), fit, MOTION_TIE * scale, lead);
         float4 candidate = float4(come / soldier_time_step, 1.f);
         float candidate_rank = leads ? (fit - wide) : move;
         // A mesh drawn twice has two records at one place: one guess.
@@ -573,7 +586,7 @@ void Find(uint id, uint4 block)
 
   [branch]
   if (soldier_phase == PAST_JOIN) {
-    if (past.x != 0u && !open && !bones_open) {
+    if (past.x != 0u && !bones_open) {
       ReadRows(id, rows);
       InterlockedExchange(soldier_sibling_cells[SiblingCell(rows, bones)], id + 1u, soldier_sibling_next[id]);
     }
@@ -585,13 +598,16 @@ void Find(uint id, uint4 block)
   [branch]
   if (soldier_phase == PAST_ANY || soldier_phase == PAST_LAST) {
     const uint who = open ? 0u : soldier_asks[id * 2u];
-    const uint2 sibling = SiblingPast(rows, bones);
+    bool waits;
+    const uint2 sibling = SiblingPast(id, rows, bones, waits);
     if (sibling.x != 0u) {
       Count(open ? COUNT_SIBLING : COUNT_NUMBER_POSE);
       Answer(id, uint2(open ? sibling.x : past.x, sibling.y), rows, who, false);
     } else if (bones_open) {
       Count(COUNT_NUMBER_POSE);
       Answer(id, uint2(past.x, NearestBones(id, rows, block, who)), rows, who, false);
+    } else if (soldier_phase == PAST_ANY && waits) {
+      AskFor(id, 0u, MOTION_FAR);
     } else if (soldier_phase == PAST_ANY) {
       Ask(PAST_ANY, id, rows, block);
     } else {
@@ -624,8 +640,8 @@ void Find(uint id, uint4 block)
     Guess(id, rows, block);
   } else if (soldier_phase == PAST_GUESSED) {
     Settled(id, rows, block, COUNT_GUESSED);
-  } else if (Settled(id, rows, block, COUNT_ANY)) {
-    InterlockedExchange(soldier_sibling_cells[SiblingCell(rows, bones)], id + 1u, soldier_sibling_next[id]);
+  } else {
+    Settled(id, rows, block, COUNT_ANY);
   }
 }
 

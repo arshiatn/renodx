@@ -856,7 +856,12 @@ void PrintScore(const Score& score) {
   std::printf("\n");
 }
 
+// The stop lines of the whole look-up at the stress battle's 173,725 instances, median milliseconds.
+constexpr double LISTS_STOP = 0.6;
+constexpr double ALL_STOP = 0.8;
+
 int Price(const Battle& scene, int rounds) {
+  int failed = 0;
   const Shaders shaders = Compile({});
   const std::array<Case, 8> cases = {{{.name = "by number", .speed = 4.f, .named = Case::EVERYBODY},
                                       {.name = "by place, 4 m/s at 60", .speed = 4.f, .mixed = true, .newcomers = 0.01f},
@@ -888,13 +893,15 @@ int Price(const Battle& scene, int rounds) {
       lists.push_back(list_ms);
       all.push_back(all_ms);
     }
-    std::printf("\nPRICE %s: %zu instances\n  lists + clears %.3f ms (%.3f to %.3f), all %.3f ms (%.3f to %.3f)\n  clears %.3f", test.name.c_str(), frame.instances.size(),
+    const bool good = Median(lists) <= LISTS_STOP && Median(all) <= ALL_STOP;
+    failed += good ? 0 : 1;
+    std::printf("\n%s PRICE %s: %zu instances\n  lists + clears %.3f ms (%.3f to %.3f), all %.3f ms (%.3f to %.3f)\n  clears %.3f", good ? "PASS" : "FAIL", test.name.c_str(), frame.instances.size(),
                 Median(lists), std::ranges::min(lists), std::ranges::max(lists), Median(all), std::ranges::min(all), std::ranges::max(all), Median(ms[0]));
     for (size_t i = 0; i < STEPS; ++i) std::printf(", %s %.3f", StepAt(i).name, Median(ms[i + 1]));
     std::printf("\n");
     PrintScore(Judge(test, play, result));
   }
-  return 0;
+  return failed == 0 ? 0 : 1;
 }
 
 // Every unit once more, a step aside and the other way: two units of one kind through each other.
@@ -966,10 +973,10 @@ const std::array<std::pair<const char*, std::vector<Change>>, FAULTS> PLANTED = 
     {"a halt keeps the velocity", {{"&& soldier_past_counts[COUNT_MOVED] != 0u;", "&& false;"}}},
     {"last frame's step", {{"SoldierVelocity(state) * soldier_time_step;", "SoldierVelocity(state) * 0.05f;"}}},
     {"steady steps only", {{"} else if (Clear(way_fit, own, clear, tie)) {", "} else if (false) {"}, {"} else if (step == PAST_STOOD &&", "} else if (false &&"}}},
-    {"earlier claims forgotten", {{"if (soldier_taken_by[record] != SOLDIER_NOBODY) continue;", ""}, {"const uint taker = soldier_taken_by[asked - 1u];", "const uint taker = id;"}}},
+    {"earlier claims forgotten", {{"if (walk == 0u && !same && soldier_taken_by[record] != SOLDIER_NOBODY) continue;", ""}, {"const uint taker = soldier_taken_by[asked - 1u];", "const uint taker = id;"}}},
     {"the nearest within 0.5 m, clear or not", NEAREST_ALONE},
     {"one only seen counts as standing (the rule before)", And(NEAREST_ALONE, {{"const bool seen = (state.w & (SOLDIER_PLACED | SOLDIER_STOOD)) == 0u;", "const bool seen = false;"}, {"if (from_ahead >= own && !SoldierPlaced(state)) continue;", ""}})},
-    {"the guess that came the least way (the rigid path's)", {{"if (leads) Offer(record, past_place, fit,", "if (leads) Offer(record, past_place, move,"}, {"(lead.next == MOTION_FAR) ? lead.record : 0u", "lead.record"}}},
+    {"the guess that came the least way (the rigid path's)", {{"if (leads) Offer(record, past_place, PastBones(record), fit,", "if (leads) Offer(record, past_place, PastBones(record), move,"}, {"(lead.next == MOTION_FAR) ? lead.record : 0u", "lead.record"}}},
     {"no guesses", {{"const bool leads = fit < MOTION_OWN * scale;", "const bool leads = false;"}}},
 }};
 
