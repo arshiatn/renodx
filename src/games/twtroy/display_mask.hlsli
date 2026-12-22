@@ -25,13 +25,14 @@ float TroyDisplayMask(float3 frame)
     float3 exposed;
     [branch]
     if (HDR < 1.5f) {
-      // HDR (Extended) undone: the brightest channel's input from its output (two steps from the straight line: within 0.002
-      // of the game's display value), then every channel by the same scale.
+      // HDR (Extended) undone: the brightest channel's input from its output, then every channel by the same scale. Twelve
+      // steps from the straight line: within 0.002 of the game's display value (slowest with Highlight Expansion off, where
+      // the curve is nearly flat at the white point).
       const float white = TroyExtendedWhite(lift);
       const float peak = max(frame.r, max(frame.g, frame.b));
       float input_peak = max(peak / (TroyAcesFit(white + lift) - black_offset), 1.f);
       [unroll]
-      for (uint step = 0; step < 2; ++step) {
+      for (uint step = 0; step < 12; ++step) {
         const float curve_input = TroyExtendedInput(input_peak);
         input_peak = max(peak * curve_input / (TroyAcesFit(curve_input * white + lift) - black_offset), 1.f);
       }
