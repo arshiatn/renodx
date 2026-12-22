@@ -981,14 +981,14 @@ void TestRules(const Recorded& recorded) {
     for (const bool before : {true, false}) {
       Restart();
       Present({});
-      ComPtr<ID3D11ShaderResourceView> small;
-      if (before) small = SunRead(portrait, SMALL, SUN, SUN_AO_SLOT, white);
+      ComPtr<ID3D11ShaderResourceView> portrait_view;
+      if (before) portrait_view = SunRead(portrait, SMALL, SUN, SUN_AO_SLOT, white);
       const auto main_view = SunRead(scene, WHOLE, SUN, SUN_AO_SLOT, white);
-      if (!before) small = SunRead(portrait, SMALL, SUN, SUN_AO_SLOT, white);
+      if (!before) portrait_view = SunRead(portrait, SMALL, SUN, SUN_AO_SLOT, white);
       std::array<UINT, 2> size = {};
       if (main_view.Get() != white) Read<uint16_t>(main_view.Get(), &size);
-      Check(small.Get() == white && size == WHOLE, "T6 a small view with its own G-buffer %s the main one: it keeps the game's view: %d, the main one reads ours, %u x %u (bar 3840 x 2160)",
-            before ? "before" : "after", small.Get() == white ? 1 : 0, size[0], size[1]);
+      Check(portrait_view.Get() == white && size == WHOLE, "T6 a small view with its own G-buffer %s the main one: it keeps the game's view: %d, the main one reads ours, %u x %u (bar 3840 x 2160)",
+            before ? "before" : "after", portrait_view.Get() == white ? 1 : 0, size[0], size[1]);
     }
   }
   untouched("no depth bound", [&] {
