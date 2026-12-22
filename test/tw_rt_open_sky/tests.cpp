@@ -1633,7 +1633,7 @@ int main(int argc, char** argv) {
   // X02: every texel's sample 1.5 m straight up (normal -y), the light 1 in odd columns, 0 in even ones; bounce_range
   // 1.5005 m, so every neighbour's sample lies past this receiver's FirstRange. Fixed: the even texels 0. CONTROL
   // (CONTROL_TARGET_PAST_RANGE): lit by their neighbours'.
-  // X11: rt_path.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
+  // X11: rt_scene.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
   // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
   // of the float: reported only.
   // X12: rt_sun.hlsli SunRay at its 1e4 m limit, from a cloth sheet (one record, RECORD_THIN) under a roof of the same

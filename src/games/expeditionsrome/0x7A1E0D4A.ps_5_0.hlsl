@@ -6,7 +6,8 @@
 // Private ray tracing shader (ray_tracing.hpp), not a game replacement registration: the ray-traced light bounce added
 // to the scene colour right after the sun's deferred light draw (additive blend, RGB). Each lit render pixel gathers
 // the resolved bounce texels around it (3 x 3, weighted by distance, by how near their surface lies to its plane and by
-// their normals), times its diffuse colour (base colour x (1 - metallic)) and the strength.
+// their normals), times its diffuse colour (base colour x (1 - metallic)) and the strength. At full resolution under Ray
+// Reconstruction or NRD its own texel alone: no filter of ours beside theirs.
 Texture2D<float4> resolved : register(t0);            // the light arriving per bounce texel (scale x scale render pixels)
 Texture2D<float4> resolved_positions : register(t1);  // their surfaces (metres; w: distance, 0 the sky)
 Texture2D<float4> positions : register(t2);           // the render pixels' (the helper's)
@@ -16,7 +17,8 @@ Texture2D<float4> gbuffer_c : register(t5);           // base colour (linear)
 
 cbuffer apply : register(b0) {
   uint4 sizes;      // xy the bounce texels, zw the render size
-  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4)
+  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4),
+                    // z 1: the pixel's own texel alone
 };
 
 float4 main(float4 sv_position : SV_Position) : SV_Target {
@@ -24,6 +26,8 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
   const float4 surface = gbuffer_b.Load(int3(pixel, 0));
   const float4 position = positions.Load(int3(pixel, 0));
   if ((uint(round(surface.a * 255.f)) & 15u) == 0u || position.w <= 0.f) return 0.f;
+  const float3 strength = gbuffer_c.Load(int3(pixel, 0)).rgb * ((1.f - surface.r) * settings.x);
+  if (settings.z != 0.f) return float4(resolved.Load(int3(pixel, 0)).rgb * strength, 0.f);
   const float3 normal = normalize(gbuffer_a.Load(int3(pixel, 0)).xyz * 2.f - 1.f);
   const int scale = int(settings.y);
   const float2 centre = (float2(pixel) + .5f) / float(scale) - .5f;
@@ -47,6 +51,5 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
     }
   }
   if (weights <= 1.0001435e-4f) return 0.f;
-  const float3 diffuse = gbuffer_c.Load(int3(pixel, 0)).rgb * (1.f - surface.r);
-  return float4(light / weights * diffuse * settings.x, 0.f);
+  return float4(light / weights * strength, 0.f);
 }

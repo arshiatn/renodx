@@ -3,7 +3,9 @@
 // length-limited by MotionBlurParams, packed (signed sqrt) with depth for the blur passes.
 // Its own target: the TAA reads the unscaled velocity buffer. HDR: camera motion and object
 // motion (object velocity minus the camera's at its depth) x their sliders, before the stock
-// length limit.
+// length limit. motion_blur_range (graphics.hpp raises r_MotionBlurMaxViewDist for the upscalers): past the game's range
+// the object velocity is left out, as the game leaves it unwritten there: the blur looks as before. [OURS: by the pixel's
+// distance; the game tests the object's, so an object across the range can differ on its far part.]
 #include "../shared.h"
 
 cbuffer PER_BATCH : register(b0)
@@ -38,6 +40,7 @@ void main(
   r1.xy = r1.xy * r1.xy;
   r0.yz = r1.xy * r0.yz;
   r0.w = _tex0.Sample(_tex0_s, v1.xy).x;
+  if (SI.motion_blur_range > 0.f && length(v2.xyz * r0.w) >= SI.motion_blur_range) r0.x = cmp(true);
   r1.xyz = v2.xyz * r0.www + WorldViewPos.xyz;
   r2.w = PS_NearFarClipDist.y * r0.w;
   r3.xyz = mViewProjPrev._m20_m21_m23 * r1.zzz + mViewProjPrev._m30_m31_m33;

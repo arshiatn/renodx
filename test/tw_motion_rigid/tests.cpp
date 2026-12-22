@@ -108,6 +108,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
 
@@ -3751,15 +3752,17 @@ int main(int argc, char** argv) try {
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
       {"surface", TestSurface},
   };
-  size_t ran = 0;
+  if (only != "all") {
+    std::vector<std::string> names;
+    for (const auto& [name, part] : parts) names.push_back(name);
+    renodx_test::PartNames(only, names);
+  }
   for (const auto& [name, part] : parts) {
     // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372).
     const bool wanted = (only == "all" ? name != "cost" && name != "cpu" : ("," + only + ",").find("," + name + ",") != std::string::npos);
     if (!wanted) continue;
     part();
-    ++ran;
   }
-  Require(ran != 0, "no such part");
   context->ClearState();
   std::printf("%s: %d failed\n", (failures == 0 ? "PASS" : "FAIL"), failures);
   return (failures == 0 ? 0 : 1);

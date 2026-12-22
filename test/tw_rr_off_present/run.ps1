@@ -7,12 +7,13 @@
 # tools\tw\testbin). -Tests: a subset (tests, tests_shogun2, tests_d2; comma-separated). Exit 1 if any fails.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Tests = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rr_off_present'
 $external = Join-Path $repairRoot 'external'
 $programs = [ordered]@{ tests = 'talesofarise'; tests_shogun2 = 'twshogun2completeedition'; tests_d2 = 'divinity2originalsindefinitive' }
 $names = @($programs.Keys)
-if ($Tests) { $names = $names | Where-Object { ($Tests -split ',') -contains $_ } }
+if ($Tests) { $names = Get-PartNames $Tests $names }
 foreach ($name in $names) {
   $generated = Join-Path $repairRoot "build\$($programs[$name]).include"
   if (-not (Test-Path -LiteralPath (Join-Path $generated 'embed\shaders.h'))) { throw "No $generated\embed\shaders.h: build the $($programs[$name]) target first" }

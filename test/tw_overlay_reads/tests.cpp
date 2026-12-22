@@ -53,6 +53,7 @@
 #include <string>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 
 #include "ambient_patch.h"
@@ -525,10 +526,11 @@ int main(int argc, char** argv) {
   const std::string attila_rt = ReadText(repo / "src/games/twattila/rt_scene.hpp");
   const std::string attila_forward = ReadText(repo / "src/games/twattila/forward_shadows.hpp");
 
-  for (const char* game :
-       {"twattila", "twthronesofbritannia", "twrome2", "twwarhammer", "twwarhammer2", "twtroy", "twpharaohdynasties"}) {
-    // OVERLAY_GAME=<folder>: that game alone.
-    if (const char* only = std::getenv("OVERLAY_GAME"); only != nullptr && std::string(only) != game) continue;
+  std::vector<std::string> games = {"twattila", "twthronesofbritannia", "twrome2", "twwarhammer", "twwarhammer2", "twtroy", "twpharaohdynasties"};
+  // OVERLAY_GAME=<folder>,<folder>: those games alone.
+  if (const char* only = std::getenv("OVERLAY_GAME"); only != nullptr) games = renodx_test::PartNames(only, games);
+  for (const auto& game_name : games) {
+    const char* game = game_name.c_str();
     const std::string text = ReadText(repo / "src/games" / game / "addon.cpp");
     const auto cso = dumps / (std::string("dump_shader_") + game + "_pack") / "cso";
     std::vector<std::string> whole;

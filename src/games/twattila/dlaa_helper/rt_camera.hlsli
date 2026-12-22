@@ -40,7 +40,7 @@ cbuffer Paths : register(b3) {
   uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
   uint sharc_flags;            // SHARC_* (rt_sharc_bits.h)
   float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
-  float sharc_cone_voxels;     // the read gate's ray cone in voxels (0: none)
+  float sharc_cone_voxels;     // RTXPT's read gate's ray cone in voxels (0: RTX Remix's gate)
   float sharc_radiance_scale;  // the update's fixed point: counts for 1 of light
   float3 sharc_last_camera;    // the last update's camera
   float2 sharc_jitter;         // this frame's pixel in every block (0 to 1)
@@ -224,13 +224,21 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 //   depth's rounding).
 // - KickstartRT's, (normal - view) x (c + l d + q d^2) (KickstartRT_inl.h:283-285): 0.169: its step toward the camera leaves
 //   blades and leaves behind it and the sun comes through them.
+// - vk_lod_clusters' for a rasterised first hit, no depth at all: the raster names the triangle (a visibility buffer), the start is
+//   the camera's ray x that triangle, TMin 1 mm x (1 + distance) (5da505b render_hybridpath_hit.glsl:32-112,
+//   render_pathtrace_raygen.glsl:313-314). The game's raster names none; TEST_SUN_START_TRACED asks a ray for it.
 // [OURS: both of NRD-Sample's quarters at once, and the 60 m: at every distance the normal's step passed leaves again
 // (stress_1220 0.207, without it 0.141, today 0.229).] Without the normal's step 11 % of day1_low's solids at 20 to 60 m shaded
 // themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the class means move by at most 0.009 there.
 // Known: past 60 m a solid whose drawn place lies more than 0.05 pixel under its triangle shades itself, 6 % at 130 to 250 m
 // (today 2 %), 1.0 % at 250 to 500 m (0.3 %); worst, a flat wall in grazing sun, 41 % (0.7 %).
 // Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXPT, TEST_SUN_START_RTXDI,
-// TEST_SUN_START_KICKSTART.
+// TEST_SUN_START_KICKSTART; TEST_SUN_START_TRACED: the start of NVIDIA's own tracers, the traced surface, left along its face
+// [NV: RTXPT GBufferHelpers.hlsli:191-194; Falcor MinimalPathTracer.rt.slang:277; NRD-Sample TraceOpaque.cs.hlsl:473, :666].
+// [OURS: how it is found. NVIDIA traces the camera's ray whole or reads the raster's triangle (above); here that ray is asked across
+// the drawn place alone, two steps of SurfaceOffset to each side, blades too.] None met there (1 to 57 % of the lit pixels): the
+// start above. Worked out from the eight views' recorded values, not played: mean distance 0.057 (the start above 0.068), that
+// flat wall 41 -> 0 %. Ground drawn lifted goes wrong with it past 60 m: R-2613's start has to come first.
 float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
 #if defined(TEST_SUN_START_RTXDI)
@@ -241,6 +249,29 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 view = normalize(position.xyz - sun[uint2(1, 0)].xyz);
   return position.xyz + ((dot(normal, toward) >= 0.f) ? (normal - view) : (view - normal))
                             * (0.00174f - 0.0001547f * position.w + 0.0000996f * position.w * position.w);
+#elif defined(TEST_SUN_START_TRACED)
+  const float3 way = normalize(position.xyz - sun[uint2(1, 0)].xyz);
+  RayDesc shown;
+  shown.Origin = position.xyz - way * (2.f * SurfaceOffset(position.w));
+  shown.Direction = way;
+  shown.TMin = 0.f;
+  shown.TMax = 4.f * SurfaceOffset(position.w);
+  if (all(StartPast(shown.Origin, position) == shown.Origin)) {  // no hidden shape around the place
+    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) first;
+    first.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, shown);
+    while (first.Proceed()) {
+      if (CANDIDATE_PASSES(first)) first.CommitNonOpaqueTriangleHit();
+    }
+    if (first.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+      const float3 met = shown.Origin + way * first.CommittedRayT();
+      const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
+                                    first.CommittedObjectToWorld3x4());
+      // From the ray's length, not the triangle's corners (position_pool is not bound for the trace), so four times the error.
+      return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * max(abs(met.x), max(abs(met.y), abs(met.z))));
+    }
+  }
+  const float3 start = PixelRayStart(position, toward);
+  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
 #elif defined(TEST_SUN_START_NORMAL_FAR)
   return PixelRayStart(position, toward) + side * QuarterPixel(position.xyz);
 #else

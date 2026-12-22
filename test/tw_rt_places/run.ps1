@@ -36,7 +36,7 @@ $mutants = @(
      Anchor = '  std::ranges::transform(matrix, elements.begin(), [](double element) { return static_cast<float>(element); });'
      Edit = '  for (size_t index = 0; index < elements.size(); ++index) elements[index] = static_cast<float>(matrix[tw_places_mutant == 8 ? ((index % 4) * 4) + (index / 4) : index]);' },
   # The test's right places are made without RowsFromEye, so a fault in it has to show.
-  @{ N = 9; Gates = '1S'; Jittered = 'false'; File = 'frame_history.hpp'; What = 'the rows taken from the camera''s place without its z'
+  @{ N = 9; Gates = '1S'; Jittered = 'false'; File = 'camera_rows.hpp'; What = 'the rows taken from the camera''s place without its z'
      Anchor = '      from_eye[row + 3] += from_eye[row + axis] * eye[axis];'; Edit = '      from_eye[row + 3] += (tw_places_mutant == 9 && axis == 2) ? 0. : from_eye[row + axis] * eye[axis];' }
 )
 $float32 = @'
@@ -64,9 +64,10 @@ inline std::optional<std::array<double, 16>> Float32Cofactors(const std::array<d
 '@
 if (-not $RunOnly) {
   $copies = Join-Path $testBuild 'copies\src\games\twattila'
-  New-Item -ItemType Directory -Force -Path $copies | Out-Null
+  New-Item -ItemType Directory -Force -Path "$copies\dlaa_helper" | Out-Null
   $utf8 = New-Object System.Text.UTF8Encoding $false
-  foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
+  $rows = Get-Item -LiteralPath "$twattila\dlaa_helper\camera_rows.hpp"
+  foreach ($file in @(Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) + $rows) {
     $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
     foreach ($mutant in $mutants) {
       if ($mutant.File -ne $file.Name) { continue }
@@ -77,7 +78,7 @@ if (-not $RunOnly) {
     # The copies' includes: the headers beside them, everything else from the repository.
     $text = $text.Replace('#include "../../../external/', '#include "external/').Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/')
     $text = [regex]::Replace($text, '#include "\./([^"/]+/)', '#include "src/games/twattila/$1')
-    $copy = Join-Path $copies $file.Name
+    $copy = Join-Path $copies $(if ($file.Name -eq $rows.Name) { "dlaa_helper\$($file.Name)" } else { $file.Name })
     if (-not (Test-Path -LiteralPath $copy) -or [IO.File]::ReadAllText($copy) -cne $text) { [IO.File]::WriteAllText($copy, $text, $utf8) }
   }
   $list = ($mutants | ForEach-Object { "X($($_.N), `"$($_.Gates)`", $($_.Jittered), `"$($_.What)`")" }) -join ' '

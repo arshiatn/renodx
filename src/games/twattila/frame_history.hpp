@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "../../utils/command_action.hpp"
+#include "./dlaa_helper/camera_rows.hpp"
 
 // What the addon's passes (light_bounce.hpp, ao_pass.hpp) keep from frame to frame: textures they draw into and read
 // back, and a copy of the camera constants for the next frame's reprojection; and the game's draw issued again.
@@ -160,21 +161,6 @@ inline std::array<UINT, 2> RenderSize(UINT width, UINT height) {
   const uint32_t scaled_height = render_height.load(std::memory_order_relaxed);
   if (scaled_width == 0 || scaled_width > width || scaled_height == 0 || scaled_height > height) return {width, height};
   return {scaled_width, scaled_height};
-}
-
-// A camera's view-projection rows (they act on column vectors) for places from `eye`: their last elements what they give
-// there, in doubles. With both frames' rows from this frame's eye the motion between them stays what it is, and no sum holds a
-// number the size of the map for float32 to round [REF: Streamline 2.14.16 sl_matrix_helpers.h:135-170, NVIDIA's
-// calcCameraToPrevCamera: both cameras moved by the current one's place, "to avoid precision issues"].
-inline std::array<double, 16> RowsFromEye(const std::array<float, 16>& rows, std::span<const float, 3> eye) {
-  std::array<double, 16> from_eye;
-  std::ranges::copy(rows, from_eye.begin());
-  for (size_t row = 0; row < rows.size(); row += 4) {
-    for (size_t axis = 0; axis < eye.size(); ++axis) {
-      from_eye[row + 3] += from_eye[row + axis] * eye[axis];
-    }
-  }
-  return from_eye;
 }
 
 // Rows with a camera's jitter in them (`jitter_clip`: clip x / y per w), added in float32 as the hosts upload them: those the

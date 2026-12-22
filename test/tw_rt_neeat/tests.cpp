@@ -44,6 +44,7 @@
 #include "./gpu.hpp"
 
 #include "../../src/games/twattila/dlaa_helper/rt_neeat_host.hpp"
+#include "../part_names.hpp"
 
 using namespace twattila::dlaa_helper;
 
@@ -1245,6 +1246,7 @@ int main(int argc, char** argv) {
   }
   const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]};
   const std::string parts = (argc > 7) ? argv[7] : "12345";
+  renodx_test::PartNames(parts, {"1", "2", "3", "4", "5"});
   const auto start = std::chrono::steady_clock::now();
   const auto done = [&start](const char* part) { std::printf("-- %s done at %.1f s\n", part, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()); };
   if (Asked(parts, '1')) PartHost();
