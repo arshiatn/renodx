@@ -247,10 +247,11 @@ RWTexture2D<float4> di_origin[2] : register(u84);
 // The DI pixel's surface at `pixel` (this trace's, or the last's: its position and light surface; this trace's camera
 // [OURS: RTXDI FullSample gives the last surface the last view (RAB_Surface.hlsli:133, :146-149); a panning camera's light
 // moves by -0.01 % (+-0.04), by -0.16 % (+-0.09) at edges, R-2379] and tile members, a stated bias), else an empty one:
-// off the screen, sky, no point-light model, or not a DI pixel in that trace (its light history's word not DI_PIXEL_WORD: its reservoirs were not written). Its rays start where that
-// pixel's own rays started (di_origin, written by that trace's rt_di_initial): RTXDI's "visibility computed in the same
-// way" for the spatial and fused neighbours' bias rays as for the pixel's own (RtxdiApplicationBridge.md,
-// RAB_GetConservativeVisibility; fa1_'s B1: they started toward the camera, never past a hidden shape).
+// off the screen, sky, no point-light model, or not a DI pixel in that trace (its light history's word not DI_PIXEL_WORD:
+// its reservoirs were not written). Its rays start where that pixel's own rays started (di_origin, written by that trace's
+// rt_di_initial): RTXDI's "visibility computed in the same way" for the spatial and fused neighbours' bias rays as for the
+// pixel's own (RtxdiApplicationBridge.md, RAB_GetConservativeVisibility; fa1_'s B1: they started toward the camera, never
+// past a hidden shape).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:73 RAB_GetGBufferSurface.
 RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   RAB_Surface surface = (RAB_Surface)0;
@@ -377,17 +378,25 @@ uint DiBiasCorrection() {
 
 // The temporal reuse's settings (the split temporal pass's and the fused pass's): nine tries around the reprojected pixel
 // and a fallback, the permutation. The history's length goes with the bias ray (RAB_GetTemporalConservativeVisibility);
-// NVIDIA has two such pairs:
-// - RTX Remix's, this one: 4 frames, the ray in this trace's scene. Ground a moving shadow left n frames ago has about
-//   1 - (4 / 5)^(n + 1) of the light back (tw_rt_di 4, 19; R-2379 D-6).
+// NVIDIA's pairs:
+// - RTX Remix's, this one: 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
+//   under Ray Reconstruction with a bounce other than ReSTIR GI (rtx_options.h:652-654); else 4 frames in the last frame's
+//   scene. The helper's path-traced bounce is ReSTIR GI, so the last frame's scene (R-2520) is the open step.
 // - RTXDI FullSample's, not built (R-2520): 20 frames, the ray in the last frame's scene (LightingPasses.h:81
-//   enablePrevTLAS; the library's default, ReSTIRDI.cpp:56), so no such trail.
-// 20 frames with this trace's scene is neither: that ground is still 16 % too dark 24 frames later.
+//   enablePrevTLAS; the library's default, ReSTIRDI.cpp:56), so no trail behind a moving shadow.
+// - RTXPT's: 20 frames (RtxdiApplicationSettings.cpp:34), this pixel's surface in this trace's scene ("transient bias",
+//   RtxdiApplicationBridge.hlsli:701-712).
+// Ground a moving shadow left 0 / 8 / 24 frames ago is 31 / 7 / 1 % too dark with this one, 45 / 31 / 16 % with 20 frames
+// and the same ray (R-2379 D-6). Where every torch was blocked, the temporal pass alone has 1 - (4 / 5)^(n + 1) of the light
+// back after n frames (tw_rt_di 4, 19).
 // src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_rtxdi_rayquery.h:95 maxHistoryLength 4 (no preset changes it).
 // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:53 GetDefaultReSTIRDITemporalResamplingParams (0.1, 0.5, permutation on,
 // at every pixel as RTXPT's Rtxpt\RTXDI\TemporalResampling.hlsl:46-51, whose test for thin, detailed surfaces is commented
-// out), the bias correction ray traced (DiBiasCorrection). Remix's others differ: 0.01 over the view's cosine, 0.8
-// (rtxdi_temporal_reuse.comp.slang:109-110), no permutation (rtx_rtxdi_rayquery.h:93).
+// out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285), the bias correction ray traced (DiBiasCorrection).
+// Remix's others differ: 0.01 over the view's cosine and 0.8 (rtxdi_temporal_reuse.comp.slang:109-110); a reservoir the
+// final ray finds blocked is thrown out (integrator_direct.slangh:536-544); the last frame's best light is a candidate more
+// (rtx_rtxdi_rayquery.h:55); spatial radius 30, two neighbours after a disocclusion too (rtx_options.cpp:289); no boiling
+// filter (:307).
 RTXDI_DITemporalResamplingParameters DiTemporalParameters() {
   RTXDI_DITemporalResamplingParameters parameters = (RTXDI_DITemporalResamplingParameters)0;
   parameters.maxHistoryLength = 4u;

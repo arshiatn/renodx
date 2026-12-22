@@ -8,7 +8,8 @@
 // (a 4K view at half scale), their initial samples from samples.cs_6_5.hlsl.
 // 0. The host's settings (rt_d3d12.hpp's source) are RTXPT 1.9.0's [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112]; the
 //    parts below run with the values read there. Its order, by the source alone (run wrong it would lose the device): the
-//    neighbour offsets' copy is recorded after every other piece is made, DI's and GI's, and GI's views change after a wait.
+//    neighbour offsets' copy is recorded after every other piece is made, DI's and GI's, and GI's views change after a wait. And
+//    the bounce's requests alone say whether its history is kept: not the reflections' request between two of them.
 // 1. The paths' stored sample under an open sky: 50 km along its ray, facing back, W one over its cosine density.
 // 2. The furnace: light 1 from every direction is a bounce of 1 (64 frames, the last 32 judged), from the sky, and from a
 //    ceiling of the scene 2 m up (each merge with its Jacobian, each visibility ray ending on it), 3 km wide: over texels 1400 m
@@ -33,8 +34,11 @@
 // 12. Four materials in squares, each pair apart in one of albedo, roughness and specular albedo at least: no sample of another
 //    material, from the history or a neighbour.
 // 13. A kept sample's age: every one lives to 25 frames, none past 50, between them each texel its own limit.
-// 14. A black plate 0.3 m over half the ground: RTXDI's ray-traced bias correction gives the light its closed form has, at the edge too
-//    (Basic, the default, is said beside it: it loses a fifth there).
+// 14. A black plate 0.3 m over half the ground: RTXDI's ray-traced bias correction gives the light its closed form has within 2 %, at the
+//    edge too, under a still camera and one that moves (Basic, the default, is said beside it: it loses a fifth there). The first
+//    band, 0.64 to 1.28 m under the plate, is said and not judged: 0.93 of a light that is itself 2 to 4 % of the open sky's.
+// 15. A body that comes toward the camera, by 5, 20 and 100 mm a frame at 10 m, its scene the rays' offset under its rays' starts: with the
+//    ray-traced bias correction the even sky's light stays 1 and even (deviation at most 0.01).
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone]
@@ -584,12 +588,15 @@ int main(int argc, char** argv) {
       size_t at = 0;
       return std::ranges::all_of(texts, [&](const char* text) { return (at = host.find(text, at)) != std::string::npos; });
     };
+    // The history's flag is taken away, and the ambient's state kept, inside the bounce's own requests.
+    const bool own_requests = in_order({"const bool gi_rtxdi = reuse", "\n        if (path_traced) {", "constants.flags &= ~PATH_REUSE_HISTORY;", "gi_ambient_ = gi_ambient;\r\n        }\r\n"});
+    std::printf("   the bounce's requests alone decide on its history: %s\n", own_requests ? "yes" : "NO");
     const bool ordered = in_order({"bool EnsureGi(", "if (!WaitFor(own_value_)) return false;", "gi_reservoirs_.Reset();", "surfaces || Texture(", "UploadNeighborOffsets(list, gi_offsets_.Get()",
                                    "CreateUnorderedAccessView(gi_reservoirs_.Get()"})
                          && in_order({"di_reservoirs_ = Buffer(", "failed = \"tile members\"", "failed = \"ray origins\"", "failed = \"light surface's copy\"",
                                       "UploadNeighborOffsets(list, di_offsets_.Get()", "di_offsets_.Reset();"});
     std::printf("   the offsets' copies last, the views after the wait: %s\n", ordered ? "yes" : "NO");
-    return settings_found && ours && ordered;
+    return settings_found && ours && ordered && own_requests;
   };
   CHECK(settings_found);
 
@@ -610,6 +617,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> normals = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> bounce = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> previous_positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> guide_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> guide_albedo = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> guide_roughness = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
@@ -645,6 +653,7 @@ int main(int argc, char** argv) {
            {"surface_normal", {normals.Get()}},
            {"bounce", {bounce.Get()}},
            {"positions", {positions.Get()}},
+           {"previous_positions", {previous_positions.Get()}},
            {"guide_normals", {guide_normals.Get()}},
            {"guide_albedo", {guide_albedo.Get()}},
            {"guide_roughness", {guide_roughness.Get()}},
@@ -746,6 +755,9 @@ int main(int argc, char** argv) {
     float range = 2000.f;                   // the first rays' reach
     std::array<float, 2> object_motion = {};  // the shared motion everywhere, in render pixels (with moved)
     bool moved = false;
+    float drift = 0.f;                      // the camera's way in z a frame (by_band), metres
+    float body = 0.f;                       // the ground's height, the same picture of it
+    float body_speed = 0.f;                 // its way up since last frame, in the shared motion (with moved)
     bool ray_traced = false;                // the ray-traced bias correction
     bool history = true;
     float plant = 1.f;
@@ -756,7 +768,8 @@ int main(int argc, char** argv) {
     float boil = -1.f;                      // the host's
   };
   uint32_t frame = 0;
-  std::array<float, 3> positions_view = {1e30f, 1e30f, 1e30f};
+  std::array<float, 4> positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
+  bool positions_moved = false;
   const Scene* bound_scene = nullptr;
   const auto run_frame = [&](const Scene& scene, const Step& step) {
     if (&scene != bound_scene) {
@@ -765,19 +778,36 @@ int main(int argc, char** argv) {
     }
     // A texel's size on the ground.
     const auto texel_size = [](float height) { return TEXEL * height / CAMERA_HEIGHT; };
-    if (const std::array<float, 3> view = {step.left, step.top, step.height}; positions_view != view) {
+    // The ground's part of the picture under a body nearer to the camera, about the picture's middle.
+    const float texel = texel_size(step.height - step.body);
+    const float ground_left = step.left + (0.5f * BOUNCE_WIDTH * (texel_size(step.height) - texel));
+    const float ground_top = step.top + (0.5f * BOUNCE_HEIGHT * (texel_size(step.height) - texel));
+    // Last frame's positions as the host keeps them: a copy of what the last frame had.
+    if (positions_moved) {
+      list->CopyResource(previous_positions.Get(), positions.Get());
+      execute();
+    }
+    const std::array<float, 4> view = {step.left, step.top, step.height, step.body};
+    positions_moved = positions_view != view;
+    if (positions_moved) {
       positions_view = view;
-      const float texel = texel_size(step.height);
       std::vector<Float4> points(size_t{WIDTH} * HEIGHT);
       for (uint32_t y = 0; y < HEIGHT; ++y) {
         for (uint32_t x = 0; x < WIDTH; ++x) {
-          points[size_t{y} * WIDTH + x] = {step.left + (x + 0.5f) * texel / SCALE, 0.f, step.top + (y + 0.5f) * texel / SCALE, step.height};
+          points[size_t{y} * WIDTH + x] = {ground_left + (x + 0.5f) * texel / SCALE, step.body, ground_top + (y + 0.5f) * texel / SCALE, step.height - step.body};
         }
       }
       fill(positions.Get(), points.data(), sizeof(Float4));
     }
     if (step.moved) {
-      const std::vector<std::array<float, 2>> motion(size_t{WIDTH} * HEIGHT, step.object_motion);
+      std::vector<std::array<float, 2>> motion(size_t{WIDTH} * HEIGHT, step.object_motion);
+      if (step.body_speed > 0.f) {
+        const float distance = step.height - step.body;
+        const float farther = (distance / (distance + step.body_speed)) - 1.f;
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) motion[size_t{y} * WIDTH + x] = {(x + 0.5f - (0.5f * WIDTH)) * farther, (y + 0.5f - (0.5f * HEIGHT)) * farther};
+        }
+      }
       fill(render_motion.Get(), motion.data(), sizeof(motion[0]));
     }
     ++frame;
@@ -819,10 +849,11 @@ int main(int argc, char** argv) {
     set(&made, "Samples", "sample_kind", step.sample);
     set(&made, "Samples", "ceiling_height", step.ceiling);
     set(&made, "Samples", "plant_scale", step.plant);
-    set(&made, "Samples", "ground_left", step.left);
+    set(&made, "Samples", "ground_left", ground_left);
     set(&made, "Samples", "given_direction", step.direction);
-    set(&made, "Samples", "texel_size", texel_size(step.height));
-    set(&made, "Samples", "ground_top", step.top);
+    set(&made, "Samples", "texel_size", texel);
+    set(&made, "Samples", "ground_top", ground_top);
+    set(&made, "Samples", "ground_height", step.body);
     set(&made, "Samples", "given_light", step.light);
     for (Pass* pass : run) dispatch(pass);
     return parity;
@@ -1152,6 +1183,8 @@ int main(int argc, char** argv) {
     for (int index = 0; index < 48; ++index) {
       Step now = step;
       now.history = index > 0;
+      now.top = index * step.drift;
+      now.previous_top = (index - 1) * step.drift;
       run_frame(scene, now);
       if (index >= 24) add_columns(&columns);
     }
@@ -1326,10 +1359,47 @@ int main(int argc, char** argv) {
     traced.ray_traced = true;
     const auto basic = by_band(plate, step, "Basic (NVIDIA's default)", truth);
     const auto corrected = by_band(plate, traced, "the ray-traced correction", truth);
-    return std::ranges::all_of(corrected.begin() + 1, corrected.end(), [](double share) { return std::abs(share - 1.0) <= 0.02; }) && basic[4] < 0.85 && basic[5] < 0.85;
+    const auto right = [](double share) { return std::abs(share - 1.0) <= 0.02; };
+    if (!std::ranges::all_of(corrected.begin() + 1, corrected.end(), right) || basic[4] >= 0.85 || basic[5] >= 0.85) return false;
+    // The ground's shared motion is the camera's: 2.7 texels a frame.
+    traced.drift = 2.7f * TEXEL;
+    traced.object_motion = {0.f, 2.7f * SCALE};
+    traced.moved = true;
+    const auto drifting = by_band(plate, traced, "the same, the camera moving", truth);
+    return std::ranges::all_of(drifting.begin() + 1, drifting.end(), right);
+  };
+  const auto part_body = [&]() {
+    constexpr int FRAMES = 16;
+    constexpr int JUDGED = 4;
+    constexpr float OFFSET = 0.013f;  // rt_scene.hlsli SurfaceOffset at 10 m
+    for (const float speed : {0.005f, 0.02f, 0.1f}) {
+      double light = 0.0;
+      double deviation = 0.0;
+      for (int index = 0; index < FRAMES; ++index) {
+        const float height = index * speed;
+        const Scene scene = level_plane(0.f, height - OFFSET, 10.f, 60.f);
+        bound_scene = nullptr;
+        run_frame(scene, {.moved = true, .body = height, .body_speed = speed, .ray_traced = true, .history = index > 0});
+        bound_scene = nullptr;
+        if (index < FRAMES - JUDGED) continue;
+        std::vector<Float4> texels;
+        read(bounce.Get(), &texels);
+        double sum = 0.0;
+        double squares = 0.0;
+        for (const Float4& texel : texels) {
+          sum += texel.y;
+          squares += (texel.y - 1.0) * (texel.y - 1.0);
+        }
+        light += sum / TEXELS / JUDGED;
+        deviation += std::sqrt(squares / TEXELS) / JUDGED;
+      }
+      std::printf("   %3.0f mm a frame nearer: light %.4f (1 +- %.3f), deviation %.4f (0.01)\n", speed * 1000.0, light, FURNACE_TOLERANCE, deviation);
+      if (std::abs(light - 1.0) > FURNACE_TOLERANCE || deviation > 0.01) return false;
+    }
+    return true;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 15> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 16> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1343,7 +1413,8 @@ int main(int argc, char** argv) {
                                                                                {"11 a merge's weight", part_weight},
                                                                                {"12 the materials", part_materials},
                                                                                {"13 the age", part_age},
-                                                                               {"14 beside a plate", part_plate}}};
+                                                                               {"14 beside a plate", part_plate},
+                                                                               {"15 a body that comes nearer", part_body}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1369,6 +1440,10 @@ int main(int argc, char** argv) {
       {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 14},
       {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
        "GiSampleVisible(surface, sample_position)", 14},
+      {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli", "if (surface.moved) return GiSampleVisible(surface, sample_position);", "", 15},
+      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));",
+       "return false;", 15},
+      {"2b the camera's motion taken for the ground's own", "rt_gi_bridge.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 14},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength, reservoir);",
        "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength * 0.5714f, reservoir);", 5},
       {"2d the radius in render pixels", "rt_gi_spatial.hlsl", "    RTXDI_RandomSamplerState rng",
@@ -1385,8 +1460,8 @@ int main(int argc, char** argv) {
       {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(surface.position, direction, FirstRange())", "", 7},
       {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
-      {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "* GiInitialShare(surface, initial_direction);",
-       "* pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
+      {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",
+       "initial_distance) * pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
   });
   // Every shader the parts and the mutants run, made ahead.
   for (const PassSource& source : sources) {

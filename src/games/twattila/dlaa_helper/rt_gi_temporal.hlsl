@@ -32,6 +32,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = GiInitialReservoir(id.xy);
     if ((path_flags & PATH_REUSE_HISTORY) != 0u) {
+#if defined(GI_BIAS_RAYTRACED)
+      surface.moved = GiMoved(id.xy, surface);
+#endif
       RTXDI_RandomSamplerState rng = GiSampler(id.xy, DIM_GI_TEMPORAL);
       RTXDI_GITemporalResamplingParameters parameters = gi_temporal;
       parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);
