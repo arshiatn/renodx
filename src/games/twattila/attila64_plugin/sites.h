@@ -191,6 +191,7 @@ enum SiteLabel : uint8_t {
   LABEL_RIGID_PART_ADD_2,
   LABEL_SOLDIER_COLOUR_LOOP,
   LABEL_SOLDIER_DEPTH_LOOP,
+  LABEL_STEP_PIECES_FETCH,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -234,6 +235,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "HAS_ITEMS_3418E62", "FLAG_AHEAD_32A9B90", "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY",
     "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY",
     "RIGID_PART_ADD_1", "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP",
+    "STEP_PIECES_FETCH",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -276,7 +278,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 160> SITES = {{
+inline constexpr std::array<Site, 161> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2357,6 +2359,19 @@ inline constexpr std::array<Site, 160> SITES = {{
             0xc7, 0x89, 0xcd, 0x48, 0x89, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0x5dfbd7,
+        .length = 4,
+        .row = ROW_STEP_PIECES_FIRST,
+        .label = LABEL_STEP_PIECES_FETCH,
+        .kind = SITE_PATCH,
+        .group = LABEL_STEP_PIECES_FETCH,
+        .window = {
+            0x85, 0xc9, 0x74, 0x6d, 0x44, 0x0f, 0xb6, 0xf0, 0x90, 0x4c, 0x89, 0xff, 0x44, 0x89, 0xf6, 0xe8,
+            0x15, 0x8d, 0x10, 0x00, 0x48, 0x89, 0xc5, 0x48, 0x85, 0xed, 0x74, 0x4d, 0x48, 0x8b, 0x5d, 0x20,
+            0x48, 0x8b, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
 enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_PB_U16, FORM_PB_PTR, FORM_STLF_DCD0EB, FORM_STLF_DCD785, FORM_STLF_DCD83E, FORM_COUNT };
@@ -3075,6 +3090,14 @@ inline constexpr std::array<SoundRange, 6> SOUND_RANGES = {{
     {.lo = 0x3726170, .field = 0x37261ab, .hi = 0x37261af, .hash = 0x14758d33cc51d4c3},
     {.lo = 0x3726222, .field = 0x372627a, .hi = 0x372627e, .hash = 0xd07a689e565944c6},
     {.lo = 0x37262f0, .field = 0x372632d, .hi = 0x3726331, .hash = 0x4e50eab064ff7702},
+}};
+
+// The step pieces row (step_pieces.hpp): the code its one site (the rel32 of the wait loop's fetch) stands on: from the
+// lock under which the battle step appends its own pieces to the end of the loop that waits for them, then the fetch
+// behind its first five bytes. Hashed as SOUND_RANGES.
+inline constexpr std::array<SoundRange, 2> STEP_PIECES_RANGES = {{
+    {.lo = 0x5df9a5, .field = 0x5dfbd7, .hi = 0x5dfc38, .hash = 0xcdec106b51237801},
+    {.lo = 0x6e88f5, .field = 0x6e89fd, .hi = 0x6e89fd, .hash = 0x4042fdbb65bfeef4},
 }};
 
 // The game's parallel effect update (hooks.hpp EffectWalkEntry). The entries the loader guards it with (its particle

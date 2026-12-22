@@ -471,6 +471,48 @@ static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site'
   return REFUSAL_NONE;
 }
 
+// The step of a row whose sites are each the rel32 of a direct 5-byte call or jmp of the game (a patch site), once every
+// site's CheckSite passed: `relay` into the code memory near the game taken for it (`memory`; null: none was left, or it
+// cannot reach what it jumps to), whole before a site points at it, then the row's sites one by one through the loader,
+// each with its line. NO_MEMORY without `memory` or with the relay out of a site's reach, before any write; a site the
+// loader refuses ends the row, and the caller's withdraw loop takes the earlier ones out again. `row_words`: the row in
+// the caller's words for the log.
+[[nodiscard]] inline Refusal InstallRelay(const LoaderApi& api, Row row, const char* row_words, uint8_t* memory,
+                                          std::span<const uint8_t> relay, std::span<AppliedSite> applied) {
+  const auto relay_address = reinterpret_cast<uintptr_t>(memory);
+  Refusal row_refusal = REFUSAL_NONE;
+  DWORD close_error = 0;
+  if (memory == nullptr || !std::ranges::all_of(SITES, [row, relay_address](const Site& site) {
+        return site.row != row || trampoline::InJumpReach(site.address - 1, relay_address);
+      })) {
+    row_refusal = REFUSAL_NO_MEMORY;
+  } else if (!WriteNearCode(memory, relay, &close_error)) {
+    row_refusal = REFUSAL_WRITE_FAILED;
+  } else if (close_error != 0) {
+    api.log("renodx_attila64: %s: its code near the game stays writable (error %lu)", row_words, close_error);
+  }
+  Refusal first_refusal = row_refusal;
+  for (const Site& site : SITES) {
+    if (site.row != row) continue;
+    Refusal refusal = row_refusal;
+    if (refusal == REFUSAL_NONE) {
+      const auto displacement = static_cast<uint32_t>(relay_address - (uintptr_t{site.address} + site.length));
+      refusal = ApplyPatch(api, site, reinterpret_cast<const uint8_t*>(&displacement), &applied[site.label]);
+    }
+    if (refusal == REFUSAL_NONE) {
+      api.log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
+      continue;
+    }
+    api.log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address, REFUSAL_WORDS[refusal]);
+    if (row_refusal == REFUSAL_NONE) {
+      // The row's later sites are not tried.
+      first_refusal = refusal;
+      row_refusal = REFUSAL_ROW;
+    }
+  }
+  return first_refusal;
+}
+
 // A data site CheckSite accepted (its value zero, as the game's zero-filled data starts): the 4 `bytes` stored
 // directly, as tweaks.hpp stores a restart-only engine value; the loader's patch and hook are for code. With nullptr
 // nothing is stored and the site is in with the game's zero.

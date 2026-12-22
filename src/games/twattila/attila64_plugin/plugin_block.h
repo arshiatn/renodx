@@ -127,6 +127,9 @@ enum Row : uint32_t {
   // drawing thread's two loops walk those alone (soldier_runs.hpp). Two entry hooks, restart-only; the same draws.
   // Needs ROW_LIST_WARM's hook, which makes the marks.
   ROW_SOLDIER_RUNS,
+  // Step Pieces First: the battle step's last loop waits for its own pieces with them at the head of the game's task
+  // queue, before the drawing's (step_pieces.hpp). One patch site, restart-only; the same battle results.
+  ROW_STEP_PIECES_FIRST,
   ROW_COUNT
 };
 
@@ -459,7 +462,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
-                                                           L"LightId", L"SoldierId", L"SoldierRuns"};
+                                                           L"LightId", L"SoldierId", L"SoldierRuns",
+                                                           L"StepPiecesFirst"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
@@ -694,6 +698,14 @@ inline constexpr int UNIT_COPY_DEFAULT = 0;
 // key, checks none.
 inline constexpr wchar_t INI_UNIT_COPY_CHECK[] = L"UnitCopyCheck";
 inline constexpr int UNIT_COPY_CHECK_MAX = 65536;
+// Step Pieces First for the next start, a whole number (ProfileInt): 0, or no key, leaves the game's call as it is (the
+// row is still checked, and in when its check passes), any other number sends it to ours. Off until its bars in the
+// game have passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_STEP_PIECES_FIRST[] = L"StepPiecesFirst";
+inline constexpr int STEP_PIECES_FIRST_DEFAULT = 0;
+// A test key of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 1 reads the whole queue before and
+// after each move of the step's pieces; one that does not hold gets a line, and every later call is the game's.
+inline constexpr wchar_t INI_STEP_PIECES_CHECK[] = L"StepPiecesCheck";
 // A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 writes the atan2 sites that have an
 // int tail (the form atan2_lrint, game_code.hpp) as plain atan2 sites and places the kernels without that form's two
 // edits; any other number, or no key, uses the form. The same results either way; Faster Game CPU Code 0 turns it off

@@ -453,13 +453,14 @@ inline constexpr uint32_t HOOK_SITE_COUNT = [] {
   }
   return count;
 }();
-// The fake game's sites outside the shadow row: the hooks, the mid-function sites, the check sites, the data site and
-// the sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked).
+// The fake game's sites outside the shadow row: the hooks, the mid-function sites, the check sites, the data site, the
+// sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked) and the
+// step pieces row's one (checked: no key turns it on here).
 inline constexpr uint32_t REST_SITE_COUNT = [] {
   uint32_t count = 0;
   for (const Site& site : SITES) {
     count += ((site.kind == SITE_HOOK || site.kind == SITE_MID || site.kind == SITE_CHECK || site.kind == SITE_DATA
-               || site.row == ROW_SOUND_GUARD)
+               || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST)
               && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0)
                  ? 1
                  : 0;
@@ -739,10 +740,10 @@ int wmain(int argc, wchar_t** argv) {
     uint32_t shadow_sites = 0;
     for (const Site& site : SITES) {
       Expect((site.kind == SITE_PATCH)
-                 == (site.row == ROW_SHADOW_MAP || site.row == ROW_SOUND_GUARD
+                 == (site.row == ROW_SHADOW_MAP || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST
                      || std::ranges::count(CODE_PATCHES, site.label, &CodePatch::label) != 0),
-             "kinds: the patches are the shadow row's sites, the sound guard row's and the game code row's rewrites in "
-             "place");
+             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's and the game "
+             "code row's rewrites in place");
       shadow_sites += (site.row == ROW_SHADOW_MAP) ? 1 : 0;
     }
     Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID
@@ -752,11 +753,11 @@ int wmain(int argc, wchar_t** argv) {
                && (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT_2) == 0
                && SITES[LABEL_PARTS_PROLOGUE].kind == SITE_CHECK && SITES[LABEL_PARTS_CALL].kind == SITE_CHECK
                && SITES[LABEL_ANIM_PAGES].kind == SITE_DATA && SITES[LABEL_ANIM_PAGES].row == ROW_ANIM_PAGES
-               && REST_SITE_COUNT == HOOK_SITE_COUNT + 6 + 5 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
+               && REST_SITE_COUNT == HOOK_SITE_COUNT + 6 + 5 + 1 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
            "kinds: the shadow row's 7 immediates, the sprite row's and the hand-over row's two mid-function sites (the "
            "second point's place and length, its bit not in the default), the soldier parts row's 2 check sites, the "
-           "animation pages row's data site, the sound guard row's 5 patch sites, every other site of the fake game a "
-           "hook");
+           "animation pages row's data site, the sound guard row's 5 patch sites, the step pieces row's one, every other "
+           "site of the fake game a hook");
   }
 
   // Site checks on the real sites' windows.
@@ -3567,8 +3568,10 @@ int wmain(int argc, wchar_t** argv) {
   hook_mode = HOOK_NO_MEMORY;
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
-    // The sound guard row stands aside on the fake game (no sound mix there): in, its sites only checked.
-    constexpr uint32_t NO_CODE_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD);
+    // The sound guard row stands aside on the fake game (no sound mix there): in, its sites only checked. The step pieces
+    // row's site too, without its key.
+    constexpr uint32_t NO_CODE_ROWS =
+        RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_CODE_ROWS) | OFF_ROWS) && plugin.block->core_status.load() == 0
                && Logged("PACK_ENTRY 0x3416d50: skipped (NO_MEMORY)") && Logged("SPRITE_DISTANCE 0xa5049c: skipped (NO_MEMORY)")
@@ -3593,8 +3596,8 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"hook_write_fails", MODULE_NAME, api);
     hook_mode = HOOK_NORMAL;
-    constexpr uint32_t NO_HOOK_ROWS =
-        RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SPRITES) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD);
+    constexpr uint32_t NO_HOOK_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SPRITES) | RowBit(ROW_ANIM_PAGES)
+                                      | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_HOOK_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_HOOK_ROWS) | OFF_ROWS)
                && Logged("site PACK_ENTRY 0x3416d50: skipped (WRITE_FAILED)") && !Logged("skipped (NO_MEMORY)")
