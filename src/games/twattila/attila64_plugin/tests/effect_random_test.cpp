@@ -236,14 +236,11 @@ void TestDraws(std::span<const std::unique_ptr<Emitter>> emitters, bool own, uin
   Expect(past_aside <= 10, "draws: the numbers set aside for a place are enough");
 }
 
-LoaderApi QuietApi() {
-  LoaderApi api = MakeApi("", GAME_HI_MIN);
-  api.log = [](const char*, ...) noexcept {};
-  return api;
-}
+void NoLog(const char* /*format*/, ...) noexcept {}
 
 void TestInstall() {
-  const LoaderApi quiet = QuietApi();
+  LoaderApi quiet = MakeApi("", GAME_HI_MIN);
+  quiet.log = &NoLog;
   const auto* game = reinterpret_cast<const uint8_t*>(uintptr_t{GAME_LO});
   constexpr size_t BYTES = 0x34a0000 - GAME_LO;
   const std::vector<uint8_t> before(game, game + BYTES);
