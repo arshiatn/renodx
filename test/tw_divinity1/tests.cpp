@@ -16,6 +16,11 @@
 //    Output SDR against the game (2d): Extended within 1/255 of the game's bytes wherever they lie within 0 - 1 and the
 //    scene within 11.2 (Hable's white), at Hue Clip 0.7; every HDR mode's grey rises with each step up to there and stays
 //    within 1. Control (must fail): the add-on's tone map before (a6762afab^), whose Extended clipped from about 1.5 on.
+//    Output scRGB / HDR10 (2e): the swap chain's shader on the add-on's picture, 16-bit float in between and after. SDR
+//    (Native) in scRGB: 80 nits a unit, Paper White the game's white, each byte within one of the game's 8-bit target
+//    (Paper White / UI 203 / 203, 203 / 100, 100 / 300). Extended and PsychoV35: scRGB and HDR10 the same light within
+//    0.5 % of the pixel's brightest channel, none past Peak. Controls (must fail): the bytes read back with sRGB's curve;
+//    HDR10's light taken as BT.709.
 // 3. Extended: equal to the game's Hable below its pivot (within 1e-3); fire (1, 0.4, 0.1) turns yellow / white above 1
 //    (G / R rises toward 1 as SDR's clip does), the per-channel shoulder.
 // 4. The grade alone (grade.hlsl, GradeAfterCurve) with Smooth Grade Shoulder (Experimental) on: the stock's grade
@@ -32,10 +37,12 @@
 //    game's SDR below white with R1's traced save constants; shared.h DIVINITY_V35_* within 5 % and within 0.5 % of the
 //    fit's best, PsychoV35's highlights within 15 % at 1000 / 203 (the guard) and 20 % at 2500 / 275; controls: Musa's
 //    own sliders must fail the 5 %, HDR (Extended) must be the game's grey. The menu's constants: a report.
-// tests.exe <game cso> <add-on cso> <grade cso> <grade control cso> <grade off cso> <add-on before the shoulder cso>.
+// tests.exe <game cso> <add-on cso> <grade cso> <grade control cso> <grade off cso> <add-on before the shoulder cso>
+// <the swap chain's pixel shader cso>.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -521,7 +528,7 @@ static void Report(const char* name, const std::vector<Float3>& sdr, const std::
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(argc >= 7);
+  REQUIRE(argc >= 8);
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, &device, nullptr, &context)));
   // A full-screen triangle with the stock's interface (SV_Position, TexCoord0).
@@ -671,6 +678,105 @@ int main(int argc, char** argv) {
       }
       std::printf("2d. Output SDR, mode %.0f: grey steps not rising up to %.1f: %zu, brightest %.4f\n", mode, SDR_WHITE, not_rising, brightest);
       CHECK(not_rising == 0 && brightest <= 1.002f);
+    }
+  }
+
+  // 2e. The swap chain's shader: scRGB against the game's 8-bit target, scRGB and HDR10 against each other.
+  {
+    const auto proxy = LoadPixelShader(argv[7]);
+    const auto half = [](const std::vector<Float4>& colors) {
+      std::vector<DirectX::PackedVector::XMHALF4> halves;
+      for (const Float4& color : colors) halves.emplace_back(color.data());
+      return halves;
+    };
+    // The add-on's picture on the upgraded 16-bit float back buffer, then the output: nits, in the output's primaries.
+    const auto present = [&](const std::vector<Float4>& picture, divinity::ShaderInjectData injection, float output) {
+      injection.swap_chain_encoding = output;
+      const auto pixels = tw_test::Tiled(half(picture), WIDTH, HEIGHT);
+      const D3D11_TEXTURE2D_DESC desc = {SCREEN_WIDTH, SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0},
+                                         D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+      const D3D11_SUBRESOURCE_DATA init = {pixels.data(), SCREEN_WIDTH * sizeof(pixels[0]), 0};
+      ComPtr<ID3D11Texture2D> texture;
+      REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)));
+      ComPtr<ID3D11ShaderResourceView> view;
+      REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+      std::vector<Float3> nits;
+      for (const Float4& texel : Draw(proxy.Get(), {}, injection, view.Get())) {
+        Float3 light = {};
+        for (int c = 0; c < 3; ++c) {
+          if (output == 1.f) {
+            light[c] = DirectX::PackedVector::XMConvertHalfToFloat(DirectX::PackedVector::XMConvertFloatToHalf(texel[c])) * 80.f;
+          } else {
+            const double root = std::pow(std::max(static_cast<double>(texel[c]), 0.0), 32.0 / 2523.0);  // ST 2084
+            light[c] = static_cast<float>(10000.0 * std::pow(std::max(root - 0.8359375, 0.0) / (18.8515625 - 18.6875 * root), 8192.0 / 1305.0));
+          }
+        }
+        nits.push_back(light);
+      }
+      return nits;
+    };
+    const auto byte = [](float value) { return std::lround(std::clamp(value, 0.f, 1.f) * 255.f); };
+    const auto srgb = [](float value) {
+      return (value <= 0.0031308f) ? 12.92f * value : 1.055f * std::pow(value, 1.f / 2.4f) - 0.055f;
+    };
+    constexpr std::array<std::array<float, 2>, 3> WHITES = {{{203.f, 203.f}, {203.f, 100.f}, {100.f, 300.f}}};
+    long worst = 0;
+    long control = 0;
+    size_t channels = 0;
+    size_t equal = 0;
+    for (const auto& [paper_white, ui_white] : WHITES) {
+      auto injection = Injection(0.f, 1000.f, 0.f, 1.f);
+      injection.diffuse_white_nits = paper_white;
+      injection.graphics_white_nits = ui_white;
+      for (const Atmosphere& atmosphere : ATMOSPHERES) {
+        for (const float saturation : {1.f, 1.97f}) {
+          for (const bool black_cove : {false, true}) {
+            const Globals globals = MakeGlobals(atmosphere, saturation, black_cove);
+            const auto game = Draw(stock.Get(), globals, injection);
+            const auto shown = present(Draw(addon.Get(), globals, injection), injection, 1.f);
+            for (size_t i = 0; i < game.size(); ++i) {
+              for (int c = 0; c < 3; ++c) {
+                const float light = std::max(shown[i][c] / paper_white, 0.f);
+                const long apart = std::abs(byte(std::pow(light, 1.f / 2.2f)) - byte(game[i][c]));
+                worst = std::max(worst, apart);
+                control = std::max(control, std::abs(byte(srgb(light)) - byte(game[i][c])));
+                equal += (apart == 0) ? 1 : 0;
+                ++channels;
+              }
+            }
+          }
+        }
+      }
+    }
+    std::printf("2e. Output scRGB, SDR (Native) against the game's 8-bit target: largest difference %ld / 255 (bar 1), %.2f %% of %zu "
+                "channels equal; control, read with sRGB's curve: %ld\n",
+                worst, 100.0 * static_cast<double>(equal) / static_cast<double>(channels), channels, control);
+    CHECK(worst <= 1);
+    CHECK(control > 1);
+    for (const float mode : {3.f, 4.f}) {
+      float apart = 0.f;
+      float brightest = 0.f;
+      float unconverted = 0.f;
+      for (const Atmosphere& atmosphere : ATMOSPHERES) {
+        const auto injection = Injection(mode, 1000.f, 0.7f);
+        const auto picture = Draw(addon.Get(), MakeGlobals(atmosphere, 1.97f, false), injection);
+        const auto scrgb = present(picture, injection, 1.f);
+        const auto hdr10 = present(picture, injection, 0.f);
+        for (size_t i = 0; i < scrgb.size(); ++i) {
+          const Float3 light = BT2020(scrgb[i]);
+          const float scale = std::max({hdr10[i][0], hdr10[i][1], hdr10[i][2], 0.01f});
+          for (int c = 0; c < 3; ++c) {
+            apart = std::max(apart, std::abs(light[c] - hdr10[i][c]) / scale);
+            unconverted = std::max(unconverted, std::abs(scrgb[i][c] - hdr10[i][c]) / scale);
+            brightest = std::max({brightest, light[c], hdr10[i][c]});
+          }
+        }
+      }
+      std::printf("2e. mode %.0f, scRGB against HDR10: largest difference %.3g of the brightest channel (bar 0.005), brightest %.1f nits (Peak "
+                  "1000); control, HDR10 taken as BT.709: %.3g\n",
+                  mode, apart, brightest, unconverted);
+      CHECK(apart <= 0.005f && brightest <= 1001.f && brightest > 500.f);
+      CHECK(unconverted > 0.005f);
     }
   }
 

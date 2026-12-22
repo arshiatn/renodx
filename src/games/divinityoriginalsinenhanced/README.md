@@ -116,6 +116,8 @@ range).
   PsychoV35 on the game's mid gray (control: mode 1's curve on a curve), Smooth Grade Shoulder on (slope, the stock
   below 0.8) with a hard-knee control, the row off bit-equal to the tone map before it (a6762afab^; control: the row on);
   Output SDR: Extended within 1 / 255 of the game's bytes, every HDR mode's grey rising up to the game's white 11.2.
+  Output scRGB: SDR (Native) through the swap chain's shader within one step of the game's 8-bit target, Paper White its
+  white; Extended and PsychoV35 the same light in scRGB as in HDR10, none past Peak.
   Part 7, the V35 fit: PsychoV35's Contrast / Shadows / Saturation / Highlight Contrast minimax-fitted to the game's
   SDR below white (grey 0.05 - 1 and 1 - 15 nits, OkLab chroma at equal lightness 1 - 30 nits) with R1's traced save
   constants (level A), PsychoV35's highlights kept within 15 % at 1000 / 203 (20 % at 2500 / 275). A fit within 5 %
