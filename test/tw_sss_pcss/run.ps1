@@ -1,21 +1,22 @@
-# Softer Away from the Caster in Fernando 2005's whole form (tests.cpp: the bars there) on WARP at 3840 x 2160.
+# Softer Away from the Caster in Fernando 2005's whole form (tests.cpp: the bars there) on the graphics card at 3840 x 2160.
 # -Step build (through tools\tw\lab\build_lock.py): the disks as poisson_disks.py makes them (B1's text), byte gate H
 # (tw_motion_guard's: every add-on shader whose includes reach an HLSL file changed since $GateBase compiles to the same
 # bytes from this tree and from $GateBase's files; none is meant to change; sss_soft_pcss.cs_5_0.hlsl is new: it must compile),
 # the two passes' csos with the build's fxc flags, R1's probe (basis.cs_5_0.hlsl, entry basis) on this tree's
 # sss_soft_pcss and on $ControlBase's five files (its CONTROL), the reach probe (sss_soft_reach.cs_5_0.hlsl: compiled
 # here as a check; tw_d3d11_replay's run.ps1 builds its own) and the test exe (clang-cl, amd64) in
-# tools\tw\testbin\tw_sss_pcss (the maintainer's excluded folder). -Step run (outside the build lock; WARP under a shared
-# ticket of tools\tw's GPU lock): the exe, its log run.log there. -Step all: both. -DryRun: the build step, then the plan,
+# tools\tw\testbin\tw_sss_pcss (the maintainer's excluded folder) or -OutDir. -Step run (outside the build lock; under a
+# shared ticket of tools\tw's GPU lock, -NoLock: the caller holds it): the exe, its log run.log there. -Step all: both. -DryRun: the build step, then the plan,
 # no run.
 # -Step time (the quiet window's job, after -Step build; no agent beside it): both passes' GPU time on the hardware GPU at
 # 4K (tests.exe --time, no bar: the cost reported) under an exclusive ticket of tools\tw's GPU lock, log time.log there.
-# -Step time -DryRun: tests.exe --time-dry on WARP (a shared ticket, numbers meaningless), log time_dry.log.
+# -Step time -DryRun: tests.exe --time-dry (a shared ticket, numbers meaningless), log time_dry.log.
 param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = '51e0417d7', [string]$ControlBase = '50a59ee90',
-      [switch]$DryRun)
+      [switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sss_pcss'
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sss_pcss' }
 $header = Join-Path $repairRoot 'src\games\twattila\sss_soft.hlsli'
 $fxc = Join-Path $repairRoot 'bin\fxc.exe'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -151,7 +152,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   }
   "built: $testBuild\tests.exe"
   if ($DryRun) {
-    "DRY RUN: tests.exe on WARP at 3840 x 2160: R1 (4 suns x 16 poses, two probes), 3 suns x 3 cameras x 4 scenes x 2 disks traced (256 rays a pixel), 144 settings x 2 passes + 9 repeat dispatches (~10-30 CPU min, ~1 GB RAM, ~45 MB of crops)"
+    "DRY RUN: tests.exe on the graphics card at 3840 x 2160: R1 (4 suns x 16 poses, two probes), 3 suns x 3 cameras x 4 scenes x 2 disks traced (256 rays a pixel), 144 settings x 2 passes + 9 repeat dispatches (~10-30 CPU min, ~1 GB RAM, ~45 MB of crops)"
     return
   }
 }
@@ -161,16 +162,11 @@ $csos = @((Join-Path $testBuild 'sss_soft_pcss.cso'), (Join-Path $testBuild 'sss
           (Join-Path $testBuild 'basis_control.cso'), $header, (Join-Path $testBuild 'out'))
 if ($Step -eq 'run' -or $Step -eq 'all') {
   $ErrorActionPreference = 'Continue'  # the exe's stderr lines are its own report, its exit code the verdict
-  $callerWarp = $env:RENODX_TW_TEST_WARP
-  $env:RENODX_TW_TEST_WARP = '1'
-  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  # WARP tests take a shared ticket too (12-21 rule).
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sss_pcss (WARP)' -Kind shared -SettleS 0
+  $record = Enter-CardTicket 'tw_sss_pcss' 2 3 -NoLock:$NoLock
   try {
     $code = Invoke-Logged (Join-Path $testBuild 'run.log') $csos
   } finally {
-    Exit-GpuLock -Record $record
-    $env:RENODX_TW_TEST_WARP = $callerWarp
+    if ($record) { Exit-GpuLock -Record $record }
   }
   if ($code -ne 0) { throw "tw_sss_pcss failed (exit $code)" }
   'TW_SSS_PCSS: every bar PASS'
@@ -180,7 +176,7 @@ if ($Step -eq 'time') {
   $ErrorActionPreference = 'Continue'
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   if ($DryRun) {
-    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sss_pcss --time-dry (WARP)' -Kind shared -SettleS 0
+    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sss_pcss --time-dry' -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 3
     try {
       $code = Invoke-Logged (Join-Path $testBuild 'time_dry.log') ($csos + '--time-dry')
     } finally {

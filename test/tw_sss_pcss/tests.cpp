@@ -4,7 +4,7 @@
  */
 
 // Softer Away from the Caster in Fernando 2005's whole form (twattila/sss_soft_pcss.cs_5_0.hlsl: sss_soft.hlsli under
-// SSS_SOFT_PCSS) on WARP at 3840 x 2160, with the build's bytes (run.ps1's fxc csos), against the paper's three steps written
+// SSS_SOFT_PCSS) on the graphics card at 3840 x 2160, with the build's bytes (run.ps1's fxc csos), against the paper's three steps written
 // here on the CPU (in the light's view on the receiver's plane, as the shader) and against a supersampled truth: 256 rays
 // over the sun's disk a pixel. The camera (b0, Attila's camera_VS_PS) and the sun (b1, lighting_VS_PS) as the game's.
 // tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder>
@@ -40,7 +40,7 @@
 //    its near half, in the pass and in the truth.
 // (B7, the other add-ons' bytes, is run.ps1's byte gate.)
 // --time (run.ps1 -Step time, the quiet window's job): both passes' GPU time on the hardware GPU at 4K, reported, no bar;
-// --time-dry: its dry run on WARP.
+// --time-dry: its dry run.
 #include <windows.h>
 #include <d3d11.h>
 #include <DirectXPackedVector.h>
@@ -841,7 +841,7 @@ void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before
 
 // tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry]
 // --time: Time on the hardware GPU (run.ps1 -Step time, under an exclusive GPU lock ticket); --time-dry: its dry run on
-// WARP (scene B, 1 + 2 rounds, the numbers meaningless).
+// The dry run (scene B, 1 + 2 rounds, the numbers meaningless).
 int main(int argc, char** argv) {
   const std::string mode = (argc == 8) ? argv[7] : "";
   if ((argc != 7 && argc != 8) || (argc == 8 && mode != "--time" && mode != "--time-dry")) {
@@ -873,8 +873,7 @@ int main(int argc, char** argv) {
   }
   if (search.size() != 36 || filter.size() != 64) return 1;
 
-  // WARP but for --time (the hardware GPU).
-  const auto adapter = tw_test::Adapter(mode != "--time");
+  const auto adapter = tw_test::Adapter();
   Gpu gpu;
   if (!adapter || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                            gpu.device.GetAddressOf(), nullptr, gpu.context.GetAddressOf()))) {
@@ -907,7 +906,7 @@ int main(int argc, char** argv) {
   }
   if (mode == "--time-dry") {
     Time(gpu, pcss, before, {scenes[2]}, cameras[0], 1, 2);
-    std::printf("TIME DRY RUN done (WARP: the numbers mean nothing)\n");
+    std::printf("TIME DRY RUN done (the numbers mean nothing)\n");
     return (failures == 0) ? 0 : 1;
   }
 
@@ -971,7 +970,7 @@ int main(int argc, char** argv) {
             const Agreement agreement = Compare(ours, model);
             char detail[240];
             std::snprintf(detail, sizeof(detail),
-                          "the pass against the CPU's steps: %.5f %% within 1 code, %.5f %% exact, largest %d codes (WARP %.1f s; %zu taps behind the camera)",
+                          "the pass against the CPU's steps: %.5f %% within 1 code, %.5f %% exact, largest %d codes (%.1f s; %zu taps behind the camera)",
                           100.0 * agreement.within_one, 100.0 * double(agreement.exact) / double(ours.size()), agreement.largest, run_seconds, behind);
             Check(agreement.within_one >= 0.999 && agreement.largest <= 16, "B2", detail);
             const Agreement control = Compare(old, model);
