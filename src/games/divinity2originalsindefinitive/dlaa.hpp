@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -25,10 +27,12 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/texture_lod_bias.hpp"
 
 // DLAA, FSR and XeSS at 100% through the TW helper's bridge (Graphics, off by default; divinity2.tsv D2-9). The game has
 // no TAA, jitter or motion vectors (FXAA and SMAA only, EngineShaders.pak). R1 / R1b (level A): every scene draw of the
@@ -40,7 +44,9 @@
 // same chain first, with its own camera. Here: a Halton jitter written into every upload of the main camera, the camera's
 // motion from the depth (aa_dlaa_prepare), the helper's DLAA on PPApplyLUT's input in its place (the result bound at its
 // t0), the game's SMAA weights not drawn (its blend then copies) and FXAA copied, frame generation's HUD-less frame the
-// picture before CombineUI_HDR. An orthographic camera gets no jitter: DLAA stays off there.
+// picture before CombineUI_HDR. An orthographic camera gets no jitter: DLAA stays off there. A camera that jumped
+// (twattila/camera_cut.hpp) starts every history again. While results come, the materials' textures are sampled one level
+// sharper (twattila/texture_lod_bias.hpp; NVIDIA's bias at DLAA).
 namespace divinity2::dlaa {
 
 using Microsoft::WRL::ComPtr;
@@ -119,6 +125,10 @@ struct State {
   std::array<float, 2> jitter = {};  // this frame's (0 unless DLAA ran the frame before)
   std::array<UINT, 2> display = {};  // the back buffer's at the last present (0: none yet)
   Camera camera;                     // the main view's last upload
+  // The main view at its first upload of `camera.frame`, and when: the camera cut's test.
+  twattila::camera_cut::Pose pose;
+  twattila::camera_cut::Tracker cut_tracker;
+  std::chrono::steady_clock::time_point pose_time;
   ComPtr<ID3D11ShaderResourceView> depth;
   std::array<UINT, 2> depth_size = {};
   uint64_t depth_frame = 0;
@@ -152,6 +162,8 @@ static Objects objects;
 
 static thread_local ID3D11Buffer* mapped_buffer = nullptr;
 static thread_local float* mapped_data = nullptr;
+// The main view's depth is bound (OnBindTargets): where texture_lod_bias.hpp may bias.
+static std::atomic_bool scene_bound = false;
 
 inline std::array<float, 16> Transposed(const std::array<float, 16>& rows) {
   std::array<float, 16> columns = {};
@@ -208,6 +220,26 @@ inline void JitterCamera(float* c) {
                                       view_info[1], view_info[0]));
   }
   auto& camera = state.camera;
+  // The frame's first sight of the main view: whether it jumped from the last frame's, told before any pass that keeps a
+  // history runs [NV: DLSS Programming Guide 310.9.16 3.13: InReset on a transition's first frame] (Attila's NoteCamera,
+  // twattila/anti_aliasing.hpp). A frame without the view starts the test from rest.
+  if (camera.frame != state.frame) {
+    const auto now = std::chrono::steady_clock::now();
+    const twattila::camera_cut::Pose pose = {
+        .position = {c[VIEW_POSITION], c[VIEW_POSITION + 1], c[VIEW_POSITION + 2]},
+        .axes = {{{c[0], c[1], c[2]}, {c[4], c[5], c[6]}, {c[8], c[9], c[10]}}},
+    };
+    if (camera.frame != 0 && camera.frame + 1 == state.frame) {
+      const float seconds = std::max(std::chrono::duration<float>(now - state.pose_time).count(), 1e-6f);
+      const auto measure = twattila::camera_cut::Test(state.pose, pose, seconds, twattila::camera_cut::move_limit.load(std::memory_order_relaxed),
+                                                      &state.cut_tracker);
+      twattila::camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);
+    } else {
+      state.cut_tracker = {};
+    }
+    state.pose = pose;
+    state.pose_time = now;
+  }
   std::copy_n(c, 16, camera.view.begin());
   std::copy_n(c + PROJECTION, 16, camera.projection.begin());
   std::copy_n(c + VIEW_PROJECTION, 16, camera.view_projection.begin());
@@ -300,8 +332,8 @@ inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
 }
 
 // The next frame's jitter: Halton (2, 3) over 8 frames (32 under Ray Reconstruction), centred, only after a frame DLAA ran (a frame without it would
-// shake); the display's size from the back buffer (R1: the scene draws at the window's size, the portrait's smaller).
-inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*,
+// shake), and the textures' bias with it; the display's size from the back buffer (R1: the scene draws at the window's size, the portrait's smaller).
+inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   const auto halton = [](uint32_t index, uint32_t base) {
     float result = 0.f;
@@ -312,7 +344,9 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
     return result;
   };
   // Ray Reconstruction runs only with the rays (ray_tracing.hpp).
-  const bool reconstruction = rays && twattila::feature_settings::AaSettings(sliders).ray_reconstruction;
+  const auto aa = twattila::feature_settings::AaSettings(sliders);
+  const bool reconstruction = rays && aa.ray_reconstruction;
+  float texture_lod_bias = 0.f;
   {
     const std::unique_lock lock(state.mutex);
     if (swapchain != nullptr) {
@@ -321,11 +355,21 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
     }
     const uint32_t phases = (reconstruction ? RR_PHASES : JITTER_PHASES);
     const uint32_t phase = static_cast<uint32_t>(state.frame % phases) + 1u;
-    state.jitter = ((sliders.method != 0.f && state.evaluated_frame == state.frame)
-                        ? std::array<float, 2>{halton(phase, 2) - 0.5f, halton(phase, 3) - 0.5f}
-                        : std::array<float, 2>{});
+    if (sliders.method != 0.f && state.evaluated_frame == state.frame) {
+      state.jitter = {halton(phase, 2) - 0.5f, halton(phase, 3) - 0.5f};
+      // log2(render / display), 0 here, minus the Texture LOD Bias row's steps [NV: DLSS Programming Guide 310.9.16 3.5:
+      // log2(render / display) - 1, so -1 at DLAA]; off: the game's own.
+      if (aa.texture_lod_bias != 0) {
+        texture_lod_bias = -twattila::texture_lod_bias::SharperSteps(aa.texture_lod_bias, aa.method == twattila::anti_aliasing::Method::XESS);
+      }
+    } else {
+      state.jitter = {};
+    }
     ++state.frame;
   }
+  twattila::camera_cut::frame_cut.store(false, std::memory_order_relaxed);
+  twattila::texture_lod_bias::SetTracking(queue, texture_lod_bias != 0.f);
+  twattila::texture_lod_bias::SetBias(texture_lod_bias);
   // No Ray Reconstruction asked: the bridge's flag down for the next frame's readers (GT-VBGI, the rays' resolve). Off
   // reaches no evaluation to do it, and the Release below waits for `rays`, which ray_tracing.hpp's present (after this
   // one) takes down a present later.
@@ -368,6 +412,20 @@ inline D3D11_TEXTURE2D_DESC TextureOf(ID3D11View* view) {
   view->GetResource(resource.GetAddressOf());
   if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
   return desc;
+}
+
+// A depth target bound: the main view's (the display's size: the G-buffer and the forward surfaces; the shadow atlas and
+// the inventory's portrait have another) takes the biased samplers, everything else the game's own.
+inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t, const reshade::api::resource_view*, reshade::api::resource_view dsv) {
+  if (twattila::texture_lod_bias::Bias() == 0.f || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  bool scene = false;
+  if (dsv.handle != 0) {
+    const D3D11_TEXTURE2D_DESC desc = TextureOf(reinterpret_cast<ID3D11View*>(dsv.handle));
+    const std::shared_lock lock(state.mutex);
+    scene = desc.Width == state.display[0] && desc.Height == state.display[1];
+  }
+  scene_bound.store(scene, std::memory_order_relaxed);
+  twattila::texture_lod_bias::OnBindViewports(cmd_list, 0, 0, nullptr);
 }
 
 }  // namespace internal
@@ -472,7 +530,7 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
     if (!camera_seen) return;
     if (state.depth_frame == state.frame && state.depth_size[0] == width && state.depth_size[1] == height) depth = state.depth;
     previous_view_projection = state.previous_view_projection;
-    continued = state.evaluated_frame + 1 == state.frame;
+    continued = state.evaluated_frame + 1 == state.frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed);
     guides_written = state.guides_frame == state.frame;
   }
   if (!depth) {
@@ -736,6 +794,14 @@ inline void Install() {
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::register_event<reshade::addon_event::present>(internal::OnPresent);
   reshade::register_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
+  // The game's Texture Filtering setting picks the materials' filter: anisotropic or trilinear, both biased.
+  twattila::texture_lod_bias::SetMainView([] { return internal::scene_bound.load(std::memory_order_relaxed); });
+  twattila::texture_lod_bias::SetWrappingTrilinear(true);
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindTargets);
+  reshade::register_event<reshade::addon_event::init_sampler>(twattila::texture_lod_bias::OnInitSampler);
+  reshade::register_event<reshade::addon_event::destroy_sampler>(twattila::texture_lod_bias::OnDestroySampler);
+  reshade::register_event<reshade::addon_event::push_descriptors>(twattila::texture_lod_bias::OnPushDescriptors);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::texture_lod_bias::OnDestroyDevice);
 }
 
 inline void Uninstall() {
@@ -744,6 +810,12 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::unregister_event<reshade::addon_event::present>(internal::OnPresent);
   reshade::unregister_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindTargets);
+  reshade::unregister_event<reshade::addon_event::init_sampler>(twattila::texture_lod_bias::OnInitSampler);
+  reshade::unregister_event<reshade::addon_event::destroy_sampler>(twattila::texture_lod_bias::OnDestroySampler);
+  reshade::unregister_event<reshade::addon_event::push_descriptors>(twattila::texture_lod_bias::OnPushDescriptors);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::texture_lod_bias::OnDestroyDevice);
+  twattila::texture_lod_bias::Shutdown();
 }
 
 }  // namespace divinity2::dlaa

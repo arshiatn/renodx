@@ -15,7 +15,6 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
-#include <unordered_map>
 #include <unordered_set>
 
 #include <embed/shaders.h>
@@ -25,6 +24,7 @@
 #include "../../utils/hash.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "./dlaa.hpp"
@@ -35,7 +35,7 @@
 // object of the main view with PerView's camera; LinearizeDepth (CB4F88B7) follows it; then the AO chain (PPSAO_Deinterleave
 // 4F0C572C, PPSAO B4AF6326 x 4, PPSAO_Reinterleave 2CA00ABD, PPSAO_Blur 6FFB511E x 2) into an RGB10A2 texture whose red
 // PPApplyAO (F3A764F3: the sky's ambient light x it) and ClusteredLightingWithSSAO (A6E6A660, its Base at t8: the
-// specular occlusion and the direct light's share) read; the cascades' atlas, then one full-screen mask draw (16 PS: PCF,
+// specular occlusion and the direct light's share) read; the cascades' atlas, then one full-screen mask draw (14 PS: PCF,
 // PCSS, VSM, unfiltered and debug x 2 or 4 cascades x 1024 or 2048, the sun's visibility in red) that only
 // ClusteredLightingWithSSAO reads (t9, as `Shadow`). The scene: those G-buffer draws (the overlays laid on other surfaces
 // left out: decals, the ground's surfaces, water) streamed out through the game's own vertex shaders every frame (its
@@ -74,11 +74,11 @@ namespace internal {
 // The perspective camera's sun shadow masks (CascadedPCF / PCSS / VSM / Unfiltered / ShadowsDebug x 2 or 4 cascades x
 // 1024 or 2048, EngineShaders.pak; the debug ones share bytes across sizes). The orthographic camera's have no rays (no
 // jittered camera there).
-constexpr std::array<uint32_t, 16> SUN_MASK_SHADERS = {0xD91F061A, 0xC1768EDE, 0x59902559, 0x767A46DF,  // PCF
-                                                       0x772DD22F, 0x2087D506, 0x55D4F3B3, 0x34974AB4,  // PCSS (replaced)
-                                                       0x9ACAC163, 0x5F71F674,                          // VSM
-                                                       0x9BC27A7E, 0x16097D3D,                          // Unfiltered
-                                                       0x7CE78DEE, 0xBB450A85};                         // ShadowsDebug
+constexpr auto SUN_MASK_SHADERS = std::to_array<uint32_t>({0xD91F061A, 0xC1768EDE, 0x59902559, 0x767A46DF,  // PCF
+                                                           0x772DD22F, 0x2087D506, 0x55D4F3B3, 0x34974AB4,  // PCSS (replaced)
+                                                           0x9ACAC163, 0x5F71F674,                          // VSM
+                                                           0x9BC27A7E, 0x16097D3D,                          // Unfiltered
+                                                           0x7CE78DEE, 0xBB450A85});                        // ShadowsDebug
 // The AO chain before its blurs, and its blur (two draws, the second's target the one read).
 constexpr std::array<uint32_t, 3> AO_CHAIN_SHADERS = {0x4F0C572C, 0xB4AF6326, 0x2CA00ABD};
 constexpr uint32_t AO_BLUR_SHADER = 0x6FFB511E;
@@ -120,7 +120,7 @@ constexpr std::array<AmbientPass, 7> AMBIENT_PASSES = {{
     {.hash = 0xE65FA8E5, .diffuse_slots = {1, 0}, .diffuse_count = 1, .sky = false},  // DeferredLightProbe_FadeBlack
     {.hash = 0x7B6DC76E, .diffuse_slots = {1, 6}, .diffuse_count = 2, .sky = false},  // DeferredLightProbe_FadeCapture
 }};
-// The most frames the bounce's resolve averages (Expeditions' value).
+// The most frames the bounce's resolve averages without a denoiser (Expeditions' value).
 constexpr float BOUNCE_FRAMES = 24.f;
 
 struct Objects {
@@ -158,7 +158,9 @@ struct Bounce {
   uint32_t resolved_index = 0;
   uint64_t resolved_frame = UINT64_MAX;
   std::array<float, 16> previous_view_projection = {};
-  std::unordered_map<ID3D11Resource*, ComPtr<ID3D11ShaderResourceView>> scene_views;
+  // The scene and a view of it (another one when the game's texture changes).
+  ComPtr<ID3D11Resource> scene;
+  ComPtr<ID3D11ShaderResourceView> scene_view;
   // An ambient pass's own diffuse cubes while black ones stand in (OnAmbientPass to OnAmbientPassDrawn).
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> kept_cubes;
   const AmbientPass* kept_pass = nullptr;
@@ -197,7 +199,7 @@ static std::shared_mutex overlay_mutex;
 static std::unordered_set<uint64_t> overlay_pixel_shaders;
 // The cascades' atlas (the sun mask's t1, R1: R16 4096 x 4096), learned at the mask's draw and held so its address stays
 // its own; the draws while it is the bound depth target are skipped (the render thread's).
-static std::mutex atlas_mutex;
+static std::shared_mutex atlas_mutex;
 static ComPtr<ID3D11Resource> shadow_atlas;
 static std::atomic<uintptr_t> shadow_atlas_address = 0;
 static std::atomic_bool skipping_casters = false;
@@ -341,8 +343,6 @@ inline bool MakeObjects(ID3D11Device* device) {
   auto& objects = state.objects;
   if (objects.device.Get() == device) return !objects.failed;
   objects = {.device = device};
-  ComPtr<ID3D11Device1> device1;
-  const D3D_FEATURE_LEVEL feature_level = device->GetFeatureLevel();
   const D3D11_RASTERIZER_DESC raster_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   D3D11_BLEND_DESC add_desc = {};
   add_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ZERO, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE};
@@ -357,9 +357,7 @@ inline bool MakeObjects(ID3D11Device* device) {
   constexpr uint32_t BLACK = 0u;
   const std::array<D3D11_SUBRESOURCE_DATA, 6> cube_data = {{{&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}}};
   ComPtr<ID3D11Texture2D> cube;
-  objects.failed = FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
-                   || FAILED(device1->CreateDeviceContextState(0, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
-                                                               objects.private_state.GetAddressOf()))
+  objects.failed = !talesofarise::dlss::MakeContextState(device, &objects.private_state)
                    || FAILED(device->CreateComputeShader(__rt_frame_sun.data(), __rt_frame_sun.size(), nullptr, objects.sun.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__rt_sky.data(), __rt_sky.size(), nullptr, objects.sky.GetAddressOf()))
                    || FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
@@ -388,7 +386,7 @@ inline ID3D11DeviceContext* ImmediateContext(reshade::api::command_list* cmd_lis
 }
 
 // A full-screen triangle of `pixel_shader` into `target` (`size`: the viewport's; `blend` null: none) with `views` at
-// t0 on and `constants` at b0, in the addon's own context state (the game's put back after; state.mutex held shared).
+// t0 on and `constants` at b0, in the addon's own context state (the game's put back after; state.mutex held).
 inline void FullScreen(ID3D11DeviceContext* native, ID3D11RenderTargetView* target, std::array<UINT, 2> size, ID3D11PixelShader* pixel_shader,
                        std::span<ID3D11ShaderResourceView* const> views, ID3D11Buffer* constants = nullptr, ID3D11BlendState* blend = nullptr) {
   ComPtr<ID3D11DeviceContext1> native1;
@@ -450,17 +448,6 @@ inline ComPtr<ID3D11RenderTargetView> MainViewTarget(ID3D11DeviceContext* native
   const D3D11_TEXTURE2D_DESC desc = dlaa::internal::TextureOf(target.Get());
   const auto [width, height] = dlaa::SceneSize();
   return (width != 0 && desc.Width == width && desc.Height == height) ? target : nullptr;
-}
-
-// rt_ibl.hlsli's view of `camera` at the render `size` (the guides and the reflections).
-inline IblView IblViewOf(const dlaa::internal::Camera& camera, std::array<UINT, 2> size) {
-  const auto& view = camera.view;
-  return {
-      .view_rows = {view[0], view[1], view[2], 0.f, view[4], view[5], view[6], 0.f, view[8], view[9], view[10], 0.f},
-      .inverse_view_projection = camera.inverse_view_projection,
-      .eye = {camera.position[0], camera.position[1], camera.position[2], 0.f},
-      .size = {size[0], size[1], 0u, 0u},
-  };
 }
 
 // The rays' reflections replace the game's screen-space ones this frame: Ray-Traced Reflections on and this frame traced.
@@ -533,15 +520,17 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   auto& state = internal::state;
   twattila::rt_scene::Settings settings;
   uint64_t frame = 0;
+  bool reflected = false;
   ComPtr<ID3D11ShaderResourceView> lut;
   {
     const std::shared_lock lock(state.mutex);
     settings = state.settings;
     frame = state.frame;
+    reflected = state.reflected_frame == frame;
     if (state.lut_frame == frame) lut = state.lut;
   }
   const bool write_guides = dlaa::guides && bridge.guides && !internal::guides_written.load(std::memory_order_relaxed);
-  const bool reflect = (settings.reflections || settings.specular_occlusion) && state.reflected_frame != frame;
+  const bool reflect = (settings.reflections || settings.specular_occlusion) && !reflected;
   dlaa::internal::Camera camera;
   if ((!write_guides && !reflect) || !lut || !dlaa::MainCamera(&camera)) return;
   // rt_ibl.hlsli's inputs: LinearDepth (t6), GBuffer1-3 (t2-t4), this frame's DeferredSky LUT.
@@ -554,7 +543,13 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
     return;
   }
   const auto size = dlaa::SceneSize();
-  const internal::IblView view = internal::IblViewOf(camera, size);
+  const internal::IblView view = {
+      .view_rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8],
+                    camera.view[9], camera.view[10], 0.f},
+      .inverse_view_projection = camera.inverse_view_projection,
+      .eye = {camera.position[0], camera.position[1], camera.position[2], 0.f},
+      .size = {size[0], size[1], 0u, 0u},
+  };
   if (write_guides) {
     {
       const std::shared_lock lock(state.mutex);
@@ -577,7 +572,10 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
     dlaa::NoteGuides();
   }
   if (!reflect) return;
-  state.reflected_frame = frame;
+  {
+    const std::unique_lock lock(state.mutex);
+    state.reflected_frame = frame;
+  }
   // The rays' reflections and specular occlusion (rt_core: traced here once a frame, after the guides); each only with
   // its row on (rt_core's BindReflections' rule).
   const auto traced = twattila::rt_scene::Reflections(native);
@@ -588,7 +586,7 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11Resource> specular;
   if (specular_view) specular_view->GetResource(specular.GetAddressOf());
   if ((reflection == nullptr && open == nullptr) || !specular) return;
-  const std::shared_lock lock(state.mutex);
+  const std::unique_lock lock(state.mutex);
   // One target view kept: the IBL specular is the same texture every frame (a new one after a resize lets the old go).
   if (state.specular != specular) {
     state.specular = specular;
@@ -713,23 +711,20 @@ inline void OnAmbientPass(reshade::api::command_list* cmd_list, const internal::
     }
   }
   if (!path_ambient || !internal::PathsBringSky()) return;
+  const std::unique_lock lock(internal::state.mutex);
   auto& bounce = internal::state.bounce;
-  ComPtr<ID3D11ShaderResourceView> black;
-  {
-    const std::shared_lock lock(internal::state.mutex);
-    black = internal::state.objects.black_cube;
-  }
+  const auto& black = internal::state.objects.black_cube;
   if (!black) return;
   for (UINT index = 0; index < pass.diffuse_count; ++index) {
     native->PSGetShaderResources(pass.diffuse_slots[index], 1, bounce.kept_cubes[index].ReleaseAndGetAddressOf());
-    ID3D11ShaderResourceView* view = black.Get();
-    native->PSSetShaderResources(pass.diffuse_slots[index], 1, &view);
+    native->PSSetShaderResources(pass.diffuse_slots[index], 1, black.GetAddressOf());
   }
   bounce.kept_pass = &pass;
 }
 
 // An ambient pass drawn: its own diffuse cubes bound again.
 inline void OnAmbientPassDrawn(reshade::api::command_list* cmd_list) {
+  const std::unique_lock lock(internal::state.mutex);
   auto& bounce = internal::state.bounce;
   if (bounce.kept_pass == nullptr) return;
   ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list);
@@ -771,18 +766,16 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   const auto render_size = dlaa::SceneSize();
-  const std::shared_lock lock(internal::state.mutex);
+  const std::unique_lock lock(internal::state.mutex);
   const auto& objects = internal::state.objects;
   auto& bounce = internal::state.bounce;
   if (objects.failed || !objects.bounce_apply) return;
   const UINT scale = 1u << std::min(static_cast<UINT>(settings.light_bounce_resolution), 2u);
   const std::array<UINT, 2> size = {(render_size[0] + scale - 1) / scale, (render_size[1] + scale - 1) / scale};
-  // The bounce's textures at the render size's and the resolution's (made again when either changes; the scene's views
-  // let go with the game's old targets).
+  // The bounce's textures at the render size's and the resolution's (made again when either changes).
   if (bounce.size != size) {
     bounce.size = size;
     bounce.resolved_frame = UINT64_MAX;
-    bounce.scene_views.clear();
     if (!internal::MakeBounceTexture(device.Get(), size, DXGI_FORMAT_R11G11B10_FLOAT, &bounce.prepared, &bounce.prepared_rtv)
         || !internal::MakeBounceTexture(device.Get(), size, DXGI_FORMAT_R16G16B16A16_FLOAT, &bounce.traced)
         || !std::ranges::all_of(bounce.resolved, [&](auto& texture) {
@@ -795,10 +788,12 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       return;
     }
   }
-  auto& scene_view = bounce.scene_views[scene.Get()];
-  if (!scene_view && FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, scene_view.GetAddressOf()))) {
-    bounce.scene_views.erase(scene.Get());
-    return;
+  if (bounce.scene != scene) {
+    bounce.scene = scene;
+    if (FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, bounce.scene_view.ReleaseAndGetAddressOf()))) {
+      bounce.scene.Reset();
+      return;
+    }
   }
   // The prepare's, the resolve's and the apply's constants (the buffer's whole 96 bytes: a constant buffer is written whole).
   struct Constants {
@@ -809,12 +804,16 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   const std::array<uint32_t, 4> sizes = {size[0], size[1], render_size[0], render_size[1]};
   const Constants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}};
   native->UpdateSubresource(objects.bounce_constants.Get(), 0, nullptr, &prepare_constants, 0, 0);
-  ID3D11ShaderResourceView* scene_srv = scene_view.Get();
+  ID3D11ShaderResourceView* scene_srv = bounce.scene_view.Get();
   internal::FullScreen(native, bounce.prepared_rtv.Get(), size, objects.bounce_prepare.Get(), std::span(&scene_srv, 1), objects.bounce_constants.Get());
   if (!twattila::rt_scene::internal::TraceLightBounce(native, bounce.prepared.texture.Get(), size[0], size[1], scale, bounce.traced.texture.Get())) {
     return;
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
+  // One denoiser a signal: under Ray Reconstruction the raw rays, under NRD its result, nothing of ours over either [NV:
+  // DLSS-RR Integration Guide 310.9.16 3.5 Sampling and Noise: samples independent spatially and temporally, the other
+  // denoising passes off].
+  const bool denoised = bridge.reconstructing || bridge.nrd_bounce;
   const uint32_t previous = bounce.resolved_index;
   const uint32_t current = previous ^ 1u;
   {
@@ -824,12 +823,11 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
-    // Under Ray Reconstruction this frame's bounce alone (1 frame), as the GT-VBGI resolve's: RR takes it raw [NV: DLSS-RR
-    // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally].
     const ResolveConstants constants = {
         .previous_view_projection = bounce.previous_view_projection,
         .sizes = sizes,
-        .settings = {(bridge.reconstructing ? 1.f : internal::BOUNCE_FRAMES), (bounce.resolved_frame + 1 == frame) ? 1.f : 0.f,
+        .settings = {(denoised ? 1.f : internal::BOUNCE_FRAMES),
+                     (bounce.resolved_frame + 1 == frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed) ? 1.f : 0.f),
                      static_cast<float>(scale)},
     };
     ComPtr<ID3D11DeviceContext1> native1;
@@ -850,7 +848,7 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   bounce.previous_view_projection = camera.view_projection;
   const Constants apply_constants = {
       .sizes = sizes,
-      .settings = {lighting_rows.light_bounce_strength, static_cast<float>(scale)},
+      .settings = {lighting_rows.light_bounce_strength, static_cast<float>(scale), (denoised ? 1.f : 0.f)},
       .rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8], camera.view[9],
                camera.view[10], 0.f},
   };

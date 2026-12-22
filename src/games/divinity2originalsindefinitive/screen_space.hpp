@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
-#include <unordered_map>
+#include <shared_mutex>
 #include <utility>
 
 #include <embed/shaders.h>
@@ -82,7 +82,7 @@ struct BounceView {
 };
 
 struct State {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   ComPtr<ID3D11Device> device;
   bool failed = false;
   ComPtr<ID3D11PixelShader> vbao;
@@ -104,13 +104,13 @@ struct State {
   ComPtr<ID3D11PixelShader> game_shader;
   ComPtr<ID3D11ShaderResourceView> game_view;
   std::array<ComPtr<ID3D11Buffer>, 2> game_constants;  // b1, b12
-  // GT-VBGI: the frame it last ran, that frame's camera (its view-projection without the jitter, its position), the
-  // scene's views (each holds its texture; let go at a new size).
+  // GT-VBGI: the frame it last ran, that frame's camera (its view-projection without the jitter, its position), the scene
+  // and a view of it (another one when the game's texture changes).
   uint64_t bounce_frame = UINT64_MAX;
   std::array<float, 16> previous_view_projection = {};
   std::array<float, 3> previous_eye = {};
-  std::array<UINT, 2> bounce_size = {};
-  std::unordered_map<ID3D11Resource*, ComPtr<ID3D11ShaderResourceView>> scene_views;
+  ComPtr<ID3D11Resource> scene;
+  ComPtr<ID3D11ShaderResourceView> scene_view;
 };
 static State state;
 
@@ -128,7 +128,8 @@ inline bool MakeObjects(ID3D11Device* device) {
   state.no_cull.Reset();
   state.uploaded = {};
   state.bounce_frame = UINT64_MAX;
-  state.scene_views.clear();
+  state.scene.Reset();
+  state.scene_view.Reset();
   const D3D11_BUFFER_DESC ao_desc = {.ByteWidth = sizeof(AoConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC view_desc = {.ByteWidth = sizeof(BounceView), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   // The mask x (1 - the occlusion), red only (the mask is R8).
@@ -191,7 +192,8 @@ inline void OnReinterleave(reshade::api::command_list* cmd_list) {
   const std::unique_lock lock(state.mutex);
   if (!state.normals) return;
   const auto& rows = ray_tracing::lighting_rows;
-  // The noise moves every frame only under a temporal upscaler (which settles it); else it stands still.
+  // The noise moves every frame only where a temporal upscaler settles it: the main view's (the inventory's portrait has none).
+  const bool moving = twattila::feature_settings::Upscaling(dlaa::sliders) && ray_tracing::internal::MainViewTarget(native) != nullptr;
   const internal::AoConstants constants = {
       .radius = rows.ssao_radius,
       .strength = rows.ssao_strength,
@@ -199,7 +201,7 @@ inline void OnReinterleave(reshade::api::command_list* cmd_list) {
       .steps = static_cast<float>(8u << static_cast<uint32_t>(std::clamp(rows.ssao_quality, 0.f, 3.f))),
       .slices = static_cast<float>(1u << static_cast<uint32_t>(std::clamp(rows.ssao_directions, 0.f, 3.f))),
       .auto_thickness = (rows.ssao_auto_thickness != 0.f) ? 1.f : 0.f,
-      .frame = twattila::feature_settings::Upscaling(dlaa::sliders) ? static_cast<float>(state.frame % 64u) : 0.f,
+      .frame = (moving ? static_cast<float>(state.frame % 64u) : 0.f),
       .exact_depth = (rows.ssao_exact_depth != 0.f) ? 1.f : 0.f,
   };
   if (std::memcmp(&constants, &state.uploaded, sizeof(constants)) != 0) {
@@ -257,17 +259,15 @@ inline void OnLit(reshade::api::command_list* cmd_list) {
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
   if (state.bounce_frame == state.frame || !internal::MakeObjects(device.Get())) return;
-  if (state.bounce_size != size) {
-    state.bounce_size = size;
-    state.scene_views.clear();
+  if (state.scene != scene) {
+    state.scene = scene;
+    if (FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, state.scene_view.ReleaseAndGetAddressOf()))) {
+      state.scene.Reset();
+      return;
+    }
   }
-  auto& scene_view = state.scene_views[scene.Get()];
-  if (!scene_view && FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, scene_view.GetAddressOf()))) {
-    state.scene_views.erase(scene.Get());
-    return;
-  }
-  // The last frame's camera where GT-VBGI ran then; else this frame's (no motion).
-  const bool continued = state.bounce_frame + 1 == state.frame;
+  // The last frame's camera where GT-VBGI ran then and the camera did not cut; else this frame's (no motion).
+  const bool continued = state.bounce_frame + 1 == state.frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed);
   state.bounce_frame = state.frame;
   if (!continued) {
     state.previous_view_projection = camera.view_projection;
@@ -292,10 +292,17 @@ inline void OnLit(reshade::api::command_list* cmd_list) {
   state.previous_eye = camera.position;
 
   const auto& rows = ray_tracing::lighting_rows;
-  twattila::light_bounce::Sliders sliders = twattila::lighting_settings::LightBounceSliders(rows);
+  const twattila::light_bounce::Sliders sliders = twattila::lighting_settings::LightBounceSliders(rows);
+  auto constants = talesofarise::ue_light_bounce::ConstantsOf(sliders, state.frame);
+  // A gap or a camera cut: nothing of the last frames' bounce, as Attila's (twattila/light_bounce.hpp).
+  if (!continued) {
+    constants.history = 0.f;
+    constants.checkerboard = 0.f;
+    constants.bounces = 0.f;
+  }
   talesofarise::ue_light_bounce::Apply(native,
                                        {
-                                           .light = scene_view.Get(),
+                                           .light = state.scene_view.Get(),
                                            .depth = gbuffer[3].Get(),
                                            .gbuffer_a = gbuffer[0].Get(),
                                            .gbuffer_b = gbuffer[2].Get(),
@@ -303,7 +310,7 @@ inline void OnLit(reshade::api::command_list* cmd_list) {
                                            .view = {.buffer = state.bounce_view},
                                            .render_size = size,
                                        },
-                                       talesofarise::ue_light_bounce::ConstantsOf(sliders, state.frame), sliders.denoise != 0.f, target.Get());
+                                       constants, sliders.denoise != 0.f, target.Get());
 }
 
 // A sun shadow mask drawn (the main view's: its target the render size; PerFrame at b13 and PerView at b12 as it read
@@ -378,7 +385,8 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   state.no_cull.Reset();
   state.normals.Reset();
   state.per_view.Reset();
-  state.scene_views.clear();
+  state.scene.Reset();
+  state.scene_view.Reset();
 }
 
 inline void Install() {
