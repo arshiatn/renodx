@@ -18,11 +18,12 @@ $archBuild = Join-Path $repairRoot $(if ($Architecture -eq 'x86') { 'build32' } 
 $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$archBuild\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:unit_shadows.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Unit shadows test compile failed' }
-& (Join-Path $testBuild 'unit_shadows.exe')
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+Invoke-OnCard (Join-Path $testBuild 'unit_shadows.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Unit shadows test failed' }
 # Thrones of Britannia (its shadow setup and Render the same code, its rows the same): parts 6 and 7 over its DLL too.
 $thrones = 'C:\Games\Total War Saga Thrones of Britannia\empire.retail.dll'
 if (Test-Path -LiteralPath $thrones) {
-  & (Join-Path $testBuild 'unit_shadows.exe') $thrones
+  Invoke-OnCard (Join-Path $testBuild 'unit_shadows.exe') $thrones
   if ($LASTEXITCODE -ne 0) { throw "Unit shadows test failed over Thrones' empire.retail.dll" }
 }
