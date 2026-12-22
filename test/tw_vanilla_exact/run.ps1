@@ -172,7 +172,7 @@ $table = [ordered]@{
                      Shaders = '^(t|bloom|lensflare|chromatic|godrays|vignette|skydome|markershighlight|fxaa)\d+_|^(photo0[13]|menuvideo01)_'
                      NoGamma = '^menuvideo01_' }
   'Pharaoh'     = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
-                     Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome)\d+_|^(fire0[01]|photo0[1-4]|dof0[01])_'
+                     Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome|fxaa)\d+_|^(fire0[01]|photo0[1-4]|dof0[01])_'
                      StockBloom = '^(t0[1-4]|bloom0[01]|dof0[01])_' }
   'PharaohLight' = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; Shaders = '^highlightindicator\d+_'; Target = 'float' }
   # Rome Remastered (Feral's port, no names): the resolve (resolve.hlsli: screen size, luma off, brightness 1; gamma 2.2,

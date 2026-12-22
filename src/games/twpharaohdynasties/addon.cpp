@@ -396,7 +396,7 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0x63E7B6D1),
       UpgradeRTVReplaceShader(0x9F49A50F),
       UpgradeRTVReplaceShader(0xBD868B0A),
-      // UpgradeRTVReplaceShader(EMPTY),
+      UpgradeRTVReplaceShader(0xA6756C1F), //FXAA
       __ALL_CUSTOM_SHADERS,
   };
   // The fog's in-scattering stays the game's: our copy is bound only for Fog Shadows' draws (OnFogShadowsDraw).
