@@ -35,6 +35,8 @@
 //    random inputs the game's bits at 1, with nothing at cb7 and with the other slider; at 2 a light exactly twice the game's.
 // 10. Fog Strength (fog_strength.hpp) on all of its shaders: the game's bits at 1; else the opacity x the strength, at most 1, the
 //    fog's own colour kept; CONTROL: values where x the strength alone (the older form) goes past that colour.
+// 11. Fog Shadows' copies (battlefog00, 04, 05) for the fog pass at each shadow setting: with the rays' sun open everywhere (t43 1)
+//    the game's picture with its shadow march off (bar: at most 0.1 % of the values more than 0.1 % off).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -914,6 +916,7 @@ int main(int argc, char** argv) {
   TestEightBones(argv[1], argv[2]);
   TestVfxBrightness(argv[1]);
   TestFogStrength(argv[1]);
+  TestFogShadowCopies(argv[1], argv[2]);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

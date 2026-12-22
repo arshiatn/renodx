@@ -1,4 +1,4 @@
-// Parts 8-10 of tests.cpp (included after its helpers): the names of the engine values, and the game's shaders patched as it
+// Parts 8-11 of tests.cpp (included after its helpers): the names of the engine values, and the game's shaders patched as it
 // creates them, drawn on the GPU beside the game's own with random inputs.
 #pragma once
 
@@ -100,8 +100,8 @@ struct RandomDraw {
     return vertex_shader != nullptr;
   }
 
-  // Everything the shader reads, new from `seed`: constants 0-4, texels 0-1.
-  void Fill(uint32_t seed) {
+  // Everything the shader reads, new from `seed`: constants 0-4 (the float2 constant `zeroed` 0), texels 0-1.
+  void Fill(uint32_t seed, const char* zeroed = nullptr) {
     const auto random = [&seed] {
       seed = (seed * 1664525u) + 1013904223u;
       return static_cast<float>(seed >> 8) / 16777216.f;
@@ -126,6 +126,10 @@ struct RandomDraw {
         const bool structured = bind.Type == D3D_SIT_STRUCTURED;
         std::vector<float> values(buffer_desc.Size * (structured ? 8 : 1) / 4);
         for (float& value : values) value = random() * 4.f;
+        D3D11_SHADER_VARIABLE_DESC variable = {};
+        if (zeroed != nullptr && SUCCEEDED(reflection->GetConstantBufferByName(bind.Name)->GetVariableByName(zeroed)->GetDesc(&variable))) {
+          std::memset(values.data() + (variable.StartOffset / 4), 0, variable.Size);
+        }
         if (structured) {
           MakeBuffer(values, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, buffer_desc.Size, nullptr, view);
         } else {
@@ -414,4 +418,54 @@ static void TestFogStrength(const std::string& game_folder) {
   std::printf("10 Fog Strength: %zu shaders: the game's bits at 1 and unbound; at 0, 0.5, 1.5 and 2 the opacity x the strength (at most 1) with the "
               "fog's own colour kept (worst relative error %.2g); CONTROL: %zu values where x the strength alone goes past that colour\n",
               shaders, worst, clamped);
+}
+
+static void TestFogShadowCopies(const std::string& game_folder, const std::string& built_folder) {
+  const float lit = 1.f;
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = &lit, .SysMemPitch = 4};
+  ComPtr<ID3D11Texture2D> rays;
+  ComPtr<ID3D11ShaderResourceView> rays_view;
+  device->CreateTexture2D(&desc, &initial, &rays);
+  device->CreateShaderResourceView(rays.Get(), nullptr, &rays_view);
+  // The game's build, our copy: FOG_SHADERS' in addon.cpp.
+  constexpr std::array<std::pair<const char*, const char*>, 4> BUILDS = {{{"0x598C59F3.ps_5_0", "0x598C59F3"}, {"0x3041D79C.ps_5_0", "0x3041D79C"},
+                                                                          {"0x14F6BAC1.ps_5_0", "0x14F6BAC1"}, {"0xE2BCC579.ps_4_1", "0x3041D79C"}}};
+  for (const auto& [game_name, own_name] : BUILDS) {
+    const auto game = ReadFile(game_folder + "\\" + game_name + ".cso");
+    const auto own = ReadFile(built_folder + "\\" + own_name + ".cso");
+    RandomDraw draw;
+    ComPtr<ID3D11PixelShader> game_shader;
+    ComPtr<ID3D11PixelShader> own_shader;
+    const bool ready = !game.empty() && !own.empty() && draw.Open({reinterpret_cast<const uint8_t*>(game.data()), game.size()})
+                       && SUCCEEDED(device->CreatePixelShader(game.data(), game.size(), nullptr, &game_shader))
+                       && SUCCEEDED(device->CreatePixelShader(own.data(), own.size(), nullptr, &own_shader));
+    CHECK(ready, "%s: the csos on the device", game_name);
+    if (!ready) continue;
+    size_t judged = 0;
+    size_t off = 0;
+    size_t any_bit = 0;
+    for (uint32_t seed = 1; seed <= 24; ++seed) {
+      // The game's shadow march off (g_fog_shadow_strength 0) is the rays' sun open everywhere.
+      draw.Fill(seed * 0x9E3779B9u, "g_fog_shadow_strength");
+      const auto reference = draw.Draw(game_shader.Get(), 13, nullptr);
+      draw.views.resize(44);
+      draw.views[43] = rays_view;
+      const auto values = draw.Draw(own_shader.Get(), 13, nullptr);
+      draw.views[43].Reset();
+      for (size_t i = 0; i < reference.size(); ++i) {
+        const float a = reference[i];
+        const float b = values[i];
+        if (a == RandomDraw::SENTINEL || !std::isfinite(a) || a == 0.f) continue;
+        ++judged;
+        off += (!(std::abs(a - b) <= 1e-3f * std::abs(a))) ? 1 : 0;
+      }
+      any_bit += DifferingFloats(values, reference);
+    }
+    CHECK(judged > 10000 && off * 1000 <= judged, "%s: %zu of %zu values off the game's by more than 0.1 %%", game_name, off, judged);
+    std::printf("11 Fog Shadows' copy for %s: with the sun open everywhere %zu of %zu values off the game's (its shadow march off) by more than "
+                "0.1 %% (%zu floats differ in any bit)\n",
+                game_name, off, judged, any_bit);
+  }
 }

@@ -364,9 +364,9 @@ void OnDestroyDevice(reshade::api::device* device) {
 
 // The fog's in-scattering (battlefog inscattering_transmittance, shadows_hardware_gather_5_0; the only fog light shader in the
 // data run's battle, siege and SSAO-off traces, a quarter of the render) marches the sun's shadow maps (the atlas t2, the kept
-// baked map t0): Fog Shadows' (OnFogShadowsDraw). The other permutations (fetch4, gather 4.1, pcf, baked shadows only) were
-// drawn in no trace: left as the game's. WARP on the game's bytes: tools\tw\warp_tests\pharaoh\fog_v54.
-constexpr std::array<uint32_t, 1> FOG_SHADERS = {0x598C59F3};
+// baked map t0): Fog Shadows' (OnFogShadowsDraw). Then the same pass at the other shadow settings (in no trace): fetch4, pcf
+// and software; baked shadows only and none; gather 4.1. Against the game's bytes: test/tw_pharaoh part 11.
+constexpr std::array<uint32_t, 4> FOG_SHADERS = {0x598C59F3, 0x3041D79C, 0x14F6BAC1, 0xE2BCC579};
 // Fog & Sky Smoothing: the legacy fog (dx11_battlefog main, dx11_legacybattlefog main_ms; in no trace), the only fog passes that read
 // the sky cube (shaders/legacyfog00 / 01, OnSkySmoothDraw).
 constexpr std::array<uint32_t, 2> SKY_SMOOTH_SHADERS = {0xD9F9A6C9, 0x51EC7FE0};
@@ -400,7 +400,7 @@ void BuildRuntimeData() {
       __ALL_CUSTOM_SHADERS,
   };
   // The fog's in-scattering stays the game's: our copy is bound only for Fog Shadows' draws (OnFogShadowsDraw).
-  custom_shaders.erase(FOG_SHADERS[0]);
+  for (const uint32_t hash : FOG_SHADERS) custom_shaders.erase(hash);
   // The legacy fog: ours only with Fog & Sky Smoothing on (OnSkySmoothDraw).
   for (const uint32_t hash : SKY_SMOOTH_SHADERS) custom_shaders.erase(hash);
   // So does the water's reflection apply: ours only where the rays left from the water or below 100%
@@ -1634,16 +1634,17 @@ float rays_skip_cascades_row = 0.f;
 // Rarer Objects in the Rays (Experimental, as Attila's): families drawn in no trace (SCENE_SHADERS' held_row).
 float rays_untraced_casters_row = 0.f;
 // Fog Shadows (FOG_SHADERS): in a draw where rt_scene's fog hook (InstallFogShadows, registered before this) bound this frame's
-// rays at t43, our copy (shaders/battlefog00: the march's gate false, the sun's light in the fog x the rays) draws in its place
+// rays at t43, our copy (shaders/battlefog00, 04, 05: no march through the shadow maps, the sun's light in the fog x the rays) draws in its place
 // and the game's shader is bound again after it (finalize); otherwise the game's own bytes.
 struct FogShadows {
   std::shared_mutex mutex;
   ID3D11Device* device = nullptr;  // ours' (compared only)
-  Microsoft::WRL::ComPtr<ID3D11PixelShader> ours;
+  std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, FOG_SHADERS.size()> ours;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;  // bound again after the draw
   bool logged = false;
 };
 FogShadows fog_shadows;
+// Its data: the FOG_SHADERS entry.
 constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -1658,15 +1659,20 @@ constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> reno
   const std::unique_lock lock(state.mutex);
   if (state.device != device.Get()) {
     state.device = device.Get();
-    if (FAILED(device->CreatePixelShader(__0x598C59F3.data(), __0x598C59F3.size(), nullptr, state.ours.ReleaseAndGetAddressOf()))) {
-      renodx::utils::log::e("[Total War] Fog Shadows: its shader could not be created, the game's draws.");
+    // E2BCC579 binds what 3041D79C does.
+    const std::array<std::span<const uint8_t>, FOG_SHADERS.size()> codes = {__0x598C59F3, __0x3041D79C, __0x14F6BAC1, __0x3041D79C};
+    for (size_t shader = 0; shader < codes.size(); ++shader) {
+      if (FAILED(device->CreatePixelShader(codes[shader].data(), codes[shader].size(), nullptr, state.ours[shader].ReleaseAndGetAddressOf()))) {
+        renodx::utils::log::e(std::format("[Total War] Fog Shadows: shader {:08X} could not be created, the game's draws.", FOG_SHADERS[shader]));
+      }
     }
   }
-  if (!state.ours) return {};
+  const size_t index = &command.template GetCallbackData<uint32_t>() - FOG_SHADERS.data();
+  if (!state.ours[index]) return {};
   native->PSGetShader(state.game_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
-  native->PSSetShader(state.ours.Get(), nullptr, 0);
+  native->PSSetShader(state.ours[index].Get(), nullptr, 0);
   if (!std::exchange(state.logged, true)) {
-    renodx::utils::log::i("[Total War] First run: Fog Shadows: the fog's in-scattering 598C59F3 drawn with the rays.");
+    renodx::utils::log::i(std::format("[Total War] First run: Fog Shadows: the fog's in-scattering {:08X} drawn with the rays.", FOG_SHADERS[index]));
   }
   return {.finalize_callback = [](Context& drawn, const void*) {
     auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
@@ -1680,13 +1686,13 @@ constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> reno
   }};
 };
 
-// The fog's in-scattering in its other builds (other shadow qualities, shader model 4.1, the low spec and new fog): the game's
-// own under Fog Shadows, said once in the log.
-constexpr std::array<uint32_t, 8> OTHER_FOG_SHADERS = {0x3041D79C, 0x14F6BAC1, 0xE2BCC579, 0xA405C54B, 0xFB05A88A, 0x7E7BE619, 0xC42BE764, 0xB9671779};
+// The fog's in-scattering in its other passes (without the transmittance, the low spec, the new fog): the game's own under Fog
+// Shadows, said once in the log.
+constexpr std::array<uint32_t, 5> OTHER_FOG_SHADERS = {0xA405C54B, 0xFB05A88A, 0x7E7BE619, 0xC42BE764, 0xB9671779};
 constexpr auto OnOtherFogDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   static std::atomic<bool> logged = false;
   if (rt_sliders.fog_shadows != 0.f && !logged.load(std::memory_order_relaxed) && !logged.exchange(true)) {
-    renodx::utils::log::w("[Total War] Fog Shadows: at these in-game shadow or fog settings the fog keeps the game's own shadows.");
+    renodx::utils::log::w("[Total War] Fog Shadows: at these in-game fog settings the fog keeps the game's own shadows.");
   }
   return {};
 };
@@ -1697,7 +1703,7 @@ void OnDestroyFogShadowsDevice(reshade::api::device* device) {
   auto& state = fog_shadows;
   const std::unique_lock lock(state.mutex);
   if (device != nullptr && state.device != reinterpret_cast<ID3D11Device*>(device->get_native())) return;
-  state.ours.Reset();
+  for (auto& shader : state.ours) shader.Reset();
   state.device = nullptr;
 }
 
@@ -3217,8 +3223,10 @@ bool AttachAddon() {
   // Fog Shadows: rt_scene's fog hook binds the rays, then ours swaps the fog's shader where they are bound (registration order).
   twattila::rt_scene::InstallFogShadows(FOG_SHADERS);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyFogShadowsDevice);
-  renodx::utils::command_action::Register(
-      OnFogShadowsDraw, {.shader_hash = FOG_SHADERS[0], .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t& hash : FOG_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnFogShadowsDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &hash);
+  }
   for (const uint32_t hash : OTHER_FOG_SHADERS) {
     renodx::utils::command_action::Register(
         OnOtherFogDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
