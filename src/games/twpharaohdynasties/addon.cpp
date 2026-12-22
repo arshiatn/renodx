@@ -2134,17 +2134,63 @@ constexpr std::array<twattila::rt_scene::PixelMask, 41> BUILDING_MASKS = {{
 // 1ACBD907's and 6A599241's alpha-tested materials (sorted): each discards where t_diffuse (t0; 0119F5B9 t1).w is below 0.5 at TEXCOORD1.xy
 // (the vertex's TEXCOORD0.xy, the VS's o2) without the game's MSAA, the helper's cut-out (LEAF_ALPHA_CUTOFF 0.5); captured with
 // that UV (rt_capture_rigid_default_cut_out, rt_capture_rigid_standard_cut_out). WARP on the game's bytes:
-// tools\tw\warp_tests\pharaoh\cut_out_v52, trees_v58.
-constexpr std::array<twattila::rt_scene::PixelMask, 9> CUT_OUT_MASKS = {{
+// tools\tw\warp_tests\pharaoh\cut_out_v52, trees_v58. 6A599241's with no such run are its other G-buffer builds with the
+// same test at the same UV (12-22, read from every build's bytes).
+constexpr std::array<twattila::rt_scene::PixelMask, 54> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x0119F5B9, .slot = 1},  // rigid_default_alpha_test
+    {.pixel_shader = 0x04732520},  // rigidwithdecalmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x0829A510},  // rigidwithdecaldirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x091728D4},  // rigidtileddirtmapmesh gbuffer_shroud
+    {.pixel_shader = 0x0942C7E2},  // rigidwithdecalbloodmesh gbuffer_alpha_test
+    {.pixel_shader = 0x0BA62108},  // rigidanisotropic gbuffer_shroud
+    {.pixel_shader = 0x155C3360},  // rigidanisotropic gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x1B0C7673},  // rigidwithdecalbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x2442336E},  // rigidwithdecaldirtbloodmesh gbuffer_shroud
     {.pixel_shader = 0x246D4945},  // rigid_default_alpha_colorise
+    {.pixel_shader = 0x2696891A},  // rigidstandardblood gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x29D4A4CD},  // rigidstandardfire gbuffer_shroud
+    {.pixel_shader = 0x2FA1F53D},  // rigidstandardfire gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x41BBD689},  // rigidwithdecaldirtburnmesh gbuffer_alpha_test
+    {.pixel_shader = 0x42BA1C8C},  // rigidwithdirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x4B9BDD76},  // fx__rigidstandard gbuffer_alpha_test (6A599241)
+    {.pixel_shader = 0x4D2B5934},  // rigidstandardblood gbuffer_alpha_test
+    {.pixel_shader = 0x4D3682D3},  // rigidtileddirtmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x55C6E321},  // rigidwithdirtbloodmesh gbuffer_alpha_test
+    {.pixel_shader = 0x577E80C7},  // rigidwithdecaldirtbloodmesh gbuffer_alpha_test
+    {.pixel_shader = 0x5EC82E75},  // rigidwithdirtmesh gbuffer_shroud
+    {.pixel_shader = 0x6740EFAC},  // rigidambientmapmesh gbuffer_shroud
+    {.pixel_shader = 0x68F852F5},  // rigidtileddirtmapfiremesh gbuffer_shroud
+    {.pixel_shader = 0x6CC683AD},  // rigidwithdirtburnmesh gbuffer_alpha_test
+    {.pixel_shader = 0x6DA4277B},  // rigidtileddirtmapmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x7238B4DF},  // rigidanisotropic gbuffer_alpha_test
     {.pixel_shader = 0x7550C192},  // rigidambientmapmesh gbuffer_alpha_test (6A599241)
+    {.pixel_shader = 0x76168222},  // rigidwithdecalmesh gbuffer_shroud
+    {.pixel_shader = 0x77F9C565},  // rigidwithdirtburnmesh gbuffer_shroud
+    {.pixel_shader = 0x7E3A21B9},  // rigidstandardblood gbuffer_shroud
+    {.pixel_shader = 0x80E0B75B},  // rigidstandardfire gbuffer_alpha_test
     {.pixel_shader = 0x81931C18},  // rigidstandard gbuffer_alpha_test_shroud_fizzle_oblique_tris (6A599241)
+    {.pixel_shader = 0x81AFE1FE},  // rigidwithdirtbloodmesh gbuffer_shroud
+    {.pixel_shader = 0x8398B6E0},  // rigidwithdecaldirtmesh gbuffer_alpha_test
+    {.pixel_shader = 0x900A1A15},  // rigidwithdecalmesh gbuffer_alpha_test
+    {.pixel_shader = 0x910E8B96},  // rigidwithdecaldirtmesh gbuffer_shroud
+    {.pixel_shader = 0x9CE6CBE7},  // rigidwithdirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xA575D79C},  // rigidtileddirtmapmesh gbuffer_alpha_test
+    {.pixel_shader = 0xA76DDB7B},  // rigidambientmapfiremesh gbuffer_shroud
     {.pixel_shader = 0xAC279A1B},  // phar_rigid_default_alpha
+    {.pixel_shader = 0xAD6906C9},  // rigidwithdecalbloodmesh gbuffer_shroud
+    {.pixel_shader = 0xB0672873},  // rigidambientmapfiremesh gbuffer_alpha_test
     {.pixel_shader = 0xB50D4F41},  // phar_rigid_default_alpha_colorize
+    {.pixel_shader = 0xB5A92FE7},  // rigidwithdirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xB87E0393},  // rigid_default_alpha
     {.pixel_shader = 0xBD6C63DE},  // rigidstandard gbuffer_shroud (6A599241)
+    {.pixel_shader = 0xBEAC97BD},  // rigidwithdirtmesh gbuffer_alpha_test
+    {.pixel_shader = 0xC26B34EF},  // rigidwithdecaldirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xCF652010},  // rigidwithdecaldirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xE00D0893},  // rigidstandard gbuffer_unlit
+    {.pixel_shader = 0xE1A35F4C},  // rigidambientmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xE36E9B2F},  // rigidambientmapmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xEA3EB3AB},  // rigidwithdecaldirtburnmesh gbuffer_shroud
+    {.pixel_shader = 0xECBE3D68},  // rigidtileddirtmapfiremesh gbuffer_alpha_test
 }};
 
 // Light Bounce (twattila/light_bounce.hpp): directionallight.hlsl's sun light draws (standard and skin lighting

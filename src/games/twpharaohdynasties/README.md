@@ -17,6 +17,8 @@
 - Fixed: **Smoke Shadows** at every shadow, effects and MSAA setting.
 - Fixed: **walls and buildings missing from the rays**: 15 more materials (about 390 models: city walls, terraces,
   ground around buildings) block the ray-traced light and shadows.
+- Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every
+  dirt, blood, fire and fog-of-war variant (they were solid there).
 - Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
   exposure every time on NVIDIA cards.
 - Changed: **Filmgrain** starts at 1, the game's own grain (a saved value is cleared once).
