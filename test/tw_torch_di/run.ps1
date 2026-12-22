@@ -89,7 +89,7 @@ $lightMutants = @(
      Anchor = 'bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {'
      Edit = 'bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) { return RtLocalLightTraced(render_pixel, light.xyz, visibility);' },
   @{ Name = 'word'; What = 'M51 no rule for a DI pixel'
-     Anchor = 'if (rt_light_count.w == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;'; Edit = '' },
+     Anchor = 'if (words == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;'; Edit = '' },
   @{ Name = 'reach'; What = 'M52 the reach not compared'
      Anchor = ' && abs(listed.w - light.w) <= RT_LIGHT_MATCH_REACH * max(listed.w, light.w)'; Edit = '' },
   @{ Name = 'steady'; What = 'M53 no tolerance for a flickering reach'
@@ -97,7 +97,7 @@ $lightMutants = @(
   @{ Name = 'strict'; What = 'M54 no shadow for the unlisted one outside DI pixels'
      Anchor = 'own = placed;'; Edit = 'return false;' },
   @{ Name = 'ratio'; What = 'M55 the word 0 of a shadow ratio taken for a DI pixel'
-     Anchor = 'if (rt_light_count.w == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;'; Edit = 'if (pixel_word == 0u) return false;' },
+     Anchor = 'if (words == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;'; Edit = 'if (pixel_word == 0u) return false;' },
   @{ Name = 'ssao'; What = 'M56 the SSAO kept in a frame that asked DI'
      Anchor = 'return ((rt_light_count.w & RT_LIGHT_WORDS_DI) != 0u) ? 1.f : ssao;'; Edit = 'return ssao;' }
 )

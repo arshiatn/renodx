@@ -1,0 +1,70 @@
+# The torches that left the view (tests.cpp, kept_lights.hpp, R-2521): known answers, a made-up town, a battle's light log,
+# and copies of the header with one fault each, which must fail. Processor only, amd64.
+# -Out: the test program's folder. -Log: the folder with the run's renodx_light_records files ('' = Constantinople's of
+# 12-18; 'none' = without the battle).
+param([string]$Out = '', [string]$Log = '')
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
+if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_kept_lights' }
+if ($Log -eq '') { $Log = Join-Path $tools 'testbin\attila64_1124\ab_runs\20261218_033553_AB\1_B64P-lb18eidctb' }
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+Set-Location -LiteralPath $Out
+$source = Join-Path $repairRoot 'src\games\twattila'
+
+# Compiles tests.cpp against the header in $Folder; returns the exe's exit code (its output in $Folder\last_run.txt).
+function Invoke-KeptLightsTest([string]$Folder, [string[]]$Battle) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /DNOMINMAX "/I$Folder" (Join-Path $PSScriptRoot 'tests.cpp') "/Fo$Folder\tests.obj" "/Fe:$Folder\kept_lights.exe" | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "kept lights test compile failed ($Folder)" }
+  & "$Folder\kept_lights.exe" @Battle | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
+  return $LASTEXITCODE
+}
+
+$header = [IO.File]::ReadAllText((Join-Path $source 'kept_lights.hpp')).Replace("`r`n", "`n")
+$header = $header.Replace('#include "./', '#include "' + ($source -replace '\\', '/') + '/')
+$battle = @()
+if ($Log -ne 'none') { $battle = @((Join-Path $PSScriptRoot 'cameras.txt'), $Log) }
+$good = Join-Path $Out 'good'
+New-Item -ItemType Directory -Force -Path $good | Out-Null
+[IO.File]::WriteAllText("$good\kept_lights.hpp", $header)
+$code = Invoke-KeptLightsTest $good $battle
+Get-Content -LiteralPath "$good\last_run.txt"
+if ($code -ne 0) { throw 'kept lights test failed' }
+
+# One fault each: name, text (must be there exactly once), replacement.
+$faults = @(
+  @('none_kept', 'if (stands && outside(light)) kept_.push_back', 'if (stands && outside(light) && light[3] < 0.f) kept_.push_back'),
+  @('kept_in_view_stays', ' || !outside(kept_[index].light.light)) continue;', ') continue;'),
+  @('middle_not_sphere', 'EDGE_SLACK * depth - light[3]', 'EDGE_SLACK * depth'),
+  @('no_slack', 'EDGE_SLACK = 0.002f', 'EDGE_SLACK = 0.f'),
+  @('slack_too_wide', 'EDGE_SLACK = 0.002f', 'EDGE_SLACK = 0.02f'),
+  @('kept_for_ever', 'kept_[index].seen + KEPT_FRAMES <= frame', 'frame == 0'),
+  @('a_frame_too_long', 'kept_[index].seen + KEPT_FRAMES <= frame', 'kept_[index].seen + KEPT_FRAMES < frame'),
+  @('no_clear_at_a_cut', "      drawn_.clear();`n      steady_.clear();`n      kept_.clear();`n", ''),
+  @('place_alone', ' || by.second > RT_LIGHT_MATCH_REACH * std::max(kept[3], light[3])', ''),
+  @('one_place_one_light', '            && std::abs(light[3] - drawn[now].light[3]) <= RT_LIGHT_MATCH_REACH * std::max(light[3], drawn[now].light[3])) {', '            && true) {'),
+  @('exact_reach_only', 'by.second > RT_LIGHT_MATCH_REACH * std::max(kept[3], light[3])', 'by.second > 0.f'),
+  @('never_back', '        returned_[nearest] = 1;', '        returned_[nearest] = 0;'),
+  @('two_for_one', 'returned_[index] != 0 || by.first', 'by.first'),
+  @('carried_kept', 'const bool stands = steady_[before] >= MOVED_FRAMES;', 'const bool stands = steady_.size() > before;'),
+  @('stands_too_soon', 'MOVED_FRAMES = 10', 'MOVED_FRAMES = 9'),
+  @('stands_too_late', 'MOVED_FRAMES = 10', 'MOVED_FRAMES = 11'),
+  @('edge_taken_for_a_move', 'if (!stands || !outside(light)) {', 'if (planes.size() == 6) {'),
+  @('newest_go_first', 'std::ranges::greater{}', 'std::ranges::less{}'),
+  @('no_room_check', 'kept_.resize(room);', 'kept_.reserve(room);'),
+  @('left_side_missing', 'plane[part] = (axis == 2) ? along : (w + along);', 'plane[part] = (axis == 2) ? along : (w + w);')
+)
+$missed = @()
+foreach ($fault in $faults) {
+  if ($header.Split(@($fault[1]), [StringSplitOptions]::None).Count -ne 2) { throw "fault $($fault[0]): its text is not there exactly once" }
+  $folder = Join-Path $Out $fault[0]
+  New-Item -ItemType Directory -Force -Path $folder | Out-Null
+  [IO.File]::WriteAllText("$folder\kept_lights.hpp", $header.Replace($fault[1], $fault[2]))
+  $code = Invoke-KeptLightsTest $folder @()
+  $caught = @(Get-Content -LiteralPath "$folder\last_run.txt" | Where-Object { $_ -like 'FAIL *' })
+  "fault $($fault[0]): $(if ($code -eq 1 -and $caught.Count -gt 0) { "caught by $($caught.Count) case(s), first: $($caught[0].Substring(6))" } else { $missed += $fault[0]; "NOT CAUGHT (exit $code)" })"
+}
+if ($missed.Count -gt 0) { throw "faults not caught: $($missed -join ', ')" }
+'Kept lights test passed; every fault caught.'
