@@ -1,17 +1,19 @@
 # R-960 (O-DI6) sign sweep (sign_sweep.cpp): TwPointLight + Luminance, as DiTarget evaluates it, over the G-buffer byte
-# range and the light geometry on D3D12 WARP (CPU, no GPU lock). amd64. -Bin: the folder of dxcompiler.dll and dxil.dll
+# range and the light geometry on D3D12, on the graphics card (tw_run_on_card.ps1's shared ticket;
+# -NoLock: the caller holds it). amd64. -Bin: the folder of dxcompiler.dll and dxil.dll
 # (the repository's bin; a worktree without one: the main checkout's). Builds with clang-cl into
-# tools\tw\testbin\tw_point_light, logs to sign_sweep_last.txt there (UTF-8, line by line); exit 0 only when every gate
+# tools\tw\testbin\tw_point_light (or -OutDir), logs to sign_sweep_last.txt there (UTF-8); exit 0 only when every gate
 # passes and every control fails.
-param([string]$Bin = '')
+param([string]$Bin = '', [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if (-not (Test-Path -LiteralPath (Join-Path $Bin 'dxcompiler.dll'))) { throw "no dxcompiler.dll in $Bin (pass -Bin)" }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_point_light'
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_point_light' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot `
@@ -19,5 +21,5 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'sign sweep compile failed' }
 $lastRun = Join-Path $testBuild 'sign_sweep_last.txt'
 Remove-Item -LiteralPath $lastRun -ErrorAction SilentlyContinue
-& (Join-Path $testBuild 'sign_sweep.exe') $repairRoot $Bin | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
+Invoke-OnCard (Join-Path $testBuild 'sign_sweep.exe') @($repairRoot, $Bin) -NoLock:$NoLock | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
 if ($LASTEXITCODE -ne 0) { throw 'sign sweep failed' }
