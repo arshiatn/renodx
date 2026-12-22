@@ -39,6 +39,7 @@
 #include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -167,9 +168,9 @@ float ambient_occlusion = 1.f;
 // rows, hdr_only.hpp): 0 the game's, 1 GT-VBAO; its radius and thickness (metres), strength (an exponent), 2^directions
 // and 8 x 2^quality samples.
 float ao_method = 0.f;
-float ao_radius = 1.5f;
+float ao_radius = talesofarise::post_filters::AO_RADIUS_DEFAULT;
 float ao_strength = 1.f;
-float ao_thickness = 0.1f;
+float ao_thickness = talesofarise::post_filters::AO_THICKNESS_DEFAULT;
 float ao_directions = 1.f;
 float ao_quality = 1.f;
 float ao_auto_thickness = 1.f;
@@ -191,6 +192,7 @@ float live_scale_row = 1.f;
 float camera_jitter_row = 1.f;
 float replace_taa_row = 1.f;
 float spark_fix_row = 1.f;
+float landscape_bias_row = 0.f;
 float game_sharpening_row = 0.f;
 float character_shadows_row = 1.f;
 float path_samples_row = 1.f;
@@ -1844,6 +1846,81 @@ void CaptureDepthDraw(Command& command, const void*) {
   }
 }
 
+// Landscape Texture LOD Bias (Experimental, off: ATN 12-04): the landscape's base passes take their ground layers with Sample
+// and not with the View's MaterialTextureMipBias, the only material shaders of the dumps that do, so the bias misses them
+// (src: DLSS programming guide 3.5 asks for it on every texture). Their wrapping samplers (tiled layers; a lookup that clamps
+// keeps its own) are bound as clones with the View's bias for the draw, then the game's again: it skips binding what a slot holds.
+constexpr std::array<uint32_t, 34> LANDSCAPE_SHADERS = {
+    0x073BFA28u, 0x0C256830u, 0x14FD8444u, 0x227FB717u, 0x2A0F716Du, 0x2C5AE36Cu, 0x4E5B4496u, 0x4EDB63D4u, 0x5622CA9Eu,
+    0x5C2C7A5Cu, 0x69F5D0BEu, 0x724C877Cu, 0x7A42E140u, 0x810363F0u, 0x847080B1u, 0x8F4ECD11u, 0x8F9F8BB2u, 0x9F7C51DBu,
+    0xA112679Fu, 0xB447505Au, 0xB55875B8u, 0xB7FF9B1Au, 0xB84E01B3u, 0xBAC55BDDu, 0xBEEE0AE6u, 0xC7435D7Au, 0xD695B4AAu,
+    0xD885ED90u, 0xDA6190E7u, 0xDB0C497Bu, 0xE0CC2873u, 0xE930F144u, 0xFD522D60u, 0xFF7C351Au,
+};
+constexpr UINT LANDSCAPE_SAMPLERS = 11;
+std::atomic<float> landscape_lod_bias = 0.f;  // 0: none
+struct LandscapeSampler {
+  ComPtr<ID3D11SamplerState> game;  // kept, so its address stays its own
+  ComPtr<ID3D11SamplerState> clone;
+};
+struct {
+  std::shared_mutex mutex;
+  std::unordered_map<ID3D11SamplerState*, LandscapeSampler> samplers;
+  float bias = 0.f;  // the clones'
+} landscape_clones;
+// The draw's own samplers, from before it to after it.
+thread_local std::array<ComPtr<ID3D11SamplerState>, LANDSCAPE_SAMPLERS> landscape_game_samplers;
+
+template <DrawCommand Command>
+void RestoreLandscapeSamplers(Command& command, const void*) {
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+  if (context == nullptr) return;
+  std::array<ID3D11SamplerState*, LANDSCAPE_SAMPLERS> samplers = {};
+  std::ranges::transform(landscape_game_samplers, samplers.begin(), &ComPtr<ID3D11SamplerState>::Get);
+  context->PSSetSamplers(0, LANDSCAPE_SAMPLERS, samplers.data());
+  landscape_game_samplers = {};
+}
+
+constexpr auto OnLandscapeDraw = []<DrawCommand Command>(Command& command) -> renodx::utils::command_action::CallbackResult<Command> {
+  const float bias = landscape_lod_bias.load();
+  if (bias == 0.f) return {};
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+  if (context == nullptr) return {};
+  std::array<ID3D11SamplerState*, LANDSCAPE_SAMPLERS> samplers = {};
+  context->PSGetSamplers(0, LANDSCAPE_SAMPLERS, samplers.data());
+  for (UINT slot = 0; slot < LANDSCAPE_SAMPLERS; ++slot) landscape_game_samplers[slot].Attach(samplers[slot]);
+  {
+    const std::unique_lock lock(landscape_clones.mutex);
+    if (landscape_clones.bias != bias) {
+      landscape_clones.samplers.clear();
+      landscape_clones.bias = bias;
+    }
+    for (UINT slot = 0; slot < LANDSCAPE_SAMPLERS; ++slot) {
+      if (samplers[slot] == nullptr) continue;
+      auto& known = landscape_clones.samplers[samplers[slot]];
+      if (!known.game) {
+        known.game = landscape_game_samplers[slot];
+        D3D11_SAMPLER_DESC desc = {};
+        known.game->GetDesc(&desc);
+        if (desc.AddressU == D3D11_TEXTURE_ADDRESS_WRAP && !D3D11_DECODE_IS_COMPARISON_FILTER(desc.Filter)) {
+          desc.MipLODBias = std::clamp(desc.MipLODBias + bias, D3D11_MIP_LOD_BIAS_MIN, D3D11_MIP_LOD_BIAS_MAX);
+          ComPtr<ID3D11Device> device;
+          context->GetDevice(device.GetAddressOf());
+          if (FAILED(device->CreateSamplerState(&desc, known.clone.GetAddressOf()))) {
+            renodx::utils::log::w("[Tales DLSS] Landscape Texture LOD Bias: no biased sampler; the game's stays.");
+          }
+        }
+      }
+      if (known.clone) {
+        samplers[slot] = known.clone.Get();
+      }
+    }
+  }
+  context->PSSetSamplers(0, LANDSCAPE_SAMPLERS, samplers.data());
+  return {.post_callback = RestoreLandscapeSamplers<Command>};
+};
+
 constexpr auto OnDepthPrepass = []<DrawCommand Command>(Command&) -> renodx::utils::command_action::CallbackResult<Command> {
   if (!talesofarise::rt_shadows::Active()) return {};
   return {.post_callback = CaptureDepthDraw<Command>};
@@ -2257,6 +2334,10 @@ void OnDestroyDevice(reshade::api::device* device) {
     gbuffer.textures = {};
     gbuffer.srvs = {};
     gbuffer.frame = UINT64_MAX;
+  }
+  {
+    const std::unique_lock lock(landscape_clones.mutex);
+    landscape_clones.samplers.clear();
   }
   bool matching;
   {
@@ -2745,6 +2826,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     mip_bias.bias = std::log2(std::min(static_cast<float>(render_size[0]) / static_cast<float>(width), static_cast<float>(render_size[1]) / static_cast<float>(height)))
                     - (upscaler_runs ? static_cast<float>(xess ? std::max(texture_lod_bias - 2, 0) : (texture_lod_bias - 1)) : 0.f);
   }
+  landscape_lod_bias.store((landscape_bias_row != 0.f) ? mip_bias.bias : 0.f);
   if (mip_bias.width != applied_mip_bias.width || mip_bias.height != applied_mip_bias.height || mip_bias.bias != applied_mip_bias.bias) {
     talesofarise::dlss::constants::SetViewMipBias(mip_bias);
     applied_mip_bias = mip_bias;
@@ -2983,7 +3065,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .gi_tooltip_end = "\nGT-VBGI takes the place of the game's own Global Illumination.",
     .effects_at_output_tooltip = "While the upscaler renders below 100%, fog, light shafts, reflections, clouds, effects, skin and shadows\n"
                                  "keep their 100% detail. Looks better, can cost some performance.",
-    .dlss_preset_tooltip = "NVIDIA's models: K the first transformer, M the second (default), L the sharpest and heaviest (small fast\n"
+    .dlss_preset_tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest and heaviest (default; small fast\n"
                            "particles can smear). A preset forced in the NVIDIA app or NVIDIA Profile Inspector overrides this one.",
     .reflections_tooltip = "Real reflections on wet, polished and smooth surfaces. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original, faked from the screen. DXR: from rays, also what is off screen. Needs an\n"
@@ -3228,6 +3310,17 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
           .tooltip = "The game's sparks and embers have no motion, so DLSS can leave trails behind them (most of all preset L).\n"
                      "On: sparks get their own motion (DLSS keeps them sharp); where one was and for other effects, DLSS shows\n"
                      "the current frame.",
+          .is_visible = upscaling,
+      },
+      new Setting{
+          .key = "LandscapeTextureLodBias",
+          .binding = &landscape_bias_row,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Landscape Texture LOD Bias (Experimental)",
+          .section = TOOLS_SECTION,
+          .tooltip = "Texture LOD Bias also on the landscape's ground textures, which the game leaves out: sharper ground under\n"
+                     "DLSS, FSR and XeSS. Can shimmer.",
           .is_visible = upscaling,
       },
       new Setting{
@@ -3637,6 +3730,12 @@ inline bool Install(HMODULE module) {
                                                               .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
                                                           });
   }
+  for (const uint32_t shader_hash : LANDSCAPE_SHADERS) {
+    renodx::utils::command_action::Register(OnLandscapeDraw, {
+                                                                 .shader_hash = shader_hash,
+                                                                 .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
+                                                             });
+  }
   for (const auto& depth_shader : talesofarise::rt_shadows::DEPTH_SHADERS) {
     renodx::utils::command_action::Register(OnDepthPrepass, {
                                                                 .shader_hash = depth_shader.hash,
@@ -3702,6 +3801,7 @@ inline void Uninstall() {
     renodx::utils::command_action::Unregister(OnTranslucencyComposite);
     renodx::utils::command_action::Unregister(OnSpriteDraw);
     renodx::utils::command_action::Unregister(OnLightingDraw);
+    renodx::utils::command_action::Unregister(OnLandscapeDraw);
     renodx::utils::command_action::Unregister(OnDepthPrepass);
     renodx::utils::command_action::Unregister(OnSunShadowMask);
     renodx::utils::command_action::Unregister(OnGameAo);

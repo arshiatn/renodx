@@ -48,7 +48,7 @@ cbuffer cb0 : register(b0)
 // 3Dmigoto declarations
 #define cmp -
 
-// Smooth Sun Shadows. Bandai filters the sun's single 8192 shadow map with Unreal's 5 x 5 PCF: 9 Gathers (6 x 6
+// Smooth Sun Shadows [OURS: a look choice of ATN's with no SDK form; it departs from Unreal's 5 x 5 PCF]. Bandai filters the sun's single 8192 shadow map with Unreal's 5 x 5 PCF: 9 Gathers (6 x 6
 // texels), each compared softly (saturate((depth - receiver) * cb0[0].z + 1)) and summed with box weights (1 inside,
 // fading to 0 over the outer texel). A box follows the texel grid: when the sun shadow distance spreads the map over
 // more ground (the DLSS addon's Sun shadow distance above the game's; SI.sun_shadow_distance is the ratio), texels grow
@@ -297,7 +297,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
         r0.x = r3.w + r0.x;
         r2.w = 0.0399999991 * r0.x;
       }
-      // Thin Sun Shadow Edges: either filter's edge is about 3 texels wide, so it widens with the sun shadow distance
+      // Thin Sun Shadow Edges [OURS: as Smooth Sun Shadows]: either filter's edge is about 3 texels wide, so it widens with the sun shadow distance
       // (ATN: a wide halo at 4 x and 8192). A contrast around half shadow narrows it by the distance ratio (at 1: the
       // game's width on the ground); where the edge lies still comes from the smooth filter (no stairs, little flicker).
       if (!rays_only && SI.sun_shadow_edge > 0.f && SI.sun_shadow_distance > 1.f) {

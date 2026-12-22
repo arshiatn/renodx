@@ -15,6 +15,7 @@
 
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
+#include "../talesofarise_dlss/post_filters.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 
@@ -98,7 +99,7 @@ inline std::vector<renodx::utils::settings::Setting*> AmbientOcclusionRows(const
       new Setting{
           .key = "ssao_radius",
           .binding = b.radius,
-          .default_value = 1.5f,
+          .default_value = talesofarise::post_filters::AO_RADIUS_DEFAULT,
           .label = "Radius",
           .section = "Ambient Occlusion",
           .tooltip = "How far around a point other surfaces shade it (metres).",
@@ -120,7 +121,7 @@ inline std::vector<renodx::utils::settings::Setting*> AmbientOcclusionRows(const
       new Setting{
           .key = "ssao_thickness",
           .binding = b.thickness,
-          .default_value = 0.1f,
+          .default_value = talesofarise::post_filters::AO_THICKNESS_DEFAULT,
           .label = "Thickness",
           .section = "Ambient Occlusion",
           .tooltip = "How thick things are taken to be: thicker shades more behind them.",

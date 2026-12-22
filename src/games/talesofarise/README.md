@@ -30,10 +30,15 @@ holds what the bridge is asked for, shared with Expeditions: Rome), as in the To
 (`ngx_backend.hpp`, `rr_d3d12.hpp`) and Streamline frame generation are gone (no NVIDIA DLL in the add-on, no
 `nvsdk_ngx` link; `talesofarise` left the root CMake NGX block). The input preparation (`0x7A1E0D01`) writes the helper's
 colour, motion and depth (1 - UE's reversed depth: the helper's runs forward); Ray Reconstruction's guides (`0x7A1E0D31`)
-go into the bridge's textures; FSR and XeSS get the forward projection. The ray tracing stays in-process for now (its own
-D3D12 device, `talesofarise_dlss/rt_shadows.hpp`, its outputs at the lighting pass's t41-t44): its port to the helper's
-`twattila/rt_scene.hpp` (as Expeditions' `ray_tracing.hpp`) is still open. Without the helper (the HDR-only download)
+go into the bridge's textures; FSR and XeSS get the forward projection. The ray tracing runs in-process by default (its own
+D3D12 device, `talesofarise_dlss/rt_shadows.hpp`, its outputs at the lighting pass's t41-t44); Ray Tracing in the Helper
+(Experimental, off; `ray_tracing.hpp`) traces the same effects in the helper by the official methods. Without the helper (the HDR-only download)
 Anti-Aliasing stays at the game's TAA and the rows show the full-download note.
+
+Fixes 2026-12-22 (built only, not run in game): the DLSS and ray tracing part's are in `README_DLSS.md`. Here: window and
+render sizes that are no multiple of 4 keep HDR; Hue Clip Emulation no longer turns blue skies past the game's own SDR hue
+(at the default 70 bright skies change a little: check one against SDR); PsychoV31's Exposure also works without its LUT;
+Sun Haze at 0 leaves no black pixels; Video AutoHDR's default is 0.2.
 
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing
 in the Helper too) now uses RTXDI's Basic bias correction; its row stays hidden. About 0.2 ms heavier. The denoiser is

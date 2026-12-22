@@ -9,6 +9,8 @@
 // Characters cast sun shadows on the world, not on themselves (the game's shadow maps shade them; rays on their folds
 // and faces streak): a ray from the camera finds whether a pixel is a character's.
 // Noise moves every frame, which the accumulation, DLSS and Ray Reconstruction settle.
+// [OURS] The bounce light's plain running average. Official: NRD REBLUR / RELAX, or Ray Reconstruction alone when it is on.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #include "./rt_cache.hlsli"
 #include "./rt_scene.hlsli"
 

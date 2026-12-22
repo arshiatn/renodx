@@ -602,8 +602,12 @@ float4 GenerateHDRLut(float3 untonemapped_ap1)
       float3 untonemapped_bt709 = renodx::color::bt709::from::AP1(untonemapped_ap1);
       [branch]
       if (SI.hue_clip > 0.f) {
+        // HueTransfer moves a sky colour (blue the largest, red the smallest magnitude) twice as far: half the strength at
+        // most, so the sky stops at the game's own SDR hue (as Expeditions: Rome's lutbuilder.hlsli).
+        const float3 magnitude = abs(untonemapped_bt709);
+        const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;
         untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(untonemapped_bt709, saturate(ToneCurve(untonemapped_ap1)),
-                                                                   SI.hue_clip);
+                                                                   sky ? min(SI.hue_clip, 0.5f) : SI.hue_clip);
       }
       tonemapped = ApplyPsychoV35(untonemapped_bt709, peak, TOA_SDR_OUTPUT, GameMidGray());
       gamut_compression = SI.v35_gamut_compression;

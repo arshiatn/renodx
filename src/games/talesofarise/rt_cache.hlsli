@@ -10,6 +10,10 @@
 // colour against the sun's visibility x N.L (0x7A1E0D1D adds the sums, 0x7A1E0D16 solves the line once a frame and
 // keeps it smoothed): its intercept is the light a surface gets in shade (sky, ambient, bounces), its slope what the
 // sun adds. World units: UE's centimetres.
+//
+// [OURS] The cache fed from the screen. Official: SHaRC. [OURS] The learned lighting, as Bandai's hand-tuned lighting has no light
+// list to shade unseen hits from. Official: RTXPT's material shading with next event estimation at each bounce.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #ifndef SRC_GAMES_TALESOFARISE_DLSS_RT_CACHE_HLSLI_
 #define SRC_GAMES_TALESOFARISE_DLSS_RT_CACHE_HLSLI_
 

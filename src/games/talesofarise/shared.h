@@ -131,7 +131,7 @@ cbuffer shader_injection : register(b13) {
 // something far in front (a character before a bush) adds almost nothing, as if open, so a ring around every
 // character and object lost its occlusion (the bright halo, stock game; ATN's Halo test: the AO 20-35% brighter within
 // ~50 pixels of the character at 4K). AO Halo Fix: samples more than `limit` in front of the pixel (twice the AO's
-// reach at that depth, at least 5% of the depth + 10 cm; v34: 10% + 20 cm left a thin halo where the character stands
+// reach at that depth, at least 5% of the depth + 10 cm [OURS: a look choice of ATN's on the game's own AO, no SDK form]; v34: 10% + 20 cm left a thin halo where the character stands
 // close to the bush) stand for what they hide: AoHaloTerm sets them aside, AoHaloSum adds back the larger of their
 // own occlusion and the visible samples' average for each (as if the hidden part looked like the visible rest). The
 // average alone (v34-v37) also lightened crevices under overhangs, whose samples on the overhang really shade them
