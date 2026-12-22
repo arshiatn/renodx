@@ -6,10 +6,8 @@
 // An upscaler's inputs from Warhammer III's TAA pass (taa_dlss.hpp): this frame's colour (jittered; nothing below 0: FSR's
 // and XeSS's histories keep what they can't blend), its depth (the G-buffer depth's x) and its velocity (clip-space now -
 // before) as motion in pixels to where each pixel was last frame (x right, y down: the TAA's own reprojection), at the
-// render size (the colour's). NVIDIA's L, M and Ray Reconstruction flatten what lies some 6 decades under the frame's
-// brightest: they get the colour's square root (dlss_output squares it) [OURS: DLSS L, M and Ray Reconstruction flatten dark tones (ATN's
-// debug11 / debug28; Preset L always uses its own exposure, DLSS PG 310.9.16 3.9, and RR reads none), where NVIDIA's form is linear
-// HDR colour (3.1.2)].
+// render size (the colour's). The light as it is for every upscaler, NVIDIA's form before a tone mapper (DLSS Programming Guide
+// 310.9.16 3.1.2); g_square_root (DLSS Square Root, off): its square root for presets L and M (dlss_output squares it).
 Texture2D<float4> t_depth : register(t0);
 Texture2D<float4> t_velocity : register(t1);
 Texture2D<float4> t_color : register(t2);

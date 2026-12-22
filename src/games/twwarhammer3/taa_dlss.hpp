@@ -41,6 +41,7 @@
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/reflex.hpp"
 #include "../twattila/texture_lod_bias.hpp"
+#include "../twattila/upscaler_feed.hpp"
 
 // DLSS, FSR or XeSS in place of the game's TAA (it has no working DLSS of its own: preferences gfx_dlss never creates one):
 // after its TAA resolve (cs 0x1ADBFF18 TAA / 0x6A8FC282 TAA High: t0 the G-buffer depth in x, t2 the velocity, t4 this
@@ -59,6 +60,8 @@ namespace twwarhammer3::taa_dlss {
 using Microsoft::WRL::ComPtr;
 
 static float particle_smear_row = 0.f;
+// DLSS Square Root (Experimental), at 100% (before the tone mapper): the colour's square root into presets L and M.
+static float dlss_square_root_row = 0.f;
 // Ray Reconstruction's optional inputs, each a row of its own. Below 100% the picture reaches the upscaler after the tone mapper, in
 // another space than any copy taken before: the two particle rows go through rr_extra_scaled there, the depth of field's guide
 // stays at 100%. The guide is on by default: the game's depth of field runs before its TAA, so Ray Reconstruction gets a blurred picture
@@ -366,10 +369,15 @@ inline bool Reconstructs() {
   return state.settings.ray_reconstruction && state.guides_frame == state.frame && twattila::dlaa_bridge::bridge.guides;
 }
 
-// NVSDK_NGX_DLSS_Hint_Render_Preset L, M and Ray Reconstruction take the colour's square root; K, FSR and XeSS the light as it is.
-inline bool SquareRootInput(bool reconstruct) {
-  return state.settings.method == twattila::anti_aliasing::Method::DLAA
-         && (reconstruct || state.settings.dlaa_preset == 12u || state.settings.dlaa_preset == 13u);
+// The colour's square root for the upscaler (the shared rule, upscaler_feed.hpp SquareRootFeed). At 100% it runs before the tone
+// mapper: the light as it is for every preset and Ray Reconstruction [NV: DLSS Programming Guide 310.9.16 3.1.2], L's and M's root
+// only with DLSS Square Root on. `after_tone_map` (below 100%): the root for L, M and Ray Reconstruction.
+inline bool SquareRootInput(bool after_tone_map, bool reconstruct, float render_scale) {
+  const bool root_stage = after_tone_map || (dlss_square_root_row != 0.f && !reconstruct);
+  return twattila::upscaler_feed::SquareRootFeed(
+      (root_stage ? twattila::upscaler_feed::ColorStage::TONE_MAPPED : twattila::upscaler_feed::ColorStage::SCENE_LINEAR),
+      twattila::upscaler_feed::NamedPreset(state.settings.dlaa_preset, render_scale), reconstruct,
+      state.settings.method == twattila::anti_aliasing::Method::DLAA, true);
 }
 
 // The inputs written (their top-left `width` x `height`) through the upscaler (state.mutex held, the addon's context state), the
@@ -675,7 +683,7 @@ inline void Resolve(ID3D11DeviceContext* native) {
   {
     talesofarise::dlss::ContextStateScope scope(context1.Get(), state.objects.private_state.Get());
     const bool reconstruct = Reconstructs();
-    const std::array<float, 4> shader_settings = {(!scaled && SquareRootInput(reconstruct)) ? 1.f : 0.f, 0.f, static_cast<float>(render_width), static_cast<float>(render_height)};
+    const std::array<float, 4> shader_settings = {(!scaled && SquareRootInput(false, reconstruct, 1.f)) ? 1.f : 0.f, 0.f, static_cast<float>(render_width), static_cast<float>(render_height)};
     context1->UpdateSubresource(state.objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
     if (!scaled) twattila::dlaa_bridge::bridge.color_square_root = shader_settings[0] != 0.f;
     // t1 and t6: the particles' zeroth moment, this frame's and last (the game's TAA reads them too).
@@ -709,7 +717,7 @@ inline void Resolve(ID3D11DeviceContext* native) {
         context1->CSSetShader(state.objects.rr_extra_inputs.Get(), nullptr, 0);
         context1->CSSetShaderResources(0, static_cast<UINT>(extra_sources.size()), extra_sources.data());
         context1->CSSetUnorderedAccessViews(0, static_cast<UINT>(extra_destinations.size()), extra_destinations.data(), nullptr);
-        // The colour's square-root flag: the colour before is encoded as the colour (Ray Reconstruction's square root, FSR's light).
+        // The colour's square-root flag: they are encoded as the colour.
         context1->CSSetConstantBuffers(0, 1, state.objects.shader_settings.GetAddressOf());
         context1->Dispatch((render_width + 7) / 8, (render_height + 7) / 8, 1);
         context1->ClearState();
@@ -923,13 +931,15 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
   auto& objects = state.objects;
   const auto& bridge = twattila::dlaa_bridge::bridge;
   const auto [width, height] = state.learned_size;
+  D3D11_TEXTURE2D_DESC desc = {};
+  target->GetDesc(&desc);
   bool evaluated = false;
   const bool in_place = picture_uav != nullptr && internal::TextureOf(picture_uav) == target;
   twattila::dlaa_bridge::BeforeSharedWrites(native);
   {
     talesofarise::dlss::ContextStateScope scope(context1.Get(), objects.private_state.Get());
     const bool reconstruct = internal::Reconstructs();
-    std::array<float, 8> shader_settings = {internal::SquareRootInput(reconstruct) ? 1.f : 0.f, 0.f, static_cast<float>(width), static_cast<float>(height),
+    std::array<float, 8> shader_settings = {internal::SquareRootInput(true, reconstruct, static_cast<float>(width) / static_cast<float>(desc.Width)) ? 1.f : 0.f, 0.f, static_cast<float>(width), static_cast<float>(height),
                                             state.settings.frame_gamma};
     context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
     twattila::dlaa_bridge::bridge.color_square_root = shader_settings[0] != 0.f;
@@ -967,8 +977,6 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
     shader_settings[1] = evaluated ? 0.f : 1.f;
     context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
     const std::array<ID3D11ShaderResourceView*, 2> sources = {bridge.output.srv.Get(), bridge.color.srv.Get()};
-    D3D11_TEXTURE2D_DESC desc = {};
-    target->GetDesc(&desc);
     context1->CSSetShader(objects.scaled_finish.Get(), nullptr, 0);
     context1->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
     context1->CSSetSamplers(0, 1, objects.linear_sampler.GetAddressOf());

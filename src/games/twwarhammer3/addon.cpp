@@ -3837,6 +3837,19 @@ void ConfigureAddon() {
                                              .has_object_motion = true,
                                              .has_foliage_light = true,
                                              .lights_own_row = true});
+  // Under the page's DLSS Preset row, whose presets it is for; the presets' buttons leave it.
+  const auto preset_row = std::ranges::find(settings, "AntiAliasingDlaaPreset", &renodx::utils::settings::Setting::key);
+  settings.insert(std::next(preset_row), new renodx::utils::settings::Setting{
+                                             .key = "DlssSquareRoot",
+                                             .binding = &twwarhammer3::taa_dlss::dlss_square_root_row,
+                                             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                             .default_value = 0.f,
+                                             .label = "DLSS Square Root (Experimental)",
+                                             .section = twattila::graphics_page::AA_SECTION,
+                                             .tooltip = "Presets L and M: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .labels = {"Off", "On"},
+                                             .is_visible = [] { return aa_sliders.method == 5.f; },
+                                         });
   // The page names Reflection Quality "Quality"; here it is untested in game.
   for (auto* setting : settings) {
     if (setting->key == "ssr_quality") setting->label = "Quality (Experimental)";
