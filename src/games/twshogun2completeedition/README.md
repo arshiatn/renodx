@@ -1,5 +1,11 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness. Set them again if you liked
+  yours better.
+
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 
 What a player notices:
@@ -11,12 +17,14 @@ What a player notices:
 - Rendering Mode SDR on an SDR display follows the game's **Brightness** setting again.
 - **Gamut Compression** works between 0 and 1 (it was nearly on or off).
 - **Ray-traced sun shadows** now stand in for the game's shadow maps (**Rays replace shadow maps** on by default), and the
-  soldiers, trees and objects they need cast them by default. Off: the darker of both, as before.
+  soldiers, trees and objects they need cast them by default. Off: the darker of both, as before. On the campaign map it is always
+  the darker of both: its ground is not in the rays yet.
 - **Ray-traced water reflections** work on the sea (they never started there).
 - With ray-traced sun shadows, roads, blood and other marks on the ground take the traced shadow too (they kept the game's shadow
   map, also where it had none).
 - In the rays: ropes keep their shadow and follow the ship, soldiers and horses count as moving, objects half in the shroud are whole,
-  leaves and grass cast as full as they look, the campaign map's trees and flags cast from out of view, the second set of far trees faces the sun.
+  leaves cast as full as they look, the campaign map's trees and flags cast from out of view and its flags' shadows wave with them, the
+  second set of far trees faces the sun.
 - **AMD and Intel**: render scale, the RenoDX helper's upscalers and frame generation work with the in-game Anti-Aliasing on FSR as
   on DLSS (the game offers DLSS on NVIDIA only). A red line in Anti-Aliasing and Upscaling says so while neither runs. Not tried in game yet.
 - DLSS, FSR and XeSS: ships' hulls, banner plates and burning wrecks no longer smear when they move (they told no motion).
@@ -815,7 +823,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
   replaces. ReShade and the addons go into Remastered CE's own folder (CE\RemasteredCE, where its executable runs).
 
 
-## v72 (2026-11-14): variantrigid out of view, dissolved leaves, reflection rows, coloured shadows (stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game; first install with the helper: NVIDIA DLLs 310.9.16, the game's 310.5.2 renamed aside)
+## v72 (2026-11-14): variantrigid out of view, dissolved leaves, reflection rows, coloured shadows (installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game; first install with the helper: NVIDIA DLLs 310.9.16, the game's 310.5.2 renamed aside)
 
 - **Shadow casters out of view** (the same Experimental row, off) also takes variantrigid's shadow draws (B0E006EE: 10 draws,
   4 to 256 instances in the battle trace), placed by their instances' rows (v8-v10) as the rigid ones
@@ -1777,7 +1785,7 @@ that pass (waterplane, ocean: debug18's trace) keeps the motion of what is under
 - Under Path-traced AO: **own sky rays** (RayTracedPathSkyApart) and **steady bounce light** (RayTracedPathKeptCube), both
   Experimental, off, in Reset, not in RT/PT.
 
-### v65 (2026-11-14): RT/PT as Attila's ("shogun2 v73 dlss addon" beside the unchanged HDR addon v72, stamped and installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
+### v65 (2026-11-14): RT/PT as Attila's ("shogun2 v73 dlss addon" beside the unchanged HDR addon v72, installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - **RT/PT now matches Attila's preset** (ATN 2026-11-14): this section's rows at their defaults first, then Attila's values:
   coloured, sprite soldier and far tree shadows, Path-traced AO with own sky rays and steady bounce light, reflection reuse
@@ -1785,7 +1793,7 @@ that pass (waterplane, ocean: debug18's trace) keeps the motion of what is under
   Illumination strength 1; of this game's own rows shadow casters out of view on (as Warhammer III's), ray-traced AO kept
   on (the HDR addon turns it off itself while Path-traced AO runs; the campaign keeps it). No RT/PT and Reset as before.
 
-### v64 (2026-11-14): reflection rows and coloured shadows for the HDR addon v72 (stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### v64 (2026-11-14): reflection rows and coloured shadows for the HDR addon v72 (installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - Under the reflections: **Reflection reuse (Experimental)** (RayTracedReflectionReuse: Off, From ReSTIR GI, Own ReSTIR) and,
   under the water reflections, **Steadier water reflections (Experimental)** (RayTracedWaterSteady). Both off, in Reset,

@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -34,13 +35,16 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <shared_mutex>
 #include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -48,8 +52,11 @@
 
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
+#include "./rt_camera.hpp"
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
 #include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
+#include "./rt_sharc_bits.h"
+#include "./rt_sharc_host.hpp"
 #if defined(NRD_SAMPLER_ARMS)
 #include "./rt_nrd_sampler.hpp"  // R-1931's lab sampler constants (b5: rt_nrd_sampler.hlsli)
 #endif
@@ -220,19 +227,31 @@
 // them): SHaRC Radiance Cache.
 #if __has_include("rt_path_sharc.h")
 #include "rt_path_sharc.h"
+#include "rt_path_sharc_omm.h"
 #include "rt_path_sharc_one.h"
+#include "rt_path_sharc_one_omm.h"
 #include "rt_path_sharc_rows.h"
+#include "rt_path_sharc_rows_omm.h"
 #include "rt_path_sharc_one_rows.h"
+#include "rt_path_sharc_one_rows_omm.h"
 #include "rt_path_sharc_gi.h"
+#include "rt_path_sharc_gi_omm.h"
 #include "rt_path_sharc_gi_rows.h"
+#include "rt_path_sharc_gi_rows_omm.h"
 #if defined(RENODX_NRD)
 #include "rt_path_sharc_nrd.h"
+#include "rt_path_sharc_nrd_omm.h"
 #include "rt_path_sharc_one_nrd.h"
+#include "rt_path_sharc_one_nrd_omm.h"
 #include "rt_path_sharc_gi_nrd.h"
+#include "rt_path_sharc_gi_nrd_omm.h"
 #endif
 #include "rt_sharc_resolve.h"
+#include "rt_sharc_resolve_omm.h"
 #include "rt_sharc_update.h"
+#include "rt_sharc_update_omm.h"
 #include "rt_sharc_update_d3r2.h"
+#include "rt_sharc_update_d3r2_omm.h"
 #define RENODX_SHARC 1
 #endif
 // NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\rtxdi
@@ -271,7 +290,9 @@
 #include "rt_regir_presample.h"
 #if defined(RENODX_SHARC)
 #include "rt_sharc_update_d3r2_regir.h"
+#include "rt_sharc_update_d3r2_regir_omm.h"
 #include "rt_sharc_update_regir.h"
+#include "rt_sharc_update_regir_omm.h"
 #endif
 #define RENODX_REGIR 1
 #endif
@@ -650,6 +671,12 @@ inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared) {
   return {.denoiser = denoiser, .reconstructed = reconstructed};
 }
 
+// Nrd12::Run's `drawn_jitter` for a ray tracing request (0 from an add-on or recording that does not say it).
+inline std::array<float, 2> DrawnJitterOf(const dlaa_bridge::Shared& shared) {
+  if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) == 0) return {};
+  return {shared.jitter_x / static_cast<float>(std::max(shared.rt_width, 1u)), shared.jitter_y / static_cast<float>(std::max(shared.rt_height, 1u))};
+}
+
 class RtScene12 {
  public:
   // X18's control (CONTROL_DXR11_QUERIES_ON_OMM, tests only): rt_cache_fill, rt_probe and the reference's traced passes
@@ -751,7 +778,9 @@ class RtScene12 {
         }
       }
       if (SUCCEEDED(factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())))) sdk = "Agility SDK";
-      if (device_) device_.As(&info_queue_);
+      if (device_ && SUCCEEDED(device_.As(&info_queue_))) {
+        info_queue_->SetMessageCountLimit(UINT64_MAX);  // no limit: its own 1024 drops the ones after
+      }
     }
     if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
         !device_ && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(settings.GetAddressOf())))) {
@@ -956,6 +985,15 @@ class RtScene12 {
              && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
              && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
              && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9;
+    // SHaRC's shaders: 64-bit atomics on its buffers (shader model 6.6) and 16-bit types.
+    D3D12_FEATURE_DATA_SHADER_MODEL sharc_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_6};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 sharc_int64 = {};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS4 sharc_half = {};
+    sharc_supported_ = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sharc_model, sizeof(sharc_model)))
+                       && sharc_model.HighestShaderModel >= D3D_SHADER_MODEL_6_6
+                       && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &sharc_int64, sizeof(sharc_int64))) && sharc_int64.Int64ShaderOps
+                       && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &sharc_half, sizeof(sharc_half)))
+                       && sharc_half.Native16BitShaderOpsSupported;
 #if defined(RENODX_NVAPI_CLUSTERS)
     // RTX Mega Geometry: the driver's cluster operations, enabled for the pipelines made after this (they trace the
     // units' cluster BLAS).
@@ -1484,7 +1522,125 @@ class RtScene12 {
       }
     }
 #endif
+    // The pipelines of the MakePso calls below and those the graphics menu's rows ask for first later on (the NRD Light
+    // Bounce's, Radiance Cache Depth 3's, Grazing-Angle Reflections'), made on compiler threads for them to take [NVIDIA RTX
+    // Remix, RtxOptions.md :776: it makes ahead what is "accessible by user-facing graphics menus", not the developer menu's
+    // variants]. One after another, a driver that does not know them (a new helper or driver, an emptied shader cache) needs
+    // over 40 s, and DLSS waits for them too (R-2595). A kernel missing here (the lab builds' own) or failing is made at its call.
+    const auto make_ahead = [&] {
+      made_ahead_.clear();
+#if defined(RENODX_RECORDER)
+      if (!pipelines_ahead_.empty()) return;  // the player's list makes them
+#endif
+      const auto add_ahead = [&](std::span<const unsigned char> code) { made_ahead_.push_back({.code = code}); };
+      const auto add_query_ahead = [&](std::span<const unsigned char> code, std::span<const unsigned char> code_omm) {
+        add_ahead(dxr12_ ? code_omm : code);
+      };
+      for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
+               RT_SOFT, RT_SCENE_DATA, RT_PLACE, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL, RT_GI_SPATIAL}) {
+        add_ahead(code);
+      }
+      add_query_ahead(RT_TRACE, RT_TRACE_OMM);
+      add_query_ahead(RT_TRACE_AO_HIT, RT_TRACE_AO_HIT_OMM);
+      add_query_ahead(RT_BOUNCE, RT_BOUNCE_OMM);
+      add_query_ahead(RT_PATH, RT_PATH_OMM);
+      add_query_ahead(RT_REFLECT, RT_REFLECT_OMM);
+      add_query_ahead(RT_REUSE, RT_REUSE_OMM);
+      add_query_ahead(RT_REFLECT_RESERVOIR, RT_REFLECT_RESERVOIR_OMM);
+      add_query_ahead(RT_FOG, RT_FOG_OMM);
+      add_query_ahead(RT_LIGHTS, RT_LIGHTS_OMM);
+      add_ahead((dxr12_ && QUERY_TWINS) ? std::span<const unsigned char>(RT_CACHE_FILL_OMM) : std::span<const unsigned char>(RT_CACHE_FILL));
+      add_query_ahead(RT_REUSE_LIGHTS, RT_REUSE_LIGHTS_OMM);
+      add_query_ahead(RT_LIGHTS_BOUNCE, RT_LIGHTS_BOUNCE_OMM);
+      add_query_ahead(RT_AO_HALF, RT_AO_HALF_OMM);
+      add_query_ahead(RT_REUSE_LEAN, RT_REUSE_LEAN_OMM);
+      add_query_ahead(RT_REUSE_NEAR, RT_REUSE_NEAR_OMM);
+#if defined(RENODX_REUSE_COMPATIBLE)
+      add_query_ahead(RT_REUSE_COMPATIBLE, RT_REUSE_COMPATIBLE_OMM);
+      add_query_ahead(RT_REUSE_COMPATIBLE_BALANCED, RT_REUSE_COMPATIBLE_BALANCED_OMM);
+      add_query_ahead(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED, RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_OMM);
+#endif
+      for (const BalancedTwin& twin : BalancedTwins()) {
+        add_query_ahead(twin.code, twin.code_omm);
+        add_query_ahead(twin.code_raytraced, twin.code_raytraced_omm);
+      }
+#if defined(RENODX_RTXDI)
+      add_ahead(RT_REUSE_BOIL);
+#endif
+#if defined(RENODX_REGIR)
+      add_ahead(RT_LIGHT_PDF);
+      add_ahead(RT_LIGHT_POWER_TILES);
+      add_ahead(RT_REGIR_PRESAMPLE);
+      add_query_ahead(RT_LIGHTS_TORCH, RT_LIGHTS_TORCH_OMM);
+      add_query_ahead(RT_LIGHTS_BOUNCE_TORCH, RT_LIGHTS_BOUNCE_TORCH_OMM);
+#endif
+#if defined(RENODX_RTXDI_DI)
+      add_query_ahead(RT_LIGHTS_DI, RT_LIGHTS_DI_OMM);
+      add_query_ahead(RT_LIGHTS_DI_TORCH, RT_LIGHTS_DI_TORCH_OMM);
+      add_query_ahead(RT_LIGHTS_DI_BOUNCE, RT_LIGHTS_DI_BOUNCE_OMM);
+      add_query_ahead(RT_LIGHTS_DI_BOUNCE_TORCH, RT_LIGHTS_DI_BOUNCE_TORCH_OMM);
+      add_query_ahead(RT_DI_INITIAL, RT_DI_INITIAL_OMM);
+      add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
+      add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
+      add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
+#endif
+#if defined(RENODX_RTXDI_GI)
+      add_ahead(RT_REUSE_RTXDI_PACK);
+      add_query_ahead(RT_REUSE_RTXDI, RT_REUSE_RTXDI_OMM);
+#endif
+      add_query_ahead(RT_REFLECT_ONE, RT_REFLECT_ONE_OMM);
+      add_query_ahead(RT_PATH_ONE, RT_PATH_ONE_OMM);
+      add_query_ahead(RT_PATH_GI, RT_PATH_GI_OMM);
+      add_query_ahead(RT_GI_FINAL, RT_GI_FINAL_OMM);
+      add_query_ahead(RT_GI_TEMPORAL_RAYTRACED, RT_GI_TEMPORAL_RAYTRACED_OMM);
+      add_query_ahead(RT_GI_SPATIAL_RAYTRACED, RT_GI_SPATIAL_RAYTRACED_OMM);
+      add_query_ahead(RT_REFLECT_GRAZE, RT_REFLECT_GRAZE_OMM);
+      add_query_ahead(RT_REFLECT_ONE_GRAZE, RT_REFLECT_ONE_GRAZE_OMM);
+      add_query_ahead(RT_REFLECT_RESERVOIR_GRAZE, RT_REFLECT_RESERVOIR_GRAZE_OMM);
+      if (clusters_) {
+        add_ahead(RT_COMPACT);
+        add_ahead(RT_SWAY);
+      }
+#if defined(RENODX_NRD)
+      add_query_ahead(RT_PATH_NRD, RT_PATH_NRD_OMM);
+      add_query_ahead(RT_PATH_ONE_NRD, RT_PATH_ONE_NRD_OMM);
+      add_query_ahead(RT_PATH_GI_NRD, RT_PATH_GI_NRD_OMM);
+      add_query_ahead(RT_GI_FINAL_NRD, RT_GI_FINAL_NRD_OMM);
+#endif
+#if defined(RENODX_SHARC)
+      if (sharc_supported_) {
+        add_query_ahead(RT_PATH_SHARC, RT_PATH_SHARC_OMM);
+        add_query_ahead(RT_PATH_SHARC_ONE, RT_PATH_SHARC_ONE_OMM);
+        add_query_ahead(RT_PATH_SHARC_GI, RT_PATH_SHARC_GI_OMM);
+        add_query_ahead(RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM);
+        add_query_ahead(RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM);
+        add_query_ahead(RT_SHARC_UPDATE_D3R2, RT_SHARC_UPDATE_D3R2_OMM);
+#if defined(RENODX_REGIR)
+        add_query_ahead(RT_SHARC_UPDATE_REGIR, RT_SHARC_UPDATE_REGIR_OMM);
+        add_query_ahead(RT_SHARC_UPDATE_D3R2_REGIR, RT_SHARC_UPDATE_D3R2_REGIR_OMM);
+#endif
+#if defined(RENODX_NRD)
+        add_query_ahead(RT_PATH_SHARC_NRD, RT_PATH_SHARC_NRD_OMM);
+        add_query_ahead(RT_PATH_SHARC_ONE_NRD, RT_PATH_SHARC_ONE_NRD_OMM);
+        add_query_ahead(RT_PATH_SHARC_GI_NRD, RT_PATH_SHARC_GI_NRD_OMM);
+#endif
+      }
+#endif
+#if defined(RENODX_OMM_SDK)
+      if (dxr12_ && bake_micromaps_) {
+        add_ahead(RT_OMM_UVS);
+      }
+#endif
+      OnCompilerThreads(made_ahead_.size(), [&](size_t index) {
+        MadeAhead& ahead = made_ahead_[index];
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
+                                                        .CS = {.pShaderBytecode = ahead.code.data(), .BytecodeLength = ahead.code.size()}};
+        device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(ahead.state.GetAddressOf()));
+      });
+    };
+    make_ahead();
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
+    const bool dxr12_reported = dxr12_;
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
              && MakePso(RT_TRACE_AO_HIT_OMM, sizeof(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
              && MakePso(RT_BOUNCE_OMM, sizeof(RT_BOUNCE_OMM), &bounce_pipeline_) && MakePso(RT_PATH_OMM, sizeof(RT_PATH_OMM), &path_pipeline_)
@@ -1503,6 +1659,9 @@ class RtScene12 {
       fog_pipeline_.Reset();
       lights_pipeline_.Reset();
       cache_fill_pipeline_.Reset();
+      if (dxr12_reported) {
+        make_ahead();  // the DXR 1.1 builds of all of them
+      }
     }
     if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
         || (!trace_ao_hit_pipeline_ && !MakePso(RT_TRACE_AO_HIT, sizeof(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
@@ -1710,7 +1869,9 @@ class RtScene12 {
     }
 #if defined(RENODX_SHARC)
     // rt_sharc_update's twin with T2 (none: the update keeps LocalLights' torch light while the paths take T2).
-    if (!(dxr12_ && MakePso(RT_SHARC_UPDATE_REGIR, sizeof(RT_SHARC_UPDATE_REGIR), &sharc_update_regir_pipeline_))) {
+    if (sharc_supported_
+        && !(dxr12_ ? MakePso(RT_SHARC_UPDATE_REGIR_OMM, sizeof(RT_SHARC_UPDATE_REGIR_OMM), &sharc_update_regir_pipeline_)
+                    : MakePso(RT_SHARC_UPDATE_REGIR, sizeof(RT_SHARC_UPDATE_REGIR), &sharc_update_regir_pipeline_))) {
       sharc_update_regir_pipeline_.Reset();
     }
 #endif
@@ -1733,12 +1894,10 @@ class RtScene12 {
         {.code = RT_DI_SHADE, .code_omm = RT_DI_SHADE_OMM, .state = &di_shade_pipeline_},
     }};
     bool di_made = true;
-    const Clock::time_point di_started = Clock::now();  // the init line's (pdi4c_ N7: made with the row off too)
     for (const DiBuild& build : di_builds) {
       const std::span<const unsigned char> code = (dxr12_ ? build.code_omm : build.code);
       di_made = di_made && MakePso(code.data(), code.size(), build.state);
     }
-    const Clock::duration di_took = Clock::now() - di_started;
     if (!di_made) {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
@@ -1782,7 +1941,14 @@ class RtScene12 {
     }
     clusters_ = clusters_ && MakePso(RT_COMPACT, sizeof(RT_COMPACT), &compact_pipeline_);
     // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders).
-    if (dxr12_) MakeSerPaths({RT_PATH_SER, RT_PATH_SER_ONE, RT_PATH_SER_GI}, std::addressof(path_ser_));
+    if (dxr12_) {
+      MakeSerPaths({RT_PATH_SER, RT_PATH_SER_ONE, RT_PATH_SER_GI}, std::addressof(path_ser_));
+#if defined(RENODX_NRD)
+      if (path_ser_.general) {
+        MakeSerPaths({RT_PATH_SER_NRD, RT_PATH_SER_ONE_NRD, RT_PATH_SER_GI_NRD}, std::addressof(nrd_path_ser_));
+      }
+#endif
+    }
     if (clusters_ && !MakePso(RT_SWAY, sizeof(RT_SWAY), &sway_pipeline_)) sway_pipeline_.Reset();
 #if defined(RENODX_PATH_PROBE)
     if (!(dxr12_ ? MakePso(RT_PATH_PROBE_OMM, sizeof(RT_PATH_PROBE_OMM), &path_probe_pipeline_)
@@ -1918,23 +2084,28 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_SHARC)
-    // SHaRC Radiance Cache (shader model 6.9 here: 64-bit atomics, 16-bit types): its pipelines, or none (the status says
-    // which failed).
-    if (dxr12_) {
-      const std::array<std::tuple<const void*, size_t, ComPtr<ID3D12PipelineState>*, const char*>, 5> sharc_pipelines = {{
-          {RT_PATH_SHARC, sizeof(RT_PATH_SHARC), &sharc_path_pipeline_, "paths"},
-          {RT_PATH_SHARC_ONE, sizeof(RT_PATH_SHARC_ONE), &sharc_path_one_pipeline_, "paths of one ray"},
-          {RT_PATH_SHARC_GI, sizeof(RT_PATH_SHARC_GI), &sharc_path_gi_pipeline_, "paths of ReSTIR GI"},
-          {RT_SHARC_UPDATE, sizeof(RT_SHARC_UPDATE), &sharc_update_pipeline_, "update"},
-          {RT_SHARC_RESOLVE, sizeof(RT_SHARC_RESOLVE), &sharc_resolve_pipeline_, "resolve"},
+    // SHaRC Radiance Cache: its pipelines, or none (the status says why). Without them the Light Bounce keeps ReSTIR GI,
+    // RTX Remix's fallback too [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:137-140].
+    if (!sharc_supported_) {
+      sharc_failed_ = "shader model 6.6 with 64-bit atomics and 16-bit types";
+    } else {
+      const std::array<std::tuple<std::span<const uint8_t>, std::span<const uint8_t>, ComPtr<ID3D12PipelineState>*, const char*>, 5> sharc_pipelines = {{
+          {RT_PATH_SHARC, RT_PATH_SHARC_OMM, &sharc_path_pipeline_, "paths"},
+          {RT_PATH_SHARC_ONE, RT_PATH_SHARC_ONE_OMM, &sharc_path_one_pipeline_, "paths of one ray"},
+          {RT_PATH_SHARC_GI, RT_PATH_SHARC_GI_OMM, &sharc_path_gi_pipeline_, "paths of ReSTIR GI"},
+          {RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM, &sharc_update_pipeline_, "update"},
+          {RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM, &sharc_resolve_pipeline_, "resolve"},
       }};
-      for (const auto& [code, bytes, state, name] : sharc_pipelines) {
-        if (sharc_failed_.empty() && !MakePso(code, bytes, state)) sharc_failed_ = name;
+      for (const auto& [plain, omm, state, name] : sharc_pipelines) {
+        const std::span<const uint8_t> code = (dxr12_ ? omm : plain);
+        if (sharc_failed_.empty() && !MakePso(code.data(), code.size(), state)) {
+          sharc_failed_ = std::format("its {} failed", name);
+        }
       }
       // R-1813: the clears' CPU views (ClearUnorderedAccessViewUint takes one from a heap the shaders do not see).
       const D3D12_DESCRIPTOR_HEAP_DESC clear_views = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SHARC_BUFFERS};
       if (sharc_failed_.empty() && FAILED(device_->CreateDescriptorHeap(&clear_views, IID_PPV_ARGS(sharc_clear_views_.GetAddressOf())))) {
-        sharc_failed_ = "clear views";
+        sharc_failed_ = "no clear views";
       }
       if (!sharc_failed_.empty()) {
         for (const auto& sharc_pipeline : sharc_pipelines) std::get<2>(sharc_pipeline)->Reset();
@@ -1991,7 +2162,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(normals_.Get(), nullptr, &normals_written, Descriptor(NORMALS_WRITTEN));
     WriteNullPathDescriptors();
     status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
-                          std::string(path_ser_.general ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
+                          std::string(path_ser_.general ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: " + sharc_failed_))
                               + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
                                                               : ", no Balanced ReSTIR Light: its reuse builds failed")
 #if defined(RENODX_REGIR) && defined(RENODX_SHARC)
@@ -2025,10 +2196,6 @@ class RtScene12 {
     const auto ms = [](Clock::duration took) { return std::chrono::duration_cast<std::chrono::milliseconds>(took).count(); };
     slow_report_ += std::format(" Made in {} ms: the device {} ms, the rooms {} ms, the pipelines {} ms, the micromap bakers {} ms.",
                                 ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
-#if defined(RENODX_RTXDI_DI)
-    slow_report_ += std::format(" Path-Traced Torch Light's {} builds: {} ms of the pipelines'.", di_builds.size(),
-                                ms(di_took));
-#endif
     slow_report_ += probe_note;
     slow_report_ += ao_half_note;
     slow_report_ += drawn_grass_release_note;
@@ -2103,6 +2270,8 @@ class RtScene12 {
     pipeline_list_open_ = false;
     PlayStamp("initialized");
 #endif
+    // What is left: the menu rows' first requests take them.
+    std::erase_if(made_ahead_, [](const MadeAhead& ahead) { return ahead.state == nullptr; });
     return true;
   }
 
@@ -2427,11 +2596,44 @@ class RtScene12 {
   // Nothing submitted can still run (done, or the device removed). Read with no request in flight.
   [[nodiscard]] bool Idle() const { return !own_fence_ || own_fence_->GetCompletedValue() >= own_value_; }
 
+  // The debug layer's messages since the last call, every one of them (RENODX_TW_D3D12_DEBUG; else none): a line for each
+  // different one with its count. GPU-based validation's come once the card ran their list.
+  // They stay stored: a clear could take one a worker's call adds beside it.
+  [[nodiscard]] std::string DrainMessages() const {
+    std::vector<std::pair<std::string, uint64_t>> lines;
+    for (const UINT64 stored = (info_queue_ ? info_queue_->GetNumStoredMessages() : 0); messages_read_ < stored; ++messages_read_) {
+      SIZE_T bytes = 0;
+      info_queue_->GetMessage(messages_read_, nullptr, &bytes);
+      std::vector<uint8_t> message(bytes);
+      std::string line = "a message that could not be read";
+      if (SUCCEEDED(info_queue_->GetMessage(messages_read_, reinterpret_cast<D3D12_MESSAGE*>(message.data()), &bytes))) {
+        const auto* found = reinterpret_cast<const D3D12_MESSAGE*>(message.data());
+        constexpr std::array<std::string_view, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
+        const auto severity_index = static_cast<size_t>(found->Severity);
+        const std::string_view severity = (severity_index < SEVERITIES.size()) ? SEVERITIES[severity_index] : "?";
+        line = std::format("{} #{}: {}", severity, static_cast<int>(found->ID), found->pDescription);
+      }
+      if (const auto known = std::ranges::find(lines, line, [](const auto& entry) -> const std::string& { return entry.first; }); known != lines.end()) {
+        ++known->second;
+      } else {
+        lines.emplace_back(std::move(line), 1);
+      }
+    }
+    std::string text;
+    for (const auto& [line, count] : lines) {
+      text += std::format("{}[TW ray tracing] D3D12: {}{}", (text.empty() ? "" : "\n"), line, (count > 1) ? std::format(" ({} times)", count) : std::string());
+    }
+    return text;
+  }
+
   // Why the device was removed and, from DRED, where: each command list the GPU did not finish, its operations around
   // the one it stopped in (">"; the passes' markers by name), and a page fault's address with the allocations there.
   [[nodiscard]] std::string LostReport() const {
     std::string report = std::format("[TW ray tracing] The GPU removed the device (0x{:08X}).",
                                      static_cast<uint32_t>(device_->GetDeviceRemovedReason()));
+    if (const std::string messages = DrainMessages(); !messages.empty()) {
+      report += "\n" + messages;
+    }
     const auto narrow = [](const wchar_t* text) {
       std::string narrowed;
       for (; text != nullptr && *text != L'\0'; ++text) narrowed += static_cast<char>(*text);
@@ -2493,6 +2695,9 @@ class RtScene12 {
   [[nodiscard]] std::string TakeReports() {
     std::string reports = std::exchange(slow_report_, {});
     if (!garbage_example_.empty()) reports += (reports.empty() ? "" : "\n") + std::exchange(garbage_example_, {});
+    if (const std::string messages = DrainMessages(); !messages.empty()) {
+      reports += (reports.empty() ? "" : "\n") + messages;
+    }
     if (TestBuffers()) {
       reports += std::format("{}[TW ray tracing] Test: {} buffers made since the last report.", (reports.empty() ? "" : "\n"),
                              buffers_made_.exchange(0, std::memory_order_relaxed));
@@ -2813,6 +3018,27 @@ class RtScene12 {
     };
   }
 
+  // R-1968's bake census line (3.1 (h), tests: at a snapshot, a play's end, RENODX_TW_CENSUS_FRAME's frames): the static
+  // masked meshes baked and not, the bake queue and its counts (BakeCounts) at `frame`, the bakes in flight (meshes' and
+  // sets') and the lab mutants on (BakeMutants).
+  std::string BakeCensus(uint32_t frame) const {
+    size_t masked = 0;
+    size_t baked = 0;
+    for (const auto& [key, mesh] : meshes_) {
+      masked += mesh.foliage ? 1u : 0u;
+      baked += (mesh.foliage && mesh.baked) ? 1u : 0u;
+    }
+    const BakeCounts& counts = bake_counts_;
+    return std::format(
+        "Bake census frame {}: {} static masked meshes baked, {} unbaked, {} waiting, {} failed, {} kept at their build; queue: {} dropped (gone {}, "
+        "rebuilt {}, stale {}, past their build age {}), {} cancelled at a new scene, {} queued at load ({} non-placed); {} bakes in flight, lab "
+        "mutants 0x{:X}",
+        frame, baked, masked - baked, micromap_waiting_.size(), counts.failed, counts.kept_at_build,
+        counts.gone + counts.rebuilt + counts.stale + counts.past_build_age, counts.gone, counts.rebuilt, counts.stale, counts.past_build_age,
+        counts.cancelled, counts.queued_at_load, counts.non_placed_at_load,
+        micromap_reads_.size() + micromap_queue_.size() + MicromapsBaking() + micromaps_baked_.size(), BakeMutants());
+  }
+
   // The scene between two frames (none of its work on its way) into `folder`/state.bin, `frame` the first recorded: its
   // plain fields, the static meshes with their journal, the cluster sets, the pools' free ranges, every history, learned
   // value and shared output. False: not now (`why`: micromap bakes, row reads or a room on their way; again at the next
@@ -2922,6 +3148,12 @@ class RtScene12 {
         CopyToReadback(list, resource.name, resource.member->Get(), resource.state, readbacks.get(), resource.offset, resource.bytes);
       }
     }
+    // What SHaRC's voxels hold, and the camera of its last update (not among RecordedFields: older recordings stay playable).
+    if (sharc_buffers_[0] && sharc_camera_) {
+      const recording::SharcContent content = SharcContentOf(sharc_fill_);
+      AddChunk(&chunks, recording::CHUNK_FIELD, recording::SHARC_CONTENT, std::as_bytes(std::span(&content, 1)));
+      AddChunk(&chunks, recording::CHUNK_FIELD, SHARC_CAMERA, std::as_bytes(std::span(&*sharc_camera_, 1)));
+    }
     size_t denoisers = 0;
 #if defined(RENODX_NRD)
     // NRD's denoisers: each one's textures' size and last frame's fields ("nrd<signal>"), its history ("nrd<signal>_<n>").
@@ -2938,7 +3170,8 @@ class RtScene12 {
       ++denoisers;
     }
 #endif
-    *why = std::format("state: {} meshes, {} cluster sets, {} GPU resources, {} NRD denoisers", meshes_.size(), sets_.size(), readbacks->size(), denoisers);
+    *why = std::format("state: {} meshes, {} cluster sets, {} GPU resources, {} NRD denoisers; {}", meshes_.size(), sets_.size(), readbacks->size(), denoisers,
+                       BakeCensus(frame));
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     std::filesystem::remove(folder / L"complete.txt", ignored);  // an earlier recording's marker, before any new file
@@ -3128,6 +3361,16 @@ class RtScene12 {
     // A dropped SHaRC table: its recorded frame would skip the cold table's update at that frame.
     if (sharc_dropped) {
       sharc_frame_ = UINT32_MAX;
+    }
+    // Its cache's content is compared at its first frame (Paths). Without its last update's camera (an older recording): last
+    // frame's, whose update ran.
+    sharc_recorded_.emplace();
+    if (const auto content = fields.find(std::string(recording::SHARC_CONTENT)); content != fields.end() && content->second.size() == sizeof(recording::SharcContent)) {
+      std::memcpy(&sharc_recorded_->emplace(), content->second.data(), sizeof(recording::SharcContent));
+    }
+    sharc_camera_ = CameraOf(previous_view_projection_.data());
+    if (const auto camera = fields.find(SHARC_CAMERA); camera != fields.end() && camera->second.size() == sizeof(std::array<float, 3>)) {
+      std::memcpy(&sharc_camera_.emplace(), camera->second.data(), sizeof(std::array<float, 3>));
     }
     const auto ranges = [&](const char* name, Ranges* into) {
       const std::span<const uint8_t> bytes = fields[name];
@@ -3436,6 +3679,10 @@ class RtScene12 {
           list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
           BakeMicromapsOnGpu(list, batch);
           for (MicromapBake* bake : batch) {
+            if (bake->value == UINT64_MAX) {  // no memory: no later request asks again here, its recorded bake stays
+              bake->gpu_failed = true;
+              bake->value = own_value_ + 1;
+            }
             const auto owned = std::ranges::find(baking, bake, [](const auto& entry) { return entry.get(); });
             micromap_reads_.push_back(std::move(*owned));
           }
@@ -3501,6 +3748,13 @@ class RtScene12 {
     // A mesh's bytes: its record, its transforms, its vertices, then its micromaps' (MicromapBytes); its BLAS built as
     // Record builds a static one (its geometry's flags, PREFER_FAST_TRACE, not compacted: the same hits).
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    // RENODX_TW_PLAY_BAKE_UNBAKED=1 (R-1968 3.2, tests): the recording's unbaked static masked meshes into the bake queue
+    // in record (build) order, their loaded vertices kept as their positions [OURS-3], so the play's requests bake them as
+    // the live queue does (lock step: over the first 30 to 60 requests). Placed ones only: a non-placed mesh's capture
+    // frame is not recorded, so the walk's (c3) could not judge it (counted). Unset: the recording's bakes alone.
+    std::array<wchar_t, 16> bake_unbaked_value = {};
+    const bool bake_unbaked = GetEnvironmentVariableW(L"RENODX_TW_PLAY_BAKE_UNBAKED", bake_unbaked_value.data(), static_cast<DWORD>(bake_unbaked_value.size())) != 0
+                              && _wtoi(bake_unbaked_value.data()) != 0;
     for (const std::span<const uint8_t> chunk : mesh_chunks) {
       if (list == nullptr || !why->empty()) break;
       MeshRecord record = {};
@@ -3576,6 +3830,20 @@ class RtScene12 {
         geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
                     .OmmTriangles = {.pTriangles = &triangles, .pOmmLinkage = &linkage}};
         uploads.push_back(std::move(inputs));
+        mesh.baked = true;
+      } else if (bake_unbaked && mesh.foliage && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && dxr12_) {
+        if (!mesh.placed) {
+          ++bake_counts_.non_placed_at_load;
+        } else if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
+          // Its record: UV offset, normal offset, atlas slice | flags << 16, its alpha cut-off (as the rebake reads it). Its
+          // build's frame is not recorded: a placed entry is judged by its drawn frame alone (c2).
+          std::array<uint32_t, 4> placement = {};
+          std::memcpy(placement.data(), entry, sizeof(placement));
+          micromap_waiting_.push_back({.key = record.key, .build = record.build, .triangles = record.triangles, .uv_offset = record.uv_offset,
+                                       .slice = placement[2] & 0xFFFFu, .grass = mesh.grass, .cutoff = std::bit_cast<float>(placement[3]),
+                                       .positions = vertices, .built_frame = record.drawn_frame});
+          ++bake_counts_.queued_at_load;
+        }
       }
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
           .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
@@ -4197,6 +4465,21 @@ class RtScene12 {
     if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_SCALE", &bounce_scale, report)) return false;
     std::optional<uint32_t> new_scene_frame;
     if (!ReadWholeNumber("RENODX_TW_PLAY_NEW_SCENE", &new_scene_frame, report)) return false;
+    // RENODX_TW_PLAY_JITTER=1 (tests: R-2633, recordings older than RT_SCENE_JITTER): every request names the jitter its frame was
+    // drawn with, as today's add-on does. The next frame's trace request still holds it, its upscale's; the last frame keeps none.
+    // A recording that has the bit already names each frame's own and plays as recorded.
+    std::map<uint32_t, std::array<float, 2>> frame_jitter;
+    if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_JITTER", nullptr, 0) != 0) {
+      for (const PlaybackRequest& request : playback_.requests) {
+        if (request.header.request != 1) continue;
+        const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock(request, 0);
+        if ((block->rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) != 0) {
+          frame_jitter.clear();
+          break;
+        }
+        frame_jitter[request.header.frame - 1] = {block->jitter_x, block->jitter_y};
+      }
+    }
     // RENODX_TW_PLAY_PATH_BOUNCES=<n> (tests: R-117 / R-575's Nsight N1 at 2 bounces): every request's Path Bounces n.
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
@@ -4380,6 +4663,14 @@ class RtScene12 {
               flags += std::format("; {}: scene flags {} -> {}", playback_.requests[index].path.filename().string(), recorded_scene_flags, block->rt_scene_flags);
             }
           }
+          if (const auto jitter = frame_jitter.find(playback_.requests[index].header.frame); jitter != frame_jitter.end()) {
+            block->jitter_x = jitter->second[0];
+            block->jitter_y = jitter->second[1];
+            block->rt_scene_flags |= dlaa_bridge::RT_SCENE_JITTER;
+            if (loop == 0) {
+              flags += std::format("; {}: jitter {} {}", playback_.requests[index].path.filename().string(), block->jitter_x, block->jitter_y);
+            }
+          }
           // RENODX_TW_PLAY_BOUNCE_SCALE=<1, 2, 4>: the Light Bounce's grid as the add-on asks for it at Full, Half and Quarter.
           if (step != nullptr) {
             const auto [frames, path_set, path_clear, restir_set, restir_clear, scene_set, scene_clear, step_scale] = *step;
@@ -4448,8 +4739,9 @@ class RtScene12 {
     // NR11's truth refuses a play whose line lacks it (rt_scene.hlsli's GRASS_AMBIENT_RANGE, a lab helper's).
     offset_report += std::format("; grass AO range {} m (LAB_GRASS_AMBIENT_RANGE)", LAB_GRASS_AMBIENT_RANGE);
 #endif
-    *report = std::format("{}; {} requests played ({} passes{}){}{}: {}", loaded_report, played, loops, held_report, flags, offset_report,
-                          FinishRecording());
+    // R-1968's bake census at the play's end (its last played frame).
+    *report = std::format("{}; {} requests played ({} passes{}){}{}: {}; {}", loaded_report, played, loops, held_report, flags, offset_report,
+                          FinishRecording(), BakeCensus(last_frame + offset + ((loops - 1) * pass_frames) + hold));
     PlayStamp("finished");
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
@@ -4730,6 +5022,9 @@ class RtScene12 {
                                               HashBytes(std::as_bytes(std::span(mesh.transforms)))};
       add(fields);
     }
+    // The bake queue's entries (R-1968, RENODX_TW_PLAY_BAKE_UNBAKED): a reset after one was taken is a reload, so every
+    // seed starts from the same queue.
+    for (const MicromapRead& waiting : micromap_waiting_) add(std::array<uint64_t, 2>{waiting.key, waiting.build});
     for (const auto& [key, set] : sets_) add(std::array<uint64_t, 4>{key, set.generation, set.offset, set.units});
     std::ranges::sort(parts);
     for (const RecordedResource& resource : RecordedResources()) {
@@ -5414,9 +5709,25 @@ class RtScene12 {
     // frame's Light Bounce, not in Paths: a first frame with Path Tracing off reaches no Paths request that uses SHaRC.
     // The Paths request that next uses SHaRC makes them again and clears them to 0 (R-1813) [NV: SHARC
     // docs\Integration.md:28; RTXPT SharcIntegration.cpp:318-330 on a scene reload].
+    // R-1968 3.1 (c1): the bake queue's entries go too, as RTXPT cancels its pending builds at a scene's unload [NV: RTXPT
+    // OmmBaker.cpp:85-88 SceneUnloading, OmmBuildQueue.cpp:840-847 CancelPendingBuilds]: the addon handed every atlas
+    // slice out again, and the new scene's meshes come as new captures (here, not in Record: not every marked request
+    // reaches it).
     if (version >= 24 && shared.rt_kept_frames == 1) {
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
+      }
+#if defined(RENODX_RECORDER)
+      const bool cancel = (BakeMutants() & BAKE_MUTANT_KEEP_STALE) == 0;
+#else
+      constexpr bool cancel = true;
+#endif
+      if (cancel) {
+        for (MicromapRead& waiting : micromap_waiting_) releases_.push_back({.value = own_value_ + 1, .resource = std::move(waiting.positions)});
+#if defined(RENODX_RECORDER)
+        bake_counts_.cancelled += micromap_waiting_.size();
+#endif
+        micromap_waiting_.clear();
       }
     }
     if (!visibility_) return false;
@@ -5554,6 +5865,10 @@ class RtScene12 {
                                 || (route_change & UNIFIED_HYBRID_BITS) != 0);
       const bool denoiser_change = (unified_route_ != 0 && unified_last_.route != 0
                                     && (route_change & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) != 0);
+      // A cut empties SHaRC's cache [NV: dxvk-remix rtx_context.cpp:423, :444].
+      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {
+        ClearSharc();
+      }
       unified_events_ = (((di_flags & dlaa_bridge::RT_DI_RESET) != 0) ? UNIFIED_EVENT_CUT : 0u) | (first ? UNIFIED_EVENT_NEW_SCENE : 0u)
                         | ((!first && resized) ? UNIFIED_EVENT_SIZE : 0u) | (mode_change ? UNIFIED_EVENT_MODE : 0u)
                         | (denoiser_change ? UNIFIED_EVENT_ROUTE : 0u)
@@ -5734,21 +6049,8 @@ class RtScene12 {
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
-    if (info_queue_) {
-      for (UINT64 index = 0; index < std::min<UINT64>(info_queue_->GetNumStoredMessages(), 20); ++index) {
-        SIZE_T bytes = 0;
-        info_queue_->GetMessage(index, nullptr, &bytes);
-        std::vector<uint8_t> message(bytes);
-        if (SUCCEEDED(info_queue_->GetMessage(index, reinterpret_cast<D3D12_MESSAGE*>(message.data()), &bytes))) {
-          const auto* found = reinterpret_cast<const D3D12_MESSAGE*>(message.data());
-          constexpr std::array<std::string_view, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
-          const auto severity_index = static_cast<size_t>(found->Severity);
-          const std::string_view severity = (severity_index < SEVERITIES.size()) ? SEVERITIES[severity_index] : "?";
-          slow_report_ += std::format("{}[TW ray tracing] D3D12: {} #{}: {}", slow_report_.empty() ? "" : "\n", severity,
-                                      static_cast<int>(found->ID), found->pDescription);
-        }
-      }
-      info_queue_->ClearStoredMessages();
+    if (const std::string messages = DrainMessages(); !messages.empty()) {
+      slow_report_ += (slow_report_.empty() ? "" : "\n") + messages;
     }
     LARGE_INTEGER cpu_recorded;
     QueryPerformanceCounter(&cpu_recorded);
@@ -5991,7 +6293,8 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       NrdSignal* nrd_signal = nullptr;
       NrdSignal* nrd_occlusion = nullptr;
-      bool bounce_sh = false;  // the Light Bounce's in SH mode, resolved at the render pixels
+      bool bounce_sh = false;       // the Light Bounce's in SH mode, resolved at the render pixels
+      bool lights_carried = false;  // Torch and Fire Light in the Light Bounce lately: no SH mode
       // The Light Bounce's denoiser in one of its two forms (they share the inputs' descriptors), made when first asked for;
       // null: refused (said by EnsureNrd).
       const auto bounce_denoiser = [&](bool sh) -> NrdSignal* {
@@ -6067,7 +6370,14 @@ class RtScene12 {
           // SH mode (RT_SCENE_BOUNCE_SH) below the render size [NV: NRD README.md:657], with the normals its resolve needs and a
           // light direction that belongs to the light: whether this request's passes write one is known only at them (below),
           // so the last request's answer picks here, and a pick that proves wrong is changed there.
-          bounce_sh = path_traced && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
+          // While Torch and Fire Light in the Light Bounce is asked, and HISTORY_FRAMES on (the add-on asks it only in frames
+          // with a light), the NORMAL form: the reuse that carries those lights writes no direction, and each change of form
+          // makes a denoiser anew (31 to 191 ms and an empty history).
+          if ((requested & dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE) != 0) {
+            nrd_lights_frame_ = frame;
+          }
+          lights_carried = nrd_lights_frame_ != UINT32_MAX && nrd_lights_frame_ + HISTORY_FRAMES >= frame;
+          bounce_sh = path_traced && !lights_carried && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
                       && shared.rt_bounce_scale > 1 && nrd_direction_written_ && !nrd_bounce_sh_.failed;
           if (NrdSignal& other = (bounce_sh ? nrd_bounce_ : nrd_bounce_sh_); other.denoiser && WaitFor(own_value_)) {
             other.denoiser.reset();
@@ -6347,8 +6657,8 @@ class RtScene12 {
                                  && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 && EnsureHistory(HISTORY_REFLECT, frame);
         const bool reflect_made = reflect_own && reflect_frame_ == frame;
         // Grazing-Angle Reflections (in v33's padding; older addons leave it 0): the reflection passes' twins
-        // (BACK_FACING_COSINE 0.05), made on the first request that asks (not at start for every player; a cold shader cache
-        // compiles them here, like NRD's), all or none; none: today's builds, said once.
+        // (BACK_FACING_COSINE 0.05), taken by the first request that asks (Initialize made them ahead), all or none; none:
+        // today's builds, said once.
         const bool graze_asked = reflections && version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_GRAZE) != 0;
         if (graze_asked && !graze_tried_) {
           graze_tried_ = true;
@@ -6388,7 +6698,7 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
         }
         // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
-        // on the first request that asks (a cold shader cache compiles them here, like Grazing-Angle Reflections'), then
+        // on the first request that asks (the developer's rows: not made ahead, a cold shader cache compiles them here), then
         // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
         bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
         if (test_rows) {
@@ -6516,9 +6826,12 @@ class RtScene12 {
         // mode for the next trace. Mode 2 (a measurement) always carries.
         const uint32_t carried_mode = (lights_mode == 1u && lights_dark_frame_ != frame ? 0u : lights_mode);
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
-        if (carried_mode != 0 && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) {
-          list->SetComputeRoot32BitConstant(ROOT_SETTINGS, std::bit_cast<uint32_t>(std::clamp(shared.rt_light_size, 0.f, 2.f)), 8);
-        }
+        // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight).
+        const auto set_light_size = [&](float metres) {
+          list->SetComputeRoot32BitConstant(ROOT_SETTINGS, std::bit_cast<uint32_t>(std::clamp(metres, 0.f, 2.f)), 8);
+        };
+        const float carried_light_size = ((carried_mode != 0 && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? shared.rt_light_size : 0.f);
+        set_light_size(carried_light_size);
         // Their ratio's history shorter while the camera moves (RT_PATH_RATIO_FOLLOW): its registers changed since the last
         // paths' beyond a jitter, which adds a multiple of the w row to the x and y rows (what is left over a row's length:
         // radians turned, metres moved; the w row has none).
@@ -6766,17 +7079,53 @@ class RtScene12 {
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
-            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
-            // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change keeps the cache:
-            // old voxels age out by SHaRC's stale frames [NV: SHARC include\SharcCommon.h:847-855], as under RTXPT's slider
-            // (SharcIntegration.cpp:133, no clear: :318-330).
+            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: SHARC_SCENE_SCALE, without SHaRC
+            // the 35 a reference's key had from the start: ref_cache.py takes it),
+            // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change empties the cache
+            // [NV: SHARC AGENTS.md:249-260, a parameter reset] (sharc_fill_).
             .sharc_scene_scale = std::clamp((sharc_scale_test > 0.f) ? sharc_scale_test
                                                                      : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale
-                                                                                                                             : dlaa_bridge::RT_SHARC_SCENE_SCALE),
+                                                                                                                             : (((requested & dlaa_bridge::RT_PATH_SHARC) != 0) ? SHARC_SCENE_SCALE : dlaa_bridge::RT_SHARC_SCENE_SCALE)),
                                             1.f, 100.f),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
+        const std::array<float, 3> camera = CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
+        constants.sharc_last_camera = sharc_camera_.value_or(camera);
+        // RENODX_TW_SHARC_NUMBERS=<name>=<number>[,...] (tests: the arms of rt_sharc_bits.h's programs, one build): frames, stale,
+        // downscale, flags, bright, cone, radiance over PathConstants' own.
+        static const std::map<std::string, float, std::less<>> sharc_numbers = [this] {
+          std::array<char, 256> text = {};
+          std::map<std::string, float, std::less<>> numbers;
+          const DWORD length = GetEnvironmentVariableA("RENODX_TW_SHARC_NUMBERS", text.data(), static_cast<DWORD>(text.size()));
+          for (const auto item : std::views::split(std::string_view(text.data(), (length < text.size()) ? length : 0u), ',')) {
+            const std::string_view word(item.begin(), item.end());
+            const size_t equals = word.find('=');
+            const std::string name(word.substr(0, equals));
+            static constexpr std::array NAMES = {"frames", "stale", "downscale", "flags", "bright", "cone", "radiance"};
+            if (equals == std::string_view::npos || std::ranges::find(NAMES, std::string_view(name)) == NAMES.end()) {
+              slow_report_ += std::format("{}[TW ray tracing] sharc: RENODX_TW_SHARC_NUMBERS: \"{}\" is none of its numbers (ignored)", slow_report_.empty() ? "" : "\n", word);
+              continue;
+            }
+            numbers[name] = std::strtof(std::string(word.substr(equals + 1)).c_str(), nullptr);
+          }
+          return numbers;
+        }();
+        const auto sharc_number = [&](const char* name, auto* number) {
+          if (const auto found = sharc_numbers.find(name); found != sharc_numbers.end()) {
+            *number = static_cast<std::remove_pointer_t<decltype(number)>>(found->second);
+          }
+        };
+        sharc_number("frames", &constants.sharc_frames);
+        sharc_number("stale", &constants.sharc_stale_frames);
+        sharc_number("downscale", &constants.sharc_downscale);
+        sharc_number("flags", &constants.sharc_flags);
+        sharc_number("bright", &constants.sharc_too_bright);
+        sharc_number("cone", &constants.sharc_cone_voxels);
+        sharc_number("radiance", &constants.sharc_radiance_scale);
+        constants.sharc_downscale = std::clamp(constants.sharc_downscale, 1u, 10u);  // [NV: SHARC AGENTS.md:309]
+        const SharcGrid sharc_grid = SharcGridOf(frame, {width, height}, constants.sharc_downscale);
+        constants.sharc_jitter = sharc_grid.jitter;
 #if defined(RENODX_PATH_PROBE)
         // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels
         // (rt_path.hlsli ProbeTexel). <mode>'s bits 0-7 = the kind, bits 16-23 = PROBE_FURNACE's albedo code
@@ -6801,7 +7150,7 @@ class RtScene12 {
         constexpr bool probe_twin = false;
 #endif
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each
-        // SHARC_BLOCK x SHARC_BLOCK) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
+        // sharc_downscale x sharc_downscale) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
         // SHaRC variant hung the GPU at 4K in the harness (the 5090).
         bool sharc = sharc_path_pipeline_ && path_traced && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
         // ReSTIR GI's suspects or a bias correction other than Basic asked (tests; no bias bit: 1 / M, RENODX_TW_REUSE_BIAS=0):
@@ -7339,29 +7688,24 @@ class RtScene12 {
           const ID3D12Resource* const kept = sharc_buffers_[index].Get();
           sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index]);
           if (sharc && sharc_buffers_[index].Get() != kept) {
-            sharc_uncleared_ |= 1u << index;
+            ClearSharc();
           }
         }
-        // The scale SHaRC runs at, said once a change (a job's proof of its arm).
-        if (sharc && sharc_scale_reported_ != constants.sharc_scene_scale) {
-          sharc_scale_reported_ = constants.sharc_scene_scale;
-          slow_report_ += std::format("{}[TW ray tracing] sharc: scene scale {}", slow_report_.empty() ? "" : "\n", sharc_scale_reported_);
-        }
         // Radiance Cache Depth 3 (rt_restir_flags RT_RESTIR_SHARC_DEPTH_3): the update at propagation depth 3 with cache
-        // resampling from depth 2 [NV: RTXPT 1.9.0 Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26], made on the first
-        // request that asks (not at start for every player, as Grazing-Angle Reflections'), with its ReGIR twin where today's
-        // update has one, all or none; none: depth 2, said once. Unasked, today's update runs (the same buffers either way).
-        // A toggle keeps the cache: the depth only sizes SharcState's per-thread arrays [NV: SHARC include\SharcCommon.h
-        // :196-200], the stored radiance keeps its encoding, and RTXPT clears only when that encoding flips or the scene
-        // reloads [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:318-329] (RTXPT has no depth toggle: its rule, applied to ours).
+        // resampling from depth 2 [NV: RTXPT 1.9.0 Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26], taken by the first
+        // request that asks (Initialize made it ahead), with its ReGIR twin where today's update has one, all or none; none:
+        // depth 2, said once. Unasked, today's update runs (the same buffers either way).
+        // Another depth starts from an empty cache, as every other number (SharcFill).
         const bool sharc_depth_asked = sharc && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) != 0;
 #if defined(RENODX_SHARC)
         if (sharc_depth_asked && !sharc_depth_tried_) {
           sharc_depth_tried_ = true;
-          bool made = MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_);
+          bool made = (dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_OMM, sizeof(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)
+                              : MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_));
 #if defined(RENODX_REGIR)
           if (made && sharc_update_regir_pipeline_) {
-            made = MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_);
+            made = (dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_REGIR_OMM, sizeof(RT_SHARC_UPDATE_D3R2_REGIR_OMM), &sharc_update_depth_regir_pipeline_)
+                           : MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_));
           }
 #endif
           if (!made) {
@@ -7372,12 +7716,46 @@ class RtScene12 {
         }
 #endif
         const bool sharc_depth_3 = sharc_depth_asked && sharc_update_depth_pipeline_;
-        if (sharc && sharc_depth_3 != sharc_depth_reported_) {
-          sharc_depth_reported_ = sharc_depth_3;
-          slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth {}", (slow_report_.empty() ? "" : "\n"), (sharc_depth_3 ? 3 : 2));
+        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale,
+                                    .frames = constants.sharc_frames,
+                                    .stale_frames = constants.sharc_stale_frames,
+                                    .downscale = constants.sharc_downscale,
+                                    .flags = constants.sharc_flags,
+                                    .too_bright = constants.sharc_too_bright,
+                                    .radiance_scale = constants.sharc_radiance_scale,
+                                    .depth_3 = sharc_depth_3,
+                                    .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,
+                                    .size = {width, height}};
+            sharc && fill != sharc_fill_) {
+          bool keeps = false;
+#if defined(RENODX_RECORDER)
+          // A recording's cache, at its first frame here: kept when it holds what this helper's holds. One without
+          // SHARC_CONTENT (written before it) was filled at the scale its own request asks.
+          if (sharc_recorded_) {
+            const float asked = (version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale : dlaa_bridge::RT_SHARC_SCENE_SCALE;
+            const recording::SharcContent content = sharc_recorded_->value_or(recording::SharcContent{.scene_scale = asked});
+            keeps = content == SharcContentOf(fill);
+            if (!keeps) {
+              slow_report_ += std::format("{}[TW ray tracing] sharc: the recording's cache holds other light (scale {}): it starts empty",
+                                          slow_report_.empty() ? "" : "\n", content.scene_scale);
+            }
+          }
+#endif
+          if (!keeps) {
+            ClearSharc();
+          }
+          sharc_fill_ = fill;
+          // What it runs with, said once a change (a job's proof of its arm).
+          slow_report_ += std::format("{}[TW ray tracing] sharc: scale {}, frames {} / {}, a path a {} x {} block, depth {}, too bright {}, forms {}, {}",
+                                      slow_report_.empty() ? "" : "\n", fill.scene_scale, fill.frames, fill.stale_frames, fill.downscale, fill.downscale,
+                                      fill.depth_3 ? 3 : 2, fill.too_bright, fill.flags,
+                                      ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? "all light" : "later light alone (the picture too dark: its reader is not there yet)");
         }
+#if defined(RENODX_RECORDER)
+        sharc_recorded_.reset();
+#endif
         if (sharc && sharc_uncleared_ != 0) {
-          // R-1813: a buffer just made is cleared to 0 before its first update: "All buffers should be initially cleared
+          // R-1813: a buffer just made, or filled with other numbers, is cleared to 0 before its next update: "All buffers should be initially cleared
           // with '0'" [NV: SHARC docs\Integration.md:28]; RTXPT clears all three [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp
           // :477-482] (key 0: an empty slot, HashGridTypes.h:15). A committed buffer is only "almost always zeroed".
           // TRACE_TEST_SHARC_DIRTY (tests only, R-1813's proof): filled with SHARC_DIRTY first; TRACE_TEST_SHARC_NO_CLEAR (its
@@ -7459,28 +7837,9 @@ class RtScene12 {
               copy->copied_before = before;
               copy->reset_frame = sharc_test_.reset_frame;
               copy->targets = std::move(targets);
-              // The camera from a view-projection's rows 0, 1 and 3 (where their x, y and w are 0), as
-              // rt_sharc_resolve.hlsl finds last frame's; its speed against last frame's.
-              const auto camera_of = [](const float* view_projection) -> std::optional<std::array<float, 3>> {
-                const auto row = [&](size_t index) { return std::array<float, 3>{view_projection[index * 4], view_projection[(index * 4) + 1], view_projection[(index * 4) + 2]}; };
-                const auto cross = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
-                  return std::array<float, 3>{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
-                };
-                const std::array<float, 3> row0 = row(0);
-                const std::array<float, 3> row1 = row(1);
-                const std::array<float, 3> row3 = row(3);
-                const std::array<std::array<float, 3>, 3> cofactors = {cross(row1, row3), cross(row3, row0), cross(row0, row1)};
-                const float determinant = (row0[0] * cofactors[0][0]) + (row0[1] * cofactors[0][1]) + (row0[2] * cofactors[0][2]);
-                if (std::abs(determinant) <= 1e-12f) return std::nullopt;
-                const std::array<float, 3> w = {view_projection[3], view_projection[7], view_projection[15]};
-                std::array<float, 3> camera = {};
-                for (size_t axis = 0; axis < camera.size(); ++axis) {
-                  camera[axis] = -((cofactors[0][axis] * w[0]) + (cofactors[1][axis] * w[1]) + (cofactors[2][axis] * w[2])) / determinant;
-                }
-                return camera;
-              };
-              const std::optional<std::array<float, 3>> now = camera_of(shared.rt_view_projection);
-              const std::optional<std::array<float, 3>> before_camera = camera_of(previous_view_projection_.data());
+              // The camera's speed against last frame's.
+              const std::optional<std::array<float, 3>> now = CameraOf(shared.rt_view_projection);
+              const std::optional<std::array<float, 3>> before_camera = CameraOf(previous_view_projection_.data());
               copy->camera_speed = std::nullopt;
               if (now && before_camera) {
                 copy->camera_speed = std::hypot((*now)[0] - (*before_camera)[0], (*now)[1] - (*before_camera)[1], (*now)[2] - (*before_camera)[2]);
@@ -7495,8 +7854,6 @@ class RtScene12 {
               }
             }
 #endif
-            const uint32_t blocks_x = (shared.rt_bounce_width + SHARC_BLOCK - 1) / SHARC_BLOCK;
-            const uint32_t blocks_y = (shared.rt_bounce_height + SHARC_BLOCK - 1) / SHARC_BLOCK;
             Mark(list, L"SHaRC");
             const ComPtr<ID3D12PipelineState>& plain_update = (sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_);
             const ComPtr<ID3D12PipelineState>& regir_update = (sharc_depth_3 ? sharc_update_depth_regir_pipeline_ : sharc_update_regir_pipeline_);
@@ -7507,7 +7864,9 @@ class RtScene12 {
               slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth 3, its ReGIR twin from frame {}", (slow_report_.empty() ? "" : "\n"), frame);
             }
             list->SetPipelineState(update_state.Get());
-            list->Dispatch((blocks_x + 7) / 8, (blocks_y + 7) / 8, 1);
+            set_light_size(shared.rt_light_size);
+            list->Dispatch((sharc_grid.blocks[0] + 7) / 8, (sharc_grid.blocks[1] + 7) / 8, 1);
+            set_light_size(carried_light_size);
             list->ResourceBarrier(1, &uav_barrier);
             list->SetPipelineState(sharc_resolve_pipeline_.Get());
             list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);
@@ -7540,6 +7899,7 @@ class RtScene12 {
             }
 #endif
             sharc_frame_ = frame;
+            sharc_camera_ = camera;
           }
         }
         ProfileStamp(list, slot_index, 0);
@@ -7552,9 +7912,6 @@ class RtScene12 {
         // NRD's Light Bounce takes the paths' NRD builds (with SER its own library alone: not made, their compute twins).
         const bool nrd_paths = nrd_light && !unified_gi && !test_rows;
         if (nrd_paths) {
-          if (path_ser_.general && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0 && !std::exchange(nrd_path_ser_tried_, true)) {
-            MakeSerPaths({RT_PATH_SER_NRD, RT_PATH_SER_ONE_NRD, RT_PATH_SER_GI_NRD}, std::addressof(nrd_path_ser_));
-          }
           ser_paths = std::addressof(nrd_path_ser_);
         }
 #endif
@@ -7573,7 +7930,7 @@ class RtScene12 {
 #if defined(RENODX_NRD)
         bool nrd_build = nrd_paths && ser;
         if (nrd_paths && !ser) {
-          // Its build for NRD (nrd_path_twins_), made at its first use; `path_build` itself where that failed (said).
+          // Its build for NRD (nrd_path_twins_), taken at its first use; `path_build` itself where that failed (said).
           const auto twin = std::ranges::find(nrd_path_twins_, path_build, &NrdPathTwin::own);
           if (twin != nrd_path_twins_.end() && !std::exchange(twin->tried, true)) {
             const std::span<const unsigned char> code = (dxr12_ ? twin->code_omm : twin->code);
@@ -7641,7 +7998,9 @@ class RtScene12 {
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced && sharc) {
           list->SetPipelineState(path_state);
+          set_light_size(shared.rt_light_size);
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          set_light_size(carried_light_size);
         } else if (path_traced && ser) {
           // One ray a texel: its own build, as the compute paths'.
           ID3D12StateObject* state = ser_paths->general.Get();
@@ -8137,7 +8496,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, restart,
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, restart,
                                                   nrd_width, nrd_height, &reblur, nrd_motion);
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -8163,7 +8522,7 @@ class RtScene12 {
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
         reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
-        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, restart,
+        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, restart,
                                                       nrd_width, nrd_height, &reblur, nrd_motion);
         if (ran) {
           nrd_occlusion->denoiser->Finish(list, nrd::ResourceType::OUT_SPEC_HITDIST, nullptr, POSITIONS_VIEW, specular_.Get(), DXGI_FORMAT_R16_FLOAT);
@@ -8172,7 +8531,8 @@ class RtScene12 {
       }
       if (!reflections && (requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         // Whether SH mode could take the next request like this one, asked or not (RT_NRD_OFF_BOUNCE_SH): the add-on asks by it.
-        const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_ && !nrd_bounce_sh_.failed;
+        const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_ && !lights_carried
+                                 && !nrd_bounce_sh_.failed;
         if (version >= 40) {
           NoteNrd(dlaa_bridge::RT_NRD_OFF_BOUNCE_SH, sh_possible);
         }
@@ -8434,6 +8794,12 @@ class RtScene12 {
       recording_jobs_.back().wait();
     }
 #endif
+    // The pools' tile mappings (MapPools) are the queue's work too, and none follows the last request's signal but this one: a
+    // recording refused before its first request released the pools while their mappings still ran (the debug layer's #921, its
+    // break 0x87D).
+    if (own_fence_ && SUCCEEDED(queue_->Signal(own_fence_.Get(), own_value_ + 1))) {
+      ++own_value_;
+    }
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
     if (event_ != nullptr) CloseHandle(event_);
     for (auto& baking : micromap_baking_) {
@@ -8507,7 +8873,8 @@ class RtScene12 {
   static constexpr uint32_t RELEASE_FRAMES = 3600;
   // The dynamic BLASes (the units' without Mega Geometry, each drawn grass version) are refitted to each frame's poses
   // while their draws stay the same, and rebuilt after this many refits (NVIDIA's "Best Practices for Using NVIDIA RTX Ray
-  // Tracing", "Dynamic BLASes": refits degrade the BVH, so rebuild periodically).
+  // Tracing", "Dynamic BLASes": refits degrade the BVH, so rebuild periodically). RTX Remix never updates one with micromaps
+  // (rtx_accel_manager.cpp:1687); these hold none.
   static constexpr uint32_t UNITS_REBUILD_FRAMES = 30;
   // R-1867: the drawn grass's BLAS versions, each refitted while the frame's drawn grass has its layout (the same best
   // practices, "Dynamic BLASes": an update may not change the topology, so keep separate BLAS versions per topology)
@@ -8678,17 +9045,17 @@ class RtScene12 {
   static constexpr size_t COMPACTIONS = dlaa_bridge::RT_CAPTURES + MICROMAP_BAKES;
   static constexpr size_t MICROMAP_WORKERS = 4;  // bakes at once (each with the SDK's own threads)
   static constexpr size_t SET_MICROMAP_READS = 32;  // grass sets' micromap reads a request at most
-  static constexpr uint64_t MICROMAP_WORKLOAD = 1ull << 28;  // a bake's texel tests at most (coarser micromaps past it)
   // GPU Micromap Baking: bakes a request at most and their triangles (the game waits for them: the rest in the next requests,
   // a battle's few hundred within a second or two), the SDK's descriptors (a ring: about 71 a bake), its scratch.
   static constexpr size_t MICROMAP_GPU_BAKES = 8;
   static constexpr uint32_t MICROMAP_GPU_TRIANGLES = 1u << 15;
   static constexpr UINT OMM_DESCRIPTORS = 65536;
-  // Grass's finest micromap level, both bakers, as leaves': RTXPT's MaxSubdivisionLevel 6 [NV: RTXPT
-  // Rtxpt\OpacityMicroMap\OmmBaker.h:115-117] (swd_1211 C6, host 24). J2 (swj_1211), by a proxy (rebake at load): GPU
-  // baker bake time x1.02 of level 5's, OMM data 204 KB -> 786 KB, the frame 0.033 ms faster; CPU baker (swl4_1211
-  // c6_cpu_bake_job, RENODX_TW_PLAY_CPU_MICROMAPS) 31.7 / 31.2 ms -> 35.8 ms = x1.13, 2.6 -> 2.9 frames at 12.4 ms.
-  static constexpr int GRASS_MICROMAP_LEVEL = 6;
+  // The finest micromap level, both bakers, leaves and grass: the OMM SDK's own default (omm.h
+  // ommCpuBakeInputDescDefault, ommGpuDispatchConfigDescDefault), with its default scale of two texels a micro-triangle,
+  // which picks the level under it. RTXPT's 6 (OmmBaker.h:114-117, "Application is expected to tweak these settings") leaves
+  // 89 to 95 % of the leaves' solid part unknown: a big card's micro-triangle covers about 13 texels, a painted leaf is only
+  // a few wide (R-1968).
+  static constexpr int MICROMAP_LEVEL = 8;
   // The scene data pass's garbage count (rt_scene_data.cs_6_5.hlsl): three counts, the example's capture, its vertices.
   static constexpr UINT LEFT_OUT_BYTES = 64;
   // A request slower than this on the GPU is reported (ms), at most this many times.
@@ -8994,10 +9361,49 @@ class RtScene12 {
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
+    // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140, .cpp:163],
+    // but for the read gate, RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60; ATN 12-17]. RENODX_TW_SHARC_NUMBERS over them.
+    uint32_t sharc_frames = 100;
+    uint32_t sharc_stale_frames = 64;
+    uint32_t sharc_downscale = 4;  // the update's dispatch takes it too
+    uint32_t sharc_flags = 0;      // rt_sharc_bits.h
+    float sharc_too_bright = 100.f;
+    float sharc_cone_voxels = 3.5f;
+    float sharc_radiance_scale = 1000.f;
+    std::array<float, 3> sharc_last_camera = {};
+    std::array<float, 2> sharc_jitter = {};
 #if defined(RENODX_PATH_PROBE)
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
 #endif
   };
+  static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212 && sizeof(PathConstants) <= 256);
+  // What a reference's frozen constants keep of them (their hash is in its key): no reference pass reads the numbers after it.
+  static constexpr size_t REFERENCE_PATH_BYTES = offsetof(PathConstants, sharc_frames);
+#if defined(RENODX_PATH_PROBE)
+  static_assert(offsetof(PathConstants, probe_mode) == 232);
+#endif
+  // Where the camera of a view-projection's rows 0, 1 and 3 is (their x, y and w are 0 there); none: a singular matrix. In
+  // double: SHaRC takes a camera over a millimetre from the last one as moved [NV: SHARC include\SharcCommon.h:949-950].
+  static std::optional<std::array<float, 3>> CameraOf(const float* view_projection) {
+    const auto row = [&](size_t index) {
+      return std::array<double, 3>{view_projection[index * 4], view_projection[(index * 4) + 1], view_projection[(index * 4) + 2]};
+    };
+    const auto cross = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+      return std::array<double, 3>{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
+    };
+    const std::array<double, 3> row0 = row(0);
+    const std::array<double, 3> row1 = row(1);
+    const std::array<double, 3> row3 = row(3);
+    const std::array<std::array<double, 3>, 3> cofactors = {cross(row1, row3), cross(row3, row0), cross(row0, row1)};
+    const double determinant = (row0[0] * cofactors[0][0]) + (row0[1] * cofactors[0][1]) + (row0[2] * cofactors[0][2]);
+    if (std::abs(determinant) <= 1e-12) return std::nullopt;
+    const std::array<double, 3> w = {view_projection[3], view_projection[7], view_projection[15]};
+    std::array<float, 3> camera = {};
+    for (size_t axis = 0; axis < camera.size(); ++axis) {
+      camera[axis] = static_cast<float>(-((cofactors[0][axis] * w[0]) + (cofactors[1][axis] * w[1]) + (cofactors[2][axis] * w[2])) / determinant);
+    }
+    return camera;
+  }
   // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
   // 2 the bounce holding only the lights' light: a measurement, 3 Torch and Fire Shadows from the Light Bounce); 0 none.
   static uint32_t LightsInBounceTest() {
@@ -9342,6 +9748,9 @@ class RtScene12 {
     // record.
     bool placed = false;
     bool moved = false;  // ever drawn moving (rt_place's MOVED_KEPT_FRAMES)
+#if defined(RENODX_RECORDER)
+    bool baked = false;  // its BLAS built with its micromaps' indices (R-1968's bake census)
+#endif
   };
   // A buffer, or a BLAS's place in a pool (`units` past 0), let go once the GPU is past request `value`.
   struct Release {
@@ -9361,10 +9770,10 @@ class RtScene12 {
     uint64_t value = 0;  // the reading request's
     uint32_t triangles = 0;
     bool set = false;  // a cluster set's (grass: its templates built with the micromaps), not a mesh's
-    bool grass = false;  // GRASS_MICROMAP_LEVEL
+    bool grass = false;  // grass_micromap_level_
     float cutoff = LEAF_ALPHA_CUTOFF;  // its draw's alpha cut-off (RT_OWN_CUTOFF's own)
     // Its request's buffers (one of each for all its reads) and its places in them: its vertices (16 bytes each) for the
-    // rebuild; read back: a packed half UV a corner, its atlas slice.
+    // rebuild (none: MicromapRead's, from the position pool); read back: a packed half UV a corner, its atlas slice.
     ComPtr<ID3D12Resource> positions;
     uint64_t positions_offset = 0;
     ComPtr<ID3D12Resource> uvs;
@@ -9392,6 +9801,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> journal_readback;
     std::array<uint64_t, 4> journal_offsets = {};
     std::array<uint64_t, 2> journal_limits = {};
+    bool queued = false;  // taken from the bake queue (micromap_waiting_): the lab mutants' bakes (BakeMutants)
 #endif
     std::vector<uint32_t> uv_data;
     std::vector<uint8_t> mask_data;
@@ -9449,6 +9859,10 @@ class RtScene12 {
     std::vector<ComPtr<ID3D12Resource>> masks;  // resting in NON_PIXEL_SHADER_RESOURCE
     ComPtr<ID3D12Resource> uvs;                 // resting in NON_PIXEL_SHADER_RESOURCE
     ComPtr<ID3D12PipelineState> clamp;          // rt_omm_uvs
+    bool no_memory_said = false;                // the log's last word on the bakes' buffers
+    // The bakes' outputs by kind (BakeMicromapsOnGpu's), used again: "It's recommended to reuse the scratch memory and the
+    // output buffers between baking jobs" [NV: OMM docs/integration_guide.md:629].
+    std::array<std::vector<ComPtr<ID3D12Resource>>, 6> outputs;
   };
 #endif
   // A pool's free ranges (offset -> count), first fit (as Tales of Arise's rt_shadows.hpp).
@@ -9525,8 +9939,13 @@ class RtScene12 {
     ComPtr<ID3D12Resource> micromaps;
     ComPtr<ID3D12Resource> micromap_inputs;
   };
-  // A micromap bake's read: a new leaf mesh's (its kept positions too) or an alpha-tested cluster set's (its first
-  // instance's UVs this request, in its templates' triangle order).
+  // A micromap bake's read: a static alpha-tested mesh's (a new one's positions copied from its build request, or a bake
+  // queue entry's kept ones) or an alpha-tested cluster set's (its first instance's UVs this request, in its templates'
+  // triangle order). Also the bake queue's entries (micromap_waiting_, R-1968): a static mesh waiting for its bake with its
+  // kept positions (`positions` at `positions_offset`: its build request's copy, or a play's loaded vertices; none: that
+  // copy found no memory, its rebuild reads the position pool, which holds them as long as the mesh lives) and the scene
+  // frame of its build (the queue walk's (c3), Record). `kept`: a new mesh's read without room this request, its
+  // positions copied for its queue entry alone. `waited`: a read taken from the queue.
   struct MicromapRead {
     uint64_t key = 0;
     uint64_t build = 0;
@@ -9538,10 +9957,63 @@ class RtScene12 {
     bool grass = false;
     float cutoff = LEAF_ALPHA_CUTOFF;
     bool gpu = false;  // baked on the GPU (BakeMicromapsOnGpu), else read back for the CPU
+    ComPtr<ID3D12Resource> positions;
+    uint64_t positions_offset = 0;
+    uint32_t built_frame = 0;
+    bool kept = false;
+    bool waited = false;
   };
+#if defined(RENODX_RECORDER)
+  // R-1968's lab mutants (recorder builds only: each plants a wrong queue or a wrong bake, a bar's control; set and not 0):
+  // RENODX_TW_MUTANT_KEEP_STALE (no cancel, no walk: C2d's KS), RENODX_TW_MUTANT_PLACED_RULE_ALL (no (c3): C2d (c)'s PA),
+  // RENODX_TW_MUTANT_DEFER_DROP (no room, no queue entry: today's rule, C2c's DD), RENODX_TW_MUTANT_KEPT_SHIFT (a queued
+  // bake's rebuild from its kept positions + 48 B, one triangle fewer: P1's FP), RENODX_TW_MUTANT_NEW_BAKES=ft|fo (a
+  // queued bake links every triangle to the special index fully transparent / fully opaque instead of its array: P1's FT,
+  // P2's FO) and RENODX_TW_MUTANT_BAKE_CUTOFF (R-1613's MUTANT_BAKE_CUTOFF: +0.05 on the bakes' cut-off alone, both
+  // bakers and the player's rebake: C2b's control).
+  enum : uint32_t {
+    BAKE_MUTANT_KEEP_STALE = 1,
+    BAKE_MUTANT_PLACED_RULE_ALL = 2,
+    BAKE_MUTANT_DEFER_DROP = 4,
+    BAKE_MUTANT_KEPT_SHIFT = 8,
+    BAKE_MUTANT_NEW_BAKES_FT = 16,
+    BAKE_MUTANT_NEW_BAKES_FO = 32,
+    BAKE_MUTANT_CUTOFF = 64,
+  };
+  // RENODX_TW_TEST_MICROMAP_SCALE=<texels> (tests): both bakers' dynamicSubdivisionScale, a micro-triangle's texels across, in
+  // the SDK's default's (2) place. Unset or 0: the SDK's.
+  static float TestMicromapScale() {
+    static const float scale = [] {
+      std::array<wchar_t, 16> text = {};
+      return (GetEnvironmentVariableW(L"RENODX_TW_TEST_MICROMAP_SCALE", text.data(), static_cast<DWORD>(text.size())) != 0)
+                 ? std::wcstof(text.data(), nullptr)
+                 : 0.f;
+    }();
+    return scale;
+  }
+  static uint32_t BakeMutants() {
+    static const uint32_t mutants = [] {
+      const auto value = [](const wchar_t* name) {
+        std::array<wchar_t, 16> text = {};
+        return (GetEnvironmentVariableW(name, text.data(), static_cast<DWORD>(text.size())) != 0) ? std::wstring(text.data()) : std::wstring();
+      };
+      const auto on = [&](const wchar_t* name) {
+        const std::wstring text = value(name);
+        return !text.empty() && text != L"0";
+      };
+      const std::wstring new_bakes = value(L"RENODX_TW_MUTANT_NEW_BAKES");
+      return (on(L"RENODX_TW_MUTANT_KEEP_STALE") ? BAKE_MUTANT_KEEP_STALE : 0u) | (on(L"RENODX_TW_MUTANT_PLACED_RULE_ALL") ? BAKE_MUTANT_PLACED_RULE_ALL : 0u)
+             | (on(L"RENODX_TW_MUTANT_DEFER_DROP") ? BAKE_MUTANT_DEFER_DROP : 0u) | (on(L"RENODX_TW_MUTANT_KEPT_SHIFT") ? BAKE_MUTANT_KEPT_SHIFT : 0u)
+             | ((new_bakes == L"ft") ? BAKE_MUTANT_NEW_BAKES_FT : 0u) | ((new_bakes == L"fo") ? BAKE_MUTANT_NEW_BAKES_FO : 0u)
+             | (on(L"RENODX_TW_MUTANT_BAKE_CUTOFF") ? BAKE_MUTANT_CUTOFF : 0u);
+    }();
+    return mutants;
+  }
+#endif
 
   bool Fail(std::string status) {
     failed_ = true;
+    made_ahead_.clear();
     status_ = std::move(status);
     return false;
   }
@@ -10436,7 +10908,7 @@ class RtScene12 {
     std::array<ComPtr<ID3D12Resource>, REF_STATE - REF_CANDIDATE_BATCH + 1> outputs;
     std::vector<ReferenceFrozen> frozen;
     ComPtr<ID3D12Resource> constants;       // the frozen b3 (at 0) and b4 (at 256), an upload buffer
-    std::vector<uint8_t> frozen_constants;  // b0, b3 and b4's bytes at the freeze (the frame's number left out)
+    std::vector<uint8_t> frozen_constants;  // b0, b3 (REFERENCE_PATH_BYTES) and b4's bytes at the freeze (the frame's number left out)
     ComPtr<ID3D12Resource> readback;
     std::vector<ReferenceRead> reads;
   };
@@ -10600,9 +11072,9 @@ class RtScene12 {
       std::string settings;
       for (const uint32_t word : run.frozen_settings) settings += std::format("{}{}", settings.empty() ? "" : ", ", word);
       PathConstants paths = {};
-      std::memcpy(&paths, run.frozen_constants.data() + sizeof(run.frozen_settings), sizeof(paths));
+      std::memcpy(&paths, run.frozen_constants.data() + sizeof(run.frozen_settings), REFERENCE_PATH_BYTES);
       uint32_t light_count = 0;
-      std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
+      std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + REFERENCE_PATH_BYTES + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
@@ -10932,7 +11404,7 @@ class RtScene12 {
       hashed_settings[0] = 0;
       run.frozen_constants.assign(reinterpret_cast<const uint8_t*>(hashed_settings.data()), reinterpret_cast<const uint8_t*>(hashed_settings.data() + 12));
       run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(&frozen_paths),
-                                  reinterpret_cast<const uint8_t*>(&frozen_paths + 1));
+                                  reinterpret_cast<const uint8_t*>(&frozen_paths) + REFERENCE_PATH_BYTES);
       run.frozen_constants.insert(run.frozen_constants.end(), call.light_data, call.light_data + LIGHT_CONSTANT_BYTES);
       state_op(REF_OP_DIGEST_FREEZE, 0, 0);
       run.phase = ReferencePhase::SLICES;
@@ -12116,8 +12588,9 @@ class RtScene12 {
     uint32_t grass_end = 0;
     uint32_t template_builds = 0;     // this request's new templates
     bool templates_dropped = false;
-    // Grass micromaps (with the Leaf Micromaps setting and Mega Geometry's micromap support): an alpha-tested set's first
-    // instance's UVs read back once, a few sets a request (the bakes' room shared with the leaves').
+    // The alpha-tested cluster sets' micromaps (grass and swaying leaves; with the Opacity Micromaps setting and Mega
+    // Geometry's micromap support): a set's first instance's UVs read back once, a few sets a request, before the static
+    // meshes' bake queue (the bakes' room shared with it).
     std::vector<MicromapRead> set_micromap_reads;
     // GPU Micromap Baking: every read baked on the GPU (none read back for the CPU), waiting for the requests' bakes
     // (at the end of each, within its budget).
@@ -12357,6 +12830,43 @@ class RtScene12 {
       };
       list->ResourceBarrier(static_cast<UINT>(copied.size()), copied.data());
     }
+    // R-1968 3.1 (c2) / (c3): the bake queue's entries whose atlas slice may no longer hold their mask go, before anything is
+    // taken and before this request's drawn frames are written: a gone or rebuilt mesh (Record's rule for a bake), a mesh
+    // undrawn for RELEASE_FRAMES (the addon frees a slice unused that long; a draw of a placed mesh refreshes its slice) and
+    // a non-placed one RELEASE_FRAMES after its build (the addon's short path marks it drawn without refreshing its slice:
+    // only its capture provably holds it) [OURS-1: RTXPT's tasks hold their textures, OmmBuildQueue.h:44, :131; the slices
+    // here are the addon's].
+#if defined(RENODX_RECORDER)
+    const bool walk = (BakeMutants() & BAKE_MUTANT_KEEP_STALE) == 0;
+    const bool build_age_rule = (BakeMutants() & BAKE_MUTANT_PLACED_RULE_ALL) == 0;
+#else
+    constexpr bool walk = true;
+    constexpr bool build_age_rule = true;
+#endif
+    if (walk) {
+      std::erase_if(micromap_waiting_, [&](const MicromapRead& waiting) {
+        const auto mesh = meshes_.find(waiting.key);
+        const bool gone = mesh == meshes_.end();
+        const bool rebuilt = !gone && mesh->second.build != waiting.build;
+        const bool stale = !gone && !rebuilt && uint64_t{mesh->second.drawn_frame} + RELEASE_FRAMES < scene_frame;
+        const bool past_build_age = !gone && !rebuilt && !stale && build_age_rule && !mesh->second.placed
+                                    && uint64_t{waiting.built_frame} + RELEASE_FRAMES < scene_frame;
+        if (!gone && !rebuilt && !stale && !past_build_age) return false;
+        releases_.push_back({.value = own_value_ + 1, .resource = waiting.positions});
+#if defined(RENODX_RECORDER)
+        if (gone) {
+          ++bake_counts_.gone;
+        } else if (rebuilt) {
+          ++bake_counts_.rebuilt;
+        } else if (stale) {
+          ++bake_counts_.stale;
+        } else {
+          ++bake_counts_.past_build_age;
+        }
+#endif
+        return true;
+      });
+    }
     // The placed meshes built this request (v14): their captures' rows as placements (first_vertex: the rows' texel).
     std::vector<dlaa_bridge::RtPlacement> built_placed;
     if ((capture_count != 0 || compact_drawn != 0) && vertex_end != 0) {
@@ -12467,9 +12977,11 @@ class RtScene12 {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         const auto& placement = placements[index];
         const uint32_t slice = (version >= 6) ? shared.rt_capture_slices[index] : 0u;
+        const bool updated = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0
+                             && (capture_part[index] == CapturePart::DRAWN_GRASS || (capture_part[index] == CapturePart::REST && !clusters_));
         const std::array<uint32_t, 8> entry = {capture.first_vertex, capture.vertex_count / 3 * 3, placement.normal_offset, placement.uv_offset,
                                                placement.record, slice | (RecordFlags(capture, placement.masked, version) << 16),
-                                               scene_triangles, capture.flags | own_cutoff_flags};
+                                               scene_triangles, capture.flags | own_cutoff_flags | (updated ? 0x80000000u : 0u)};  // CAPTURE_UPDATED
         std::memcpy(slot->table_data + index * 8, entry.data(), sizeof(entry));
         sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
@@ -12490,6 +13002,7 @@ class RtScene12 {
       list->SetPipelineState(scene_data_pipeline_.Get());
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 4, scene_dispatch.data(), 0);
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 4, shared.rt_view_projection + 12, 4);
+      list->SetComputeRoot32BitConstants(ROOT_BOUNCE, 3, CameraAt(shared.rt_view_projection).data(), 0);
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, vertex_buffer_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, slot->left_out->GetGPUVirtualAddress());
       // The position pool for this dispatch and the compact one below (no pass between them binds the scratch).
@@ -12672,6 +13185,9 @@ class RtScene12 {
                                         (slow_report_.empty() ? "" : "\n"), own_value_ + 1, array_builds.size());
           }
         } else if (!array_builds.empty()) {
+#if defined(RENODX_RECORDER)
+          bake_counts_.failed += static_cast<uint64_t>(std::ranges::count_if(micromap_arrays, [](const MicromapArray& made) { return made.array.Get() != nullptr; }));
+#endif
           std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.array.Get() != nullptr; });
           // No list builds the sets' arrays: their next templates are made without them.
           for (ClusterSet* set : array_sets) {
@@ -12725,8 +13241,13 @@ class RtScene12 {
         }
         return blas;
       };
-      // New leaves whose micromaps are baked (with an addon's RT_MICROMAPS, while there is room): their positions, UVs and
-      // mask slice copied after the builds.
+      // The static alpha-tested meshes' micromap bakes (R-1968: RTXPT's OmmBuildQueue form, every alpha-tested mesh queued
+      // and baked within a frame budget [NV: RTXPT OmmBaker.cpp:101-176, OmmBuildQueue.cpp:723-741 / :826-833; OMM SDK
+      // integration_guide.md:110-112 "a limited frame budget for OMM baking each frame"]): with an addon's RT_MICROMAPS, while
+      // the bakes' room lasts (MICROMAP_BAKES in flight, the sets' reads first), the bake queue's front, then this request's
+      // new meshes; their UVs and mask slice copied after the builds. Every new one is a read of its build request (its
+      // positions copied), without room `kept`: it waits at the queue's back (build order [OURS-4]), whatever RT_MICROMAPS
+      // (a player who turns Opacity Micromaps on gets every mesh baked: RTXPT queues all when baking starts).
       std::vector<MicromapRead> micromap_reads = std::move(set_micromap_reads);
       leaf_micromaps_ = bake_micromaps_ && dxr12_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0;
       size_t micromap_room = leaf_micromaps_
@@ -12735,7 +13256,19 @@ class RtScene12 {
                                  : 0u;
 #if defined(RENODX_RECORDER)
       if (SnapshotWaiting()) micromap_room = 0;
+      const bool defer_drop = (BakeMutants() & BAKE_MUTANT_DEFER_DROP) != 0;
+#else
+      constexpr bool defer_drop = false;
 #endif
+      // The queue's front, each a read with its kept positions and this request's baker (the player may switch GPU
+      // Micromap Baking between); it leaves the queue only once its bake is pushed (below), as RTXPT's task when finished.
+      for (const MicromapRead& waiting : micromap_waiting_) {
+        if (micromap_room == 0 || !atlas_) break;
+        micromap_reads.push_back(waiting);
+        micromap_reads.back().gpu = gpu_bakes;
+        micromap_reads.back().waited = true;
+        --micromap_room;
+      }
 #if defined(RENODX_RECORDER)
       std::vector<Slot::JournalRead> journal_copies;  // the journal's: the new static meshes (`offset`: their first vertex here)
 #endif
@@ -12795,11 +13328,13 @@ class RtScene12 {
           mesh.placed = true;
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
         }
-        if (placement.masked && micromap_room != 0 && mesh.triangles <= MICROMAP_TRIANGLES) {
+        if (placement.masked && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES && (micromap_room != 0 || !defer_drop)) {
           micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
                                     .uv_offset = placement.uv_offset, .slice = shared.rt_capture_slices[index], .grass = mesh.grass,
-                                    .cutoff = cutoff_of(capture.flags), .gpu = gpu_bakes});
-          --micromap_room;
+                                    .cutoff = cutoff_of(capture.flags), .gpu = gpu_bakes, .built_frame = scene_frame, .kept = (micromap_room == 0)});
+          if (micromap_room != 0) {
+            --micromap_room;
+          }
         }
         slot->compactions.emplace_back(capture.key, mesh.build);
 #if defined(RENODX_RECORDER)
@@ -12817,12 +13352,43 @@ class RtScene12 {
         const auto found = meshes_.find(made.bake->key);
         if (found == meshes_.end() || found->second.build != made.bake->build) continue;
         Mesh& mesh = found->second;
+#if defined(RENODX_RECORDER)
+        // P1's FP (a queued bake): triangle i built from triangle i + 1's kept positions with the micromap of i, one triangle
+        // fewer (inside the buffer).
+        const uint32_t shift = (made.bake->queued && (BakeMutants() & BAKE_MUTANT_KEPT_SHIFT) != 0 && mesh.triangles > 1) ? 1u : 0u;
+        if (made.bake->queued) {
+          // P1's FT / P2's FO: every triangle linked to one special index instead of its array (the array let go too).
+          if (const uint32_t special_bits = BakeMutants() & (BAKE_MUTANT_NEW_BAKES_FT | BAKE_MUTANT_NEW_BAKES_FO); special_bits != 0) {
+            ComPtr<ID3D12Resource> specials = Buffer(uint64_t{mesh.triangles} * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+            uint32_t* mapped = nullptr;
+            if (!specials || FAILED(specials->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) continue;
+            const D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX special = (special_bits == BAKE_MUTANT_NEW_BAKES_FT)
+                                                                                ? D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT
+                                                                                : D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE;
+            std::fill_n(mapped, mesh.triangles, static_cast<uint32_t>(special));
+            specials->Unmap(0, nullptr);
+            // The array and the old inputs are read by this list's array build: let go once the GPU is past it.
+            for (ComPtr<ID3D12Resource>* replaced : {std::addressof(made.array), std::addressof(made.inputs)}) {
+              if (*replaced) releases_.push_back({.value = own_value_ + 1, .resource = std::move(*replaced)});
+            }
+            made.inputs = std::move(specials);
+            made.indices_offset = 0;
+          }
+        }
+#else
+        constexpr uint32_t shift = 0;
+#endif
         micromap_triangles[index] = {
             .IndexFormat = DXGI_FORMAT_UNKNOWN,
             .VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-            .VertexCount = mesh.triangles * 3,
-            .VertexBuffer = {.StartAddress = made.bake->positions->GetGPUVirtualAddress() + made.bake->positions_offset, .StrideInBytes = 16},
+            .VertexCount = (mesh.triangles - shift) * 3,
         };
+        if (made.bake->positions) {
+          micromap_triangles[index].VertexBuffer = {.StartAddress = made.bake->positions->GetGPUVirtualAddress() + made.bake->positions_offset + (uint64_t{shift} * 48),
+                                                    .StrideInBytes = 16};
+        } else {
+          micromap_triangles[index].VertexBuffer = {.StartAddress = position_pool_->GetGPUVirtualAddress() + ((uint64_t{mesh.normal_offset} + shift) * 36), .StrideInBytes = 12};
+        }
         micromap_linkages[index] = {
             .OpacityMicromapIndexBuffer = {.StartAddress = made.inputs->GetGPUVirtualAddress() + made.indices_offset, .StrideInBytes = 4},
             .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT,
@@ -12836,7 +13402,12 @@ class RtScene12 {
         };
         uint64_t bytes = 0;
         BlasPlace blas = build_static(&micromap_geometries[index], &bytes);
-        if (blas.address == 0) continue;
+        if (blas.address == 0) {
+#if defined(RENODX_RECORDER)
+          ++bake_counts_.failed;
+#endif
+          continue;
+        }
         if (details_) {
           slot->micromap_builds += std::format("; micromap BLAS {} triangles, {} KB, {} levels, {}", mesh.triangles,
                                                made.array ? (made.array->GetDesc().Width >> 10) : 0u, made.bake->histogram.size(),
@@ -12849,6 +13420,7 @@ class RtScene12 {
         mesh.micromaps = std::move(made.array);
         slot->compactions.emplace_back(made.bake->key, mesh.build);
 #if defined(RENODX_RECORDER)
+        mesh.baked = true;
         if (journal_on_) {
           micromap_journal_[made.bake->key] = {.build = mesh.build, .unread = made.bake->gpu && made.bake->indices.empty(), .data = made.bake->data, .descs = made.bake->descs,
                                                .indices = made.bake->indices, .histogram = made.bake->histogram};
@@ -13332,8 +13904,10 @@ class RtScene12 {
         uint64_t positions_bytes = 0;
         uint64_t uvs_bytes = 0;
         uint64_t gpu_uvs_bytes = 0;
+        // Positions: the new meshes' (a queue entry's are kept); UVs and masks: the reads baked this request (not `kept`).
         for (const MicromapRead& read : micromap_reads) {
-          if (!read.set) positions_bytes = Align(positions_bytes + (uint64_t{read.triangles} * 48), 256);
+          if (!read.set && !read.waited) positions_bytes = Align(positions_bytes + (uint64_t{read.triangles} * 48), 256);
+          if (read.kept) continue;
           if (read.gpu) {
             gpu_uvs_bytes = Align(gpu_uvs_bytes + (uint64_t{read.triangles} * 12), 256);
             continue;
@@ -13356,7 +13930,28 @@ class RtScene12 {
             mask = Buffer(masks.size() * MASK_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
           }
         }
-        if ((positions_bytes != 0 && !positions) || (uvs_bytes != 0 && (!uvs || !mask)) || (gpu_uvs_bytes != 0 && !gpu_uvs)) micromap_reads.clear();
+        // A grass set's read that came to no bake: asked again at the set's next draw.
+        const auto ask_again = [&](const MicromapRead& read) {
+          if (const auto set = sets_.find(read.key); set != sets_.end() && set->second.generation == read.build) {
+            set->second.micromaps_tried = false;
+          }
+        };
+        // A failed buffer (R-1968 3.1 (e)): every bake of this request is skipped and asked again, as Remix's items stay listed
+        // [NVIDIA RTX Remix, rtx_opacity_micromap_manager.cpp:2357-2360, :2468-2470]: the queue's entries stay in it, the new
+        // meshes join it, the grass sets are read at their next draw.
+        if ((positions_bytes != 0 && !positions) || (uvs_bytes != 0 && (!uvs || !mask)) || (gpu_uvs_bytes != 0 && !gpu_uvs)) {
+          for (const MicromapRead& read : micromap_reads) {
+            if (read.set) {
+              ask_again(read);
+            }
+          }
+          std::erase_if(micromap_reads, [](const MicromapRead& read) { return read.set || read.waited; });
+          for (MicromapRead& read : micromap_reads) read.kept = true;
+          masks.clear();
+          uvs = nullptr;
+          mask = nullptr;
+          gpu_uvs = nullptr;
+        }
         if (!micromap_reads.empty()) {
           const D3D12_RESOURCE_DESC atlas_desc = atlas_->GetDesc();
           for (const auto& [slice, offset] : masks) {
@@ -13378,19 +13973,44 @@ class RtScene12 {
             }
           }
         }
+        // A new mesh without its bake pushed this request (no room, its GPU mask texture failed, or a failed buffer above)
+        // waits at the queue's back, in build order (R-1968 3.1 (b)), with its copied positions if there was memory for them.
+        const auto keep = [&](const MicromapRead& read, uint64_t positions_offset) {
+          if (defer_drop) return;
+          micromap_waiting_.push_back({.key = read.key, .build = read.build, .triangles = read.triangles, .uv_offset = read.uv_offset, .slice = read.slice,
+                                       .grass = read.grass, .cutoff = read.cutoff, .positions = positions, .positions_offset = positions_offset,
+                                       .built_frame = read.built_frame});
+#if defined(RENODX_RECORDER)
+          ++bake_counts_.kept_at_build;
+          // Read by its BLAS rebuild requests later (not logged), as a bake's inputs below.
+          if (uses_ && positions) {
+            uses_->External(UseResource(positions.Get()));
+          }
+#endif
+        };
         uint64_t positions_at = 0;
         uint64_t uvs_at = 0;
         uint64_t gpu_uvs_at = 0;
         for (const MicromapRead& read : micromap_reads) {
-          auto bake = std::make_unique<MicromapBake>();
-          *bake = {.key = read.key, .build = read.build, .value = read.gpu ? UINT64_MAX : own_value_ + 1, .triangles = read.triangles,
-                   .set = read.set, .grass = read.grass, .cutoff = read.cutoff, .positions = (read.set ? nullptr : positions), .positions_offset = positions_at,
-                   .uvs = read.gpu ? gpu_uvs : uvs, .uvs_offset = read.gpu ? gpu_uvs_at : uvs_at, .mask = mask,
-                   .mask_offset = read.gpu ? 0u : masks.at(read.slice), .gpu = read.gpu};
-          if (!read.set) {
+          // A new mesh's positions copied (a queue entry's kept ones are its bake's).
+          const bool new_mesh = !read.set && !read.waited;
+          const uint64_t copied_at = positions_at;
+          if (new_mesh && positions) {
             list->CopyBufferRegion(positions.Get(), positions_at, vertex_buffer_.Get(), uint64_t{read.first_vertex} * 16, uint64_t{read.triangles} * 48);
             positions_at = Align(positions_at + (uint64_t{read.triangles} * 48), 256);
           }
+          if (read.kept) {
+            keep(read, copied_at);
+            continue;
+          }
+          auto bake = std::make_unique<MicromapBake>();
+          *bake = {.key = read.key, .build = read.build, .value = read.gpu ? UINT64_MAX : own_value_ + 1, .triangles = read.triangles,
+                   .set = read.set, .grass = read.grass, .cutoff = read.cutoff, .positions = (new_mesh ? positions : read.positions),
+                   .positions_offset = (new_mesh ? copied_at : read.positions_offset), .uvs = read.gpu ? gpu_uvs : uvs,
+                   .uvs_offset = read.gpu ? gpu_uvs_at : uvs_at, .mask = mask, .mask_offset = read.gpu ? 0u : masks.at(read.slice), .gpu = read.gpu};
+#if defined(RENODX_RECORDER)
+          bake->queued = read.waited;
+#endif
           if (read.gpu) {
             list->CopyBufferRegion(gpu_uvs.Get(), gpu_uvs_at, uvs_.Get(), uint64_t{read.uv_offset} * 4, uint64_t{read.triangles} * 12);
             gpu_uvs_at = Align(gpu_uvs_at + (uint64_t{read.triangles} * 12), 256);
@@ -13413,6 +14033,12 @@ class RtScene12 {
                 // This list copies into them all the same, and no bake may hold them.
                 for (const auto& copied : {positions, gpu_uvs}) {
                   if (copied) releases_.push_back({.value = own_value_ + 1, .resource = copied});
+                }
+                // No bake this request: a new mesh waits in the queue, a queue entry stays in it, a grass set is read again.
+                if (new_mesh) {
+                  keep(read, copied_at);
+                } else if (read.set) {
+                  ask_again(read);
                 }
                 continue;
               }
@@ -13448,6 +14074,13 @@ class RtScene12 {
 #endif
           }
 #endif
+          // A queue entry leaves the queue once its bake is on its way (RTXPT's task once finished, OmmBuildQueue.cpp:723-741);
+          // a build number names one mesh build.
+          if (read.waited) {
+            const auto taken = std::ranges::find(micromap_waiting_, read.build, &MicromapRead::build);
+            assert(taken != micromap_waiting_.end());
+            micromap_waiting_.erase(taken);
+          }
           micromap_reads_.push_back(std::move(bake));
         }
         for (auto& barrier : to_source) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
@@ -14029,6 +14662,14 @@ class RtScene12 {
                                   MemoryLine(memory_adapter_.Get(), "the set's first trace"));
     }
     const bool ambient_by_nrd = (shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0;
+    // A camera NRD refuses (Nrd12::Run's RigidView) is said once: the built-in filters stand in for it, so nothing else shows it. All zeros: no camera yet.
+    if (const float* forward = shared.rt_view_projection + 12; ambient_by_nrd && !nrd_camera_said_ && !RigidView(shared.rt_view_projection)
+        && std::hypot(forward[0], forward[1], forward[2]) > 0.f) {
+      nrd_camera_said_ = true;
+      slow_report_ += std::format("{}[TW ray tracing] NRD does not run: row 3 of frame {}'s view-projection has length {}, not 1 (clip w must be the view depth in "
+                                  "the positions' unit). The built-in denoisers take its place (said once).",
+                                  slow_report_.empty() ? "" : "\n", frame, std::hypot(forward[0], forward[1], forward[2]));
+    }
     // The Denoiser setting at NRD: SIGMA in place of the soft-shadow filter, REBLUR in place of the ambient's history. Any
     // signal unused for a while gives its memory back.
     bool nrd_sun = false;
@@ -14816,7 +15457,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
+      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                             shared.rt_width, shared.rt_height, &sigma, nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -14864,7 +15505,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
+      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                                    shared.rt_width, shared.rt_height, &reblur, nrd_motion);
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -15009,10 +15650,30 @@ class RtScene12 {
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(idle.blas)});
       idle = {};
     }
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_CENSUS_FRAME=<frame>[,<frame>...] (R-1968 3.1 (h), tests): the bake census at the end of those frames' trace
+    // requests (the helper log; no line per frame otherwise).
+    static const std::vector<uint32_t> census_frames = [] {
+      std::vector<uint32_t> frames;
+      std::array<wchar_t, 256> value = {};
+      if (GetEnvironmentVariableW(L"RENODX_TW_CENSUS_FRAME", value.data(), static_cast<DWORD>(value.size())) == 0) return frames;
+      for (const wchar_t* at = value.data(); *at != L'\0';) {
+        wchar_t* end = nullptr;
+        const unsigned long named = std::wcstoul(at, &end, 10);
+        if (end == at) break;
+        frames.push_back(static_cast<uint32_t>(named));
+        at = (*end == L',') ? end + 1 : end;
+      }
+      return frames;
+    }();
+    if (std::ranges::find(census_frames, frame) != census_frames.end()) {
+      slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), BakeCensus(frame));
+    }
+#endif
     if (!details_) return true;
     std::string denoisers;
 #if defined(RENODX_NRD)
-    denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient ? ", NRD AO" : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
+    denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient_ran ? ", NRD AO" : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
                             nrd_specular_occlusion_.denoiser ? (nrd_reflections_.denoiser ? ", NRD reflections and their occlusion" : ", NRD specular occlusion")
                                                              : (nrd_reflections_.denoiser ? ", NRD reflections" : ""));
 #endif
@@ -15280,6 +15941,9 @@ class RtScene12 {
           micromaps_baked_.push_back(std::move(read));
         } else {
           ++micromap_tally_[2];
+#if defined(RENODX_RECORDER)
+          bake_counts_.failed += read->set ? 0u : 1u;
+#endif
           read.reset();
         }
         continue;
@@ -15303,6 +15967,9 @@ class RtScene12 {
       }
       read->uvs.Reset();
       read->mask.Reset();
+#if defined(RENODX_RECORDER)
+      bake_counts_.failed += (read->set || (!read->uv_data.empty() && !read->mask_data.empty())) ? 0u : 1u;
+#endif
       if (!read->uv_data.empty() && !read->mask_data.empty()) micromap_queue_.push_back(std::move(read));
       read.reset();
     }
@@ -15317,6 +15984,9 @@ class RtScene12 {
       if (baking.valid() && baking.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         std::unique_ptr<MicromapBake> baked = baking.get();
         ++micromap_tally_[baked->indices.empty() ? 2 : 0];
+#if defined(RENODX_RECORDER)
+        bake_counts_.failed += (baked->indices.empty() && !baked->set) ? 1u : 0u;
+#endif
         micromap_tally_[1] += baked->data.size();
         if (!baked->indices.empty()) micromaps_baked_.push_back(std::move(baked));
       }
@@ -15335,9 +16005,9 @@ class RtScene12 {
     // The bakes' tally at most every 10 s (the log).
     if (details_ && (micromap_tally_[0] + micromap_tally_[2]) != 0 && GetTickCount64() >= micromap_logged_ + 10000) {
       micromap_logged_ = GetTickCount64();
-      slow_report_ += std::format("{}[TW ray tracing] Leaf micromaps: {} meshes baked ({} KB), {} failed; {} grass sets given theirs.",
+      slow_report_ += std::format("{}[TW ray tracing] Leaf micromaps: {} meshes baked ({} KB), {} failed; {} waiting; {} grass sets given theirs.",
                                   (slow_report_.empty() ? "" : "\n"), micromap_tally_[0], micromap_tally_[1] >> 10, micromap_tally_[2],
-                                  micromap_tally_[3]);
+                                  micromap_waiting_.size(), micromap_tally_[3]);
       micromap_tally_ = {};
     }
   }
@@ -15497,6 +16167,12 @@ class RtScene12 {
   // > 0): an alpha exactly at the cutoff baked transparent is never a candidate again, no alpha test can pass it (D3D12
   // Raytracing spec, "Opacity micromaps and TraceRayInline"). X14; CONTROL_BAKE_CUTOFF_RAW: the cutoff as it was.
   static float BakeCutoff(float cutoff) {
+#if defined(RENODX_RECORDER)
+    // C2b's control (R-1613's MUTANT_BAKE_CUTOFF, BakeMutants): the bakes' cut-off 0.05 higher, the ray queries' as they are.
+    if ((BakeMutants() & BAKE_MUTANT_CUTOFF) != 0) {
+      cutoff += 0.05f;
+    }
+#endif
 #if defined(CONTROL_BAKE_CUTOFF_RAW)
     return cutoff;
 #else
@@ -15505,15 +16181,26 @@ class RtScene12 {
   }
 
   // GPU Micromap Baking at the end of a request: `bakes` (leaves' and grass sets' waiting: their UVs and masks copied when
-  // read) baked by the OMM SDK's GPU baker (ComputeOnly, 4-state as the ray queries test them, the CPU bakes'
-  // settings): the UVs copied with garbage coordinates zeroed (rt_omm_uvs), then the bakes' dispatch chains stage by stage (all bakes' step k, then a UAV barrier; every resource
-  // in the state its descriptor needs), into outputs and transient pools the request's bakes share (256-byte aligned
-  // places of their own); the histograms copied to a
-  // read-back (AdvanceMicromaps: the bakes' builds wait for them, the rest stays on the GPU). A bake the SDK refuses keeps
-  // its leaves alpha-tested.
+  // read) baked by the OMM SDK's GPU baker (ComputeOnly, 4-state as the ray queries test them, the CPU bakes' settings): the
+  // UVs copied with garbage coordinates zeroed (rt_omm_uvs), then the bakes' dispatch chains stage by stage (all bakes' step
+  // k, then a UAV barrier; every resource in the state its descriptor needs), into outputs and transient pools the request's
+  // bakes share (256-byte aligned places of their own); the histograms copied to a read-back (AdvanceMicromaps: the bakes'
+  // builds wait for them, the rest stays on the GPU). A bake the SDK refuses keeps its leaves alpha-tested; without memory
+  // for their buffers all of them wait on (`value` UINT64_MAX again).
   void BakeMicromapsOnGpu(ID3D12GraphicsCommandList4* list, const std::vector<MicromapBake*>& bakes) {
-    if (bakes.empty()) return;
     auto& gpu = omm_gpu_;
+    // An output buffer nobody but the list of them holds: no bake, no grass set, and no release, so the GPU is past it too.
+    const auto unused = [](const ComPtr<ID3D12Resource>& buffer) {
+      buffer->AddRef();
+      return buffer->Release() == 1;
+    };
+    if (bakes.empty()) {
+      // They go once nothing is on its way: 100 MB and more at a battle's start.
+      if (micromap_reads_.empty() && micromap_waiting_.empty()) {
+        for (auto& kept : gpu.outputs) std::erase_if(kept, unused);
+      }
+      return;
+    }
     // A dispatch of a bake's chain, copied.
     struct Step {
       const wchar_t* name = nullptr;
@@ -15560,6 +16247,11 @@ class RtScene12 {
       config.indexCount = bake->triangles * 3;
       config.alphaCutoff = BakeCutoff(bake->cutoff);
       config.maxSubdivisionLevel = static_cast<uint8_t>(bake->grass ? grass_micromap_level_ : leaf_micromap_level_);
+#if defined(RENODX_RECORDER)
+      if (const float scale = TestMicromapScale(); scale > 0.f) {
+        config.dynamicSubdivisionScale = scale;
+      }
+#endif
       config.maxOutOmmArraySize = MICROMAP_MESH_BYTES;
       config.maxScratchMemorySize = ommGpuScratchMemoryBudget_MB_64;
       if (const ommResult result = omm_.gpu_pre_dispatch(omm_.gpu_pipeline, &config, &plan.info); result != ommResult_SUCCESS) {
@@ -15585,23 +16277,34 @@ class RtScene12 {
       }
       planned.push_back(plan);
     }
-    const auto fail_all = [&] {
-      for (Planned& plan : planned) plan.bake->gpu_failed = true;
-    };
     if (planned.empty()) {
       slow_report_ += std::format("{}[TW ray tracing] GPU micromap bake failed: {}.", slow_report_.empty() ? "" : "\n", why);
       return;
     }
     // The clamped UVs and the scratch (kept, grown: the SDK's transient pools "can be reused after baking", omm.h), the
-    // request's outputs and the histograms' read-back.
+    // request's outputs (the smallest unused ones with room; without one the unused are too small and go) and the histograms'
+    // read-back.
     bool made = GrowBuffer(std::addressof(gpu.uvs), totals[0]);
     for (size_t pool = 0; pool < transient_bytes.size() && made; ++pool) {
       if (transient_bytes[pool] != 0) made = GrowBuffer(std::addressof(gpu.transient[pool]), transient_bytes[pool]);
     }
     std::array<ComPtr<ID3D12Resource>, 6> outputs;
     for (size_t kind = 0; kind < outputs.size() && made; ++kind) {
-      outputs[kind] = Buffer(totals[kind + 1], D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                             D3D12_RESOURCE_STATE_COMMON);
+      auto& kept = gpu.outputs[kind];
+      for (const auto& buffer : kept) {
+        const uint64_t bytes = buffer->GetDesc().Width;
+        if (bytes >= totals[kind + 1] && (!outputs[kind] || bytes < outputs[kind]->GetDesc().Width) && unused(buffer)) {
+          outputs[kind] = buffer;
+        }
+      }
+      if (!outputs[kind]) {
+        std::erase_if(kept, unused);
+        outputs[kind] = Buffer(Align(totals[kind + 1], 1u << 16), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_COMMON);
+        if (outputs[kind]) {
+          kept.push_back(outputs[kind]);
+        }
+      }
       made = static_cast<bool>(outputs[kind]);
     }
     ComPtr<ID3D12Resource> readback;
@@ -15612,14 +16315,22 @@ class RtScene12 {
     uint8_t* globals_data = nullptr;
     if (made) globals = Buffer(globals_stride * planned.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!made || !readback || !globals || FAILED(globals->Map(0, nullptr, reinterpret_cast<void**>(&globals_data)))) {
-      fail_all();
-      slow_report_ += std::format("{}[TW ray tracing] GPU micromap bakes: their buffers failed ({} bakes, {} KB).", slow_report_.empty() ? "" : "\n",
-                                  planned.size(), (totals[0] + totals[1] + totals[2] + totals[3] + totals[4] + totals[5] + totals[6]) >> 10);
+      // No memory for them now: the next request asks again [NVIDIA RTX Remix, rtx_opacity_micromap_manager.cpp :2357-2359,
+      // :2468-2470: an OutOfMemory item stays listed].
+      for (Planned& plan : planned) {
+        plan.bake->value = UINT64_MAX;
+      }
+      if (!std::exchange(gpu.no_memory_said, true)) {
+        slow_report_ += std::format("{}[TW ray tracing] GPU micromap bakes: no memory for their buffers ({} bakes, {} KB); asked again each request.",
+                                    slow_report_.empty() ? "" : "\n", planned.size(),
+                                    std::accumulate(totals.begin(), totals.end(), uint64_t{0}) >> 10);
+      }
       return;
     }
+    gpu.no_memory_said = false;
     Mark(list, L"micromap bakes");
-    // RENODX_TW_TEST_BAKE_POOL_POISON=<byte> (tests, R-902): the transient pools' parts this request's bakes use filled with
-    // that byte first. They are kept from bake to bake ("can be reused after baking", omm.h), so a bake that read what an
+    // RENODX_TW_TEST_BAKE_POOL_POISON=<byte> (tests, R-902): the parts of the transient pools and of the outputs this
+    // request's bakes use filled with that byte first. They are kept from bake to bake, so a bake that read what an
     // earlier one left there bakes other bytes under another byte (the player's rebake report hashes them). Unset: as left.
     static const int poison = [] {
       std::array<wchar_t, 16> value = {};
@@ -15627,11 +16338,7 @@ class RtScene12 {
       return set ? static_cast<int>(std::wcstoul(value.data(), nullptr, 0) & 0xFFu) : -1;
     }();
     ComPtr<ID3D12Resource> poison_upload;
-#if defined(CONTROL_BAKE_POISON_INDICES)
-    const uint64_t poison_bytes = std::max(std::ranges::max(transient_bytes), totals[4]);
-#else
-    const uint64_t poison_bytes = std::ranges::max(transient_bytes);
-#endif
+    const uint64_t poison_bytes = std::max(std::ranges::max(transient_bytes), std::ranges::max(totals));
     if (poison >= 0 && poison_bytes != 0) {
       poison_upload = Buffer(poison_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* poison_data = nullptr;
@@ -15642,22 +16349,27 @@ class RtScene12 {
       } else {
         std::memset(poison_data, poison, poison_bytes);
         poison_upload->Unmap(0, nullptr);
-        std::vector<D3D12_RESOURCE_BARRIER> to_fill;
+        std::vector<std::pair<ID3D12Resource*, uint64_t>> filled;
         for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
           if (transient_bytes[pool] != 0) {
-            to_fill.push_back(Transition(gpu.transient[pool].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST));
+            filled.emplace_back(gpu.transient[pool].Get(), transient_bytes[pool]);
           }
         }
+        for (size_t kind = 0; kind < outputs.size(); ++kind) {
+          filled.emplace_back(outputs[kind].Get(), totals[kind + 1]);
+        }
+        std::vector<D3D12_RESOURCE_BARRIER> to_fill;
+        for (const auto& [resource, bytes] : filled) {
+          to_fill.push_back(Transition(resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST));
+        }
         list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
-        for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
-          if (transient_bytes[pool] != 0) {
-            list->CopyBufferRegion(gpu.transient[pool].Get(), 0, poison_upload.Get(), 0, transient_bytes[pool]);
-          }
+        for (const auto& [resource, bytes] : filled) {
+          list->CopyBufferRegion(resource, 0, poison_upload.Get(), 0, bytes);
         }
         for (auto& barrier : to_fill) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
         list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
         if (static bool said = false; !std::exchange(said, true)) {
-          slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools filled with 0x{:02X} before each request's bakes.",
+          slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools and outputs filled with 0x{:02X} before each request's bakes.",
                                       slow_report_.empty() ? "" : "\n", poison);
         }
       }
@@ -16047,8 +16759,12 @@ class RtScene12 {
     input.indexCount = static_cast<uint32_t>(corners.size());
     input.alphaCutoff = sdk_cutoff;
     input.maxSubdivisionLevel = bake->grass ? grass_micromap_level_ : leaf_micromap_level_;
+#if defined(RENODX_RECORDER)
+    if (const float scale = TestMicromapScale(); scale > 0.f) {
+      input.dynamicSubdivisionScale = scale;
+    }
+#endif
     input.maxArrayDataSize = MICROMAP_MESH_BYTES;
-    input.maxWorkloadSize = MICROMAP_WORKLOAD;
     ommCpuBakeResult result = nullptr;
     const ommCpuBakeResultDesc* desc = nullptr;
     if (omm_.bake(baker, &input, &result) == ommResult_SUCCESS && omm_.result_desc(result, &desc) == ommResult_SUCCESS
@@ -16113,6 +16829,32 @@ class RtScene12 {
     }
   }
 
+  // Calls `make` with every index below `count` on threads of its own and waits for them [NVIDIA RTX Remix, which compiles
+  // beside a running game too: dxvk_state_cache.cpp :209-226: 5/7 of the other processors, 1 to 32 threads, the lowest
+  // priority; RTXPT's own pool (PTPipelineBaker.cpp :786-796) takes every processor at normal priority, with no game beside].
+  static void OnCompilerThreads(size_t count, const auto& make) {
+    std::atomic<size_t> next = 0;
+    const auto work = [&] {
+      for (size_t index = next.fetch_add(1); index < count; index = next.fetch_add(1)) {
+        make(index);
+      }
+    };
+    const size_t processors = std::max(std::thread::hardware_concurrency(), 1u);
+    const size_t workers = std::min(std::clamp<size_t>((processors - 1) * 5 / 7, 1, 32), count);
+    std::vector<std::jthread> threads;
+    try {
+      threads.reserve(workers);
+      while (threads.size() < workers) {
+        SetThreadPriority(threads.emplace_back(work).native_handle(), THREAD_PRIORITY_LOWEST);
+      }
+    } catch (const std::exception&) {
+      // No memory for (another) thread: the ones there do the work, or this one.
+    }
+    if (threads.empty()) {
+      work();
+    }
+  }
+
   // Path Tracing SER's state objects (the general build, the one of one ray a texel, ReSTIR GI's in RTXDI's form) and their
   // records in `table`, PATH_SER_RECORD apart in that order. All null where the general one fails.
   struct SerPaths {
@@ -16134,7 +16876,8 @@ class RtScene12 {
       paths->table.Reset();
       return;
     }
-    for (size_t index = 0; index < states.size(); ++index) {
+    // As Initialize's pipelines (each thread writes only its own state and record).
+    OnCompilerThreads(states.size(), [&](size_t index) {
       const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = codes[index].data(), .BytecodeLength = codes[index].size()},
                                                .NumExports = 1,
                                                .pExports = const_cast<D3D12_EXPORT_DESC*>(&ray_generation)};
@@ -16154,7 +16897,7 @@ class RtScene12 {
       } else {
         states[index]->Reset();
       }
-    }
+    });
     paths->table->Unmap(0, nullptr);
     if (!paths->general) *paths = {};
   }
@@ -16184,7 +16927,13 @@ class RtScene12 {
       }
     }
 #endif
-    const HRESULT made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
+    HRESULT made_result = S_OK;
+    if (const auto ahead = std::ranges::find(made_ahead_, code, [](const MadeAhead& made) -> const void* { return made.code.data(); });
+        ahead != made_ahead_.end() && ahead->state) {
+      *state = std::move(ahead->state);
+    } else {
+      made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
+    }
     if (result != nullptr) {
       *result = made_result;
     }
@@ -16646,22 +17395,63 @@ class RtScene12 {
   static bool ReadPlaybackFile(const std::filesystem::path& path, PlaybackFile* file, std::string* report) {
     std::error_code error;
     const uint64_t size = std::filesystem::file_size(path, error);
-    file->data.resize(error ? 0u : size);
-    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s).
-    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
-    const uint64_t parts = std::max<uint64_t>(file->data.size() / PART_BYTES, 1);
-    std::vector<std::future<bool>> reads;
-    for (uint64_t part = 0; part < parts; ++part) {
-      const uint64_t begin = part * file->data.size() / parts;
-      const uint64_t end = (part + 1) * file->data.size() / parts;
-      reads.push_back(std::async(std::launch::async, [&path, at = file->data.data() + begin, begin, end] {
-        std::ifstream in(path, std::ios::binary);
-        return in.seekg(static_cast<std::streamoff>(begin)) && in.read(reinterpret_cast<char*>(at), static_cast<std::streamsize>(end - begin));
-      }));
+    try {
+      file->data.resize(error ? 0u : size);
+    } catch (const std::bad_alloc&) {
+      *report = std::format("{} could not be read: no memory for its {} bytes", path.string(), size);
+      return false;
     }
-    const bool read = std::ranges::count_if(reads, [](std::future<bool>& part) { return !part.get(); }) == 0;
-    if (error || file->data.size() < sizeof(file->header) || !read) {
-      *report = std::format("{} could not be read", path.string());
+    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s): the bytes each got, and why it
+    // stopped before its end.
+    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
+    const auto read_parts = [&](std::vector<uint8_t>* to) {
+      const uint64_t parts = std::max<uint64_t>(to->size() / PART_BYTES, 1);
+      std::vector<std::future<std::pair<uint64_t, DWORD>>> reads;
+      for (uint64_t part = 0; part < parts; ++part) {
+        const uint64_t begin = part * to->size() / parts;
+        const uint64_t bytes = ((part + 1) * to->size() / parts) - begin;
+        reads.push_back(std::async(std::launch::async, [&path, at = to->data() + begin, begin, bytes] {
+          std::pair<uint64_t, DWORD> result = {0, ERROR_SUCCESS};
+          auto& [got, failure] = result;
+          const HANDLE in = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+          if (in == INVALID_HANDLE_VALUE) {
+            failure = GetLastError();
+            return result;
+          }
+          constexpr uint64_t READ_BYTES = uint64_t{64} << 20;
+          while (got < bytes && failure == ERROR_SUCCESS) {
+            const uint64_t offset = begin + got;
+            OVERLAPPED place = {.Offset = static_cast<DWORD>(offset), .OffsetHigh = static_cast<DWORD>(offset >> 32)};
+            DWORD read = 0;
+            if (!ReadFile(in, at + got, static_cast<DWORD>(std::min(bytes - got, READ_BYTES)), &read, &place)) {
+              failure = GetLastError();
+            }
+            got += read;
+          }
+          CloseHandle(in);
+          return result;
+        }));
+      }
+      std::pair<uint64_t, DWORD> whole = {0, ERROR_SUCCESS};
+      for (auto& part : reads) {
+        const auto [got, failure] = part.get();
+        whole.first += got;
+        if (whole.second == ERROR_SUCCESS) {
+          whole.second = failure;
+        }
+      }
+      return whole;
+    };
+    // What Windows could still commit, for the lines of a failed read.
+    const auto free_commit = [] {
+      PERFORMANCE_INFORMATION memory = {.cb = sizeof(memory)};
+      GetPerformanceInfo(&memory, sizeof(memory));
+      return std::format("{:.1f} GB of commit free", static_cast<double>((memory.CommitLimit - memory.CommitTotal) * memory.PageSize) / (1u << 30));
+    };
+    const auto [got, failure] = read_parts(&file->data);
+    if (error || size < sizeof(file->header) || got != size) {
+      *report = std::format("{} could not be read: {}, {} of {} bytes read, error {}; {}", path.string(),
+                            error ? std::format("its size: error {}", error.value()) : std::string("its size known"), got, file->data.size(), failure, free_commit());
       return false;
     }
     std::memcpy(&file->header, file->data.data(), sizeof(file->header));
@@ -16671,8 +17461,11 @@ class RtScene12 {
                             file->header.bridge_version, recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION);
       return false;
     }
+    uint64_t chunk_at = 0;  // the last chunk begun and its header
+    recording::ChunkHeader chunk = {};
     for (uint64_t at = sizeof(file->header);;) {
-      recording::ChunkHeader chunk = {};
+      chunk_at = at;
+      chunk = {};
       if (at + sizeof(chunk) > file->data.size()) break;
       std::memcpy(&chunk, file->data.data() + at, sizeof(chunk));
       at += sizeof(chunk);
@@ -16698,7 +17491,23 @@ class RtScene12 {
         file->resources.push_back({.name = std::move(name), .bytes = bytes.subspan(sizeof(columns)), .columns = columns});
       }
     }
-    *report = std::format("{} is truncated", path.string());
+    // Read whole, but its chunks leave it: read again, so the line tells a bad file (the same bytes) from a bad read.
+    std::vector<uint8_t> again;
+    bool read_again = false;
+    try {
+      again.resize(size);
+      read_again = read_parts(&again).first == size;
+    } catch (const std::bad_alloc&) {
+      again.clear();
+    }
+    const auto differs = std::ranges::mismatch(file->data, again).in1;
+    *report = std::format(
+        "{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in the {} bytes read (the file has {} now); {}; {}", path.string(),
+        chunk_at, chunk.kind, chunk.name_bytes, chunk.bytes, size, std::filesystem::file_size(path, error),
+        !read_again                         ? std::string("it could not be read again")
+        : (differs == file->data.end())     ? std::string("a second read gave the same bytes")
+                                            : std::format("a second read differs from byte {} on: the first read was wrong", differs - file->data.begin()),
+        free_commit());
     return false;
   }
   // A file ReadAhead reads for LoadPlayback: its path, its bytes (ReadPlaybackFile's), its report, whether it was read.
@@ -16802,9 +17611,11 @@ class RtScene12 {
     block->rt_frame += frame_offset;
     // At a render scale (PlayAtScale) the sizes the addon publishes there: every kind's active size, the Light Bounce's at
     // scale 1 (light_bounce.hpp: PowerOfTwo(resolution - EffectSteps(), 3), clamped at 2^0), and the trace's
-    // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter). The rest as recorded: no RT pass
-    // reads width / height / jitter / output_*, and Rays a Pixel stays the recorded count.
+    // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter); the jitter's words the same share of
+    // the picture. The rest as recorded: no RT pass reads width / height / output_*, and Rays a Pixel stays the recorded count.
     if (playback_.render_size[0] != 0) {
+      block->jitter_x *= static_cast<float>(playback_.render_size[0]) / static_cast<float>(std::max(block->rt_width, 1u));
+      block->jitter_y *= static_cast<float>(playback_.render_size[1]) / static_cast<float>(std::max(block->rt_height, 1u));
       block->rt_width = playback_.render_size[0];
       block->rt_height = playback_.render_size[1];
       if (request.header.request == 2) {
@@ -17907,8 +18718,10 @@ class RtScene12 {
       // Each desc by its BLAS's name (an unknown address all ones), order-free.
       std::vector<uint64_t> named;
       for (D3D12_RAYTRACING_INSTANCE_DESC desc : descs) {
+        // The TLAS's room is sized from the last count read (place_end): what follows the written descs is null, no instance.
+        if (desc.AccelerationStructure == 0) continue;
         const auto name = blas_names.find(desc.AccelerationStructure);
-        desc.AccelerationStructure = (name != blas_names.end()) ? name->second : ((desc.AccelerationStructure == 0) ? 0u : UINT64_MAX);
+        desc.AccelerationStructure = (name != blas_names.end()) ? name->second : UINT64_MAX;
         named.push_back(HashBytes(std::as_bytes(std::span(&desc, 1))));
       }
       std::ranges::sort(named);
@@ -17934,6 +18747,7 @@ class RtScene12 {
 
   ComPtr<ID3D12Device5> device_;
   bool dxr12_ = false;
+  bool sharc_supported_ = false;  // SHaRC's shader model, 64-bit and 16-bit types
   bool warp_ = false;  // WARP (the harness's CPU runs): rt_place's MODE_FILL after the write
   std::string sdk_;
   ComPtr<ID3D12CommandQueue> queue_;
@@ -17972,23 +18786,42 @@ class RtScene12 {
   ComPtr<ID3D12Resource> build_rows_;
   ComPtr<ID3D12Resource> left_out_start_;
   LeftOut left_out_;
-  // The leaves' opacity micromaps (NVIDIA's OMM SDK; none without omm-lib.dll), on their way: read back by a request in
-  // flight, read (waiting for the bake thread), on it, baked (waiting for a request to build them).
+  // The opacity micromaps (NVIDIA's OMM SDK; none without omm-lib.dll) of the static alpha-tested meshes and cluster sets:
+  // the static meshes waiting for a bake's room in build order (R-1968's bake queue: MicromapRead), then on their way: read
+  // back by a request in flight, read (waiting for the bake thread), on it, baked (waiting for a request to build them).
   bool bake_micromaps_ = false;
+  std::vector<MicromapRead> micromap_waiting_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_reads_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_queue_;
   std::array<std::future<std::unique_ptr<MicromapBake>>, MICROMAP_WORKERS> micromap_baking_;
   std::vector<std::unique_ptr<MicromapBake>> micromaps_baked_;
-  // Since the last log line: meshes baked, their data's bytes, failed, of them grass sets (their templates rebuilt).
+  // Since the last log line: meshes baked, their data's bytes, failed, of them alpha-tested sets (their templates rebuilt).
   std::array<uint64_t, 4> micromap_tally_ = {};
-  bool cluster_micromaps_ = false;  // Mega Geometry's operations allow micromaps (grass sets' templates)
+#if defined(RENODX_RECORDER)
+  // R-1968's bake census (BakeCensus) since the scene began: static masked meshes' bakes failed, new meshes kept at their
+  // build (no room), queue entries dropped (mesh gone, rebuilt, undrawn RELEASE_FRAMES, non-placed past its build age),
+  // cancelled at a new scene, queued at a play's load (RENODX_TW_PLAY_BAKE_UNBAKED) and non-placed records left out there.
+  struct BakeCounts {
+    uint64_t failed = 0;
+    uint64_t kept_at_build = 0;
+    uint64_t gone = 0;
+    uint64_t rebuilt = 0;
+    uint64_t stale = 0;
+    uint64_t past_build_age = 0;
+    uint64_t cancelled = 0;
+    uint64_t queued_at_load = 0;
+    uint64_t non_placed_at_load = 0;
+  };
+  BakeCounts bake_counts_;
+#endif
+  bool cluster_micromaps_ = false;  // Mega Geometry's operations allow micromaps (alpha-tested sets' templates)
   uint64_t set_generation_ = 0;
   uint64_t micromap_logged_ = 0;                 // that line's time (GetTickCount64)
   bool micromaps_said_ = false;                  // the first bake's line
-  // The bakes' finest micromap levels: grass's on the GPU and the CPU baker, leaves' (the player's
-  // RENODX_TW_PLAY_MICROMAP_LEVEL sets both grass levels, RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL the leaves', LoadRecordingState).
-  int grass_micromap_level_ = GRASS_MICROMAP_LEVEL;
-  int leaf_micromap_level_ = 6;
+  // The bakes' finest micromap levels, both bakers: grass's and leaves' (the player's RENODX_TW_PLAY_MICROMAP_LEVEL and
+  // RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL set them, LoadRecordingState).
+  int grass_micromap_level_ = MICROMAP_LEVEL;
+  int leaf_micromap_level_ = MICROMAP_LEVEL;
 #if defined(RENODX_OMM_SDK)
   OmmSdk omm_;
   OmmGpu omm_gpu_;
@@ -18001,6 +18834,7 @@ class RtScene12 {
   // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
   bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
+  mutable UINT64 messages_read_ = 0;    // DrainMessages'
   HRESULT debug_result_ = S_FALSE;
   HRESULT gpu_validation_result_ = S_FALSE;  // RENODX_TW_D3D12_GBV (S_FALSE: not asked)
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
@@ -18140,6 +18974,13 @@ class RtScene12 {
   uint32_t units_record_ = 0;
   bool units_masked_ = false;  // grass among them
   ComPtr<ID3D12RootSignature> root_signature_;
+  // The pipelines Initialize made on compiler threads and no MakePso has taken yet (none: failed, or taken). Its list stands
+  // still after Initialize, so the unified mode's worker may look for its own while a request takes another.
+  struct MadeAhead {
+    std::span<const unsigned char> code;
+    ComPtr<ID3D12PipelineState> state;
+  };
+  std::vector<MadeAhead> made_ahead_;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
   ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
   ComPtr<ID3D12PipelineState> soft_pipeline_;
@@ -18214,6 +19055,7 @@ class RtScene12 {
   // The form (whole: true) of the last reflections request REBLUR denoised: a change restarts both reflections' histories
   // (Paths). Not recorded, as ao_denoising_.
   std::optional<bool> nrd_reflections_whole_;
+  bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
   bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
   // The local lights' bits kept over frames (HISTORY_LIGHTS), the last trace that wrote them and its lights.
   std::array<ComPtr<ID3D12Resource>, 2> light_history_;
@@ -18349,25 +19191,58 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> sharc_resolve_pipeline_;
   static constexpr UINT SHARC_BUFFERS = 3;
   static constexpr std::array<const char*, SHARC_BUFFERS> SHARC_NAMES = {"sharc_0", "sharc_1", "sharc_2"};  // their recorded rows
+  static constexpr const char* SHARC_CAMERA = "sharc_camera";  // sharc_camera_'s recorded field
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
+  static constexpr float SHARC_SCENE_SCALE = 50.f;  // RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113]
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
-  uint32_t sharc_uncleared_ = 0;  // a bit a buffer made and not yet cleared
-  float sharc_scale_reported_ = 0.f;  // the scene scale the log last said
-  // Radiance Cache Depth 3's update and its ReGIR twin (made on the first request that asks; null: not asked yet, or
-  // their builds failed), whether they were tried, the depth the log last said (false: 2), and whether the log said the
+  uint32_t sharc_uncleared_ = 0;  // a bit a buffer to clear before its next update (ClearSharc)
+  // What the cache was filled with; a request with another value empties it (RTX Remix's clears [NV: dxvk-remix
+  // rtx_spatially_hashed_radiance_cache.cpp:401-431, :454-463], and the light the voxels hold: the torches').
+  struct SharcFill {
+    float scene_scale = 0.f;
+    uint32_t frames = 0;
+    uint32_t stale_frames = 0;
+    uint32_t downscale = 0;
+    uint32_t flags = 0;  // rt_sharc_bits.h
+    float too_bright = 0.f;
+    float radiance_scale = 0.f;
+    bool depth_3 = false;
+    bool torch_light = false;
+    std::array<uint32_t, 2> size = {};  // the render size
+    bool operator==(const SharcFill&) const = default;
+  };
+  SharcFill sharc_fill_;
+  // The camera of the last update [NV: SHARC AGENTS.md:297-303: it must not move while no update runs]. After a clear the
+  // old one stays until the next update: an empty table has no light of another level to blend.
+  std::optional<std::array<float, 3>> sharc_camera_;
+#if defined(RENODX_RECORDER)
+  // A loaded recording's cache not yet asked for: what it says it holds (none inside: a recording from before SHARC_CONTENT).
+  std::optional<std::optional<recording::SharcContent>> sharc_recorded_;
+  static recording::SharcContent SharcContentOf(const SharcFill& fill) {
+    return {.light = ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? recording::SHARC_LIGHT_WHOLE : recording::SHARC_LIGHT_LATER,
+            .demodulated = ((fill.flags & SHARC_DEMODULATED) != 0) ? 1u : 0u,
+            .scene_scale = fill.scene_scale};
+  }
+#endif
+  // Empties the cache at its next request, which then runs its update in a frame that already had one too.
+  void ClearSharc() {
+    sharc_uncleared_ = (1u << SHARC_BUFFERS) - 1u;
+    sharc_frame_ = UINT32_MAX;
+  }
+  // Radiance Cache Depth 3's update and its ReGIR twin (taken by the first request that asks; null: not asked yet, or
+  // their builds failed), whether they were tried, and whether the log said the
   // twin's first dispatch.
   ComPtr<ID3D12PipelineState> sharc_update_depth_pipeline_;
   ComPtr<ID3D12PipelineState> sharc_update_depth_regir_pipeline_;
   bool sharc_depth_tried_ = false;
-  bool sharc_depth_reported_ = false;
   bool sharc_depth_twin_said_ = false;
 #if defined(TRACE_TEST_SHARC_DIRTY)
   // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.
   static constexpr UINT SHARC_DIRTY = 0x5A5A5A5Au;
 #endif
   uint32_t sharc_frame_ = UINT32_MAX;
-  std::string sharc_failed_;  // its pipeline that failed
+  std::string sharc_failed_;  // why there is none
   // rt_sharc.hlsli SHARC_CAPACITY (2^22; the CONTROL_SHARC_ENTRIES_21 control 2^21) and rt_sharc_resolve.hlsl's group:
   // sharc_buffers_ are 160 MiB at 2^22 (keys 32, sums 64, resolved 64), 80 MiB more than at 2^21. SHaRC's own resolve
   // dispatch is DivideRoundUp(entries, 256) [NV: SHARC AGENTS.md:183, :689].
@@ -18380,7 +19255,6 @@ class RtScene12 {
 #endif
   static_assert(SHARC_ENTRIES % SHARC_RESOLVE_THREADS == 0 && SHARC_ENTRIES / SHARC_RESOLVE_THREADS <= D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION);
   static constexpr std::array<uint64_t, 3> SHARC_STRIDES = {8, 16, 16};
-  static constexpr uint32_t SHARC_BLOCK = 5;  // rt_sharc_update.hlsl's
 #if defined(RENODX_RECORDER)
   static constexpr uint32_t SHARC_WINDOW = 16;  // SHaRC 1.8.3's HASH_GRID_HASH_MAP_BUCKET_SIZE: a key's probe window
   static constexpr uint8_t SHARC_SENTINEL = 0xA5;  // the census read-back's bytes before its copy
@@ -18616,9 +19490,9 @@ class RtScene12 {
       {.code = RT_REFLECT_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_graze_whole_pipeline_},
       {.code = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_one_graze_whole_pipeline_},
 #if defined(RENODX_SHARC)
-      {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS, .state = &sharc_path_pipeline_},
-      {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS, .state = &sharc_path_one_pipeline_},
-      {.code = RT_PATH_SHARC_GI_ROWS, .code_omm = RT_PATH_SHARC_GI_ROWS, .state = &sharc_path_gi_pipeline_},
+      {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS_OMM, .state = &sharc_path_pipeline_},
+      {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS_OMM, .state = &sharc_path_one_pipeline_},
+      {.code = RT_PATH_SHARC_GI_ROWS, .code_omm = RT_PATH_SHARC_GI_ROWS_OMM, .state = &sharc_path_gi_pipeline_},
 #endif
   };
   bool rows_failed_ = false;
@@ -18641,15 +19515,15 @@ class RtScene12 {
       {.code = RT_PATH_ONE_NRD, .code_omm = RT_PATH_ONE_NRD_OMM, .own = &path_one_pipeline_},
       {.code = RT_PATH_GI_NRD, .code_omm = RT_PATH_GI_NRD_OMM, .own = &path_gi_pipeline_},
 #if defined(RENODX_SHARC)
-      {.code = RT_PATH_SHARC_NRD, .code_omm = RT_PATH_SHARC_NRD, .own = &sharc_path_pipeline_},
-      {.code = RT_PATH_SHARC_ONE_NRD, .code_omm = RT_PATH_SHARC_ONE_NRD, .own = &sharc_path_one_pipeline_},
-      {.code = RT_PATH_SHARC_GI_NRD, .code_omm = RT_PATH_SHARC_GI_NRD, .own = &sharc_path_gi_pipeline_},
+      {.code = RT_PATH_SHARC_NRD, .code_omm = RT_PATH_SHARC_NRD_OMM, .own = &sharc_path_pipeline_},
+      {.code = RT_PATH_SHARC_ONE_NRD, .code_omm = RT_PATH_SHARC_ONE_NRD_OMM, .own = &sharc_path_one_pipeline_},
+      {.code = RT_PATH_SHARC_GI_NRD, .code_omm = RT_PATH_SHARC_GI_NRD_OMM, .own = &sharc_path_gi_pipeline_},
 #endif
   };
   SerPaths nrd_path_ser_;  // Path Tracing SER's
-  bool nrd_path_ser_tried_ = false;
   // Whether the last Light Bounce request NRD denoised left its light's own direction (`direction_written`): SH mode's pick.
   bool nrd_direction_written_ = true;
+  uint32_t nrd_lights_frame_ = UINT32_MAX;  // the last one that asked for Torch and Fire Light in the Light Bounce
   std::string_view nrd_bounce_form_said_;  // the log's last word on the Light Bounce's form
 #endif
   // GPU times (but with RENODX_TW_NO_GPU_TIMES): each slot's timestamps (a trace: its start, its TLAS, its trace, its end; paths:
@@ -18816,6 +19690,8 @@ class RtScene12 {
     std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 6> nrd;
     // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
     std::array<std::optional<uint32_t>, 6> recorded_nrd;
+    bool nrd_direction_written = true;
+    uint32_t nrd_lights_frame = UINT32_MAX;
 #endif
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
@@ -18823,6 +19699,12 @@ class RtScene12 {
     std::array<uint32_t, 2> di_trace_size = {};
     uint32_t di_decided_frame = UINT32_MAX;
 #endif
+    // SHaRC's cache: what its buffers (SaveResources) were filled with, its last update's camera, what still wants clearing,
+    // and the recording's word on its content before the first request.
+    SharcFill sharc_fill;
+    std::optional<std::array<float, 3>> sharc_camera;
+    uint32_t sharc_uncleared = 0;
+    std::optional<std::optional<recording::SharcContent>> sharc_recorded;
     uint32_t unified_primary_frame = UINT32_MAX;
     uint32_t unified_gi_frame = UINT32_MAX;
     uint32_t unified_gi_reasons = 0;
@@ -18846,6 +19728,10 @@ class RtScene12 {
     objects.di_trace_size = di_trace_size_;
     objects.di_decided_frame = di_decided_frame_;
 #endif
+    objects.sharc_fill = sharc_fill_;
+    objects.sharc_camera = sharc_camera_;
+    objects.sharc_uncleared = sharc_uncleared_;
+    objects.sharc_recorded = sharc_recorded_;
     objects.unified_primary_frame = unified_primary_frame_;
     objects.unified_gi_frame = unified_gi_frame_;
     objects.unified_gi_reasons = unified_gi_reasons_;
@@ -18858,6 +19744,8 @@ class RtScene12 {
       if (nrd.denoiser) objects.nrd[signal] = std::pair{nrd.denoiser->Saved(), nrd.used_frame};
       if (recorded_nrd_[signal]) objects.recorded_nrd[signal] = recorded_nrd_[signal]->kept.last_frame;
     }
+    objects.nrd_direction_written = nrd_direction_written_;
+    objects.nrd_lights_frame = nrd_lights_frame_;
 #endif
     return objects;
   }
@@ -18896,6 +19784,10 @@ class RtScene12 {
     di_trace_size_ = objects.di_trace_size;
     di_decided_frame_ = shifted(objects.di_decided_frame);
 #endif
+    sharc_fill_ = objects.sharc_fill;
+    sharc_camera_ = objects.sharc_camera;
+    sharc_uncleared_ = objects.sharc_uncleared;
+    sharc_recorded_ = objects.sharc_recorded;
     unified_primary_frame_ = shifted(objects.unified_primary_frame);
     unified_gi_frame_ = shifted(objects.unified_gi_frame);
     unified_gi_reasons_ = objects.unified_gi_reasons;
@@ -18919,6 +19811,8 @@ class RtScene12 {
       nrd.denoiser->Restore(kept);
       nrd.used_frame = shifted(objects.nrd[signal]->second);
     }
+    nrd_direction_written_ = objects.nrd_direction_written;
+    nrd_lights_frame_ = shifted(objects.nrd_lights_frame);
 #endif
   }
 
