@@ -330,7 +330,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // Half Resolution (NVIDIA)'s G-buffer normal: the guides at the trace point, at every method (d_r1994 4.2 step 0).
   aa->trace_guides = settings.ambient_occlusion && settings.ambient_half;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
-  aa->torch_di = settings.torch_di && aa->ray_reconstruction;
+  aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
