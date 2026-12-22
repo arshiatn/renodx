@@ -812,8 +812,10 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
   int defaults_differ = 0;
   // Patch's own change (ho_g21 f7fb7a901 + cc349d79b): the Shader Model 4.1, gather 4.1 and pcf sun builds (no comparison)
   // patched too: Warhammer II's 18 rows (12 pcf + 6 gather 4.1) and these PS with Patch's defaults differ from before.
+  // Warhammer III's 4 (0BC5996C, 0E97AC37, 6C2BDBD8, E45E2675): the stride of their light list, 104, was read as dcl_temps and
+  // the sun's colour went to temp r67117157; 2010a0e98 finds the real one (r32). No other game's dump has such a token.
   constexpr std::array<std::pair<const char*, int>, 8> GAMES = {{{"twattila", 5}, {"twpharaohdynasties", 0}, {"twrome2", 0}, {"twthronesofbritannia", 5},
-                                                                 {"twtroy", 0}, {"twwarhammer2", 546}, {"twwarhammer3", 0}, {"twwarhammer", 276}}};
+                                                                 {"twtroy", 0}, {"twwarhammer2", 546}, {"twwarhammer3", 8}, {"twwarhammer", 276}}};
   int wh2_differ = 0;
   int defaults_off = 0;
   for (const auto& [game, expected_defaults_differ] : GAMES) {
@@ -873,7 +875,7 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
         "the other games: %d rows, %d differ (Warhammer II's 18 sun builds: %d, R-2019's %d site rows)", other_rows, other_differ, wh2_differ,
         AMBIENT_SITE_ROWS);
   CHECK(ours_differ == 31, "CONTROL Warhammer's: %d of 31 differ", ours_differ);
-  CHECK(all_shaders > 10000 && defaults_differ == 832 && defaults_off == 0, "Patch's defaults: %d of %d PS (x2) differ (832 expected), %d games off their count",
+  CHECK(all_shaders > 10000 && defaults_differ == 840 && defaults_off == 0, "Patch's defaults: %d of %d PS (x2) differ (840 expected), %d games off their count",
         defaults_differ, all_shaders, defaults_off);
   int declared = 0;
   for (const uint32_t hash : {0x0BF2DB7Fu, 0xBCB9B1D6u}) {
