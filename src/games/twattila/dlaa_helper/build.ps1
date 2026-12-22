@@ -478,6 +478,11 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   # pixels, and ReSTIR GI's final shading with the light's direction.
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_BOUNCE -D NRD_BOUNCE_MOTION -D NRD_SH -Fh "$out\rt_nrd_front_BOUNCE_SH.h" -Vn RT_NRD_FRONT_BOUNCE_SH "$PSScriptRoot\rt_nrd_front.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -Fh "$out\rt_nrd_finish_BOUNCE_SH.h" -Vn RT_NRD_FINISH_BOUNCE_SH "$PSScriptRoot\rt_nrd_finish_sh.hlsl"
+  if ($env:RENODX_TW_RECORDER_BUILD) {
+    # The test arms of its resolve (RENODX_TW_TEST_NRD_SH_ARM).
+    Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D SH_OWN_WINDOW -Fh "$out\rt_nrd_finish_BOUNCE_SH_WINDOW.h" -Vn RT_NRD_FINISH_BOUNCE_SH_WINDOW "$PSScriptRoot\rt_nrd_finish_sh.hlsl"
+    Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D SH_NO_REJITTER -Fh "$out\rt_nrd_finish_BOUNCE_SH_NO_REJITTER.h" -Vn RT_NRD_FINISH_BOUNCE_SH_NO_REJITTER "$PSScriptRoot\rt_nrd_finish_sh.hlsl"
+  }
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -Fh "$out\rt_gi_final_nrd.h" -Vn RT_GI_FINAL_NRD "$PSScriptRoot\rt_gi_final.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -D OPACITY_MICROMAPS -Fh "$out\rt_gi_final_nrd_omm.h" -Vn RT_GI_FINAL_NRD_OMM "$PSScriptRoot\rt_gi_final.hlsl"
   # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA normalizes it;
