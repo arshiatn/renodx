@@ -10,7 +10,7 @@ light against the traced ones (`rt_local_lights.hlsli` in `shaders/pointlight*`)
 
 Run: `powershell -ExecutionPolicy Bypass -File test\tw_torch_di\run.ps1 -Bin D:\Dev\renodx\bin -External
 D:\Dev\renodx\external` (a worktree has neither: the main checkout's), on the GPU under a shared ticket of the GPU lock
-(3 GB of video memory, 3 GB of RAM). Builds with fxc (as the add-on's CMake: `/O3 /Qstrip_reflect`, `/Gec`, the
+(3 GB of video memory; 7 GB of RAM: its peak is 5.3 with `-Frame`; about 70 seconds). Builds with fxc (as the add-on's CMake: `/O3 /Qstrip_reflect`, `/Gec`, the
 `__SHADER_TARGET` defines) and clang-cl into `tools\tw\testbin\tw_torch_di`, logs to `last_run.txt` there, exits 0 only
 when every gate passes and every control fails.
 

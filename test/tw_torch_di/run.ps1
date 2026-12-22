@@ -215,7 +215,7 @@ if ($NoLock) {
   $record = if ($Time -gt 0) {
     Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di -Time (GPU)' -Kind exclusive -Lock $Lock
   } else {
-    Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 3 -Lock $Lock
+    Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di (GPU), about 70 s' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 7 -Lock $Lock
   }
 } else {
   "No $lockModule`: the GPU run without the lock."
