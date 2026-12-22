@@ -2776,8 +2776,26 @@ static void TestSoldierBindings() {
   constexpr int FRAMES = 4;
   std::vector<Host> hosts;
   for (const Row* row : ROWS) hosts.push_back(MakeHost(*row, true, true));
-  const auto stand_in_code = twattila::dxbc::FastGeometryShader(hosts[UNITS].draw_code, twattila::dxbc::FastGeometryForm::THREE_VERTICES);
-  Require(!stand_in_code.empty(), "the stand-in geometry shader's code");
+  // The triangle handed on with every output of the in-draw vertex shader (motion too, past the registers dxbc::FastGeometryShader leaves free).
+  const auto signature = [](const std::vector<uint8_t>& code, const char (&tag)[5]) {
+    std::vector<std::tuple<std::string, uint32_t, uint32_t, uint32_t, uint8_t>> elements;
+    twattila::dxbc::SignatureElement unused;
+    twattila::dxbc::FindSignatureElement(code, twattila::dxbc::Read(code), tag, [&](const twattila::dxbc::SignatureElement& element, uint32_t reg) {
+      elements.emplace_back(std::string(element.name), element.index, element.component_type, reg, element.mask);
+      return false;
+    }, &unused);
+    return elements;
+  };
+  const auto outputs = signature(hosts[UNITS].draw_code, "OSGN");
+  std::string text = "struct Vertex {\n";
+  for (size_t at = 0; at < outputs.size(); ++at) {
+    const auto& [name, index, type, reg, mask] = outputs[at];
+    text += std::format("  {}{} v{} : {}{};\n", (type == 1 ? "uint" : (type == 2 ? "int" : "float")), std::popcount(mask), at, name, index);
+  }
+  text += "};\n[maxvertexcount(3)] void main(triangle Vertex corners[3], inout TriangleStream<Vertex> stream) {\n"
+          "  for (uint c = 0; c < 3; ++c) stream.Append(corners[c]);\n}\n";
+  const auto stand_in_code = CompileText(text, "stand_in", "gs_4_0");
+  Require(!outputs.empty() && signature(stand_in_code, "ISGN") == outputs, "the stand-in geometry shader takes what the vertex shader gives");
   ComPtr<ID3D11GeometryShader> stand_in;
   Require(SUCCEEDED(device->CreateGeometryShader(stand_in_code.data(), stand_in_code.size(), nullptr, stand_in.GetAddressOf())), "the stand-in geometry shader");
   ComPtr<ID3D11DeviceContext1> context1;
