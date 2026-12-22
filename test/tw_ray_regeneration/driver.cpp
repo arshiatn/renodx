@@ -50,6 +50,8 @@ int failures = 0;
 void Line(bool good, const std::string& text) {
   failures += (good ? 0 : 1);
   std::printf("%s %s\n", (good ? "PASS" : "FAIL"), text.c_str());
+  // A changed copy is caught by its first failure (run.ps1 -Mutants).
+  if (!good && GetEnvironmentVariableA("RENODX_RRG_FIRST_FAILURE", nullptr, 0) != 0) TerminateProcess(GetCurrentProcess(), 1);
 }
 
 // What went wrong in a run, by name.

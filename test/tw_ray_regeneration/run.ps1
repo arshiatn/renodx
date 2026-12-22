@@ -88,6 +88,7 @@ try {
     & (Join-Path $Out 'driver.exe') $Out @Cells 2>&1 | Tee-Object -FilePath (Join-Path $Out 'last_run.txt')
     $failed = $LASTEXITCODE -ne 0
   } else {
+    $env:RENODX_RRG_FIRST_FAILURE = '1'
     foreach ($change in $changes) {
       if ($Cells.Count -ne 0 -and $Cells -notcontains $change[0]) { continue }
       $log = Join-Path $Out "mutant_$($change[0]).txt"
