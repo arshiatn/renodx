@@ -1676,7 +1676,7 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
   int unsorted = 0;
   // By hand (2026-12-22), then every mask behind a row that is on by default since then.
   std::vector<std::string> hashes = {"9CE15A36", "3AE47CFD", "AEB649C7", "AD2C87F5", "0041E79C", "4B527A4A", "7024C17B", "88DEAE69", "9685F502", "ED284A3C",
-                                     "FF6C8332", "76FB90B4", "A3CE1495", "9CA3457C", "D37B6BD6", "B2358145"};
+                                     "FF6C8332", "76FB90B4", "A3CE1495", "9CA3457C", "D37B6BD6", "B2358145", "B0A4E5B8", "637E69EE"};
   const std::regex pattern(R"(\{\.pixel_shader = 0x([0-9A-F]{8}), \.slot = (\d+), \.uv_semantic_index = (\d+))");
   for (std::string line; std::getline(file, line);) {
     std::smatch match;
@@ -1808,7 +1808,7 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
     CHECK(control > pixels / 10, "cut-outs: %s: CONTROL another slot cuts the same", hash);
   }
   std::printf("cut-outs: %d of %zu right\n", right, hashes.size());
-  CHECK(hashes.size() == 82, "cut-outs: %zu masks judged, not 82", hashes.size());
+  CHECK(hashes.size() == 84, "cut-outs: %zu masks judged, not 84", hashes.size());
 }
 
 // 10. The upscaler's optional inputs (rr_extra_inputs, taa_dlss.hpp) in the colour input's space, from random light, particles (their
