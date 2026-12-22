@@ -12586,11 +12586,12 @@ class RtScene12 {
     // The clusters' room short, a swaying draw stands still (its still copy shown, swaying_rows without it): nothing leaves the
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
     // NVIDIA's forest demo answers a full room the same way, with a coarser form held inside a band (IMPLEMENTATION_NOTES.md:651-656
-    // and :964-973). [OURS] the still form, as the game picks the level of detail; and the band's width: a mesh that stood still last
-    // request sways again as soon as it fits with a sixteenth of the room to spare (theirs, 60 to 90 %, would keep plants still
-    // beside free room), so one at the edge does not change form frame by frame.
+    // and :964-973, back "within a few dozen frames"). [OURS] the still form, as the game picks the level of detail; and the band: a
+    // mesh that stood still sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row, so one at the edge
+    // does not change form frame by frame (theirs, 60 to 90 % full, would keep plants still beside free room).
+    constexpr uint32_t STILL_REQUESTS = 32;
     std::unordered_set<uint32_t> swaying_rows;
-    const std::unordered_set<uint64_t> stood_still = std::exchange(still_sets_, {});
+    const std::unordered_map<uint64_t, uint32_t> stood_still = std::exchange(still_sets_, {});
     uint32_t standing_still = 0;
     uint64_t owed_clusters = 0;
     for (uint32_t index = 0; index < compact_count; ++index) {
@@ -12728,10 +12729,10 @@ class RtScene12 {
         const uint64_t run_needs = run_clusters + clusters + owed;
 #if defined(RENODX_NVAPI_CLUSTERS)
         // Inside the request (grow_now): the run's room grown to hold this draw (nothing recorded reads its layout yet).
-        if (const uint32_t templated_room = templated_room_kept();
-            room_grows_now && run_needs > (templated_run ? templated_room : built_limit_)
-            && templated_room + built_limit_ < cluster_limit_) {
-          // For what is only owed yet one step (grown): a room refused as a whole would leave none of the steps under it.
+        while (room_grows_now && run_needs > (templated_run ? templated_room_kept() : built_limit_)
+               && templated_room_kept() + built_limit_ < cluster_limit_) {
+          // For what is only owed yet step by step (grown): a room refused as a whole would leave none of the steps under it.
+          const uint32_t templated_room = templated_room_kept();
           const uint32_t room = templated_run ? templated_room : built_limit_;
           const uint64_t wanted = std::max(run_clusters + clusters, std::min<uint64_t>(run_needs, room));
           if (templated_run) {
@@ -12744,14 +12745,21 @@ class RtScene12 {
         }
 #endif
         const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_limit_ : built_limit_, planted_room);
-        const bool cluster_room = run_needs + ((still_copy && stood_still.contains(draw.set)) ? run_room / 16 : 0) <= run_room;
+        bool cluster_room = run_needs <= run_room;
+        uint32_t roomy_requests = 0;
+        if (const auto stood = stood_still.find(draw.set); still_copy && stood != stood_still.end()) {
+          roomy_requests = (run_needs + (run_room / 16) <= run_room) ? stood->second + 1 : 0;
+          cluster_room = roomy_requests >= STILL_REQUESTS;
+        }
         uint64_t& run_wanted = templated_run ? templated_wanted_ : built_wanted_;
         run_wanted += clusters;
         clusters_crowded_ = clusters_crowded_ || (run_wanted + owed) * 4 > run_room * 3;
         if (block_end > TRANSFER_VERTICES || !cluster_room || dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_)
             || cluster_vertices + (uint64_t{set.vertices} * draw.instances) > TRANSFER_VERTICES) {
           if (still_copy) {
-            still_sets_.insert(draw.set);
+            // A mesh of several draws comes back as a whole.
+            uint32_t& requests = still_sets_.try_emplace(draw.set, roomy_requests).first->second;
+            requests = std::min(requests, roomy_requests);
             ++standing_still;
           }
           continue;
@@ -18964,7 +18972,8 @@ class RtScene12 {
   uint64_t instantiated_bytes_ = 0;
   Ranges free_templates_;
   std::unordered_map<uint64_t, ClusterSet> sets_;
-  std::unordered_set<uint64_t> still_sets_;  // the swaying meshes that stood still last request for want of room (Record)
+  // The swaying meshes that stood still last request for want of room, and how many requests in a row they had it since (Record).
+  std::unordered_map<uint64_t, uint32_t> still_sets_;
   Ranges free_set_units_;
   std::vector<PendingSetFree> pending_set_frees_;
   uint32_t set_drops_ = 0;
