@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Step Pieces First (step_pieces.hpp, as shipped) on the game's task queue. Without the game's file: its fetch against a
-// model of the queue on random lists, the state it keeps of a wait, a queue that is not as read, the test key, and the
-// row's check, step and game-start check on a made-up image. With it: the same on the game's own fetch, then the game's
-// own code from the append of the pieces to the end of the wait, on its own task threads' loop, with a second thread
-// that keeps the queue filled; only the lock, the semaphore, the heap and the two bodies are the test's.
+// Step Pieces First (step_pieces.hpp, as shipped) on the game's task queue. Without the game's file: its fetch against
+// a model of the queue on random lists, the state it keeps of a wait, a queue that is not as read, the test key, and
+// the row's check, step and game-start check on a made-up image. With it: the same on the game's own fetch, then the
+// game's own code from the append of the pieces to the end of the wait, on its own task threads' loop, with a second
+// thread that keeps the queue filled; only the lock, the semaphore, the heap and the two bodies are the test's.
 // step_pieces_test.exe [<the game's Linux executable> [groups | -bench | dll <the plugin DLL> <variant>]]; exit code =
 // failures, 77 = the game-file part did not run, 124 = a run hung.
 
@@ -43,11 +43,11 @@ namespace {
 using battle_step::At;
 using Task = battle_step::HelperTask;
 
-constexpr uintptr_t GAME_APPEND = 0x5df9a5;       // the battle step's last loop from the queue's lock on, to its return
-constexpr uintptr_t GAME_WAIT_FETCH = 0x5dfbd6;   // its call of the fetch
+constexpr uintptr_t GAME_APPEND = 0x5df9a5;      // the battle step's last loop from the queue's lock on, to its return
+constexpr uintptr_t GAME_WAIT_FETCH = 0x5dfbd6;  // its call of the fetch
 constexpr uintptr_t GAME_TASK_THREAD = 0x3062d00;  // the loop of one of the game's task threads
-constexpr uintptr_t PIECE_TABLE = 0x3798e00;      // the pieces' table
-constexpr size_t PIECE_FIRST = 0x30;              // a piece's first item, the one behind its last, its two pointers
+constexpr uintptr_t PIECE_TABLE = 0x3798e00;       // the pieces' table
+constexpr size_t PIECE_FIRST = 0x30;               // a piece's first item, the one behind its last, its two pointers
 constexpr size_t PIECE_END = 0x34;
 constexpr size_t PIECE_CONTEXT = 0x38;
 constexpr size_t PIECE_FRAME = 0x40;
@@ -155,8 +155,10 @@ ATTILA64_GAME_CALL Task* StandInFetch(void* /*task_manager*/, uint32_t skip_chil
     task = static_cast<Task*>(task->next);
   }
   if (task != nullptr && task->in_queue != 0) {
-    ((task->previous != nullptr) ? At<void*>(task->previous, offsetof(Task, next)) : At<void*>(&Head(), 0)) = task->next;
-    ((task->next != nullptr) ? At<void*>(task->next, offsetof(Task, previous)) : At<void*>(&Tail(), 0)) = task->previous;
+    ((task->previous != nullptr) ? At<void*>(task->previous, offsetof(Task, next)) : At<void*>(&Head(), 0)) =
+        task->next;
+    ((task->next != nullptr) ? At<void*>(task->next, offsetof(Task, previous)) : At<void*>(&Tail(), 0)) =
+        task->previous;
     task->previous = nullptr;
     task->next = nullptr;
     task->in_queue = 0;
@@ -283,8 +285,8 @@ void TestLists(uint32_t rounds) {
                             || std::ranges::find(model, piece) != model.end();
       if (piece != expected || !Holds(model) || locks - locks_before != 1 || locks != unlocks || !unlinked) {
         ++wrong;
-        std::printf("  list round %u (place %u, %u others, %u ours, marked %u): piece %p, expected %p\n", round, place, others,
-                    ours, skip_child, static_cast<void*>(piece), static_cast<void*>(expected));
+        std::printf("  list round %u (place %u, %u others, %u ours, marked %u): piece %p, expected %p\n", round, place,
+                    others, ours, skip_child, static_cast<void*>(piece), static_cast<void*>(expected));
       }
       // A task that is not marked as queued comes back again and again, as from the game's fetch.
       done = piece == nullptr || std::ranges::find(model, piece) != model.end();
@@ -337,9 +339,10 @@ LONG CALLBACK OnFault(EXCEPTION_POINTERS* error) {
     ++backlog.walks;
     return EXCEPTION_CONTINUE_EXECUTION;
   }
-  std::printf("FAIL: access violation at %#zx by code at %#zx (exe %+lld)\n", at,
-              static_cast<size_t>(error->ContextRecord->Rip),
-              static_cast<long long>(error->ContextRecord->Rip - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
+  std::printf(
+      "FAIL: access violation at %#zx by code at %#zx (exe %+lld)\n", at,
+      static_cast<size_t>(error->ContextRecord->Rip),
+      static_cast<long long>(error->ContextRecord->Rip - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
   TerminateProcess(GetCurrentProcess(), EXCEPTION_ACCESS_VIOLATION);
   return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -358,7 +361,8 @@ void TestState() {
   };
   // The head is readable, the 200 behind it are not.
   backlog.count = 200;
-  backlog.tasks = static_cast<Task*>(VirtualAlloc(nullptr, sizeof(Task) * backlog.count, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  backlog.tasks =
+      static_cast<Task*>(VirtualAlloc(nullptr, sizeof(Task) * backlog.count, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
   backlog.open = true;
   Model model = {make(tasks.data(), &drawing)};
   for (uint32_t index = 0; index < backlog.count; ++index) {
@@ -438,8 +442,8 @@ void TestState() {
   taken = call(&ours);
   Expect(taken.piece == &tasks[4] && taken.walks == 1, "state: a count above the last one is a new wait");
   Expect(call(&ours).piece == &tasks[5], "state: its second piece");
-  // With no more pieces than were open last: found by the later looks, at the head after at most 4,096 calls, behind the
-  // backlog after at most 262,144.
+  // With no more pieces than were open last: found by the later looks, at the head after at most 4,096 calls, behind
+  // the backlog after at most 262,144.
   const auto calls_until_piece = [&ours](Task* wanted, uint32_t limit) {
     if (backlog.open) {
       backlog.Close();
@@ -456,13 +460,15 @@ void TestState() {
   ours.open.store(0);
   append(&ours, 6, 1);
   const uint32_t head_calls = calls_until_piece(&tasks[6], 2 * WALK_POLLS);
-  Expect(head_calls != 0 && head_calls <= step_pieces::LOOK_AGAIN_POLLS, "state: one piece alone in the queue of a group used again");
+  Expect(head_calls != 0 && head_calls <= step_pieces::LOOK_AGAIN_POLLS,
+         "state: one piece alone in the queue of a group used again");
   Expect(call(&ours).piece == nullptr && call(&ours).locks == 0, "state: none left once more");
   forget();
   ours.open.store(0);
   append(&ours, 7, 1);
   const uint32_t backlog_calls = calls_until_piece(&tasks[7], 2 * WALK_POLLS);
-  Expect(backlog_calls != 0 && backlog_calls <= WALK_POLLS, "state: one piece behind the backlog of a group used again");
+  Expect(backlog_calls != 0 && backlog_calls <= WALK_POLLS,
+         "state: one piece behind the backlog of a group used again");
   // Another group is another wait, and so is the first one after it.
   Expect(call(&ours).piece == nullptr && call(&ours).locks == 0, "state: none left before the other group");
   forget();
@@ -559,7 +565,8 @@ void TestStaysOut() {
     const Task* const second = Fetch(&ours);
     const std::shared_lock lock(log_mutex);
     Expect(first == tasks.data() && second == &tasks[1] && step_pieces::game_fetch_only.load() && log_lines.size() == 1
-               && log_lines.front().find("list is damaged before our move, the game's fetch from now on") != std::string::npos,
+               && log_lines.front().find("list is damaged before our move, the game's fetch from now on")
+                      != std::string::npos,
            what);
   };
   damaged("test key: a count too high", [] { ++Count(); });
@@ -578,8 +585,8 @@ void TestStaysOut() {
 
 // --- The row's check, its step and the game's start ---
 
-// The site's call with a group in r13: push r13; mov r13, rdx; jmp [rip]; <the call's address>. Behind the call, without
-// the game's file, stands its end: pop r13; ret.
+// The site's call with a group in r13: push r13; mov r13, rdx; jmp [rip]; <the call's address>. Behind the call,
+// without the game's file, stands its end: pop r13; ret.
 using SiteFn = Task*(ATTILA64_GAME_CALL*)(void* task_manager, uint32_t skip_child, void* group) noexcept;
 
 void TestInstall(bool with_game) {
@@ -591,10 +598,12 @@ void TestInstall(bool with_game) {
     std::memcpy(site_bytes - SITE_MARGIN, site.window.data(), (2 * SITE_MARGIN) + site.length);
     // The image's own hashes, made as the generator makes the game's.
     for (SoundRange& range : ranges) {
-      range.hash = battle_step::Fnv1a<uint64_t>(reinterpret_cast<const uint8_t*>(uintptr_t{range.lo}), range.field - range.lo);
+      range.hash =
+          battle_step::Fnv1a<uint64_t>(reinterpret_cast<const uint8_t*>(uintptr_t{range.lo}), range.field - range.lo);
       if (range.field == range.hi) continue;
-      range.hash = battle_step::Fnv1a<uint64_t>(reinterpret_cast<const uint8_t*>(uintptr_t{range.field} + sizeof(uint32_t)),
-                                                range.hi - range.field - sizeof(uint32_t), range.hash);
+      range.hash =
+          battle_step::Fnv1a<uint64_t>(reinterpret_cast<const uint8_t*>(uintptr_t{range.field} + sizeof(uint32_t)),
+                                       range.hi - range.field - sizeof(uint32_t), range.hash);
     }
   }
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
@@ -609,7 +618,8 @@ void TestInstall(bool with_game) {
 
   // The check, and each byte it stands on.
   clear_log();
-  Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE && step_pieces::CheckGameCode(api, ranges, "init") && lines() == 0,
+  Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE && step_pieces::CheckGameCode(api, ranges, "init")
+             && lines() == 0,
          "check: the game's code passes without a line");
   for (const SoundRange& range : ranges) {
     for (const uint32_t address : {range.lo, range.lo + ((range.hi - range.lo) / 2), range.hi - 1}) {
@@ -646,13 +656,16 @@ void TestInstall(bool with_game) {
   };
   failing_code_calls = 1;
   Expect(install() == REFUSAL_NO_MEMORY && is_games() && !site_applied.applied && lines() == 2
-             && Logged("site STEP_PIECES_FETCH 0x5dfbd7: skipped (NO_MEMORY)") && Logged("step pieces first: off (NO_MEMORY)"),
+             && Logged("site STEP_PIECES_FETCH 0x5dfbd7: skipped (NO_MEMORY)")
+             && Logged("step pieces first: off (NO_MEMORY)"),
          "step: no code memory leaves the game's bytes");
   failing_patch_calls = 1;
-  Expect(install() == REFUSAL_WRITE_FAILED && is_games() && !site_applied.applied && Logged("step pieces first: off (WRITE_FAILED)"),
+  Expect(install() == REFUSAL_WRITE_FAILED && is_games() && !site_applied.applied
+             && Logged("step pieces first: off (WRITE_FAILED)"),
          "step: a write the loader refuses leaves the game's bytes");
-  Expect(install() == REFUSAL_NONE && site_applied.applied && !is_games() && SiteUnchanged(site, site_applied) && lines() == 2
-             && Logged("site STEP_PIECES_FETCH 0x5dfbd7: applied") && Logged("step pieces first: on (relay 0x"),
+  Expect(install() == REFUSAL_NONE && site_applied.applied && !is_games() && SiteUnchanged(site, site_applied)
+             && lines() == 2 && Logged("site STEP_PIECES_FETCH 0x5dfbd7: applied")
+             && Logged("step pieces first: on (relay 0x"),
          "step: the site is written");
   int32_t rel32 = 0;
   std::memcpy(&rel32, site_bytes, sizeof(rel32));
@@ -664,7 +677,8 @@ void TestInstall(bool with_game) {
 
   if (!with_game) {
     // The site's call, run: the group in r13 arrives, and the piece comes back.
-    constexpr std::array<uint8_t, 12> TO_SITE = {0x41, 0x55, 0x49, 0x89, 0xd5, 0xff, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90};
+    constexpr std::array<uint8_t, 12> TO_SITE = {0x41, 0x55, 0x49, 0x89, 0xd5, 0xff,
+                                                 0x25, 0x00, 0x00, 0x00, 0x00, 0x90};
     constexpr std::array<uint8_t, 3> BEHIND_CALL = {0x41, 0x5d, 0xc3};
     std::array<uint8_t, BEHIND_CALL.size()> kept = {};
     std::memcpy(kept.data(), site_bytes + site.length, kept.size());
@@ -711,7 +725,8 @@ void TestInstall(bool with_game) {
     *byte ^= 0x01;
   };
   std::memcpy(site_bytes, games, site.length);
-  put_back(hand_over::FETCH_ENTRY, "off (game start: another hook on the task fetch", "game start: a hooked fetch puts the game's bytes back");
+  put_back(hand_over::FETCH_ENTRY, "off (game start: another hook on the task fetch",
+           "game start: a hooked fetch puts the game's bytes back");
   for (const SoundRange& range : ranges) {
     put_back(range.lo, "off (game start: game code at 0x", "game start: a changed range puts the game's bytes back");
   }
@@ -719,7 +734,8 @@ void TestInstall(bool with_game) {
   Reset();
   failing_patch_calls = 1;
   *reinterpret_cast<uint8_t*>(uintptr_t{ranges[0].lo}) ^= 0x01;
-  Expect(!step_pieces::RecheckAtGameStart(api, ranges, &site_applied) && !is_games() && step_pieces::game_fetch_only.load()
+  Expect(!step_pieces::RecheckAtGameStart(api, ranges, &site_applied) && !is_games()
+             && step_pieces::game_fetch_only.load()
              && Logged("could not be put back, the game's fetch is called from there"),
          "game start: bytes that cannot be put back lead to the game's fetch");
   *reinterpret_cast<uint8_t*>(uintptr_t{ranges[0].lo}) ^= 0x01;
@@ -729,8 +745,9 @@ void TestInstall(bool with_game) {
   clear_log();
   site_bytes[0] ^= 0x01;
   const std::array<uint8_t, 4> theirs = {site_bytes[0], site_bytes[1], site_bytes[2], site_bytes[3]};
-  Expect(!step_pieces::RecheckAtGameStart(api, ranges, &site_applied) && std::memcmp(site_bytes, theirs.data(), theirs.size()) == 0
-             && step_pieces::game_fetch_only.load() && Logged("the site's bytes are no longer ours, left"),
+  Expect(!step_pieces::RecheckAtGameStart(api, ranges, &site_applied)
+             && std::memcmp(site_bytes, theirs.data(), theirs.size()) == 0 && step_pieces::game_fetch_only.load()
+             && Logged("the site's bytes are no longer ours, left"),
          "game start: a site another party wrote is left alone");
   std::memcpy(site_bytes, games, site.length);
   // From then on the fetch is the game's.
@@ -778,9 +795,10 @@ StepFn step_bed = nullptr;
 void WriteStepBed(const LoaderApi& api) {
   // push rbp; push r15; push r14; push r13; push r12; push rbx; sub rsp, 0x48; mov r14, rdi; mov ebp, esi;
   // mov r12d, edx; mov ebx, ecx; mov [rsp + 0x28], r8; mov [rsp + 0x38], r9; jmp [rip]
-  constexpr std::array<uint8_t, 0x2a> CODE = {
-      0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x48, 0x49, 0x89, 0xfe, 0x89, 0xf5, 0x41, 0x89,
-      0xd4, 0x89, 0xcb, 0x4c, 0x89, 0x44, 0x24, 0x28, 0x4c, 0x89, 0x4c, 0x24, 0x38, 0xff, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90};
+  constexpr std::array<uint8_t, 0x2a> CODE = {0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48,
+                                              0x83, 0xec, 0x48, 0x49, 0x89, 0xfe, 0x89, 0xf5, 0x41, 0x89, 0xd4,
+                                              0x89, 0xcb, 0x4c, 0x89, 0x44, 0x24, 0x28, 0x4c, 0x89, 0x4c, 0x24,
+                                              0x38, 0xff, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90};
   auto* const bed = static_cast<uint8_t*>(api.code_near_game(64));
   std::memcpy(bed, CODE.data(), CODE.size());
   std::memcpy(bed + 40, &GAME_APPEND, sizeof(GAME_APPEND));
@@ -825,8 +843,8 @@ ATTILA64_GAME_CALL void RunDrawing(Task* task) noexcept {
   ++drawing->runs;
 }
 ATTILA64_GAME_CALL void LeaveDrawing(Task* /*task*/) noexcept {}
-const std::array<void*, 5> drawing_table = {reinterpret_cast<void*>(&RunDrawing), reinterpret_cast<void*>(&DonePiece), nullptr,
-                                            nullptr, reinterpret_cast<void*>(&LeaveDrawing)};
+const std::array<void*, 5> drawing_table = {reinterpret_cast<void*>(&RunDrawing), reinterpret_cast<void*>(&DonePiece),
+                                            nullptr, nullptr, reinterpret_cast<void*>(&LeaveDrawing)};
 // Appends tasks as the game does: under the lock, with a wake only from an empty queue. `group` null: none.
 template <typename AnyTask>
 void Append(Group* group, const void* table, std::span<AnyTask> tasks) {
@@ -877,7 +895,8 @@ struct StepTask : Task {
 StepTask step_task;
 ATTILA64_GAME_CALL void RunStepTask(Task* /*task*/) noexcept { step_task.run(); }
 ATTILA64_GAME_CALL void DoneStepTask(Task* /*task*/, uint32_t /*flag*/) noexcept { step_task.done.store(true); }
-const std::array<void*, 5> step_task_table = {reinterpret_cast<void*>(&RunStepTask), reinterpret_cast<void*>(&DoneStepTask)};
+const std::array<void*, 5> step_task_table = {reinterpret_cast<void*>(&RunStepTask),
+                                              reinterpret_cast<void*>(&DoneStepTask)};
 
 // The game's thread interface: which thread this is.
 ATTILA64_GAME_CALL uint32_t ThisThread(void* /*self*/) noexcept { return GetCurrentThreadId(); }
@@ -946,7 +965,8 @@ void WatchForHangs() {
       }
       if (GetTickCount64() - since < HANG_MS) continue;
       std::printf("FAIL: no step for %llu ms (step %llu, %u tasks queued, lock held by %lu)\n",
-                  static_cast<unsigned long long>(HANG_MS), static_cast<unsigned long long>(now), Count(), queue_holder.load());
+                  static_cast<unsigned long long>(HANG_MS), static_cast<unsigned long long>(now), Count(),
+                  queue_holder.load());
       TerminateProcess(GetCurrentProcess(), 124);
     }
   }).detach();
@@ -968,7 +988,8 @@ void TestThreads(const ThreadCase& test, uint32_t seed) {
   GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask);
   if (test.processors != 0) {
     DWORD_PTR mask = 0;
-    for (DWORD_PTR rest = process_mask; rest != 0 && std::popcount(mask) < static_cast<int>(test.processors); rest &= rest - 1) {
+    for (DWORD_PTR rest = process_mask; rest != 0 && std::popcount(mask) < static_cast<int>(test.processors);
+         rest &= rest - 1) {
       mask |= rest & (~rest + 1);
     }
     SetProcessAffinityMask(GetCurrentProcess(), mask);
@@ -1051,27 +1072,30 @@ void TestThreads(const ThreadCase& test, uint32_t seed) {
   }
   watched.store(false);
   SetProcessAffinityMask(GetCurrentProcess(), process_mask);
-  std::printf("  threads: %s: %u groups in %.1f s, %llu pieces on the task threads, %u drawing tasks in a step's wait\n", test.name,
-              test.groups, static_cast<double>(Now() - started) / ticks_a_ms / 1000.0,
+  std::printf("  threads: %s: %u groups in %.1f s, %llu pieces outside the step's wait, %u drawing tasks in it\n",
+              test.name, test.groups, static_cast<double>(Now() - started) / ticks_a_ms / 1000.0,
               static_cast<unsigned long long>(task_thread_pieces), foreign_in_wait.load());
   Expect(steps_wrong == 0 && drawings_wrong == 0, "threads: every piece and every drawing task ran exactly once");
   Expect(foreign_in_wait.load() == 0, "threads: the step's wait runs the step's pieces alone");
   Expect(Head() == nullptr && Tail() == nullptr && Count() == 0 && Inside() == 0 && lock_faults.load() == 0
              && frames_wrong.load() == 0 && printed.load() == 0,
          "threads: the queue is empty and whole at the end");
-  Expect(test.task_threads == 0 || test.groups < 1000 || task_thread_pieces != 0, "threads: the task threads run pieces too");
+  Expect(test.task_threads == 0 || test.groups < 1000 || task_thread_pieces != 0,
+         "threads: the task threads run pieces too");
 }
 
 void WriteStandIns(bool with_game) {
   WriteJump(battle_step::QUEUE_LOCK, reinterpret_cast<void*>(&QueueLock));
   WriteJump(battle_step::QUEUE_UNLOCK, reinterpret_cast<void*>(&QueueUnlock));
   if (!with_game) {
-    // The game's first five bytes (push rbp; push r15; push r14), which the row's check reads, undone, then the stand-in.
+    // The game's first five bytes (push rbp; push r15; push r14), which the row's check reads, undone, then the
+    // stand-in.
     constexpr std::array<uint8_t, 5> UNDONE = {0x41, 0x5e, 0x41, 0x5f, 0x5d};
     auto* const entry = reinterpret_cast<uint8_t*>(hand_over::FETCH_ENTRY);
     std::ranges::copy(hand_over::FETCH_ENTRY_BYTES, entry);
     std::ranges::copy(UNDONE, entry + hand_over::FETCH_ENTRY_BYTES.size());
-    WriteJump(hand_over::FETCH_ENTRY + hand_over::FETCH_ENTRY_BYTES.size() + UNDONE.size(), reinterpret_cast<void*>(&StandInFetch));
+    WriteJump(hand_over::FETCH_ENTRY + hand_over::FETCH_ENTRY_BYTES.size() + UNDONE.size(),
+              reinterpret_cast<void*>(&StandInFetch));
     return;
   }
   WriteJump(0x408f30, reinterpret_cast<void*>(&Print));     // printf
@@ -1103,7 +1127,7 @@ void UseRow(const LoaderApi& api, bool on) {
 
 void Bench(const LoaderApi& api) {
   constexpr uint32_t TASK_THREADS = 14;
-  constexpr uint32_t ROUNDS = 80;
+  constexpr uint32_t ROUNDS = 200;
   struct Scene {
     const char* name;
     uint32_t drawings;
@@ -1158,11 +1182,17 @@ void Bench(const LoaderApi& api) {
         own[arm].push_back(ms(step_end - step_start));
         whole[arm].push_back(ms(Now() - start));
       }
-      std::printf("  bench: %s: the step's loop, the game %.3f ms (mean %.3f, 95 %% %.3f), ours %.3f ms (mean %.3f, 95 %% %.3f); "
-                  "all tasks done after %.3f and %.3f ms\n",
-                  scene.name, quantile(own[0], 0.5), std::reduce(own[0].begin(), own[0].end()) / ROUNDS, quantile(own[0], 0.95),
-                  quantile(own[1], 0.5), std::reduce(own[1].begin(), own[1].end()) / ROUNDS, quantile(own[1], 0.95),
-                  quantile(whole[0], 0.5), quantile(whole[1], 0.5));
+      // The best tenth beside the middle: what the code needs, where the PC does other work too.
+      std::printf("  bench: %s\n", scene.name);
+      for (const size_t arm : {size_t{0}, size_t{1}}) {
+        std::printf(
+            "  bench:   %s: the step's loop %.3f ms (best tenth %.3f, mean %.3f, 95 %% %.3f), all tasks done after "
+            "%.3f ms "
+            "(best tenth %.3f)\n",
+            ((arm == 0) ? "the game" : "ours"), quantile(own[arm], 0.5), quantile(own[arm], 0.1),
+            std::reduce(own[arm].begin(), own[arm].end()) / ROUNDS, quantile(own[arm], 0.95), quantile(whole[arm], 0.5),
+            quantile(whole[arm], 0.1));
+      }
     }
   }
 
@@ -1209,9 +1239,11 @@ void Bench(const LoaderApi& api) {
     Fetch(&ours);
     searches.push_back(ms(longest_hold) * 1000.0);
   }
-  std::printf("  bench: lock held with 300 cold tasks: the move %.2f us (99 %% %.2f), the search that finds none %.2f us (99 %% "
-              "%.2f); the clock's own %.2f us\n",
-              quantile(moves, 0.5), quantile(moves, 0.99), quantile(searches, 0.5), quantile(searches, 0.99), empty_hold);
+  std::printf(
+      "  bench: lock held with 300 cold tasks: the move %.2f us (99 %% %.2f), the search that finds none %.2f us (99 "
+      "%% "
+      "%.2f); the clock's own %.2f us\n",
+      quantile(moves, 0.5), quantile(moves, 0.99), quantile(searches, 0.5), quantile(searches, 0.99), empty_hold);
   // One piece runs for 50 ms on another thread: what the wait takes of the lock.
   held = 0;
   longest_hold = 0;
@@ -1222,7 +1254,8 @@ void Bench(const LoaderApi& api) {
     Fetch(&ours);
   }
   std::printf("  bench: a wait of 50 ms: %llu calls, %u locks, the lock held %.4f %% of the time, at most %.2f us\n",
-              static_cast<unsigned long long>(polls), locks - locks_before, 100.0 * ms(held) / 50.0, ms(longest_hold) * 1000.0);
+              static_cast<unsigned long long>(polls), locks - locks_before, 100.0 * ms(held) / 50.0,
+              ms(longest_hold) * 1000.0);
   time_locks = false;
   SetQueue({});
   Reset();
@@ -1230,9 +1263,9 @@ void Bench(const LoaderApi& api) {
 
 // --- The plugin DLL's own init and game start with the row's keys ---
 
-// Variants: on; none (no key); key-0 (the value key 0); out (the install key 0); check (on, with the test key); changed (a
-// byte of the wait's code changed before init); hooked (the fetch's entry); start (a byte changed between init and the
-// game's start).
+// Variants: on; none (no key); key-0 (the value key 0); out (the install key 0); check (on, with the test key); changed
+// (a byte of the wait's code changed before init); hooked (the fetch's entry); start (a byte changed between init and
+// the game's start).
 int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view variant) {
   std::array<wchar_t, MAX_PATH> exe = {};
   GetModuleFileNameW(nullptr, exe.data(), MAX_PATH);
@@ -1259,19 +1292,26 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   constexpr uint32_t ROW = RowBit(ROW_STEP_PIECES_FIRST);
   const bool on = variant == L"on" || variant == L"check" || variant == L"start";
   const auto is_games = [&site] {
-    return std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0;
+    return std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
+                       site.length)
+           == 0;
   };
-  Expect(plugin.init(&api) == 0 && is_games() == !on, "DLL: init writes the site only with the key on and the code the game's");
-  Expect(((plugin.block->rows_applied & ROW) != 0) == (variant != L"out") && ((plugin.block->rows_refused & ROW) != 0) == (variant == L"out")
+  Expect(plugin.init(&api) == 0 && is_games() == !on,
+         "DLL: init writes the site only with the key on and the code the game's");
+  Expect(((plugin.block->rows_applied & ROW) != 0) == (variant != L"out")
+             && ((plugin.block->rows_refused & ROW) != 0) == (variant == L"out")
              && Logged((variant == L"out") ? ", step pieces off" : ", step pieces on"),
          "DLL: the row is in, but with its install key 0");
-  Expect(Logged("step pieces first: on (relay 0x") == on && Logged(", StepPiecesCheck)") == (variant == L"check")
-             && Logged("site STEP_PIECES_FETCH 0x5dfbd7: applied (game's bytes kept)") == (!on && variant != L"out")
-             && Logged("site STEP_PIECES_FETCH 0x5dfbd7: skipped (OFF)") == (variant == L"out")
-             && Logged("step pieces first: off (StepPiecesFirst in [Attila64Plugin.Values])") == (variant == L"key-0" || variant == L"none")
-             && Logged("step pieces first: off (init: game code at 0x5df9a5 is not the game's, ranges 0x1)") == (variant == L"changed")
-             && Logged("step pieces first: off (init: another hook on the task fetch 0x6e88f0)") == (variant == L"hooked"),
-         "DLL: init's lines");
+  Expect(
+      Logged("step pieces first: on (relay 0x") == on && Logged(", StepPiecesCheck)") == (variant == L"check")
+          && Logged("site STEP_PIECES_FETCH 0x5dfbd7: applied (game's bytes kept)") == (!on && variant != L"out")
+          && Logged("site STEP_PIECES_FETCH 0x5dfbd7: skipped (OFF)") == (variant == L"out")
+          && Logged("step pieces first: off (StepPiecesFirst in [Attila64Plugin.Values])")
+                 == (variant == L"key-0" || variant == L"none")
+          && Logged("step pieces first: off (init: game code at 0x5df9a5 is not the game's, ranges 0x1)")
+                 == (variant == L"changed")
+          && Logged("step pieces first: off (init: another hook on the task fetch 0x6e88f0)") == (variant == L"hooked"),
+      "DLL: init's lines");
   DeleteFileW(ini_path.c_str());
   if (variant == L"start") wait_code[0] ^= 0x01;
   plugin.game_started(&api);
@@ -1282,8 +1322,8 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
              && Logged("step pieces first: in, game code unchanged") == runs
              && Logged("off from the game's start on, the site's bytes put back") == (variant == L"start"),
          "DLL: the game's start leaves the row in, or puts the game's bytes back");
-  // The steps behind it, with the drawing's tasks in front and no task thread: with the row in, the step's wait runs its own
-  // pieces alone.
+  // The steps behind it, with the drawing's tasks in front and no task thread: with the row in, the step's wait runs
+  // its own pieces alone.
   uint32_t wrong = 0;
   const auto step = std::make_unique<Step>();
   std::vector<Drawing> drawings(40);
@@ -1300,8 +1340,10 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
       wrong += ((step->hits[item].exchange(0) != 1 || drawings[item].runs.load() != 1) ? 1 : 0);
     }
   }
-  Expect(wrong == 0 && lock_faults.load() == 0 && Count() == 0 && Inside() == 0, "DLL: every piece and every drawing task ran once");
-  Expect((foreign_in_wait.load() == 0) == runs && Logged("step pieces first: at work (20 pieces moved past 40 tasks, thread ") == runs
+  Expect(wrong == 0 && lock_faults.load() == 0 && Count() == 0 && Inside() == 0,
+         "DLL: every piece and every drawing task ran once");
+  Expect((foreign_in_wait.load() == 0) == runs
+             && Logged("step pieces first: at work (20 pieces moved past 40 tasks, thread ") == runs
              && !Logged("damaged"),
          "DLL: with the row in, the wait runs the step's own pieces, and the row says so once");
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
@@ -1351,11 +1393,23 @@ int wmain(int argc, wchar_t** argv) {
     const std::array<ThreadCase, 7> cases = {{
         {.name = "14 task threads, the queue kept filled", .task_threads = 14, .groups = groups, .draws = true},
         {.name = "14 task threads, no other task", .task_threads = 14, .groups = groups / 5},
-        {.name = "14 task threads, the step on one of them", .task_threads = 14, .groups = groups / 5, .draws = true, .on_task_thread = true},
+        {.name = "14 task threads, the step on one of them",
+         .task_threads = 14,
+         .groups = groups / 5,
+         .draws = true,
+         .on_task_thread = true},
         {.name = "1 task thread", .task_threads = 1, .groups = groups / 5, .draws = true},
         {.name = "no task thread", .task_threads = 0, .groups = groups / 5, .draws = true},
-        {.name = "14 task threads on 2 processors", .task_threads = 14, .groups = groups / 100, .draws = true, .processors = 2},
-        {.name = "14 task threads beside a busy thread a processor", .task_threads = 14, .groups = groups / 100, .draws = true, .busy_threads = processors},
+        {.name = "14 task threads on 2 processors",
+         .task_threads = 14,
+         .groups = groups / 100,
+         .draws = true,
+         .processors = 2},
+        {.name = "14 task threads beside a busy thread a processor",
+         .task_threads = 14,
+         .groups = groups / 100,
+         .draws = true,
+         .busy_threads = processors},
     }};
     for (size_t index = 0; index < cases.size(); ++index) {
       TestThreads(cases[index], 1222 + static_cast<uint32_t>(2 * index));

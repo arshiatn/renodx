@@ -25,28 +25,29 @@
 #include "sites.h"
 #include "sound_guard.hpp"
 
-// Step Pieces First (row ROW_STEP_PIECES_FIRST). At its end the battle step cuts its last loop into pieces, appends them
-// to the game's task queue and waits for them. The queue is first in, first out: with the drawing's pieces in front (in
-// about a third of the steps of a big battle) the step's own pieces start 5 to 6 ms later than they could, and the
-// step's thread draws meanwhile. Here the one call with which that wait loop fetches a task goes to Fetch, which puts
-// the step's pieces before everything else in the queue, once, and then hands out only them: every other thread finds
-// them at the head with the game's own fetch. No other caller of the queue changes.
+// Step Pieces First (row ROW_STEP_PIECES_FIRST). At its end the battle step cuts its last loop into pieces, appends
+// them to the game's task queue and waits for them. The queue is first in, first out: with the drawing's pieces in
+// front (in about a third of the steps of a big battle) the step's own pieces start 5 to 6 ms later than they could,
+// and the step's thread draws meanwhile. Here the one call with which that wait loop fetches a task goes to Fetch,
+// which puts the step's pieces before everything else in the queue, once, and then hands out only them: every other
+// thread finds them at the head with the game's own fetch. No other caller of the queue changes.
 //
 // Same battle results. The order between two tasks changes, never what a task computes or how often it runs:
 // - Every read and write of the queue is under the game's own lock, with the game's own fields; a task leaves it by the
 //   game's own unlink.
-// - What our pieces can pass is work for the picture and the sound alone, or a helper of ours that finds nothing left to
-//   do. The game has 100 kinds of tasks. The battle step makes three of them, and the other two are waited for before
-//   the last loop starts; the other kinds are made by the drawing, the sound, the sea, the terrain, the menus and the
-//   campaign map, and none of them writes what the battle reads: they take the battle's objects as const, draw their
-//   random numbers from generators of their own, and none reaches a function that writes a soldier's cached place.
+// - What our pieces can pass is work for the picture and the sound alone, or a helper of ours that finds nothing left
+//   to do. The game has 100 kinds of tasks. The battle step makes three of them, and the other two are waited for
+//   before the last loop starts; the other kinds are made by the drawing, the sound, the sea, the terrain, the menus
+//   and the campaign map. They take the battle's objects as const and draw their random numbers from generators of
+//   their own, and none reaches a function that writes a soldier's cached place. Read from the game's file along its
+//   direct calls and the drawn soldier's own tables; calls through the scene's other tables were not followed.
 // - That cached place (its own soldier's, nothing else) is all our pieces write.
 //
 // [OURS] No NVIDIA form (the game's processor code). A waiting thread that keeps to its own group's tasks is a known
 // rule: the oneTBB Developer Guide, "Work Isolation" (a thread that waits for a group may run any other task that is
-// available, an outer loop's too; this_task_arena::isolate keeps it to those of its own region). Moving the group to the
-// front as well is ours: alone, the waiting thread needs as long for the pieces as the drawing in front of them takes
-// (0.3 to 0.7 ms a step saved against 1.7 to 2.3, replayed on six recordings).
+// available, an outer loop's too; this_task_arena::isolate keeps it to those of its own region). Moving the group to
+// the front as well is ours: alone, the waiting thread needs as long for the pieces as the drawing in front of them
+// takes (0.3 to 0.7 ms a step saved against 1.7 to 2.3, replayed on six recordings).
 namespace twattila::attila64_plugin::step_pieces {
 
 // The site's call comes here with the return address into the wait loop on the stack: the group it waits for, r13, as
@@ -65,13 +66,14 @@ static_assert(std::ranges::count(SITES, ROW_STEP_PIECES_FIRST, &Site::row) == 1
               "the row's one site is the rel32 of the call, inside the first range");
 
 inline constexpr size_t GROUP_OPEN = 8;  // in a group: its pieces that are not done yet, a uint32_t
-// [OURS] A search never goes past this many tasks (the drawing puts a few hundred in): behind it the call is the game's.
+// [OURS] A search never goes past this many tasks (the drawing puts a few hundred in): behind it the group's calls are
+// the game's.
 inline constexpr uint32_t WALK_LIMIT = 4096;
 // [OURS] With no piece of ours left in the queue the wait loop keeps asking until the last ones are done, on other
 // threads. All of ours came in under one hold of the lock, so none can follow: such a call takes no lock, but every
-// LOOK_AGAIN_POLLS-th (tens of microseconds), which looks at the head, and every WALK_AGAIN_LOOKS-th of those (some
-// milliseconds), which searches again. Both are for a group object that a later step uses again at the same address
-// with no more pieces than the last one had open: that step then waits no longer than this for a piece nobody else takes.
+// LOOK_AGAIN_POLLS-th (about 0.1 ms), which looks at the head, and every WALK_AGAIN_LOOKS-th of those (about 8 ms),
+// which searches again. Both are for a group object that a later step uses again at the same address with no more
+// pieces than the last one had open: until then that step's thread leaves its pieces to the others, as they come.
 inline constexpr uint32_t LOOK_AGAIN_POLLS = 4096;
 inline constexpr uint32_t WALK_AGAIN_LOOKS = 64;
 
@@ -231,8 +233,8 @@ static ATTILA64_GAME_CALL void* Fetch(void* task_manager, uint32_t skip_child, v
   // Once a run: the log then says that the row does something, not only that it is in.
   if (moved != 0 && !first_move_logged.load(std::memory_order_relaxed)
       && !first_move_logged.exchange(true, std::memory_order_relaxed)) {
-    log_api->log("renodx_attila64: step pieces first: at work (%u pieces moved past %u tasks, thread %lu)", moved, passed,
-                 GetCurrentThreadId());
+    log_api->log("renodx_attila64: step pieces first: at work (%u pieces moved past %u tasks, thread %lu)", moved,
+                 passed, GetCurrentThreadId());
   }
   return piece;
 }
@@ -274,9 +276,9 @@ static ATTILA64_GAME_CALL void* Fetch(void* task_manager, uint32_t skip_child, v
   return refusal;
 }
 
-// The game's start, with the site written: the same code once more, after the loader's late writes and before any battle.
-// Code that is not the game's any more, or a site that is not ours any more: every call becomes the game's own fetch, and
-// the game's bytes go back into the site if ours still stand there. False: the row does nothing from now on.
+// The game's start, with the site written: the same code once more, after the loader's late writes and before any
+// battle. Code that is not the game's any more, or a site that is not ours any more: every call becomes the game's own
+// fetch, and the game's bytes go back into the site if ours still stand there. False: the row does nothing from now on.
 [[nodiscard]] inline bool RecheckAtGameStart(const LoaderApi& api, std::span<const SoundRange> ranges,
                                              AppliedSite* applied) {
   const Site& site = SITES[LABEL_STEP_PIECES_FETCH];
@@ -288,7 +290,8 @@ static ATTILA64_GAME_CALL void* Fetch(void* task_manager, uint32_t skip_child, v
   game_fetch_only.store(true, std::memory_order_relaxed);
   const char* outcome = "are no longer ours, left";
   if (site_ours) {
-    outcome = (RevertPatch(api, site, applied) ? "put back" : "could not be put back, the game's fetch is called from there");
+    outcome = (RevertPatch(api, site, applied) ? "put back"
+                                               : "could not be put back, the game's fetch is called from there");
   }
   api.log("renodx_attila64: step pieces first: off from the game's start on, the site's bytes %s", outcome);
   return false;
