@@ -738,6 +738,7 @@ int Run(const std::string& folder) {
   upgrade::Use(DLL_PROCESS_ATTACH);
   shader_settings.ssao_mode = shader_settings.ssao_strength = shader_settings.ssao_scale = 1.f;
   shader_settings.ssao_radius = 2.f;
+  shader_settings.units_per_metre = 1.f;
   shader_settings.ssao_thickness = 0.1f;
   ao::Install(std::span(&AO_DRAW, 1), &shader_settings, sizeof(shader_settings));
   Require(!event_lists[static_cast<size_t>(api_event::push_descriptors)].empty(), "resource_upgrade.hpp's push_descriptors handler");

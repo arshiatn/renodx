@@ -71,7 +71,7 @@ void BitmaskCollect(uint2 coords, uint2 group, uint2 thread, uint thread_index, 
     [branch]
     if (all(ao_pixel >= 0) && all(ao_pixel < int2(ao_size))) {
       depth = AoDepth((pixel + 0.5f) * texel);
-      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, depth_texel, SI.ssao_radius);
+      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, depth_texel, SI.ssao_radius * SI.units_per_metre);
     }
     tile_ao[cell] = visibility;
     tile_depth[cell] = depth;

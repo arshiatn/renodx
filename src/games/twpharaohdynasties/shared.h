@@ -145,6 +145,8 @@ struct ShaderInjectData {
   float sky_smooth;           // Fog & Sky Smoothing on the legacy fog's sky cube (twattila/sky_smooth.hlsli): 0 off, 1 Low, 2 Medium, 3 High
   float sky_smooth_strength;  // how wide, x 0 to 2
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+
+  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 #define SI shader_injection

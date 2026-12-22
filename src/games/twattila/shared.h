@@ -147,6 +147,8 @@ struct ShaderInjectData {
   float ssao_sky;  // GT-VBAO: 1 Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, 64-bit, Experimental)
 
   float sdr_linear_output;  // 1: Output SDR on an scRGB swap chain (Windows HDR went off in game, output_encoding.hpp Follow)
+
+  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 #define SI shader_injection

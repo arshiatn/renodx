@@ -3465,6 +3465,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // so a unit is 1 / that metres; a battle's unit is a metre.
   twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::internal::RangeScale();
   talesofarise::pixel_trace::OnPresent(queue);
+  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twwarhammer3::vfx_particles::OnPresent();
   reflections::sun_standard = false;

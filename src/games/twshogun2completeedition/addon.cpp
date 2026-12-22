@@ -2497,6 +2497,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (aa_sliders.method == 5.f && !twattila::dlaa_bridge::OnNvidia()) {
     renodx::utils::settings::UpdateSettings({{"HelperUpscaler", (twattila::dlaa_bridge::gpu_vendor == 0x8086 ? 3.f : 2.f)}});
   }
+  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   // GT-VBAO not under the rays' AO or Path-Traced AO, where they run (one AO method, as Attila's rt_ambient_alone: the sun
   // draws read the rays' AO in place of the game's, rt_sun.hlsli RtInPlace; the paths' blocked rays are the occlusion of

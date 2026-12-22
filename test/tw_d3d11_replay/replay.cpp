@@ -3540,6 +3540,7 @@ static void RunSynthetic(const Synthetic& s, int frame) {
   injection.ssao_mode = 1.f;
   injection.ssao_strength = 1.f;
   injection.ssao_radius = 1.f;
+  injection.units_per_metre = 1.f;
   injection.ssao_thickness = 0.5f;
   injection.ssao_directions = 1.f;
   injection.ssao_denoise = 1.f;

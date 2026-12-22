@@ -418,6 +418,7 @@ void SetFrame(const Size& size, const Frame& frame, float ssao_frame = 1.f) {
   settings.ssao_mode = 1.f;
   settings.ssao_strength = 1.f;
   settings.ssao_radius = 12.5f;
+  settings.units_per_metre = 1.f;
   settings.ssao_thickness = 0.1f;
   settings.ssao_quality = 2.f;
   settings.ssao_auto_thickness = 1.f;

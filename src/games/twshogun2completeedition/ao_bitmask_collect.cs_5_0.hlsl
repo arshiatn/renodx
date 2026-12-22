@@ -71,7 +71,7 @@ void main(uint3 coords : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 th
     [branch]
     if (all(ao_pixel >= 0) && all(float2(ao_pixel) < ao_view)) {
       depth = gbuffer_depth_texture.Load(int3(pixel, 0));
-      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, texel, SI.ssao_radius);
+      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, texel, SI.ssao_radius * SI.units_per_metre);
     }
     tile_ao[cell] = visibility;
     tile_depth[cell] = depth;
