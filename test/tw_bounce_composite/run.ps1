@@ -120,7 +120,7 @@ try {
     $path = Join-Path $OutDir "$(& $programOf $program[0] $program[1]).exe"
     if ($program[1] -eq 12) {
       # In a folder of its own: every other program takes Windows' d3d11.dll.
-      $folder = Join-Path $OutDir 'proxy'
+      $folder = Join-Path $OutDir "reshade_run$($program[0])"
       New-Item -ItemType Directory -Force -Path $folder | Out-Null
       Copy-Item -Force -LiteralPath $ReShade -Destination (Join-Path $folder 'd3d11.dll')
       Copy-Item -Force -LiteralPath $path -Destination $folder
