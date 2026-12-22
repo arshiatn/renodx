@@ -61,6 +61,11 @@ RWByteAddressBuffer pt_selection : register(u112);
 #if defined(MUTANT_PREV_EYE_NOW)
 #define PT_PREVIOUS_EYE        g_Const.eye.xyz
 #define PT_SECOND_PREVIOUS_EYE g_Const.eye.xyz
+#elif defined(CONTROL_PREV_EYE_EXACT)
+// Tests only (U 13.16, G-6's pan): the library moves the previous eye on by the camera's last step, which on an even pan is
+// this frame's eye; with the same eye given twice it takes last frame's own.
+#define PT_PREVIOUS_EYE        g_Const.previous_eye.xyz
+#define PT_SECOND_PREVIOUS_EYE g_Const.previous_eye.xyz
 #else
 #define PT_PREVIOUS_EYE        g_Const.previous_eye.xyz
 #define PT_SECOND_PREVIOUS_EYE g_Const.second_previous_eye.xyz
