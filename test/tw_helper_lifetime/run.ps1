@@ -49,8 +49,8 @@ if ($BuildOnly) { return }
 function Invoke-LifetimeTest([string]$Folder, [string[]]$Arguments, [double]$Minutes) {
   Invoke-OnCard (Join-Path $Folder 'helper_lifetime.exe') $Arguments -Minutes $Minutes -NoLock
 }
-# The real helper: 4K sets, Ray Reconstruction and an empty scene; the fake one: 16 to 80 pixel sets, no shader.
-$need = if ($RealHelper -ne '') { @(4, 3) } else { @(2, 1) }
+# The real helper: 4K sets, Ray Reconstruction and an empty scene (5.5 GB of video memory, 4.5 GB private measured); the fake one: 16 to 80 pixel sets, no shader.
+$need = if ($RealHelper -ne '') { @(8, 7) } else { @(2, 1) }
 $record = Enter-CardTicket 'tw_helper_lifetime' $need[0] $need[1] -NoLock:$NoLock
 try {
   if ($RealHelper -ne '') {

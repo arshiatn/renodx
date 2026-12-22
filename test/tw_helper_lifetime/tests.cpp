@@ -542,7 +542,7 @@ struct Game {
 
   // A signal queued after everything so far: reached only once the game's GPU got past every wait before it.
   void QueueTail() {
-    HookContext(context4.Get());
+    if (original_signal != nullptr) HookContext(context4.Get());  // --real: none installed, the card itself waits
     Check(SUCCEEDED(context4->Signal(tail.Get(), ++tail_value)), "tail signal");
     context->Flush();
   }
@@ -1387,8 +1387,14 @@ int main(int argc, char** argv) {
   fail_assign = true;
   StartReady(game, "start without a job");
   fail_assign = false;
+  // The test's own job once the bridge's was refused: a test killed here leaves no helper behind.
+  const HANDLE test_job = CreateJobObjectW(nullptr, nullptr);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION test_limits = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
+  Check(test_job != nullptr && SetInformationJobObject(test_job, JobObjectExtendedLimitInformation, &test_limits, sizeof(test_limits)) != FALSE
+            && AssignProcessToJobObject(test_job, bridge.process) != FALSE, "the test's own job");
   bridge_api::Shutdown();
   CheckClosed();
+  CloseHandle(test_job);
   std::puts("PASS: mapping/event collisions and resume/watcher failures rejected; a helper without a job runs and ends with the unload");
 
   StartReady(game, "start for failed acknowledgement");
