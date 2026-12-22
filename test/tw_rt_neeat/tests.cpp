@@ -727,7 +727,8 @@ void PartInputs(gpu::Device* gpu, const Paths& paths, const std::string& file, c
 
 // Whether light lies where it belongs: over the 8 x 8 tiles with light, the mean of (sum of the picks - truth)^2 / its
 // variance. 1 for noise alone, a little more as the variance is a guess from BLOCKS blocks; judged from MOST_TILE_ERROR on
-// where LEAST_TILES have light.
+// where LEAST_TILES have light. Tiles with under DIM_TILE of the mean tile's light count together as one tile: alone they
+// measure the picture's half floats (a blue of 8e-06) or a torch so faint there that hardly a pick has found it yet.
 struct TileError {
   double mean = 0.;
   uint32_t tiles = 0;
@@ -736,16 +737,24 @@ struct TileError {
 };
 constexpr double MOST_TILE_ERROR = 2.;
 constexpr uint32_t LEAST_TILES = 20;
+constexpr double DIM_TILE = 0.01;
 // `blocks`: BLOCKS pictures of `width`, each the mean of its own frames.
 TileError TileErrors(const std::vector<double>& blocks, const std::vector<double>& truth, uint32_t width) {
   const uint32_t columns = width / 8;
   const size_t pixels = truth.size();
-  std::vector<std::array<double, BLOCKS>> sums(pixels / 64);
-  std::vector<double> wanted(pixels / 64, 0.);
+  std::vector<std::array<double, BLOCKS>> sums(pixels / 64 + 1);  // the last: the dim ones
+  std::vector<double> wanted(pixels / 64 + 1, 0.);
+  double all = 0.;
   for (size_t pixel = 0; pixel < pixels; ++pixel) {
     const size_t tile = pixel / width / 8 * columns + pixel % width / 8;
     wanted[tile] += truth[pixel];
+    all += truth[pixel];
     for (uint32_t block = 0; block < BLOCKS; ++block) sums[tile][block] += blocks[block * pixels + pixel];
+  }
+  for (size_t tile = 0; tile + 1 < wanted.size(); ++tile) {
+    if (wanted[tile] >= DIM_TILE * all / (wanted.size() - 1)) continue;
+    wanted.back() += std::exchange(wanted[tile], 0.);
+    for (uint32_t block = 0; block < BLOCKS; ++block) sums.back()[block] += std::exchange(sums[tile][block], 0.);
   }
   TileError error;
   for (size_t tile = 0; tile < wanted.size(); ++tile) {
@@ -837,7 +846,7 @@ Mean Converge(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buffer
   return {.ratio = ratio, .error = 3. * std::sqrt(variance / BLOCKS), .noise = noise / std::pow(truth / PIXELS, 2.), .tiles = TileErrors(blocks, truths, WIDTH)};
 }
 std::string Say(const Mean& mean) {
-  return std::format("mean {:.4f} +- {:.4f} of the truth, noise {:.2f}, {} tiles' error {:.2f} (1: noise alone)", mean.ratio, mean.error, mean.noise, mean.tiles.tiles, mean.tiles.mean);
+  return std::format("mean {:.4f} +- {:.4f} of the truth, noise {:.2f}, {} tiles' error {:.2f} (1: noise alone; worst {:.1f} at light {:.1e})", mean.ratio, mean.error, mean.noise, mean.tiles.tiles, mean.tiles.mean, mean.tiles.worst, mean.tiles.worst_light);
 }
 
 std::vector<Torch> TownOf(uint32_t count, float side) {
@@ -853,7 +862,7 @@ void PartMean(gpu::Device* gpu, const Paths& paths, Lists* lists, std::map<uint3
     uint32_t picks;
     Run run;
   };
-  const std::vector<Row> rows = {{29, 80.f, 51, {256}}, {29, 80.f, 31, {256}}, {29, 80.f, 32, {256}}, {29, 80.f, 51, {.traces = 256, .near_screen = false}}, {128, 160.f, 31, {512}}, {1000, 450.f, 51, {.traces = 512, .frames_a_trace = 64}}, {1000, 450.f, 51, {.traces = 512, .frames_a_trace = 64, .near_screen = false}}, {9576, 1400.f, 51, {.traces = 512, .frames_a_trace = 64}}, {9576, 1400.f, 32, {.traces = 512, .frames_a_trace = 192}}};
+  const std::vector<Row> rows = {{29, 80.f, 51, {256}}, {29, 80.f, 31, {256}}, {29, 80.f, 32, {256}}, {29, 80.f, 51, {.traces = 256, .near_screen = false}}, {128, 160.f, 31, {512}}, {128, 160.f, 31, {4096}}, {1000, 450.f, 51, {.traces = 512, .frames_a_trace = 64}}, {1000, 450.f, 51, {.traces = 512, .frames_a_trace = 64, .near_screen = false}}, {9576, 1400.f, 51, {.traces = 512, .frames_a_trace = 64}}, {9576, 1400.f, 32, {.traces = 512, .frames_a_trace = 192}}};
   for (const Row& row : rows) {
     const Mean mean = Converge(gpu, lists, &probes->at(row.picks), buffers, TownOf(row.count, row.side), row.run);
     const std::string what = std::format("4 {} torches, {} the screen, {} looked at, {} ray(s): {}", row.count, row.run.near_screen ? "near" : "far from", row.picks / 10, row.picks % 10, Say(mean));
@@ -1102,7 +1111,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
       right = right && std::abs(ratio - 1.) <= error && tiles.mean <= MOST_TILE_ERROR;
       judged = judged && error <= 0.005;
       numbers += std::format("{} {:.4f} +- {:.4f}, {} tiles' error {:.2f} (worst {:.1f} at light {:.1e})", (channel == 0) ? "red" : (channel == 1) ? "; green"
-                                                                                                                                 : "; blue",
+                                                                                                                                                   : "; blue",
                              ratio, error, tiles.tiles, tiles.mean, tiles.worst, tiles.worst_light);
     }
     uint32_t dark_lit = 0;
