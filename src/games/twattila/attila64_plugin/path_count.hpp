@@ -129,7 +129,7 @@ inline constexpr size_t NODE_KEY = 0x18;
 inline constexpr size_t COST_NODE_VALUE = 0x20;  // a uint32_t; the key is a point
 inline constexpr size_t COST_NODE_END = 0x29;
 inline constexpr size_t FACTION_NODE_END = 0x21;
-inline constexpr size_t REGION_NODE_END = 0x1b;     // a uint16_t key
+inline constexpr size_t REGION_NODE_END = 0x1b;  // a uint16_t key
 inline constexpr size_t AREA_NODE_END = 0x1a;    // a uint8_t key
 // From the turn hook's argument to whose turn begins (0x176123c .. 0x1761259) and whether a player has that faction.
 inline constexpr size_t TURN_MODEL = 0x48;
@@ -146,7 +146,7 @@ using TurnFn = void(ATTILA64_GAME_CALL*)(void* campaign) noexcept;
 struct Entry {
   uint64_t question = 0;
   uint64_t answer = 0;  // the last one: found or not, and the way's points and areas
-  uint64_t owners = 0;  // every region's owner when it was given
+  uint64_t owners = 0;  // every region's owner at the last ask
   uint32_t turn = 0;
 };
 inline constexpr size_t ENTRY_COUNT = size_t{1} << 20;
@@ -162,6 +162,7 @@ struct Totals {
   uint64_t not_kept = 0;     // no room for a new question
   int64_t search_ticks = 0;  // QPC, the game's function alone
   int64_t same_ticks = 0;    // of it, in the repeats with the same answer
+  int64_t kept_ticks = 0;    // of those, with every region's owner as at the ask before
   int64_t own_ticks = 0;     // ours: the hashes and the table
 };
 struct State {
@@ -273,6 +274,20 @@ static ATTILA64_GAME_CALL bool SearchEntry(void* search, void* path, const void*
     Add(&answer, Read<uint64_t>(node, RECORD_AREA));
   }
 
+  // Every region's owner. Without a permission set no owner is asked for.
+  uint64_t owners = 0;
+  if (permissions != nullptr) {
+    const auto* const pool = Read<const uint8_t*>(permissions, PERMISSIONS_POOL);
+    const auto* const world = Read<const uint8_t*>(Read<const uint8_t*>(pool, POOL_CENTRE), CENTRE_WORLD);
+    const auto* const regions = Read<const uint8_t*>(world, WORLD_REGIONS);
+    const auto region_count = Read<uint32_t>(world, WORLD_REGION_COUNT);
+    for (uint32_t region = 0; region < region_count; ++region) {
+      const auto* const settlement =
+          Read<const uint8_t*>(Read<const uint8_t*>(regions, size_t{region} * sizeof(void*)), REGION_SETTLEMENT);
+      Add(&owners, ((settlement == nullptr) ? 0 : Read<uint64_t>(settlement, SETTLEMENT_OWNER)));
+    }
+  }
+
   const std::scoped_lock lock(state.mutex);
   Totals& totals = state.totals;
   size_t index = question % ENTRY_COUNT;
@@ -281,32 +296,24 @@ static ATTILA64_GAME_CALL bool SearchEntry(void* search, void* path, const void*
   }
   Entry& entry = state.entries[index];
   const bool asked_before = entry.turn == state.turn;
-  if (asked_before && entry.answer == answer) {
-    ++totals.same;
-    totals.same_ticks += search_ticks;
-  } else if (!asked_before && totals.questions == MOST_QUESTIONS) {
+  if (!asked_before && totals.questions == MOST_QUESTIONS) {
     ++totals.not_kept;
   } else {
-    // Without a permission set no owner is asked for.
-    uint64_t owners = 0;
-    if (permissions != nullptr) {
-      const auto* const pool = Read<const uint8_t*>(permissions, PERMISSIONS_POOL);
-      const auto* const world = Read<const uint8_t*>(Read<const uint8_t*>(pool, POOL_CENTRE), CENTRE_WORLD);
-      const auto* const regions = Read<const uint8_t*>(world, WORLD_REGIONS);
-      const auto region_count = Read<uint32_t>(world, WORLD_REGION_COUNT);
-      for (uint32_t region = 0; region < region_count; ++region) {
-        const auto* const settlement =
-            Read<const uint8_t*>(Read<const uint8_t*>(regions, size_t{region} * sizeof(void*)), REGION_SETTLEMENT);
-        Add(&owners, ((settlement == nullptr) ? 0 : Read<uint64_t>(settlement, SETTLEMENT_OWNER)));
-      }
-    }
+    const bool same_owners = entry.owners == owners;
     if (!asked_before) {
       ++totals.questions;
-    } else if (entry.owners != owners) {
-      ++totals.owners;
-    } else {
+    } else if (entry.answer == answer) {
+      ++totals.same;
+      totals.same_ticks += search_ticks;
+      if (same_owners) {
+        totals.kept_ticks += search_ticks;
+      }
+    } else if (same_owners) {
       ++totals.unexplained;
+    } else {
+      ++totals.owners;
     }
+    // Every ask, the same answer too: a later one is compared with the owners of the ask right before it.
     entry = {.question = question, .answer = answer, .owners = owners, .turn = state.turn};
   }
   ++totals.calls;
@@ -345,10 +352,10 @@ static ATTILA64_GAME_CALL void TurnEntry(void* campaign) {
       return static_cast<double>(ticks) * 1000.0 / static_cast<double>(state.frequency);
     };
     loader->log("renodx_attila64: path count: end turn %u: calls %llu, questions %llu, same %llu, owners %llu, "
-                "unexplained %llu, not kept %llu, search %.1f ms, same %.1f ms, own %.1f ms, before %llu",
+                "unexplained %llu, not kept %llu, search %.1f ms, same %.1f ms, kept %.1f ms, own %.1f ms, before %llu",
                 line, totals.calls, totals.questions, totals.same, totals.owners, totals.unexplained, totals.not_kept,
-                milliseconds(totals.search_ticks), milliseconds(totals.same_ticks), milliseconds(totals.own_ticks),
-                calls_before);
+                milliseconds(totals.search_ticks), milliseconds(totals.same_ticks), milliseconds(totals.kept_ticks),
+                milliseconds(totals.own_ticks), calls_before);
   }
   [[clang::musttail]] return state.turn_started(campaign);
 }
