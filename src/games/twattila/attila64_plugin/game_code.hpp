@@ -22,73 +22,6 @@
 // windows of the game's x87 instructions (sites.h SITE_CALL) through pointer slots in code near the game.
 namespace twattila::attila64_plugin::game_code {
 
-// The half: the game's float-to-half function (0x3009b90), with every register, flag and memory byte at its ret as
-// the game's leaves them. x = the 32 bits at [rdi], a = x without its sign:
-// - 0x38800000 <= a < 0x47800000 (a normal half): the game's result in straight-line code. Rounding as the game's
-//   ("halfway rounds down": the lowest set bit of the 13 low bits is dropped before the add); x - 1 has the same 13 low
-//   bits as the game's x + 0x1fff, and the sum without the sign has the same bits 13..22 as the game's with it.
-// - a >= 0x47800000 (infinity, also for a NaN) and a < 0x33800000 (zero or the smallest half): the game's values in
-//   eax, ecx and esi, and its last flag-setting instruction with the same operands.
-// - 0x33800000 <= a < 0x38800000 (a denormal half): the game's own code, a copy of its function placed right behind
-//   these bytes and entered after its first instruction (its mov edx, [rdi]; edx holds x already, and eax and ecx are
-//   written there before they are read). So [rdi] is read once on every path, as the game reads it.
-// The fast path is the usual shape of a software float-to-half conversion (as in OpenEXR's half, now Imath,
-// BSD-3-Clause, and Fabian Giesen's float_to_half_fast, public domain under CC0; no code is taken from either):
-// classify by the exponent, round, shift. Ours, and why: OpenEXR's rounds to nearest even and Giesen's rounds a tie
-// up, and both keep a NaN; this one keeps the game's own rounding (a tie rounds down), its infinity for a NaN and its
-// leftover values in ecx, edx and esi, because the game's callers were compiled against exactly that function.
-// Built and tested, but not in STUBS: timed as its callers call it, it is slower than the game's function (about
-// 10 % a call on normal inputs: the jump in front of it costs more than its straight-line path saves), and only
-// code that is faster is written. So its site is only checked and the game's function runs. The sprite rows' stub
-// does not need it.
-// One instruction per line, as assembled (clang, x86-64, Intel syntax); offsets from the stub's start.
-inline constexpr std::array<uint8_t, 0x92> HALF = {
-    /* +0x00 mov edx, dword ptr [rdi] */ 0x8b, 0x17,
-    /* +0x02 mov ecx, edx */ 0x89, 0xd1,
-    /* +0x04 and ecx, 0x7fffffff */ 0x81, 0xe1, 0xff, 0xff, 0xff, 0x7f,
-    /* +0x0a lea eax, [rcx - 0x38800000] */ 0x8d, 0x81, 0x00, 0x00, 0x80, 0xc7,
-    /* +0x10 cmp eax, 0xf000000 */ 0x3d, 0x00, 0x00, 0x00, 0x0f,
-    /* +0x15 jae 0x4a */ 0x73, 0x33,
-    /* +0x17 lea esi, [rdx - 0x1] */ 0x8d, 0x72, 0xff,
-    /* +0x1a and esi, edx */ 0x21, 0xd6,
-    /* +0x1c and esi, 0x1fff */ 0x81, 0xe6, 0xff, 0x1f, 0x00, 0x00,
-    /* +0x22 add ecx, esi */ 0x01, 0xf1,
-    /* +0x24 shr ecx, 0xd */ 0xc1, 0xe9, 0x0d,
-    /* +0x27 mov esi, ecx */ 0x89, 0xce,
-    /* +0x29 and esi, 0x3ff */ 0x81, 0xe6, 0xff, 0x03, 0x00, 0x00,
-    /* +0x2f and ecx, 0xfc00 */ 0x81, 0xe1, 0x00, 0xfc, 0x00, 0x00,
-    /* +0x35 add ecx, 0x4000 */ 0x81, 0xc1, 0x00, 0x40, 0x00, 0x00,
-    /* +0x3b mov eax, edx */ 0x89, 0xd0,
-    /* +0x3d shr eax, 0x10 */ 0xc1, 0xe8, 0x10,
-    /* +0x40 and eax, 0x8000 */ 0x25, 0x00, 0x80, 0x00, 0x00,
-    /* +0x45 or eax, esi */ 0x09, 0xf0,
-    /* +0x47 or eax, ecx */ 0x09, 0xc8,
-    /* +0x49 ret */ 0xc3,
-    /* +0x4a cmp ecx, 0x47800000 */ 0x81, 0xf9, 0x00, 0x00, 0x80, 0x47,
-    /* +0x50 jae 0x78 */ 0x73, 0x26,
-    /* +0x52 cmp ecx, 0x33800000 */ 0x81, 0xf9, 0x00, 0x00, 0x80, 0x33,
-    /* +0x58 jae 0x94 (the copy + 2) */ 0x73, 0x3a,
-    /* +0x5a mov esi, ecx */ 0x89, 0xce,
-    /* +0x5c shr esi, 0x17 */ 0xc1, 0xee, 0x17,
-    /* +0x5f mov eax, edx */ 0x89, 0xd0,
-    /* +0x61 shr eax, 0x10 */ 0xc1, 0xe8, 0x10,
-    /* +0x64 and eax, 0x8000 */ 0x25, 0x00, 0x80, 0x00, 0x00,
-    /* +0x69 cmp ecx, 0x33000400 */ 0x81, 0xf9, 0x00, 0x04, 0x00, 0x33,
-    /* +0x6f seta cl */ 0x0f, 0x97, 0xc1,
-    /* +0x72 movzx ecx, cl */ 0x0f, 0xb6, 0xc9,
-    /* +0x75 or eax, ecx */ 0x09, 0xc8,
-    /* +0x77 ret */ 0xc3,
-    /* +0x78 mov esi, ecx */ 0x89, 0xce,
-    /* +0x7a shr esi, 0x17 */ 0xc1, 0xee, 0x17,
-    /* +0x7d mov eax, edx */ 0x89, 0xd0,
-    /* +0x7f shr eax, 0x10 */ 0xc1, 0xe8, 0x10,
-    /* +0x82 and eax, 0x8000 */ 0x25, 0x00, 0x80, 0x00, 0x00,
-    /* +0x87 mov ecx, edx */ 0x89, 0xd1,
-    /* +0x89 shr ecx, 0x17 */ 0xc1, 0xe9, 0x17,
-    /* +0x8c or eax, 0x7c00 */ 0x0d, 0x00, 0x7c, 0x00, 0x00,
-    /* +0x91 ret */ 0xc3,
-};
-
 // The sprite rows: the 20 float-to-half conversions of one row of the game's sprite builder (the region
 // 0x32d9de5..0x32da007: 20 times a float stored to a slot, the half's function called on it, the result's low word
 // stored into the row at [rbx + 0x10 .. 0x38)), done at once: the 20 values gathered in the row's order into five xmm
@@ -757,18 +690,140 @@ static_assert(std::ranges::all_of(SPRITE_ROWS_AVX512_EXITS, [](const StubExit& s
   return SPRITE_ROWS_AVX512[stub_exit.rel32_offset - 1] == 0xe9;
 }));
 
+// The soldier lists' has-items stubs. A view list of a mesh (node_clears.hpp LIST_DIRTY) has one byte that every append
+// sets to 1, on the cache line that every append of every thread reads first (the pointer to the list's parts). The game
+// stores it each time, so each store takes the line away from the other threads. The stubs store it only when it is not
+// 1 already: after either form the byte is 1. That is the usual cure for a flag many threads set (Intel's Optimization
+// Reference Manual on false sharing: do not write shared data that does not change).
+// Why the check may miss nothing: the byte goes to 0 only in a list's merge and clear, which run after the wait for the
+// task group that appends, so a thread that reads 1 here reads what stays until the merge that also takes its append.
+// The stubs need that wait: a clear between a skipped store and its append's merge would leave the append unmerged,
+// which the game's own store all but hides. The game needs it too: a merge reads the memory an append frees when a part
+// grows.
+// The four sites are the stores behind the appends, never the append function: another party checks that one's first
+// bytes. The flags the compare changes are read by nobody: only mov and lea follow up to the game's next cmp, the end of
+// each site's held range.
+inline constexpr std::array<SiteLabel, 4> HAS_ITEMS_LABELS = {LABEL_HAS_ITEMS_3418C2C, LABEL_HAS_ITEMS_3418CF9,
+                                                              LABEL_HAS_ITEMS_3418DBB, LABEL_HAS_ITEMS_3418E62};
+inline constexpr std::array<uint8_t, 28> HAS_ITEMS_RBP = {
+    /* +0x0 cmp byte ptr [rbx + rbp + 0x3d0], 1 */ 0x80, 0xbc, 0x2b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x8 jne +0xf */ 0x75, 0x05,
+    /* +0xa jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+    /* +0xf mov byte ptr [rbx + rbp + 0x3d0], 1 (the game's) */ 0xc6, 0x84, 0x2b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x17 jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<uint8_t, 30> HAS_ITEMS_R15 = {
+    /* +0x0 cmp byte ptr [rbx + r15 + 0x3d0], 1 */ 0x42, 0x80, 0xbc, 0x3b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x9 jne +0x10 */ 0x75, 0x05,
+    /* +0xb jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+    /* +0x10 mov byte ptr [rbx + r15 + 0x3d0], 1 (the game's) */ 0x42, 0xc6, 0x84, 0x3b, 0xd0, 0x03, 0x00, 0x00, 0x01,
+    /* +0x19 jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+// By HAS_ITEMS_LABELS' order: each site's stub is the one whose store is the site's own bytes, and both its jumps go to
+// the game's code right after the site.
+inline constexpr std::array<std::span<const uint8_t>, HAS_ITEMS_LABELS.size()> HAS_ITEMS_CODE = {
+    HAS_ITEMS_RBP, HAS_ITEMS_R15, HAS_ITEMS_RBP, HAS_ITEMS_RBP};
+inline constexpr auto HAS_ITEMS_EXITS = [] {
+  std::array<std::array<StubExit, 2>, HAS_ITEMS_LABELS.size()> exits = {};
+  for (size_t index = 0; index < HAS_ITEMS_LABELS.size(); ++index) {
+    const Site& site = SITES[HAS_ITEMS_LABELS[index]];
+    const uint32_t back = site.address + site.length;
+    exits[index] = {{{.rel32_offset = static_cast<uint16_t>(site.length + 3), .target = back},
+                     {.rel32_offset = static_cast<uint16_t>(HAS_ITEMS_CODE[index].size() - 4), .target = back}}};
+  }
+  return exits;
+}();
+static_assert([] {
+  for (size_t index = 0; index < HAS_ITEMS_LABELS.size(); ++index) {
+    const Site& site = SITES[HAS_ITEMS_LABELS[index]];
+    const std::span<const uint8_t> code = HAS_ITEMS_CODE[index];
+    if (!std::ranges::equal(code.subspan(size_t{site.length} + 7, site.length),
+                            std::span(site.window).subspan(SITE_MARGIN, site.length))
+        || std::ranges::any_of(HAS_ITEMS_EXITS[index], [code](const StubExit& stub_exit) {
+             return code[stub_exit.rel32_offset - 1] != 0xe9;
+           })) {
+      return false;
+    }
+  }
+  return true;
+}(), "each has-items stub holds its site's own store, and each exit's rel32 follows a jmp rel32 opcode");
+
+// The billboard count's prefetch stub. Once per batch and view the game's main thread goes through the batch's
+// instances (entries of 0x50 bytes in one array), reads and stores one flag byte of each instance's own object and adds
+// up the visible ones. The objects lie apart in memory, so nearly every flag is a cache miss that nothing announces.
+// The stub runs the instruction at the loop's head, then prefetches the flag of the entry FLAG_AHEAD_ENTRIES further
+// on, for writing since the loop stores it, while there is one: the array is never read past its end. Software prefetch
+// at a scheduling distance is Intel's and AMD's optimization guides' method; the distance is ours: 8, 16, 32 and 64
+// were measured, and 16 to 64 were alike.
+// The stub changes rcx and the flags only: at the loop's head both are dead (the loop's first compare and its setne cl
+// come before any read), and no way out of the loop reads rcx (the generator holds that over the site's held range,
+// which starts at the game's load of the count the stub compares).
+inline constexpr uint8_t FLAG_AHEAD_ENTRIES = 16;
+inline constexpr uint32_t FLAG_AHEAD_ENTRY_BYTES = 0x50;
+inline constexpr std::array<uint8_t, 30> FLAG_AHEAD = {
+    /* +0x0 mov rdi, qword ptr [rbx + 0xb8] (the game's) */ 0x48, 0x8b, 0xbb, 0xb8, 0x00, 0x00, 0x00,
+    /* +0x7 cmp eax, 16 (the entries left, this one included) */ 0x83, 0xf8, FLAG_AHEAD_ENTRIES,
+    /* +0xa jbe +0x19 */ 0x76, 0x0d,
+    /* +0xc mov rcx, qword ptr [rdi + rsi + 0x500] */ 0x48, 0x8b, 0x8c, 0x37, 0x00, 0x05, 0x00, 0x00,
+    /* +0x14 prefetchw byte ptr [rcx + r13] */ 0x42, 0x0f, 0x0d, 0x0c, 0x29,
+    /* +0x19 jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<StubExit, 1> FLAG_AHEAD_EXITS = {{
+    {.rel32_offset = 0x1a,
+     .target = SITES[LABEL_FLAG_AHEAD_32A9B90].address + SITES[LABEL_FLAG_AHEAD_32A9B90].length},
+}};
+static_assert(FLAG_AHEAD[FLAG_AHEAD_EXITS[0].rel32_offset - 1] == 0xe9
+              && std::ranges::equal(std::span(FLAG_AHEAD).first(SITES[LABEL_FLAG_AHEAD_32A9B90].length),
+                                    std::span(SITES[LABEL_FLAG_AHEAD_32A9B90].window)
+                                        .subspan(SITE_MARGIN, SITES[LABEL_FLAG_AHEAD_32A9B90].length)),
+              "the prefetch stub starts with its site's own instruction and ends with its jump back");
+// The two instructions the game runs next, in the site's window: mov rbp, qword ptr [rdi + rsi] (48 8b 2c 37), the
+// entry's object, and cmp byte ptr [rbp + r13], 0 (42 80 7c 2d 00 00), its flag. A prefetch of another address changes
+// no result and would only lose the gain.
+static_assert([] {
+  const Site& site = SITES[LABEL_FLAG_AHEAD_32A9B90];
+  const auto game_load = std::span(site.window).subspan(SITE_MARGIN + size_t{site.length}, 4);
+  const auto game_compare = std::span(site.window).subspan(SITE_MARGIN + size_t{site.length} + game_load.size(), 6);
+  const auto load = std::span(FLAG_AHEAD).subspan(0xc, 8);
+  const auto prefetch = std::span(FLAG_AHEAD).subspan(0x14, 5);
+  const uint32_t ahead = load[4] | (uint32_t{load[5]} << 8) | (uint32_t{load[6]} << 16) | (uint32_t{load[7]} << 24);
+  const int object_register = (load[2] >> 3) & 7;
+  return load[0] == game_load[0] && load[1] == game_load[1] && (load[2] & 0xc7) == 0x84 && load[3] == game_load[3]
+         && ahead == FLAG_AHEAD_ENTRIES * FLAG_AHEAD_ENTRY_BYTES && prefetch[0] == game_compare[0]
+         && prefetch[1] == 0x0f && prefetch[2] == 0x0d && prefetch[3] == 0x0c
+         && (prefetch[4] & 7) == object_register && (prefetch[4] & 0xf8) == (game_compare[3] & 0xf8)
+         && (game_compare[3] & 7) == ((game_load[2] >> 3) & 7) && game_compare[4] == 0;
+}(), "the prefetch reads the object of the entry FLAG_AHEAD_ENTRIES further on as the game reads its entry's, and names "
+     "the byte of it that the game compares");
+
+// The key a stub is written behind, on top of the row's own (main.cpp reads each; a site whose stub is not wanted keeps
+// the game's bytes).
+enum StubKey : uint8_t { STUB_KEY_NONE, STUB_KEY_HAS_ITEMS, STUB_KEY_FLAG_AHEAD, STUB_KEY_COUNT };
 // A site's stub: its bytes and its jumps back into the game. No bytes: none is placed, the site is only checked.
 struct Stub {
   const char* word = nullptr;  // in the log's stub line
+  StubKey key = STUB_KEY_NONE;
   std::span<const uint8_t> code;
   std::span<const StubExit> exits;
 };
 // The forms of the row's stubs: SSE2 for every CPU, AVX2 and AVX-512 (main.cpp picks one at init).
 enum StubForm : uint8_t { STUB_FORM_SSE2, STUB_FORM_AVX2, STUB_FORM_AVX512, STUB_FORM_COUNT };
-// Each form's stubs by site: a form past SSE2 is the form before it but for the stubs it has of its own.
+// Each form's stubs by site: a form past SSE2 is the form before it but for the stubs it has of its own. The half's
+// site (LABEL_HALF_ENTRY) has none: a stub for the game's float-to-half function alone was slower than that function
+// (the jump in front of it cost more than its shorter path saved), and the sprite rows' stubs do not call it.
 inline constexpr std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> STUBS = [] {
   std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> stubs = {};
   stubs[STUB_FORM_SSE2][LABEL_SPRITE_ROWS] = {.word = "sprite rows", .code = SPRITE_ROWS, .exits = SPRITE_ROWS_EXITS};
+  for (size_t index = 0; index < HAS_ITEMS_LABELS.size(); ++index) {
+    stubs[STUB_FORM_SSE2][HAS_ITEMS_LABELS[index]] = {.word = "has items",
+                                                      .key = STUB_KEY_HAS_ITEMS,
+                                                      .code = HAS_ITEMS_CODE[index],
+                                                      .exits = HAS_ITEMS_EXITS[index]};
+  }
+  stubs[STUB_FORM_SSE2][LABEL_FLAG_AHEAD_32A9B90] = {.word = "flag ahead",
+                                                     .key = STUB_KEY_FLAG_AHEAD,
+                                                     .code = FLAG_AHEAD,
+                                                     .exits = FLAG_AHEAD_EXITS};
   stubs[STUB_FORM_AVX2] = stubs[STUB_FORM_SSE2];
   stubs[STUB_FORM_AVX2][LABEL_SPRITE_ROWS] = {.word = "sprite rows avx2",
                                               .code = SPRITE_ROWS_AVX2,
@@ -2002,11 +2057,13 @@ static_assert(std::ranges::none_of(std::span(FORM_CALL_ONLY).first(FORM_MATHS_CO
               && std::ranges::count(FORM_CALL_ONLY, false) == FORM_MATHS_COUNT + 1 && !FORM_CALL_ONLY[FORM_ATAN2_LRINT],
               "the x87 maths forms and atan2_lrint have a jmp short, words and a latch; every other form is call-only");
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
-// The forms' pointer slots, by form. atan2_lrint's slot comes behind every other form's, wherever its number is: a
-// form that lands later takes the slot before it, the other forms stay the first SLOT_FORM_COUNT slots, and
-// main.cpp's step requests count those alone. So atan2_lrint never changes what the code near the game gives another
-// form: its slot comes with a first request of its own, which asks for one slot more than the other forms have,
-// and a site of it without a slot is written as plain atan2.
+// The forms' pointer slots, by form: the other forms' are the first SLOT_FORM_COUNT, wherever atan2_lrint's number is
+// (a form that lands later takes the slot before the last one), and main.cpp's step requests count those alone.
+// atan2_lrint's number here only keeps it behind them: its real slot is the one behind the forms the start asks for
+// (all of them, or without SSE4.1 those in front of STLF_SSE41_FORMS), and main.cpp keeps it apart
+// (maths_lrint_slot). So atan2_lrint never changes what the code near the game gives another form: its slot comes
+// with a first request of its own, which asks for one slot more than the asked forms have, and a site of it without a
+// slot is written as plain atan2.
 inline constexpr size_t SLOT_FORM_COUNT = FORM_COUNT - 1;
 template <size_t COUNT>
 constexpr std::array<uint8_t, COUNT> FormSlots(size_t lrint_form) {
