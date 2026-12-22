@@ -3,7 +3,8 @@
 // jitter (Halton (2, 3) over 32 frames: anti_aliasing.hpp at a render scale of a half). The view's rows never hold it. The
 // truth of a frame is the same picture's from 256 rays a pixel, at that frame's own points.
 // Arms: `right` names the jitter to Run as the helper does; `none` names none (before R-2633); `turned` has its sign wrong;
-// `late` is a frame old (what the shared block's words held at a trace request before RT_SCENE_JITTER).
+// `late` is a frame old (what the shared block's words held at a trace request before RT_SCENE_JITTER). `fresh` is `right`
+// with the history dropped every frame: no bar, it says what a number reads when nothing is kept.
 // Views: a still camera, a slow one (a quarter of a pixel a frame and a slow walk), a fast one (3.7 pixels and a walk).
 // The sun is judged on the pixels at a shadow's edge: where the truth differs by more than 0.02 within 3 x 3. Occlusion on
 // every surface pixel. Over 32 frames after 16 not judged:
@@ -15,6 +16,9 @@
 // J2 still, sun: error right <= none. J3 fine error right <= none and steepness no farther from 1. J4 flicker right <= none
 // x 1.02. J5 slow and fast, sun: error right <= none. J6 turned worse than right on J2 (else the test sees no jitter). J7
 // occlusion: error right within 1 % of none (REBLUR reads the jitter's change alone, in its disocclusion threshold).
+// First run (12-22, RTX 5090): every bar holds but J3's steepness (right 0.81, none 0.85, `fresh` 0.98, both seeds), so the test
+// exits 1 until that bar is ruled on. The slope rises with less history kept; `right` keeps more of it (flicker 0.18 against
+// 0.22, `fresh` 0.25) and is that much softer in a still picture put together from 32 frames.
 // tests.exe <folder of scene.cso, finish_sun.cso, finish_ambient.cso> <folder for the pictures>
 // On the graphics card only, never WARP.
 #include <windows.h>
@@ -56,8 +60,8 @@ constexpr DXGI_FORMAT OUTPUT_FORMAT = DXGI_FORMAT_R16_UNORM;
 
 enum class View : uint8_t { STILL, SLOW, FAST };
 constexpr std::array<const char*, 3> VIEW_NAMES = {"still", "slow", "fast"};
-enum class Arm : uint8_t { RIGHT, NONE, TURNED, LATE };
-constexpr std::array<const char*, 4> ARM_NAMES = {"right", "none", "turned", "late"};
+enum class Arm : uint8_t { RIGHT, NONE, TURNED, LATE, FRESH };
+constexpr std::array<const char*, 5> ARM_NAMES = {"right", "none", "turned", "late", "fresh"};
 
 // scene.hlsl's View.
 struct Constants {
@@ -409,7 +413,8 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
     DrawScene(*card, constants, denoisers.get());
     std::array<float, 2> named = {};
     switch (arm) {
-      case Arm::RIGHT:  named = DrawnJitter(frame); break;
+      case Arm::RIGHT:
+      case Arm::FRESH:  named = DrawnJitter(frame); break;
       case Arm::NONE:   break;
       case Arm::TURNED: named = {-DrawnJitter(frame)[0], -DrawnJitter(frame)[1]}; break;
       case Arm::LATE:   named = DrawnJitter((frame == 0) ? 0 : (frame - 1)); break;
@@ -417,10 +422,10 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     const nrd::SigmaSettings sigma =
         twattila::dlaa_helper::NrdShadowSettings(FPS, {constants.toward_sun[0], constants.toward_sun[1], constants.toward_sun[2]});
-    const nrd::ReblurSettings reblur = twattila::dlaa_helper::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, false), 1.f, false);
-    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows.data(), named, frame, false, WIDTH, HEIGHT, &sigma, card->motion.Get())) return false;
+    const nrd::ReblurSettings reblur = twattila::dlaa_helper::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, arm == Arm::FRESH), 1.f, false);
+    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows.data(), named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &sigma, card->motion.Get())) return false;
     denoisers->sun.Finish(card->list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, card->outputs[0].Get(), OUTPUT_FORMAT);
-    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows.data(), named, frame, false, WIDTH, HEIGHT, &reblur, card->motion.Get())) return false;
+    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows.data(), named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &reblur, card->motion.Get())) return false;
     denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     constexpr uint64_t SECOND = uint64_t{OUTPUT_PITCH} * HEIGHT;
