@@ -1,0 +1,26 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The shading normal of a pixel for NRD: its IN_NORMAL (rt_nrd_front.hlsl) and the hemisphere its AO rays spread over
+// (rt_trace.cs_6_5.hlsl, NRD_AO_HIT_DISTANCE), one form for both.
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_NORMAL_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_NORMAL_HLSLI_
+
+// ours: below this cosine to the depth's normal the G-buffer's is its triangle's other side (120 degrees or more).
+static const float GUIDE_BEHIND = -0.5f;
+
+// `guide`: the G-buffer's normal (0: none held); `depth_normal`: the depth's, which always faces the camera.
+// NVIDIA turns the normal of a triangle seen from behind [NV: NRD-Sample RaytracingShared.hlsli:591, :614, :747, :767,
+// sandbox 515d0d5]. The games' G-buffer normals are not turned: a sail, a flag or a leaf seen from behind holds its front's.
+// [OURS: the G-buffer holds no front-face bit, so the depth's normal stands for it, from GUIDE_BEHIND on: the games' grass
+// holds the ground's up normal on upright blades, at about 90 degrees to the blade's own side and a little past it, and
+// that normal turned round would point into the ground.]
+float3 NrdNormal(float3 guide, float3 depth_normal) {
+  if (dot(guide, guide) <= 0.5f) return depth_normal;
+  const float3 normal = normalize(guide);
+  return (dot(normal, depth_normal) < GUIDE_BEHIND) ? -normal : normal;
+}
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_NORMAL_HLSLI_
