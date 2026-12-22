@@ -136,6 +136,8 @@ static std::vector<uint8_t> Read(ID3D11Texture2D* texture, UINT texel_bytes) {
                 static_cast<size_t>(desc.Width) * texel_bytes);
   }
   context->Unmap(staging.Get(), 0);
+  // The textures released since the last read (0.1 to 0.5 GB a pass at 4K) go at a Flush only.
+  context->Flush();
   return texels;
 }
 
