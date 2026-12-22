@@ -1379,7 +1379,9 @@ constexpr std::array<uint32_t, 12> PARTICLE_LAYER_READERS = {0x781681E4, 0x8BF6B
 //     mapper, from the tone mapper's output, and the 64-bit game's switch for it is always off.
 //   76F9F40D: reads the luma pass's 256 x 256 image.
 //   C5D13961, 169B6370, 21B5C0B5: a copy, a lens flare and a downsample: none reads the whole scene between the two places.
-//   D9123DE1, 83192B6F: constant tone mappers with their points in cb2, in no trace: the 3D UI's portholes.
+//   D9123DE1, 83192B6F (MSAA: 7104ADE8, 94EE9A57, 787D82F2): constant tone mappers with their points in cb2 that write the
+//     gamma themselves and keep an alpha: only the UI's 3D models are drawn with them, into a target of their own. No
+//     upscaler, no HDR row.
 //   The multisampled builds: no upscaler under the game's MSAA.
 constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReader::shader_hash>(
     std::array<twattila::anti_aliasing::SceneReader, 4>{{
