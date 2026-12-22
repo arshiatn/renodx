@@ -1,5 +1,5 @@
 # The unified mode's ReSTIR PT module's settings and shared functions (tests.cpp: the gates): the settings on the CPU, the
-# rest on the graphics card, under the maintainer's shared GPU lock where there is one. Two programs: the tests (about 2 min
+# rest on the graphics card, under the maintainer's shared GPU lock where there is one. Two programs: the tests (about 4 min
 # at the first run, whose kernels are kept in -Out) and CONTROL_PT_PARAMS_NONRR's.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the programs' folder. -Hard: the most seconds the
@@ -35,10 +35,10 @@ $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\t
 $record = $null
 if (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_pt (GPU), about 2 min, limit $Hard s" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_pt (GPU), about 4 min, limit $Hard s" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2
 }
 try {
-  foreach ($part in 'module', 'temporal') {
+  foreach ($part in 'module', 'temporal', 'spatial') {
     $process = Start-Process -FilePath (Join-Path $Out 'rt_pt.exe') -ArgumentList "`"$repairRoot`"", "`"$Bin`"", "`"$Rtxdi\Include`"", $part -NoNewWindow -PassThru `
       -RedirectStandardOutput (Join-Path $Out "rt_pt_$part.txt") -RedirectStandardError (Join-Path $Out "rt_pt_$part.err")
     $null = $process.Handle  # its exit code stays readable
@@ -52,5 +52,5 @@ try {
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }
-$open = @(Select-String -LiteralPath (Join-Path $Out 'rt_pt_module.txt') -Pattern '^FAIL \(open').Count
+$open = @(Select-String -LiteralPath (Join-Path $Out 'rt_pt_module.txt'), (Join-Path $Out 'rt_pt_spatial.txt') -Pattern '^FAIL \(open').Count
 "RT PT: every counted gate PASS$(if ($open) { "; $open open FAIL above, not counted, waits for a ruling" })"

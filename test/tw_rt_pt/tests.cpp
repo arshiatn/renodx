@@ -8,9 +8,10 @@
 //   a material, the motion without the cameras' jitter.
 // G-3 (b)'s own tests, on the card: the identity test's bounds and its rule for a Jacobian of 0 (rt_pt_identity.hlsli) at the
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
-// The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13).
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal]: all, or
-// that part (settings: G-2, the only one without the card).
+// The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
+//   duplication maps and neighbour choice in spatial.hpp (S-1 to S-10).
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial]: all,
+// or that part (settings: G-2, the only one without the card).
 #include <Rtxdi/RtxdiUtils.h>
 
 #include <algorithm>
@@ -31,6 +32,7 @@
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
+#include "./spatial.hpp"
 #include "./temporal.hpp"
 
 using namespace twattila::dlaa_helper;
@@ -858,6 +860,11 @@ void CheckTemporal(Gpu* gpu, const std::string& repository, const std::string& i
   TemporalTest(&picture).Run();
 }
 
+void CheckSpatial(Gpu* gpu, const std::string& repository, const std::string& include) {
+  Picture picture(gpu, repository, include);
+  SpatialTest(&picture).Run();
+}
+
 // A surface joined to the very point its own ray met is open, on triangles however large: a reconnection's furnace, light 1
 // from every direction, the share that arrives.
 void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string& include) {
@@ -910,7 +917,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial]\n");
     return 2;
   }
   const std::string part = (argc > 4) ? argv[4] : "";
@@ -927,6 +934,7 @@ int main(int argc, char** argv) {
         CheckFarCorners(&gpu, argv[1], argv[3]);
       }
       if (part.empty() || part == "temporal") CheckTemporal(&gpu, argv[1], argv[3]);
+      if (part.empty() || part == "spatial") CheckSpatial(&gpu, argv[1], argv[3]);
     } else {
       Check(false, "the graphics card and DXC");
     }

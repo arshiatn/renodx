@@ -60,6 +60,15 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   picture_rows[first] = float4(kept.weightSum * kept.targetFunction,
                                RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex).weightSum);
+#elif defined(PICTURE_RANDOM)
+  // The passes' own random numbers: the spatial pass's first, the final pass's first, the neighbour choice's first two.
+  RTXDI_RandomSamplerState spatial = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_RESAMPLING_RANDOM_SEED);
+  RTXDI_RandomSamplerState shading = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_FINAL_SHADING_RANDOM_SEED);
+  RTXDI_RandomSamplerState choice = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_NEIGHBOR_SELECTION_RANDOM_SEED);
+  picture_rows[first].x = RTXDI_GetNextRandom(spatial);
+  picture_rows[first].y = RTXDI_GetNextRandom(shading);
+  picture_rows[first].z = RTXDI_GetNextRandom(choice);
+  picture_rows[first].w = RTXDI_GetNextRandom(choice);
 #elif defined(PICTURE_PLATE)
   // A surface near the origin and a vertex on the wall 200 m away: at odd pixels with the plate 5 cm before it.
   const float2 at = (float2(pixel) + 0.5f) / float2(width, height);

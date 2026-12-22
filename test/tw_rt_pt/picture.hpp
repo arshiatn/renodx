@@ -19,10 +19,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <Rtxdi/RtxdiUtils.h>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "./gpu.hpp"
@@ -125,7 +129,15 @@ class Picture {
   bool lamps_mapped = true;
 
   Picture(Gpu* gpu, std::string repository, std::string include)
-      : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
+      : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {
+    // The bridge names the ReGIR cells' power tiles, which a tree without R-2379's phase 2 does not have: there none, as its
+    // other ReGIR calls.
+    std::ifstream cells(helper_ + "rt_rtxdi_bridge.hlsli");
+    const std::string text{std::istreambuf_iterator<char>(cells), std::istreambuf_iterator<char>()};
+    if (text.find("RegirLightTiles()") == std::string::npos) {
+      shared_defines_.push_back("RegirLightTiles()=((RTXDI_RISBufferSegmentParameters)0)");
+    }
+  }
 
   bool Create() {
     Quad({-60.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {120.f, 0.f, 0.f});
@@ -152,7 +164,7 @@ class Picture {
 
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
-    defines.insert(defines.end(), {"UNIFIED_PT", "PATH_REGIR"});
+    defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
     std::string name = file;
     for (const std::string& define : defines) name += " " + define;
     auto kernel = kernels_.find(name);
@@ -216,13 +228,21 @@ class Picture {
         {"pt_reservoirs", {.resource = reservoirs_.Get(), .elements = slice_ * 3, .stride = 64}},
         {"pt_sample_ids", texture(sample_ids_)},
         {"pt_dup_map", texture(duplication_map_)},
+        {"pt_smoothed[0]", texture(smoothed_[0])},
+        {"pt_smoothed[1]", texture(smoothed_[1])},
+        {"pt_neighbour_offsets", {.resource = offsets_buffer_.Get(), .format = DXGI_FORMAT_R8G8_SNORM, .elements = twattila::dlaa_helper::PT_NEIGHBOUR_OFFSETS}},
+        {"pt_selection", {.resource = selection_.Get(), .elements = slice_ * 4}},
         {"render_motion", texture(motion_)},
         {"pt_previous_normals", texture(previous_[0])},
         {"pt_previous_base_colour", texture(previous_[1])},
         {"pt_previous_specular_rough", texture(previous_[2])},
         {"picture_rows", {.resource = rows_.Get(), .elements = PICTURE_PIXELS * 6, .stride = 16}}};
+    UINT group_x = 1;
+    UINT group_y = 1;
+    UINT group_z = 1;
+    kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
     return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", BytesOf(paths)}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}},
-                     {PICTURE_WIDTH / 8, PICTURE_HEIGHT / 8, 1});
+                     {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }
 
   // This frame's positions as the last frame's.
@@ -255,6 +275,16 @@ class Picture {
   bool SetMotion(const std::vector<std::array<float, 2>>& motion) { return Set(motion_.Get(), motion); }
   bool SetSampleIds(const std::vector<uint32_t>& ids) { return Set(sample_ids_.Get(), ids); }
   bool SetDuplicationMap(const std::vector<std::array<uint8_t, 2>>& map) { return Set(duplication_map_.Get(), map); }
+  // One of the two smoothed duplication maps (a frame's own: PtFrame::smoothed_set).
+  bool SetSmoothed(uint32_t set, const std::vector<float>& map) { return Set(smoothed_[set].Get(), map); }
+  std::vector<float> Smoothed(uint32_t set) { return As<float>(gpu_->ReadTexture(smoothed_[set].Get(), 4)); }
+  // NVIDIA's ring of offsets (RG8_SNORM), and the neighbour choice's four words a pixel.
+  const std::vector<std::array<int8_t, 2>>& Offsets() const { return offsets_; }
+  void SetOffsets(const std::vector<std::array<int8_t, 2>>& offsets) {
+    offsets_ = offsets;
+    offsets_buffer_ = gpu_->Upload(offsets_.data(), offsets_.size() * 2);
+  }
+  std::vector<uint32_t> Picks() { return As<uint32_t>(gpu_->ReadBuffer(selection_.Get(), uint64_t{PICTURE_PIXELS} * 16)); }
   std::vector<uint32_t> SampleIds() { return As<uint32_t>(gpu_->ReadTexture(sample_ids_.Get(), 4)); }
   std::vector<std::array<uint8_t, 2>> DuplicationMap() { return As<std::array<uint8_t, 2>>(gpu_->ReadTexture(duplication_map_.Get(), 2)); }
 
@@ -326,6 +356,11 @@ class Picture {
     for (ComPtr<ID3D12Resource>& texture : previous_) texture = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
     sample_ids_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
     duplication_map_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8_UNORM);
+    for (ComPtr<ID3D12Resource>& texture : smoothed_) texture = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
+    std::vector<std::array<int8_t, 2>> ring(twattila::dlaa_helper::PT_NEIGHBOUR_OFFSETS);
+    rtxdi::FillNeighborOffsetBuffer(reinterpret_cast<uint8_t*>(ring.data()), twattila::dlaa_helper::PT_NEIGHBOUR_OFFSETS);
+    SetOffsets(ring);
+    selection_ = gpu_->Writable(uint64_t{slice_} * 16);
     motion_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
     if (!gpu_->Execute()) return false;
     const auto triangles = static_cast<uint32_t>(packed_normals_.size());
@@ -372,6 +407,7 @@ class Picture {
   std::string helper_;
   std::string units_;
   std::string include_;
+  std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
   std::vector<float> corners_;
   std::vector<uint32_t> packed_normals_;
   std::map<std::string, Kernel> kernels_;  // a pass's by its file and defines
@@ -382,6 +418,9 @@ class Picture {
   ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
+  std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
+  ComPtr<ID3D12Resource> offsets_buffer_, selection_;
+  std::vector<std::array<int8_t, 2>> offsets_;
 };
 
 }  // namespace tw_rt_pt

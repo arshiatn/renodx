@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The ReSTIR PT module's temporal pass (rt_pt_temporal.hlsl) over the test's picture, frame after frame as the host will run
+// What the tests of the reuse passes share (Chain, a frame's surfaces, NVIDIA's likeness tests, the light over seeds, the
+// boiling rule), and the ReSTIR PT module's temporal pass (rt_pt_temporal.hlsl) over the test's picture, frame after frame as the host will run
 // them, with that pass as the only reuse (Lean ReSTIR Reuse): T-1 to T-13, each against its rule worked out here from what
 // the pass read, with a wrong build or a wrong setting that must miss it. T-0: no path ends on its own pixel's face.
 
@@ -29,9 +30,10 @@ using twattila::dlaa_helper::MakePtConstants;
 using twattila::dlaa_helper::PtArm;
 using twattila::dlaa_helper::PtConstants;
 using twattila::dlaa_helper::PtFrame;
+using twattila::dlaa_helper::PtPasses;
 
-// Frames in their order: each one's G-buffer and new paths (Paths), its temporal pass (Reuse), its light and what the next
-// frame keeps of it (Show).
+// Frames in their order: each one's G-buffer and new paths (Paths), its temporal pass (Reuse) or all its reuse and map passes
+// (AllPasses), its light and what the next frame keeps of it (Show).
 class Chain {
  public:
   PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .reconstructed = true, .lean = true};
@@ -64,15 +66,27 @@ class Chain {
     frame.second_previous_eye = frame.previous_eye;
     frame.previous_eye = before_.eye;
     frame.eye = camera.eye;
+    frame.smoothed_set = frame.index & 1u;
     return Pass("", even_hits ? std::vector<std::string>{"PICTURE_GBUFFER", "PICTURE_EVEN_HITS"} : std::vector<std::string>{"PICTURE_GBUFFER"}) && Pass("rt_pt_initial.hlsl", {});
   }
   bool Reuse(const std::vector<std::string>& defines = {}) { return Pass("rt_pt_temporal.hlsl", defines); }
+  // PtPassesOf's passes in its order; `defines`: the spatial pass's.
+  bool AllPasses(std::vector<std::string> defines = {}) {
+    const PtPasses passes = twattila::dlaa_helper::PtPassesOf(Constants().restirPT);
+    if (passes.select) {
+      if (!Pass("rt_pt_select.hlsl", {"PT_MATCHED"})) return false;
+      defines.push_back("PT_MATCHED");
+    }
+    return (!passes.temporal || Reuse()) && (!passes.spatial || Pass("rt_pt_spatial.hlsl", defines)) && (!passes.duplication_map || Pass("rt_pt_dupmap.hlsl", {}))
+           && (!passes.smoothed_map || Pass("rt_pt_dupmap_smooth.hlsl", {}));
+  }
   bool Show() {
     if (!Pass("rt_pt_final.hlsl", {}) || !picture_->KeepPositions()) return false;
     frame.history = true;
     return true;
   }
   bool Frame(const PictureCamera& camera, const std::vector<std::string>& defines = {}) { return Paths(camera) && Reuse(defines) && Show(); }
+  bool WholeFrame(const PictureCamera& camera, const std::vector<std::string>& spatial_defines = {}) { return Paths(camera) && AllPasses(spatial_defines) && Show(); }
 
   // Starts again with no history; the frames' numbers, and with them the paths, go on from `index`.
   void Restart(uint32_t index) {
@@ -104,6 +118,27 @@ inline Seen Surfaces(Picture* picture, const Chain& chain, bool previous) {
   return {.rows = picture->Rows(size_t{PICTURE_PIXELS} * 6)};
 }
 
+// NVIDIA's tests of a surface another pixel's path may be taken for: normal and depth, then material. `edge`: a value lies within
+// rounding of a threshold.
+// src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/Utils/Math.hlsli:20-31;
+// spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Material.hlsli:112-128.
+inline bool AtLimit(double value, double limit) { return std::abs(value - limit) <= 1e-5 * std::max(limit, 1e-3); }
+inline bool AlikePlaces(const Row4& a, double depth, const Row4& b, double other_depth, bool* edge) {
+  const double cosine = (double{a[0]} * b[0]) + (double{a[1]} * b[1]) + (double{a[2]} * b[2]);
+  const double farther = std::max(depth, other_depth);
+  const double apart = std::abs(depth - other_depth);
+  *edge = *edge || AtLimit(cosine, 0.6) || std::abs(apart - (0.1 * farther)) <= 1e-5 * farther;
+  return cosine >= 0.6 && apart <= 0.1 * farther;
+}
+inline bool AlikeMaterials(const Seen& now, size_t pixel, const Seen& others, size_t other, bool* edge) {
+  const auto luminance = [](const Row4& colour) { return (colour[0] * 0.299) + (colour[1] * 0.587) + (colour[2] * 0.114); };
+  const double roughness = std::abs(double{now.Roughness(pixel)} - others.Roughness(other));
+  const double roughness_limit = 0.5 * std::max(now.Roughness(pixel), others.Roughness(other));
+  const double colour = std::abs(luminance(now.Albedo(pixel)) - luminance(others.Albedo(other)));
+  *edge = *edge || AtLimit(colour, 0.25) || (roughness != roughness_limit && AtLimit(roughness, roughness_limit));
+  return roughness <= roughness_limit && colour <= 0.25;
+}
+
 // Where the last frame's ten tries of a pixel may find its history: which of them pass, by NVIDIA's rules.
 // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:55-165, Utils/Math.hlsli:20-31,
 // Utils/ReservoirAddressing.hlsli:50-59: the last try, at the pixel itself, is moved by up to three pixels with the frame's
@@ -121,26 +156,12 @@ inline Tries TriesOf(size_t pixel, const std::array<double, 3>& motion, uint32_t
   for (const double at : named) tries.edge = tries.edge || std::abs(at - std::floor(at) - 0.5) < 1e-3;
   const std::array<int, 2> centre = {static_cast<int>(std::lround(named[0])), static_cast<int>(std::lround(named[1]))};
   const double expected = now.Position(pixel)[3] + motion[2];
-  const auto near_limit = [](double value, double limit) { return std::abs(value - limit) <= 1e-5 * std::max(limit, 1e-3); };
   const auto test = [&](int at_x, int at_y, bool fallback) {
     if (at_x < 0 || at_y < 0 || at_x >= static_cast<int>(PICTURE_WIDTH) || at_y >= static_cast<int>(PICTURE_HEIGHT)) return false;
     const size_t other = (static_cast<size_t>(at_y) * PICTURE_WIDTH) + static_cast<size_t>(at_x);
     if (!before.Valid(other)) return false;
-    if (!fallback) {
-      const Row4& a = now.Normal(pixel);
-      const Row4& b = before.Normal(other);
-      const double cosine = (double{a[0]} * b[0]) + (double{a[1]} * b[1]) + (double{a[2]} * b[2]);
-      const double depth = before.Position(other)[3];
-      const double limit = 0.1 * std::max(expected, depth);
-      tries.edge = tries.edge || near_limit(cosine, 0.6) || std::abs(std::abs(expected - depth) - limit) <= 1e-5 * std::max(expected, depth);
-      if (cosine < 0.6 || std::abs(expected - depth) > limit) return false;
-    }
-    const auto luminance = [](const Row4& colour) { return (colour[0] * 0.299) + (colour[1] * 0.587) + (colour[2] * 0.114); };
-    const double roughness = std::abs(double{now.Roughness(pixel)} - before.Roughness(other));
-    const double roughness_limit = 0.5 * std::max(now.Roughness(pixel), before.Roughness(other));
-    const double colour = std::abs(luminance(now.Albedo(pixel)) - luminance(before.Albedo(other)));
-    tries.edge = tries.edge || near_limit(colour, 0.25) || (roughness != roughness_limit && near_limit(roughness, roughness_limit));
-    if (roughness > roughness_limit || colour > 0.25 || !(kept[other].M() > 0.f)) return false;
+    if (!fallback && !AlikePlaces(now.Normal(pixel), expected, before.Normal(other), before.Position(other)[3], &tries.edge)) return false;
+    if (!AlikeMaterials(now, pixel, before, other, &tries.edge) || !(kept[other].M() > 0.f)) return false;
     tries.valid.push_back(static_cast<uint32_t>(other));
     return true;
   };
@@ -164,6 +185,176 @@ inline std::array<double, 3> PixelOf(const PictureCamera& camera, const std::arr
   };
   const double w = along(3);
   return {((along(0) / w * 0.5) + 0.5) * PICTURE_WIDTH - 0.5, ((along(1) / w * -0.5) + 0.5) * PICTURE_HEIGHT - 0.5, w};
+}
+
+// Six moving frames' light against one frame's paths seen by the last camera, tile by tile over seeds. The box stands before the
+// lit wall, 6 m to the left, and the ground up to 2 m round it, whose two sides do not see the same, is one more region beside
+// the tiles.
+struct LightCase {
+  std::string name;
+  PtArm arm = PtArm::UNBIASED;
+  bool lean = true;                  // the temporal pass is the only one
+  bool beside = false;               // the motion names a pixel 60 to the left, and the spatial pass's neighbours all lie to the left
+  std::vector<std::string> defines;  // the last reuse pass's
+  std::function<void(PtConstants*)> change;
+  bool good = false;
+  bool brighter = false;  // a control that must show too much light
+  bool open = false;      // its FAIL is printed, not counted, until the maintainer's word
+  uint32_t seeds = 48;
+};
+inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases) {
+  constexpr uint32_t SEEDS = 96;  // of the one frame's paths
+  constexpr float BOX = -6.f;
+  constexpr size_t COLUMNS = 6;
+  constexpr size_t TILES = (COLUMNS * 4) + 1;  // the last: round the box
+  constexpr uint32_t FRAMES = 6;
+  using Tiles = std::array<double, TILES>;
+  const auto tile_of = [](size_t pixel) { return (pixel / PICTURE_WIDTH * 4 / PICTURE_HEIGHT * COLUMNS) + (pixel % PICTURE_WIDTH * COLUMNS / PICTURE_WIDTH); };
+  const auto camera_at = [](uint32_t number) {
+    const double along = static_cast<double>(number) / (FRAMES - 1);
+    return PictureCameraAt({-2. + (0.6 * along), 3.1 + (0.1 * along), -9. + (0.5 * along)}, 0.15 + (0.04 * along), -0.12 - (0.01 * along));
+  };
+  std::vector<uint8_t> round_the_box;
+  const auto light = [&](const LightCase& at, uint32_t first_index, Tiles* tiles) {
+    const bool history = at.arm != PtArm::INITIAL_ONLY && at.arm != PtArm::SPATIAL_ONLY;
+    Chain chain(picture);
+    chain.frame.arm = at.arm;
+    chain.frame.lean = at.lean;
+    chain.change = at.change;
+    chain.frame.minimum_throughput = 0.f;
+    chain.frame.game_motion = at.beside;
+    chain.even_hits = true;
+    chain.Restart(first_index);
+    for (uint32_t number = history ? 0 : FRAMES - 1; number < FRAMES; ++number) {
+      if (!(at.lean ? chain.Frame(camera_at(number), at.defines) : chain.WholeFrame(camera_at(number), at.defines))) return false;
+    }
+    tiles->fill(0.);
+    if (round_the_box.empty()) {
+      for (const Row4& at : picture->Positions()) {
+        round_the_box.push_back(at[3] > 0.f && at[1] < 0.01f && at[0] > BOX && at[0] < BOX + 7.f && at[2] > 0.f && at[2] < 7.f ? 1 : 0);
+      }
+    }
+    const std::vector<Row4> shown = picture->Bounce();
+    for (size_t pixel = 0; pixel < shown.size(); ++pixel) {
+      const double luminance = (shown[pixel][0] * 0.2126) + (shown[pixel][1] * 0.7152) + (shown[pixel][2] * 0.0722);
+      (*tiles)[tile_of(pixel)] += luminance;
+      if (round_the_box[pixel] != 0) tiles->back() += luminance;
+    }
+    return true;
+  };
+  struct Mean {
+    Tiles sum = {};
+    Tiles squares = {};
+    uint32_t seeds = 0;
+    void Add(const Tiles& tiles) {
+      ++seeds;
+      for (size_t tile = 0; tile < TILES; ++tile) {
+        sum[tile] += tiles[tile];
+        squares[tile] += tiles[tile] * tiles[tile];
+      }
+    }
+    double Of(size_t tile) const { return sum[tile] / seeds; }
+    double ErrorSquared(size_t tile) const { return std::max((squares[tile] / seeds) - (Of(tile) * Of(tile)), 0.) / (seeds - 1); }
+  };
+  if (!picture->MoveBox(BOX)) return Check(false, "the light: the box");
+  Mean paths;
+  for (uint32_t seed = 0; seed < SEEDS; ++seed) {
+    Tiles tiles;
+    if (!light({.arm = PtArm::INITIAL_ONLY}, 200'000 + (seed * 8), &tiles)) return Check(false, "the light: one frame's paths");
+    paths.Add(tiles);
+  }
+  if (!picture->SetMotion(std::vector<std::array<float, 2>>(PICTURE_PIXELS, {-60.f, 0.f}))) return Check(false, "the light: the motion");
+  for (const LightCase& at : cases) {
+    const std::vector<std::array<int8_t, 2>> ring = picture->Offsets();
+    if (at.beside) {
+      picture->SetOffsets(std::vector<std::array<int8_t, 2>>(ring.size(), {-127, 0}));
+    }
+    Mean reused;
+    for (uint32_t seed = 0; seed < at.seeds; ++seed) {
+      Tiles tiles;
+      if (!light(at, 3000 + (seed * 8), &tiles)) return Check(false, at.name + ": the passes");
+      reused.Add(tiles);
+    }
+    picture->SetOffsets(ring);
+    size_t judged = 0;
+    size_t over = 0;
+    double worst = 0.;
+    double brightest = 0.;
+    double all = 0.;
+    double all_paths = 0.;
+    double error_share = 0.;
+    for (size_t tile = 0; tile < TILES; ++tile) {
+      const double error = std::sqrt(paths.ErrorSquared(tile) + reused.ErrorSquared(tile));
+      if (tile + 1 < TILES) {
+        all += reused.Of(tile);
+        all_paths += paths.Of(tile);
+      }
+      if (!(paths.Of(tile) > 0.) || error > 0.05 * paths.Of(tile)) continue;
+      ++judged;
+      error_share = std::max(error_share, error / paths.Of(tile));
+      const double off = (reused.Of(tile) - paths.Of(tile)) / error;
+      worst = std::max(worst, std::abs(off));
+      brightest = std::max(brightest, off);
+      over += (std::abs(off) > 5.) ? 1 : 0;
+    }
+    const std::string text = std::format("{}: {} of {} judged tiles over 5.00 standard errors (worst {:.2f}, brightest {:.2f}; one is up to {:.2f} % of a tile's light), all together {:.4f} of the paths' light, round the box {:.4f} ({:+.2f} errors)", at.name, over, judged, worst, brightest, 100. * error_share, all / all_paths, reused.Of(TILES - 1) / paths.Of(TILES - 1),
+                                         (reused.Of(TILES - 1) - paths.Of(TILES - 1)) / std::sqrt(paths.ErrorSquared(TILES - 1) + reused.ErrorSquared(TILES - 1)));
+    const bool passed = at.good ? (over == 0 && judged >= 12) : (at.brighter ? brightest > 5. : over >= 1);
+    if (at.open && !passed) {
+      std::printf("FAIL (open, not counted) %s\n", text.c_str());
+    } else {
+      Check(passed, text);
+    }
+  }
+  if (!picture->MoveBox(0.f)) Check(false, "the light: the box back");
+}
+
+// Paths for the firefly rule, planted over `own`: every surface's pixel has light (a drop needs more than 41 lit paths in a
+// group of 64), and one a group is 1 to 5,000 times as bright, so some lie over the threshold and some under it.
+inline bool PlantBoiling(const std::vector<Row4>& positions, std::vector<Stored>* own) {
+  const auto lit = std::ranges::find_if(*own, [](const Stored& path) { return path.Weight() > 0.f; });
+  if (lit == own->end()) return false;
+  const Stored some = *lit;
+  for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+    Stored& path = (*own)[pixel];
+    if (positions[pixel][3] > 0.f && !(path.Weight() > 0.f)) {
+      path = some;
+    }
+    const uint32_t group = (pixel / PICTURE_WIDTH / 8 * (PICTURE_WIDTH / 8)) + (pixel % PICTURE_WIDTH / 8);
+    if (pixel % PICTURE_WIDTH % 8 == group % 8 && pixel / PICTURE_WIDTH % 8 == (group / 8) % 8) {
+      path.words[3] = std::bit_cast<uint32_t>(path.Weight() * std::pow(5000.f, static_cast<float>(group % 97) / 96.f));
+    }
+  }
+  return true;
+}
+// Which of the paths NVIDIA's rule finds too bright for their group of 8 x 8.
+// src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/Utils/BoilingFilter.hlsli:35, :72.
+enum class Brightness : uint8_t { UNDER,
+                                  OVER,
+                                  AT_THRESHOLD };
+inline std::vector<Brightness> TooBright(const std::vector<Stored>& paths, double strength) {
+  std::vector<Brightness> verdicts(PICTURE_PIXELS, Brightness::UNDER);
+  for (uint32_t group = 0; group < PICTURE_PIXELS / 64; ++group) {
+    const uint32_t corner = (group / (PICTURE_WIDTH / 8) * 8 * PICTURE_WIDTH) + (group % (PICTURE_WIDTH / 8) * 8);
+    const auto pixel_of = [&](uint32_t at) { return corner + (at / 8 * PICTURE_WIDTH) + (at % 8); };
+    double sum = 0.;
+    size_t count = 0;
+    for (uint32_t at = 0; at < 64; ++at) {
+      const double weight = paths[pixel_of(at)].Luminance();
+      sum += weight;
+      count += (weight > 0.) ? 1 : 0;
+    }
+    const double threshold = sum / static_cast<double>(std::max<size_t>(count, 1)) * ((10. / strength) - 9.);
+    for (uint32_t at = 0; at < 64; ++at) {
+      const double weight = paths[pixel_of(at)].Luminance();
+      if (std::abs(weight - threshold) <= 1e-5 * threshold && threshold > 0.) {
+        verdicts[pixel_of(at)] = Brightness::AT_THRESHOLD;
+      } else if (weight > threshold) {
+        verdicts[pixel_of(at)] = Brightness::OVER;
+      }
+    }
+  }
+  return verdicts;
 }
 
 class TemporalTest {
@@ -240,121 +431,16 @@ class TemporalTest {
     }
   }
 
-  // Six moving frames of the temporal pass alone against one frame's paths seen by the last camera, tile by tile over seeds:
-  // whichever pixel the motion names, so with its own history and with one from 60 pixels (metres) beside it, where another
-  // surface sees other vertices. The box stands before the lit wall, 6 m to the left, and the ground up to 2 m round it, whose
-  // two sides do not see the same, is one more region beside the tiles.
+  // T-4: whichever pixel the motion names, so with its own history and with one from 60 pixels (metres) beside it, where another
+  // surface sees other vertices.
   // MUTANT_PREV_START_0 can not show here: any odds the pass gives the last frame's surface still share a path's light out
   // between the two frames, whose shares add up to 1 (IsCarried shows it).
   void IsUnbiased() {
-    constexpr uint32_t SEEDS = 48;
-    constexpr float BOX = -6.f;
-    constexpr size_t COLUMNS = 6;
-    constexpr size_t TILES = (COLUMNS * 4) + 1;  // the last: round the box
-    constexpr uint32_t FRAMES = 6;
-    using Tiles = std::array<double, TILES>;
-    const auto tile_of = [](size_t pixel) { return (pixel / PICTURE_WIDTH * 4 / PICTURE_HEIGHT * COLUMNS) + (pixel % PICTURE_WIDTH * COLUMNS / PICTURE_WIDTH); };
-    const auto camera_at = [](uint32_t number) {
-      const double along = static_cast<double>(number) / (FRAMES - 1);
-      return PictureCameraAt({-2. + (0.6 * along), 3.1 + (0.1 * along), -9. + (0.5 * along)}, 0.15 + (0.04 * along), -0.12 - (0.01 * along));
-    };
-    struct Case {
-      std::string name;
-      PtArm arm;
-      bool beside = false;
-      std::vector<std::string> defines;
-      bool good = false;
-      bool brighter = false;
-      uint32_t seeds = SEEDS;
-    };
-    std::vector<uint8_t> round_the_box;
-    const auto light = [&](const Case& at, uint32_t first_index, Tiles* tiles) {
-      const bool reuse = at.arm != PtArm::INITIAL_ONLY;
-      Chain chain(picture_);
-      chain.frame.arm = at.arm;
-      chain.frame.minimum_throughput = 0.f;
-      chain.frame.game_motion = at.beside;
-      chain.even_hits = true;
-      chain.Restart(first_index);
-      for (uint32_t number = reuse ? 0 : FRAMES - 1; number < FRAMES; ++number) {
-        if (!chain.Frame(camera_at(number), at.defines)) return false;
-      }
-      tiles->fill(0.);
-      if (round_the_box.empty()) {
-        for (const Row4& at : picture_->Positions()) {
-          round_the_box.push_back(at[3] > 0.f && at[1] < 0.01f && at[0] > BOX && at[0] < BOX + 7.f && at[2] > 0.f && at[2] < 7.f ? 1 : 0);
-        }
-      }
-      const std::vector<Row4> shown = picture_->Bounce();
-      for (size_t pixel = 0; pixel < shown.size(); ++pixel) {
-        const double luminance = (shown[pixel][0] * 0.2126) + (shown[pixel][1] * 0.7152) + (shown[pixel][2] * 0.0722);
-        (*tiles)[tile_of(pixel)] += luminance;
-        if (round_the_box[pixel] != 0) tiles->back() += luminance;
-      }
-      return true;
-    };
-    struct Mean {
-      Tiles sum = {};
-      Tiles squares = {};
-      uint32_t seeds = 0;
-      void Add(const Tiles& tiles) {
-        ++seeds;
-        for (size_t tile = 0; tile < TILES; ++tile) {
-          sum[tile] += tiles[tile];
-          squares[tile] += tiles[tile] * tiles[tile];
-        }
-      }
-      double Of(size_t tile) const { return sum[tile] / seeds; }
-      double ErrorSquared(size_t tile) const { return std::max((squares[tile] / seeds) - (Of(tile) * Of(tile)), 0.) / (seeds - 1); }
-    };
-    if (!picture_->MoveBox(BOX)) return Check(false, "T-4: the box");
-    Mean paths;
-    for (uint32_t seed = 0; seed < SEEDS; ++seed) {
-      Tiles tiles;
-      if (!light({.arm = PtArm::INITIAL_ONLY}, 200'000 + (seed * 8), &tiles)) return Check(false, "T-4: one frame's paths");
-      paths.Add(tiles);
-    }
-    if (!picture_->SetMotion(std::vector<std::array<float, 2>>(PICTURE_PIXELS, {-60.f, 0.f}))) return Check(false, "T-4: the motion");
-    const std::array<Case, 5> cases = {{
-        {.name = "T-4 its own history", .arm = PtArm::UNBIASED, .good = true},
-        {.name = "T-4 a history 60 pixels beside", .arm = PtArm::UNBIASED, .beside = true, .good = true},
-        {.name = "T-4 control: beside, no shadow rays", .arm = PtArm::UNBIASED, .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .brighter = true},
-        {.name = "T-4 control: beside, a kept path's shadow unchecked", .arm = PtArm::NO_SHADOW_CHECK, .beside = true, .brighter = true},
-        {.name = "T-4 control: beside, weighed on a white surface", .arm = PtArm::UNBIASED, .beside = true, .defines = {"MUTANT_TARGET_WHITE"}, .seeds = 24},
-    }};
-    for (const Case& at : cases) {
-      Mean reused;
-      for (uint32_t seed = 0; seed < at.seeds; ++seed) {
-        Tiles tiles;
-        if (!light(at, 3000 + (seed * 8), &tiles)) return Check(false, "T-4: the temporal pass");
-        reused.Add(tiles);
-      }
-      size_t judged = 0;
-      size_t over = 0;
-      double worst = 0.;
-      double brightest = 0.;
-      double all = 0.;
-      double all_paths = 0.;
-      double error_share = 0.;
-      for (size_t tile = 0; tile < TILES; ++tile) {
-        const double error = std::sqrt(paths.ErrorSquared(tile) + reused.ErrorSquared(tile));
-        if (tile + 1 < TILES) {
-          all += reused.Of(tile);
-          all_paths += paths.Of(tile);
-        }
-        if (!(paths.Of(tile) > 0.) || error > 0.05 * paths.Of(tile)) continue;
-        ++judged;
-        error_share = std::max(error_share, error / paths.Of(tile));
-        const double off = (reused.Of(tile) - paths.Of(tile)) / error;
-        worst = std::max(worst, std::abs(off));
-        brightest = std::max(brightest, off);
-        over += (std::abs(off) > 5.) ? 1 : 0;
-      }
-      const std::string text = std::format("{}: {} of {} judged tiles over 5.00 standard errors (worst {:.2f}, brightest {:.2f}; one is up to {:.2f} % of a tile's light), all together {:.4f} of the paths' light, round the box {:.4f} ({:+.2f} errors)", at.name, over, judged, worst, brightest, 100. * error_share, all / all_paths, reused.Of(TILES - 1) / paths.Of(TILES - 1),
-                                           (reused.Of(TILES - 1) - paths.Of(TILES - 1)) / std::sqrt(paths.ErrorSquared(TILES - 1) + reused.ErrorSquared(TILES - 1)));
-      Check(at.good ? (over == 0 && judged >= 12) : (at.brighter ? brightest > 5. : over >= 1), text);
-    }
-    if (!picture_->MoveBox(0.f)) Check(false, "T-4: the box back");
+    CompareLight(picture_, {{.name = "T-4 its own history", .good = true},
+                            {.name = "T-4 a history 60 pixels beside", .beside = true, .good = true},
+                            {.name = "T-4 control: beside, no shadow rays", .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .brighter = true},
+                            {.name = "T-4 control: beside, a kept path's shadow unchecked", .arm = PtArm::NO_SHADOW_CHECK, .beside = true, .brighter = true},
+                            {.name = "T-4 control: beside, weighed on a white surface", .beside = true, .defines = {"MUTANT_TARGET_WHITE"}, .seeds = 24}});
   }
 
   void AddsUp() {
@@ -673,23 +759,7 @@ class TemporalTest {
     chain.frame.reconstructed = false;
     if (!chain.Frame(first_) || !chain.Paths(first_)) return Check(false, "T-11: the passes");
     std::vector<Stored> own = picture_->Reservoirs(chain.Slot());
-    // A drop needs more than 41 lit paths in a group: every surface's pixel without light takes a lit one's.
-    const std::vector<Row4> positions = picture_->Positions();
-    const auto lit = std::ranges::find_if(own, [](const Stored& path) { return path.Weight() > 0.f; });
-    if (lit == own.end()) return Check(false, "T-11: no path has light");
-    const Stored some = *lit;
-    for (size_t pixel = 0; pixel < own.size(); ++pixel) {
-      if (positions[pixel][3] > 0.f && !(own[pixel].Weight() > 0.f)) {
-        own[pixel] = some;
-      }
-    }
-    for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-      // One path a group, 1 to 5,000 times as bright: some over the threshold, some under.
-      const uint32_t group = (pixel / PICTURE_WIDTH / 8 * (PICTURE_WIDTH / 8)) + (pixel % PICTURE_WIDTH / 8);
-      if (pixel % PICTURE_WIDTH % 8 == group % 8 && pixel / PICTURE_WIDTH % 8 == (group / 8) % 8) {
-        own[pixel].words[3] = std::bit_cast<uint32_t>(own[pixel].Weight() * std::pow(5000.f, static_cast<float>(group % 97) / 96.f));
-      }
-    }
+    if (!PlantBoiling(picture_->Positions(), &own)) return Check(false, "T-11: no path has light");
     chain.change = WithoutBoilingFilter;
     if (!picture_->SetReservoirs(chain.Slot(), own) || !chain.Reuse()) return Check(false, "T-11: without the filter");
     const std::vector<Stored> open = picture_->Reservoirs(chain.Slot());
@@ -702,28 +772,16 @@ class TemporalTest {
     for (size_t pixel = 0; pixel < after.size(); ++pixel) apart += (narrow[pixel].words != after[pixel].words) ? 1 : 0;
     Check(apart == 0, std::format("T-11: the filter for cards below 32 lanes writes other paths than NVIDIA's at {} pixels", apart));
     for (const double strength : {0.2, 0.4}) {
+      const std::vector<Brightness> bright = TooBright(open, strength);
       size_t off = 0;
       size_t dropped = 0;
       size_t lit = 0;
-      for (uint32_t group = 0; group < PICTURE_PIXELS / 64; ++group) {
-        const uint32_t corner = (group / (PICTURE_WIDTH / 8) * 8 * PICTURE_WIDTH) + (group % (PICTURE_WIDTH / 8) * 8);
-        double sum = 0.;
-        size_t count = 0;
-        for (uint32_t at = 0; at < 64; ++at) {
-          const double weight = open[corner + (at / 8 * PICTURE_WIDTH) + (at % 8)].Luminance();
-          sum += weight;
-          count += (weight > 0.) ? 1 : 0;
-        }
-        const double threshold = sum / static_cast<double>(std::max<size_t>(count, 1)) * ((10. / strength) - 9.);
-        for (uint32_t at = 0; at < 64; ++at) {
-          const uint32_t pixel = corner + (at / 8 * PICTURE_WIDTH) + (at % 8);
-          const double weight = open[pixel].Luminance();
-          if (std::abs(weight - threshold) <= 1e-5 * threshold && threshold > 0.) continue;
-          const bool drop = weight > threshold;
-          lit += (weight > 0.) ? 1 : 0;
-          dropped += drop ? 1 : 0;
-          off += (after[pixel].words == (drop ? Stored{} : open[pixel]).words || (drop && after[pixel].M() == 0.f && after[pixel].Weight() == 0.f)) ? 0 : 1;
-        }
+      for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+        if (bright[pixel] == Brightness::AT_THRESHOLD) continue;
+        const bool drop = bright[pixel] == Brightness::OVER;
+        lit += (open[pixel].Luminance() > 0.f) ? 1 : 0;
+        dropped += drop ? 1 : 0;
+        off += (after[pixel].words == (drop ? Stored{} : open[pixel]).words || (drop && after[pixel].M() == 0.f && after[pixel].Weight() == 0.f)) ? 0 : 1;
       }
       if (strength == 0.2) {
         Check(off == 0 && dropped >= 100, std::format("T-11: the boiling filter is off its rule at {} pixels ({} of {} lit ones dropped)", off, dropped, lit));
