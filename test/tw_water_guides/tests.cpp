@@ -1116,6 +1116,8 @@ std::vector<std::array<float, 4>> HistoryPlaces(const Scene& scene, float scale,
     ssr::Update(true, true, 0);
     DrawPass(pass, shader.Get(), settings.Get(), [] { ssr::OnReflectionDraw(&commands); }, [] { ssr::OnReflectionDrawn(&commands); });
     places = Read<std::array<float, 4>>(pass.reflection.Get());
+    context->ClearState();
+    context->Flush();  // frees the pass before this one
   }
   twattila::frame_history::render_width.store(0);
   twattila::frame_history::render_height.store(0);
