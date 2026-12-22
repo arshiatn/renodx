@@ -7,7 +7,7 @@
 # the whole lock (its frame generation is paced), H3's GPU replay and -V35 a shared one. -Lock: another lock file ('' =
 # the default gpu_job.lock ticket); -NoLock: the caller already holds the GPU lock (an exclusive ticket for the bridge
 # run: a shared one lets a second GPU job run beside its frame-generation pacing). -Census: the census cso folder (the
-# ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2; -CompileOnly builds the exes alone. -V35: the V35 fit
+# ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2, -AntiAliasing H2 alone; -CompileOnly builds the exes alone. -V35: the V35 fit
 # (v35_fit.cpp) alone; -Warp (or RENODX_TW_TEST_WARP=1): the fit on WARP (CPU), no lock. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
@@ -15,6 +15,8 @@ param(
   [string]$Ngx = 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64',
   [ValidateSet('dlss', 'fsr', 'xess')][string]$Upscaler = 'dlss',
   [switch]$Replay,
+  # H2's anti-aliasing alone (tests 1 to 5 and 7): a shared ticket, no frame generation.
+  [switch]$AntiAliasing,
   [switch]$CompileOnly,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
   [switch]$V35,
@@ -49,7 +51,7 @@ function Invoke-GpuJob([string]$Note, [ValidateSet('exclusive', 'shared')][strin
   } elseif (Test-Path -LiteralPath $lockModule) {
     Import-Module $lockModule -Force
     $settle = @{}
-    if ($Kind -eq 'shared') { $settle.SettleS = 0 }
+    if ($Kind -eq 'shared') { $settle = @{ SettleS = 0; NeedVramGb = 4; NeedRamGb = 3 } }
     $record = Enter-GpuLock -Script $PSCommandPath -Note $Note -Kind $Kind -Lock $Lock @settle
   } else {
     "No $lockModule`: the GPU run without the lock."
@@ -134,6 +136,13 @@ if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
   foreach ($name in 'nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll', 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }
   }
+}
+if ($AntiAliasing) {
+  Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing (GPU)' shared {
+    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. anti-aliasing test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  }
+  return
 }
 Invoke-GpuJob 'tw_ruse_bridge (GPU, FG paced)' exclusive {
   & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler
