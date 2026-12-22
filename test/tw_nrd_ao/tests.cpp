@@ -93,6 +93,7 @@ struct Patch {
 
 constexpr Vec3 BACK = {0.0, 0.0, -1.0};  // toward the camera
 constexpr Vec3 UP = {0.0, 1.0, 0.0};
+constexpr Vec3 LEANING = {0.3420201433, 0.0, -0.9396926208};  // 20 degrees off BACK
 constexpr double PATCH_APART = 100.0;  // metres between the patches' centres, past every ray's reach
 constexpr double PATCH_HALF = 0.4;     // its geometry's half size; its texels span half of that
 constexpr double PLANE_HALF = 40.0;
@@ -111,9 +112,11 @@ const std::vector<Patch>& Patches() {
       {.name = "solid_at_90", .side = BACK, .guide = UP},
       {.name = "solid_at_60", .side = BACK, .guide = Turned(60.0)},
       {.name = "hit_at_10_metres", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
-      // Blades between it and the sun, the farthest first in the scene's memory.
+      // Blades between it and the sun, the nearest facing it, the two farther ones leaning by 20 degrees (0.88 m or more away
+      // over the patch's texels): their boxes begin before the nearest blade does, so a search that ends at its first blade
+      // can meet them first.
       {.name = "solid_in_grass", .side = BACK, .guide = BACK,
-       .planes = {{.normal = BACK, .away = 1.4, .mask = PLACED_GRASS}, {.normal = BACK, .away = 0.9, .mask = PLACED_GRASS}, {.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}},
+       .planes = {{.normal = LEANING, .away = 1.4, .mask = PLACED_GRASS}, {.normal = LEANING, .away = 0.9, .mask = PLACED_GRASS}, {.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}},
        .sun_alone = true},
       {.name = "hit_at_100_metres", .depth = 100.0, .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "leaf_at_90", .mask = LEAVES, .side = BACK, .guide = UP},
@@ -726,7 +729,9 @@ int main(int argc, char** argv) {
       if (patch.sun_alone) continue;
       const Vec3 normal = Hemisphere(patch, guides, Scale(centre(index), -1.0));
       const double reach = run.range + (((run.path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? 0.1 * patch.depth : 0.0);
-      const double expected = Expected(patch, normal, open_share, reach, camera_distance(index));
+      double own_sum = 0.0;
+      uint64_t own_count = 0;
+      double expected = Expected(patch, normal, open_share, reach, camera_distance(index));
       double sum = 0.0;
       double shown_sum = 0.0;
       uint64_t count = 0;
@@ -755,6 +760,8 @@ int main(int argc, char** argv) {
             const double own = Texel(patch, normal, reach, camera_distance(index), at, quarter ? (x >> 1) : x, quarter ? (y >> 1) : y,
                                      static_cast<uint32_t>(traced % WIDTH), static_cast<uint32_t>(traced / WIDTH), FRAME, RAYS);
             off += (std::abs(signal[texel] / 65535.0 - own) > TEXEL_TOLERANCE) ? 1u : 0u;
+            own_sum += own;
+            ++own_count;
           }
           unwritten += (signal[texel] == BEFORE) ? 1u : 0u;
           uneven += (signal[texel] != signal[(size_t{y & ~1u} * WIDTH) + (x & ~1u)]) ? 1u : 0u;
@@ -762,7 +769,11 @@ int main(int argc, char** argv) {
       }
       const double mean = sum / static_cast<double>(count);
       const double shown_mean = shown_sum / static_cast<double>(count);
-      const bool held = written ? (std::abs(mean - expected) <= TOLERANCE && unwritten < count / 1000) : (unwritten == count);
+      // Against the integral where the rays are white. Under this test's own mask one frame's rays are 128 x 128 cells of
+      // it, whose mean is not the integral's (0.003 to 0.005 off beside a blade): there the mean of the texels' own values.
+      const double integral = expected;
+      if (own_count == count) expected = own_sum / static_cast<double>(count);
+      const bool held = written ? (std::abs(mean - expected) <= TOLERANCE && std::abs(mean - integral) <= 2.0 * TOLERANCE && unwritten < count / 1000) : (unwritten == count);
       const bool even = !written || (uneven == 0) == (quarter || values.size() == 1);
       const bool fine = !written || patch.planes.empty() || expected > 0.999 || fractions > (count - open) / 2;
       const bool ok = held && even && fine && off < count / 500 && std::abs(shown_mean - expected) <= TOLERANCE + 1.0 / 510.0;

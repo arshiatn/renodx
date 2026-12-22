@@ -53,6 +53,13 @@ $mutants = @(
   const float3 normal', '1
   const float3 normal'),
   @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
+  @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
+  @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
+  @('SH_FINISH.scale1', 'NRD_SG_ResolveDiffuse(sg, normal, normal, 1.f)', 'NRD_SG_ExtractColor(sg)', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.scale1', 'sum.sh1 = sh1[id.xy].xyz;', 'sum.sh1 = -sh1[id.xy].xyz;', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.scale2', 'sum.sh1 += sh1[texel].xyz * weight;', 'sum.sh1 += sh1[texel].xyz;', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.scale2', '(float2(id.xy) - float(scale / 2u)) / float(scale)', 'float2(id.xy) / float(scale)', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.scale2', 'if (!planar) sum = Window(first, last, at, position, normal, true);', '', 'rt_nrd_finish_sh.hlsl'),
   @('SUN.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);', 'const float depth = position.w;')
 )
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
@@ -83,15 +90,18 @@ try {
       New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
       Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     }
-    $text = [IO.File]::ReadAllText((Join-Path $source 'dlaa_helper\rt_nrd_front.hlsl')).Replace("`r`n", "`n")
     $missed = 0
     foreach ($mutant in $mutants) {
       $row = $mutant[0]
+      $shader = if ($mutant.Count -gt 3) { $mutant[3] } else { 'rt_nrd_front.hlsl' }
+      $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$shader")).Replace("`r`n", "`n")
       $before = $mutant[1].Replace("`r`n", "`n")
       if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the shader must say once: $before" }
-      [IO.File]::WriteAllText((Join-Path $copy 'dlaa_helper\rt_nrd_front.hlsl'), $text.Replace($before, $mutant[2].Replace("`r`n", "`n")))
+      [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $text.Replace($before, $mutant[2].Replace("`r`n", "`n")))
       $out = @(& (Join-Path $testBuild 'nrd_front.exe') $tree $Bin $Nrd values)
-      if ($LASTEXITCODE -ne 1 -or @($out | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -ne 1) {
+      $code = $LASTEXITCODE
+      [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $text)
+      if ($code -ne 1 -or @($out | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -ne 1) {
         ++$missed
         "MUTANT NOT CAUGHT by $row`: $before -> $($mutant[2])"
         $out

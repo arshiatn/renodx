@@ -252,6 +252,7 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> occlusion;
     std::vector<uint32_t> normal_roughness;
   };
+  std::array<uint32_t, 5> resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};  // rt_nrd_finish_sh.hlsl's grid, pixels, scale
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
                        uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl", float reblur_a = 0.f) {
     Result out;
@@ -353,6 +354,9 @@ int main(int argc, char** argv) {
         set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
         const uint32_t bounce_guides = ((path_flags & PATH_GUIDES) != 0u) ? 1u : 0u;
         set("bounce_guides", &bounce_guides, 4);
+        set("grid", &resolve[0], 8);
+        set("pixels", &resolve[2], 8);
+        set("scale", &resolve[4], 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -598,6 +602,119 @@ int main(int argc, char** argv) {
     expect_depth(with + "BOUNCE.view_z", bounce_result.view_z);
     expect_normal(with + "BOUNCE.normal", bounce_result.normal_roughness, guides, false);
     expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });
+    // SH mode (NRD_SH; REBLUR_DIFFUSE_SH): the same light and hit distance as Y, Co, Cg and w, and the direction the paths
+    // left in IN_DIFF_SH1 x Y [NV: NRD.hlsli _NRD_SG_Create]; then its resolve at the render pixels (rt_nrd_finish_sh.hlsl)
+    // over those very texels, at one texel a pixel and at a quarter of them, against NVIDIA's formulas written out here.
+    const auto direction_of = [](size_t index) {
+      const auto turn = static_cast<float>((index * 7919u) % 6283u) * 0.001f;
+      return std::array<float, 4>{0.8f * std::cos(turn), 0.5f, 0.6f * std::sin(turn), 0.f};
+    };
+    std::vector<std::array<float, 4>> sh1(WIDTH * HEIGHT);
+    for (size_t index = 0; index < sh1.size(); ++index) sh1[index] = direction_of(index);
+    const ComPtr<ID3D12Resource> sh1_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sh1.data(), 16);
+    CHECK(execute());
+    bounce_lane["signal_direction"] = sh1_texture.Get();
+    const Result sh_front = run({L"NRD_FRONT_BOUNCE", L"NRD_SH"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    CHECK(sh_front.ran && copy(sh1_texture.Get(), sh1.data(), 16, false));
+    expect_normal(with + "BOUNCE_SH.normal", sh_front.normal_roughness, guides, false);
+    const auto chroma_of = [&](size_t index) {
+      const std::array<float, 4>& light = lane_light[index];
+      return std::array<float, 3>{(0.25f * light[0]) + (0.5f * light[1]) + (0.25f * light[2]), 0.5f * (light[0] - light[2]), (0.5f * light[1]) - (0.25f * (light[0] + light[2]))};
+    };
+    const auto near_to = [](float found, float expected, float scale) { return std::abs(found - expected) <= 1e-3f * std::max(scale, 1e-3f); };
+    expect(with + "BOUNCE_SH.light", [&](size_t index) {
+      const std::array<float, 3> light = (positions[index][3] > 0.f) ? chroma_of(index) : std::array<float, 3>{};
+      const float hit_there = (positions[index][3] > 0.f) ? bounce_result.signal[index][3] : 0.f;
+      return !(near_to(sh_front.signal[index][0], light[0], 1.f) && near_to(sh_front.signal[index][1], light[1], 1.f) && near_to(sh_front.signal[index][2], light[2], 1.f)
+               && near_to(sh_front.signal[index][3], hit_there, 1.f));
+    });
+    expect(with + "BOUNCE_SH.direction", [&](size_t index) {
+      const std::array<float, 4> way = direction_of(index);
+      const float light = (positions[index][3] > 0.f) ? chroma_of(index)[0] : 0.f;
+      return !(near_to(sh1[index][0], way[0] * light, 1.f) && near_to(sh1[index][1], way[1] * light, 1.f) && near_to(sh1[index][2], way[2] * light, 1.f));
+    });
+    if (guides) {
+      // NVIDIA's NRD_SG_ResolveDiffuse (NRD.hlsli:1049): the light's lobe (sharpness 2, unit energy) x the cosine's (1).
+      const auto resolved = [](const std::array<float, 7>& sum, const std::array<float, 4>& normal) {
+        const float length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
+        float y = sum[0];
+        float chroma = 1.f;
+        if (length > 0.f) {
+          const float way = 1.f / std::sqrt(std::max((sum[4] * sum[4]) + (sum[5] * sum[5]) + (sum[6] * sum[6]), 1e-9f));
+          const Vec3 both = {(normal[0] / length) + (2.f * sum[4] * way), (normal[1] / length) + (2.f * sum[5] * way), (normal[2] / length) + (2.f * sum[6] * way)};
+          const float d = std::sqrt(Dot(both, both));
+          y = std::max(sum[0] * 3.f / (1.f - std::exp(-6.f)) * std::exp(d - 3.f) * (1.f - std::exp(-2.f * d)) / d, sum[0] / 3.14159265f);
+          chroma = (y + 1e-6f) / (sum[0] + 1e-6f);
+        }
+        const float co = sum[1] * chroma;
+        const float cg = sum[2] * chroma;
+        return std::array<float, 3>{std::max(y - cg + co, 0.f), std::max(y + cg, 0.f), std::max(y - cg - co, 0.f)};
+      };
+      const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, const_cast<std::array<float, 4>*>(sh_front.signal.data()), 16);
+      const ComPtr<ID3D12Resource> resolved_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      CHECK(execute());
+      for (const uint32_t scale : {1u, 2u}) {
+        resolve = {WIDTH / scale, HEIGHT / scale, WIDTH, HEIGHT, scale};
+        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", lane_normal_texture.Get()}, {"written", resolved_texture.Get()}},
+                                Signal::OCCLUSION, true, 0u, L"rt_nrd_finish_sh.hlsl");
+        std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
+        CHECK(done.ran && copy(resolved_texture.Get(), light.data(), 16, false));
+        // The window of light_bounce_apply.hlsli: the texels within 1.5 each way, by distance and depth, those on the pixel's
+        // plane alone while there are any.
+        const auto off_plane = [&](const std::array<float, 4>& there, const std::array<float, 4>& here, const Vec3& normal) {
+          const Vec3 to = {there[0] - here[0], there[1] - here[1], there[2] - here[2]};
+          return std::abs(Dot(to, normal)) > 0.35f * std::sqrt(Dot(to, to));
+        };
+        uint32_t wrong = 0;
+        uint32_t some = 0;
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            const size_t index = (size_t{y} * WIDTH) + x;
+            const std::array<float, 4>& here = positions[index];
+            std::array<float, 3> expected = {};
+            if (here[3] > 0.f) {
+              const std::array<float, 4>& lane = lane_normal[index];
+              const bool none = lane[0] == 0.f && lane[1] == 0.f && lane[2] == 0.f;
+              const Vec3 normal = none ? Vec3{} : Normalize({lane[0], lane[1], lane[2]});
+              const float at_x = (static_cast<float>(x) - static_cast<float>(scale / 2)) / static_cast<float>(scale);
+              const float at_y = (static_cast<float>(y) - static_cast<float>(scale / 2)) / static_cast<float>(scale);
+              std::array<float, 7> sum = {};
+              float weight = 0.f;
+              for (const bool plane : {true, false}) {
+                if (weight > 0.f) break;
+                for (int v = (scale == 1) ? static_cast<int>(y) : static_cast<int>(std::ceil(at_y - 1.5f)); v <= ((scale == 1) ? static_cast<int>(y) : static_cast<int>(std::floor(at_y + 1.5f))); ++v) {
+                  for (int u = (scale == 1) ? static_cast<int>(x) : static_cast<int>(std::ceil(at_x - 1.5f)); u <= ((scale == 1) ? static_cast<int>(x) : static_cast<int>(std::floor(at_x + 1.5f))); ++u) {
+                    if (u < 0 || v < 0 || u >= static_cast<int>(WIDTH / scale) || v >= static_cast<int>(HEIGHT / scale)) continue;
+                    const std::array<float, 4>& there = positions[(size_t{(v * scale) + (scale / 2)} * WIDTH) + (u * scale) + (scale / 2)];
+                    if (there[3] <= 0.f || (plane && scale > 1 && off_plane(there, here, normal))) continue;
+                    const float far_x = static_cast<float>(u) - at_x;
+                    const float far_y = static_cast<float>(v) - at_y;
+                    const float share = std::exp2(-0.25f * ((far_x * far_x) + (far_y * far_y))) * std::clamp(1.f - (std::abs(there[3] - here[3]) / (0.030001808f * here[3])), 0.f, 1.f);
+                    const size_t texel = (size_t{static_cast<uint32_t>(v)} * WIDTH) + u;
+                    for (size_t part = 0; part < 7; ++part) sum[part] += share * ((part < 4) ? sh_front.signal[texel][part] : sh1[texel][part - 4]);
+                    weight += share;
+                  }
+                }
+              }
+              if (weight > 0.f) {
+                for (float& part : sum) part /= weight;
+                expected = resolved(sum, lane);
+                ++some;
+              }
+            }
+            const float bright = std::max({expected[0], expected[1], expected[2], 0.1f});
+            bool ok = light[index][3] == here[3];
+            for (size_t part = 0; part < 3; ++part) ok = ok && std::abs(light[index][part] - expected[part]) <= 5e-3f * bright;
+            wrong += ok ? 0u : 1u;
+          }
+        }
+        // At a quarter the plane test's edge and the last of a weight fall either way with the card's rounding: 1 texel in
+        // 10000 may.
+        const uint32_t allowed = (scale == 1) ? 0u : (WIDTH * HEIGHT) / 10000u;
+        std::printf("%s SH_FINISH.scale%u: wrong at %u of %u texels (%u lit)\n", (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, some);
+        failures += (wrong <= allowed) ? 0 : 1;
+      }
+    }
     // The reflections' light comes in the signal itself.
     const ComPtr<ID3D12Resource> reflected_signal = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
     CHECK(execute());
