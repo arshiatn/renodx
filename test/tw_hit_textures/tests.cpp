@@ -66,6 +66,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -1583,6 +1584,108 @@ void Memory(Game* game) {
   game->Bar("the budget leaves the game's own use out", test->budget_seen <= ((left + test->used) / 2) + (64 * MIB));
 }
 
+// More than any card holds, so that memory is short by Remix's own measure (four fifths of the card are taken).
+constexpr uint64_t NO_MEMORY_LEFT = 1ull << 40;
+
+// Frames in which all of `textures` are drawn, each at the first mip `first_mip(frame, index)` asks for.
+void Targets(Game* game, const std::vector<GameTexture>& textures, uint32_t frames, const std::function<uint8_t(uint32_t, uint32_t)>& first_mip,
+             const std::function<void(uint32_t)>& each = nullptr) {
+  auto* test = game->test;
+  for (uint32_t frame = 0; frame < frames; ++frame) {
+    const auto start = std::chrono::steady_clock::now();
+    for (const GameTexture& texture : textures) game->writer.Use(texture.view.Get());
+    game->on_fill = [&] {
+      test->first_id = hit::FIRST_ID;
+      test->count = static_cast<uint32_t>(textures.size());
+      test->unit_level = -11.f;
+      for (uint32_t index = 0; index < textures.size(); ++index) test->targets[0][index] = first_mip(frame, index);
+    };
+    game->Frame();
+    game->Answered();
+    if (each) each(frame);
+    WaitUntil(start + std::chrono::milliseconds(14));
+  }
+  game->on_fill = nullptr;
+}
+
+// Room enough in the chunks, but in holes of one `filler` texture each, memory short, and a `wanted` one that needs a
+// chunk of its own making: it is made beside the frame, so it must still be there when that texture comes for its place.
+void Holes(Game* game, uint32_t count, const Plan& filler, const Plan& wanted, uint64_t budget) {
+  auto* test = game->test;
+  test->budget = 2048 * MIB;
+  test->targets_given = 1;
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < count; ++number) textures.push_back(game->Make(filler, number));
+  textures.push_back(game->Make(wanted, count));
+  const auto smallest = [](const Plan& plan) { return static_cast<uint8_t>(plan.mips - 7); };  // 64 x 64
+  Targets(game, textures, 200, [&](uint32_t, uint32_t index) { return (index == count) ? smallest(wanted) : uint8_t{0}; });
+  test->budget = budget;
+  game->writer.test_game_bytes_ = NO_MEMORY_LEFT;
+  Targets(game, textures, 150, [&](uint32_t, uint32_t index) { return (index == count) ? smallest(wanted) : (index % 2 == 0) ? uint8_t{0} : smallest(filler); });
+  const uint32_t made = test->heaps_made;
+  const uint32_t let_go = test->heaps_let_go;
+  const uint32_t waited = test->no_room;
+  std::printf("  before: used %llu MiB of %llu, held %llu; the large one from mip %u\n", test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB, test->held[count]);
+  game->Bar("the large texture is at its smallest first", test->held[count] == smallest(wanted));
+  uint32_t came_at = UINT32_MAX;
+  Targets(game, textures, 200, [&](uint32_t, uint32_t index) { return (index == count || index % 2 == 0) ? uint8_t{0} : smallest(filler); }, [&](uint32_t frame) {
+    if (came_at == UINT32_MAX && test->held[count] == 0) {
+      came_at = frame + 1;
+    }
+  });
+  std::printf("  asked for its mip 0: there after %d frames; used %llu MiB of %llu, held %llu; in 200 frames %u heaps made, %u let go of, %u lists in which a texture waited for one\n", static_cast<int>(came_at),
+              test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB, test->heaps_made - made, test->heaps_let_go - let_go, test->no_room - waited);
+  game->Bar("the large texture has its mip 0 within 60 frames", came_at <= 60);
+  game->Bar("one heap made for it", test->heaps_made - made <= 1);
+  game->Bar("at most one let go of", test->heaps_let_go - let_go <= 1);
+  game->Bar("it waited in at most 10 lists", test->no_room - waited <= 10);
+}
+
+// Three textures of 31 go between mip 0 and mip 1 every eighth frame, the room in the only large chunk about half of it.
+void Thrash(Game* game, bool memory_short) {
+  constexpr uint32_t FIXED = 28;
+  auto* test = game->test;
+  test->budget = 400 * MIB;
+  test->targets_given = 1;
+  if (memory_short) {
+    game->writer.test_game_bytes_ = NO_MEMORY_LEFT;
+  }
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < FIXED + 3; ++number) textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, number));
+  const auto first_mip = [](uint32_t frame, uint32_t index) { return static_cast<uint8_t>((index < FIXED || frame / 8 % 2 == 0) ? 0 : 1); };
+  Targets(game, textures, 240, first_mip);
+  const uint32_t made = test->heaps_made;
+  const uint32_t let_go = test->heaps_let_go;
+  const uint64_t used = test->used;
+  Targets(game, textures, 480, first_mip);
+  std::printf("  60 changes of size: used %llu MiB, then %llu of %llu, held %llu, %u ids; %u heaps made in them, %u let go of\n", used / MIB, test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB,
+              test->resident, test->heaps_made - made, test->heaps_let_go - let_go);
+  game->Bar("at most one heap made", test->heaps_made - made <= 1);
+  game->Bar("at most one let go of", test->heaps_let_go - let_go <= 1);
+  game->Bar("no more used than before them, and 22 MiB", test->used <= used + (22 * MIB));
+}
+
+// What stays of the chunks when nothing is in them any more [RX dxvk_memory.cpp:896-914]: one, and none while memory is short.
+void Emptied(Game* game) {
+  constexpr uint32_t COUNT = 180;
+  auto* test = game->test;
+  test->budget = 2048 * MIB;
+  test->targets_given = 1;
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < COUNT; ++number) textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, number));
+  Targets(game, textures, 250, [](uint32_t, uint32_t) { return uint8_t{0}; });
+  std::printf("  whole: used %llu MiB, held %llu\n", test->used / MIB, test->held_bytes / MIB);
+  game->Bar("all at mip 0", std::count(test->held.begin(), test->held.begin() + COUNT, 0) == COUNT);
+  Targets(game, textures, 120, [](uint32_t, uint32_t) { return uint8_t{6}; });
+  std::printf("  all at 32 x 32: used %llu MiB, held %llu\n", test->used / MIB, test->held_bytes / MIB);
+  game->Bar("all at mip 6", std::count(test->held.begin(), test->held.begin() + COUNT, 6) == COUNT);
+  game->Bar("one empty chunk of a kind at most", test->held_bytes - test->used <= (320 + 32) * MIB);
+  game->writer.test_game_bytes_ = NO_MEMORY_LEFT;
+  Targets(game, textures, 30, [](uint32_t, uint32_t) { return uint8_t{6}; });
+  std::printf("  and memory short: used %llu MiB, held %llu\n", test->used / MIB, test->held_bytes / MIB);
+  game->Bar("no empty chunk while memory is short", test->held_bytes - test->used <= 16 * MIB);
+}
+
 }  // namespace
 
 int main(int count, char** arguments) {
@@ -1596,7 +1699,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "release", "short", "off", "many",
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "release", "short", "off", "many", "holes_small", "holes", "thrash", "thrash_short", "emptied",
                              "memory", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts"}) {
       std::puts(cell);
     }
@@ -1652,6 +1755,14 @@ int main(int count, char** arguments) {
     Many(game.get());
   } else if (cell == "life") {
     Life(game.get());
+  } else if (cell == "holes_small") {
+    Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 300 * MIB);
+  } else if (cell == "holes") {
+    Holes(game.get(), 118, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, {DXGI_FORMAT_BC3_UNORM, 4096, 4096, 13}, 500 * MIB);
+  } else if (cell.starts_with("thrash")) {
+    Thrash(game.get(), cell == "thrash_short");
+  } else if (cell == "emptied") {
+    Emptied(game.get());
   } else if (cell == "memory") {
     Memory(game.get());
   } else {
