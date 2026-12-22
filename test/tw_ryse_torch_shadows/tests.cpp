@@ -11,6 +11,9 @@
 //    hand where the game's shader itself shows that it reads that channel: within 1e-4 of the brightest value.
 // T5 planted faults: each makes its test fail.
 // T6 row off: nothing past the row's check (every call with no context at all). T9 nothing traced, all lamps new: the same bits.
+// T8 the helper's own lamp shader (helper_rays.hpp) over a room with a person behind the camera and a lamp behind a wall: the
+//    mask by its real bits and tile lists 0 wrong; each pixel dark or lit as the triangles say in doubles, 0 wrong (a shadow's
+//    edge aside: the lamp moved by 1 cm changes the answer; at most 5 %); the person's squares not drawn: the game's mask there.
 // T7 casters: each vertex shader of the packs with the lamps' shadow constants, streamed as rt_core does it, lands in the main
 //    view (1e-5 of the largest component); each square's middle in its own viewport and no other; a mesh once a frame.
 // Arguments: the repository (its built shaders and sources), the folder of the game's dumped csos, 0x488BF732.cs_5_0.cso, the
@@ -39,6 +42,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "./helper_rays.hpp"
 #include "src/games/rysesonofrome/rt_outside_view_uv_gs.h"
 #include "src/games/rysesonofrome/tiled_lights_488bf732_cs.h"
 #include "src/games/rysesonofrome/tiled_lights_cs.h"
@@ -195,7 +199,7 @@ void UploadPositions(Scene* scene) {
   scene->positions_texture = MakeTexture(scene->width + BRIDGE_MARGIN, scene->height + BRIDGE_MARGIN, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, padded.data());
 }
 
-Scene MakeScene(UINT width, UINT height) {
+Scene MakeScene(UINT width, UINT height, bool bumps = true) {
   Scene scene = {.width = width, .height = height};
   const float up = std::tan(0.5f * 1.1f) * FAR_PLANE;
   const float right = up * static_cast<float>(width) / static_cast<float>(height);
@@ -224,7 +228,7 @@ Scene MakeScene(UINT width, UINT height) {
       plane(0, 6.0, [](const Float3& p) { return p[1] < 14.0 && p[2] < 2.0; });                            // the right one
       plane(1, 6.0, [](const Float3& p) { return p[0] > 0.8 && p[0] < 1.6; });                             // a pillar's front
       plane(0, 0.8, [](const Float3& p) { return p[1] > 6.0 && p[1] < 6.8; });                             // and its side
-      if (nearest < 1.0 && x > width / 3 && x < width / 2) nearest *= 1.0 + (0.02 * Random(-1.f, 1.f));  // bumps
+      if (bumps && nearest < 1.0 && x > width / 3 && x < width / 2) nearest *= 1.0 + (0.02 * Random(-1.f, 1.f));  // bumps
       const float depth = static_cast<float>(nearest);
       scene.depth.push_back(depth);
       if (!(depth > 0.f && depth < 0.999f)) {
@@ -414,6 +418,26 @@ Surface SurfaceAt(const Scene& scene, UINT x, UINT y, double share) {
   return surface;
 }
 
+// The mask texture's texels (rt_local_lights.hlsli): `width` a row, the tiles' lists from row `scene.height + BRIDGE_MARGIN` down.
+void UploadHelper(const Scene& scene, const std::vector<Float4>& sent, UINT width, const std::vector<uint32_t>& texels, PlayedHelper* helper) {
+  helper->lit_bits = MakeTexture(width, UINT(texels.size() / width), 1, DXGI_FORMAT_R32_UINT, 4, texels.data());
+  std::vector<Float4> constants(257);
+  std::ranges::copy(sent, constants.begin());
+  const std::array<uint32_t, 4> count = {uint32_t(sent.size()), 0, scene.height + BRIDGE_MARGIN, 0};
+  std::memcpy(&constants[128], count.data(), 16);
+  helper->light_list = MakeBuffer(constants.data(), UINT(constants.size() * 16), D3D11_BIND_CONSTANT_BUFFER);
+  helper->traced = {.positions = scene.positions_texture.srv.Get(), .lit_bits = helper->lit_bits.srv.Get(), .light_list = helper->light_list.Get(),
+                    .lamps = sent, .render_size = {scene.width, scene.height}};
+}
+
+// Where the helper's rays from a surface start (rt_scene.hlsli RayOrigin).
+Float3 RayStart(const Scene& scene, const Surface& surface) {
+  Float3 start = surface.position;
+  const Float3 to_camera = Minus(scene.camera, surface.position);
+  for (size_t axis = 0; axis < 3; ++axis) start[axis] += (surface.planar ? surface.normal[axis] : to_camera[axis] / Length(to_camera)) * surface.offset;
+  return start;
+}
+
 PlayedHelper PlayHelper(const Scene& scene, const std::vector<Float4>& sent, const std::function<bool(UINT, UINT, uint32_t)>& bit) {
   PlayedHelper helper;
   const UINT columns = (scene.width + 7) / 8;
@@ -425,11 +449,7 @@ PlayedHelper PlayHelper(const Scene& scene, const std::vector<Float4>& sent, con
     for (UINT x = 0; x < scene.width; ++x) {
       if (scene.At(int(x), int(y))[3] <= 0.f) continue;
       const Surface surface = SurfaceAt(scene, x, y, 0.2);
-      Float3 start = surface.position;
-      const Float3 to_camera = Minus(scene.camera, surface.position);
-      for (size_t axis = 0; axis < 3; ++axis) {
-        start[axis] += (surface.planar ? surface.normal[axis] : to_camera[axis] / Length(to_camera)) * surface.offset;
-      }
+      const Float3 start = RayStart(scene, surface);
       for (uint32_t light = 0; light < sent.size(); ++light) {
         const Float3 to_light = Minus({sent[light][0], sent[light][1], sent[light][2]}, start);
         if (Length(to_light) < sent[light][3] && (!surface.planar || Dot(to_light, surface.normal) > 0.0)) {
@@ -475,14 +495,7 @@ PlayedHelper PlayHelper(const Scene& scene, const std::vector<Float4>& sent, con
       }
     }
   }
-  helper.lit_bits = MakeTexture(texture_width, tile_row + (rows * 2), 1, DXGI_FORMAT_R32_UINT, 4, texels.data());
-  std::vector<Float4> constants(257);
-  std::ranges::copy(sent, constants.begin());
-  const std::array<uint32_t, 4> count = {uint32_t(sent.size()), 0, tile_row, 0};
-  std::memcpy(&constants[128], count.data(), 16);
-  helper.light_list = MakeBuffer(constants.data(), UINT(constants.size() * 16), D3D11_BIND_CONSTANT_BUFFER);
-  helper.traced = {.positions = scene.positions_texture.srv.Get(), .lit_bits = helper.lit_bits.srv.Get(), .light_list = helper.light_list.Get(),
-                   .lamps = sent, .render_size = {scene.width, scene.height}};
+  UploadHelper(scene, sent, texture_width, texels, &helper);
   return helper;
 }
 
@@ -880,6 +893,7 @@ void TestSameBits(const Scene& scene, const Atlas& atlas) {
   CHECK(torch::NoteLights(nullptr, 0, nullptr, 4096, {}).empty());
   torch::CountCorners();
   CHECK(torch::internal::state.corners == 0 && torch::internal::objects.mask == nullptr);
+  CHECK(torch::TakeSunCaster(nullptr, false) && torch::TakeSunCaster(nullptr, false));  // every sun caster, as before the row
 }
 
 // ---- T3
@@ -1240,6 +1254,20 @@ void TestTaking(const Scene& scene, const Atlas& atlas) {
   context->VSSetConstantBuffers(9, 1, other_bones.GetAddressOf());
   CHECK(take(2, true) && !take(0, false));
   CHECK(state.corners == 5 * 300);
+  // A mesh in two sun maps and two squares is one, whichever comes first; the sun's corners count.
+  const auto sun_and_squares = [&](UINT first, bool sun_first) {
+    torch::internal::current_draw->first = first;
+    int copies = 0;
+    if (!sun_first) copies += take(0) ? 1 : 0;
+    copies += torch::TakeSunCaster(context.Get(), false) ? 1 : 0;
+    copies += torch::TakeSunCaster(context.Get(), false) ? 1 : 0;
+    copies += take(1) ? 1 : 0;
+    if (sun_first) copies += take(0) ? 1 : 0;
+    return copies;
+  };
+  CHECK(sun_and_squares(600, true) == 1 && sun_and_squares(900, false) == 1);
+  CHECK(state.corners == 7 * 300);
+  torch::internal::current_draw->first = 0;
   CHECK(!take(40) && whole(40));  // no lamp's square
   mirror.data->buffers.erase(per_instance.Get());
   CHECK(take(4) && take(4) && take(5));  // a matrix nobody copied: every time
@@ -1410,6 +1438,144 @@ void TestCasterShaders(const std::filesystem::path& packs) {
   CHECK(shaders == 46 && without_position == 2);
 }
 
+// ---- T8
+// A box's twelve triangles, or with `flat_axis` 0-2 only the two of its low side there; places from the camera.
+void AddBox(std::vector<Float3>* triangles, const Float3& low, const Float3& high, int flat_axis = -1) {
+  for (int axis = 0; axis < 3; ++axis) {
+    for (const bool upper : {false, true}) {
+      if (flat_axis >= 0 && (axis != flat_axis || upper)) continue;
+      const int u = (axis + 1) % 3;
+      const int v = (axis + 2) % 3;
+      const auto corner = [&](bool at_u, bool at_v) {
+        Float3 place = {};
+        place[size_t(axis)] = (upper ? high : low)[size_t(axis)];
+        place[size_t(u)] = (at_u ? high : low)[size_t(u)];
+        place[size_t(v)] = (at_v ? high : low)[size_t(v)];
+        return place;
+      };
+      triangles->insert(triangles->end(), {corner(false, false), corner(true, false), corner(true, true), corner(false, false), corner(true, true), corner(false, true)});
+    }
+  }
+}
+
+// Whether a triangle stands between `start` and `lamp`, the last 0.5 m (or half the way) free (rt_lights.hlsli).
+bool Blocked(const std::vector<Float3>& triangles, const Float3& start, const Float3& lamp) {
+  const Float3 way = Minus(lamp, start);
+  const double distance = Length(way);
+  const double most = 1.0 - (std::min(0.5, 0.5 * distance) / distance);
+  const auto cross = [](const Float3& a, const Float3& b) {
+    return Float3{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
+  };
+  for (size_t index = 0; index < triangles.size(); index += 3) {
+    const Float3 first = Minus(triangles[index + 1], triangles[index]);
+    const Float3 second = Minus(triangles[index + 2], triangles[index]);
+    const Float3 across = cross(way, second);
+    const double determinant = Dot(first, across);
+    if (std::abs(determinant) < 1e-12) continue;
+    const Float3 from = Minus(start, triangles[index]);
+    const double u = Dot(from, across) / determinant;
+    const Float3 turned = cross(from, first);
+    const double v = Dot(way, turned) / determinant;
+    const double t = Dot(second, turned) / determinant;
+    if (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < most) return true;
+  }
+  return false;
+}
+
+void TestHelper(const std::filesystem::path& repository, const Atlas& atlas) {
+  std::printf("T8 the helper's own lamp rays\n");
+  const Scene scene = MakeScene(641, 359, false);
+  seed = 808;
+  // MakeScene's room as triangles, from the camera; behind the camera a person between a lamp and the room.
+  std::vector<Float3> room;
+  AddBox(&room, {-20.0, -10.0, -1.7}, {20.0, 14.0, 0.0}, 2);
+  AddBox(&room, {-20.0, 14.0, -1.7}, {20.0, 0.0, 3.5}, 1);
+  AddBox(&room, {-5.0, -10.0, -1.7}, {0.0, 14.0, 3.5}, 0);
+  AddBox(&room, {6.0, -10.0, -1.7}, {0.0, 14.0, 2.0}, 0);
+  AddBox(&room, {0.8, 6.0, -1.7}, {1.6, 0.0, 30.0}, 1);
+  AddBox(&room, {0.8, 6.0, -1.7}, {0.0, 6.8, 30.0}, 0);
+  std::vector<Float3> with_person = room;
+  AddBox(&with_person, {-0.1, -2.3, -1.7}, {0.5, -1.9, 0.1});
+  const std::vector<MadeLamp> lamps = {
+      {.place = {scene.camera[0] + 0.1, scene.camera[1] - 4.5, scene.camera[2] + 0.6}, .reach = 20.f, .mask_places = {1, 1, 1, 1, 1, 1}, .squares = {0, 1, 2, 3, 4, 5}},
+      {.place = {scene.camera[0] - 7.5, scene.camera[1] + 7.0, scene.camera[2] + 0.5}, .reach = 12.f, .mask_places = {6, 6, 6, 6, 6, 6}, .squares = {6, 7, 8, 9, 10, 11}}};
+  const size_t pixels = size_t{scene.width} * scene.height;
+  const UINT columns = (scene.width + 7) / 8;
+  const UINT rows = (scene.height + 7) / 8;
+  // The mask with the helper's bits over `solids`; what it is wrong by against the bits, and those against `with_person`.
+  struct Outcome {
+    size_t wrong = 0;
+    size_t wrong_truth = 0;
+    size_t judged = 0;
+    size_t at_edges = 0;
+    size_t person = 0;
+    size_t wall = 0;
+  };
+  const auto run = [&](const std::vector<Float3>& solids, const std::set<uint32_t>& undrawn) {
+    const auto sent = NoteFrames(lamps, ListOf(lamps, scene), scene, 8, atlas, undrawn);
+    helper_rays::Request request = {.positions = scene.positions, .width = scene.width, .height = scene.height,
+                                    .camera = {float(scene.camera[0]), float(scene.camera[1]), float(scene.camera[2])}, .lights = sent,
+                                    .mask_width = std::max(scene.width + BRIDGE_MARGIN, columns * 4), .mask_height = scene.height + BRIDGE_MARGIN + (rows * 2),
+                                    .tile_row = scene.height + BRIDGE_MARGIN};
+    for (const Float3& corner : solids) {
+      request.triangles.push_back({float(corner[0] + scene.camera[0]), float(corner[1] + scene.camera[1]), float(corner[2] + scene.camera[2])});
+    }
+    const auto texels = helper_rays::Trace(repository.string(), (repository / "bin").string(), request);
+    PlayedHelper helper;
+    UploadHelper(scene, sent, request.mask_width, texels, &helper);
+    for (UINT y = 0; y < scene.height; ++y) {
+      for (UINT x = 0; x < scene.width; ++x) helper.bits.push_back(texels[(size_t{y} * request.mask_width) + x]);
+    }
+    for (UINT tile_y = 0; tile_y < rows; ++tile_y) {
+      for (UINT tile_x = 0; tile_x < columns; ++tile_x) {
+        for (UINT word = 0; word < 8; ++word) helper.tiles.push_back(texels[(size_t{request.tile_row + (tile_y * 2) + (word >> 2)} * request.mask_width) + (tile_x * 4) + (word & 3)]);
+      }
+    }
+    const Wanted wanted = WantedMask(scene, lamps, helper, 3, undrawn);
+    const Mask mask = MakeMask(scene.width, scene.height, 3);
+    CHECK(ApplyTo(mask, scene, helper.traced));
+    Outcome outcome = {.wrong = WrongValues(ReadMask(mask), mask, wanted)};
+    for (size_t pixel = 0; pixel < pixels; ++pixel) {
+      for (const MadeLamp& lamp : lamps) {
+        const uint32_t place = lamp.mask_places[0];
+        const int8_t value = wanted.values[(((size_t{place / 4} * pixels) + pixel) * 4) + (place % 4)];
+        if (value != 0 && value != 1) continue;
+        const Surface surface = SurfaceAt(scene, UINT(pixel % scene.width), UINT(pixel / scene.width), 0.2);
+        const Float3 start = Minus(RayStart(scene, surface), scene.camera);
+        const Float3 at = Minus(lamp.place, scene.camera);
+        const bool blocked = Blocked(with_person, start, at);
+        bool edge = surface.planar_edge < 1e-3;
+        for (size_t axis = 0; axis < 3 && !edge; ++axis) {
+          for (const double step : {-0.01, 0.01}) {
+            Float3 moved = at;
+            moved[axis] += step;
+            edge = edge || Blocked(with_person, start, moved) != blocked;
+          }
+        }
+        if (edge) {
+          ++outcome.at_edges;
+          continue;
+        }
+        ++outcome.judged;
+        outcome.wrong_truth += (blocked == (value == 1)) ? 0 : 1;
+        if (blocked && &lamp == &lamps[1]) ++outcome.wall;
+        if (blocked && &lamp == &lamps[0] && !Blocked(room, start, at)) ++outcome.person;
+      }
+    }
+    return outcome;
+  };
+  const Outcome all = run(with_person, {});
+  std::printf("  %zu values wrong against its bits; %zu judged against the triangles: %zu wrong, %zu at a shadow's edge; %zu in the person's shadow, %zu behind the wall\n",
+              all.wrong, all.judged, all.wrong_truth, all.at_edges, all.person, all.wall);
+  CHECK(all.wrong == 0 && all.wrong_truth == 0 && all.at_edges * 20 < all.judged && all.person > 500 && all.wall > 1000);
+  const Outcome undrawn = run(with_person, {0, 1, 2, 3, 4, 5});
+  std::printf("  the first lamp's squares not drawn: %zu wrong, %zu of its shadow written\n", undrawn.wrong, undrawn.person);
+  CHECK(undrawn.wrong == 0 && undrawn.person == 0 && undrawn.wall > 1000);
+  const Outcome gone = run(room, {});
+  std::printf("  T5 the person missing from the rays: %s (%zu wrong)\n", gone.wrong_truth > 0 ? "caught" : "NOT CAUGHT", gone.wrong_truth);
+  CHECK(gone.wrong_truth > 500);
+}
+
 // The pass's GPU time: `lamps_everywhere` lamps that reach every pixel.
 void MeasurePass() {
   const Scene scene = MakeScene(3840, 2160);
@@ -1515,6 +1681,7 @@ int main(int argc, char** argv) {
   caught("no rule for turned-away surfaces", no_away > 0 && away_light > 1e-4);
   caught("a square not drawn counted as drawn", undrawn > 0);
 
+  TestHelper(repository, atlas);
   TestSquares(odd);
   TestTaking(odd, atlas);
   TestCasterShaders(argv[4]);
