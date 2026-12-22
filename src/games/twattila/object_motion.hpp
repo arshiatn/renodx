@@ -641,6 +641,7 @@ struct DeviceObjects {
     UINT last_page = soldier_motion::NO_SLOT;
     std::vector<soldier_motion::Draw> draws;  // of `frame`; let go at the present (ClearMotionTargets)
     uint64_t frame = UINT64_MAX;
+    std::thread::id thread;      // of `draws`
     uint64_t idle_presents = 0;  // since a soldiers' draw
     soldier_motion::MeshCopies mesh_copies;
     soldier_motion::FetchBuffers fetch;
@@ -986,6 +987,10 @@ inline uint32_t WrongKeptSlots(ID3D11DeviceContext* native) {
   }
   return wrong;
 }
+
+// The index and vertex buffers of the soldiers' draws that wait for their passes, a bit each by its address (OnMeshWritten).
+inline std::atomic<uint64_t> waiting_meshes = 0;
+inline uint64_t MeshBit(const void* buffer) { return uint64_t{1} << (std::hash<const void*>{}(buffer) % 64); }
 
 // The frame's soldiers for their passes. The caller holds the lock.
 inline soldier_motion::FrameDraws SoldierDraws() {
@@ -2298,6 +2303,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       // Of a host that has no present for them (ClearMotionTargets): last frame's soldiers drawn after its readers.
       LookUpSoldiers(native);
       soldiers.frame = frame;
+      soldiers.thread = std::this_thread::get_id();
       soldiers.last_page = soldier_motion::NO_SLOT;
       soldiers.draws.clear();
       soldiers.resolved_draws = 0;
@@ -2463,6 +2469,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (soldier_draw.page == soldier_motion::NO_SLOT) {
       SayFallback(Fallback::SOLDIER_MESH, "a soldiers' draw whose mesh or bones can not be read, its motion not known", result);
     }
+    waiting_meshes.fetch_or(MeshBit(soldier_draw.index_buffer.Get()) | MeshBit(soldier_draw.vertex_buffer.Get()), std::memory_order_relaxed);
     soldiers.draws.push_back(std::move(soldier_draw));
   }
   // A soldier's draw: its geometry shader (else the game's) and its first record; any other draw: the game's of both. Set before
@@ -3376,6 +3383,7 @@ inline void ClearMotionTargets() {
   }
   soldiers.draws.clear();
   soldiers.mesh_copies = {};
+  internal::waiting_meshes.store(0, std::memory_order_relaxed);
   soldiers.keys.clear();
   soldiers.moves.clear();
   if (!objects.motion_cleared && objects.motion_size[0] != 0) {
@@ -3599,9 +3607,51 @@ inline Targets Target(ID3D11DeviceContext* native, uint64_t frame) {
                              other.depth_uav);
     drawn.swap(resolved);
     soldiers.resolved_draws = soldiers.draws.size();
+    waiting_meshes.store(0, std::memory_order_relaxed);
   }
   return {.redrawn = objects.motion_srv, .drawn_motion = objects.drawn_motion_srv, .drawn_depth = objects.drawn_depth_srv};
 }
+
+namespace internal {
+
+// The game writes a buffer: the soldiers' draws of this frame that read it as their mesh get their passes first, while it holds
+// what they were drawn with [OURS: NVIDIA's applications own their meshes. None was written so in 353 traced frames; a dynamic
+// one's draws read copies]. On another thread than the draws' the passes' live check refuses what was changed.
+inline void OnMeshWritten(uint64_t resource) {
+  const auto* buffer = reinterpret_cast<const ID3D11Resource*>(resource);
+  if (buffer == nullptr || (waiting_meshes.load(std::memory_order_relaxed) & MeshBit(buffer)) == 0) return;
+  ComPtr<ID3D11DeviceContext> native;
+  uint64_t frame = 0;
+  {
+    const std::shared_lock lock(state.mutex);
+    const auto& soldiers = state.objects.soldiers;
+    if (!state.objects.device || soldiers.thread != std::this_thread::get_id()
+        || std::ranges::none_of(soldiers.draws | std::views::drop(soldiers.resolved_draws),
+                                [buffer](const auto& draw) { return draw.index_buffer.Get() == buffer || draw.vertex_buffer.Get() == buffer; })) {
+      return;
+    }
+    state.objects.device->GetImmediateContext(native.GetAddressOf());
+    frame = soldiers.frame;
+  }
+  Target(native.Get(), frame);
+}
+
+inline bool OnUpdateMesh(reshade::api::device*, const void*, reshade::api::resource resource, uint64_t, uint64_t) {
+  OnMeshWritten(resource.handle);
+  return false;
+}
+
+inline bool OnCopyMesh(reshade::api::command_list*, reshade::api::resource, reshade::api::resource destination) {
+  OnMeshWritten(destination.handle);
+  return false;
+}
+
+inline bool OnCopyMeshRegion(reshade::api::command_list*, reshade::api::resource, uint64_t, reshade::api::resource destination, uint64_t, uint64_t) {
+  OnMeshWritten(destination.handle);
+  return false;
+}
+
+}  // namespace internal
 
 // The surfaces drawn in `frame` (surface_export.hpp's targets; null: none).
 inline std::array<ComPtr<ID3D11ShaderResourceView>, surface_export::TARGETS> Surface(uint64_t frame) {
@@ -3677,6 +3727,11 @@ inline void Install(const Shaders& shaders, MakeView make_view) {
   if (shaders.soldiers) {
     reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitInputLayout);
     reshade::register_event<reshade::addon_event::init_device>(internal::OnInitDevice);
+    if (!shaders.soldiers->passes.pixels.empty()) {
+      reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateMesh);
+      reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyMesh);
+      reshade::register_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyMeshRegion);
+    }
   }
 }
 
@@ -3691,6 +3746,9 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::update_texture_region>(internal::OnUpdateTextureRegion);
   reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitInputLayout);
   reshade::unregister_event<reshade::addon_event::init_device>(internal::OnInitDevice);
+  reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateMesh);
+  reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyMesh);
+  reshade::unregister_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyMeshRegion);
   soldier_motion::UnhookMeshBuffers();
   renodx::utils::pipeline::UnregisterOnInitCallback(internal::OnInitPipeline);
   renodx::utils::pipeline::UnregisterOnDestroyCallback(internal::OnDestroyPipeline);

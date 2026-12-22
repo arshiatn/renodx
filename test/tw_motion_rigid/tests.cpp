@@ -3241,6 +3241,7 @@ static void TestSoldierNumbers() {
     int resized_before = -1;    // the frame whose first moving draw finds the targets of another size
     int off_after = -1;         // the frame after which the add-on's anti-aliasing is off for a present (anti_aliasing.hpp)
     bool no_pair = false;       // the soldiers' second pair of targets can not be made
+    bool mesh_written = false;  // the game writes the soldiers' mesh between their draws and the frame's reader
     uint32_t vendor = 0;  // another card's than this one
     bool wait_checked = false;  // presents after the first frames until NVIDIA's shaders are checked
     // T-PASSES: who reads the motion before the frame's end: the upscaler alone (Resolve, then Target), one in its middle too (the
@@ -3357,7 +3358,7 @@ static void TestSoldierNumbers() {
       const auto& vertex = vertices[at];
       four_bones_vertices[at] = {.place = vertex.place, .bones = vertex.bones, .weights = vertex.weights, .normal = vertex.normal, .uv = vertex.uv, .tangent = vertex.tangent, .last = {255, 128, 128, 255}};
     }
-    const auto mesh = MakeBuffer(sizeof(vertices), D3D11_BIND_VERTEX_BUFFER, vertices.data(), D3D11_USAGE_IMMUTABLE);
+    const auto mesh = MakeBuffer(sizeof(vertices), D3D11_BIND_VERTEX_BUFFER, vertices.data(), (arm.mesh_written ? D3D11_USAGE_DEFAULT : D3D11_USAGE_IMMUTABLE));
     const auto mesh_twin = MakeBuffer(sizeof(vertices), D3D11_BIND_VERTEX_BUFFER, vertices.data(), D3D11_USAGE_IMMUTABLE);
     const auto four_bones_mesh = MakeBuffer(sizeof(four_bones_vertices), D3D11_BIND_VERTEX_BUFFER, four_bones_vertices.data(), D3D11_USAGE_IMMUTABLE);
     const auto indices = MakeBuffer(sizeof(INDICES), D3D11_BIND_INDEX_BUFFER, INDICES.data(), D3D11_USAGE_IMMUTABLE);
@@ -3635,9 +3636,18 @@ static void TestSoldierNumbers() {
       }
       draw_soldiers(0, 2, 0, 0, true, true);
       draw_soldiers(0, 2, 0, 0, true, true);
+      if (arm.mesh_written) {
+        const auto* before = objects.drawn_motion.Get();
+        Raise<reshade::addon_event::update_buffer_region>(static_cast<reshade::api::device*>(&mock_device), static_cast<const void*>(vertices.data()),
+                                                          reshade::api::resource{reinterpret_cast<uint64_t>(mesh.Get())}, uint64_t{0}, uint64_t{sizeof(vertices)});
+        seen.resolves += (objects.drawn_motion.Get() != before ? 1u : 0u);
+        constexpr std::array<uint8_t, sizeof(vertices)> NOTHING = {};
+        context->UpdateSubresource(mesh.Get(), 0, nullptr, NOTHING.data(), 0, 0);
+      }
       if (arm.readers != Run::Readers::LATE) EndFrame();
       // The late ones: their frame's end is the present alone, but for the frame that is looked at.
       if (arm.readers != Run::Readers::LATE || last_frame) read(false, true);
+      if (arm.mesh_written) context->UpdateSubresource(mesh.Get(), 0, nullptr, vertices.data(), 0, 0);
       seen.pictures.clear();
       for (const auto& color : colors) seen.pictures.push_back(ReadTexture(color.Get(), 16));
       seen.pictures.push_back(ReadTexture(depth_texture.Get(), 4));
@@ -3870,19 +3880,21 @@ static void TestSoldierNumbers() {
     auto passes_by_nvidia = with_nvidia;
     passes_by_nvidia.passes = passes;
     const twattila::soldier_motion::GeometryNumbers passes_by_vertex = {.passes = passes};
+    const twattila::soldier_motion::GeometryNumbers passes_by_primitive = {.primitive_id = twattila::soldier_motion::PrimitiveId::EVERY_CARD, .passes = passes};
     constexpr float STEP = 1.f / 60.f;
     const Seen game = run({.name = "the game's own draws", .motion = false, .step = STEP});
     const Seen today_kept = run({.name = "today's", .step = STEP});
     const Seen today_gone = run({.name = "today's", .device_goes_after = 2, .step = STEP});
     constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
     for (Run arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
-                           Run{.name = "the upscaler alone reads, by SV_PrimitiveID", .soldiers = twattila::soldier_motion::GeometryNumbers{.primitive_id = twattila::soldier_motion::PrimitiveId::EVERY_CARD, .passes = passes}},
+                           Run{.name = "the upscaler alone reads, by SV_PrimitiveID", .soldiers = passes_by_primitive},
                            Run{.name = "the upscaler alone reads, behind NVIDIA's fast geometry shader", .soldiers = passes_by_nvidia, .wait_checked = true},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
                            Run{.name = "targets of another size in the 4th frame", .soldiers = passes_by_vertex, .resized_before = 3},
                            Run{.name = "anti-aliasing off after the 3rd frame, then on", .soldiers = passes_by_vertex, .off_after = 2},
+                           Run{.name = "their mesh written before the reader", .soldiers = passes_by_primitive, .mesh_written = true},
                            Run{.name = "no room for the second pair of targets", .soldiers = passes_by_vertex, .no_pair = true},
                            Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
       arm.step = STEP;
