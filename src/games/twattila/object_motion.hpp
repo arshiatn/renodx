@@ -1354,10 +1354,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       }
       if (!code.empty()) {
         dxbc::SignatureElement unused;
-        vertex_shader = {.index = soldier_motion::AddNumberShader(code, soldiers.shaders.get()),
-                         .four_bones = dxbc::FindSignatureElement(code, dxbc::Read(code), "ISGN", [](const dxbc::SignatureElement& element, uint32_t) {
-                           return element.name == "POSITION" && element.index == 6;  // the two bones' shaders end at 5
-                         }, &unused)};
+        vertex_shader = DeviceObjects::Soldiers::VertexShader{
+            .index = soldier_motion::AddNumberShader(code, soldiers.shaders.get()),
+            .four_bones = dxbc::FindSignatureElement(code, dxbc::Read(code), "ISGN", [](const dxbc::SignatureElement& element, uint32_t) {
+              return element.name == "POSITION" && element.index == 6;  // the two bones' shaders end at 5
+            }, &unused)};
       }
     }
     numbered = vertex_shader && soldiers.shaders->untrimmed[vertex_shader->index]->state.load(std::memory_order_relaxed) == soldier_motion::NumberShaders::State::READY;
@@ -2849,7 +2850,7 @@ inline void OnInitInputLayout(reshade::api::device* device, reshade::api::pipeli
       const UINT bytes = reshade::api::format_row_pitch(element.format, 1);
       const UINT offset = (element.offset == D3D11_APPEND_ALIGNED_ELEMENT ? (next_offset + std::min(bytes, 4u) - 1) & ~(std::min(bytes, 4u) - 1) : element.offset);
       next_offset = offset + bytes;
-      if (element.semantic == nullptr || std::string_view(element.semantic) != "POSITION" || element.semantic_index >= offsets.size()) continue;
+      if (element.semantic == nullptr || _stricmp(element.semantic, "POSITION") != 0 || element.semantic_index >= offsets.size()) continue;
       const auto format = (element.semantic_index == 0 ? reshade::api::format::r16g16b16a16_float : reshade::api::format::b8g8r8a8_unorm);
       if (element.format != format || element.instance_step_rate != 0) continue;
       offsets[element.semantic_index] = offset;
