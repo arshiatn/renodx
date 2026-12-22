@@ -1,9 +1,9 @@
-# The soldiers' last frame on the GPU (tests.cpp): the bars, or the price (-Part price, or -Quiet for numbers to keep).
+# The soldiers' last frame on the GPU (tests.cpp): the bars, or the price (-Part price; all: both; or -Quiet for numbers to keep).
 # Needs the recorded scenes (not in the repository): -Data, the folder with scene.bin and code2\places_*.bin.
 # The exe goes to tools\tw\testbin\tw_soldier_past (the maintainer's excluded folder). The GPU run holds a ticket of
-# tools/tw's GPU lock: shared (3 GB of video memory, 1.5 of RAM), with -Quiet an exclusive one. -Step build: the exe alone
+# tools/tw's GPU lock: shared (2 GB of video memory, 1.5 of RAM), with -Quiet an exclusive one. -Step build: the exe alone
 # (through the build queue), run: what is built. RENODX_TW_TEST_DEBUG=1: with D3D11's debug layer.
-param([ValidateSet('bars', 'price')][string]$Part = 'bars', [switch]$Quiet, [int]$Rounds = 20, [switch]$NoLock,
+param([ValidateSet('bars', 'price', 'all')][string]$Part = 'bars', [switch]$Quiet, [int]$Rounds = 20, [switch]$NoLock,
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$Data = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\r2397'))
 $ErrorActionPreference = 'Stop'
@@ -22,7 +22,7 @@ $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = if ($Quiet) { Enter-GpuLock -Script $PSCommandPath -Note 'tw_soldier_past price (GPU, alone)' -Kind exclusive }
-            else { Enter-GpuLock -Script $PSCommandPath -Note 'tw_soldier_past (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 1.5 }
+            else { Enter-GpuLock -Script $PSCommandPath -Note 'tw_soldier_past (GPU)' -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 1.5 }
 }
 try {
   $places = (Get-ChildItem (Join-Path $Data 'code2\places_*.bin') | ForEach-Object { $_.FullName }) -join ','

@@ -629,11 +629,14 @@ void FillPages(Machine* machine, uint32_t parity, uint32_t rows, float time) {
   std::vector<float> texels(size_t{PAGE_WIDTH} * PAGE_HEIGHT * 4);
   for (uint32_t slot = 0; slot < slots; ++slot) {
     for (uint32_t row = 0; row < PAGE_ROWS; ++row) {
-      const float phase = 2.4f * static_cast<float>((slot * PAGE_ROWS) + row);
+      // Every bone row its own pose, unlike any other's: a rider's is not his horse's.
+      std::minstd_rand phases((slot * PAGE_ROWS) + row + 1);
+      std::array<float, 12> phase = {};
+      for (float& value : phase) value = static_cast<float>(phases() % 6283u) * 0.001f;
       for (uint32_t texel = 0; texel < BONE_ROW; ++texel) {
         float* to = &texels[((size_t{row} * BONE_ROW) + texel) * 4];
         for (uint32_t c = 0; c < 4; ++c) {
-          to[c] = (c == texel % 3 ? 1.f : 0.f) + (0.2f * std::sin(phase + (0.5f * time) + (1.7f * static_cast<float>((texel % 3 * 4) + c))));
+          to[c] = (c == texel % 3 ? 1.f : 0.f) + (0.2f * std::sin(phase[(texel % 3 * 4) + c] + (0.5f * time)));
         }
       }
     }
@@ -906,7 +909,7 @@ Battle Larger(const Battle& battle, size_t count) {
 }
 
 enum Fault {
-  NO_FAULT, NO_PREDICTION, FURTHEST, SAME_MESH_ONLY, NEW_GOES_ON, NO_CLAIMS, PAUSE_FORGETS, HALT_KEEPS, OLD_STEP, SHORT_REACH, SECOND_PART_CLEARS, FAULTS
+  NO_FAULT, NO_PREDICTION, FURTHEST, SAME_MESH_ONLY, NEW_GOES_ON, NO_CLAIMS, PAUSE_FORGETS, HALT_KEEPS, OLD_STEP, SHORT_REACH, SECOND_PART_CLEARS, ANY_MESH_CLOSER, FAULTS
 };
 const std::array<std::pair<const char*, std::vector<Change>>, FAULTS> PLANTED = {{
     {"", {}},
@@ -920,6 +923,8 @@ const std::array<std::pair<const char*, std::vector<Change>>, FAULTS> PLANTED = 
     {"last frame's step", {{"SoldierVelocity(state) * soldier_time_step;", "SoldierVelocity(state) * 0.05f;"}}},
     {"a reach of 0.08 m", {{"const float reach = PLACEMENT_REACH * scale;", "const float reach = 0.08f * scale;"}}},
     {"earlier claims forgotten", {{"} else if (soldier_taken_by[record] != SOLDIER_NOBODY) {", "} else if (false) {"}, {"const uint taker = soldier_taken_by[asked - 1u];", "const uint taker = id;"}}},
+    // Not a fault: another form of step 3 for the printed rows.
+    {"any mesh within 0.25 m", {{"const float reach = PLACEMENT_REACH * scale;", "const float reach = (step == PAST_ANY ? 0.25f : PLACEMENT_REACH) * scale;"}}},
 }};
 
 struct Bars {
@@ -1085,7 +1090,18 @@ int PlayBars(const Battle& scene, const std::vector<Battle>& recorded) {
 
   // B-NEW's by place again with other soldiers new: its 2 % are 5 or 6 of them on the smallest battle.
   for (uint32_t seed = 1; seed <= 6; ++seed) {
-    bars.Print(tight, with(fresh, ", other new ones", [=](Case* to) { to->seed = seed; }));
+    const Case others = with(fresh, ", other new ones", [=](Case* to) { to->seed = seed; });
+    bars.Print(tight, others);
+    bars.Print(tight, others, ANY_MESH_CLOSER);
+  }
+  for (const float speed : {10.f, 6.f}) {
+    const Case both = with(charge, speed == 10.f ? ", every mesh new and 12 to 10 m/s" : ", every mesh new and 12 to 6 m/s", [=](Case* to) {
+      to->change = Case::ALL_PARTS;
+      to->speed_before = 12.f;
+      to->speed = speed;
+    });
+    bars.Print(tight, both);
+    bars.Print(tight, both, ANY_MESH_CLOSER);
   }
 
   // What the search by place can not do, told and not judged (the check's S2).
@@ -1118,14 +1134,15 @@ int RunTest(const std::string& scene_path, const std::string& places_paths, cons
     recorded.push_back(ReadPlaces(places_paths.substr(at, end - at)));
     at = end + 1;
   }
-  return PlayBars(scene, recorded);
+  const int failed = PlayBars(scene, recorded);
+  return (part == "all") ? (std::max)(failed, Price(scene, rounds)) : failed;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 5) {
-    std::printf("soldier_past.exe <twattila folder> <scene.bin> <places.bin,...> price|bars [rounds]\n");
+    std::printf("soldier_past.exe <twattila folder> <scene.bin> <places.bin,...> price|bars|all [rounds]\n");
     return 2;
   }
   shader_folder = argv[1];
