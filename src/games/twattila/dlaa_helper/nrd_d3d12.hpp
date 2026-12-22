@@ -463,7 +463,7 @@ class Nrd12 {
 
   // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
   // denoised texel each way: t0 / t2 this object's SH outputs, t1 `positions` (as `positions_view` says) and t3 `normals`,
-  // both readable now, u0 `written` (R16G16B16A16_FLOAT, a UAV now).
+  // both readable now, t4 this object's IN_VIEWZ, u0 `written` (R16G16B16A16_FLOAT, a UAV now). By the last Run's camera.
   void FinishSh(ID3D12GraphicsCommandList* list, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* normals,
                 ID3D12Resource* written, uint32_t width, uint32_t height, uint32_t scale) {
     const UINT table = TableStart();
@@ -472,12 +472,25 @@ class Nrd12 {
     device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 1));
     Shown(&own_[nrd::ResourceType::OUT_DIFF_SH1], table, 2, &barriers);
     device_->CreateShaderResourceView(normals, nullptr, Cpu(table + 3));
+    Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 4, &barriers);
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
-    const std::array<uint32_t, 5> resolve = {last_width_, last_height_, width, height, scale};
+    struct {  // rt_nrd_finish_sh.hlsl Resolve
+      std::array<float, 4> depth_row;
+      std::array<float, 3> camera;
+      uint32_t scale;
+      std::array<uint32_t, 2> grid;
+      std::array<uint32_t, 2> pixels;
+    } resolve = {.scale = scale, .grid = {last_width_, last_height_}, .pixels = {width, height}};
+    // World to view is a rotation and a translation (Run): the camera is the translation taken back through the rotation.
+    const std::array<float, 16>& view = last_world_to_view_;
+    resolve.depth_row = {view[2], view[6], view[10], view[14]};
+    for (size_t axis = 0; axis < resolve.camera.size(); ++axis) {
+      resolve.camera[axis] = -((view[axis * 4] * view[12]) + (view[(axis * 4) + 1] * view[13]) + (view[(axis * 4) + 2] * view[14]));
+    }
     const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
-    std::memcpy(constants_data_ + offset, resolve.data(), sizeof(resolve));
+    std::memcpy(constants_data_ + offset, &resolve, sizeof(resolve));
     list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());

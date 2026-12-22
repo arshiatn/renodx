@@ -364,6 +364,8 @@ int main(int argc, char** argv) {
         set("grid", &resolve[0], 8);
         set("pixels", &resolve[2], 8);
         set("scale", &resolve[4], 4);
+        set("depth_row", &view_projection[12], 16);
+        set("camera", &camera, sizeof(camera));
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -657,78 +659,120 @@ int main(int argc, char** argv) {
         const float cg = sum[2] * chroma;
         return std::array<float, 3>{std::max(y - cg + co, 0.f), std::max(y + cg, 0.f), std::max(y - cg - co, 0.f)};
       };
+      // NVIDIA's NRD_SG_ReJitter for the diffuse light (NRD.hlsli:1122): Burley's lobe at the pixel's normal over the one at its four
+      // neighbours' mean normal, at most twice either way; 1 where a neighbour lies 1 % of the depth off, more at a grazing view,
+      // or turned 90 degrees from the pixel's.
+      const auto surface = [&](int x, int y) {  // normal, view depth: 0 the sky, past the edge, no normal
+        std::pair<Vec3, float> out = {};
+        if (x < 0 || y < 0 || x >= static_cast<int>(WIDTH) || y >= static_cast<int>(HEIGHT)) return out;
+        const size_t at = (size_t{static_cast<uint32_t>(y)} * WIDTH) + static_cast<uint32_t>(x);
+        const std::array<float, 4>& lane = lane_normal[at];
+        const Vec3 normal = {lane[0], lane[1], lane[2]};
+        if (positions[at][3] > 0.f && Dot(normal, normal) > 0.5f) out = {Normalize(normal), view_z[at]};
+        return out;
+      };
+      const auto rejitter = [&](const std::array<float, 7>& sum, int x, int y, const Vec3& view) {
+        const auto [normal, depth] = surface(x, y);
+        const Vec3 light = Scale({sum[4], sum[5], sum[6]}, 1.f / std::sqrt(std::max((sum[4] * sum[4]) + (sum[5] * sum[5]) + (sum[6] * sum[6]), 1e-9f)));
+        const auto brdf = [&](const Vec3& at) {
+          const Vec3 sum_way = Add(light, view);
+          const Vec3 half = Scale(sum_way, 1.f / std::sqrt(std::max(Dot(sum_way, sum_way), 1e-9f)));
+          const float n_l = std::clamp(Dot(at, light), 0.f, 1.f);
+          const float n_v = std::abs(Dot(at, view));
+          const float v_h = std::abs(Dot(view, half));
+          const float f = (2.f * v_h * v_h) - 0.5f;  // roughness 1
+          return ((f * std::pow(1.f - n_v, 5.f)) + 1.f) * ((f * std::pow(1.f - n_l, 5.f)) + 1.f) * n_l / 3.14159265f;
+        };
+        Vec3 mean = {};
+        const float reach = 0.01f * depth / ((std::abs(Dot(normal, view)) * 0.95f) + 0.05f);
+        for (const auto& [step_x, step_y] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
+          const auto [other, other_depth] = surface(x + step_x, y + step_y);
+          if (std::abs(other_depth - depth) > reach || Dot(other, normal) < 0.01f) return 1.f;
+          mean = Add(mean, other);
+        }
+        mean = Scale(mean, 1.f / std::sqrt(std::max(Dot(mean, mean), 1e-9f)));
+        return std::clamp((brdf(normal) + 1e-6f) / (brdf(mean) + 1e-6f), 0.5f, 2.f);
+      };
       const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, const_cast<std::array<float, 4>*>(sh_front.signal.data()), 16);
       const ComPtr<ID3D12Resource> resolved_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       CHECK(execute());
-      for (const uint32_t scale : {1u, 2u}) {
+      for (const uint32_t scale : {1u, 2u, 4u}) {
         resolve = {WIDTH / scale, HEIGHT / scale, WIDTH, HEIGHT, scale};
-        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", lane_normal_texture.Get()}, {"written", resolved_texture.Get()}},
+        // The denoised texels' depth, as the front left it: their centre pixel's.
+        const auto texel_depth = [&](int u, int v) {
+          const size_t at = (((size_t{static_cast<uint32_t>(v)} * scale) + (scale / 2)) * WIDTH) + (static_cast<uint32_t>(u) * scale) + (scale / 2);
+          return (positions[at][3] > 0.f) ? view_z[at] : 1.0e7f;
+        };
+        std::vector<float> texels_z(WIDTH * HEIGHT);
+        for (uint32_t v = 0; v < HEIGHT / scale; ++v) {
+          for (uint32_t u = 0; u < WIDTH / scale; ++u) texels_z[(size_t{v} * WIDTH) + u] = texel_depth(static_cast<int>(u), static_cast<int>(v));
+        }
+        const ComPtr<ID3D12Resource> texels_z_texture = filled(DXGI_FORMAT_R32_FLOAT, texels_z.data(), 4);
+        CHECK(execute());
+        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
+                                     {"texel_view_z", texels_z_texture.Get()}, {"written", resolved_texture.Get()}},
                                 Signal::OCCLUSION, true, 0u, L"rt_nrd_finish_sh.hlsl");
         std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
         CHECK(done.ran && copy(resolved_texture.Get(), light.data(), 16, false));
-        // The window of light_bounce_apply.hlsli: the texels within 1.5 each way, by distance and depth, those on the pixel's
-        // plane alone while there are any (asked only where one of the window's four corners is off it, as there: a normal
-        // tilted along the grid keeps its corners and loses the texels between them).
-        const auto off_plane = [&](const std::array<float, 4>& there, const std::array<float, 4>& here, const Vec3& normal) {
-          const Vec3 to = {there[0] - here[0], there[1] - here[1], there[2] - here[2]};
-          return std::abs(Dot(to, normal)) > 0.35f * std::sqrt(Dot(to, to));
-        };
+        // NVIDIA's upsampling [NRD-Sample e63496f Composition.cs.hlsl:34-66]: linear between the four texels round the pixel, the
+        // nearest in depth alone where one of them lies 1 % of the depth off; then both steps of its resolve.
         uint32_t wrong = 0;
         uint32_t some = 0;
+        uint32_t alone = 0;
+        uint32_t moved = 0;
         for (uint32_t y = 0; y < HEIGHT; ++y) {
           for (uint32_t x = 0; x < WIDTH; ++x) {
             const size_t index = (size_t{y} * WIDTH) + x;
             const std::array<float, 4>& here = positions[index];
             std::array<float, 3> expected = {};
             if (here[3] > 0.f) {
-              const std::array<float, 4>& lane = lane_normal[index];
-              const bool none = lane[0] == 0.f && lane[1] == 0.f && lane[2] == 0.f;
-              const Vec3 normal = none ? Vec3{} : Normalize({lane[0], lane[1], lane[2]});
-              const float at_x = (static_cast<float>(x) - static_cast<float>(scale / 2)) / static_cast<float>(scale);
-              const float at_y = (static_cast<float>(y) - static_cast<float>(scale / 2)) / static_cast<float>(scale);
+              const float at_x = ((static_cast<float>(x) + 0.5f) / static_cast<float>(scale)) - 0.5f;
+              const float at_y = ((static_cast<float>(y) + 0.5f) / static_cast<float>(scale)) - 0.5f;
+              const float part_x = at_x - std::floor(at_x);
+              const float part_y = at_y - std::floor(at_y);
               std::array<float, 7> sum = {};
-              float weight = 0.f;
-              bool corners_on = true;
-              for (const float side_y : {std::ceil(at_y - 1.5f), std::floor(at_y + 1.5f)}) {
-                for (const float side_x : {std::ceil(at_x - 1.5f), std::floor(at_x + 1.5f)}) {
-                  const auto v = static_cast<size_t>(std::clamp(static_cast<int>(side_y), 0, static_cast<int>(HEIGHT / scale) - 1));
-                  const auto u = static_cast<size_t>(std::clamp(static_cast<int>(side_x), 0, static_cast<int>(WIDTH / scale) - 1));
-                  corners_on = corners_on && !off_plane(positions[(((v * scale) + (scale / 2)) * WIDTH) + (u * scale) + (scale / 2)], here, normal);
+              std::array<float, 7> nearest = {};
+              float nearest_off = 1e30f;
+              bool nearest_sky = false;
+              bool apart = false;
+              for (int corner = 0; corner < 4; ++corner) {
+                const int u = std::clamp(static_cast<int>(std::floor(at_x)) + (corner % 2), 0, static_cast<int>(WIDTH / scale) - 1);
+                const int v = std::clamp(static_cast<int>(std::floor(at_y)) + (corner / 2), 0, static_cast<int>(HEIGHT / scale) - 1);
+                const float share = ((corner % 2 != 0) ? part_x : 1.f - part_x) * ((corner / 2 != 0) ? part_y : 1.f - part_y);
+                const float off = std::abs(view_z[index] - texel_depth(u, v)) / view_z[index];
+                const size_t texel = (size_t{static_cast<uint32_t>(v)} * WIDTH) + static_cast<uint32_t>(u);
+                apart = apart || off >= 0.01f;
+                for (size_t part = 0; part < 7; ++part) {
+                  const float value = (part < 4) ? sh_front.signal[texel][part] : sh1[texel][part - 4];
+                  sum[part] += share * value;
+                  if (off < nearest_off) nearest[part] = value;
                 }
+                if (off < nearest_off) nearest_sky = texel_depth(u, v) >= 1.0e7f;
+                nearest_off = std::min(nearest_off, off);
               }
-              for (const bool plane : {true, false}) {
-                if (weight > 0.f) break;
-                if (plane && corners_on) continue;
-                for (int v = (scale == 1) ? static_cast<int>(y) : static_cast<int>(std::ceil(at_y - 1.5f)); v <= ((scale == 1) ? static_cast<int>(y) : static_cast<int>(std::floor(at_y + 1.5f))); ++v) {
-                  for (int u = (scale == 1) ? static_cast<int>(x) : static_cast<int>(std::ceil(at_x - 1.5f)); u <= ((scale == 1) ? static_cast<int>(x) : static_cast<int>(std::floor(at_x + 1.5f))); ++u) {
-                    if (u < 0 || v < 0 || u >= static_cast<int>(WIDTH / scale) || v >= static_cast<int>(HEIGHT / scale)) continue;
-                    const std::array<float, 4>& there = positions[(size_t{(v * scale) + (scale / 2)} * WIDTH) + (u * scale) + (scale / 2)];
-                    if (there[3] <= 0.f || (plane && scale > 1 && off_plane(there, here, normal))) continue;
-                    const float far_x = static_cast<float>(u) - at_x;
-                    const float far_y = static_cast<float>(v) - at_y;
-                    const float share = std::exp2(-0.25f * ((far_x * far_x) + (far_y * far_y))) * std::clamp(1.f - (std::abs(there[3] - here[3]) / (0.030001808f * here[3])), 0.f, 1.f);
-                    const size_t texel = (size_t{static_cast<uint32_t>(v)} * WIDTH) + u;
-                    for (size_t part = 0; part < 7; ++part) sum[part] += share * ((part < 4) ? sh_front.signal[texel][part] : sh1[texel][part - 4]);
-                    weight += share;
-                  }
+              if (!apart || !nearest_sky) {
+                const std::array<float, 7>& taken = (apart ? nearest : sum);
+                const std::array<float, 4>& lane = lane_normal[index];
+                expected = resolved(taken, lane);
+                if (lane[0] != 0.f || lane[1] != 0.f || lane[2] != 0.f) {
+                  const float step = rejitter(taken, static_cast<int>(x), static_cast<int>(y), Normalize(Add(camera, {-here[0], -here[1], -here[2]})));
+                  for (float& part : expected) part *= step;
+                  moved += (step != 1.f) ? 1u : 0u;
                 }
-              }
-              if (weight > 0.f) {
-                for (float& part : sum) part /= weight;
-                expected = resolved(sum, lane);
                 ++some;
+                alone += apart ? 1u : 0u;
               }
             }
             const float bright = std::max({expected[0], expected[1], expected[2], 0.1f});
-            bool ok = light[index][3] == here[3];
+            bool ok = light[index][3] == ((here[3] > 0.f) ? -here[3] : -0.0009765625f);  // below 0 everywhere: this form's mark
             for (size_t part = 0; part < 3; ++part) ok = ok && std::abs(light[index][part] - expected[part]) <= 5e-3f * bright;
             wrong += ok ? 0u : 1u;
           }
         }
-        // At a quarter the plane test's edge and the last of a weight fall either way with the card's rounding: 1 texel in
-        // 10000 may.
-        const uint32_t allowed = (scale == 1) ? 0u : (WIDTH * HEIGHT) / 10000u;
-        std::printf("%s SH_FINISH.scale%u: wrong at %u of %u texels (%u lit)\n", (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, some);
+        // The 1 % of depth falls either way with the card's rounding: 1 texel in 10000 may.
+        const uint32_t allowed = (WIDTH * HEIGHT) / 10000u;
+        std::printf("%s SH_FINISH.scale%u: wrong at %u of %u texels (%u lit, %u of them by the nearest texel alone, %u moved by the re-jittering)\n",
+                    (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, some, alone, moved);
         failures += (wrong <= allowed) ? 0 : 1;
       }
     }
