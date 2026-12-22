@@ -1180,6 +1180,7 @@ void PlayEveryFrame(Game* game, Style style) {
     // A scene of its own: what was placed stays 300 frames.
     game->Forget();
     game->every_caster = true;
+    game->Frame(false);
     captured += 3 * TRIANGLES;
     frames("every caster captured every frame", 6, true, [] {});
 #ifndef PLACES_BASE
@@ -1258,8 +1259,7 @@ void PlayLevels(Game* game, Style style) {
   frames("back and forth", 24, {}, [&](uint32_t frame) { show((frame / 6) % 2); });
   frames("both for 20 frames, then the next alone", 26, {}, [&](uint32_t frame) {
     show(0);
-    game->objects[levels[1]].drawn = true;
-    game->objects[levels[0]].drawn = frame < 20;
+    game->objects[levels[1]].drawn = frame < 20;
   });
   frames("three levels in six frames, and back", 12, {}, [&](uint32_t frame) { show(std::min(frame, 11 - frame) / 2); });
   show(0);
@@ -1269,13 +1269,13 @@ void PlayLevels(Game* game, Style style) {
     game->objects[house[0]].drawn = frame < 4;
     if (frame < 4) game->objects[house[0]].last.clear();
   });
-  frames("a cart rolls, from afar in its other level", 24, {}, [&](uint32_t frame) {
+  frames("a cart rolls, from afar in its other level", 24, {house[0]}, [&](uint32_t frame) {
     for (size_t level = 0; level < cart.size(); ++level) {
       game->Move(cart[level], {0.2f, 0.f, 0.f}, 0.02f);
       game->objects[cart[level]].drawn = level == (frame / 8) % 2;
     }
   });
-  frames("and is out of view", 6, {}, [&](uint32_t) {
+  frames("and is out of view", 6, {house[0]}, [&](uint32_t) {
     for (const size_t level : cart) game->objects[level].drawn = false;
   });
 }
@@ -1440,6 +1440,9 @@ int main(int argc, char** argv) {
     for (int warm = 0; warm < 40; ++warm) game.Frame(false);
     std::vector<int64_t> ticks;
     std::vector<int64_t> trace_ticks;
+#ifndef PLACES_BASE
+    core::internal::runtime.object_report = {};
+#endif
     for (int timed = 0; timed < 41; ++timed) {
       game.Frame(false);
       ticks.push_back(game.capture_ticks);
@@ -1447,6 +1450,9 @@ int main(int argc, char** argv) {
     }
     std::printf("H a still caster's draw, %s: %.0f ns, Trace %.1f us a frame (600 of 5 meshes, %u moving triangles in the last frame)\n", every ? "captured every frame" : "placed",
                 median(ticks) * 1e9 / 600.0, median(trace_ticks) * 1e6, test_scene.moving_triangles);
+#ifndef PLACES_BASE
+    CHECK(core::internal::runtime.object_report.moved == 0);
+#endif
 #ifdef PLACES_BASE
     break;
 #endif
