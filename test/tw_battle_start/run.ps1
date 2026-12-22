@@ -41,7 +41,7 @@ try {
     $words, $variable = $row -split '\|', 2
     $name, $value = "$variable" -split '=', 2
     if ($name) { Set-Item "Env:$name" $value }
-    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes 3 -NoLock } finally {
+    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes 3 -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
       if ($name) { Remove-Item "Env:$name" }
     }
     if ($LASTEXITCODE -ne 0) { $failed += $row }
