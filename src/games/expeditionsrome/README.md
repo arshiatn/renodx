@@ -1,5 +1,13 @@
 # RenoDX — Expeditions: Rome (UE4, DX11)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
+  Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, and Ray-Traced Shadow
+  Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m, Resolution Full and Path Tracing Bounces 1.
+
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy.
 
 **One add-on** (UE4 merge round, 2026-11-15): the former DLSS add-on (`renodx-expeditionsrome_dlss.addon64`: DLAA /

@@ -7,15 +7,20 @@
 # -Built: the add-on's compiled shaders (build\twpharaohdynasties.include\embed after a renodx-twpharaohdynasties.addon64
 # build). -OutDir: where the test exe is built and run (default build\tw_pharaoh_test_<arch>; ATN's antivirus-excluded test
 # folder, tools\tw\testbin, when given). Run as amd64 (the game's) and x86.
+# -TroySources, -TroyBuilt: Troy's sources (src\games\twtroy) and compiled shaders, for Troy's shaders of parts 14 and 17 (default: this
+# tree's and its build's; part 17 not run without that build).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -BuildOnly: the exe alone.
 # -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twpharaohdynasties_pack\cso', [string]$Built = '',
       [string]$Exe = 'C:\Program Files (x86)\Steam\steamapps\common\Total War PHARAOH DYNASTIES\Pharaoh.exe', [string]$OutDir = '',
+      [string]$TroySources = '', [string]$TroyBuilt = '',
       [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twpharaohdynasties.include\embed' }
+if ($TroySources -eq '') { $TroySources = Join-Path $repairRoot 'src\games\twtroy' }
+if ($TroyBuilt -eq '') { $TroyBuilt = Join-Path $repairRoot 'build\twtroy.include\embed' }
 $testRoot = Join-Path $repairRoot 'test\tw_pharaoh'
 $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $repairRoot "build\tw_pharaoh_test_$Architecture" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -27,6 +32,12 @@ $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I (Split-Path $Built) /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:pharaoh.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib
 if ($LASTEXITCODE -ne 0) { throw 'Pharaoh test compile failed' }
 if ($BuildOnly) { return }
+$list = @()
+if (Test-Path -LiteralPath $TroyBuilt) {
+  & python -I (Join-Path $testRoot 'made_shaders.py') (Join-Path $testBuild 'made_shaders.tsv') $GameShaders $Built $TroySources $TroyBuilt
+  if ($LASTEXITCODE -ne 0) { throw 'made_shaders.py failed' }
+  $list = @($TroyBuilt, (Join-Path $testBuild 'made_shaders.tsv'))
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -44,7 +55,7 @@ if ($Warp) {
 }
 try {
   # Also kept in last_run.txt (a failing run's lines survive a caller's pipeline).
-  & (Join-Path $testBuild 'pharaoh.exe') $GameShaders $Built $Exe | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+  & (Join-Path $testBuild 'pharaoh.exe') $GameShaders $Built $Exe @list | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'Pharaoh test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

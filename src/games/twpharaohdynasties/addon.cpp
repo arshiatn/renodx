@@ -2187,10 +2187,13 @@ constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_MASKS = {{{
 // of its diffuse map's alpha (t2.w at (TEXCOORD0.w, TEXCOORD1.w)), Troy's 74B2E609's test; its MSAA G-buffer 191C5CCD stays
 // out (no rays under the game's MSAA), and so does its z-prefill B39D02A5 (the same draw again).
 constexpr std::array<twattila::rt_scene::PixelMask, 1> VEGETATION_MASKS = {{{.pixel_shader = 0xEB0089B4, .slot = 2}}};
-constexpr std::array<twattila::rt_scene::SceneShader, 55> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     {.hash = 0x377DE0D5, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0xDCC840AF, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0xFAB7BA95, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
+    // The campaign's ground meshes that take no height map (geometry_41_global, its pixel shader 1E864815), up to 43 draws a frame in
+    // all 13 traces with it.
+    {.hash = 0x026CBC61, .capture_shader = __rt_capture_terrain_global, .terrain = true},
     {.hash = 0x1ACBD907, .capture_shader = __rt_capture_rigid_default, .rows_shader = __motion_record_rigid_rigidambientmapground_6a59,
      .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true, .pixel_masks = BUILDING_MASKS},
     {.hash = 0x6A599241, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidambientmapground_6a59,
@@ -2276,6 +2279,12 @@ constexpr std::array<twattila::rt_scene::SceneShader, 55> SCENE_SHADERS = {{
     // solid (buildings too: DC5FE525's alpha-tested shadow draws, PS 985F8494, aren't cut out), leaves and far cards cut out by their
     // shadow pixel shaders' masks (6CA31B12 t0, 31718466 t2). No sprite soldiers: none drawn in any trace.
     {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    // The campaign's ground in the shadow pass (in 12 to 13 of 13 traces), Troy's 0D70D820, 38232691 and 86308DEA: the tiles write the world
+    // at TEXCOORD0; the tiles with a mesh of their own (FAB7BA95's formula to the letter) and the meshes without a height map (026CBC61's)
+    // write SV_Position alone, so their main pass's capture version runs in their place.
+    {.hash = 0x0B28E4BC, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    {.hash = 0xBDC503B1, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
+    {.hash = 0x35D229C0, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
     {.hash = 0xDC5FE525, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     // The campaign's mountains and the dynamic standards (their outputs DC5FE525's).
     {.hash = 0x5DC7A874, .dynamic = true, .cascade_keep = __rt_outside_view_world},
