@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cfloat>
 #include <cmath>
@@ -83,18 +84,19 @@ static_assert(offsetof(EmptyPlace, path_piece) == 0x18);
 inline constexpr EmptyPlace EMPTY_PLACE = {};
 
 // The code the reasoning is about, as FNV-1a (64 bits): the sort behind the hook's bytes, its swap step, and what they
-// call, without the places the game code row writes (the square root's calls and the sort kernels' sites).
+// call, without the places the game code row writes: the sort kernels' sites, and the square root's calls with the 16
+// bytes on each side that the site generator keeps clear of hashed code.
 inline constexpr std::array<battle_step::CodeRange, 13> CODE_RANGES = {{
-    {.address = 0x7453c5, .length = 0x125, .hash = 0x2d5a150ea4d4b337},
-    {.address = 0x7454ef, .length = 0x43d, .hash = 0x4ea03d719fcd2190},
+    {.address = 0x7453c5, .length = 0x115, .hash = 0x9503004bbca4f65f},
+    {.address = 0x7454ff, .length = 0x42d, .hash = 0x6afc1a08e72e841f},
     {.address = 0x75a350, .length = 0x16, .hash = 0xa9d35c24e3b6f71a},
     {.address = 0x75a36c, .length = 0x3f, .hash = 0xb5324a1e1d587241},
-    {.address = 0x75a3b1, .length = 0x4b, .hash = 0xe307fcbb61b424bc},
-    {.address = 0x75a401, .length = 0x9d, .hash = 0xef0c7c53a6e04ece},
-    {.address = 0x75a4a4, .length = 0x4c, .hash = 0x7b80415c52ad561f},
-    {.address = 0x75a4f5, .length = 0x72, .hash = 0xd33ceeecd123c004},
-    {.address = MAN_POSITION, .length = 0x142, .hash = 0x01a3d20bd777ece6},
-    {.address = PLACE_POSITION, .length = 0xb9, .hash = 0x9e079af616749a89},
+    {.address = 0x75a3b1, .length = 0x3b, .hash = 0x7cc7866c46dc5b62},
+    {.address = 0x75a411, .length = 0x8d, .hash = 0x49c8b05d904920c1},
+    {.address = 0x75a4a4, .length = 0x3c, .hash = 0xd6055c924db6d557},
+    {.address = 0x75a505, .length = 0x62, .hash = 0x830c8ae7b0c83bfd},
+    {.address = 0x790c40, .length = 0x142, .hash = 0x01a3d20bd777ece6},
+    {.address = 0x7f3330, .length = 0xb9, .hash = 0x9e079af616749a89},
     {.address = 0x657ce0, .length = 0xa8, .hash = 0xec6daef61b3d464b},
     {.address = 0xd27fc0, .length = 0x17, .hash = 0xcf5af1fe6827d71c},
     {.address = 0x7e4bb0, .length = 0x8, .hash = 0xd1ce33f2d99459ad},
@@ -263,8 +265,9 @@ static Columns columns;
 // byte for byte. At a difference the game's pairs are taken, one line, and the game's function runs from then on.
 inline constexpr std::array<uint64_t, 3> CHECK_LINES = {1, 1000, 100000};
 struct State {
-  bool on = false;     // written once at init, before the site is
-  bool check = false;  // the same
+  std::atomic<bool> start_pending = false;  // the code check held at init and no game start has taken it yet
+  bool on = false;     // from the game's start on, written there on its main thread before any battle
+  bool check = false;  // written once at init
   // The sorting thread's.
   uint64_t checked = 0;
   uint64_t checked_men = 0;

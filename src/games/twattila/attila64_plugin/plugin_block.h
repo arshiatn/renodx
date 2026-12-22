@@ -127,6 +127,9 @@ enum Row : uint32_t {
   // drawing thread's two loops walk those alone (soldier_runs.hpp). Two entry hooks, restart-only; the same draws.
   // Needs ROW_LIST_WARM's hook, which makes the marks.
   ROW_SOLDIER_RUNS,
+  // Formation Sort: which man of a unit takes which place of its formation, the game's sort with the tries that its
+  // squared distances already refuse left out (formation_sort.hpp). One entry hook, restart-only; the same pairs.
+  ROW_FORMATION_SORT,
   ROW_COUNT
 };
 
@@ -459,7 +462,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
-                                                           L"LightId", L"SoldierId", L"SoldierRuns"};
+                                                           L"LightId", L"SoldierId", L"SoldierRuns",
+                                                           L"FormationSort"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
@@ -689,6 +693,13 @@ inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
 // until its in-game bar has passed. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_UNIT_COPY[] = L"UnitCopy";
 inline constexpr int UNIT_COPY_DEFAULT = 0;
+// Formation Sort for the next start, a whole number (ProfileInt): 0 keeps the game's own sort behind the formation sort
+// row's hook (the row is still checked, and in when its checks pass); 2 is the check mode (each sort runs the game's on
+// a copy too and compares; a test's, never a player's); any other number, or no key, runs ours. The add-on writes 0 or
+// 1.
+inline constexpr wchar_t INI_FORMATION_SORT[] = L"FormationSort";
+inline constexpr int FORMATION_SORT_DEFAULT = 1;
+inline constexpr int FORMATION_SORT_CHECK = 2;
 // A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init: how many of the first write
 // tasks the unit copy checks against the game's own copy (hooks.hpp CheckedCopy), 0..UNIT_COPY_CHECK_MAX; 0, or no
 // key, checks none.

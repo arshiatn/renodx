@@ -725,7 +725,8 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_LIGHT_ANIMATED_ENTRY] == reinterpret_cast<void*>(&LightAnimatedEntry)
                && REPLACEMENTS[LABEL_LIGHT_DEFINITION_ENTRY] == reinterpret_cast<void*>(&LightDefinitionEntry)
                && REPLACEMENTS[LABEL_SOLDIER_SUBMIT_ENTRY] == reinterpret_cast<void*>(&SoldierSubmitEntry)
-               && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry),
+               && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry)
+               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -2979,6 +2980,16 @@ int wmain(int argc, wchar_t** argv) {
            "dll: ContactPrefetch=0 keeps every row in, with its line; the other rows say nothing");
     Expect(value_key_case(L"contact_prefetch_value_2", INI_CONTACT_PREFETCH, L"2", false, false, false),
            "dll: ContactPrefetch=2 is on, as no key");
+    // FormationSort the same way, with the code check's line on this image where it is not 0.
+    for (const wchar_t* key_text : {static_cast<const wchar_t*>(nullptr), L"0", L"2"}) {
+      const bool off = key_text != nullptr && key_text[0] == L'0';
+      const bool in = value_key_case((off ? L"formation_sort_0" : ((key_text == nullptr) ? L"formation_sort_absent" : L"formation_sort_2")),
+                                     ((key_text == nullptr) ? nullptr : INI_FORMATION_SORT), key_text, false, false, false);
+      Expect(in && Logged(", formation sort on")
+                 && Logged("renodx_attila64: formation sort: FormationSort 0 in [Attila64Plugin.Values], the game's own sort runs") == off
+                 && Logged("renodx_attila64: formation sort: game code differs (") == !off,
+             "dll: FormationSort keeps its row in; 0 is said in one line and reads no code");
+    }
     set_ini_key_off(nullptr);
   }
 

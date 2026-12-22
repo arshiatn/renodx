@@ -7,7 +7,8 @@
 // sort, its swap step and its position and bearing functions run as they are in the game's file; only its heap is a
 // stand-in. Every byte of every pair is compared, and the men, places and units lie in memory that neither side may
 // write while it runs.
-// formation_sort_test.exe <the game's Linux executable> [rounds | -bench]; exit code = failures, 77 = did not run.
+// formation_sort_test.exe <the game's Linux executable> [rounds | -bench | dll <the plugin DLL> <variant>]; exit code =
+// failures, 77 = did not run.
 
 #include <windows.h>
 
@@ -517,6 +518,83 @@ int Bench() {
   return failures;
 }
 
+// The built DLL on the game's image, the sort called at its own address through the hook. on: no key; check:
+// FormationSort=2; key-0: FormationSort=0; foreign: a byte of the swap step changed between init and the game's start.
+// Whose sort ran shows in the game's list of candidates, which only the game's own function fills.
+int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
+  std::array<wchar_t, MAX_PATH> ini = {};
+  GetModuleFileNameW(nullptr, ini.data(), MAX_PATH);
+  std::wstring ini_path(ini.data());
+  ini_path = ini_path.substr(0, ini_path.rfind(L'\\')) + L"\\ReShade.ini";
+  DeleteFileW(ini_path.c_str());
+  if (variant == L"check" || variant == L"key-0") {
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FORMATION_SORT, ((variant == L"check") ? L"2" : L"0"), ini_path.c_str());
+  }
+  const EmptyCosts empty_costs;
+  struct Sorted {
+    std::vector<Pair> pairs;
+    bool by_game = false;
+    bool operator==(const Sorted& other) const { return std::memcmp(pairs.data(), other.pairs.data(), pairs.size() * sizeof(Pair)) == 0; }
+  };
+  const auto sort = [&](uint32_t seed, uint32_t passes, float limit) {
+    std::mt19937 random(seed);
+    const size_t men = 20 + (seed % 180);
+    MakeUnit(RandomShape(&random, men), &random);
+    Sorted sorted = {.pairs = List(men)};
+    auto* const list = reinterpret_cast<uint8_t*>(STATIC_LIST);
+    std::free(At<void*>(list, 0x10));
+    At<void*>(list, 0x10) = nullptr;
+    At<uint32_t>(list, 8) = 0;
+    game_sort(&empty_costs, sorted.pairs.data(), sorted.pairs.data() + men, nullptr, passes, limit);
+    sorted.by_game = At<uint32_t>(list, 8) != 0;
+    return sorted;
+  };
+  constexpr uint32_t SORTS = 1000;
+  std::vector<Sorted> game;
+  for (uint32_t seed = 0; seed < SORTS; ++seed) game.push_back(sort(seed, 0, FLT_MAX));
+  const Sorted game_light = sort(7, 1, 16.f);
+
+  WriteTweakObjects();
+  WriteLoaderGuards();
+  const Plugin plugin = LoadPlugin(dll_path);
+  if (plugin.init == nullptr) return failures + 1;
+  log_lines.clear();
+  const auto logged = [](std::string_view text) {
+    return std::ranges::count_if(log_lines, [text](const std::string& line) { return line.find(text) != std::string::npos; });
+  };
+  Expect(plugin.init(loader) == 0 && (plugin.block->rows_applied & RowBit(ROW_FORMATION_SORT)) != 0
+             && *reinterpret_cast<const uint8_t*>(game_sort) == 0xe9
+             && logged("formation sort: FormationSort 0 in [Attila64Plugin.Values]") == ((variant == L"key-0") ? 1 : 0)
+             && logged("formation sort: ") == ((variant == L"key-0") ? 1 : 0),
+         "DLL: init puts the hook in; the row says something only when it is off");
+  DeleteFileW(ini_path.c_str());
+  Expect(sort(3, 0, FLT_MAX) == game[3] && sort(3, 0, FLT_MAX).by_game, "DLL: before the game's start the sort is the game's");
+  auto* const swap_step = reinterpret_cast<uint8_t*>(uintptr_t{0x75a566});
+  if (variant == L"foreign") *swap_step ^= 1;
+  plugin.game_started(loader);
+  if (variant == L"foreign") *swap_step ^= 1;
+  const bool on = variant == L"on" || variant == L"check";
+  Expect(logged("formation sort: on") == (on ? 1 : 0) && logged("formation sort: on, each sort checked") == ((variant == L"check") ? 1 : 0)
+             && logged("formation sort: game code differs (0x75a505+0x62)") == ((variant == L"foreign") ? 1 : 0),
+         "DLL: the start's line");
+  bool same = true;
+  uint32_t by_game = 0;
+  for (uint32_t seed = 0; seed < SORTS; ++seed) {
+    const Sorted sorted = sort(seed, 0, FLT_MAX);
+    same = same && sorted == game[seed];
+    by_game += (sorted.by_game ? 1 : 0);
+  }
+  Expect(same && by_game == ((variant == L"on") ? 0 : SORTS), "DLL: every sort ends as the game's, by the one that is on");
+  Expect(sort(7, 1, 16.f) == game_light && sort(7, 1, 16.f).by_game, "DLL: the light form is the game's");
+  Expect(logged("formation sort check: 1000 sorts of ") == ((variant == L"check") ? 1 : 0) && logged("DIFFERENT") == 0,
+         "DLL: the check mode's lines");
+  for (const std::string& line : log_lines) {
+    if (line.find("formation sort") != std::string::npos) std::printf("  %s\n", line.c_str());
+  }
+  std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
+  return failures;
+}
+
 }  // namespace
 }  // namespace twattila::attila64_plugin::test
 
@@ -548,8 +626,8 @@ int wmain(int argc, wchar_t** argv) {
   At<uintptr_t>(reinterpret_cast<void*>(STATIC_LIST), 0) = 0x37cade0;
   std::mt19937 random(1222);
   MakeWorld(&random);
+  if (argc > 4 && std::wstring_view(argv[2]) == L"dll") return TestDll(argv[3], argv[4]);
   formation_sort::state.on = true;
-
   if (argc > 2 && std::wstring_view(argv[2]) == L"-bench") return Bench();
   const uint32_t rounds = (argc > 2) ? static_cast<uint32_t>(_wtoi(argv[2])) : 1000000;
   TestCode();

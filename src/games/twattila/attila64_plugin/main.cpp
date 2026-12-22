@@ -15,7 +15,8 @@
 // faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
 // blocks of the game's soldier pool (soldier_pool.hpp), of its scenery pool (rigid_pool.hpp), of its vegetation pool
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
-// game's scenery draw lists with a sort of its own (list_sort.hpp), and writes its own forms over the float-to-integer
+// game's scenery draw lists with a sort of its own (list_sort.hpp), sorts a unit's men to their places
+// (formation_sort.hpp), and writes its own forms over the float-to-integer
 // blocks PerfFix 7.7.1 placed (game_code.hpp, perffix_module.hpp). A failed check of its own ends the game with a line
 // in the loader's log and a small dump, never with a window (failed_check.hpp). The loader loads it from its plugins
 // folder, after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built
@@ -53,6 +54,7 @@
 #include "failed_check.hpp"
 #endif
 #include "fatigue_memo.hpp"
+#include "formation_sort.hpp"
 #include "game_code.hpp"
 #include "hooks.hpp"
 #include "list_sort.hpp"
@@ -123,7 +125,8 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
-    {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"}}};
+    {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"},
+    {"formation sort"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -2193,6 +2196,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     pack_rows::views.on = pack_rows::state.check && ini_int(pack_rows::INI_VIEWS, 0) == 1;
     pack_rows::state.start_pending.store(PackCodeRead(*api), std::memory_order_relaxed);
   }
+  // The formation sort row (formation_sort.hpp) runs only on the game's code as read: here once its hook is in, and
+  // again at the game's start. With its value key 0 nothing is read and its hook stays the game's function.
+  if ((block.rows_applied & RowBit(ROW_FORMATION_SORT)) != 0) {
+    if (const int sort_key = values_int(INI_FORMATION_SORT, FORMATION_SORT_DEFAULT); sort_key == 0) {
+      loader->log("renodx_attila64: formation sort: FormationSort 0 in [Attila64Plugin.Values], the game's own sort runs");
+    } else {
+      formation_sort::state.check = (sort_key == FORMATION_SORT_CHECK);
+      formation_sort::state.start_pending.store(formation_sort::CheckGameCode(*api), std::memory_order_relaxed);
+    }
+  }
   // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
   if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
     list_warm_prefetches = false;
@@ -2887,6 +2900,13 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_PARTICLE_SUM)) == 0
       && particle_ahead::CheckGameCode(*loader)) {
     particle_ahead::StartThread(*loader);
+  }
+  // The formation sort row by the same rule.
+  if (formation_sort::state.start_pending.exchange(false, std::memory_order_relaxed)
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_FORMATION_SORT)) == 0
+      && formation_sort::CheckGameCode(*loader)) {
+    formation_sort::state.on = true;
+    loader->log("renodx_attila64: formation sort: on%s", (formation_sort::state.check ? ", each sort checked" : ""));
   }
   // The unit copy row by the same rule, at the first start only (it takes init's result; a later start changes
   // nothing, so a copy a check has ended stays off): neither its own site nor the list warm row's, whose hook holds

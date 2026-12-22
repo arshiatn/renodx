@@ -130,6 +130,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(particle_ahead::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
@@ -153,6 +154,30 @@ int wmain(int argc, wchar_t** argv) {
     Expect(outside_ours, "sqrt sites: none lies in a contact range, a code range, a held range, a site's window, a "
                          "sound guard range or the grass draw's hashed code");
     std::printf("  sqrt sites: %zu calls, %zu tail jumps\n", SQRT_CALLS.size(), SQRT_TAIL_JUMPS.size());
+  }
+  // The formation sort row's facts (formation_sort.hpp), read from the game's file.
+  {
+    const uint32_t entry = SITES[LABEL_FORMATION_SORT_ENTRY].address;
+    constexpr uint32_t CALLER = 0x7102e3;
+    uint32_t callers = 0;
+    for (uint32_t address = 0x40a400; address + 5 <= 0x37832b0; ++address) {
+      callers += (((*at(address) == 0xe8 || *at(address) == 0xe9) && address + 5 + word_at(address + 1) == entry) ? 1 : 0);
+    }
+    Expect(callers == 1 && *at(CALLER) == 0xe8 && CALLER + 5 + word_at(CALLER + 1) == entry,
+           "formation sort, F1: one call in the whole code reaches the sort");
+    // Its caller: the full form's limit (movss xmm0, [rip + ..] at 0x7102ce) is the largest float; the two costs of an
+    // empty pair on its stack are 0 and the largest float; passes = 1 minus the form's flag (mov r8d, eax; xor r8d, 1).
+    Expect(word_at(0x7102ce + 8 + word_at(0x7102ce + 4)) == 0x7f7fffff && word_at(0x7100c3 + 7) == 0
+               && word_at(0x7100ce + 7) == 0x7f7fffff && *at(0x7102bc) == 0x41 && *at(0x7102bf) == 0x01,
+           "formation sort, F2: the full form comes without a limit and without a number of passes");
+    // The cost's two constants, and the switch that ties a man's offset to the place's row (mov cl, [rip + ..]).
+    Expect(word_at(0x75a401 + 8 + word_at(0x75a401 + 4)) == 0x3f800000 && word_at(0x75a439 + 8 + word_at(0x75a439 + 4)) == 0x3f000000
+               && 0x790c93 + 6 + word_at(0x790c93 + 2) == formation_sort::OFFSET_BY_ROW,
+           "formation sort, F3: 1 and 0.5 in the cost, the row switch's address");
+    // The bearing in a soldier's table and in the cost's call of it, and the table of directions in the position function.
+    Expect(word_at(0x37ce980 + (formation_sort::MAN_BEARING_SLOT * 8)) == 0x7e4bb0 && word_at(0x75a3ed + 2) == 0xb0
+               && word_at(0x790d43 + 5) == formation_sort::DIRECTIONS && word_at(0x790d56 + 5) == formation_sort::DIRECTIONS + 4,
+           "formation sort, F4: the bearing's slot and the direction table");
   }
   // The sound guard row's facts (sound_guard.hpp), read from the game's file.
   {
