@@ -1,0 +1,109 @@
+# R-2538 H1 (tests.cpp): Attila's three reflection blur shaders (twattila\shaders\reflections_blur_*) against the game's own
+# bytecode on the GPU at 3840 x 2160, full and half size, and the sky cube's copy (rt_environment_copy). Each is compiled from
+# this tree with the build's flags (CMakeLists.txt's fxc branch).
+#
+# Bars (the brief's H1, written before any data; never loosened), target R32G32B32A32_FLOAT:
+#  B1 no whole reflections bound (b10.y 0, or nothing bound at all): the game's bytes at every pixel.
+#  B2 b10.y 1: a pixel the rays traced = t47 x the factor the game's own shader gives there on a flat reflection of 1, within
+#     1/1024 relative (the first pass, X: t47 itself); a cut pixel (t47 0, 0, 0, 1) exactly 0; every other pixel (no mark;
+#     water while its own reflections are off) the game's bytes.
+#  B3 g_flags 4, 8 or 16: the game's bytes under the same flags; 2: as B2.
+#  B4 the cube's copy: R11G11B10F's every texel exactly (NaN 0), BC1 within the format's own decode tolerance (D3D11.3
+#     19.5.2), the texels past a smaller cube's side untouched.
+#  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size Y without its Fresnel; each Y's traced light
+#  without the factor; b10.y, g_flags, the mark and the water flag ignored (each shader); the copy with one face for all, and
+#  without its side test.
+#
+# -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
+# build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
+# -OutDir (so no build slot is held while the run waits for the GPU). The run holds a shared
+# ticket of the GPU lock. Never on WARP: the bar is the card's bytes.
+param([string]$OutDir = '', [string]$Fxc = 'D:\Dev\renodx\bin\fxc.exe', [string]$ClangCl = 'C:\Program Files\LLVM\bin\clang-cl.exe',
+      [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
+      [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$RunOnly)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_reflect_blur_test' }
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+
+if (-not $RunOnly) {
+function Build-Shader([string]$Name, [string]$Target, [string]$Text) {
+  $source = Join-Path $testBuild "$Name.hlsl"
+  [System.IO.File]::WriteAllText($source, $Text)
+  $arguments = @($source, '/T', $Target, '/I', $twattila, '/I', (Join-Path $twattila 'shaders'), '/D',
+                 "__SHADER_TARGET_MAJOR=$($Target[3])", '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3',
+                 '/Qstrip_reflect', '/E', 'main', '/Fo', (Join-Path $testBuild "$Name.cso"))
+  # fxc's warnings go to stderr, which Windows PowerShell would turn into errors here.
+  $ErrorActionPreference = 'Continue'
+  $log = & $Fxc @arguments 2>&1
+  $ErrorActionPreference = 'Stop'
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed: $Name`n$($log -join "`n")" }
+}
+# A planted fault: the text must be there exactly once.
+function Edit-Once([string]$Text, [string]$Old, [string]$New) {
+  if ($Text.Split([string[]]@($Old), 'None').Count -ne 2) { throw "Not there exactly once: $Old" }
+  $Text.Replace($Old, $New)
+}
+$read = { param($path) [System.IO.File]::ReadAllText($path).Replace("`r`n", "`n") }
+$traced = & $read (Join-Path $PSScriptRoot 'traced_here.hlsli')
+$blurInclude = & $read (Join-Path $twattila 'rt_reflection_blur.hlsli')
+$includeLine = '#include "../rt_reflection_blur.hlsli"'
+$inPass = @{
+  unwhole = @('rt_reflection_flags.y == 0u || ', '')
+  flags = @(' || (pass_flags & 28) != 0', '')
+  water = @(' && !RtWaterReflections()', ' && false')
+  mark = @('return RtTracedHere(render_pixel, 0.f);', 'return true;')
+}
+$blurs = [ordered]@{
+  x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{} }
+  y = @{ file = 'reflections_blur_y_0xEAF8F13B'; own = @{ factor = @('.rgb * (r3.yyy * r2.xyz)', '.rgb') } }
+  y_half = @{ file = 'reflections_blur_y_half_0x81D33CEF'
+              own = @{ fresnel = @('r0.x = r3.y * r0.x;', 'r0.x = r3.y;')
+                       factor = @('o0.xyz = r3.xzw * r0.xyz;', 'o0.xyz = rt_skipped ? r3.xzw : (r3.xzw * r0.xyz);') } }
+}
+foreach ($blur in $blurs.Keys) {
+  $text = & $read (Join-Path $twattila "shaders\$($blurs[$blur].file).ps_4_0.hlsl")
+  Build-Shader $blur 'ps_4_0' ($traced + $text)
+  Build-Shader "$blur.weight" 'ps_4_0' ($traced + (Edit-Once $text '{0.05f, 0.09f, 0.12f, 0.15f, 0.16f' '{0.05f, 0.09f, 0.12f, 0.1515f, 0.16f'))
+  foreach ($fault in $blurs[$blur].own.Keys) {
+    Build-Shader "$blur.$fault" 'ps_4_0' ($traced + (Edit-Once $text $blurs[$blur].own[$fault][0] $blurs[$blur].own[$fault][1]))
+  }
+  foreach ($fault in $inPass.Keys) {
+    $faulty = Edit-Once $blurInclude $inPass[$fault][0] $inPass[$fault][1]
+    Build-Shader "$blur.$fault" 'ps_4_0' ($traced + (Edit-Once $text $includeLine $faulty))
+  }
+}
+$copy = & $read (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl')
+Build-Shader 'copy' 'cs_5_0' $copy
+Build-Shader 'copy.face' 'cs_5_0' (Edit-Once $copy 'faces.Load(int4(id, 0))' 'faces.Load(int4(id.xy, 0, 0))')
+Build-Shader 'copy.side' 'cs_5_0' (Edit-Once $copy 'if (any(id.xy >= side)) return;' '')
+
+$ErrorActionPreference = 'Continue'
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $testBuild
+& $ClangCl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /W3 (Join-Path $PSScriptRoot 'tests.cpp') `
+    /Fe:reflect_blur.exe /link d3d11.lib d3dcompiler.lib
+if ($LASTEXITCODE -ne 0) { throw 'tw_reflect_blur compile failed' }
+}
+if ($CompileOnly) {
+  "Built $testBuild\reflect_blur.exe and its csos (-CompileOnly: not run)."
+  exit 0
+}
+$record = $null
+if (-not $NoLock) {
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_reflect_blur (GPU)' -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 3 -NeedRamGb 2
+}
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$env:RENODX_TW_TEST_WARP = $null
+try {
+  & (Join-Path $testBuild 'reflect_blur.exe') $GameShaders $testBuild | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+  $code = $LASTEXITCODE
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
+exit $code
