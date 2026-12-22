@@ -1010,7 +1010,7 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
 #endif
 
 // When the MUTANT_BRIDGE_PATHRADIANCE_* controls below fire (tests only). MUTANT_BRIDGE_PROBE_ONLY (R-1953 M1: the K job's
-// ref2_mut builds, R3 (b)): only on the probe's own paths (probe_running: the bridge in rt_pt_bridge_lab.cs_6_5.hlsl after
+// ref2_mut builds, R3 (b)): only on the probe's own paths (probe_running: the bridge in rt_pt_bridge_lab.hlsl after
 // its PathTraceTexel, ProbeTexel), never in a kernel without PATH_PROBE, so the radiance cache, the screen and light_kept
 // stay u9_0's and only the bridge's own call can change its stream. probe_running is declared here for it (its home is the
 // probe block below). Else (the bytes job's probe_mut builds, R3 (a)): always.
