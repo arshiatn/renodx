@@ -311,6 +311,13 @@ static void DrawSoldier(const Page& page, UINT instance) {
   context->VSSetConstantBuffers(0, 3, constants.data());
   ID3D11ShaderResourceView* bones = page.view.Get();
   context->VSSetShaderResources(0, 1, &bones);
+#ifndef BEFORE_RINGS
+  // The game's two calls as ReShade tells them (push_descriptors: object_motion's OnPushDescriptors).
+  using enum reshade::api::descriptor_type;
+  om::internal::OnPushDescriptors(&cmd_list, reshade::api::shader_stage::vertex, {}, 0,
+                                  {.binding = 0, .count = static_cast<uint32_t>(constants.size()), .type = constant_buffer});
+  om::internal::OnPushDescriptors(&cmd_list, reshade::api::shader_stage::vertex, {}, 0, {.binding = 0, .count = 1, .type = shader_resource_view});
+#endif
   // In-draw: the game's targets bound once a frame (BeginFrame), the motion targets left bound from draw to draw.
   if (!in_draw_mode) {
     ID3D11RenderTargetView* target = color_view.Get();
@@ -428,12 +435,13 @@ static std::vector<Motion> ReadMotion(const std::vector<std::pair<UINT, Pose>>& 
   std::vector<Motion> result(soldiers.size());
   const auto targets = om::Target(current_frame);
   if (!targets.redrawn) return result;
-  // Redrawn: R32G32_UINT (the motion's halves, the depth's bits); in-draw: R16G16_FLOAT motion, R32_FLOAT depth.
+  // Redrawn: R32G32_UINT (the motion's halves, the depth's bits); in-draw: R32G32_FLOAT motion (the default
+  // format, R-2396), R32_FLOAT depth.
   const std::vector<uint8_t> redrawn = ReadTarget(targets.redrawn.Get(), 8);
   std::vector<uint8_t> drawn_motion;
   std::vector<uint8_t> drawn_depth;
   if (targets.drawn_motion) {
-    drawn_motion = ReadTarget(targets.drawn_motion.Get(), 4);
+    drawn_motion = ReadTarget(targets.drawn_motion.Get(), 8);
     drawn_depth = ReadTarget(targets.drawn_depth.Get(), 4);
   }
   if (dump.is_open()) {
@@ -453,15 +461,18 @@ static std::vector<Motion> ReadMotion(const std::vector<std::pair<UINT, Pose>>& 
       for (int x = center_x - 1; x <= center_x + 1; ++x) {
         const size_t at = (static_cast<size_t>(y) * VIEW_WIDTH) + x;
         std::array<uint32_t, 2> texel = {};
+        float motion_x = 0.f;
+        float motion_y = 0.f;
         if (in_draw_mode) {
-          std::memcpy(&texel[0], &drawn_motion[at * 4], 4);
+          std::memcpy(&motion_x, &drawn_motion[at * 8], 4);
+          std::memcpy(&motion_y, &drawn_motion[(at * 8) + 4], 4);
           std::memcpy(&texel[1], &drawn_depth[at * 4], 4);
         } else {
           std::memcpy(texel.data(), &redrawn[at * 8], 8);
+          motion_x = HalfToFloat(texel[0] & 0xFFFFu);
+          motion_y = HalfToFloat(texel[0] >> 16);
         }
         motion.written = motion.written && texel[1] != 0u;
-        const float motion_x = HalfToFloat(texel[0] & 0xFFFFu);
-        const float motion_y = HalfToFloat(texel[0] >> 16);
         if (std::abs(motion_x) > std::abs(motion.x)) motion.x = motion_x;
         if (std::abs(motion_y) > std::abs(motion.y)) motion.y = motion_y;
       }

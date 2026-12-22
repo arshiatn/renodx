@@ -3,7 +3,8 @@
 # not in the repository). The exes in tools\tw\testbin\tw_motion_rigid (the maintainer's excluded folder): this tree's
 # header, and a copy of it for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; -NoLock:
-# the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old"). Below 7 GB of free RAM it stops.
+# the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
+# Below 3 GB of free RAM it stops (peak: 2.0 GB, WARP, 12-22).
 # -Step build: the exes alone (through the build queue), run: what is built. -Cost (ruling V34): only V27's cost arm, the part
 # "cost" in this exe (the in-draw motion in R32G32_FLOAT) and in half_motion's (R16G16_FLOAT): untimed numbers, not a gate;
 # for numbers to keep, run it in a quiet window (no agents).
@@ -15,15 +16,32 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $Controls = @(
   @{ Name = 'eight_rings'; Part = 'rings'; From = 'constexpr size_t MOTION_RINGS = 64;'; To = 'constexpr size_t MOTION_RINGS = 8;' },
-  @{ Name = 'no_camera'; Part = 'camera'; From = 'frame_history::KeepCamera(device, native, camera.Get(), &objects.cameras[frame & 1]);'; To = '' },
-  @{ Name = 'no_reread'; Part = 'word'; From = "note_camera(camera.Get());`n        if (!host_view(camera.Get(), &view)) return false;"; To = 'note_camera(camera.Get());' },
+  @{ Name = 'no_camera'; Part = 'camera'; From = 'frame_history::KeepCamera(device, native, camera, std::addressof(objects.cameras[frame & 1]));'; To = '' },
+  @{ Name = 'no_reread'; Part = 'word'; From = "note_camera(camera);`n        if (!host_view(camera, &view)) return false;"; To = 'note_camera(camera);' },
   @{ Name = 'half_motion'; Part = 'word'; From = 'drawn_motion_format = DXGI_FORMAT_R32G32_FLOAT;'; To = 'drawn_motion_format = DXGI_FORMAT_R16G16_FLOAT;' },
   @{ Name = 'redrawn_with_word'; Part = 'word'; From = 'if (!in_draw && has_word) {'; To = 'if (false) {' },
   @{ Name = 'replay_with_word'; Part = 'word'; From = '*draw_again = !has_word;'; To = '*draw_again = true;' },
   @{ Name = 'always_known'; Part = 'kinds'; From = '((has_word ? may_know : objects.previous_placements) ? 1u : 0u)'; To = '1u' },
   @{ Name = 'mixed_textures'; Part = 'kinds'; From = 'history_views = textures_now;'; To = '' },
   @{ Name = 'anchors_bound'; Part = 'kinds'; From = 'native->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(NO_CAPTURE.size()), NO_CAPTURE.data(), nullptr);'; To = '' },
-  @{ Name = 'views_kept'; Part = 'kinds'; From = "if (captures`n      || !std::ranges::equal("; To = 'if (!std::ranges::equal(' }
+  @{ Name = 'views_kept'; Part = 'kinds'; From = 'const bool set_views = captures || !std::ranges::equal('; To = 'const bool set_views = !std::ranges::equal(' },
+  @{ Name = 'push_missed'; Part = 'kept'; From = 'known.fetch_and(~slots, std::memory_order_relaxed);'; To = '' },
+  @{ Name = 'all_stages_missed'; Part = 'kept'; From = '(stages & reshade::api::shader_stage::vertex) == 0'; To = 'stages != reshade::api::shader_stage::vertex' },
+  @{ Name = 'uav_missed'; Part = 'kept'; From = "unordered_access_view) {`n    kept_views.store(0, std::memory_order_relaxed);"; To = 'unordered_access_view) {' },
+  @{ Name = 'targets_missed'; Part = 'kept'; From = 'kept_views.store(0, std::memory_order_relaxed);  // a target'; To = '// a target' },
+  @{ Name = 'unseen_known'; Part = 'kept'; From = '(set_views ? (known_views & ~view_slots) : (known_views | view_slots))'; To = '(known_views | view_slots)' },
+  @{ Name = 'page_missed'; Part = 'kept'; From = '(known_views & 1u) != 0 && objects.last_animation_map'; To = '(known_views & 1u) != 0' },
+  @{ Name = 'run_end_missed'; Part = 'kept'; From = '!bindings_kept.load(std::memory_order_relaxed) || state.objects.context != native'; To = 'state.objects.context != native' },
+  @{ Name = 'context_missed'; Part = 'kept'; From = '!bindings_kept.load(std::memory_order_relaxed) || state.objects.context != native'; To = '!bindings_kept.load(std::memory_order_relaxed)' },
+  @{ Name = 'present_missed'; Part = 'kept'; From = 'internal::ForgetKeptSlots();'; To = '' },
+  @{ Name = 'present_views_missed'; Part = 'kept'; From = "  kept_views.store(0, std::memory_order_relaxed);`n  kept_buffers.store("; To = '  kept_buffers.store(' },
+  @{ Name = 'many_missed'; Part = 'kept'; From = 'update.count >= 32u ? UINT32_MAX'; To = 'update.count >= 32u ? 0u' },
+  @{ Name = 'push_not_registered'; Part = 'kept'; From = 'reshade::register_event<reshade::addon_event::push_descriptors>(internal::OnPushDescriptors);'; To = '' },
+  @{ Name = 'effects_not_registered'; Part = 'kept'; From = 'reshade::register_event<reshade::addon_event::reshade_finish_effects>(internal::OnFinishEffects);'; To = '' },
+  @{ Name = 'camera_made_anew'; Part = 'kept'; From = 'std::addressof(objects.cameras[frame & 1])'; To = '&objects.cameras[frame & 1]' },
+  @{ Name = 'game_constants_lost'; Part = 'kept'; From = 'ID3D11Buffer* game_vs_constants = kept.vs_constants.Get();'; To = 'ID3D11Buffer* game_vs_constants = nullptr;' },
+  @{ Name = 'game_camera_lost'; Part = 'kept'; From = '(CameraOurs(objects, bound_vs_camera) ? kept.vs_camera.Get() : bound_vs_camera)'; To = '(CameraOurs(objects, bound_vs_camera) ? nullptr : bound_vs_camera)' },
+  @{ Name = 'game_views_lost'; Part = 'kept'; From = 'GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);'; To = 'GameBinding(bound_views[slot], kept.our_views[slot], ComPtr<ID3D11ShaderResourceView>());' }
 )
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -32,7 +50,7 @@ if ($Step -ne 'run') {
   $header = [IO.File]::ReadAllText((Join-Path $twattila 'object_motion.hpp')).Replace("`r`n", "`n")
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
   $includes = @('/I', $repairRoot, '/I', $twattila, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include")
-  $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib')
+  $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'advapi32.lib')
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:motion_rigid.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'motion rigid test compile failed' }
   foreach ($control in $Controls) {
@@ -46,7 +64,7 @@ if ($Step -ne 'run') {
 }
 if ($Step -eq 'build') { return }
 $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
-if ($free -lt 7168) { throw "only $free MB free RAM (7168 needed)" }
+if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'

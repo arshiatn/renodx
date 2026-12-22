@@ -578,6 +578,8 @@ struct RaceMap {
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended;
   ComPtr<ID3D11ComputeShader> bend_short;
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_short;
+  // The PCSS soft form's reach probe (test/tw_sss_pcss/sss_soft_reach.cs_5_0.hlsl: SoftReach's mask from the pass's taps).
+  ComPtr<ID3D11ComputeShader> soft_reach;
   UINT width = 0;
   UINT height = 0;
   ComPtr<ID3D11Buffer> count;
@@ -601,7 +603,7 @@ static bool LoadRaceMap(const fs::path& folder) {
     const auto code = ReadFile(folder / (std::string(name) + ".race_map.cso"));
     return !code.empty() && SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, made->GetAddressOf()));
   };
-  race_map.loaded = shader("sss_bend", &race_map.bend);
+  race_map.loaded = shader("sss_bend", &race_map.bend) && (!sss::SOFT_READS_SUN || shader("sss_soft_reach", &race_map.soft_reach));
   for (size_t index = 0; race_map.loaded && index < 4; ++index) race_map.loaded = shader(sss::internal::EXTENDED_NAMES[index], &race_map.bend_extended[index]);
 #if __has_include(<embed/sss_bend_short.h>)
   race_map.loaded = race_map.loaded && shader("sss_bend_short", &race_map.bend_short);
@@ -680,13 +682,23 @@ static bool BindRaceMap(UINT width, UINT height) {
 static RaceResult ReadRaceMap() {
   constexpr std::array<ID3D11UnorderedAccessView*, 3> NONE = {};
   context->CSSetUnorderedAccessViews(4, 3, NONE.data(), nullptr);
+  // Not Read: its bytes and this copy of them would stand side by side (1.6 GB a half at 4K).
   const auto read = [](ID3D11Buffer* buffer, auto* out) {
     D3D11_BUFFER_DESC desc = {};
     buffer->GetDesc(&desc);
-    const Copy like = {.kind = "buffer", .subresources = {{.width = desc.ByteWidth, .row_bytes = desc.ByteWidth}}};
-    const auto data = Read(buffer, like);
-    out->resize(data[0].size() / sizeof((*out)[0]));
-    std::memcpy(out->data(), data[0].data(), data[0].size());
+    desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    if (const HRESULT result = device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()); FAILED(result)) {
+      GpuStop(std::format("race map: the staging CreateBuffer ({} bytes)", desc.ByteWidth), result);
+    }
+    context->CopyResource(staging.Get(), buffer);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (const HRESULT result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(result)) {
+      GpuStop("race map: Map of its staging buffer", result);
+    }
+    out->resize(desc.ByteWidth / sizeof((*out)[0]));
+    std::memcpy(out->data(), mapped.pData, desc.ByteWidth);
+    context->Unmap(staging.Get(), 0);
   };
   RaceResult result;
   read(race_map.count.Get(), &result.count);
@@ -1092,6 +1104,8 @@ static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D1
 static json settings_override;
 // --chain 2 (3.5, S10): 1 while the second run of a chain replays (its host inputs alone set again, the frame one on).
 static int chain_run = 0;
+// The self test's CONTROL (pcss2 N2): the PCSS soft pass with its camera (b0: 0) or its sun (b1: 1) left unbound; -1: both bound.
+static int soft_unbound_slot = -1;
 
 // An event's --settings / --case values; null: none.
 static const json* CaseOf(const std::string& event_name) {
@@ -1133,8 +1147,11 @@ struct Replayed {
   bool raced = false;
   bool injected = false;      // sss.soft from the dump's occlusion (and penumbra)
   // > 0: sss.soft read a penumbra this replay made (made in the event, not in the dump: nothing to inject), its soft
-  // radius in pixels: SoftReach's pixels are not judged by bytes.
+  // radius in pixels: SoftReach's pixels are not judged by bytes. The camera and sun it read (the PCSS form's reach probe).
   float soft_reach_radius = 0.f;
+  ComPtr<ID3D11Buffer> soft_camera;
+  ComPtr<ID3D11Buffer> soft_lighting;
+  bool soft_read_sun = false;  // the smoothing pass was the PCSS soft form (the camera at b0, the sun at b1)
   std::vector<std::string> mismatches;  // constant bytes
   // Draw-hosted events: a mock call threw (the device's state unknown: the frame's later events not judged); their own
   // passes' names as run and as their branch expects them; their callbacks' CPU state; outputs compared with a host
@@ -1362,17 +1379,23 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
       out.outputs[index].second = kept->Add(snapshot);
     }
     // As screen_space_shadows.hpp Compute binds it: t3 sss_setup's parameters (the depth at infinity; 12-04 GPU run: left
-    // out here, 10003 soft pixels apart at 4K).
+    // out here, 10003 soft pixels apart at 4K); the PCSS form (SOFT_READS_SUN) also the camera at b0 and the sun at b1.
     const auto& smooth = soft ? objects.soft : objects.blur;
+    const bool reads_sun = soft && sss::SOFT_READS_SUN;
+    out.soft_read_sun = reads_sun;
     sss::internal::ComputeState::Bind(context.Get(), smooth.Get(),
                                       {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr,
                                        objects.parameters_srv.Get()},
-                                      {objects.soft_uav.Get()}, {nullptr, nullptr, objects.settings.Get(), nullptr, objects.extended_settings.Get()});
+                                      {objects.soft_uav.Get()},
+                                      {(reads_sun && soft_unbound_slot != 0) ? camera : nullptr, (reads_sun && soft_unbound_slot != 1) ? lighting : nullptr,
+                                       objects.settings.Get(), nullptr, objects.extended_settings.Get()});
     context->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
     sss::internal::ComputeState::Bind(context.Get(), nullptr, {}, {}, {});
     out.injected = true;
     if (soft && !penumbra_injected) {
       out.soft_reach_radius = objects.uploaded_extended.soft_radius;
+      out.soft_camera = camera;
+      out.soft_lighting = lighting;
     }
   }
   out.replayed = true;
@@ -2283,6 +2306,18 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   own.records[last].resize(light_settings.light_draws);
   std::memcpy(own.records[last].data(), draws_bytes.data(), own.records[last].size() * 16);
   own.bytes[last] = static_cast<UINT>(Value(event, "sss.lights_last_bytes"));
+  // Last frame's copy at the dump's size (512 KB before R-1678): the fill below needs the same.
+  if (const Copy* copy = Find(frame, event, "before", "sss.lights_instances"); copy != nullptr) {
+    own.instances[last].Reset();
+    own.instances_srv[last].Reset();
+    if (const auto made = Make(*copy); made) made.As(&own.instances[last]);
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+                                                  .BufferEx = {.NumElements = copy->desc["ByteWidth"].get<UINT>() / 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+    if (!own.instances[last]
+        || FAILED(device->CreateShaderResourceView(own.instances[last].Get(), &view, own.instances_srv[last].GetAddressOf()))) {
+      return {.why = "sss.lights_instances was not made"};
+    }
+  }
   // R-817 L1's light_cull reads earlier frames' CPU state a new process (--only) lacks: whether last frame's copy holds
   // every light draw's instances and the sun draw's MSAA (sss.compute's). A dump without the first: false (L1 off).
   own.complete[last] = Value(event, "sss.lights_last_complete") != 0.0;
@@ -2380,14 +2415,19 @@ static Replayed Replay(const Frame& frame, const json& event, Kept* kept, bool w
   return out;
 }
 
-// sss.soft's pixels that read a penumbra race pixel, for a replay whose soft read its own penumbra (soft_reach_radius):
-// sss_soft.cs_5_0.hlsl reads the penumbra at the pixel and at its 16 search taps (two rings of 8: the soft radius and half
-// of it, clamped to the frame), its occlusion the dump's (injected). Bend's penumbra race pixels (two writers of one
-// dispatch, R-621: double-written pixels until AB's one writer a pixel lands) hold either writer's value, so there alone
-// a soft value may differ run to run; every other pixel stays byte for byte. The mask is exact (the shader's own taps),
-// not a tolerance: once R-621 lands the race set is empty and so is this. As a RaceResult whose marked pixels count as
-// overflowed (Raced: skipped by Compare and PrintDifferences); none without a race map (every byte then judged).
-static RaceResult SoftReach(const RaceResult& race, const Copy& soft, float radius) {
+// sss.soft's pixels that read a penumbra race pixel, for a replay whose soft read its own penumbra (soft_reach_radius),
+// its occlusion the dump's (injected). Bend's penumbra race pixels (two writers of one dispatch, R-621: double-written
+// pixels until AB's one writer a pixel lands) hold either writer's value, so there alone a soft value may differ run to
+// run; every other pixel stays byte for byte. The mask is exact (the shader's own taps), not a tolerance: once R-621 lands
+// the race set is empty and so is this. As a RaceResult whose marked pixels count as overflowed (Raced: skipped by
+// Compare and PrintDifferences); none without a race map (every byte then judged).
+// The PCSS form (SOFT_READS_SUN, sss_soft_pcss.cs_5_0.hlsl): its 36 search taps lie in the light's view on the receiver's
+// plane (sss_soft.hlsli), so the race map's reach probe (sss_soft_reach: the shipped pass reading a mark beside each
+// penumbra read) runs the pass's own steps on the replay's inputs (the module's views, constants and the camera and sun
+// the replay bound) with the race pixels marked, and marks each pixel whose taps read one. The form before (an add-on
+// without that embed): it reads the penumbra at the pixel and at its 16 search taps (two rings of 8: the soft radius and
+// half of it, clamped to the frame), here on the CPU.
+static RaceResult SoftReach(const RaceResult& race, const Copy& soft, const Replayed& replayed) {
   RaceResult reach;
   const int width = static_cast<int>(soft.subresources.empty() ? 0 : soft.subresources[0].width);
   const int height = static_cast<int>(soft.subresources.empty() ? 0 : soft.subresources[0].height);
@@ -2408,14 +2448,68 @@ static RaceResult SoftReach(const RaceResult& race, const Copy& soft, float radi
     }
     raced[pixel] = apart;
   }
+  reach.count.assign(race.count.size(), 0);
+  if constexpr (sss::SOFT_READS_SUN) {
+    auto& objects = sss::internal::runtime.objects;
+    // The marks (bit 1: the penumbra there may be either writer's) at t5, the found bits at u1.
+    std::vector<uint32_t> marks(raced.size());
+    for (size_t pixel = 0; pixel < raced.size(); ++pixel) marks[pixel] = raced[pixel] ? 1u : 0u;
+    const auto texture = [&](UINT bind, D3D11_USAGE usage, UINT cpu, const void* data, ComPtr<ID3D11Texture2D>* made) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = static_cast<UINT>(width), .Height = static_cast<UINT>(height), .MipLevels = 1, .ArraySize = 1,
+                                         .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1}, .Usage = usage, .BindFlags = bind, .CPUAccessFlags = cpu};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data, .SysMemPitch = static_cast<UINT>(width) * 4};
+      if (const HRESULT result = device->CreateTexture2D(&desc, (data != nullptr) ? &initial : nullptr, made->GetAddressOf()); FAILED(result)) {
+        GpuStop("SoftReach: CreateTexture2D", result);
+      }
+    };
+    ComPtr<ID3D11Texture2D> marked;
+    ComPtr<ID3D11Texture2D> found;
+    ComPtr<ID3D11Texture2D> staging;
+    texture(D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, marks.data(), &marked);
+    texture(D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT, 0, nullptr, &found);
+    texture(0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, nullptr, &staging);
+    ComPtr<ID3D11ShaderResourceView> marked_view;
+    ComPtr<ID3D11UnorderedAccessView> found_view;
+    if (const HRESULT result = device->CreateShaderResourceView(marked.Get(), nullptr, marked_view.GetAddressOf()); FAILED(result)) {
+      GpuStop("SoftReach: CreateShaderResourceView", result);
+    }
+    if (const HRESULT result = device->CreateUnorderedAccessView(found.Get(), nullptr, found_view.GetAddressOf()); FAILED(result)) {
+      GpuStop("SoftReach: CreateUnorderedAccessView", result);
+    }
+    // A texture made without data holds undefined values; the probe writes only the rendered part (pcss2 N3).
+    constexpr std::array<UINT, 4> ZERO = {};
+    context->ClearUnorderedAccessViewUint(found_view.Get(), ZERO.data());
+    sss::internal::ComputeState::Bind(context.Get(), race_map.soft_reach.Get(),
+                                      {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra_srv.Get(), objects.parameters_srv.Get(),
+                                       nullptr, marked_view.Get()},
+                                      {nullptr, found_view.Get()},
+                                      {replayed.soft_camera.Get(), replayed.soft_lighting.Get(), objects.settings.Get(), nullptr,
+                                       objects.extended_settings.Get()});
+    context->Dispatch((static_cast<UINT>(width) + 7) / 8, (static_cast<UINT>(height) + 7) / 8, 1);
+    sss::internal::ComputeState::Bind(context.Get(), nullptr, {}, {}, {});
+    context->CopyResource(staging.Get(), found.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (const HRESULT result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(result)) {
+      GpuStop("SoftReach: Map", result);
+    }
+    for (int y = 0; y < height; ++y) {
+      const auto* row = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch));
+      for (int x = 0; x < width; ++x) {
+        if (row[x] != 0) {
+          reach.count[(static_cast<size_t>(y) * width) + x] = RACE_SLOTS + 1;
+        }
+      }
+    }
+    context->Unmap(staging.Get(), 0);
+    return reach;
+  }
   // HLSL round() rounds half to even (round_ne): std::nearbyint in the default rounding mode.
   std::array<std::array<int, 2>, 17> taps = {};  // [0] the pixel itself
   for (int search = 0; search < 16; ++search) {
     const float angle = (static_cast<float>(search) * (6.28318530f / 8.f)) + ((search >= 8) ? 0.39269908f : 0.f);
-    const float distance = radius * ((search >= 8) ? 0.5f : 1.f);
+    const float distance = replayed.soft_reach_radius * ((search >= 8) ? 0.5f : 1.f);
     taps[search + 1] = {static_cast<int>(std::nearbyint(std::cos(angle) * distance)), static_cast<int>(std::nearbyint(std::sin(angle) * distance))};
   }
-  reach.count.assign(race.count.size(), 0);
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
       for (const auto& [dx, dy] : taps) {
@@ -2465,7 +2559,7 @@ static bool Check(const std::string& label, const Frame& frame, const json& even
     }
     const auto got = Read(resource, *expected);
     const bool reached = name == "sss.soft" && replayed.soft_reach_radius > 0.f && race != nullptr;
-    const RaceResult reach = reached ? SoftReach(*race, *expected, replayed.soft_reach_radius) : RaceResult();
+    const RaceResult reach = reached ? SoftReach(*race, *expected, replayed) : RaceResult();
     if (reached) {
       const auto compared = Compare(got, *expected, &reach);
       const size_t masked = static_cast<size_t>(std::ranges::count(reach.count, RACE_SLOTS + 1));
@@ -2594,7 +2688,7 @@ static std::vector<std::string> ReplayAgain(const std::string& label, const Fram
     // Read in the dump's packing: a first snapshot that is short differs.
     const auto got = Read(resource, *Find(frame, event, "after", name));
     const bool reached = name == "sss.soft" && again.soft_reach_radius > 0.f;
-    const RaceResult reach = reached ? SoftReach(race, found->second, again.soft_reach_radius) : RaceResult();
+    const RaceResult reach = reached ? SoftReach(race, found->second, again) : RaceResult();
     const RaceResult* skipped = ((name == "sss.occlusion" || name == "sss.penumbra" || name == "sss.tint") ? &race : (reached ? &reach : nullptr));
     const auto compared = Compare(got, found->second, skipped);
     std::printf("  %s second real-build replay %s%s: %s", label.c_str(), name.c_str(),
@@ -3595,6 +3689,7 @@ static bool SelfTest(const fs::path& folder) {
     }
     return result;
   };
+  size_t soft_unbound_controls = 0;  // frames that ran the soft pass's unbound CONTROL (pcss2 N2)
   for (const auto& path : frames) {
     Frame frame;
     CHECK(LoadFrame(path, &frame));
@@ -3646,7 +3741,17 @@ static bool SelfTest(const fs::path& folder) {
     // The replay against its own outputs (the --against path, its race maps the same): equal.
     all = Exact(frame, {}, path / "replay_out") && all;
     // --only equivalence (M3, SHOULD 1): each event alone in a new process of this exe (no module state but its own
-    // set-up's) against all of them together (their outputs, byte for byte, and its verdict).
+    // set-up's) against all of them together (their outputs, byte for byte, and its verdict). This process's frame and
+    // race map let go meanwhile (each run loads its own: 4K's two side by side were 24 GB), the frame then loaded again.
+    frame = {};
+    race_map.count.Reset();
+    race_map.count_uav.Reset();
+    race_map.tuples = {};
+    race_map.tuples_uavs = {};
+    race_map.width = 0;
+    race_map.height = 0;
+    context->ClearState();
+    context->Flush();
     for (const auto& name : expected_names) {
       std::vector<std::string> alone_arguments = {"--exact", path.string(), "--only", name, "--against", (path / "replay_out").string()};
       if (race_map.loaded) {
@@ -3660,6 +3765,7 @@ static bool SelfTest(const fs::path& folder) {
         CHECK(!"--only alone differs from all together");
       }
     }
+    CHECK(LoadFrame(path, &frame));
 
     // The draw events' controls (5.3, each must DIFFER or fire), the event's verdict line FAIL with the one rule each
     // breaks (MUST 3): the second replay against a first with one byte of ao.raw flipped; ao.raw's dumped after with one
@@ -3915,7 +4021,7 @@ static bool SelfTest(const fs::path& folder) {
       // not hide a pixel outside it).
       std::vector<std::string> expected = {"sss.occlusion"};
       if (const auto soft = first.find("sss.soft"); soft != first.end() && !soft->second.subresources.empty()) {
-        const RaceResult reach = (replayed.soft_reach_radius > 0.f) ? SoftReach(race, soft->second, replayed.soft_reach_radius) : RaceResult();
+        const RaceResult reach = (replayed.soft_reach_radius > 0.f) ? SoftReach(race, soft->second, replayed) : RaceResult();
         size_t soft_byte = 0;
         while (soft_byte < reach.count.size() && reach.Raced(soft_byte)) ++soft_byte;
         if (soft_byte < soft->second.subresources[0].data.size()) {
@@ -3927,9 +4033,32 @@ static bool SelfTest(const fs::path& folder) {
         occlusion->second.subresources[0].data[byte] ^= 1;
         CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == expected);
       }
+      // pcss2 N2: the PCSS soft pass replayed with its camera (b0) or its sun (b1) unbound must differ on sss.soft from the
+      // dump's (outside SoftReach's mask where it read its own penumbra): the pass reads both. A frame whose smoothing is
+      // Softness's blur (no sun disk) reads neither: not run there; some frame must run it.
+      if (const Copy* soft_after = Find(frame, sss_event, "after", "sss.soft"); sss::SOFT_READS_SUN && soft_after != nullptr && !replayed.soft_read_sun) {
+        std::printf("  CONTROL the soft pass with b0 / b1 unbound: not run (this frame's smoothing is Softness's blur)\n");
+      } else if (sss::SOFT_READS_SUN && soft_after != nullptr) {
+        ++soft_unbound_controls;
+        for (const int slot : {0, 1}) {
+          soft_unbound_slot = slot;
+          Kept unbound_kept;
+          const auto unbound = Replay(frame, sss_event, &unbound_kept, false);
+          soft_unbound_slot = -1;
+          const auto output = std::ranges::find(unbound.outputs, std::string("sss.soft"), &Outputs::value_type::first);
+          CHECK(unbound.replayed && output != unbound.outputs.end() && output->second != nullptr);
+          const bool reached = unbound.soft_reach_radius > 0.f;
+          const RaceResult reach = reached ? SoftReach(race, *soft_after, unbound) : RaceResult();
+          const Compared apart = Compare(Read(output->second, *soft_after), *soft_after, reached ? &reach : nullptr);
+          std::printf("  CONTROL the soft pass with b%d unbound: sss.soft %zu bytes apart from the dump's (must differ)\n", slot, apart.bytes);
+          CHECK(apart.bytes != 0);
+        }
+      }
     }
     debug_messages(path.filename().string());
   }
+  std::printf("self test: the soft pass's unbound CONTROL ran on %zu frames (some must, with the PCSS form)\n", soft_unbound_controls);
+  CHECK(!sss::SOFT_READS_SUN || soft_unbound_controls > 0);
 
   // The shader log's control (5.3, S6): each of its 12 hooked calls seen with every bound shader's CRC known (this test
   // issues each draw and dispatch kind itself, each right after a Flush and again after a draw: both body versions,
@@ -4066,6 +4195,7 @@ static bool SelfTest(const fs::path& folder) {
     const fs::path& last = frames.back();
     Frame frame;
     CHECK(LoadFrame(last, &frame));
+    frame.copies.clear();  // the manifest alone from here on: the runs below load their own
     std::vector<json> blocks;
     for (const bool resident : {false, true}) {
       std::vector<std::string> time_arguments = {"--time", "1", last.string(), "--out", (last / std::format("time_{}.json", resident ? "resident" : "upload")).string()};

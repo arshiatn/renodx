@@ -44,6 +44,7 @@ struct Planted {
   bool rain = true;
   float snow = 0.6f;
   float time = 123.4f;
+  std::string_view other_texture;  // the texture of this name holds other random texels
 };
 
 // A texel of the G-buffer as the lights read it, or of the terrain's three sums as they are.
@@ -61,14 +62,16 @@ struct Drawn {
   bool made = false;
   bool sums = false;  // a terrain accumulator: raw alone
   bool skin = false;
+  size_t targets = 0;  // the colours it writes
   std::string error;
   std::vector<Texel> texels;
 };
 
-// The terrain's layers, rocks and custom tiles: they add to three sums that a join divides.
+// The terrain's layers, rocks and custom tiles: they add to three sums that a join divides. (truth_tests.cpp's P5 holds the list
+// against the shaders themselves.)
 constexpr bool WritesSums(uint32_t hash) {
   constexpr auto ACCUMULATORS = std::to_array<uint32_t>({0x60A41D54, 0xF8E3854B, 0x1235D351, 0x17F0F5DC, 0x315E9639, 0xFC1FFD63, 0x9AE10D4F, 0x932C7489,
-                                                         0x0C3433AB, 0x41741DC5});
+                                                         0x0C3433AB, 0x41741DC5, 0x78D5A2EC});
   return std::ranges::find(ACCUMULATORS, hash) != ACCUMULATORS.end();
 }
 
@@ -102,7 +105,7 @@ class Painter {
     D3D11_SHADER_DESC desc = {};
     reflection->GetDesc(&desc);
     context_->ClearState();
-    if (!BindInputs(reflection.Get(), desc, code, &drawn.error)) return drawn;
+    if (!BindInputs(hash, reflection.Get(), desc, code, &drawn.error)) return drawn;
     BindResources(reflection.Get(), desc, planted, &drawn.skin);
     BindConstants(reflection.Get(), desc, planted);
     // Targets of the outputs' own component types.
@@ -111,6 +114,7 @@ class Painter {
       D3D11_SIGNATURE_PARAMETER_DESC output = {};
       reflection->GetOutputParameterDesc(i, &output);
       if (output.SystemValueType != D3D_NAME_TARGET) continue;
+      ++drawn.targets;
       const DXGI_FORMAT format = (output.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? DXGI_FORMAT_R32G32B32A32_FLOAT
                                   : output.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_SINT);
       targets[output.SemanticIndex] = Target(output.SemanticIndex, format);
@@ -155,7 +159,7 @@ class Painter {
 
   // A vertex shader whose outputs lie in the registers and components the pixel shader reads (D3D11 links them by those), and
   // its three vertices' values.
-  bool BindInputs(ID3D11ShaderReflection* reflection, const D3D11_SHADER_DESC& desc, const std::vector<uint8_t>& code, std::string* error) {
+  bool BindInputs(uint32_t hash, ID3D11ShaderReflection* reflection, const D3D11_SHADER_DESC& desc, const std::vector<uint8_t>& code, std::string* error) {
     std::map<UINT, std::vector<D3D11_SIGNATURE_PARAMETER_DESC>> registers;
     for (UINT i = 0; i < desc.InputParameters; ++i) {
       D3D11_SIGNATURE_PARAMETER_DESC input = {};
@@ -183,11 +187,10 @@ class Painter {
       std::ranges::sort(elements, {}, [](const auto& element) { return std::countr_zero(element.Mask); });
       UINT component = 0;
       const char* mode = (modes[index] == 1 ? "nointerpolation " : modes[index] == 3 ? "centroid " : modes[index] == 4 ? "noperspective " : "");
-      const auto add = [&](const std::string& semantic, const char* type, UINT count, UINT first) {
+      const auto add = [&](const std::string& semantic, UINT count, UINT first) {
         const std::string name = std::format("o{}_{}", index, first);
-        outputs += std::format("  {}{}{} {} : {};\n", mode, type, count, name, semantic);
-        body += std::format("  o.{} = {}(values.Load((id * 32) + {}).{});\n", name, std::string_view(type) == "float" ? "" : "asuint", index,
-                            std::string_view("xyzw").substr(first, count));
+        outputs += std::format("  {}float{} {} : {};\n", mode, count, name, semantic);
+        body += std::format("  o.{} = values.Load((id * 32) + {}).{};\n", name, index, std::string_view("xyzw").substr(first, count));
       };
       for (const auto& element : elements) {
         if (element.SystemValueType == D3D_NAME_POSITION) {
@@ -198,13 +201,14 @@ class Painter {
         }
         const auto first = static_cast<UINT>(std::countr_zero(element.Mask));
         const auto count = static_cast<UINT>(std::popcount(element.Mask));
-        if (first > component) add(std::format("PAD{}", pads++), "float", first - component, component);
+        if (first > component) add(std::format("PAD{}", pads++), first - component, component);
         const std::string semantic = std::format("{}{}", element.SemanticName, element.SemanticIndex);
-        add(semantic, element.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? "float" : "uint", count, first);
+        // Its bits as a float also where the pixel shader reads an integer: fxc would give an integer its own register.
+        add(semantic, count, first);
         expected.emplace_back(semantic, (index * 4) + first);
         component = first + count;
       }
-      if (component < 4) add(std::format("PAD{}", pads++), "float", 4 - component, component);
+      if (component < 4) add(std::format("PAD{}", pads++), 4 - component, component);
     }
     if (!position) outputs += "  float4 position : SV_Position;\n";
     const std::string source = std::format(R"(Buffer<float4> values : register(t0);
@@ -215,9 +219,10 @@ void main(uint id : SV_VertexID, out Output o)
 {}  o.position = float4(id == 1 ? 3.f : -1.f, id == 2 ? -3.f : 1.f, 0.5f, 1.f);
 }}
 )", outputs, body);
-    ComPtr<ID3DBlob> blob;
+    auto& blob = vertex_codes_[source];
     ComPtr<ID3DBlob> messages;
-    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, blob.GetAddressOf(),
+    if (!blob
+        && FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, blob.GetAddressOf(),
                           messages.GetAddressOf()))) {
       *error = std::format("its vertex shader: {}\n{}", static_cast<const char*>(messages->GetBufferPointer()), source);
       return false;
@@ -239,6 +244,7 @@ void main(uint id : SV_VertexID, out Output o)
       return false;
     }
     std::array<std::array<float, 4>, 3 * 32> values = {};
+    const bool decal = material::FamilyOf(hash) == material::Family::RIGIDPROJECTEDDECAL;
     const float replaced = static_cast<float>(rng_() % 4u);  // the instance colour's w: 1 to 3 pick which layer it tints
     for (UINT vertex = 0; vertex < 3; ++vertex) {
       for (const auto& [index, elements] : registers) {
@@ -250,6 +256,8 @@ void main(uint id : SV_VertexID, out Output o)
             // The world position; the frame (units' and rigid objects'; a skewed one).
             if (semantic == "TEXCOORD" && element.SemanticIndex == 0) value = Random(-40.f, 40.f);
             if (semantic == "TEXCOORD" && element.SemanticIndex >= 2 && element.SemanticIndex <= 4) value = Random(-1.f, 1.f);
+            // A projected decal's box (its size's root) round what the random camera makes of the depth.
+            if (decal && semantic == "TEXCOORD" && element.SemanticIndex == 3 && component < 3) value = Random(40.f, 60.f);
             // The rigid objects' fade in thousandths: 0, nothing dissolved.
             if (semantic == "TEXCOORD" && element.SemanticIndex == 5 && component == 3 && element.Mask == 0xF) value = Random(0.f, 0.9f);
             if ((semantic == "NORMAL" || (semantic == "POSITION" && element.SemanticIndex == 1)) && component == 3) value = replaced;
@@ -331,7 +339,8 @@ void main(uint id : SV_VertexID, out Output o)
         context_->PSSetSamplers(binding.BindPoint, 1, &sampler);
       } else if (binding.Type == D3D_SIT_TEXTURE) {
         *skin |= std::string_view(binding.Name) == "s_skin_mask_map";
-        ID3D11ShaderResourceView* view = Texture(binding, binding.BindPoint, planted.ambient_white && std::string_view(binding.Name) == "s_ambient_map");
+        ID3D11ShaderResourceView* view = Texture(binding, binding.BindPoint + (binding.Name == planted.other_texture ? 128u : 0u),
+                                                 planted.ambient_white && std::string_view(binding.Name) == "s_ambient_map");
         context_->PSSetShaderResources(binding.BindPoint, 1, &view);
       }
     }
@@ -362,8 +371,10 @@ void main(uint id : SV_VertexID, out Output o)
           if (name == "g_snowing_intensity") value = planted.snow;
           if (name == "g_weather_type") value = std::bit_cast<float>(planted.rain ? 1 : 0);
           if (name == "g_shroud_enabled") value = (planted.shroud ? 1.f : 0.f);
-          if (name == "g_dissolve_enable" || name == "g_unlit") value = 0.f;
-          if (name == "g_num_of_samples") value = std::bit_cast<float>(1);
+          // (g_untextured past a half: the editor's view of a rigid object without its maps.)
+          if (name == "g_dissolve_enable" || name == "g_unlit" || name == "g_untextured") value = 0.f;
+          // The *_ms shaders discard where alpha + 0.1 of these samples is less than one: 4, as the textures below have.
+          if (name == "g_num_of_samples") value = std::bit_cast<float>(4);
           if (name == "g_screen_size" || name == "g_viewport_dimensions") value = (word % 4 < 2 ? float(SIDE) : 1.f / float(SIDE));
           values[word] = value;
         }
@@ -411,6 +422,7 @@ void main(uint id : SV_VertexID, out Output o)
   ComPtr<ID3D11RasterizerState> raster_;
   ComPtr<ID3D11DepthStencilState> depth_;
   ComPtr<ID3D11Texture2D> staging_;
+  std::map<std::string, ComPtr<ID3DBlob>> vertex_codes_;  // by their source
   std::map<std::pair<uint32_t, uint32_t>, ComPtr<ID3D11ShaderResourceView>> textures_;
   std::map<std::pair<UINT, DXGI_FORMAT>, std::pair<ComPtr<ID3D11Texture2D>, ComPtr<ID3D11RenderTargetView>>> targets_;
 };

@@ -40,14 +40,30 @@ enum class Encoding : uint8_t {
   // A vector the game's vertex shader hands out with its length (its pixel shader normalizes after the interpolation, so
   // three corners' lengths weigh their directions): its direction as above, its length one of LENGTHS_WORD's three.
   VECTOR,
+  // A vector as the mesh stores it, its three 8-bit codes of -1 to 1 from the lowest byte up: exact. Where the game turns it
+  // by skewed rows, a rounded direction's error would grow with them.
+  CODES,
 };
+
+// The vertex formats (DXGI_FORMAT: R8G8B8A8_UNORM, B8G8R8A8_UNORM, B8G8R8X8_UNORM) whose codes UNORM8 and CODES keep exactly.
+// Any other format of such an input (S4 has the draw's input layout): the hit takes the floor material, with one log line.
+constexpr std::array<uint32_t, 3> CODE_FORMATS = {28, 87, 88};
 
 // How an instance's rows turn a kept direction or vector.
 enum class Turn : uint8_t {
   BY_ROWS,       // kept as the first instance's rows turned it: a placed copy's rows turn it on, as its positions
   NONE,          // kept as the mesh has it, and the game hands it out so
   BACK_BY_ROWS,  // kept as the mesh has it: the game sums the instance's rows (its INSTANCE words 0-11) by its components
+  // As BY_ROWS, then the blades' shrink out again: the placed copies' rows carry it (rt_rows_grass), the game's normal does
+  // not. With v the vector the rows turned: v + (VERTEX word GRASS_BUILT_SHRINK / INSTANCE word GRASS_SHRINK - 1) x
+  // dot(INSTANCE words GRASS_INVERSE_UP on, v) x INSTANCE words GRASS_UP on, then normalized.
+  GRASS,
 };
+
+constexpr uint8_t GRASS_BUILT_SHRINK = 2;  // VERTEX: of the copy the mesh was captured from
+constexpr uint8_t GRASS_SHRINK = 1;        // INSTANCE, as the two below
+constexpr uint8_t GRASS_UP = 4;            // the second column of the game's rows, 3 words
+constexpr uint8_t GRASS_INVERSE_UP = 8;    // the second row of their inverse, 3 words
 
 // Encoding::VECTOR's lengths, 21 bits each from the lowest bit up: a float's bits without its sign and lowest 10 (rounded).
 constexpr uint8_t LENGTHS_WORD = 2;
@@ -62,12 +78,12 @@ struct Input {
   Encoding encoding = Encoding::FLOAT;
   uint8_t byte = 0;             // UNORM8
   uint8_t length = 0;           // VECTOR: 0 to 2
-  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR
+  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR, CODES
 };
 
 // The families that share a vertex shader's outputs.
 enum class Layout : uint8_t {
-  NONE,  // water, sky, terrain (its bake), projected decals, particles, sails with an emblem, the editor's
+  NONE,  // water, sky, terrain (its bake), projected decals, particles, the editor's
   RIGID,
   BLEND,
   BRANCH,
@@ -84,6 +100,8 @@ enum class Layout : uint8_t {
 };
 constexpr size_t LAYOUT_COUNT = 14;
 
+// NORMAL0 (the instance's colour): the Tessellation's domain shader (0x1C0B3B3A, after 0x9AEE504E) has no such output, so a
+// tessellated object's is 0 at a hit too.
 constexpr auto RIGID_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 4, .word = 0},
     {.semantic = "COLOR", .index = 2, .count = 4, .word = 4, .encoding = Encoding::UNORM8},
@@ -161,7 +179,7 @@ constexpr auto UNIT_INPUTS = std::to_array<Input>({
 constexpr auto GRASS_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
     {.semantic = "COLOR", .index = 0, .first = 3, .count = 1, .word = 4},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION, .turn = Turn::GRASS},
     {.semantic = "TEXCOORD", .index = 6, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 0},
     {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
 });
@@ -172,10 +190,13 @@ constexpr auto CLOTH_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 3, .source = Source::POSITION},
 });
 
-// Its one length needs LENGTHS_WORD alone, not the word after it.
+// Its one length needs LENGTHS_WORD alone, not the word after it. A sail with an emblem too (sailsymbol: the same cloth, its
+// cut-out and colours from the same inputs): the hit shows the cloth, without what draws the emblem over it, the symbol map's
+// UV (TEXCOORD3.zw) and colour (COLOR1), 5 words more than there is room for.
 constexpr auto SAIL_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 3, .count = 2, .word = 0},
-    {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .word = 3},
+    {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .word = 3},  // the scroll: the plain sails'
+    {.semantic = "TEXCOORD", .index = 4, .first = 3, .count = 1, .word = 3},  // and, one component on, the emblem sails'
     {.semantic = "COLOR", .index = 0, .count = 1, .word = 4},
     {.semantic = "COLOR", .index = 0, .first = 1, .count = 2, .word = 6},
     {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
@@ -192,6 +213,8 @@ constexpr auto ROPE_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 5, .count = 3, .source = Source::POSITION},
 });
 
+// No normal among them: the pixel shader writes the picture's view direction (camera_VS_PS.view's third axis, turned back). A
+// hit takes the captured card's own facing, toward the sun, never the frame's view.
 constexpr auto IMPOSTER_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
     {.semantic = "TEXCOORD", .index = 6, .count = 4, .word = 2},
@@ -210,7 +233,8 @@ constexpr auto BILLBOARD_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 2, .count = 3, .source = Source::POSITION},
 });
 
-// Captured standing (the game leans each plant by the camera's height), its normal too.
+// Captured standing, its normal too: the game leans each plant by the camera's height over it (17 degrees for a camera 60 units
+// up that sees it at 45 degrees). There a hit and the picture differ by design, as for The Dawnless Days' far trees.
 constexpr auto CAMPAIGN_VEGETATION_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 0, .first = 3, .count = 1, .word = 0},
     {.semantic = "TEXCOORD", .index = 1, .first = 3, .count = 1, .word = 1},
@@ -220,9 +244,9 @@ constexpr auto CAMPAIGN_VEGETATION_INPUTS = std::to_array<Input>({
 
 constexpr auto CAMPAIGN_TREE_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0, .turn = Turn::NONE},
-    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::DIRECTION, .turn = Turn::BACK_BY_ROWS},
-    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::DIRECTION, .turn = Turn::BACK_BY_ROWS},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::CODES, .turn = Turn::NONE},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::CODES, .turn = Turn::BACK_BY_ROWS},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::CODES, .turn = Turn::BACK_BY_ROWS},
     {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
     // The view direction and the distance to the camera: the ray's own at a hit.
     {.semantic = "TEXCOORD", .index = 6, .count = 4, .source = Source::POSITION},
@@ -257,9 +281,7 @@ constexpr Layout LayoutOf(Family family) {
     case Family::RIGIDPROJECTEDDECAL:
     case Family::PARTICLE_VFX_SIMULATION:
     case Family::PARTICLE_VFX_SPAWN:
-    case Family::EDITORDYNAMICGEOMETRY:
-    // A sail with an emblem: a draw and vertex shaders (0xE9C34FAB, 0xB2CCA764) of its own, which the rays do not capture.
-    case Family::SAILSYMBOL:              return Layout::NONE;
+    case Family::EDITORDYNAMICGEOMETRY:   return Layout::NONE;
     case Family::RIGIDTEXTUREBLEND:
     case Family::RIGIDTEXTUREBLENDWIND:   return Layout::BLEND;
     case Family::RIGIDBRANCH_V3:
@@ -282,7 +304,8 @@ constexpr Layout LayoutOf(Family family) {
     case Family::WEIGHTEDWITHDIRTBURN:    return Layout::UNIT;
     case Family::RIGIDGRASS:              return Layout::GRASS;
     case Family::CLOTH:                   return Layout::CLOTH;
-    case Family::SAIL:                    return Layout::SAIL;
+    case Family::SAIL:
+    case Family::SAILSYMBOL:              return Layout::SAIL;
     case Family::ROPE:                    return Layout::ROPE;
     case Family::IMPOSTER:                return Layout::IMPOSTER;
     case Family::RIGIDTREEBILLBOARD:      return Layout::BILLBOARD;

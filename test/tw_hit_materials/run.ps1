@@ -8,9 +8,10 @@
 # caller already holds the GPU lock. Always on the card, never on WARP.
 # -Step build: the exe alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the exe -Step build
 # made, run alone; default both.
+# -LimitS: a part that runs longer on the card is stopped and fails (each took under a minute on 12-22, the wait for the card apart).
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [string]$Lock = '', [switch]$NoLock,
-      [string]$Parts = 'RVBP', [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
+      [string]$Parts = 'RVBP', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 180)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_hit_materials'
@@ -46,20 +47,27 @@ if ($NoLock) {
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
+function Invoke-Part([string]$Exe, [string[]]$Arguments, [string]$Output) {
+  $process = Start-Process -FilePath (Join-Path $OutDir $Exe) -ArgumentList ($Arguments | ForEach-Object { "`"$_`"" }) -NoNewWindow -PassThru `
+                           -RedirectStandardOutput (Join-Path $OutDir $Output)
+  $null = $process.Handle  # else the exit code is lost
+  $ended = $process.WaitForExit($LimitS * 1000)
+  if (-not $ended) { $process.Kill() }
+  Get-Content -LiteralPath (Join-Path $OutDir $Output) | Out-Host
+  if (-not $ended) { "FAIL $Exe`: stopped after $LimitS s" | Out-Host }
+  return $ended -and $process.ExitCode -eq 0
+}
 try {
   $failed = @()
   $packs = Join-Path $Census 'packs'
   if ($Parts -match '[RV]') {
-    & (Join-Path $OutDir 'hit_materials.exe') $repoRoot $packs (Join-Path $OutDir 'census_places.tsv') $GameShaders $Parts | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
-    if ($LASTEXITCODE -ne 0) { $failed += 'hit materials' }
+    if (-not (Invoke-Part 'hit_materials.exe' @($repoRoot, $packs, (Join-Path $OutDir 'census_places.tsv'), $GameShaders, $Parts) 'last_run.txt')) { $failed += 'hit materials' }
   }
   if ($Parts -match 'B') {
-    & (Join-Path $OutDir 'hit_materials_log.exe') $repoRoot $GameShaders | Tee-Object -FilePath (Join-Path $OutDir 'last_run_log.txt')
-    if ($LASTEXITCODE -ne 0) { $failed += 'the log' }
+    if (-not (Invoke-Part 'hit_materials_log.exe' @($repoRoot, $GameShaders) 'last_run_log.txt')) { $failed += 'the log' }
   }
   if ($Parts -match 'P') {
-    & (Join-Path $OutDir 'hit_materials_truth.exe') $packs $GameShaders | Tee-Object -FilePath (Join-Path $OutDir 'last_run_truth.txt')
-    if ($LASTEXITCODE -ne 0) { $failed += 'the truth path' }
+    if (-not (Invoke-Part 'hit_materials_truth.exe' @($packs, $GameShaders) 'last_run_truth.txt')) { $failed += 'the truth path' }
   }
   if ($failed) { throw "Hit materials test failed: $($failed -join ', ')" }
 } finally {

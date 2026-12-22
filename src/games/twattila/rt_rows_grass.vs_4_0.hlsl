@@ -39,6 +39,12 @@ void main(
   record = 0u;
 #if defined(RT_CAPTURE_VALUES)
   rt_values = (RtInstanceValues)0;
-  rt_values.words0.x = asuint(v8.y);
+  // The shrink, the game's rows' second column and their inverse's second row: a hit takes the shrink back out of the normal it
+  // turned by the rows above (rt_material_inputs.hpp, Turn::GRASS).
+  const float3 up = float3(v5.y, v6.y, v7.y);
+  const float3 across = cross(float3(v5.z, v6.z, v7.z), float3(v5.x, v6.x, v7.x));
+  rt_values.words0.xy = asuint(float2(v8.y, shrink));
+  rt_values.words4.xyz = asuint(up);
+  rt_values.words8.xyz = asuint(across / dot(up, across));
 #endif
 }

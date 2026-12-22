@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "../game_code.hpp"
 #include "../loader_api.h"
 #include "../plugin_block.h"
 #include "../sites.h"
@@ -105,7 +106,7 @@ inline constexpr size_t LOADER_NEAR_CODE_BYTES = 0x2000;
 // loader's pages, since one test process stands for many game runs (near_code_used: all bytes handed out so far, for a
 // test of one run's use; game_code_test, the largest user, prints its total and fails past three quarters). A request
 // past them gets nullptr, as from a full page, and one line naming the cause (near_code_overruns counts them).
-inline constexpr size_t FAKE_NEAR_CODE_BYTES = 64 * LOADER_NEAR_CODE_BYTES;
+inline constexpr size_t FAKE_NEAR_CODE_BYTES = 80 * LOADER_NEAR_CODE_BYTES;
 static size_t near_code_used = 0;
 static size_t near_code_overruns = 0;
 static void* FakeCodeNearGame(size_t n) noexcept {
@@ -690,8 +691,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
-    // not 1, or (the game code row) no stub of its own. A list sort window is written: no ReShade.ini here is no key,
-    // and without a key the sort is on (OBJECT_LIST_SORT_DEFAULT), so a window that is not has no words here.
+    // not 1, or (the game code row) no stub of its own, or its stub's own key 0 (the default). A list sort window is
+    // written: no ReShade.ini here is no key, and without a key the sort is on (OBJECT_LIST_SORT_DEFAULT), so a window
+    // that is not has no words here.
     // A row off by default (ROWS_OFF_BY_DEFAULT) has no install key here: its sites stay out, like a held row's.
     const bool off_by_default = (ROWS_OFF_BY_DEFAULT & RowBit(static_cast<Row>(site.row))) != 0;
     const char* unwritten_words = "checked (check only)";
@@ -699,6 +701,8 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
       unwritten_words = "skipped (OFF)";
     } else if (site.label == LABEL_SHADOW_BUILD) {
       unwritten_words = "checked (SpriteShadowBuild not 1)";
+    } else if (game_code::STUBS[game_code::STUB_FORM_SSE2][site.label].key != game_code::STUB_KEY_NONE) {
+      unwritten_words = "checked (value 0)";
     }
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
