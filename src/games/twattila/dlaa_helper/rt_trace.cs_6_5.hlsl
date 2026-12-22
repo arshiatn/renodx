@@ -27,6 +27,7 @@ static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
 #if defined(NRD_AO_HIT_DISTANCE)
+#include "./rt_nrd_blue_noise.hlsli"
 #include "./rt_nrd_normal.hlsli"
 // This request's path_flags for the ambient's rays (rt_path.hlsli's words elsewhere).
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
@@ -137,12 +138,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // has REBLUR denoise the AO first (NVIDIA runs no NRD under RR, so no form of its; R-1931's references on `refw` take that
     // turn).
     // Off RR the interleaved gradient noise [OURS: the built-in AO history has no NVIDIA form; less noise than independent
-    // rays, and what is left settles faster], with NRD too [OURS-8 (R-1931): in the spirit of NVIDIA's ask, low-discrepancy
-    // sampling "a must for REBLUR-based Ambient ... Occlusion" (NRD README.md:903), not its named method: :903 with
-    // :596-600 and NRD's review list (.agents\skills\nrd-integration-review\SKILL.md:384) name a blue-noise sequence with
-    // a short cycle, 8 frames for occlusion in NRD-Sample; this turns a per-pixel stratified set by a screen-space dither
-    // on a 64-frame cycle and jitters its bands with white noise. Unmeasured under REBLUR until R-1931 step B's numbers
-    // (its M8 arm is NRD-Sample's form).].
+    // rays, and what is left settles faster]. NRD's hit-distance rays take NVIDIA's 8-frame blue noise in its place
+    // (NrdOcclusionNoise, below); its open share (Faster AO and older add-ons: rt_trace's own builds, which Ray
+    // Reconstruction's requests run too) keeps the gradient [OURS-8 (R-1931)].
 #if defined(CONTROL_TURNS_SWAPPED)
     const float turn = ((flags & RECONSTRUCTED) == 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))  // tests only
                                                        : InterleavedGradientNoise(float2(id.xy));
@@ -188,6 +186,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     bool card_asked = false;
     bool card = false;
     float3 ray_start = ambient_origin;
+    // The rays' numbers: NVIDIA's blue noise (its diffuse paths are the odd ones [NV: NRD-Sample TraceOpaque.cs.hlsl:661];
+    // Cosine::GetRay's roles, the azimuth from x, the cosine from y [NV: ml.hlsli:2445-2449]). A quarter rate's cell is its
+    // 2 x 2 block, REBLUR's grid here [OURS-3]. Not under Ray Reconstruction, as NVIDIA's (Shared.hlsli:47 `!gRR`): its white
+    // turn above. The lab's sampler builds keep the gradient as their arm G.
+#if defined(NRD_SAMPLER_ARMS)
+    const bool blue_noise = nrd_hit_distance && (flags & RECONSTRUCTED) == 0u && ((nrd_sampler_arms >> (8u * NRD_SITE_AO)) & NRD_ARM_FAMILY) != NRD_ARM_G;
+#else
+    const bool blue_noise = nrd_hit_distance && (flags & RECONSTRUCTED) == 0u;
+#endif
 #define AMBIENT_NORMAL ray_normal
 #define AMBIENT_RAY_RANGE ray_range
 #define AMBIENT_START ray_start
@@ -198,15 +205,22 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
+#if defined(NRD_AO_HIT_DISTANCE) || defined(NRD_SAMPLER_ARMS)
+      float2 pair = float2(((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+#if defined(NRD_AO_HIT_DISTANCE)
+      if (blue_noise) {
+        const float2 blue = NrdOcclusionNoise(quarter ? (id.xy >> 1u) : id.xy, 2u * ray + 1u, float2(pair.y, 1.f - pair.x));
+        pair = float2(1.f - blue.y, blue.x);
+      }
+#endif
 #if defined(NRD_SAMPLER_ARMS)
       // R-1931's AO site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's. At AO Rate Quarter the cell is
       // the 2 x 2 block, which is REBLUR's grid here (one value a block a frame), and t the frame (design 5.1, [OURS-3]).
-      const float2 ambient_pair = NrdLanePoint(NRD_SITE_AO, 0u, (flags & NRD_AMBIENT) != 0u, quarter ? (id.xy >> 1u) : id.xy,
-                                               quarter ? ((uint2(width, height) + 1u) >> 1u) : uint2(width, height), ray, ambient_rays,
-                                               DIM_AO_JITTER + 2u + ray * 2u,
-                                               float2(((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f)));
-      const float3 direction = CosineDirection(AMBIENT_NORMAL, ambient_pair.x, ambient_pair.y);
-#else
+      pair = NrdLanePoint(NRD_SITE_AO, 0u, (flags & NRD_AMBIENT) != 0u, quarter ? (id.xy >> 1u) : id.xy,
+                          quarter ? ((uint2(width, height) + 1u) >> 1u) : uint2(width, height), ray, ambient_rays, DIM_AO_JITTER + 2u + ray * 2u, pair);
+#endif
+      const float3 direction = CosineDirection(AMBIENT_NORMAL, pair.x, pair.y);
+#else  // no local: one moves the bytes Ray Reconstruction's requests run
       const float3 direction = CosineDirection(AMBIENT_NORMAL, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
 #endif
 #if defined(NRD_AO_HIT_DISTANCE)

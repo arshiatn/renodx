@@ -2,16 +2,16 @@
 # $mutants, a changed copy of a shader file, must fail in the patch it names. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # The runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket, not
-# no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# no lock). -NoLock: the caller already holds the GPU lock. Never on WARP.
 # -NoMutants: the shaders as they are only.
-param([string]$Bin = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$NoMutants)
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_ao'
+$testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_ao"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:nrd_ao.exe /link d3d12.lib dxgi.lib dxguid.lib
@@ -35,21 +35,27 @@ $mutants = @(
   @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '!= 0u) ambient_signal[id.xy] = ambient_visibility;', '!= 0u) ambient_signal[id.xy] = round(ambient_visibility * 255.f) / 255.f;'),  # 8 bits
   @('quarter/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[pixel] = ambient_visibility;', ''),
   @('quarter/sail_from_behind', 'rt_trace.cs_6_5.hlsl', 'ambient_signal[pixel] = ambient_visibility;', 'ambient_signal[id.xy] = ambient_visibility;'),  # its own pixel alone
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 7u);', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 3u);'),  # SIGMA's cycle
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 7u);', 'const uint3 texel = uint3(cell & 127u, frame & 7u);'),  # not moved by the bounce
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', ', path)', ', 0u)'),  # every path the same numbers
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'NrdWeyl2D(rsqrt(float2(11.f, 13.f)), 1u)', '0.f'),
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '2u * ray + 1u, float2', '2u * ray, float2'),  # the specular paths'
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'pair = float2(1.f - blue.y, blue.x);', 'pair = blue;'),  # the two numbers' roles
+  @('nvidia/solid_at_60', 'rt_trace.cs_6_5.hlsl', 'pair = float2(1.f - blue.y, blue.x);', 'pair = float2(1.f - blue.y, 1.f - blue.x);'),  # the azimuth
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '      if (blue_noise) {', '      if (false) {'),  # the gradient noise
+  @('quarter/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'NrdOcclusionNoise(quarter ? (id.xy >> 1u) : id.xy', 'NrdOcclusionNoise(id.xy'),  # the render pixel's
+  @('no_mask/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', '  if (mask_width == 0u) return otherwise;', ''),
   @('no_signal/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[id.xy] = ambient_visibility;', '    ambient_signal[id.xy] = ambient_visibility;')
 )
 
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_ao (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_ao (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 1 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
@@ -74,7 +80,7 @@ try {
         if ($text.Split([string[]]@($mutant[$at + 1]), [StringSplitOptions]::None).Count -ne 2) { throw "$patch`: $($mutant[$at]) must say once: $($mutant[$at + 1])" }
         [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$($mutant[$at])"), $text.Replace($mutant[$at + 1], $mutant[$at + 2]))
       }
-      $out = @(& (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin)
+      $out = @(& (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin $patch.Split('/')[0])
       $caught = $LASTEXITCODE -eq 1 -and @($out | Where-Object { $_.StartsWith("FAIL ${patch}:") }).Count -eq 1
       if (-not $caught) {
         ++$missed
@@ -90,7 +96,6 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 # The last mutant ended the exe with 1.
 $global:LASTEXITCODE = 0

@@ -1,5 +1,5 @@
 // NRD's AO rays (dlaa_helper/rt_trace.cs_6_5.hlsl, -D NRD_AO_HIT_DISTANCE; R-2378 N20, N24): the pass compiled from this tree as
-// build.ps1 compiles it, over a 3840 x 2160 picture (WARP: 960 x 540) of ten surfaces, each a patch of its own in a scene of planes. Each
+// build.ps1 compiles it, over a 3840 x 2160 picture (960 x 540 for one run alone) of ten surfaces, each a patch of its own in a scene of planes. Each
 // patch's mean is held against the same integral worked out here (Expected: the cosine-weighted directions on a grid, each
 // one's nearest plane), not against the shader's constants:
 // - every ray's hit distance over f = A + 0.1 viewZ, a miss 1, averaged [NV: NRD NRD.hlsli:55-58, :597-602; NRD-Sample
@@ -7,11 +7,15 @@
 // - the rays around the G-buffer's normal, turned to the camera's side where it is the surface's other side (a sail, a leaf
 //   seen from behind), a draw below the surface 0 on a solid [NV: RaytracingShared.hlsli:591, :1243-1245], traced from the
 //   other side of a thin card, NVIDIA's leaf and hair [:1043, :1071].
+// - the rays' directions NVIDIA's 8-frame blue noise [NV: RaytracingShared.hlsli:1059-1066; NRD README.md:903]: every
+//   texel's own value worked out from the mask it was given (Texel), not the mean alone.
 // Runs: NVIDIA's parameters; the same at a quarter rate (every block one value); at the campaign's units (A 0.12); the
-// player's own range (A = it, B = 0); without the guides; without the signal bit (its texture stays as it was). The R16
-// signal must hold more than the R8 `ambient`'s 256 values.
+// player's own range (A = it, B = 0); without the guides; without the signal bit (its texture stays as it was); without a
+// mask, and under Ray Reconstruction (the pass's own noise there: the means alone). The R16 signal must hold values the R8
+// `ambient` has not.
 // Prints FAIL <run>/<patch>: a line each. run.ps1 also runs it over changed copies of the shaders (its mutants).
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [a run's name: that one alone, on the small picture]
+// On the graphics card only, never WARP.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -38,9 +42,9 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr double PI = 3.14159265358979323846;
-// The game's 4K view; on WARP a quarter each way (the same patches, fewer texels each).
-const uint32_t WIDTH = tw_test::Warp() ? 960 : 3840;
-const uint32_t HEIGHT = tw_test::Warp() ? 540 : 2160;
+// The game's 4K view; for one run alone (run.ps1's mutants) a quarter each way: the same patches, fewer texels each.
+uint32_t WIDTH = 3840;
+uint32_t HEIGHT = 2160;
 // rt_scene.hlsli's bits and masks, rt_trace.cs_6_5.hlsl's path_flags.
 constexpr uint32_t AMBIENT_OCCLUSION = 2u;
 constexpr uint32_t AMBIENT_QUARTER = 4u;
@@ -48,6 +52,7 @@ constexpr uint32_t NRD_AMBIENT = 8388608u;
 constexpr uint8_t SOLIDS = 0x01;
 constexpr uint8_t LEAVES = 0x04;
 constexpr uint8_t PLACED_GRASS = 0x08;
+constexpr uint32_t RECONSTRUCTED = 256u;
 constexpr uint32_t PATH_GUIDES = 64u;
 constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128u;
 constexpr uint32_t PATH_AO_SIGNAL = 256u;
@@ -107,28 +112,68 @@ const std::vector<Patch>& Patches() {
 // rt_scene.hlsli SurfaceOffset: how far a ray starts from its surface.
 double SurfaceOffset(double camera_distance) { return 0.0029994224 + camera_distance * 0.001; }
 
-// What a patch's pixels should hold on average, by the rules at the top. `reach`: f.
+// One ray's part, by the rules at the top: its hit distance over `reach` (f), from `at` off the patch's centre.
+double Ray(const Patch& patch, const Vec3& direction, double reach, double camera_distance, const Vec3& at) {
+  const bool below = Dot(direction, patch.side) < 0.0;
+  if (below && patch.mask == SOLIDS) return 0.0;
+  const Vec3 start = Add(at, Scale(patch.side, (below ? -1.0 : 1.0) * SurfaceOffset(camera_distance)));
+  double nearest = reach;
+  for (const Plane& plane : patch.planes) {
+    const double closing = Dot(direction, plane.normal);
+    if (closing > 1e-9) nearest = std::min(nearest, (plane.away - Dot(start, plane.normal)) / closing);
+  }
+  return nearest / reach;
+}
+
+// The hemisphere's normal: the G-buffer's, turned to the side the camera sees.
+Vec3 Hemisphere(const Patch& patch, bool guides) {
+  const Vec3 normal = (guides && Dot(patch.guide, patch.guide) > 0.5) ? patch.guide : patch.side;
+  return (Dot(normal, patch.side) < -0.9) ? Scale(normal, -1.0) : normal;
+}
+
+// A cosine-weighted direction [NV: MathLib ml.hlsli Cosine::GetRay]: the azimuth 2 pi x, the cosine the root of y. The
+// basis is the helper's (rt_scene.hlsli CosineDirection), any one is as good.
+Vec3 Direction(const Vec3& normal, double x, double y) {
+  const Vec3 tangent = Normalize(Cross((std::abs(normal.y) < 0.999) ? UP : Vec3{1.0, 0.0, 0.0}, normal));
+  const Vec3 bitangent = Cross(normal, tangent);
+  const double sine = std::sqrt(1.0 - y);
+  return Add(Add(Scale(tangent, sine * std::cos(2.0 * PI * x)), Scale(bitangent, sine * std::sin(2.0 * PI * x))), Scale(normal, std::sqrt(y)));
+}
+
+// The blue-noise mask given to the pass (128 x 128 x 64, two bytes): a lattice, each slice another, each byte even over a
+// patch's column. Not the helper's masks: only which texel is read, and what is made of it, is asked here.
+constexpr uint32_t MASK = 128;
+constexpr uint32_t MASK_SLICES = 64;
+std::array<uint8_t, 2> MaskTexel(uint32_t x, uint32_t y, uint32_t slice) {
+  const uint32_t a = (77u * x + 29u * y + 41u * slice) % MASK;
+  const uint32_t b = (45u * y + 17u * x + 53u * slice) % MASK;
+  return {static_cast<uint8_t>(2u * a + (b & 1u)), static_cast<uint8_t>(2u * b + (a & 1u))};
+}
+
+// A texel's value under NVIDIA's blue noise: path 2 k + 1 of the diffuse rays, its first bounce, 8 frames a cycle; the
+// steps of MathLib's Weyl2D.
+double Texel(const Patch& patch, const Vec3& normal, double reach, double camera_distance, const Vec3& at, uint32_t x, uint32_t y, uint32_t frame, uint32_t rays) {
+  const std::array<uint8_t, 2> mask = MaskTexel((x + 1u) % MASK, (y + 1u) % MASK, frame % 8u);
+  const auto part = [](double value) { return value - std::floor(value); };
+  const auto weyl = [&](double start, uint32_t index, uint32_t step) { return part(start + static_cast<double>(index * step) / 16777216.0); };
+  double sum = 0.0;
+  for (uint32_t ray = 0; ray < rays; ++ray) {
+    const uint32_t path = 2u * ray + 1u;
+    const double across = part((mask[0] + 0.5) / 256.0 + weyl(1.0 / std::sqrt(5.0), path, 12664745u) + weyl(1.0 / std::sqrt(11.0), 1u, 12664745u));
+    const double up = part((mask[1] + 0.5) / 256.0 + weyl(1.0 / std::sqrt(7.0), path, 9560333u) + weyl(1.0 / std::sqrt(13.0), 1u, 9560333u));
+    sum += Ray(patch, Direction(normal, across, up), reach, camera_distance, at);
+  }
+  return sum / rays;
+}
+
+// What a patch's pixels should hold on average.
 double Expected(const Patch& patch, bool guides, double reach, double camera_distance) {
   constexpr int GRID = 1024;
-  Vec3 normal = (guides && Dot(patch.guide, patch.guide) > 0.5) ? patch.guide : patch.side;
-  if (Dot(normal, patch.side) < -0.9) normal = Scale(normal, -1.0);  // the surface's other side
-  const Vec3 tangent = Normalize(Cross((std::abs(normal.y) < 0.9) ? UP : Vec3{1.0, 0.0, 0.0}, normal));
-  const Vec3 bitangent = Cross(normal, tangent);
+  const Vec3 normal = Hemisphere(patch, guides);
   double sum = 0.0;
   for (int i = 0; i < GRID; ++i) {
-    const double u = (i + 0.5) / GRID;
     for (int j = 0; j < GRID; ++j) {
-      const double angle = 2.0 * PI * (j + 0.5) / GRID;
-      const Vec3 direction = Add(Add(Scale(tangent, std::sqrt(u) * std::cos(angle)), Scale(bitangent, std::sqrt(u) * std::sin(angle))), Scale(normal, std::sqrt(1.0 - u)));
-      const bool below = Dot(direction, patch.side) < 0.0;
-      if (below && patch.mask == SOLIDS) continue;
-      const Vec3 start = Scale(patch.side, (below ? -1.0 : 1.0) * SurfaceOffset(camera_distance));
-      double nearest = reach;
-      for (const Plane& plane : patch.planes) {
-        const double closing = Dot(direction, plane.normal);
-        if (closing > 1e-9) nearest = std::min(nearest, (plane.away - Dot(start, plane.normal)) / closing);
-      }
-      sum += nearest / reach;
+      sum += Ray(patch, Direction(normal, (j + 0.5) / GRID, (i + 0.5) / GRID), reach, camera_distance, {});
     }
   }
   return sum / (double{GRID} * GRID);
@@ -140,6 +185,14 @@ int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf("usage: tests.exe <repository> <dxc folder>\n");
     return 2;
+  }
+  if (tw_test::Warp()) {
+    std::printf("setup: this test does not run on WARP\n");
+    return 2;
+  }
+  if (argc > 3) {
+    WIDTH /= 4;
+    HEIGHT /= 4;
   }
   const std::string repository = argv[1];
   const std::string dxc_folder = argv[2];
@@ -408,7 +461,7 @@ int main(int argc, char** argv) {
             view.Buffer = {.NumElements = 1};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-            view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
+            view.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr) ? resource->GetDesc().DepthOrArraySize : 1u};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
             view.TextureCube = {.MipLevels = 1};
@@ -529,37 +582,68 @@ int main(int argc, char** argv) {
   fill(guide_normals.Get(), guide_texels.data(), 16);
   fill(sun.Get(), SUN.data(), 16);
   CHECK(execute());
+  // The blue-noise mask, a slice at a time.
+  const D3D12_HEAP_PROPERTIES mask_heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+  const D3D12_RESOURCE_DESC mask_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                         .Width = MASK,
+                                         .Height = MASK,
+                                         .DepthOrArraySize = MASK_SLICES,
+                                         .MipLevels = 1,
+                                         .Format = DXGI_FORMAT_R8G8_UNORM,
+                                         .SampleDesc = {.Count = 1},
+                                         .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+  ComPtr<ID3D12Resource> mask;
+  CHECK(SUCCEEDED(device->CreateCommittedResource(&mask_heap, D3D12_HEAP_FLAG_NONE, &mask_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&mask))));
+  for (uint32_t slice = 0; slice < MASK_SLICES; ++slice) {
+    std::vector<std::array<uint8_t, 2>> texels(size_t{MASK} * MASK);
+    for (uint32_t texel = 0; texel < MASK * MASK; ++texel) texels[texel] = MaskTexel(texel % MASK, texel / MASK, slice);
+    staging.push_back(upload(texels.data(), texels.size() * 2));  // rows of 256 bytes, the copy's own pitch
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = mask.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = slice};
+    const D3D12_TEXTURE_COPY_LOCATION from = {
+        .pResource = staging.back().Get(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R8G8_UNORM, .Width = MASK, .Height = MASK, .Depth = 1, .RowPitch = MASK * 2}}};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+  }
+  CHECK(execute());
 
   Pass trace;
   CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {L"NRD_AO_HIT_DISTANCE"}, &trace));
-  bind_pass(&trace, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()},
-                     {"ambient_signal", ambient_signal.Get()}});
   struct Run {
     std::string name;
     uint32_t flags = 0;
     uint32_t path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL;
     float range = 3.f;  // ambient_range
+    bool mask = true;
   };
-  const std::array<Run, 6> runs = {{
+  const std::array<Run, 8> runs = {{
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},
       {.name = "own_range", .path_flags = PATH_GUIDES | PATH_AO_SIGNAL, .range = 2.f},
       {.name = "no_guides", .path_flags = PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL},
       {.name = "no_signal", .path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS},
+      {.name = "no_mask", .mask = false},
+      {.name = "reconstructed", .flags = RECONSTRUCTED},
   }};
   constexpr std::array<float, 16> VIEW_PROJECTION = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, -0.5f, 0.f, 0.f, 1.f, 0.f};  // view z: world z
   constexpr uint16_t BEFORE = 12345;  // what the signal held
   constexpr double TOLERANCE = 0.004;
+  constexpr double TEXEL_TOLERANCE = 0.002;
+  constexpr uint32_t FRAME = 13;  // 5 of 8, 1 of 4, 13 of 64: each cycle another slice
+  constexpr uint32_t RAYS = 4;
   uint32_t failures = 0;
   for (const Run& run : runs) {
+    if (argc > 3 && run.name != argv[3]) continue;
     const std::vector<uint16_t> before(size_t{WIDTH} * HEIGHT, BEFORE);
     fill(ambient_signal.Get(), before.data(), 2);
     CHECK(execute());
-    set_uint(&trace, "Settings", "frame", 7u);
+    bind_pass(&trace, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()},
+                       {"ambient_signal", ambient_signal.Get()}, {"sun_blue_noise", run.mask ? mask.Get() : nullptr}});
+    set_uint(&trace, "Settings", "frame", FRAME);
     set_uint(&trace, "Settings", "flags", AMBIENT_OCCLUSION | NRD_AMBIENT | run.flags);
     set_float(&trace, "Settings", "ambient_range", run.range);
-    set_uint(&trace, "Settings", "ambient_rays", 4u);
+    set_uint(&trace, "Settings", "ambient_rays", RAYS);
     set_uint(&trace, "Settings", "width", WIDTH);
     set_uint(&trace, "Settings", "height", HEIGHT);
     set_constant(&trace, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
@@ -570,15 +654,22 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> signal(size_t{WIDTH} * HEIGHT);
     std::memcpy(signal.data(), signal_bytes.data(), signal_bytes.size());
     const bool written = (run.path_flags & PATH_AO_SIGNAL) != 0u;
+    const bool guides = (run.path_flags & PATH_GUIDES) != 0u;
+    const bool quarter = (run.flags & AMBIENT_QUARTER) != 0u;
+    const bool blue_noise = run.mask && (run.flags & RECONSTRUCTED) == 0u;
     for (size_t index = 0; index < patches.size(); ++index) {
       const Patch& patch = patches[index];
       const double reach = run.range + (((run.path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? 0.1 * patch.depth : 0.0);
-      const double expected = Expected(patch, (run.path_flags & PATH_GUIDES) != 0u, reach, camera_distance(index));
+      const double expected = Expected(patch, guides, reach, camera_distance(index));
       double sum = 0.0;
       double shown_sum = 0.0;
       uint64_t count = 0;
       uint64_t uneven = 0;     // quarter rate: texels unlike their block's first
       uint64_t unwritten = 0;  // the signal as it was (a value a ray's mean can also have: a few)
+      uint64_t off = 0;        // texels unlike their own expected value
+      uint64_t open = 0;       // texels at 1
+      uint64_t fractions = 0;  // values R8 has not
+      const Vec3 normal = Hemisphere(patch, guides);
       std::set<uint16_t> values;
       // The columns' edges left out: their depth normals and planes cross two patches.
       for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
@@ -588,6 +679,17 @@ int main(int argc, char** argv) {
           shown_sum += shown[texel] / 255.0;
           ++count;
           values.insert(signal[texel]);
+          open += (signal[texel] == 65535u) ? 1u : 0u;
+          fractions += (signal[texel] % 257u != 0u) ? 1u : 0u;
+          // Where the G-buffer has the normal: the depth's own is a few degrees off texel by texel on a tilted patch at 4K
+          // (its positions' last bits), which moves single texels, not the mean.
+          if (written && blue_noise && guides && Dot(patch.guide, patch.guide) > 0.5) {
+            // At a quarter rate the block's pixel of this frame traced for its four.
+            const size_t traced = quarter ? ((size_t{(y & ~1u) + ((FRAME >> 1) & 1u)} * WIDTH) + (x & ~1u) + (FRAME & 1u)) : texel;
+            const Vec3 at = Add(Vec3{position_texels[traced][0], position_texels[traced][1], position_texels[traced][2]}, Scale(centre(index), -1.0));
+            const double own = Texel(patch, normal, reach, camera_distance(index), at, quarter ? (x >> 1) : x, quarter ? (y >> 1) : y, FRAME, RAYS);
+            off += (std::abs(signal[texel] / 65535.0 - own) > TEXEL_TOLERANCE) ? 1u : 0u;
+          }
           unwritten += (signal[texel] == BEFORE) ? 1u : 0u;
           uneven += (signal[texel] != signal[(size_t{y & ~1u} * WIDTH) + (x & ~1u)]) ? 1u : 0u;
         }
@@ -595,11 +697,11 @@ int main(int argc, char** argv) {
       const double mean = sum / static_cast<double>(count);
       const double shown_mean = shown_sum / static_cast<double>(count);
       const bool held = written ? (std::abs(mean - expected) <= TOLERANCE && unwritten < count / 1000) : (unwritten == count);
-      const bool even = !written || (uneven == 0) == ((run.flags & AMBIENT_QUARTER) != 0u || values.size() == 1);
-      const bool fine = !written || patch.planes.empty() || expected > 0.999 || values.size() > 256;
-      const bool ok = held && even && fine && std::abs(shown_mean - expected) <= TOLERANCE + 1.0 / 510.0;
-      std::printf("%s %s/%s: signal %.4f, shown %.4f, expected %.4f (reach %.2f m), %zu values\n", ok ? "ok  " : "FAIL", run.name.c_str(), patch.name.c_str(),
-                  mean, shown_mean, expected, reach, values.size());
+      const bool even = !written || (uneven == 0) == (quarter || values.size() == 1);
+      const bool fine = !written || patch.planes.empty() || expected > 0.999 || fractions > (count - open) / 2;
+      const bool ok = held && even && fine && off < count / 500 && std::abs(shown_mean - expected) <= TOLERANCE + 1.0 / 510.0;
+      std::printf("%s %s/%s: signal %.4f, shown %.4f, expected %.4f (reach %.2f m), %zu values, %llu of %llu texels off\n", ok ? "ok  " : "FAIL", run.name.c_str(), patch.name.c_str(),
+                  mean, shown_mean, expected, reach, values.size(), static_cast<unsigned long long>(off), static_cast<unsigned long long>(count));
       failures += ok ? 0u : 1u;
     }
   }
