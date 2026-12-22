@@ -364,8 +364,9 @@ struct World {
           Broke("an answered probe is awaited");
         }
       }
-      // An update of more than one list makes its second texture beside the 16: the game's write can not be refused.
-      if (std::ranges::count_if(manager->textures_, [&](const auto& texture) { return (texture.now.resource || texture.load.resource) && manager->Changing(texture) && !(texture.now.resource && texture.load.resource && texture.load.first == texture.now.first); })
+      // Those that Change begins. An update of more than one list has its second texture, or waits for the room for it, beside the
+      // 16: the game's write can not be refused.
+      if (std::ranges::count_if(manager->textures_, [&](const auto& texture) { return (texture.now.resource || texture.load.resource) && manager->Changing(texture) && !(texture.now.resource && texture.cut_value <= manager->completed_ && (!texture.load.resource || texture.load.first == texture.now.first)); })
           > 16) {
         Broke("more than 16 changes");
       }
@@ -755,7 +756,7 @@ std::string Judge(uint32_t number, uint32_t process, bool trace, uint32_t* chunk
     return ends;
   }
   // The update is an event of its own: whole in one list by the time its chunk comes, it goes over the texture and needs none.
-  const uint32_t events = WEIGHTS[row.first] + WEIGHTS[row.second] + (row.role == UPDATE ? 1 : 0) + ((row.Has(CROWD) && row.BudgetBinds()) ? 1 : 0);
+  const auto events = WEIGHTS[row.first] + WEIGHTS[row.second] + (row.role == UPDATE ? 1 : 0) + (row.BudgetBinds() ? std::ranges::count(std::array{row.first, row.second}, uint32_t{CROWD}) : 0);
   if (row.memory_short && played.unused > 2 * events) return "chunks let go of without a texture: " + std::to_string(played.unused);
   return "";
 }
