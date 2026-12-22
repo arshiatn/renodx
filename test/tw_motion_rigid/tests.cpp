@@ -3053,7 +3053,8 @@ static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counte
 // depth are the game's own draw's, every other pixel's motion is today's; each draw's entry holds its mesh (readable without a copy), its bones as they were at
 // the draw and what it is known by; before every draw the shaders and the first record are its own. A draw of 110,003 instances grows the
 // records inside the frame; with 16-bit motion asked for too. A soldier whose shader's bytes have not come moves as today, one whose pixel shader has no room for the numbers has none, as today. A device that
-// goes takes everything with it. Its price: no map, no more binds and draws than today.
+// goes takes everything with it. T-PRICE (r2397 brief 3, B-CPU), a row of its own: a draw's calls behind another of the same mesh: no map, no more
+// binds and draws than today; and all calls of the frame's soldiers' draws (told, no bar).
 static void TestSoldierNumbers() {
   enum Kind : size_t { UNITS, RIGID, WIND, KINDS };
   constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF};
@@ -3159,7 +3160,8 @@ static void TestSoldierNumbers() {
     UINT copied = 0;
     size_t early = 0;  // draws with numbers before the bytes came
     size_t objects_left = 0;
-    ContextCalls calls;  // of one soldier's draw behind another, in the last frame
+    ContextCalls calls;        // of one soldier's draw behind another, in the last frame
+    ContextCalls frame_calls;  // of all its soldiers' draws
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   };
 
@@ -3281,7 +3283,7 @@ static void TestSoldierNumbers() {
         context->DrawInstanced(3, 1, 0, 0);
       };
       // `hidden` instances that show nothing before the `shown` ones. `again`: the game's bindings of the draw before stay.
-      const auto draw_soldiers = [&](UINT hidden, UINT shown, size_t page, size_t mesh_of, bool numbers_fit = true, bool again = false, bool counted = false) {
+      const auto draw_soldiers = [&](UINT hidden, UINT shown, size_t page, size_t mesh_of, bool numbers_fit = true, bool again = false) {
         const UINT instances = hidden + shown;
         std::vector<Instance> rows_of(size_t{instances} + 2);  // from instance 2 on
         std::vector<std::array<double, 2>> places(instances, std::array<double, 2>{NAN, NAN});
@@ -3314,14 +3316,18 @@ static void TestSoldierNumbers() {
         if (arm.motion) {
           const size_t before = objects.soldiers.draws.size();
           bool draw_again = false;
-          if (counted) {
+          if (last_frame) {
             context_calls = {};
             CountContextCalls(context1.Get(), true);
           }
           const bool in_draw = om::internal::DrawObjectMotion(command, &draw_again);
-          if (counted) {
+          if (last_frame) {
             CountContextCalls(context1.Get(), false);
             seen.calls = context_calls;
+            seen.frame_calls.maps += context_calls.maps;
+            seen.frame_calls.binds += context_calls.binds;
+            seen.frame_calls.draws += context_calls.draws;
+            seen.frame_calls.asks += context_calls.asks;
           }
           if (!in_draw) om::internal::RestoreBindings(context.Get());
           const auto& soldiers = objects.soldiers;
@@ -3380,7 +3386,7 @@ static void TestSoldierNumbers() {
       }
       draw_soldiers(0, 2, 0, 0);
       draw_soldiers(0, 2, 0, 0, true, true);
-      draw_soldiers(0, 2, 0, 0, true, true, last_frame);
+      draw_soldiers(0, 2, 0, 0, true, true);
       EndFrame();
       seen.pictures.clear();
       for (const auto& color : colors) seen.pictures.push_back(ReadTexture(color.Get(), 16));
@@ -3520,14 +3526,18 @@ static void TestSoldierNumbers() {
                          && growth_lines == (arm.device_goes_after < 0 ? 1u : 2u);  // a new device begins again
     const bool price = seen.calls.maps == 0 && seen.calls.binds <= today.calls.binds && seen.calls.draws <= today.calls.draws;
     const bool rest = others != 0 && (!compared || others_apart == 0) && seen.format == DXGI_FORMAT_R32G32_FLOAT && seen.objects_left == 0;
-    Check(picture && numbers && draws && entries && price && rest, std::string(TITLE) + arm.name,
+    Check(picture && numbers && draws && entries && rest, std::string(TITLE) + arm.name,
           std::format("picture {}; {} pixels: {} of a wrong record, {} of a wrong triangle, {} of a wrong mark; {} of {} soldiers seen, records up to {}; {} draws with numbers ({} trimmed, {} by geometry, "
                       "{} too early), {} wrong bindings, {} left bound, {} kept slots wrong; {} wrong entries, {} wrong pages in {} slots, {} meshes copied, grown {} times ({} lines); other pixels {}, {} apart from "
-                      "today's; a draw's calls: maps {}, binds {}, draws {}, asks {} (today {}, {}, {}, {}); {} objects left",
+                      "today's; {} objects left",
                       (picture ? "the game's" : "NOT the game's"), seen.pixels, seen.wrong_record, seen.wrong_triangle, seen.wrong_mark, seen.instances_seen, seen.instances, seen.largest_record,
                       seen.numbered, seen.trimmed, seen.with_geometry, seen.early, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.wrong_entries, seen.wrong_pages, seen.page_slots, seen.copied,
-                      seen.grown, growth_lines, others, others_apart, seen.calls.maps, seen.calls.binds, seen.calls.draws, seen.calls.asks, today.calls.maps, today.calls.binds, today.calls.draws, today.calls.asks,
-                      seen.objects_left));
+                      seen.grown, growth_lines, others, others_apart, seen.objects_left));
+    // As a control: the map alone (the binds are above the bar without a planted fault too).
+    Check(control_header.empty() ? price : seen.calls.maps == 0, std::string("T-PRICE ") + arm.name,
+          std::format("a draw's calls behind another: maps {}, binds {}, draws {}, asks {} (today {}, {}, {}, {}); the frame's soldiers' draws together: {}, {}, {}, {} (today {}, {}, {}, {})", seen.calls.maps,
+                      seen.calls.binds, seen.calls.draws, seen.calls.asks, today.calls.maps, today.calls.binds, today.calls.draws, today.calls.asks, seen.frame_calls.maps, seen.frame_calls.binds,
+                      seen.frame_calls.draws, seen.frame_calls.asks, today.frame_calls.maps, today.frame_calls.binds, today.frame_calls.draws, today.frame_calls.asks));
     if (!control_header.empty() && failures != failures_before) break;
   }
   if (!control_header.empty()) {
