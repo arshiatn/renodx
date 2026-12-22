@@ -14,6 +14,10 @@
 //   empty after a present. R11 a known mesh's buffer let go by the game really ends (nobody else holds it): its address is free.
 // - R12 another object's constant buffer at a known one's address: captured, R13 then known.
 // - R14 a known one's place taken twice in one frame: the last is captured at the next frame's draw, R15 then known.
+// - R16 captured over a gone one in a frame without a trace: captured again, then known. R17 its end in a frame without a draw or
+//   a trace. R18 a new mesh captured and gone in a frame without a trace.
+// - R19 two objects of one mesh, their constants at b3 (the short key they share stands for neither): the end of one's
+//   constants captures that one alone. R20 a tree's answers go with its buffer.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -172,6 +176,7 @@ int main() {
   }
 
   const auto present = [&] { core::Update({.sun_shadows = true}); };
+  ComPtr<ID3D11Buffer> more_constants;  // at b3: none, or the drawn object's
   // The draw of the mesh in `vertices` and `indices`; the captures it added.
   const auto draw = [&](const ComPtr<ID3D11Buffer>& vertices, const ComPtr<ID3D11Buffer>& indices) {
     constexpr UINT STRIDE = 16;
@@ -179,6 +184,7 @@ int main() {
     context->OMSetRenderTargets(0, nullptr, depth.Get());
     context->VSSetConstantBuffers(0, 1, camera_constants.GetAddressOf());
     context->VSSetConstantBuffers(1, 1, object_constants.GetAddressOf());
+    context->VSSetConstantBuffers(3, 1, more_constants.GetAddressOf());
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
     context->IASetInputLayout(layout.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -277,6 +283,72 @@ int main() {
   present();
   Judge("R15", draw(second, indices), 0, "it again");
   REQUIRE(trace());
+
+  present();
+  replace(second);
+  Judge("setup", draw(second, indices), 1, "another one there, in a frame without a trace");
+  present();
+  Judge("R16", draw(second, indices), 1, "it again: no trace took its capture");
+  REQUIRE(trace());
+  present();
+  Judge("R16", draw(second, indices), 0, "then known");
+  REQUIRE(trace());
+  present();
+  replace(second);
+  present();
+  Judge("R17", draw(second, indices), 1, "one whose end fell in a frame without a draw or a trace");
+  REQUIRE(trace());
+  present();
+  Judge("R17", draw(second, indices), 0, "then known");
+  REQUIRE(trace());
+  const auto third = buffer_of(D3D11_BIND_VERTEX_BUFFER);
+  present();
+  Judge("setup", draw(third, indices), 1, "a new mesh, in a frame without a trace");
+  replace(third);
+  present();
+  Judge("R18", draw(third, indices), 1, "another one there");
+  REQUIRE(trace());
+  present();
+  Judge("R18", draw(third, indices), 0, "then known");
+  REQUIRE(trace());
+
+  const auto shared_mesh = buffer_of(D3D11_BIND_VERTEX_BUFFER);
+  const auto first_object = buffer_of(D3D11_BIND_CONSTANT_BUFFER);
+  const auto second_object = buffer_of(D3D11_BIND_CONSTANT_BUFFER);
+  const auto draw_object = [&](const ComPtr<ID3D11Buffer>& constants) {
+    more_constants = constants;
+    const size_t captures = draw(shared_mesh, indices);
+    more_constants.Reset();
+    return captures;
+  };
+  present();
+  Judge("setup", draw_object(first_object) + draw_object(second_object), 2, "two objects of one mesh");
+  REQUIRE(trace());
+  present();
+  Judge("setup", draw_object(first_object) + draw_object(second_object), 0, "both known");
+  REQUIRE(trace());
+  present();
+  replace(second_object);
+  Judge("R19", draw_object(first_object), 0, "the first, the second one's constants gone");
+  Judge("R19", draw_object(second_object), 1, "the second");
+  REQUIRE(trace());
+  present();
+  Judge("R19", draw_object(first_object) + draw_object(second_object), 0, "then both known");
+  REQUIRE(trace());
+
+  constexpr uint64_t PLANT = 77;
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.plants.try_emplace(PLANT).first->second.used_frame = runtime.frame;
+    runtime.mesh_buffers[reinterpret_cast<uintptr_t>(third.Get())].insert(PLANT);
+  }
+  replace(third);
+  present();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    Judge("R20", runtime.plants.count(PLANT), 0, "(plants) a tree's answers after its buffer's end");
+  }
+
   present();
   draw(vertices, indices);
   draw(second, indices);

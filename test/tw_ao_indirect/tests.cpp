@@ -377,6 +377,13 @@ int main(int argc, char** argv) {
   no_rays.nrd = true;
   core::Update(no_rays);
   Judge(!twattila::dlaa_bridge::AmbientDenoisedElsewhere(), "B2 NRD without rays: the game's blurs stay");
+  // The last trace two frames before the one that begins: neither its rays nor the last's.
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.traced_frame = runtime.frame - 1;
+  }
+  core::Update(no_rays);
+  Judge(!twattila::dlaa_bridge::AmbientDenoisedElsewhere(), "B3 the second frame without rays: the game's blurs are back");
   bridge.shared = nullptr;
   Judge(wrong == 0, std::format("B1 the game's blurs left out: {} of {} cells off the rule ({} of them Half Resolution alone)", wrong, judged, half_wrong));
   std::printf(failures == 0 ? "AO INDIRECT PASS\n" : "AO INDIRECT: %d FAILED\n", failures);
