@@ -6,7 +6,9 @@
 // ReSTIR GI in RTXDI's form (R-2377) on the GPU: the helper's own passes (dlaa_helper/rt_gi_temporal.hlsl, rt_gi_spatial.hlsl,
 // rt_gi_final.hlsl, and rt_path.cs_6_5.hlsl with GI_RTXDI for the paths' part) over a flat ground of 1920 x 1080 bounce texels
 // (a 4K view at half scale), their initial samples from samples.cs_6_5.hlsl.
-// 0. The host's settings (rt_d3d12.hpp's source) are RTXPT 1.9.0's [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112]; the
+// 0. The host's settings (rt_d3d12.hpp's source) are RTXPT 1.9.0's [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], but for the
+//    bright spots: RTX Remix's filter of the shown light, RTXPT's boiling filter behind a test switch alone. The add-on's row starts at
+//    Ray Traced (rt_scene.hpp's source; the parts run Basic where they do not say it). The
 //    parts below run with the values read there. Its order, by the source alone (run wrong it would lose the device): the
 //    neighbour offsets' copy is recorded after every other piece is made, DI's and GI's, and GI's views change after a wait. And
 //    the bounce's requests alone say whether its history is kept: not the reflections' request between two of them.
@@ -14,12 +16,13 @@
 // 2. The furnace: light 1 from every direction is a bounce of 1 (64 frames, the last 32 judged), from the sky, and from a
 //    ceiling of the scene 2 m up (each merge with its Jacobian, each visibility ray ending on it), 3 km wide: over texels 1400 m
 //    from the origin, and over texels at the origin, whose samples lie far nearer to it than the ceiling's corners. One frame
-//    without neighbours under a ceiling 0.1 m up is a bounce of 1 too: no light from right beside a surface is taken away.
+//    without neighbours under a ceiling 0.1 m up is a bounce of 1 too: no light from right beside a surface is taken away. The
+//    ceiling at the origin with the ray-traced bias correction too.
 // 3. A texel without a sample of its own takes last frame's of the same place, the very texel the frame's permutation names: after a
 //    camera's move in x and z, and where the ground moved and the camera did not (the shared motion); after a camera that came
 //    nearer, the same place within a permutation's 3 texels. The history's M stops at 10 + this frame's 1.
 // 4. Which sample a merge keeps: by its light x the surface's albedo x the cosine toward it.
-// 5. The boiling filter at RTXPT's strength: a texel 34 times its group goes, one 22 times it stays.
+// 5. The boiling filter at RTXPT's strength (the test switch's): a texel 34 times its group goes, one 22 times it stays.
 // 6. The spatial neighbours: evenly over a disk of 32 render pixels, and the edge texels find theirs on the screen, as often as
 //    the table's offsets clamped there say.
 // 7. No kept sample arrives from behind a card that came in this frame, the sky's not through grass within 0.5 m of the start, nor
@@ -44,6 +47,12 @@
 // 16. Part 14's plate under a camera that moves, the same bar and frames (eight starting frames: 0.9801 to 0.9820).
 // 17. Where the light comes from, for NRD's SH mode: the light times its direction over the light, summed, is the closed form of the uneven
 //    ambient cube at the surface's own face, from the final shading's NRD_SH build on two faces and from the paths' NRD_HIT_CLAMP build.
+// 18. RTX Remix's filter of the shown light, on reservoirs written straight into the final shading's input: 63 texels of light 1 and one of
+//    light L show L up to 63 k / (64 - k), over it the group's mean (63 + L) / 64, before the own sample comes in at an eighth; k by the
+//    view and by Ray Reconstruction. The same for a group half empty, half in the dark, of two colours; no cut with a short history nor
+//    in a group over the picture's edge; every reservoir's bytes stay. In all three builds of the pass.
+// 19. The tests' arm (CONTROL_GI_FRESH): a texel over 10 / 0.7 - 9 times its group's mean weight shows its own path's sample, at most 15
+//    times as heavy as the one it replaces.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone]
@@ -75,6 +84,7 @@
 #include <Rtxdi/GI/ReSTIRGI.h>
 #include <Rtxdi/RtxdiUtils.h>
 
+#define CONTROL_GI_FRESH  // the tests' arm's bit
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../tw_device.hpp"
 
@@ -552,8 +562,8 @@ int main(int argc, char** argv) {
   const std::string host((std::istreambuf_iterator<char>(host_file)), std::istreambuf_iterator<char>());
   bool settings_found = !host.empty();
   // The value after `field` in the statement `block` begins, its shipped one where a test switch may take it away
-  // ("((gi_off & <bit>) == 0) ? <value> : 0").
-  const auto host_value = [&](const char* block, const char* field) {
+  // ("((gi_off & <bit>) == 0) ? <value> : 0") or bring another ("((gi_off & <bit>) != 0) ? <the switch's> : <value>"; `switched`: that one).
+  const auto host_value = [&](const char* block, const char* field, bool switched = false) {
     const size_t start = host.find(block);
     const size_t at = (start != std::string::npos) ? host.find(field, start) : std::string::npos;
     if (at == std::string::npos || at > host.find(';', start)) {
@@ -562,7 +572,9 @@ int main(int argc, char** argv) {
       return std::string();
     }
     const std::string rest = host.substr(at + std::strlen(field), 120);
-    return rest.starts_with("((gi_off") ? rest.substr(rest.find("? ") + 2) : rest;
+    if (!rest.starts_with("((gi_off")) return rest;
+    const bool brings_another = rest.find("!= 0)") < rest.find("? ");
+    return rest.substr((brings_another && !switched) ? rest.find(" : ") + 3 : rest.find("? ") + 2);
   };
   const auto host_number = [&](const char* block, const char* field) { return std::strtof(host_value(block, field).c_str(), nullptr); };
   // Both passes' mode: Basic but for Balanced ReSTIR Light Ray Traced.
@@ -588,15 +600,16 @@ int main(int argc, char** argv) {
                                                        .samplingRadius = spatial_pixels / SCALE,
                                                        .biasCorrectionMode = host_mode(SPATIAL)};
   const float boil_strength = host_number("const GiPass gi_pass = {", ".boil_strength = ");
+  const float boil_switched = std::strtof(host_value("const GiPass gi_pass = {", ".boil_strength = ", true).c_str(), nullptr);
   const auto part_settings = [&]() {
     const bool ours = temporal.depthThreshold == 0.1f && temporal.normalThreshold == 0.6f && temporal.maxHistoryLength == 10 && temporal.enableFallbackSampling == 1
                       && temporal.biasCorrectionMode == RTXDI_GIBiasCorrectionMode::Basic && temporal.maxReservoirAge == 50 && temporal.enablePermutationSampling == 1
                       && spatial.depthThreshold == 0.1f && spatial.normalThreshold == 0.5f && spatial.numSamples == 2 && spatial_pixels == 32.f
-                      && spatial.biasCorrectionMode == RTXDI_GIBiasCorrectionMode::Basic && boil_strength == 0.35f
+                      && spatial.biasCorrectionMode == RTXDI_GIBiasCorrectionMode::Basic && boil_strength == 0.f && boil_switched == 0.35f
                       && host_value(SPATIAL, ".samplingRadius = ").starts_with("32.f / static_cast<float>(constants.bounce_scale)");
     std::printf("   temporal: depth %.2f, normal %.2f, history %u, fallback %u, age %u, permutation %u; spatial: depth %.2f, normal %.2f, samples %u, radius %.0f render pixels; "
-                "boiling filter %.2f\n", temporal.depthThreshold, temporal.normalThreshold, temporal.maxHistoryLength, temporal.enableFallbackSampling, temporal.maxReservoirAge,
-                temporal.enablePermutationSampling, spatial.depthThreshold, spatial.normalThreshold, spatial.numSamples, spatial_pixels, boil_strength);
+                "boiling filter %.2f (the test switch's %.2f)\n", temporal.depthThreshold, temporal.normalThreshold, temporal.maxHistoryLength, temporal.enableFallbackSampling, temporal.maxReservoirAge,
+                temporal.enablePermutationSampling, spatial.depthThreshold, spatial.normalThreshold, spatial.numSamples, spatial_pixels, boil_strength, boil_switched);
     // Each text after the one before it.
     const auto in_order = [&](std::initializer_list<const char*> texts) {
       size_t at = 0;
@@ -610,7 +623,17 @@ int main(int argc, char** argv) {
                          && in_order({"di_reservoirs_ = Buffer(", "failed = \"tile members\"", "failed = \"ray origins\"", "failed = \"light surface's copy\"",
                                       "UploadNeighborOffsets(list, di_offsets_.Get()", "di_offsets_.Reset();"});
     std::printf("   the offsets' copies last, the views after the wait: %s\n", ordered ? "yes" : "NO");
-    return settings_found && ours && ordered && own_requests;
+    const bool filtered = in_order({"(((gi_off & (2u | 64u | 128u)) == 0) ? GI_FILTER_SHOWN : 0u)",
+                                    "(((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u)"});
+    std::printf("   the shown light filtered, by Ray Reconstruction's limits with it: %s\n", filtered ? "yes" : "NO");
+    std::ifstream row_file(repository + "\\src\\games\\twattila\\rt_scene.hpp", std::ios::binary);
+    const std::string rows((std::istreambuf_iterator<char>(row_file)), std::istreambuf_iterator<char>());
+    const size_t row = rows.find(".key = \"RayTracedReuseBalanced\"");
+    const size_t row_default = rows.find(".default_value = ", row);
+    const bool ray_traced = rows.find("float reuse_balanced = 2.f;") != std::string::npos && row != std::string::npos && row_default != std::string::npos
+                            && row_default - row < 400 && rows.substr(row_default).starts_with(".default_value = 2.f,");
+    std::printf("   the add-on's row starts at Ray Traced: %s\n", ray_traced ? "yes" : "NO");
+    return settings_found && ours && ordered && own_requests && filtered && ray_traced;
   };
   CHECK(settings_found);
 
@@ -619,7 +642,8 @@ int main(int argc, char** argv) {
   context.SetResamplingMode(rtxdi::ReSTIRGI_ResamplingMode::TemporalAndSpatial);
   const RTXDI_GIBufferIndices indices = context.GetBufferIndices();
   const RTXDI_ReservoirBufferParameters layout = rtxdi::CalculateReservoirBufferParameters(BOUNCE_WIDTH, BOUNCE_HEIGHT, rtxdi::CheckerboardMode::Off);
-  const uint32_t roles = ((OFFSETS - 1) << 16) | GI_FINAL_VISIBILITY | GI_FINAL_MIS | (indices.temporalResamplingInputBufferIndex != 0 ? GI_TEMPORAL_INPUT : 0u)
+  const uint32_t roles = ((OFFSETS - 1) << 16) | GI_FINAL_VISIBILITY | GI_FINAL_MIS | GI_FILTER_SHOWN | GI_FILTER_RECONSTRUCTED
+                         | (indices.temporalResamplingInputBufferIndex != 0 ? GI_TEMPORAL_INPUT : 0u)
                          | (indices.temporalResamplingOutputBufferIndex != 0 ? GI_TEMPORAL_OUTPUT : 0u) | (indices.spatialResamplingInputBufferIndex != 0 ? GI_SPATIAL_INPUT : 0u)
                          | (indices.spatialResamplingOutputBufferIndex != 0 ? GI_SPATIAL_OUTPUT : 0u) | (indices.finalShadingInputBufferIndex != 0 ? GI_FINAL_INPUT : 0u);
 
@@ -727,15 +751,16 @@ int main(int argc, char** argv) {
   Pass final_pass;
   Pass paths;
   Pass final_nrd;
+  Pass final_fresh;
   Pass paths_nrd;
-  const std::array<Pass*, 8> passes = {&made, &made_positions, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd};
+  const std::array<Pass*, 9> passes = {&made, &made_positions, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd, &final_fresh};
   struct PassSource {
     std::string file;
     std::vector<std::wstring> defines;
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 10> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 11> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
                                               {"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {L"POSITIONS"}, &made_positions},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
                                               {helper + "rt_gi_spatial.hlsl", {}, &spatial_pass},
@@ -744,6 +769,7 @@ int main(int argc, char** argv) {
                                               {helper + "rt_gi_final.hlsl", {}, &final_pass},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"GI_RTXDI", L"PATH_ONE_SAMPLE"}, &paths},
                                               {helper + "rt_gi_final.hlsl", {L"NRD_SH"}, &final_nrd},
+                                              {helper + "rt_gi_final.hlsl", {L"CONTROL_GI_FRESH"}, &final_fresh},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"NRD_HIT_CLAMP", L"PATH_ONE_SAMPLE"}, &paths_nrd}}};
   // Whether `mutant` changes `source`: the bridge's and the camera's text in every pass, the paths' and a pass's own in that one.
   const auto changes = [](const Mutant& mutant, const PassSource& source) {
@@ -979,10 +1005,11 @@ int main(int argc, char** argv) {
     constexpr float FAR_LEFT = 1400.f - 0.5f * BOUNCE_WIDTH * TEXEL;
     const double under = furnace(ceiling, {.sample = Sample::Ceiling, .left = FAR_LEFT, .previous_left = FAR_LEFT});
     const double under_near = furnace(near_ceiling, {.sample = Sample::Ceiling});
+    const double under_traced = furnace(near_ceiling, {.sample = Sample::Ceiling, .ray_traced = true});
     run_frame(low_ceiling, {.sample = Sample::Ceiling, .history = false, .ceiling = 0.1f, .spatial_samples = 0});
     const double under_low = mean_bounce();
-    std::printf("   the sky %.5f, the ceiling %.5f, at the origin %.5f, 0.1 m up %.5f (1 +- %.3f)\n", sky, under, under_near, under_low, FURNACE_TOLERANCE);
-    return std::ranges::all_of(std::array{sky, under, under_near, under_low}, [](double mean) { return std::abs(mean - 1.0) <= FURNACE_TOLERANCE; });
+    std::printf("   the sky %.5f, the ceiling %.5f, at the origin %.5f (Ray Traced %.5f), 0.1 m up %.5f (1 +- %.3f)\n", sky, under, under_near, under_traced, under_low, FURNACE_TOLERANCE);
+    return std::ranges::all_of(std::array{sky, under, under_near, under_traced, under_low}, [](double mean) { return std::abs(mean - 1.0) <= FURNACE_TOLERANCE; });
   };
   const auto part_motion = [&]() {
     // The share of the inner texels that hold last frame's sample of the texel the permutation names around `motion` (texels) from
@@ -1089,8 +1116,8 @@ int main(int argc, char** argv) {
       }
       return static_cast<double>(dropped) / static_cast<double>(plants);
     };
-    const double strong = gone(34.f, -1.f);
-    const double mild = gone(22.f, -1.f);
+    const double strong = gone(34.f, boil_switched);
+    const double mild = gone(22.f, boil_switched);
     const double off = gone(1000.f, 0.f);
     std::printf("   gone: 34 x the group %.4f (1), 22 x %.4f (0), 1000 x without the filter %.4f (0)\n", strong, mild, off);
     return strong == 1.0 && mild == 0.0 && off == 0.0;
@@ -1512,7 +1539,192 @@ int main(int argc, char** argv) {
     return apart <= 1e-5 && chosen && chosen_under && own;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 18> parts = {{{"0 the host's settings", part_settings},
+  // A final build after run_frame's: its constants but for the roles' filter bits and the bounce's width; the light it wrote.
+  const auto shade = [&](Pass* pass, uint32_t filter_roles, uint32_t bounce_width) {
+    if (pass != &final_pass) {
+      for (const auto& [name, constants] : pass->mapped) std::memcpy(constants, final_pass.mapped[name], pass->constants[name]->GetDesc().Width);
+    }
+    set(pass, "GiPass", "gi_roles", (roles & ~(GI_FILTER_SHOWN | GI_FILTER_RECONSTRUCTED)) | filter_roles);
+    set(pass, "Paths", "bounce_width", bounce_width);
+    dispatch(pass);
+    std::vector<Float4> light;
+    read(bounce.Get(), &light);
+    return light;
+  };
+  const auto write_reservoirs = [&](const std::vector<RTXDI_PackedGIReservoir>& stored) {
+    const ComPtr<ID3D12Resource> written = upload(stored.data(), stored.size() * sizeof(stored[0]));
+    list->CopyBufferRegion(reservoirs.Get(), 0, written.Get(), 0, stored.size() * sizeof(stored[0]));
+    execute();
+  };
+  const auto final_place = [&](uint32_t x, uint32_t y) {
+    return (((roles & GI_FINAL_INPUT) != 0u) ? size_t{layout.reservoirArrayPitch} : 0u) + size_t{y / RTXDI_RESERVOIR_BLOCK_SIZE} * layout.reservoirBlockRowPitch
+           + size_t{x / RTXDI_RESERVOIR_BLOCK_SIZE} * RTXDI_RESERVOIR_BLOCK_SIZE * RTXDI_RESERVOIR_BLOCK_SIZE + size_t{y % RTXDI_RESERVOIR_BLOCK_SIZE} * RTXDI_RESERVOIR_BLOCK_SIZE
+           + x % RTXDI_RESERVOIR_BLOCK_SIZE;
+  };
+  const auto part_shown = [&]() {
+    constexpr uint32_t ROW = BOUNCE_HEIGHT / 16;  // the cells' row of groups, the first at the picture's middle
+    constexpr uint32_t COLUMN = BOUNCE_WIDTH / 16;
+    constexpr uint32_t CUT_WIDTH = BOUNCE_WIDTH - 4;  // the last column's groups lie over this edge
+    constexpr uint32_t BRIGHT_X = 3;
+    constexpr uint32_t BRIGHT_Y = 5;
+    constexpr double TOLERANCE = 0.01;  // of the value: RTXDI's LogLuv light, the colours' 7 bits
+    enum class Group { Plain, HalfEmpty, HalfDark, TwoColours, Edge };
+    struct Cell {
+      const char* name;
+      double view;  // the camera's direction's cosine to the ground's normal
+      bool reconstructed;
+      float bright;
+      bool cut;
+      Group group = Group::Plain;
+      uint32_t history = 11;
+    };
+    constexpr auto CELLS = std::to_array<Cell>({
+        {"face on, 28", 1.0, true, 28.f, false},
+        {"face on, 30", 1.0, true, 30.f, true},
+        {"half empty, 50", 1.0, true, 50.f, false, Group::HalfEmpty},
+        {"half empty, 54", 1.0, true, 54.f, true, Group::HalfEmpty},
+        {"half in the dark, 12", 1.0, true, 12.f, false, Group::HalfDark},
+        {"half in the dark, 16", 1.0, true, 16.f, true, Group::HalfDark},
+        {"two colours, 60", 1.0, true, 60.f, false, Group::TwoColours},
+        {"two colours, 85", 1.0, true, 85.f, true, Group::TwoColours},
+        {"a history of 9, 1000", 1.0, true, 1000.f, false, Group::Plain, 9},
+        {"a history of 10, 1000", 1.0, true, 1000.f, true, Group::Plain, 10},
+        {"over the edge, 1000", 1.0, true, 1000.f, false, Group::Edge},
+        {"face on without Ray Reconstruction, 28", 1.0, false, 28.f, false},
+        {"face on without Ray Reconstruction, 30", 1.0, false, 30.f, true},
+        {"grazing, 20", 0.2, true, 20.f, false},
+        {"grazing, 22", 0.2, true, 22.f, true},
+        {"grazing without Ray Reconstruction, 13", 0.2, false, 13.f, false},
+        {"grazing without Ray Reconstruction, 16", 0.2, false, 16.f, true},
+    });
+    const auto group_of = [&](size_t cell) {
+      return std::array<uint32_t, 2>{(CELLS[cell].group == Group::Edge) ? (BOUNCE_WIDTH / 8) - 1 : COLUMN + (static_cast<uint32_t>(cell) % 8), ROW + (static_cast<uint32_t>(cell) / 8)};
+    };
+    fill_materials([&](uint32_t x, uint32_t y) {
+      for (size_t cell = 0; cell < CELLS.size(); ++cell) {
+        if (CELLS[cell].group == Group::TwoColours && group_of(cell) == std::array{x / (8 * SCALE), y / (8 * SCALE)}) {
+          const uint8_t colour = ((x / SCALE) % 8 < 4) ? 64 : 255;
+          return Material{.albedo = {colour, colour, colour, 255}};
+        }
+      }
+      return Material{};
+    });
+    run_frame(far_below, {.sample = Sample::Own, .history = false, .spatial_samples = 0});
+    std::vector<RTXDI_PackedGIReservoir> stored;
+    read(reservoirs.Get(), &stored);
+    // Each cell's reservoirs, and the light its texels must show.
+    std::vector<std::array<double, 64>> wanted(CELLS.size());
+    for (size_t cell = 0; cell < CELLS.size(); ++cell) {
+      const Cell& now = CELLS[cell];
+      const auto [column, row] = group_of(cell);
+      std::array<double, 64> light = {};
+      std::array<double, 64> albedo = {};
+      double sum = 0.0;
+      double counted = 0.0;
+      for (uint32_t index = 0; index < 64; ++index) {
+        const uint32_t x = index % 8;
+        const uint32_t y = index / 8;
+        RTXDI_PackedGIReservoir& reservoir = stored[final_place((column * 8) + x, (row * 8) + y)];
+        const bool bright = x == BRIGHT_X && y == BRIGHT_Y;
+        const bool other_half = x >= 4;
+        albedo[index] = (now.group == Group::TwoColours) ? (other_half ? 1.0 : 32.0 / 127.0) : 64.0 / 127.0;
+        light[index] = bright ? now.bright : 1.0;
+        reservoir.weight *= static_cast<float>(light[index]);
+        reservoir.packed_miscData_age_M = now.history;
+        if (now.group == Group::HalfEmpty && other_half) {
+          reservoir.weight = 0.f;
+          reservoir.packed_miscData_age_M = 0;
+          light[index] = 0.0;
+          continue;
+        }
+        if (now.group == Group::HalfDark && other_half) {
+          reservoir.position.y = -reservoir.position.y;  // under the ground: a sample without light here
+          light[index] = 0.0;
+        }
+        sum += light[index] * albedo[index];
+        counted += 1.0;
+      }
+      constexpr uint32_t BRIGHT = (BRIGHT_Y * 8) + BRIGHT_X;
+      if (now.cut) light[BRIGHT] = sum / counted / albedo[BRIGHT];
+      for (uint32_t index = 0; index < 64; ++index) {
+        const bool other_half = index % 8 >= 4;
+        const bool empty = now.group == Group::HalfEmpty && other_half;
+        const bool dark = now.group == Group::HalfDark && other_half;  // no lobe toward its sample: the own one's eighth alone
+        wanted[cell][index] = empty ? 0.0 : ((dark ? 0.0 : light[index] * 0.875) + 0.125);
+      }
+    }
+    write_reservoirs(stored);
+    bool holds = true;
+    for (const auto& [build, pass] : {std::pair{"the player's", &final_pass}, std::pair{"NRD's SH", &final_nrd}, std::pair{"the tests' arm's", &final_fresh}}) {
+      size_t wrong = 0;
+      for (const double view : {1.0, 0.2}) {
+        // The camera 10 m over the cells, beside them for a grazing view.
+        const std::array<Float4, 16> texels = [&] {
+          std::array<Float4, 16> moved = sun_texels;
+          moved[1] = {static_cast<float>(CAMERA_HEIGHT * std::sqrt(1.0 / (view * view) - 1.0)) + (64 * TEXEL), CAMERA_HEIGHT, ((ROW * 8) + 8) * TEXEL, 1.f};
+          return moved;
+        }();
+        fill(sun.Get(), texels.data(), sizeof(Float4));
+        for (const bool reconstructed : {true, false}) {
+          const std::vector<Float4> light = shade(pass, GI_FILTER_SHOWN | (reconstructed ? GI_FILTER_RECONSTRUCTED : 0u), CUT_WIDTH);
+          for (size_t cell = 0; cell < CELLS.size(); ++cell) {
+            const Cell& now = CELLS[cell];
+            if (now.view != view || now.reconstructed != reconstructed) continue;
+            const auto [column, row] = group_of(cell);
+            size_t off = 0;
+            for (uint32_t index = 0; index < 64; ++index) {
+              const uint32_t x = (column * 8) + (index % 8);
+              if (x >= CUT_WIDTH) continue;
+              const double got = light[size_t{(row * 8) + (index / 8)} * BOUNCE_WIDTH + x].y;
+              off += (std::abs(got - wanted[cell][index]) <= TOLERANCE * wanted[cell][index]) ? 0 : 1;
+            }
+            const double got = light[size_t{(row * 8) + BRIGHT_Y} * BOUNCE_WIDTH + (column * 8) + BRIGHT_X].y;
+            if (pass == &final_pass) std::printf("   %s: %s, shows %.4f (%.4f)\n", now.name, now.cut ? "cut" : "stays", got, wanted[cell][(BRIGHT_Y * 8) + BRIGHT_X]);
+            wrong += off;
+          }
+        }
+      }
+      std::printf("   %s build: %zu texels off (0)\n", build, wrong);
+      holds &= wrong == 0;
+    }
+    std::vector<RTXDI_PackedGIReservoir> after;
+    read(reservoirs.Get(), &after);
+    const bool kept = std::memcmp(stored.data(), after.data(), stored.size() * sizeof(stored[0])) == 0;
+    std::printf("   the reservoirs after the pass: %s\n", kept ? "the same bytes" : "CHANGED");
+    fill(sun.Get(), sun_texels.data(), sizeof(Float4));
+    fill_material({});
+    return holds && kept;
+  };
+  const auto part_fresh = [&]() {
+    // Every second group's plant is 210 times as bright as the others; its kept sample's W a 30th of its own path's: 7 times the group's
+    // weight, so its own sample comes in at half its weight. The first cells' own light is the group's 1.
+    constexpr uint32_t ROW = BOUNCE_HEIGHT / 16;
+    constexpr uint32_t COLUMN = 2 * (BOUNCE_WIDTH / 32);
+    run_frame(far_below, {.sample = Sample::Plant, .history = false, .plant = 210.f, .spatial_samples = 0});
+    std::vector<RTXDI_PackedGIReservoir> stored;
+    read(reservoirs.Get(), &stored);
+    struct Cell {
+      const char* name;
+      uint32_t column;
+      float weight;  // the kept sample's W, of its own path's
+      double wanted;
+    };
+    const std::array<Cell, 3> cells = {{{"5 times the group", COLUMN + 1, 5.f, (5.0 * 0.875) + 0.125},
+                                        {"7 times the group", COLUMN + 3, 7.f, 1.0},
+                                        {"7 times, its own sample 30 times as heavy", COLUMN, 1.f / 30.f, 210.0 * ((0.5 * 0.875) + 0.125)}}};
+    for (const Cell& cell : cells) stored[final_place((cell.column * 8) + 3, (ROW * 8) + 5)].weight *= cell.weight;
+    write_reservoirs(stored);
+    const std::vector<Float4> light = shade(&final_fresh, GI_FILTER_FRESH, BOUNCE_WIDTH);
+    bool holds = true;
+    for (const Cell& cell : cells) {
+      const double got = light[size_t{(ROW * 8) + 5} * BOUNCE_WIDTH + (cell.column * 8) + 3].y;
+      std::printf("   %s: shows %.4f (%.4f +- 3 %%)\n", cell.name, got, cell.wanted);
+      holds &= std::abs(got - cell.wanted) <= 0.03 * cell.wanted;
+    }
+    return holds;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 20> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1529,7 +1741,9 @@ int main(int argc, char** argv) {
                                                                                {"14 beside a plate", part_plate},
                                                                                {"15 a body that comes nearer", part_body},
                                                                                {"16 beside a plate, the camera moving", part_plate_drift},
-                                                                               {"17 where the light comes from", part_directions}}};
+                                                                               {"17 where the light comes from", part_directions},
+                                                                               {"18 the shown light's filter", part_shown},
+                                                                               {"19 the tests' arm", part_fresh}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1577,6 +1791,22 @@ int main(int argc, char** argv) {
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",
        "initial_distance) * pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
+      // The own sample mixed in first, the mixing below then without a share.
+      {"the shown light filtered after the mixing", "rt_gi_final.hlsl", "  if ((gi_roles & GI_FILTER_SHOWN) != 0u) {",
+       "  if (RTXDI_IsValidGIReservoir(reservoir)) {\n    const RTXDI_GIReservoir own = GiInitialReservoir(id.xy);\n    const float3 to_own = own.position - surface.position;\n"
+       "    arriving = arriving * (1.f - GiInitialShare(surface, direction)) + GiArriving(surface, own, normalize(to_own), length(to_own)) * GiInitialShare(surface, normalize(to_own));\n  }\n"
+       "#define GiInitialShare(surface, direction) 0.f\n  if ((gi_roles & GI_FILTER_SHOWN) != 0u) {", 18},
+      {"the filter empties the reservoir", "rt_gi_final.hlsl", "arriving *= mean / shown;",
+       "arriving *= mean / shown;\n      RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(), GiReservoirParameters(), id.xy, GI_ARRAY(GI_FINAL_INPUT));", 18},
+      {"the filter's mean over 64", "rt_gi_final.hlsl", "sum / (float)count", "sum / 64.f", 18},
+      {"the filter's mean over the lit texels", "rt_gi_final.hlsl", "GroupMean(group_index, shown, reservoir.weightSum > 0.f)", "GroupMean(group_index, shown, shown > 0.f)", 18},
+      {"the filter without the history's test", "rt_gi_final.hlsl", "reservoir.M >= gi_temporal.maxHistoryLength && ", "", 18},
+      {"the filter's limits swapped", "rt_gi_final.hlsl", "saturate(dot(surface.normal, normalize(Camera() - surface.position))));",
+       "1.f - saturate(dot(surface.normal, normalize(Camera() - surface.position))));", 18},
+      {"the filter cuts to 0", "rt_gi_final.hlsl", "arriving *= mean / shown;", "arriving = 0.f;", 18},
+      {"Ray Reconstruction's limit always", "rt_gi_final.hlsl", "GI_FILTER_LOW = 10.f;", "GI_FILTER_LOW = 15.f;", 18},
+      {"the filter without the surface's colour", "rt_gi_final.hlsl", "Luminance(arriving * surface.albedo)", "Luminance(arriving)", 18},
+      {"the groups over the edge filtered", "rt_gi_final.hlsl", "all((id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "", 18},
       {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = initial_direction;", 17},
       {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",

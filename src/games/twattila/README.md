@@ -6,6 +6,13 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, bounce light in big battles (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Fixed: Path Tracing's bounce light was too dark where little of it comes from a few bright places. Bright spots are now
+  held back only in the picture, as RTX Remix does it; before, their light was thrown away for good.
+- Changed: **Balanced ReSTIR Light** is Ray Traced by default and in the RT/PT preset: bounce light right beside objects is
+  no longer a little dark. A preset saved at the old default Basic takes it once; Off stays.
+
 ## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Output** follows Windows HDR and the display while the game runs. HDR switched on or off, or the window moved

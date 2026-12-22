@@ -122,7 +122,7 @@ struct Sliders {
   float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
-  float reuse_balanced = 1.f;
+  float reuse_balanced = 2.f;
   float bounce_history = 0.f;  // Bounce History Check: 0 Default (RTXDI's form), 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
@@ -2401,6 +2401,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedAORange", value) && value != 6.f;
     });
   }
+  // 3: Balanced ReSTIR Light Ray Traced (R-2614): a preset saved at the old default Basic is cleared, Off and Ray Traced kept.
+  graphics_page::ClearSavedRows(3, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 1.f;
+  });
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Ray-Traced Light Bounce Range at NVIDIA's 1000 m: a preset saved at exactly the old default (and top) 50 m is cleared once,
   // another value kept. At 50 m the open sky would come in behind every ray's end, the game's ambient being out.
@@ -3056,12 +3061,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedReuseBalanced",
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 1.f,
-          .label = "Balanced ReSTIR Light (Experimental)",
+          .default_value = 2.f,
+          .label = "Balanced ReSTIR Light",
           .section = section,
-          .tooltip = "How ReSTIR GI shares light between pixels, as NVIDIA's RTXDI does.\n"
-                     "Basic: RTXDI's default. A little dark right beside objects.\n"
-                     "Ray Traced: rays check each share, so that light stays. Heavier.",
+          .tooltip = "How the bounce light shared between pixels is checked, as NVIDIA does it.\n"
+                     "Ray Traced: rays check each share (default).\n"
+                     "Basic: faster, a little dark right beside objects.",
           .labels = {"Off", "Basic", "Ray Traced"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
