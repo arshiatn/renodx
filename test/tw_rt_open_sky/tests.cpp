@@ -55,6 +55,11 @@
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
 //    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1) the mark.
+// 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_scene.hlsli StartPlace; fixed values in either mode): a wall 6 cm
+//    high beside six places, a low sun behind it. From the traced ground the wall blocks the sun's ray, from 9 cm over it none
+//    does. With the camera's texel marked (2): dark far and near, above and below height 0 and halfway through the lift's rise,
+//    lit on a slab that stands where the ground would be drawn. Unmarked (1): each start where the pixel is. CONTROLs
+//    MUTANT_GROUND_START_RAISED (up, not down) and MUTANT_GROUND_START_ALL (the slab taken as ground) must fail.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -479,7 +484,7 @@ int main(int argc, char** argv) {
                            .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1};
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (components * 4)) : 1u};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
@@ -2183,6 +2188,88 @@ int main(int argc, char** argv) {
           if (!holds) ++failures;
         }
       }
+    }
+  }
+
+  // 12. Rays of ground drawn off the traced one start on the traced one.
+  {
+    constexpr uint32_t PLACES = 6;  // a column each
+    constexpr uint32_t SIDE = 8;
+    constexpr uint32_t SUN_SHADOWS = 1u;
+    constexpr uint32_t PART_SUN = 1u << 30;
+    struct Place {
+      double x;       // from the camera
+      double traced;  // the captured ground's height
+      double drawn;
+      bool slab;
+      std::array<uint8_t, 2> lit;  // unmarked, marked
+    };
+    constexpr std::array<Place, PLACES> places = {{{100.0, 5.0, 5.09, false, {1, 0}},
+                                                   {110.0, -5.09, -5.09, false, {0, 0}},
+                                                   {10.0, 5.0, 5.0, false, {0, 0}},
+                                                   {14.0, -5.09, -5.0, false, {1, 0}},
+                                                   {25.0, 5.0, 5.045, false, {1, 0}},
+                                                   {120.0, 5.0, 5.09, true, {1, 1}}}};
+    std::vector<std::array<float, 3>> ground;
+    std::vector<std::array<float, 4>> ground_positions(size_t{SIDE} * SIDE);
+    for (uint32_t place = 0; place < PLACES; ++place) {
+      const auto& [x, traced, drawn, slab, lit] = places[place];
+      quad(&ground, {x, traced, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
+      quad(&ground, {x + 0.05, traced + 0.03, 0.0}, {0.0, 0.03, 0.0}, {0.0, 0.0, 1.0});
+      if (slab) quad(&ground, {x, drawn, 0.0}, {0.02, 0.0, 0.0}, {0.0, 0.0, 1.0});
+      for (uint32_t y = 0; y < SIDE; ++y) {
+        ground_positions[size_t{y} * SIDE + place] = {static_cast<float>(x), static_cast<float>(drawn), 0.01f * y,
+                                                     static_cast<float>(std::hypot(x, drawn - 50.0))};
+      }
+    }
+    const Scene ground_scene = build_scene(ground);
+    const std::array<uint32_t, 4> ground_record = {};
+    const std::vector<uint32_t> up(ground.size() / 3, 0x7FFF0000u);  // OctahedralDecode: +y (no wall's is read)
+    ComPtr<ID3D12Resource> ground_records = upload(ground_record.data(), sizeof(ground_record));
+    ComPtr<ID3D12Resource> ground_normals = upload(up.data(), up.size() * 4);
+    ComPtr<ID3D12Resource> ground_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> low_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> lit_texture = texture(SIDE, SIDE, DXGI_FORMAT_R8_UNORM);
+    fill(ground_texture.Get(), ground_positions.data(), 16);
+    CHECK(execute());
+    const std::array<const wchar_t*, 3> controls = {nullptr, L"MUTANT_GROUND_START_RAISED", L"MUTANT_GROUND_START_ALL"};
+    for (const wchar_t* control : controls) {
+      Pass trace;
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", control != nullptr ? std::vector<std::wstring>{control} : std::vector<std::wstring>{}, &trace));
+      std::map<std::string, ID3D12Resource*> bound = {{"scene", ground_scene.tlas.Get()},
+                                                      {"positions", ground_texture.Get()},
+                                                      {"sun", low_sun_texture.Get()},
+                                                      {"records", ground_records.Get()},
+                                                      {"visibility", lit_texture.Get()}};
+      if (control != controls[2]) bound["normal_pool"] = ground_normals.Get();  // that one asks no ray, so reads no normal
+      bind_pass(&trace, bound);
+      set_uint(&trace, "Settings", "frame", 1);
+      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | PART_SUN);
+      set_uint(&trace, "Settings", "width", PLACES);
+      set_uint(&trace, "Settings", "height", SIDE);
+      set_uint(&trace, "Settings", "shadow_rays", 1);
+      // A quarter pixel of 1 mm, the near plane at 1 m (rt_camera.hlsli PixelRayStart).
+      constexpr float ACROSS = 0.25f * 2.f / (SIDE * 0.001f);
+      constexpr std::array<std::array<float, 4>, 4> VIEW = {{{ACROSS, 0.f, 0.f, 0.f}, {0.f, 0.f, ACROSS, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 1.e-6f, 0.f, 1.f}}};
+      set_constant(&trace, "Paths", "view_projection", VIEW.data(), sizeof(VIEW));
+      size_t wrong = 0;
+      for (uint32_t marked = 0; marked < 2; ++marked) {
+        std::vector<std::array<float, 4>> low_sun(16, {0.f, 0.f, 0.f, 0.f});
+        low_sun[0] = {0.8944272f, 0.4472136f, 0.f, 1.f};
+        low_sun[1] = {0.f, 50.f, 0.f, 1.f + marked};
+        fill(low_sun_texture.Get(), low_sun.data(), 16);
+        CHECK(execute());
+        CHECK(dispatch(&trace, SIDE, SIDE));
+        const std::vector<uint8_t> lit = read(lit_texture.Get(), 1);
+        for (uint32_t place = 0; place < PLACES; ++place) {
+          for (uint32_t y = 0; y < SIDE; ++y) wrong += (lit[size_t{y} * SIDE + place] != places[place].lit[marked] * 255) ? 1 : 0;
+          if (control == nullptr) std::printf("  12 place %u, marked %u: %u (want %u)\n", place, marked, lit[place], places[place].lit[marked] * 255u);
+        }
+      }
+      const bool holds = (wrong == 0) == (control == nullptr);
+      std::printf("%s 12 rays of ground drawn off the traced one%ls%ls: %zu of %u texels wrong\n", holds ? "PASS" : "FAIL",
+                  control != nullptr ? L", CONTROL " : L"", control != nullptr ? control : L"", wrong, PLACES * SIDE * 2);
+      if (!holds) ++failures;
     }
   }
 

@@ -323,7 +323,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   if (position.w <= 0.f) return surface;
   surface.position = position.xyz;
   surface.origin = origin;
-  surface.behind = position.xyz - normal * SurfaceOffset(position.w);
+  surface.behind = StartPlace(position).xyz - normal * SurfaceOffset(position.w);
   surface.normal = normal;
   surface.view_direction = normalize(Camera() - position.xyz);
   surface.albedo = 1.f;

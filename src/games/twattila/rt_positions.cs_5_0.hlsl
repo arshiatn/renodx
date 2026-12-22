@@ -16,13 +16,14 @@ cbuffer rt_positions : register(b0)
 {
   float4 inverse_view_projection[4];  // camera_VS_PS's registers: rows acting on column vectors
   float4 camera;                      // xyz the camera's position
-  uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0)
+  uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0), w 1: the ground is
+                                      // drawn off the captured one (dlaa_helper/rt_scene.hlsli StartPlace)
 }
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-  if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(camera.xyz, 1.f);
+  if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)size.w);
   if (any(id.xy >= size.xy)) return;
   const float z = depth[id.xy];
   if (z <= 0.f || z >= 1.f) {

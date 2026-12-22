@@ -39,7 +39,8 @@
   if (surface) {
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
-    light_origin = StartPast(RayOrigin(position, normal, planar), position);
+    const float4 start_place = StartPlace(position);
+    light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
     [loop]
     for (uint light = 0u; light < count; ++light) {
       const float3 to_light = lights[light].xyz - light_origin;

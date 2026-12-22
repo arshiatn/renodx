@@ -2436,6 +2436,7 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   origin = position.xyz;
   if (position.w <= 0.f) return position;
   normal = PixelNormalOf(pixel, position, guide, neighbours);
+  const float4 start_place = StartPlace(position);
 #if defined(LAB_PRIMARY_NVIDIA_START)
   // R-1946 lab arm (tests only: build.ps1 RENODX_TW_CONTROL_DEFINES): NVIDIA's start (LeavingOrigin) at the depth-buffer
   // point along the texel's normal, in place of RayOrigin's SurfaceOffset (R-933) and its turn toward the camera at
@@ -2443,15 +2444,15 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   // (Misc/GBufferHelpers.hlsli:191-194); ours comes from the depth buffer, whose error is the depth's, not ulps of |p|.
   // R-1974: a depth-buffer point has no triangle, so its error scale is max |p| (RTXPT's overload for world-space points,
   // PathTracerHelpers.hlsli:34-38).
-  origin = StartPast(LeavingOrigin(position.xyz, normal, max(abs(position.x), max(abs(position.y), abs(position.z)))), position);
+  origin = StartPast(LeavingOrigin(start_place.xyz, normal, max(abs(position.x), max(abs(position.y), abs(position.z)))), start_place);
 #elif defined(LAB_PRIMARY_P1_START)
   // R-1946 P1 lab arm (tests only, b_u3d_1215.md 13.13 P1): the three-argument ComputeRayOrigin (RTXPT
   // PathTracerHelpers.hlsli:27-32, at the G-buffer point Misc/GBufferHelpers.hlsli:191-194) with the depth
   // reconstruction's error scale t^2 / 2 + 4 (|camera| + t): 4 ulps of it = R-933's SURFACE_OFFSET_DERIVED offset
   // (SurfaceOffset's comment: 4 D24 steps at Attila's 1 m near plane + 16 ulps of the farthest the point lies).
-  origin = StartPast(position.xyz + normal * (max(1.f / 1024.f, position.w * position.w * 0.5f + 4.f * (length(Camera()) + position.w)) * (4.f / 8388608.f)), position);
+  origin = StartPast(start_place.xyz + normal * (max(1.f / 1024.f, position.w * position.w * 0.5f + 4.f * (length(Camera()) + position.w)) * (4.f / 8388608.f)), start_place);
 #else
-  origin = StartPast(RayOrigin(position, normal, PlanarOf(position, normal, neighbours)), position);
+  origin = StartPast(RayOrigin(start_place, normal, PlanarOf(position, normal, neighbours)), start_place);
 #endif
   return position;
 }
@@ -2922,7 +2923,8 @@ void PathTraceTexel(uint2 id) {
       around.right = previous_positions[uint3(clamp(int2(held_pixel) + int2(1, 0), 0, last), previous_positions_slice)];
       around.above = previous_positions[uint3(clamp(int2(held_pixel) - int2(0, 1), 0, last), previous_positions_slice)];
       around.below = previous_positions[uint3(clamp(int2(held_pixel) + int2(0, 1), 0, last), previous_positions_slice)];
-      held_origin = StartPast(RayOrigin(held, held_normal, PlanarOf(held, held_normal, around)), held);
+      const float4 held_place = StartPlace(held);
+      held_origin = StartPast(RayOrigin(held_place, held_normal, PlanarOf(held, held_normal, around)), held_place);
     }
 #else
     const float4 kept_start = surface_origins[1u - set][previous_texel];
@@ -3586,6 +3588,10 @@ void ReuseTexel(uint2 id) {
   }
   const float3 normal = surface_normal[id].xyz;
   const float3 origin = THIS_SURFACE_ORIGIN[id].xyz;
+#if defined(REUSE_LEAN)
+  // The neighbours' start places by this texel's own (StartPlace): they show the same surface at the same distance.
+  const float3 ground_shift = StartPlace(position).xyz - position.xyz;
+#endif
 #if defined(UNIFIED_PT)
   // The bounce's camera distance before the neighbours (the same value): one float across their loop, not the position's
   // three (with the footprint cut's live values the loop spilled on the 5090: lmu3_1211).
@@ -3693,7 +3699,7 @@ void ReuseTexel(uint2 id) {
         || dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel)), normal) < NEIGHBOUR_NORMAL_MIN) {
       continue;
     }
-    const float3 other_origin = other_position.xyz;
+    const float3 other_origin = other_position.xyz + ground_shift;
 #else
     const float4 other_surface = THIS_SURFACE_ORIGIN[uint2(texel)];
     if (other_surface.w <= 0.f || abs(other_surface.w - position.w) > 0.1f * position.w || dot(surface_normal[uint2(texel)].xyz, normal) < NEIGHBOUR_NORMAL_MIN) continue;
@@ -3792,7 +3798,7 @@ void ReuseTexel(uint2 id) {
       if ((merged & (1u << neighbour)) == 0u) continue;
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
 #if defined(REUSE_LEAN)
-      const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
+      const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz + ground_shift;
       const float3 other_normal = LoadReceiverNormal(reuse_data[RESERVOIR_OUT], texel);
 #else
       const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
@@ -4133,7 +4139,7 @@ void ReflectReservoirTexel(uint2 id) {
   const float3 view = normalize(Camera() - position.xyz);
   const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = RayOrigin(position, normal, Planar(int2(pixel), position, normal));
+  const float3 origin = RayOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal));
   const float3x3 basis = Basis(normal);
   const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
                                         float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))),
@@ -4223,7 +4229,7 @@ void ReflectPixel(uint2 id) {
     }
   }
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
+  const float3 origin = RayOrigin(StartPlace(position), normal, PlanarOf(position, normal, neighbours));
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;

@@ -4696,6 +4696,7 @@ bool AttachAddon() {
   // models' own sizes; their placed scale not yet read from a campaign frame). motion.hlsli's PlacementScale takes about
   // a twentieth, from the camera's planes.
   host.campaign_metre = 0.04f;
+  host.ground_lifted = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {

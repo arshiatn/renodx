@@ -36,7 +36,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Its rays start where rt_lights' do (rt_di_initial; no other pixel needs the place, so it is not stored).
     const float4 position = float4(first.surface.position, first.surface.depth);
     const float3 normal = SurfaceNormal(int2(id.xy), position);
-    const float3 origin = StartPast(RayOrigin(position, normal, Planar(int2(id.xy), position, normal)), position);
+    const float4 start_place = StartPlace(position);
+    const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
     RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
     const LightSampler light_sampler = NeeatSampler(id.xy, true);
     const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};

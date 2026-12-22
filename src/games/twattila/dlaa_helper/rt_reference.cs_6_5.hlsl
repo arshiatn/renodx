@@ -318,7 +318,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       // sun x SurfaceOffset, rt_trace.cs_6_5.hlsl's `start`) is, on pixels turned to a sun.
       const float3 start_normal = SurfaceNormal(int2(pixel), position);
       const bool start_planar = Planar(int2(pixel), position, start_normal);
-      const float3 player_start = RayOrigin(position, start_normal, start_planar);
+      const float3 player_start = RayOrigin(StartPlace(position), start_normal, start_planar);
       const float3 to_eye = Camera() - player_start;
       const float eye_reach = length(to_eye);
       if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 18;

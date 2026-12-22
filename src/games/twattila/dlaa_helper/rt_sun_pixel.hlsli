@@ -74,7 +74,8 @@
     }
   }
   const bool planar = Planar(int2(id.xy), position, normal);
-  const float3 origin = StartPast(RayOrigin(position, normal, planar), position);
+  const float4 start_place = StartPlace(position);
+  const float3 origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
@@ -183,7 +184,7 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-      const float3 start = PixelRayStart(position, toward) + spot;
+      const float3 start = PixelRayStart(start_place, toward) + spot;
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
 #endif
       if (asks && near_grass && result.x > 0.f) {

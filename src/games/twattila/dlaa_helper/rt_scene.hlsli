@@ -916,6 +916,67 @@ float3 RayOrigin(float4 position, float3 normal, bool planar) {
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 
+// The sun texture's texel 1 (the camera), w: this, or more, where the ground is drawn off the traced one (rt_positions'
+// ground_lifted: Attila); 1: nothing is, every other host's.
+static const float GROUND_DRAWN_LIFTED = 2.f;
+// The lift of Attila's ground vertex shaders (0x6ECB6C09 and its seven like, last lines): height + sign(height) x GROUND_LIFT x
+// saturate((flat distance to the camera - GROUND_LIFT_FROM) x GROUND_LIFT_RISE). In the world's units, the campaign's too.
+static const float GROUND_LIFT = 0.09f;
+static const float GROUND_LIFT_FROM = 20.f;
+static const float GROUND_LIFT_RISE = 0.1f;
+
+// Where the rays of the surface drawn at `position` start (w stays its distance): on the ground the traced triangle straight
+// below, everything else as drawn. The captures (rt_capture_terrain_*.hlsl) write the ground without the lift above height 0
+// and wholly lowered below it, so the traced ground does not move with the camera; the drawn one lies over it by the lift's
+// share above 0 and by the rest of it below.
+// Which pixel shows ground is asked of the scene: a short ray from just before the pixel's place to just past the place the
+// ground would have. The ground there is all it meets, or the pixel shows something else, met first.
+// [NV: a ray starts on the traced surface, NRD-Sample TraceOpaque.cs.hlsl:473, :491, :665; RTXPT GBufferHelpers.hlsli:191-194.
+// OURS: straight down, not on along the camera's way as theirs: at a flat view that way meets the ground metres behind the
+// place drawn there (R-2613); the tenth of SurfaceOffset each way: past the depth buffer's error there.]
+float4 StartPlace(float4 position) {
+#if !defined(CONTROL_GROUND_START_DRAWN)
+#if !defined(LAB_GROUND_DRAWN_LIFTED)  // tests only: a recording's camera texel is older than the mark
+  if (sun[uint2(1, 0)].w < GROUND_DRAWN_LIFTED) return position;
+#endif
+  const float3 camera = sun[uint2(1, 0)].xyz;
+  const float lifted = GROUND_LIFT * saturate((distance(position.xz, camera.xz) - GROUND_LIFT_FROM) * GROUND_LIFT_RISE);
+  const float gap = (position.y > 0.f) ? lifted : GROUND_LIFT - lifted;
+  // Between the two lifted halves no ground is drawn (the campaign's sea lies there, at 0).
+  if (gap <= 0.f || abs(position.y) <= max(lifted, 1.0001659e-3f)) return position;
+#if defined(MUTANT_GROUND_START_ALL)
+  return float4(position.x, position.y - gap, position.zw);
+#else
+  const float3 before = normalize(camera - position.xyz) * (0.1f * SurfaceOffset(position.w));
+  const float3 way = -2.f * before - float3(0.f, gap, 0.f);
+  RayDesc ray;
+  ray.Origin = position.xyz + before;
+  ray.Direction = normalize(way);
+  ray.TMin = 0.f;
+  ray.TMax = length(way);
+  // Solid shapes alone, as StartPast.
+  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
+  query.Proceed();
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return position;
+  const float3 normal = HitNormal(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), ray.Direction,
+                                  query.CommittedObjectToWorld3x4());
+  if (normal.y < 0.1f) return position;
+  // The met triangle's plane straight below the pixel; half the gap: nearer the ground's place than the drawn one.
+  const float3 met = ray.Origin + ray.Direction * query.CommittedRayT();
+  const float height_below = met.y + dot(normal.xz, met.xz - position.xz) / normal.y;
+  if (abs(height_below - (position.y - gap)) > 0.5f * gap) return position;
+#if defined(MUTANT_GROUND_START_RAISED)
+  return float4(position.x, 2.f * position.y - height_below, position.zw);
+#else
+  return float4(position.x, height_below, position.zw);
+#endif
+#endif
+#else
+  return position;
+#endif
+}
+
 // Interleaved gradient noise (Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"): a value
 // per pixel that is even over every few neighbours, moved each frame.
 #if defined(NOISE_SEED_TERM)

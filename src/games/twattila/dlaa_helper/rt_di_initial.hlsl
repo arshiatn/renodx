@@ -36,7 +36,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   // origin is the same float.
   const float4 position = float4(surface.position, surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
-  const float3 offset = f16tof32(f32tof16(StartPast(RayOrigin(position, normal, Planar(int2(id.xy), position, normal)), position) - position.xyz));
+  const float4 start_place = StartPlace(position);
+  const float3 offset = f16tof32(f32tof16(StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place) - position.xyz));
   di_origin[DiParity()][id.xy] = float4(offset, 0.f);
   surface.origin = position.xyz + offset;
   RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));

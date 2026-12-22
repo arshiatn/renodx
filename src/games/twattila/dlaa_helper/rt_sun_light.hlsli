@@ -22,14 +22,14 @@ float3 SunLightPoint(float2 uv) {
 
 // What a pixel's sun rays take (their start: rt_camera.hlsli PixelRayStart).
 struct SunPixel {
-  float4 position;
+  float4 position;  // StartPlace's
   uint sheet;  // the cloth or sail it shows, with Banners Without Self-Shadows (NO_SHEET)
   bool near_grass;
 };
 
 SunPixel SunPixelAt(float4 position, bool near_grass) {
   SunPixel result;
-  result.position = position;
+  result.position = StartPlace(position);
   result.sheet = NO_SHEET;
   result.near_grass = near_grass;
   if ((flags & SHEETS_UNSELFED) != 0u) {
