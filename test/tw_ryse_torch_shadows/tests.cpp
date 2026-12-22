@@ -4,7 +4,7 @@
 // Bars, set before the first run:
 // T1 the list: every lamp with a shadow once, its faces, slices, channels and squares as made, 0 wrong.
 // T2 the mask: a traced lamp's slice and channel = 1 - bit exactly, every other value the same bits; 0 wrong. The expected
-//    places come from the rules written again here in doubles; a pixel within 1e-5 of a rule's edge is no question of either
+//    places come from the rules written again here in doubles; a pixel within 1 mm of a rule's edge is no question of either
 //    (at most 1 % of all).
 // T3 the point light's face: 1,000,000 directions, 0 wrong (two components alike within 1e-6 aside).
 // T4 the game's own lighting (0x897232B5 and our two copies): the picture with our mask is the picture with a mask made by
@@ -580,6 +580,7 @@ std::vector<Float4> NoteFrames(const std::vector<MadeLamp>& lamps, const LightLi
 // ---- the expected mask
 struct Wanted {
   std::vector<int8_t> values;  // slice, pixel, channel: -1 the game's, 0 lit, 1 dark, 2 at a rule's edge
+  std::vector<float> edge_distances;  // each value's: how near a rule's edge its lamps came (metres)
   size_t written = 0;
   size_t edges = 0;
   size_t turned_away = 0;
@@ -601,6 +602,7 @@ Wanted WantedMask(const Scene& scene, const std::vector<MadeLamp>& lamps, const 
   Wanted wanted;
   const size_t pixels = size_t{scene.width} * scene.height;
   wanted.values.assign(pixels * slices * 4, -1);
+  wanted.edge_distances.assign(pixels * slices * 4, 1e9f);
   std::vector<double> shares(pixels * slices * 4, 1e9);
   for (UINT y = 0; y < scene.height; ++y) {
     for (UINT x = 0; x < scene.width; ++x) {
@@ -663,6 +665,7 @@ Wanted WantedMask(const Scene& scene, const std::vector<MadeLamp>& lamps, const 
         const uint32_t place = lamp.mask_places[face];
         if (place / 4 >= slices || undrawn.contains(lamp.squares[face])) continue;
         const size_t value = (((size_t{place / 4} * pixels) + pixel) * 4) + (place % 4);
+        wanted.edge_distances[value] = std::min(wanted.edge_distances[value], float(edge));
         if (edge < 1e-3) {
           if (wanted.values[value] != 2) ++wanted.edges;
           wanted.values[value] = 2;
@@ -733,8 +736,8 @@ size_t WrongValues(const std::vector<uint16_t>& got, const Mask& mask, const Wan
     mask.texture.texture->GetDesc(&desc);
     const size_t pixels = size_t{desc.Width} * desc.Height;
     const size_t pixel = (index / 4) % pixels;
-    std::printf("    wrong: slice %zu channel %zu at %zu, %zu: 0x%04x for %d (the game's 0x%04x)\n", index / 4 / pixels, index % 4, pixel % desc.Width,
-                pixel / desc.Width, got[index], int(want), mask.game[index]);
+    std::printf("    wrong: slice %zu channel %zu at %zu, %zu: 0x%04x for %d (the game's 0x%04x), %.3g m from a rule's edge\n", index / 4 / pixels, index % 4, pixel % desc.Width,
+                pixel / desc.Width, got[index], int(want), mask.game[index], wanted.edge_distances[index]);
   }
   if (wrong != 0 && !quiet) std::printf("    %zu written on the game's, %zu not written, %zu the other answer\n", by_kind[0], by_kind[1], by_kind[2]);
   return wrong;
@@ -953,73 +956,95 @@ void TestSameBits(const Scene& scene, const Atlas& atlas) {
 // ---- T3
 void TestFaces() {
   std::printf("T3 the point light's face\n");
-  // Every second pixel is sky: no surface is planar, so none is turned away and each direction is judged.
-  constexpr UINT WIDTH = 2000;
-  constexpr UINT HEIGHT = 1000;
-  constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
-  Scene scene = {.width = WIDTH, .height = HEIGHT, .camera = {0.0, 0.0, 0.0}};
-  scene.per_batch[8 + 0] = 50.f;  // the camera away from the lamp
-  for (const size_t corner : {0, 4, 24}) scene.per_batch[corner + 1] = FAR_PLANE;  // no pixel wide: the places as they are
-  scene.camera = {50.0, 0.0, 0.0};
-  scene.per_batch_buffer = MakeBuffer(scene.per_batch.data(), sizeof(scene.per_batch), D3D11_BIND_CONSTANT_BUFFER);
-  for (UINT pixel = 0; pixel < PIXELS; ++pixel) {
-    if (((pixel % WIDTH) + (pixel / WIDTH)) % 2 != 0) {
-      scene.positions.push_back({});
-      continue;
-    }
-    const float distance = Random(0.5f, 9.f);
-    const Float3 direction = {Random(-1.f, 1.f), Random(-1.f, 1.f), Random(-1.f, 1.f)};
-    const double length = std::max(Length(direction), 1e-3);
-    scene.positions.push_back({float(direction[0] / length) * distance, float(direction[1] / length) * distance, float(direction[2] / length) * distance, 50.f});
-  }
-  UploadPositions(&scene);
+  // The camera at the lamp, six views of 100 degrees along a turned cube's sides, so every direction; every second pixel is
+  // sky: no surface is planar, so none is turned away and each direction is judged.
+  constexpr UINT EDGE = 600;
+  constexpr size_t PIXELS = size_t{EDGE} * EDGE;
+  const double spread = FAR_PLANE * std::tan(50.0 * 3.14159265358979 / 180.0);
+  constexpr std::array<Float3, 3> TURNED = {{{0.36, 0.48, -0.8}, {-0.8, 0.6, 0.0}, {0.48, 0.64, 0.6}}};
   MadeLamp lamp = {.reach = 10.f};
   lamp.mask_places = {1, 6, 11, 0, 5, 10};
   lamp.squares = {0, 1, 2, 3, 4, 5};
   const Atlas atlas = MakeAtlas(ATLAS);
   LightList list;
-  for (const LightEntry& entry : Entries(lamp, scene.camera)) list.Add(entry);
-  const auto sent = NoteFrames({lamp}, list, scene, 8, atlas);
-  const PlayedHelper helper = PlayHelper(scene, sent, [](UINT, UINT, uint32_t) { return false; });
-  const std::vector<uint16_t> clear(PIXELS * 3 * 4, 0);
-  const Texture mask = MakeTexture(WIDTH, HEIGHT, 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, clear.data(), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, true);
-  CHECK(ApplyTo({.texture = mask}, scene, helper.traced));
-  const auto got = ReadMask({.texture = mask});
+  for (const LightEntry& entry : Entries(lamp, {})) list.Add(entry);
+  size_t judged = 0;
   size_t wrong = 0;
   size_t ties = 0;
   size_t skipped = 0;
-  size_t judged = 0;
-  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-    if (scene.positions[pixel][3] <= 0.f) continue;
-    ++judged;
-    // 0x897232B5's rule as it stands there (r15: the unit vector toward the lamp).
-    const auto& at = scene.positions[pixel];
-    const float squared = (at[0] * at[0]) + (at[1] * at[1]) + (at[2] * at[2]);
-    const float scale = 1.f / std::sqrt(squared);
-    const std::array<float, 3> d = {-at[0] * scale, -at[1] * scale, -at[2] * scale};
-    const float ax = std::abs(d[0]);
-    const float ay = std::abs(d[1]);
-    const float az = std::abs(d[2]);
-    if (std::abs(ax - ay) < 1e-6f || std::abs(ay - az) < 1e-6f || std::abs(ax - az) < 1e-6f) {
-      ++ties;
-      continue;
+  std::array<size_t, 6> by_face = {};
+  for (size_t view = 0; view < 6; ++view) {
+    Scene scene = {.width = EDGE, .height = EDGE, .camera = {0.0, 0.0, 0.0}};
+    const Float3& along = TURNED[view / 2];
+    const Float3& right = TURNED[((view / 2) + 1) % 3];
+    const Float3& up = TURNED[((view / 2) + 2) % 3];
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const double ahead = along[axis] * ((view % 2 == 0) ? FAR_PLANE : -FAR_PLANE);
+      scene.per_batch[axis] = float(ahead - (right[axis] * spread) + (up[axis] * spread));
+      scene.per_batch[4 + axis] = float(ahead - (right[axis] * spread) - (up[axis] * spread));
+      scene.per_batch[24 + axis] = float(ahead + (right[axis] * spread) + (up[axis] * spread));
     }
-    const uint32_t x_face = (d[0] < 0.f) ? 0u : 1u;
-    const uint32_t y_face = (d[1] < 0.f) ? 2u : 3u;
-    const uint32_t z_face = (d[2] < 0.f) ? 4u : 5u;
-    const uint32_t face = (ay < ax) ? ((az < ax) ? x_face : z_face) : ((az < ay) ? y_face : z_face);
-    std::vector<uint32_t> written;
-    for (uint32_t place = 0; place < 12; ++place) {
-      if (got[(((size_t{place / 4} * PIXELS) + pixel) * 4) + (place % 4)] != 0) written.push_back(place);
+    scene.per_batch[28] = scene.per_batch[29] = float(EDGE);
+    scene.per_batch[30] = scene.per_batch[31] = 1.f / float(EDGE);
+    scene.per_batch_buffer = MakeBuffer(scene.per_batch.data(), sizeof(scene.per_batch), D3D11_BIND_CONSTANT_BUFFER);
+    for (UINT y = 0; y < EDGE; ++y) {
+      for (UINT x = 0; x < EDGE; ++x) {
+        if ((x + y) % 2 != 0) {
+          scene.positions.push_back({});
+          scene.depth.push_back(1.f);
+          continue;
+        }
+        const float distance = Random(0.5f, 9.f);
+        const double u = (x + 0.5) / EDGE;
+        const double v = (y + 0.5) / EDGE;
+        Float3 ray = {};
+        for (size_t axis = 0; axis < 3; ++axis) {
+          ray[axis] = ((1.0 - u - v) * scene.per_batch[axis]) + (v * scene.per_batch[4 + axis]) + (u * scene.per_batch[24 + axis]);
+        }
+        const double depth = distance / Length(ray);
+        scene.positions.push_back({float(ray[0] * depth), float(ray[1] * depth), float(ray[2] * depth), distance});
+        scene.depth.push_back(float(depth));
+      }
     }
-    if (written.empty()) {
-      ++skipped;
-    } else if (written != std::vector<uint32_t>{lamp.mask_places[face]}) {
-      ++wrong;
+    UploadPositions(&scene);
+    const auto sent = NoteFrames({lamp}, list, scene, 8, atlas);
+    const PlayedHelper helper = PlayHelper(scene, sent, [](UINT, UINT, uint32_t) { return false; });
+    const std::vector<uint16_t> clear(PIXELS * 3 * 4, 0);
+    const Texture mask = MakeTexture(EDGE, EDGE, 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, clear.data(), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, true);
+    CHECK(ApplyTo({.texture = mask}, scene, helper.traced));
+    const auto got = ReadMask({.texture = mask});
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (scene.positions[pixel][3] <= 0.f) continue;
+      ++judged;
+      // 0x897232B5's rule as it stands there (r15: toward the lamp, from the pixel's place as it takes it).
+      const Float3 place = GamePlace(scene, UINT(pixel % EDGE), UINT(pixel / EDGE));
+      const double scale = 1.0 / Length(place);
+      const std::array<double, 3> d = {-place[0] * scale, -place[1] * scale, -place[2] * scale};
+      const double ax = std::abs(d[0]);
+      const double ay = std::abs(d[1]);
+      const double az = std::abs(d[2]);
+      if (std::abs(ax - ay) < 1e-6 || std::abs(ay - az) < 1e-6 || std::abs(ax - az) < 1e-6) {
+        ++ties;
+        continue;
+      }
+      const uint32_t x_face = (d[0] < 0.0) ? 0u : 1u;
+      const uint32_t y_face = (d[1] < 0.0) ? 2u : 3u;
+      const uint32_t z_face = (d[2] < 0.0) ? 4u : 5u;
+      const uint32_t face = (ay < ax) ? ((az < ax) ? x_face : z_face) : ((az < ay) ? y_face : z_face);
+      ++by_face[face];
+      std::vector<uint32_t> written;
+      for (uint32_t mask_place = 0; mask_place < 12; ++mask_place) {
+        if (got[(((size_t{mask_place / 4} * PIXELS) + pixel) * 4) + (mask_place % 4)] != 0) written.push_back(mask_place);
+      }
+      if (written.empty()) {
+        ++skipped;
+      } else if (written != std::vector<uint32_t>{lamp.mask_places[face]}) {
+        ++wrong;
+      }
     }
   }
-  std::printf("  %zu directions: %zu wrong, %zu ties, %zu not written\n", judged, wrong, ties, skipped);
-  CHECK(judged == 1'000'000 && wrong == 0 && ties < 100 && skipped == 0);
+  std::printf("  %zu directions (at least %zu a face): %zu wrong, %zu ties, %zu not written\n", judged, std::ranges::min(by_face), wrong, ties, skipped);
+  CHECK(judged >= 1'000'000 && std::ranges::min(by_face) > 100'000 && wrong == 0 && ties < 100 && skipped == 0);
 }
 
 // ---- T4
@@ -1782,13 +1807,13 @@ int main(int argc, char** argv) {
     const size_t wrong_slice = TestMask(odd, 3, atlas, [](std::vector<MadeLamp>* lamps) { for (auto& place : (*lamps)[2].mask_places) place = (place + 4) % 12; }, false);
     const auto mask_wrong = [&] { return TestMask(odd, 3, atlas, {}, false); };
     const size_t no_face = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];", mask_wrong);
-    const size_t world_metres = WithShader(repository, "game_place - camera_position.xyz, 1.f)", "game_place, 1.f)", mask_wrong);
+    const size_t world_metres = WithShader(repository, "float4(from_camera, 1.f)", "game_place", mask_wrong);
     const std::string away = "if (planar && dot(normal, to_lamp) <= start_offset + (TURNED_AWAY_MARGIN * lamp_distance)) continue;";
     const size_t no_away = WithShader(repository, away, "", mask_wrong);
     const size_t undrawn = WithShader(repository, "if ((face_word & FACE_TRACED) == 0u) continue;", "", mask_wrong);
-    const size_t middle = WithShader(repository, "(0.5f * (across + down) * depth)", "0.f", mask_wrong);
+    const size_t middle = WithShader(repository, "((at.x - 0.5f) * across) + ((at.y - 0.5f) * down)", "(at.x * across) + (at.y * down)", mask_wrong);
     const double away_light = WithShader(repository, away, "", [&] { return TestLighting(odd, game, "", atlas, false); });
-    const double metres_light = WithShader(repository, "game_place - camera_position.xyz, 1.f)", "game_place, 1.f)", [&] { return TestLighting(odd, game, "", atlas, false); });
+    const double metres_light = WithShader(repository, "float4(from_camera, 1.f)", "game_place", [&] { return TestLighting(odd, game, "", atlas, false); });
     const double face_light = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];",
                                          [&] { return TestLighting(odd, game, "", atlas, false); });
     quiet = false;
