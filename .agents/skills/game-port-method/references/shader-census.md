@@ -1,15 +1,33 @@
-# Shader census and family coverage
+# Shader map and family coverage
 
-Steps 1 and 2 of `SKILL.md`'s The port in one run. Every port starts here, before any feature: the census is read offline from the files the game ships, so it needs no game run, and a feature built before it misses the permutations no scene drew.
+Steps 1 and 2 of [SKILL.md](../SKILL.md)'s The port in one run. Every port starts here, before any feature: it is read offline from the files the game ships, and a feature built before it misses the permutations no scene drew.
 
-## Step 1: one pass, one record per shader
+## The shader map
+
+One pass over every shader the game ships gives three files per game:
+
+| File | Holds |
+|---|---|
+| `map.tsv` | One row per shader and need (motion vectors, jitter, the ray scene, cut-outs, materials at hits, lights, unified path tracing's layers, the denoiser's inputs, skin and hair, tone mapper, output), each yes, no or unknown with the code line that proves it |
+| `report.md` | Counts per family and permutation, the add-on's coverage, what stayed unknown |
+| `port_list.md` | The port's work in order: what is covered, what is missing, which shaders each missing piece touches |
+
+Rules for the map, whatever tool makes it:
+
+- **A verdict needs a code line, not a name.** Names (`particles`, `fog`, a cbuffer called `camera_VS_PS`) sort the work, the bytes decide. A game without reflection names must get the same families by shape.
+- **"No" and "not looked at" are two answers.** Every shader appears for every need; a family that prints nothing for a game is a blind spot until a hand sample says otherwise.
+- **A hand sample first**: about 40 shaders a game, all stages, read from the disassembly before the tool's answers are seen, then compared. On 2026-12-22 the older census was wrong or silent on 17 of 41 in Attila and 28 of 39 in Tales, so a game that "went through the census" before that day is mapped again.
+- **The count closes**: packs, dump, records, verdicts, the add-on's tables: each equals the one before or the difference is named, with a must-fail control (a dropped pack, a dropped record).
+- A change of a table or a classifier reruns the map. One reader per game then checks the misses by hand before anything is coded.
+
+## Step 1: one pass, one record per shader (the census tool)
 
 - **Input**: every shader the game ships, all permutations, read as plain data: its packs or shader caches, or the maintainer's startup dumps (Total War: `bin/cmd_Decompiler-1.3.16/dump_shader_<game>_pack/`, `names.tsv` beside it; the other engines: [engines.md](engines.md)). The compiled bytes are the truth, decompiled text only a help (the decompiler traps in [engines.md](engines.md)). Nothing encrypted or protected is opened.
 - **One pass**: each file is read once into one record; every family's classifier then runs on the records. A walk of the dump per family reads the same files once per family, and a family nobody wrote a walk for is never checked.
 - **Every pack**: DLC and effect packs too. A shader the game's name list has without bytes is an input gap, cut into the dump before the census counts (Attila's blood pack was missing: 812 pixel shaders).
 - **Proof in the record**: each fact names the instruction lines or declarations it came from (`dcl_*`, the constant reads, the sample and store lines), so a classifier's verdict can be re-read without the dump.
 - **The classifier proves itself first**: its port of each patch rule reproduces the add-on's own logged patch lines on every logged hash, both kinds (patched and "nothing to patch"); logs are used for that check only.
-- **Tool** (the maintainer's `tools/tw/testbin/scratch/coord_1218/shader_census/`, R-2034; its `method.md` is the long form). CPU only, read only, minutes; at most two `fxc` / `dxc` children:
+- **Tool** (the maintainer's `tools/tw/testbin/scratch/coord_1218/shader_census/`; its `method.md` is the long form). CPU only, read only, minutes; at most two `fxc` / `dxc` children. Its records are the map's input; its verdicts are candidates until the rules above hold for the game:
   1. The expected list, every shader the game ships. TW: `python -I -B pack_cut.py <game>\data packs\<game> --have <dump>` reads every `.pack` index, writes `entries.tsv` and `packs.tsv`, and cuts the shaders of shipped packs the dump lacks into `packs\<game>\cso\` (`--mods`: mod packs too). Other engines: the dumper's own listing, at least the dump's `names.tsv`.
   2. `python -I -B census.py <dump> [<more dumps>] --game <key> --expect packs\<game>\entries.tsv` disassembles each file once (`fxc /dumpbin`, `dxc` for DXIL; cached by the bytes' digest) and streams one JSON record per shader; the per-file analyzers that need the bytes (the DLSS lane's) run in the same pass. Its stats name every expected hash without bytes as a GAP, by pack. Bar: the shipped packs' GAP 0; a mod pack's GAP is listed, never silent.
   3. `python -I -B report.py --game <key> --engine tw|ue4|cry|d3d9|generic --addon src\games\<game> [--audit <lane output>]` runs every family on every record and writes `report_<game>.md`, `families_<game>.tsv` (every hit) and `census_<game>.json`; `coverage.py` builds the index of the add-on's tables (twins included). A hand-written `notes_<game>.md` is folded into the report.
@@ -56,7 +74,7 @@ Each patch family's rule runs over every record of its family, and each shader g
 | Verdict | Means | Next |
 |---|---|---|
 | Covered | The add-on's table holds it and its rule fits its bytes | None |
-| Missed | Its family's rule misses it, or fits it wrong | A bug: fix it, WARP against its bytes with a control that fails, ship with the family's row |
+| Missed | Its family's rule misses it, or fits it wrong | A bug: fix it, test it on the card against its bytes with a control that fails, ship it on |
 | Not this family | The classifier proves it out of the family | None |
 | Needs a run-time fact | The bytes can't decide (a pass order, a resource handle, a value only set at run time) | Level C, row hidden, a trace-list line for the one batch |
 | WON'T GET | Proven out of reach | Its proof in the parity ledger, after the second look |
@@ -65,16 +83,6 @@ Each patch family's rule runs over every record of its family, and each shader g
 - A patch that finds no site logs it per hash, or a sentinel turns its feature off: never an empty patch in silence.
 - A first-match site rule (the first read of a constant in code order) is checked against every row: the order differs between permutations.
 - Each build of a family (shadow filter, shader model) needs its own site; a structural match at pipeline create also reaches packs the dump lacks (mods, DLC), and the census still proves each site.
-
-## What the first every-shader audits found (Attila 64, 2026-12-18)
-
-2,540 shaders, one record each, two families' classifiers. None of the gaps was in a log; each is a plan row with a WARP bar written before data.
-
-| Family | Gaps |
-|---|---|
-| DLSS and render scale | Two tone-mapper permutations without the upscaler's run point; a virtual-texture page touch with a size of its own (wrong pages and a coarser mip below 100%); the sun disc's own matrices (no jitter); GPU-simulated particles and two per-instance-matrix meshes without motion. Clean: 218 structural sites, 60 replacements, every region row |
-| RT shadows and lighting | 696 forward sun-map readers outside a log-made list (lit everywhere under ray-traced shadows); 4 shadowless sun builds with no shadow site (no ray shadow with the game's shadows off); 3 cloth cut-outs; the missing blood pack. Clean: 40 shadowed sun draws, point lights, fog, AO readers, SSR |
-| Ambient | 4 sun draws whose first ambient read is the sky sheen, and 12 whose site the patch skipped silently (also in Rome II and Thrones) |
 
 ## What unified PT, RR and the other RT work take from these records
 
