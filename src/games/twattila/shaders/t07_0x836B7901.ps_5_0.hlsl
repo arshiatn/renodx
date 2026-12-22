@@ -170,7 +170,14 @@ void main(
   r1.xyzw = blur_kernel_scale * r1.xyzw + r3.xyzw;
 
   // 3D Projection
+#if defined(TW_EDGE_HOLD)
+  // Below 100% render scale: held on the 3D's last texel, not read from beyond it.
+  float2 depth_size;
+  gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
+  r2.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, RenderShareUv(r0.xy, depth_size), r0.y).x;
+#else
   r2.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, (r0.xy) * FrameRenderShare(), r0.y).x;
+#endif
   r0.x = dot(r2.xyzw, inv_view_projection._m00_m10_m20_m30);
   r0.w = dot(r2.xyzw, inv_view_projection._m02_m12_m22_m32);
   r0.y = dot(r2.xyzw, inv_view_projection._m03_m13_m23_m33);

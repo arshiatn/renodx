@@ -15549,7 +15549,8 @@ class RtScene12 {
 #endif
     // RT AO at Half Resolution (NVIDIA) is its own denoiser [NV: AORenderer.cpp:280-303, IntroSample.cpp:186-189; RTXPT
     // runs no other AO denoiser]: not off (the add-on's filters stay off).
-    if (ambient_by_nrd && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
+    // Asked without NRD too: its fall-back to Quarter gives the add-on's filters back.
+    if ((ambient_by_nrd || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HALF) != 0) && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
       NoteNrd(dlaa_bridge::RT_NRD_OFF_AMBIENT, nrd_ambient_ran || ao_half);
     }
 #if defined(RENODX_REFERENCE)

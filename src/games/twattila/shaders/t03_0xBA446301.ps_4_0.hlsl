@@ -82,7 +82,14 @@ void main(
   r0.xy = g_screen_size.zw * r0.xy;
 
   // Depth of Field
+#if defined(TW_EDGE_HOLD)
+  // Below 100% render scale: held on the 3D's last texel, not read from beyond it.
+  float2 depth_size;
+  gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
+  r1.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, RenderShareUv(r0.xy, depth_size), 0).yzxw;
+#else
   r1.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, (r0.xy) * FrameRenderShare(), 0).yzxw;
+#endif
   r1.xy = r0.xy * float2(2,-2) + float2(-1,1);
   r1.w = 1;
   r0.z = dot(r1.xyzw, inv_projection._m02_m12_m22_m32);
@@ -119,7 +126,11 @@ void main(
   r2.xyzw = blur_kernel_scale * r2.xyzw + r3.xyzw;
 
   // 3D Projection
+#if defined(TW_EDGE_HOLD)
+  r0.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, RenderShareUv(r0.xy, depth_size), r0.y).yzxw;
+#else
   r0.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, (r0.xy) * FrameRenderShare(), r0.y).yzxw;
+#endif
   r0.xyw = r1.xyw;
   r1.x = dot(r0.xyzw, inv_view_projection._m00_m10_m20_m30);
   r1.w = dot(r0.xyzw, inv_view_projection._m02_m12_m22_m32);

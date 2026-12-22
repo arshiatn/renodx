@@ -29,6 +29,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -43,6 +44,7 @@
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "../dlaa_bridge.h"
+#include "./camera_rows.hpp"
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./preset_writer.hpp"
@@ -166,34 +168,6 @@ struct FgWindow {
     }
   }
 };
-
-// Gauss-Jordan with partial pivoting, in doubles.
-inline std::array<float, 16> InverseMatrix(const float* matrix) {
-  std::array<std::array<double, 8>, 4> rows = {};
-  for (int row = 0; row < 4; ++row) {
-    for (int column = 0; column < 4; ++column) rows[row][column] = matrix[(row * 4) + column];
-    rows[row][4 + row] = 1.;
-  }
-  for (int column = 0; column < 4; ++column) {
-    int pivot = column;
-    for (int row = column + 1; row < 4; ++row) {
-      if (std::abs(rows[row][column]) > std::abs(rows[pivot][column])) pivot = row;
-    }
-    std::swap(rows[pivot], rows[column]);
-    const double scale = (rows[column][column] != 0. ? 1. / rows[column][column] : 0.);
-    for (double& value : rows[column]) value *= scale;
-    for (int row = 0; row < 4; ++row) {
-      if (row == column) continue;
-      const double factor = rows[row][column];
-      for (int index = 0; index < 8; ++index) rows[row][index] -= factor * rows[column][index];
-    }
-  }
-  std::array<float, 16> result = {};
-  for (int row = 0; row < 4; ++row) {
-    for (int column = 0; column < 4; ++column) result[(row * 4) + column] = static_cast<float>(rows[row][4 + column]);
-  }
-  return result;
-}
 
 class FrameGeneration12 {
  public:
@@ -1046,18 +1020,10 @@ class FrameGeneration12 {
     constants.cameraViewToClip = to_matrix(projection);
     constants.clipToCameraView = to_matrix(InverseMatrix(projection).data());
     constants.clipToLensClip = to_matrix(IDENTITY.data());
-    // Clip to last frame's clip: back to the world with this frame's camera, through last frame's.
-    const auto clip_to_world = InverseMatrix(shared.fg_view_projection);
-    std::array<float, 16> clip_to_previous_clip = {};
-    for (int row = 0; row < 4; ++row) {
-      for (int column = 0; column < 4; ++column) {
-        for (int k = 0; k < 4; ++k) {
-          clip_to_previous_clip[(row * 4) + column] += clip_to_world[(row * 4) + k] * shared.fg_previous_view_projection[(k * 4) + column];
-        }
-      }
-    }
-    constants.clipToPrevClip = to_matrix(clip_to_previous_clip.data());
-    constants.prevClipToClip = to_matrix(InverseMatrix(clip_to_previous_clip.data()).data());
+    const ClipMotion clip_motion = MotionBetweenClips(shared.fg_view_projection, shared.fg_previous_view_projection,
+                                                     std::span<const float, 3>(shared.fg_camera, 3));
+    constants.clipToPrevClip = to_matrix(clip_motion.to_previous.data());
+    constants.prevClipToClip = to_matrix(clip_motion.from_previous.data());
     constants.jitterOffset = sl::float2(shared.jitter_x, shared.jitter_y);
     constants.mvecScale = sl::float2(1.f / static_cast<float>(shared.width), 1.f / static_cast<float>(shared.height));
     constants.cameraPinholeOffset = sl::float2(0.f, 0.f);
