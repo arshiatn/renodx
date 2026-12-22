@@ -845,9 +845,9 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Highlight Expansion",
         .section = "User Grading",
-        .tooltip = "On: brings back the bright detail the game's own tone mapper squeezed together.\n"
-                   "Off: only what the game clipped gets brighter, which is very little.\n"
-                   "Dark and middle tones stay close to SDR either way.",
+        .tooltip = "On: from about two thirds of SDR white up, highlights open up into HDR.\n"
+                   "Off: only what the game clips goes brighter.\n"
+                   "Everything darker is the game's SDR picture.",
         .labels = {"Off (Unclipped SDR)", "On"},
         .is_enabled = IsExtendedMode,
         .is_visible = IsExtendedMode,
