@@ -40,8 +40,10 @@ std::string Replaced(std::string text, std::string_view from, std::string_view t
 }
 
 constexpr std::string_view ASKED_BLOCK = "if (sharc_depth_asked && !sharc_depth_tried_) {";
-constexpr std::string_view MAKE_DEPTH = "MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_)";
-constexpr std::string_view MAKE_DEPTH_REGIR = "MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_)";
+constexpr std::string_view MAKE_DEPTH = "(dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_OMM, sizeof(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)";
+constexpr std::string_view MAKE_DEPTH_PLAIN = ": MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_));";
+constexpr std::string_view MAKE_DEPTH_REGIR = "(dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_REGIR_OMM, sizeof(RT_SHARC_UPDATE_D3R2_REGIR_OMM), &sharc_update_depth_regir_pipeline_)";
+constexpr std::string_view MAKE_DEPTH_REGIR_PLAIN = ": MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_));";
 constexpr std::string_view ASKED = "const bool sharc_depth_asked = sharc && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) != 0;";
 constexpr std::string_view DEPTH_ON = "const bool sharc_depth_3 = sharc_depth_asked && sharc_update_depth_pipeline_;";
 constexpr std::string_view PLAIN_PICK = "(sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_)";
@@ -49,10 +51,9 @@ constexpr std::string_view REGIR_PICK = "(sharc_depth_3 ? sharc_update_depth_reg
 constexpr std::string_view TWIN_PICK = "((regir && regir_update) ? regir_update : plain_update)";
 constexpr std::string_view TWIN_GUARD = "if (made && sharc_update_regir_pipeline_) {";
 constexpr std::string_view TWIN_SAID = "if (!sharc_depth_twin_said_ && sharc_depth_3 && regir && regir_update) {";
-constexpr std::string_view START_UPDATE = "{RT_SHARC_UPDATE, sizeof(RT_SHARC_UPDATE), &sharc_update_pipeline_, \"update\"},";
+constexpr std::string_view START_UPDATE = "{RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM, &sharc_update_pipeline_, \"update\"},";
 constexpr std::string_view BUILD_UPDATE = "@('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),";
-constexpr std::string_view BUILD_UPDATE_REGIR =
-    "Dxc @sharc_flags -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -Fh \"$out\\rt_sharc_update_regir.h\" -Vn RT_SHARC_UPDATE_REGIR \"$PSScriptRoot\\rt_sharc_update.hlsl\"";
+constexpr std::string_view BUILD_UPDATE_REGIR = "DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir";
 
 // rt_d3d12.hpp's rules: the depth-3 builds made once each, both after the asked-and-untried block's start; the start's
 // SHaRC list holds today's update; the bit decides the pick; depth 3 with torch light dispatches the depth-3 twin, made
@@ -62,7 +63,8 @@ bool HelperRules(const std::string& host) {
   const size_t make_depth = host.find(MAKE_DEPTH);
   const size_t make_depth_regir = host.find(MAKE_DEPTH_REGIR);
   return Count(host, ASKED_BLOCK) == 1 && Count(host, MAKE_DEPTH) == 1 && Count(host, MAKE_DEPTH_REGIR) == 1
-         && Count(host, "RT_SHARC_UPDATE_D3R2,") == 1 && Count(host, "RT_SHARC_UPDATE_D3R2_REGIR,") == 1
+         && Count(host, MAKE_DEPTH_PLAIN) == 1 && Count(host, MAKE_DEPTH_REGIR_PLAIN) == 1
+         && Count(host, "(RT_SHARC_UPDATE_D3R2") == 8
          && asked_block != std::string::npos && make_depth > asked_block && make_depth_regir > asked_block
          && Count(host, START_UPDATE) == 1 && host.find(START_UPDATE) < asked_block && Count(host, ASKED) == 1 && Count(host, DEPTH_ON) == 1
          && Count(host, PLAIN_PICK) == 1 && Count(host, REGIR_PICK) == 1 && Count(host, TWIN_PICK) == 1
@@ -97,13 +99,16 @@ int main(int argc, char** argv) {
   std::printf("%s build.ps1: rt_sharc_update and its ReGIR twin still SHARC_PROPAGATION_DEPTH=2\n", build_ok ? "PASS" : "FAIL");
 
   const bool control_bit = !HelperRules(Replaced(host, ASKED, "const bool sharc_depth_asked = sharc;"));
-  const bool control_start = !HelperRules(Replaced(host, START_UPDATE, "{RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_pipeline_, \"update\"},"));
+  const bool control_start = !HelperRules(Replaced(host, START_UPDATE, "{RT_SHARC_UPDATE_D3R2, RT_SHARC_UPDATE_D3R2_OMM, &sharc_update_pipeline_, \"update\"},"));
   const bool control_pick = !HelperRules(Replaced(host, PLAIN_PICK, "(true ? sharc_update_depth_pipeline_ : sharc_update_pipeline_)"));
   const bool control_build = !BuildRules(Replaced(build, BUILD_UPDATE, "@('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=3', 'rt_sharc_update', 'RT_SHARC_UPDATE'),"));
   // The review's mutants (12-15): depth 3 with torch light dispatching today's depth-2 twin; the twin made without today's.
   const bool control_twin_pick = !HelperRules(Replaced(host, TWIN_PICK, "((regir && regir_update) ? sharc_update_regir_pipeline_ : plain_update)"));
   const bool control_twin_guard = !HelperRules(Replaced(host, TWIN_GUARD, "if (made) {"));
-  const bool controls_ok = control_bit && control_start && control_pick && control_build && control_twin_pick && control_twin_guard;
+  // 12-22: the builds without micromaps on a card that has them, whose rays must not meet them.
+  const bool control_micromaps = !HelperRules(Replaced(host, MAKE_DEPTH, "(false ? MakePso(RT_SHARC_UPDATE_D3R2_OMM, sizeof(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)"));
+  std::printf("%s CONTROL: the depth-3 build without micromaps on every card must fail\n", control_micromaps ? "PASS" : "FAIL");
+  const bool controls_ok = control_bit && control_start && control_pick && control_build && control_twin_pick && control_twin_guard && control_micromaps;
   std::printf("%s CONTROL: bit ignored %s, depth 3 at start %s, pick forced %s, depth-2 build changed %s, today's twin picked %s, twin made without today's %s (each must fail)\n",
               controls_ok ? "PASS" : "FAIL", control_bit ? "fails" : "PASSES", control_start ? "fails" : "PASSES", control_pick ? "fails" : "PASSES",
               control_build ? "fails" : "PASSES", control_twin_pick ? "fails" : "PASSES", control_twin_guard ? "fails" : "PASSES");

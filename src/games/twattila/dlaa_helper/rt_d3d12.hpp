@@ -7442,10 +7442,12 @@ class RtScene12 {
 #if defined(RENODX_SHARC)
         if (sharc_depth_asked && !sharc_depth_tried_) {
           sharc_depth_tried_ = true;
-          bool made = MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_);
+          bool made = (dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_OMM, sizeof(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)
+                              : MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_));
 #if defined(RENODX_REGIR)
           if (made && sharc_update_regir_pipeline_) {
-            made = MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_);
+            made = (dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_REGIR_OMM, sizeof(RT_SHARC_UPDATE_D3R2_REGIR_OMM), &sharc_update_depth_regir_pipeline_)
+                           : MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_));
           }
 #endif
           if (!made) {

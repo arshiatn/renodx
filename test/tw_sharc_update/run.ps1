@@ -1,0 +1,42 @@
+# NVIDIA's light cache in the helper (tests.cpp, R-2380): the shipped update and resolve against known answers, a second loop
+# in RTX Remix's order, the keys, the start pixels; every planted fault must be caught. amd64.
+# -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root, -Sharc: SHaRC 1.8.3's (build\downloads'
+# extracted). -Triangles: part 3's, nine floats each ('-': made up). -Out: the test program's folder.
+# On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
+# build slot waits for the card; without it both. -Parts: some of the four parts alone, e.g. 34.
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Sharc = '', [string]$Out = '', [string]$Triangles = '-',
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '1234', [int]$Seconds = 170)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
+if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
+if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
+if ($Sharc -eq '') { $Sharc = Join-Path $repairRoot 'build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585' }
+if ($Out -eq '') { $Out = Join-Path $tools 'tw\testbin\tw_sharc_update' }
+if ($Step -ne 'run') {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  New-Item -ItemType Directory -Force -Path $Out | Out-Null
+  Set-Location -LiteralPath $Out
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS (Join-Path $PSScriptRoot 'tests.cpp') /Fe:sharc_update.exe /link d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'SHaRC update test compile failed' }
+}
+if ($Step -eq 'build') { return }
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$env:RENODX_TW_TEST_WARP = $null
+Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sharc_update (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 1.5 -SettleS 0
+try {
+  $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", "$Sharc\include", $Out, $Triangles, $Parts) | ForEach-Object { "`"$_`"" }
+  $log = Join-Path $Out 'last_run.txt'
+  $test = Start-Process -FilePath (Join-Path $Out 'sharc_update.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
+  $null = $test.Handle
+  $stopped = -not $test.WaitForExit($Seconds * 1000)
+  if ($stopped) { $test.Kill() }
+  Get-Content -LiteralPath $log
+  if ($stopped) { throw "SHaRC update test stopped after $Seconds s" }
+  if ($test.ExitCode -ne 0) { throw 'SHaRC update test failed' }
+} finally {
+  Exit-GpuLock -Record $record
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
