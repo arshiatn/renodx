@@ -24,6 +24,120 @@ cbuffer cb0 : register(b0)
 
 #define cmp -
 
+// The scene (AP1, white balanced) through UE's gamut expansion (cb0[66].y, film curve only) and the artist's color
+// grading (cb0[45..65]). Stock code. The expansion is a fake wide gamut for the film's SDR clip: the SDR picture has it,
+// the HDR modes do not (it oversaturated everything; UE Extended forces it to 0 too).
+float3 GradeAP1(float3 ap1, bool expand_gamut)
+{
+  float4 r0,r1,r2,r3,r4,r5,r6,r7,r8;
+  r0.xyz = ap1;
+  r0.w = cmp(cb0[35].w != 0.000000);
+  r1.x = dot(r0.xyz, float3(0.272228718,0.674081743,0.0536895171));
+  r1.yzw = r0.xyz / r1.xxx;
+  r1.yzw = float3(-1,-1,-1) + r1.yzw;
+  r1.y = dot(r1.yzw, r1.yzw);
+  r1.y = -4 * r1.y;
+  r1.y = exp2(r1.y);
+  r1.x = r1.x * r1.x;
+  r1.x = cb0[66].y * r1.x;
+  r1.x = -4 * r1.x;
+  r1.x = exp2(r1.x);
+  r1.xy = float2(1,1) + -r1.xy;
+  r1.x = r1.y * r1.x;
+  r2.x = dot(float3(1.37041271,-0.329291314,-0.0636827648), r0.xyz);
+  r2.y = dot(float3(-0.0834341869,1.09709096,-0.0108615728), r0.xyz);
+  r2.z = dot(float3(-0.0257932581,-0.0986256376,1.20369434), r0.xyz);
+  r1.yzw = r2.xyz + -r0.xyz;
+  r1.xyz = r1.xxx * r1.yzw + r0.xyz;
+  r0.xyz = (r0.w != 0 && expand_gamut) ? r1.xyz : r0.xyz;
+  r0.w = dot(r0.xyz, float3(0.272228718,0.674081743,0.0536895171));
+  r1.xyzw = cb0[50].xyzw * cb0[45].xyzw;
+  r2.xyzw = cb0[51].xyzw * cb0[46].xyzw;
+  r3.xyzw = cb0[52].xyzw * cb0[47].xyzw;
+  r4.xyzw = cb0[53].xyzw * cb0[48].xyzw;
+  r5.xyzw = cb0[54].xyzw + cb0[49].xyzw;
+  r1.xyz = r1.xyz * r1.www;
+  r0.xyz = r0.xyz + -r0.www;
+  r1.xyz = r1.xyz * r0.xyz + r0.www;
+  r1.xyz = max(float3(0,0,0), r1.xyz);
+  r1.xyz = float3(5.55555534,5.55555534,5.55555534) * r1.xyz;
+  r2.xyz = r2.xyz * r2.www;
+  r1.xyz = log2(r1.xyz);
+  r1.xyz = r2.xyz * r1.xyz;
+  r1.xyz = exp2(r1.xyz);
+  r1.xyz = float3(0.180000007,0.180000007,0.180000007) * r1.xyz;
+  r2.xyz = r3.xyz * r3.www;
+  r2.xyz = float3(1,1,1) / r2.xyz;
+  r1.xyz = log2(r1.xyz);
+  r1.xyz = r2.xyz * r1.xyz;
+  r1.xyz = exp2(r1.xyz);
+  r2.xyz = r4.xyz * r4.www;
+  r3.xyz = r5.xyz + r5.www;
+  r1.xyz = r1.xyz * r2.xyz + r3.xyz;
+  r1.w = 1 / cb0[65].x;
+  r1.w = saturate(r1.w * r0.w);
+  r2.x = r1.w * -2 + 3;
+  r1.w = r1.w * r1.w;
+  r1.w = -r2.x * r1.w + 1;
+  r2.xyzw = cb0[60].xyzw * cb0[45].xyzw;
+  r3.xyzw = cb0[61].xyzw * cb0[46].xyzw;
+  r4.xyzw = cb0[62].xyzw * cb0[47].xyzw;
+  r5.xyzw = cb0[63].xyzw * cb0[48].xyzw;
+  r6.xyzw = cb0[64].xyzw + cb0[49].xyzw;
+  r2.xyz = r2.xyz * r2.www;
+  r2.xyz = r2.xyz * r0.xyz + r0.www;
+  r2.xyz = max(float3(0,0,0), r2.xyz);
+  r2.xyz = float3(5.55555534,5.55555534,5.55555534) * r2.xyz;
+  r3.xyz = r3.xyz * r3.www;
+  r2.xyz = log2(r2.xyz);
+  r2.xyz = r3.xyz * r2.xyz;
+  r2.xyz = exp2(r2.xyz);
+  r2.xyz = float3(0.180000007,0.180000007,0.180000007) * r2.xyz;
+  r3.xyz = r4.xyz * r4.www;
+  r3.xyz = float3(1,1,1) / r3.xyz;
+  r2.xyz = log2(r2.xyz);
+  r2.xyz = r3.xyz * r2.xyz;
+  r2.xyz = exp2(r2.xyz);
+  r3.xyz = r5.xyz * r5.www;
+  r4.xyz = r6.xyz + r6.www;
+  r2.xyz = r2.xyz * r3.xyz + r4.xyz;
+  r2.w = 1 + -cb0[65].y;
+  r3.x = -cb0[65].y + r0.w;
+  r2.w = 1 / r2.w;
+  r2.w = saturate(r3.x * r2.w);
+  r3.x = r2.w * -2 + 3;
+  r2.w = r2.w * r2.w;
+  r3.y = r3.x * r2.w;
+  r4.xyzw = cb0[55].xyzw * cb0[45].xyzw;
+  r5.xyzw = cb0[56].xyzw * cb0[46].xyzw;
+  r6.xyzw = cb0[57].xyzw * cb0[47].xyzw;
+  r7.xyzw = cb0[58].xyzw * cb0[48].xyzw;
+  r8.xyzw = cb0[59].xyzw + cb0[49].xyzw;
+  r4.xyz = r4.xyz * r4.www;
+  r0.xyz = r4.xyz * r0.xyz + r0.www;
+  r0.xyz = max(float3(0,0,0), r0.xyz);
+  r0.xyz = float3(5.55555534,5.55555534,5.55555534) * r0.xyz;
+  r4.xyz = r5.xyz * r5.www;
+  r0.xyz = log2(r0.xyz);
+  r0.xyz = r4.xyz * r0.xyz;
+  r0.xyz = exp2(r0.xyz);
+  r0.xyz = float3(0.180000007,0.180000007,0.180000007) * r0.xyz;
+  r4.xyz = r6.xyz * r6.www;
+  r4.xyz = float3(1,1,1) / r4.xyz;
+  r0.xyz = log2(r0.xyz);
+  r0.xyz = r4.xyz * r0.xyz;
+  r0.xyz = exp2(r0.xyz);
+  r4.xyz = r7.xyz * r7.www;
+  r5.xyz = r8.xyz + r8.www;
+  r0.xyz = r0.xyz * r4.xyz + r5.xyz;
+  r0.w = 1 + -r1.w;
+  r0.w = -r3.x * r2.w + r0.w;
+  r0.xyz = r0.xyz * r0.www;
+  r0.xyz = r1.xyz * r1.www + r0.xyz;
+  r0.xyz = r2.xyz * r3.yyy + r0.xyz;
+  return r0.xyz;
+}
+
 // Film path before the curve (AP1 in and out): blue correction (cb0[66].x), RRT glow and red
 // modifier (AP0), max 0, pre-desaturation 0.96. Stock code.
 float3 FilmWorkingAP1(float3 ap1)
@@ -487,7 +601,8 @@ float3 ApplySDRLuts(float3 color)
 #endif
 }
 
-float4 GenerateHDRLut(float3 untonemapped_ap1)
+// `scene_ap1`: before the grading (GradeAP1), `untonemapped_ap1`: graded.
+float4 GenerateHDRLut(float3 untonemapped_ap1, float3 scene_ap1)
 {
   // Peak before the 2.2 display emulation below.
   float peak = renodx::color::correct::Gamma(EXR_PEAK, true);
@@ -504,13 +619,18 @@ float4 GenerateHDRLut(float3 untonemapped_ap1)
     float3 mid_gray = UEExtendedPostGrade(ApplySDRLuts(ue_extended::ToneMap(ApplyExtendedGrading(0.18f.xxx), curve)));
     color = renodx::color::correct::GammaSafe(ue_extended::DisplayMap(graded, mid_gray, peak));
   } else if (HDR >= 3.f) {
-    // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue the game's
-    // curve gives each channel, clipped (it replaces V31's highlight shifts).
+    // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue of the game's
+    // SDR picture, clipped (it replaces V31's highlight shifts): its gamut expansion included, about half of a bright
+    // sky's way from purple to cyan. Only the hue is taken: the HDR colour itself stays without the expansion.
     float3 untonemapped_bt709 = renodx::color::bt709::from::AP1(untonemapped_ap1);
     [branch]
     if (SI.hue_clip > 0.f) {
-      untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(untonemapped_bt709, saturate(ToneCurve(untonemapped_ap1)),
-                                                                 SI.hue_clip);
+      // HueTransfer moves a sky colour (blue the largest, red the smallest magnitude) twice as far: half the strength at
+      // most, so the sky stops at the game's own.
+      const float3 magnitude = abs(untonemapped_bt709);
+      const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;
+      untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(
+          untonemapped_bt709, saturate(ToneCurve(GradeAP1(scene_ap1, true))), sky ? min(SI.hue_clip, 0.5f) : SI.hue_clip);
     }
     color = renodx::color::correct::GammaSafe(
         PostGradeHDR(ApplySDRLuts(ApplyPsychoV35(untonemapped_bt709, peak, EXR_SDR_OUTPUT, GameMidGray()))));
