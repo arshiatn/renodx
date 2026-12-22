@@ -18,8 +18,8 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_attila64_present'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $controls = Join-Path $tools 'testbin\attila64_present'
-$stage = if ($Stage -eq '') { $controls } else { $Stage }
-$binDir = Join-Path $stage 'bin'
+$stageRoot = if ($Stage -eq '') { $controls } else { $Stage }
+$binDir = Join-Path $stageRoot 'bin'
 $reshade = Join-Path $tools 'testbin\reshade_suites\reshade680_amd64\ReShade64.dll'
 if ($Addon -eq '') { $Addon = Join-Path $repoRoot 'build\Release\renodx-twattila.addon64' }
 $addons = @{ current = $Addon; c2 = (Join-Path $controls 'c2\renodx-twattila.addon64'); step4 = (Join-Path $controls 'step4\renodx-twattila.addon64'); none = '' }
@@ -347,6 +347,27 @@ $listWarmCases = [ordered]@{
   plugin_list_warm_default = @{ plugin = '1 524291 0 2 524291'; ini = @(); offered = '0x80003'; tried = '0x80003' }
   plugin_list_warm_refused = @{ plugin = '1 3 0 2 524291'; ini = @('ListWarm=0'); offered = '0x3'; tried = '0x80003' }
 }
+# Soldier Runs the same way, on when the key is absent (rows 0x2000003), into SoldierRuns.
+$soldierRunsValue = '[Total War] 64-bit Attila: engine value SoldierRuns'
+$soldierRunsCases = [ordered]@{
+  plugin_soldier_runs = @{ plugin = '1 33554435 0 2 33554435'; ini = @('SoldierRuns=0'); offered = '0x2000003'
+                           tried = '0x2000003'; value = "${soldierRunsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_soldier_runs_key_off = @{ plugin = '1 33554435 0 2 33554435'; ini = @('[Attila64Plugin.Values]', 'SoldierRuns=0')
+                                   offered = '0x2000003'; tried = '0x2000003'
+                                   value = "${soldierRunsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_soldier_runs_default = @{ plugin = '1 33554435 0 2 33554435'; ini = @(); offered = '0x2000003'; tried = '0x2000003' }
+  plugin_soldier_runs_refused = @{ plugin = '1 3 0 2 33554435'; ini = @('SoldierRuns=0'); offered = '0x3'; tried = '0x2000003' }
+}
+# Soldier Pack on Several Cores the same way, off when the key is absent, behind the bone flush row (bit 0, rows 0x3), into PackRows.
+$soldierPackValue = '[Total War] 64-bit Attila: engine value PackRows'
+$soldierPackCases = [ordered]@{
+  plugin_soldier_pack = @{ plugin = '1 3 0 2 3'; ini = @('PackRows=1'); offered = '0x3'; tried = '0x3'
+                           value = "${soldierPackValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_soldier_pack_key_on = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PackRows=1'); offered = '0x3'; tried = '0x3'
+                                  value = "${soldierPackValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_soldier_pack_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
+  plugin_soldier_pack_refused = @{ plugin = '1 2 0 2 3'; ini = @('PackRows=1'); offered = '0x2'; tried = '0x3' }
+}
 # The port's settings revision 6 (Faster Fatigue Lookups on by default, R-1590) the same way, through the game code
 # row's Faster Fatigue Lookups (rows 0x403): FatigueMemo=0 saved, as by a build whose row was Off by default, the key
 # absent (on). plugin_fatigue_memo_revision_6: the ini at revision 5: the saved Off is cleared once, the row at its
@@ -360,7 +381,8 @@ $fatigueMemoCases = [ordered]@{
                                      tried = '0x403'; value = "${fatigueMemoValue}: 0x0 at the next start (this start: 0x1)" }
 }
 foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
-                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases),
+                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases), @($soldierRunsValue, $soldierRunsCases),
+                    @($soldierPackValue, $soldierPackCases),
                      @($fatigueMemoValue, $fatigueMemoCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {
@@ -570,10 +592,10 @@ $dirs = @{}
 foreach ($name in $Cases) {
   $case = $table[$name]
   if ($null -eq $case) { throw "no case $name" }
-  $dir = Join-Path $stage "run\$name"
+  $dir = Join-Path $stageRoot "run\$name"
   for ($try = 2; (Test-Path -LiteralPath $dir); ++$try) {
     try { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force; break }
-    catch { "  ${name}: $dir is held by a process: run\$name.$try"; $dir = Join-Path $stage "run\$name.$try" }
+    catch { "  ${name}: $dir is held by a process: run\$name.$try"; $dir = Join-Path $stageRoot "run\$name.$try" }
   }
   $dirs[$name] = $dir
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -583,7 +605,7 @@ foreach ($name in $Cases) {
   $addonPath = $addons[$case.addon]
   if ($addonPath -ne '') { Copy-Item -LiteralPath $addonPath -Destination (Join-Path $dir 'renodx-twattila.addon64') }
   if ($case.plugin) { Copy-Item -LiteralPath (Join-Path $binDir 'renodx_attila64.dll') -Destination $dir }
-  $bridgeDir = Join-Path $stage 'run\FrameBridge'
+  $bridgeDir = Join-Path $stageRoot 'run\FrameBridge'
   if (Test-Path -LiteralPath $bridgeDir) { Remove-Item -LiteralPath $bridgeDir -Recurse -Force }
   if ($case.perffix) {
     Copy-Item -LiteralPath (Join-Path $binDir 'renodx_attila64.dll') -Destination (Join-Path $dir 'perffix64.dll')
@@ -617,7 +639,7 @@ foreach ($name in $Cases) {
   # R-2311c: the plain read-back a loader_shot case's bytes are held against (tests.cpp); none: the case fails below.
   $env:RENODX_F7_READBACK_REFERENCE = ''
   if ($case.readback) {
-    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stage "run\$($case.readback)" }
+    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stageRoot "run\$($case.readback)" }
     $reference = Join-Path $source 'loader_readback.raw'
     if (Test-Path -LiteralPath $reference) { $env:RENODX_F7_READBACK_REFERENCE = $reference }
   }
@@ -654,7 +676,7 @@ foreach ($name in $Cases) {
   if ($case.addon -ne 'c2') { foreach ($line in $forbid) { if ($log.Contains($line)) { $problems += "ReShade.log has '$line'" } } }
   elseif ($log.Contains('was not unregistered')) { $problems += "ReShade.log has 'was not unregistered'" }
   if ($case.compare) {
-    $other = if ($dirs.ContainsKey($case.compare)) { $dirs[$case.compare] } else { Join-Path $stage "run\$($case.compare)" }
+    $other = if ($dirs.ContainsKey($case.compare)) { $dirs[$case.compare] } else { Join-Path $stageRoot "run\$($case.compare)" }
     $mine = @(Get-ChildItem -LiteralPath $dir -Filter 'capture_*.raw' | Sort-Object Name)
     $theirCount = @(Get-ChildItem -LiteralPath $other -Filter 'capture_*.raw' -ErrorAction SilentlyContinue).Count
     # OpenGL: ReShade loaded as dxgi.dll may not hook GL at all (no captures with or without the add-on): recorded, and

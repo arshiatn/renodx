@@ -49,7 +49,7 @@ void main(
     float c2 = 0.0442680776014f;
     float c1 = -0.3873721340388f;
     float c0 = 1.6114050558495f;
-    float p = HDR_PEAK;
+    float p = DIVINITY_PEAK;
     float x = ((c3 * p + c2) * p + c1) * p + c0;
     x = clamp(x, 0.30f, 3.f);
     o0.rgb *= p * x * SI.candlehighlightmultiplier;

@@ -2,6 +2,7 @@
 # each, after the light draws' own hooks (their callback binds the trace's mask at the same draw first; ours takes it off a frame that
 # gets no torch light), and every handler Install registers Uninstall takes back (review M-1: command_action keeps its
 # registrations in data shared by every RenoDX module, so a handler left there would point into an unloaded one).
+# And every handler addon.cpp registers itself, and every one rt_terrain_bake.hpp's Install does, is taken back.
 # Usage: python -I attach_pairs.py <src\games\twattila folder with the host half wired>.
 # The controls: each of those lines taken out, or Install before the hooks, must fail. Exits 0 only when the files pass and every
 # control fails.
@@ -26,6 +27,20 @@ def body(text, name):
 def handlers(text, back):
     found = {(match[2], match[3]) for match in re.finditer(EVENT, text) if bool(match[1]) == back}
     return found | {('draw', match[2]) for match in re.finditer(DRAW, text) if (match[1] == 'Unr') == back}
+
+
+REGISTER = r'(?<!un)register_event<reshade::addon_event::(\w+)>\(\s*([\w:]+)|command_action::(Register)\(\s*([\w:]+)|pipeline::RegisterOn(\w+)Callback\(\s*([\w:]+)'
+TAKE_BACK = r'unregister_event<reshade::addon_event::(\w+)>\(\s*([\w:]+)|command_action::Un(register)\(\s*([\w:]+)|pipeline::UnregisterOn(\w+)Callback\(\s*([\w:]+)'
+
+
+def every_handler(text, pattern):
+    # (kind, handler) of each registration, or take-back, in a whole file
+    return {tuple(group.lower() if index == 0 else group for index, group in enumerate(filter(None, match.groups()))) for match in re.finditer(pattern, text)}
+
+
+def left_in(name, text):
+    added = every_handler(text, REGISTER)
+    return (['%s registers nothing' % name] if not added else []) + ['%s leaves registered: %s %s' % ((name,) + handler) for handler in sorted(added - every_handler(text, TAKE_BACK))]
 
 
 def in_port_branch(addon, line):
@@ -65,10 +80,11 @@ def read(name):
         return file.read()
 
 
-addon, host = read('addon.cpp'), read('torch_di_host.hpp')
-left = problems(addon, host)
+addon, host, terrain = read('addon.cpp'), read('torch_di_host.hpp'), read('rt_terrain_bake.hpp')
+left = problems(addon, host) + left_in('addon.cpp', addon) + left_in('rt_terrain_bake.hpp', terrain)
 ok = not left
-print('%s attach pairs: %s' % ('PASS' if ok else 'FAIL', '; '.join(left) or 'Install after the hooks, Uninstall, both handlers taken back'))
+print('%s attach pairs: %s' % ('PASS' if ok else 'FAIL', '; '.join(left) or 'Install after the hooks, Uninstall, both handlers taken back; every other one too (%d in addon.cpp, %d in rt_terrain_bake.hpp)'
+                                 % (len(every_handler(addon, REGISTER)), len(every_handler(terrain, REGISTER)))))
 controls = [('without ' + line, addon.replace(line, ''), host) for line in (INSTALL, UNINSTALL, ASK)]
 controls.append(('Install before the hooks', addon.replace(INSTALL, '').replace(HOOKS[0], INSTALL + HOOKS[0]), host))
 controls.append(('Install between the hooks', addon.replace(INSTALL, '').replace(HOOKS[1], INSTALL + HOOKS[1]), host))
@@ -81,4 +97,9 @@ for what, edited_addon, edited_host in controls:
     caught = (edited_addon, edited_host) != (addon, host) and bool(problems(edited_addon, edited_host))
     print('CONTROL %s %s' % ('FAILS as it must' if caught else 'PASSED (wrong)', what))
     ok = ok and caught
+for name, text in (('addon.cpp', addon), ('rt_terrain_bake.hpp', terrain)):
+    lines = [line for line in text.splitlines() if re.search(TAKE_BACK, line) and every_handler(line, TAKE_BACK) & every_handler(text, REGISTER)]
+    missed = [line.strip() for line in lines if not left_in(name, text.replace(line, ''))]
+    print('CONTROL %s: each of %d take-backs in %s left out%s' % ('PASSED (wrong)' if missed or not lines else 'FAILS as it must', len(lines), name, ''.join('\n  ' + line for line in missed)))
+    ok = ok and bool(lines) and not missed
 sys.exit(0 if ok and len(controls) == 9 else 1)

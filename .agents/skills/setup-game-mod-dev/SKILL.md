@@ -120,7 +120,7 @@ When working on mods, assume debug build artifacts. Use release presets only for
 1. Ensure repo-local shader tools exist in `bin` when DevKit decompilation or DXC isolation is needed:
    - `dxc.exe`
    - `dxcompiler.dll`
-   - `cmd_Decompiler.exe`
+   - `cmd_Decompiler.exe`: Filoppi's HLSLDecompiler (same options as the old one, built by hand; its GPL-3.0 program is never committed). The setup script still downloads the old 3Dmigoto one: keep that beside it as `cmd_Decompiler_mig.exe`. What it gets wrong: [engines.md](../game-port-method/references/engines.md), "Decompiler"
    - optional SPIR-V tools
 2. If tools are missing, run the repo setup script from the repo root with install/update intent.
 3. Build these targets for live inspection:
