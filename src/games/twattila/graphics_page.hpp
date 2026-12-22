@@ -190,6 +190,8 @@ struct Bindings {
   // shadows binds both to its rt_scene::Sliders.
   float* lights_in_bounce = nullptr;
   float* light_ratio = nullptr;
+  // The host packs the light surface at its light draws (rt_core.hpp Host::torch_di_ask): Path-Traced Torch Light's row.
+  bool torch_di = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
@@ -1028,6 +1030,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
       const auto path_gi = [b] { return GiMethodOf(b) == GI_PATHS; };
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
+      // Ray Reconstruction as the mapping runs it (DLSS refused: off), as rt_scene::SettingsOf reads it.
+      const auto ray_reconstruction = [b] { return feature_settings::AaSettings(*b.aa).ray_reconstruction; };
+      const auto torch_di_on = [b, ray_reconstruction] { return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()); };
       page.Add(new Setting{
           .key = "RayTracedLightsInBounce",
           .binding = b.lights_in_bounce,
@@ -1035,11 +1040,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Torch and Fire Light from Path Tracing (Experimental)",
           .section = section,
-          .tooltip = "Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
-                     "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
-                     "Needs Global Illumination's Path-Traced (ReSTIR GI).",
+          .tooltip = std::string("Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
+                                 "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
+                                 "Needs Global Illumination's Path-Traced (ReSTIR GI).")
+                     + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : ""),
           .labels = {"Off", "On"},
-          .is_enabled = path_gi,
+          .is_enabled = [path_gi, torch_di_on] { return path_gi() && !torch_di_on(); },
           .is_visible = more_lights,
       });
       page.Add(new Setting{
@@ -1080,6 +1086,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
           .is_visible = more_path_lights,
       });
+      if (b.torch_di) {
+        page.Add(new Setting{
+            .key = "RayTracedTorchDi",
+            .binding = &b.rt->torch_di,
+            .value_type = SettingValueType::BOOLEAN,
+            .default_value = 0.f,
+            .label = "Path-Traced Torch Light (Experimental)",
+            .section = section,
+            .tooltip = "The torches' and fires' direct light from a few sampled rays a pixel where many overlap,\n"
+                       "instead of one ray to each fire. Needs Ray Reconstruction; a little grain where fires crowd.",
+            .labels = {"Off", "On"},
+            .is_enabled = ray_reconstruction,
+            .is_visible = more_lights,
+        });
+      }
     }
     page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,
                .label = (b.far_cards_tested && b.sprites_tested) ? "" : "Sprite Soldier Shadows (Experimental)"});
