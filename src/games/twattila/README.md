@@ -6,6 +6,19 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Ray Reconstruction on water (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where
+  the picture shows the water. It now gets the water's surface, and how far away the things in its reflections are.
+- Changed (64-bit): the ground under clear water counts by how much of it the game's water lets through (NVIDIA's
+  blending, taken where the waves of rivers, lakes and seas bend the view to), and battle rivers and ponds reflect as strongly as
+  the game draws them, not as weakly as the sea.
+- Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
+  a fourth choice for tests, Water Only.
+- Fixed (64-bit): ropes, nets and sail edges no longer take the reflections' distance of what is behind them.
+- Fixed (64-bit): with **Reflection Denoiser** and without Ray Reconstruction, reflections on water and armour swam and
+  went soft while the camera moved.
+
 ## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Output** follows Windows HDR and the display while the game runs. HDR switched on or off, or the window moved
@@ -37,6 +50,20 @@
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
+
+## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
+
+- Changed: the path-traced light bounce at Half and Quarter is now worked out at every pixel's own surface direction, as
+  NVIDIA asks for it: more of the fine shape stays.
+- Changed: NRD now knows the true surface directions of walls, ground and soldiers for the ambient occlusion, the sun's
+  shadows and the light bounce. Until now it guessed them from the depth.
+- New: **Ray-Traced AO NVIDIA Reach**, on by default: ambient occlusion rays go as far as NVIDIA's (3 m plus a tenth of
+  the distance). The Range row counts when it is off, at Half Resolution and with Faster AO; else it is greyed.
+- Changed: **Grass Shadow Fix (Experimental)** is off by default: soft grass shadow edges as NVIDIA makes them, slower.
+  A saved value stays.
+- The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.
 
 ## Dev, skin (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
