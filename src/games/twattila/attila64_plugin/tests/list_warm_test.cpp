@@ -251,6 +251,86 @@ int wmain() {
     Expect(run() && lines_are(std::span(instances).subspan(3, 6)) && recorded_count >= 6 * 5,
            "L7 control: the same range with the flag set again prefetches its 6 instances' lines");
   }
+  begin_case("L8");
+  // L8 the soldier runs row live: the marks read the range's instances, their meshes and, unless the range starts its
+  // chunk, the one item before it; nothing else. Nothing is prefetched, with the value key 1 or 0; its control: the same
+  // range with the row off again prefetches every line.
+  {
+    alignas(16) static std::array<uint8_t, 0x100> mesh = {};
+    const auto set_marked = [&](uintptr_t* items, size_t first_item, uint32_t first, uint32_t end, uint32_t base) {
+      set_instances(items, first_item, std::span(ODD_OFFSETS).first(end - first_item));
+      for (size_t index = 0; index < end - first_item; ++index) {
+        const void* const mesh_pointer = mesh.data();
+        std::memcpy(reinterpret_cast<void*>(instances[index]), &mesh_pointer, sizeof(mesh_pointer));
+        std::memset(reinterpret_cast<void*>(instances[index] + 0x60), 0, sizeof(void*));
+        std::memset(reinterpret_cast<void*>(instances[index] + 0x100), 0, sizeof(uint32_t));
+      }
+      arena_before = arena;
+      set_task(first, end, body.data(), items);
+      std::memcpy(body.data() + 0x10, &base, sizeof(base));
+    };
+    const auto marked = [&](uint32_t base, uint64_t heads, uint32_t covered) {
+      const bool as_expected = soldier_runs::marks.heads[0].exchange(0) == heads && soldier_runs::marks.covered.exchange(0) == covered
+                               && soldier_runs::marks.base.load() == base && soldier_runs::marks.list.load() == list.data();
+      return as_expected;
+    };
+    soldier_runs::state.live.store(true);
+    // The items below the range's first and behind its last have no access.
+    set_marked(reinterpret_cast<uintptr_t*>(item_page) - 3, 3, 3, 7, 3);
+    Expect(run() && recorded_count == 0 && marked(3, 0xf, 4),
+           "L8: a range that starts its chunk: four marks (each instance has its own bytes), no item below it read");
+    set_marked(reinterpret_cast<uintptr_t*>(item_page + PAGE_BYTES) - 7, 0, 3, 7, 1);
+    Expect(run() && recorded_count == 0 && marked(1, 0xf << 2, 4),
+           "L8: a range inside its chunk: its marks at their places, no item behind it read");
+    set_marked(reinterpret_cast<uintptr_t*>(item_page) - 2, 2, 3, 7, 1);
+    Expect(run() && recorded_count == 0 && marked(1, 0xf << 2, 4), "L8: of the items before the range the last alone is read");
+    soldier_runs::state.live.store(false);
+    Expect(run() && lines_are(std::span(instances).subspan(1, 4)) && soldier_runs::marks.covered.load() == 0,
+           "L8 control: the same range with the row off prefetches its 4 instances' lines and marks nothing");
+    soldier_runs::state.live.store(true);
+    list_warm_prefetches = false;
+    set_marked(reinterpret_cast<uintptr_t*>(item_page) - 3, 3, 3, 7, 3);
+    Expect(run() && recorded_count == 0 && marked(3, 0xf, 4), "L8: with the value key 0 the marks are made, nothing is prefetched");
+    list_warm_prefetches = true;
+    // With the unit copy live too the range is copied by the hook (body +0x0 the target, its record size at +0x74 and
+    // its ring at +0x78) and the game's execute does not run; the marks, or with the row off the sweep, stay.
+    {
+      constexpr uint32_t RECORD_BYTES = 120;
+      std::array<uint8_t, 4 * RECORD_BYTES> ring = {};
+      std::array<uint8_t, 0x80> target = {};
+      const void* const target_pointer = target.data();
+      const void* const ring_pointer = ring.data();
+      std::memcpy(target.data() + 0x74, &RECORD_BYTES, sizeof(RECORD_BYTES));
+      std::memcpy(target.data() + 0x78, &ring_pointer, sizeof(ring_pointer));
+      const auto copied = [&] {
+        ring = {};
+        recorded_count = 0;
+        write_calls = {};
+        std::memcpy(body.data() + 0x0, &target_pointer, sizeof(target_pointer));
+        bool as_game = ListWarmEntry(task.data()) == nullptr && write_calls.calls == 0 && wrong_original_calls == 0
+                       && arena == arena_before;
+        for (size_t record = 0; record < 4; ++record) {
+          as_game = as_game
+                    && std::memcmp(ring.data() + (record * RECORD_BYTES),
+                                   reinterpret_cast<const void*>(instances[record] + 0x88), RECORD_BYTES)
+                           == 0;
+        }
+        return as_game;
+      };
+      unit_copy.live.store(true);
+      set_marked(reinterpret_cast<uintptr_t*>(item_page) - 3, 3, 3, 7, 3);
+      Expect(copied() && recorded_count == 0 && marked(3, 0xf, 4),
+             "L8: with the unit copy live the range is marked and copied, nothing is prefetched");
+      soldier_runs::state.live.store(false);
+      Expect(copied() && lines_are(std::span(instances).first(4)) && soldier_runs::marks.covered.load() == 0,
+             "L8: with the unit copy live and the row off every line is prefetched and the range copied, nothing is marked");
+      soldier_runs::state.live.store(true);
+      unit_copy.live.store(false);
+    }
+    set_task(5, 5, no_access, nullptr);
+    Expect(run() && soldier_runs::marks.covered.load() == 0, "L8: an empty range reads no body and marks nothing");
+    soldier_runs::state.live.store(false);
+  }
   begin_case("L5");
   // L5 first call: every case above called the hook; its line came once, and no other site's.
   {

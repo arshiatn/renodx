@@ -66,6 +66,7 @@
 #include "sites.h"
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
+#include "soldier_runs.hpp"
 #include "sound_guard.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
@@ -121,7 +122,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
-    {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}}};
+    {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -150,9 +151,10 @@ static_assert([] {
   return true;
 }(), "the model detail row's sites come before the soldier parts row's");
 // And the soldier identity row when the pass draw row is not in by then.
-static_assert(std::ranges::is_partitioned(SITES, [](const Site& site) { return site.row != ROW_SOLDIER_ID; })
+static_assert(std::ranges::find(SITES, uint8_t{ROW_SOLDIER_ID}, &Site::row)
+                      > std::ranges::find(SITES, uint8_t{ROW_PASS_DRAW}, &Site::row)
                   && std::ranges::count(SITES, uint8_t{ROW_PASS_DRAW}, &Site::row) == 1,
-              "the soldier identity row's sites are the last in the table, behind the pass draw row's one site");
+              "the soldier identity row's sites come behind the pass draw row's one site");
 // The two blocks of code this file writes into code near the game (patcher.hpp WriteNearCode); the maths kernels'
 // pointer slots go there too.
 static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
@@ -203,11 +205,11 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 
 std::array<AppliedSite, SITES.size()> applied_sites = {};
 // The plugin's own blocks of code near the game (the game code row's stubs, the mid-function sites' stubs, the sprite
-// shadows row's guards, the call sites' pointer slots, the sound relay, the line-of-sight slot): one region of the
-// plugin's own, handed out front to back through LoaderApi::code_near_game's contract (init's `near_api`). The
-// loader's page is 8 KiB for its own code and every plugin's, and what was left of it no longer held these blocks
-// (loader_api.h LOADER_PAGE_BYTES): only the loader's own block for each entry hook is taken from it now. Init
-// alone asks for blocks, on one thread. The region is never given back: its blocks run until the process ends, and an
+// shadows row's guards, the call sites' pointer slots, the sound relay, the line-of-sight slot, the copies of the soldier
+// loops): one region of the plugin's own, handed out front to back through LoaderApi::code_near_game's contract (init's
+// `near_api`). The loader's page is 8 KiB for its own code and every plugin's, and what was left of it no longer held
+// these blocks (loader_api.h LOADER_PAGE_BYTES): only the loader's own block for each entry hook is taken from it now.
+// Init alone asks for blocks, on one thread. The region is never given back: its blocks run until the process ends, and an
 // init that fails after taking it leaves 64 KiB unused.
 inline constexpr size_t OWN_NEAR_CODE_BYTES = 0x10000;
 inline constexpr uintptr_t OWN_NEAR_CODE_BOUNDARY = 0x100000;
@@ -710,9 +712,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     return REFUSAL_NONE;
   };
+  // The soldier runs row with its value key 0: its sites are checked and keep the game's bytes, so the game's own loops
+  // run without a hook of ours, and the row is in (the player's choice is no refusal).
+  const bool soldier_runs_wanted = values_int(INI_SOLDIER_RUNS, SOLDIER_RUNS_DEFAULT) != 0;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
+    const bool checked_only = (row == ROW_SOLDIER_RUNS && !soldier_runs_wanted);
     SiteCheck check = site_checks[index];
     // The soldier parts row's scale is applied by the model detail row's hook (hooks.hpp ModelLodEntry), whose site
     // comes first in the table: with that row off or refused the soldier parts row stays out, with a line of its own.
@@ -754,7 +760,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
             || (site.kind == SITE_PATCH && row == ROW_GAME_CODE) || (row == ROW_SOUND_GUARD && sound_guard_written))) {
       continue;
     }
-    if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
+    if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK && !checked_only) {
       check.refusal = apply_hook(site, REPLACEMENTS[site.label], &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(near_api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
@@ -786,7 +792,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
       // check site is only ever checked. A data site with nothing to store the same.
       if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
-          || (site.kind == SITE_DATA && !animation_pages_written)) {
+          || (site.kind == SITE_DATA && !animation_pages_written) || checked_only) {
         // Two whole lines, each as one string in the file (the tests read them there).
         loader->log((other_guard_sites[index] ? "renodx_attila64: site %s %#x: applied (another guard's bytes kept)"
                                               : "renodx_attila64: site %s %#x: applied (game's bytes kept)"),
@@ -1932,6 +1938,28 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                        reinterpret_cast<uintptr_t>(
                            &block_pool::TakeBatch<detail_pool::billboard::BLOCK_DATA, detail_pool::billboard::POOL>)},
             "", &billboard_pool_start.site, &detail_pool::billboard::way_back.original);
+  // The soldier runs row: the block for its copies of the game's two loops, which the game's first start fills
+  // (soldier_runs.hpp PlaceCopies). Its code is checked there alone: both other parties that write into the two loops do
+  // so after this init. Here, before the memo's step, because nothing may take code memory behind that one.
+  if ((block.rows_applied & RowBit(ROW_SOLDIER_RUNS)) != 0) {
+    if (!soldier_runs_wanted) {
+      loader->log("renodx_attila64: soldier runs: SoldierRuns 0 in [Attila64Plugin.Values], no hook, the game's loops run");
+    } else if (void* const memory =
+                   near_api.code_near_game((soldier_runs::COPY_ALIGNMENT - 1) + soldier_runs::COPY_BYTES);
+               memory == nullptr) {
+      loader->log("renodx_attila64: soldier runs: off (no code memory near the game for the loops' copies)");
+    } else {
+      soldier_runs::state.code = reinterpret_cast<uint8_t*>(
+          (reinterpret_cast<uintptr_t>(memory) + (soldier_runs::COPY_ALIGNMENT - 1)) & ~(soldier_runs::COPY_ALIGNMENT - 1));
+      soldier_runs::state.start_pending.store(true, std::memory_order_relaxed);
+      if (const int check_key = std::max(-1, values_int(INI_SOLDIER_RUNS_CHECK, -1)); check_key >= 0) {
+        soldier_runs::state.checks[soldier_runs::CHECK_BIG].left = static_cast<uint32_t>(check_key);
+        soldier_runs::state.checks[soldier_runs::CHECK_SMALL].left = 0;
+        soldier_runs::state.check_parts = 0;
+        loader->log("renodx_attila64: soldier runs: test key SoldierRunsCheck=%d", check_key);
+      }
+    }
+  }
   // The fatigue memo (fatigue_memo.hpp), a piece of its own behind the game code row, which is final here, and the
   // last taker of the loader's page in this init: a full page costs only the memo. Its two entry hooks are no sites of
   // the row: nothing here refuses, applies or changes a row, and the row's loops never see them; left out, the game's
@@ -2821,6 +2849,44 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                       ? "renodx_attila64: unit copy: on (soldiers and objects)"
                       : "renodx_attila64: unit copy: on (objects only: list warm row out)");
       unit_copy.live.store(true, std::memory_order_release);
+    }
+  }
+  // The soldier runs row by the same rule: neither its two sites nor the list warm row's, whose hook makes the marks,
+  // changed after we patched them, and the code of both loops, the submit function and their driver after everybody's
+  // late writes; then the loops' copies. The on line says where our functions are in the DLL and where the copies are (in
+  // no module), for a profile's samples: the two hooks, their two halves, the count function and its part, and the write
+  // task's hook and its marks.
+  if (soldier_runs::state.start_pending.exchange(false, std::memory_order_relaxed)) {
+    if ((block.rows_applied & RowBit(ROW_LIST_WARM)) == 0) {
+      loader->log("renodx_attila64: soldier runs: off (list warm row out)");
+    } else if ((block.rows_changed.load(std::memory_order_relaxed) & (RowBit(ROW_SOLDIER_RUNS) | RowBit(ROW_LIST_WARM)))
+               != 0) {
+      loader->log("renodx_attila64: soldier runs: off (site changed after we patched it)");
+    } else if (soldier_runs::CheckGameCode(GetModuleHandleW(L"perffix64.dll") != nullptr,
+                                           &soldier_runs::state.sets_merge, *loader)
+               && soldier_runs::PlaceCopies(reinterpret_cast<void*>(&CountedSubmit), *loader)) {
+      const std::array<void*, 8> functions = {
+          REPLACEMENTS[LABEL_SOLDIER_COLOUR_LOOP], REPLACEMENTS[LABEL_SOLDIER_DEPTH_LOOP],
+          reinterpret_cast<void*>(&soldier_runs::Begin), reinterpret_cast<void*>(&soldier_runs::End),
+          reinterpret_cast<void*>(&CountedSubmit), reinterpret_cast<void*>(&soldier_runs::ExpandRuns),
+          REPLACEMENTS[LABEL_LIST_WARM_ENTRY], reinterpret_cast<void*>(&soldier_runs::MarkRuns)};
+      std::array<char, 256> code = {};
+      size_t code_length = 0;
+      for (void* const function : functions) {
+        void* image = nullptr;
+        RtlPcToFileHeader(function, &image);
+        DWORD64 image_base = 0;
+        const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(reinterpret_cast<uintptr_t>(function), &image_base, nullptr);
+        const auto offset =
+            static_cast<uint32_t>(static_cast<const uint8_t*>(function) - static_cast<const uint8_t*>(image));
+        const DWORD length = ((entry != nullptr) ? entry->EndAddress - entry->BeginAddress : 0);  // 0: no frame
+        code_length += std::max(0, std::snprintf(code.data() + code_length, code.size() - code_length, "%s+%#x+%#lx",
+                                                 ((code_length != 0) ? ", " : ""), offset, length));
+      }
+      loader->log("renodx_attila64: soldier runs: on (sets merge %s), copies %p+%#zx, code renodx_attila64 %s",
+                  (soldier_runs::state.sets_merge ? "yes" : "no"), static_cast<void*>(soldier_runs::state.code),
+                  soldier_runs::COPY_BYTES, code.data());
+      soldier_runs::state.live.store(true, std::memory_order_release);
     }
   }
   // The engine values, once: the game's static constructors have built them, and its sound start (the reader of the

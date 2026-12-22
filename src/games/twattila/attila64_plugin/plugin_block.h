@@ -102,7 +102,7 @@ enum Row : uint32_t {
   // (hooks.hpp NodeClearsEntry). Restart-only; the same data as the game's loop.
   ROW_NODE_CLEARS,
   // List Warm: the soldier instances prefetched in the game's parallel write task, before the drawing thread's draw
-  // loop reads them (hooks.hpp ListWarmEntry). Restart-only; changes no data.
+  // loop reads them (hooks.hpp ListWarmEntry), but while Soldier Runs marks them there. Restart-only; changes no data.
   ROW_LIST_WARM,
   // The sound guard: the game's gain-ramp mix is skipped for a voice whose buffer is null (sound_guard.hpp). Five
   // patch sites, restart-only; the same output for every mix with buffers. With another guard's bytes in the game
@@ -123,6 +123,10 @@ enum Row : uint32_t {
   // soldier, and each soldier's movement since the frame before, go to the add-on's soldier_moves (soldier_id.hpp).
   // Needs ROW_PASS_DRAW's site, whose hook hands them over. Its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_SOLDIER_ID,
+  // Soldier Runs: the soldier parts that can start a new draw marked in the game's parallel write task, so that the
+  // drawing thread's two loops walk those alone (soldier_runs.hpp). Two entry hooks, restart-only; the same draws.
+  // Needs ROW_LIST_WARM's hook, which makes the marks.
+  ROW_SOLDIER_RUNS,
   ROW_COUNT
 };
 
@@ -455,7 +459,7 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
-                                                           L"LightId", L"SoldierId"};
+                                                           L"LightId", L"SoldierId", L"SoldierRuns"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
@@ -646,9 +650,22 @@ inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 inline constexpr wchar_t INI_PARALLEL_NODE_CLEARS[] = L"ParallelNodeClears";
 inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
-// is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
+// is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its
+// marks load the same data). The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
+// Soldier Runs for the next start, a whole number (ProfileInt): 0 leaves the soldier runs row's two hooks out, so the
+// game's loops run as they are (the row is still checked, and in when its checks pass), any other number, or no key, uses
+// the marks.
+// The add-on writes 0 or 1.
+inline constexpr wchar_t INI_SOLDIER_RUNS[] = L"SoldierRuns";
+inline constexpr int SOLDIER_RUNS_DEFAULT = 1;
+// A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init and never written by the
+// add-on: how many of the first chunks of soldier parts are checked against the game's own list (soldier_runs.hpp
+// End). Without it the first soldier_runs::START_CHECKS big chunks of each start and as many small ones are, with 0 none.
+// Rerun it over a whole battle (a number too big to reach) after every loader or PerfFix update: a wrong draw shows
+// nowhere else.
+inline constexpr wchar_t INI_SOLDIER_RUNS_CHECK[] = L"SoldierRunsCheck";
 // Collision Prefetch for the next start, a whole number (ProfileInt): 0 prefetches nothing in the contact split row's
 // tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";

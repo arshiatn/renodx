@@ -969,7 +969,7 @@ int wmain(int argc, wchar_t** argv) {
                   && soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = 1, .slots = 1u << 19, .gap = true})).slots
                          == 1u << 19
                   && !soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = soldier_id::TAG_MASK, .slots = 1u << 19})).gap);
-    Expect(ROW_SOLDIER_ID == 24 && ROW_COUNT == 25 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_ID]) == L"SoldierId"
+    Expect(ROW_SOLDIER_ID == 24 && ROW_COUNT == 26 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_ID]) == L"SoldierId"
                && (ROWS_OFF_BY_DEFAULT & RowBit(ROW_SOLDIER_ID)) != 0 && SITES[LABEL_SOLDIER_SUBMIT_ENTRY].address == 0xa56ad0
                && SITES[LABEL_SKINNED_ADD_ENTRY].address == 0x34185f0
                && SITES[LABEL_SKINNED_ADD_ENTRY].group == LABEL_SOLDIER_SUBMIT_ENTRY
