@@ -9,10 +9,10 @@
 //   reads   `id` (uint3, SV_DispatchThreadID), `position` (float4, the pixel's; w > 0), `near_grass`, `filtered`,
 //           `on_disk` (bool), rt_sun.hlsli's declarations;
 //   writes  tint, and visibility or sun_rays, at id.xy; sun_tint;
-//   declares in the includer's scope `normal` (float3: the depth's, or the triangle's where edge-on) and `origin`
-//           (float3: the rays' start past the surface), which rt_trace's ambient rays take; and its own locals
-//           (toward_sun, offset, edge_on, sheets, exact, sheet, planar, turned_to_sun, blade, facing, sun_visibility,
-//           blocker_distance, tint_out): a second body in the same scope needs braces around one of them.
+//   declares in the includer's scope what rt_trace's ambient rays read, `depth_normal` (float3, the depth's), `exact` and
+//           `planar` (bool), `start_place` (float4, StartPlace's), and its own locals (toward_sun, normal, offset, sun_part, edge_on, unselfed, sheets, sheet,
+//           sun_unlit, sun_visibility, blocker_distance, tint_out): a second body in the same scope needs braces around one
+//           of them.
 // Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
 // Deviation (U2, ours + why): text, not the design's function with two callers: DXC 1.9.2609 optimises a function
 // before inlining it and reorders blocks and dx.op declarations, so every function form changed rt_trace.h (W0); the
@@ -33,7 +33,7 @@
   // round towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is
   // noise: every frame's jitter and the depth's steps turn that by a degree or more. The sun's part only (the AO pass,
   // PART_AMBIENT, traces no shown ray).
-  // R-2609: the ray's start asks no side any more (PixelRayStart), so the control alone.
+  // R-2609: every surface asks the same things (PixelSunStart), so the control alone.
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool edge_on = sun_part && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
 #else
@@ -48,8 +48,8 @@
 #else
   const bool sheets = sun_part && unselfed;
 #endif
-  // Both ask the solid triangle the pixel shows (the surface the camera's way meets at it; none there: a leaf or a
-  // blade) with one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
+  // Both ask the triangle the pixel shows (the surface the camera's way meets at it; none there: a blade of grass) with
+  // one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
   bool exact = false;
   uint sheet = NO_SHEET;
   if (edge_on || sheets) {
@@ -75,7 +75,9 @@
   }
   const bool planar = Planar(int2(id.xy), position, normal);
   const float4 start_place = StartPlace(position);
+#if defined(CONTROL_SUN_START_TWO_STEPS) || defined(PT_ORIGIN_DUMP)
   const float3 origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
@@ -91,10 +93,11 @@
 #if defined(NRD_AO_HIT_DISTANCE)
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
-  // the shading normal (the guides') faces away on a solid surface; cloth, grass, leaves and blades the game also lights
-  // from behind still trace. [OURS: which pixel is a solid is asked by one extra ray across its own surface, as `shown`
-  // above (leaves and cloth, whose records are masked or thin, trace, and blades by ShowsGrass); NVIDIA tests the unshadowed
-  // light's luminance, made of the material, and the G-buffer here holds none.]
+  // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
+  // behind trace. [OURS: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
+  // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
+  // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
+  // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.
   bool sun_unlit = false;
   if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
     const float3 shading_normal = guide_normals[id.xy].xyz;
@@ -105,8 +108,10 @@
       own.TMin = 0.f;
       own.TMax = 4.f * offset;
       TRACE_SURFACE(own_query, own)
-      sun_unlit = own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
-                  && ((records[own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex()].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
+      if (own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        const uint shown_flags = records[own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex()].z >> 16;
+        sun_unlit = (shown_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (shown_flags & RECORD_GRASS) != 0u;
+      }
     }
   }
   if (sun_unlit) sun_visibility = 0.f;
@@ -115,7 +120,7 @@
 #define SUN_TRACED sun_part
 #endif
   float3 tint_out = 0.f;  // Coloured Shadows: 1 - the colour of the light that came through (0: none)
-  // R-2609: every surface with the sun's rays from its own place (PixelRayStart), whichever way it is turned: thin leaves by
+  // R-2609: every surface with the sun's rays from its own place (PixelSunStart), whichever way it is turned: thin leaves by
   // their own alpha test and those beside them, a thick thing turned away by its own far side. Before
   // (CONTROL_SUN_START_TWO_STEPS), two steps of SurfaceOffset (0.44 m at 210 m) jumped over the nearest leaves, and:
   // Every surface: facing the sun (by the depth's normal) with the sun's rays; facing away against solid surfaces only,
@@ -211,8 +216,8 @@
 #else
       const bool asks = true;
       // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
-      const float3 start = (rays > 1u && start_place.w < 0.f) ? PixelRayStart(StartPlace(float4(position.xyz + spot, position.w)), toward)
-                                                              : PixelRayStart(start_place, toward) + spot;
+      const float3 start = (rays > 1u && start_place.w < 0.f) ? PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)
+                                                              : PixelSunStart(start_place, depth_normal, toward) + spot;
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
 #endif
       if (asks && near_grass && result.x > 0.f) {
