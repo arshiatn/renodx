@@ -19,10 +19,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iterator>
 #include <numbers>
-#include <set>
 
 #include "../../src/games/twattila/rt_material_form_table.hpp"
 
@@ -145,7 +143,7 @@ struct Parameters {
   std::array<Floats, 9> blend_scale = {};
   std::array<Floats, 17> blend_constant = {};
 };
-static_assert(sizeof(Parameters) == 63 * 16);
+static_assert(sizeof(Parameters) == 64 * 16);
 
 struct Result {
   std::array<float, 3> colour;
@@ -247,7 +245,7 @@ static Case MakeCase(material::Layout layout, const Run& run, std::mt19937* rng)
     for (const material::Input& input : material::LAYOUT_INPUTS[static_cast<size_t>(layout)]) {
       if (input.source != material::Source::VERTEX) continue;
       uint32_t* word = &words[input.word];
-      const Vector& axis = axes[std::min<size_t>(input.word < 5 ? (input.word - 1) / 2 : input.word - 5, 2)];
+      const Vector& axis = axes[input.encoding == material::Encoding::HALF_VECTOR ? (input.word - 1) / 2 : std::max(input.word - 5, 0)];
       Vector v = {axis[0] + random(-0.3f, 0.3f), axis[1] + random(-0.3f, 0.3f), axis[2] + random(-0.3f, 0.3f)};
       switch (input.encoding) {
         case material::Encoding::FLOAT:

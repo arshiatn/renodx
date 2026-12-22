@@ -154,11 +154,12 @@ void Level(uint3 id : SV_DispatchThreadID) {
   test_texture.GetDimensions(0, width, height, mips);
   const float2 size = float2(width, height);
 
-  // RTXPT's: its triangle's value, its cone, its sampler (PathTracerBridgeDonut.hlsli:68-91).
+  // RTXPT's: its triangle's value, its cone, its sampler (PathTracerBridgeDonut.hlsli:68-91), a texture's own part as its
+  // MaterialsBaker.cpp:515-516 packs it.
   const float3x3 identity = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
   const RayCone cone = RayCone::make(cell.width, 0.f);
   const float lambda = cone.computeLOD(computeRayConeTriangleLODValue(cell.corners, cell.uvs, identity), cell.ray, cell.face, true) + test_bias;
-  const float nvidia = ExplicitRayConesLodTextureSampler::make(lambda).sampleTexture(test_texture, test_sampler, float2(0.37f, 0.61f)).r;
+  const float nvidia = ExplicitRayConesLodTextureSampler::make(lambda).sampleTexture(test_texture, test_sampler, float2(0.37f, 0.61f), uint(log2(size.x * size.y) + 0.5f), mips).r;
 
   const float bias = MaterialLevelBias(test_display, test_render);
   const float unit_level = MaterialUnitLevel(cell.width, cell.ray, cell.face, edges, uv_edges, bias);
