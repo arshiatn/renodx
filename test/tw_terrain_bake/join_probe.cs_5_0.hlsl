@@ -1,0 +1,202 @@
+// The terrain bake's test (tests.cpp): the game's join at a hit (dlaa_helper/rt_terrain_join.hlsli) against the G-buffer that the
+// game's own join wrote, at every terrain pixel's world place; and, with POINTS, at places the frame did not draw.
+
+cbuffer Camera : register(b0) { float4 camera[30]; }
+cbuffer Weather : register(b1) { float4 weather[4]; }
+cbuffer Height : register(b2) { float4 height[6]; }
+cbuffer Surface : register(b3) { float4 surface[8]; }
+cbuffer Array : register(b4) { float4 array_constants[404]; }
+cbuffer Mapping : register(b5) { float4 mapping[2048]; }
+cbuffer GlobalMapping : register(b6) { float4 global_mapping[32]; }
+cbuffer Probe : register(b7) {
+  float4 probe_levels[8];
+  uint2 probe_size;
+  float probe_sum_size;
+  uint probe_join;
+  uint probe_rock_blends;
+  uint probe_global_blends;
+  uint probe_flags;
+  float probe_spread;  // a pixel's angle
+  float probe_top;
+  float probe_range;
+}
+
+#define FLAG_ROCK_NORMAL_WEIGHTED 1u  // planted
+#define FLAG_EMPTY_THROUGH_SUMS   2u  // planted
+#define FLAG_GLOBAL_LAYER         4u
+
+Texture2DArray<float4> level_sums[3] : register(t0);
+Texture2D<float4> maps[9] : register(t3);  // TERRAIN_MAP_FAR_DIFFUSE .. SNOW_NORMALS
+Texture2DArray<float4> diffuse_array : register(t12);
+Texture2DArray<float4> normal_array : register(t13);
+Texture2D<float4> low_normal : register(t14);
+Texture2D<float4> global_blend : register(t15);
+Texture2D<float> level_depths[8] : register(t16);
+Texture2D<float4> gbuffer[3] : register(t24);
+Texture2D<float> linear_depth : register(t27);
+Texture2D<float4> surfaces : register(t28);  // the geometric normal, the class
+Texture2D<float4> rock_targets[3] : register(t29);
+StructuredBuffer<float4> places : register(t32);
+SamplerState wrapped : register(s0);
+SamplerState clamped : register(s1);
+
+RWTexture2D<float4> differences : register(u0);  // base colour, normal (degrees), gloss, reflectance
+RWTexture2D<float4> notes : register(u1);        // class, height error, the ground's steepness, the sums' weight
+RWStructuredBuffer<float4> point_differences : register(u2);
+
+struct Inputs {
+  uint unused;
+  float4 Constant(uint buffer, uint index) {
+    switch (buffer) {
+      case 0u: return camera[index];
+      case 1u: return weather[index];
+      case 2u: return height[index];
+      case 3u: return surface[index];
+      case 4u: return array_constants[index];
+      case 5u: return mapping[index];
+      default: return global_mapping[index];
+    }
+  }
+  float4 Sample(uint map, float3 place, float level) {
+    switch (map) {
+      case 0u:  return maps[0].SampleLevel(wrapped, place.xy, level);
+      case 1u:  return maps[1].SampleLevel(wrapped, place.xy, level);
+      case 2u:  return maps[2].SampleLevel(wrapped, place.xy, level);
+      case 3u:  return maps[3].SampleLevel(wrapped, place.xy, level);
+      case 4u:  return maps[4].SampleLevel(wrapped, place.xy, level);
+      case 5u:  return maps[5].SampleLevel(wrapped, place.xy, level);
+      case 6u:  return maps[6].SampleLevel(wrapped, place.xy, level);
+      case 7u:  return maps[7].SampleLevel(wrapped, place.xy, level);
+      case 8u:  return maps[8].SampleLevel(wrapped, place.xy, level);
+      case 9u:  return diffuse_array.SampleLevel(wrapped, place, level);
+      case 10u: return normal_array.SampleLevel(wrapped, place, level);
+      default:  return low_normal.SampleLevel(wrapped, place.xy, level);
+    }
+  }
+  float4 Load(uint map, uint2 texel) { return global_blend.Load(int3(texel, 0)); }
+  float2 Size(uint map) {
+    uint3 size = 1u;
+    switch (map) {
+      case 0u:  maps[0].GetDimensions(size.x, size.y); break;
+      case 1u:  maps[1].GetDimensions(size.x, size.y); break;
+      case 2u:  maps[2].GetDimensions(size.x, size.y); break;
+      case 3u:  maps[3].GetDimensions(size.x, size.y); break;
+      case 4u:  maps[4].GetDimensions(size.x, size.y); break;
+      case 5u:  maps[5].GetDimensions(size.x, size.y); break;
+      case 6u:  maps[6].GetDimensions(size.x, size.y); break;
+      case 7u:  maps[7].GetDimensions(size.x, size.y); break;
+      case 8u:  maps[8].GetDimensions(size.x, size.y); break;
+      case 9u:  diffuse_array.GetDimensions(size.x, size.y, size.z); break;
+      case 10u: normal_array.GetDimensions(size.x, size.y, size.z); break;
+      case 11u: low_normal.GetDimensions(size.x, size.y); break;
+      default:  global_blend.GetDimensions(size.x, size.y); break;
+    }
+    return size.xy;
+  }
+  float4 SampleSum(uint sum, float3 place) {
+    if (sum == 0u) return level_sums[0].SampleLevel(clamped, place, 0.f);
+    if (sum == 1u) return level_sums[1].SampleLevel(clamped, place, 0.f);
+    return level_sums[2].SampleLevel(clamped, place, 0.f);
+  }
+  float4 Level(uint level) { return probe_levels[level]; }
+  float SumSize() { return probe_sum_size; }
+};
+#define TERRAIN_INPUTS Inputs
+#include "../../src/games/twattila/dlaa_helper/rt_terrain_join.hlsli"
+
+#ifndef POINTS
+float LevelDepth(uint level, int2 texel) {
+  float depth = 0.f;
+  [unroll] for (uint index = 0u; index < 8u; ++index) {
+    if (index == level) {
+      depth = level_depths[index].Load(int3(texel, 0));
+    }
+  }
+  return depth;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (any(id.xy >= probe_size)) return;
+  float4 surface_here = surfaces[id.xy];
+  uint kind = (uint)(surface_here.w + 0.5f);
+  if (kind == 0u) {
+    differences[id.xy] = 0.f;
+    notes[id.xy] = 0.f;
+    return;
+  }
+  Inputs inputs = (Inputs)0;
+  float2 clip = ((float2(id.xy) + 0.5f) / float2(probe_size) * float2(2.f, -2.f)) + float2(-1.f, 1.f);
+  float4 at = float4(clip, 1.f, 1.f);
+  float3 ray = (float3(dot(camera[21], at), dot(camera[22], at), dot(camera[23], at)) / dot(camera[24], at)) - camera[0].xyz;
+  ray /= dot(ray, float3(camera[13].z, camera[14].z, camera[15].z));
+  TerrainHit hit;
+  hit.world = camera[0].xyz + (ray * linear_depth[id.xy]);
+  float3 from_eye = hit.world - camera[0].xyz;
+  hit.footprint = length(from_eye) * probe_spread / max(abs(dot(normalize(from_eye), surface_here.xyz)), 0.02f);
+
+  TerrainSums sums = ReadTerrainSums(inputs, hit.world.xz);
+  // The whole-map layer comes first in the game's order: nothing below it.
+  if ((probe_flags & FLAG_GLOBAL_LAYER) != 0u) {
+    TerrainSums layer = AddTerrainTargets((TerrainSums)0, ReadTerrainGlobalLayer(inputs, hit), probe_global_blends);
+    sums.colour += layer.colour;
+    sums.normal += layer.normal;
+    sums.gloss += layer.gloss;
+  }
+  if (kind == 3u) {
+    TerrainSums rock;
+    rock.colour = rock_targets[0][id.xy];
+    rock.normal = rock_targets[1][id.xy];
+    rock.gloss = rock_targets[2][id.xy];
+    if ((probe_flags & FLAG_ROCK_NORMAL_WEIGHTED) != 0u) {
+      rock.normal.xyz *= rock.normal.w;
+    }
+    sums = AddTerrainTargets(sums, rock, probe_rock_blends);
+  }
+  TerrainMaterial material = JoinTerrain(inputs, probe_join, sums, hit);
+
+  float4 game_normal = gbuffer[0][id.xy];
+  float4 game_colour = gbuffer[1][id.xy];
+  float cosine = dot(normalize((game_normal.xyz * 2.f) - 1.f), material.normal);
+  differences[id.xy] = float4(dot(abs(game_colour.rgb - material.base_colour), 1.f / 3.f), degrees(acos(clamp(cosine, -1.f, 1.f))),
+                              abs(game_normal.w - material.gloss), abs(game_colour.w - material.reflectance));
+
+  // The level's own height at its texel, moved along the surface to the pixel's place.
+  float height_error = 1e6f;
+  for (uint level = 0u; level < 8u; ++level) {
+    float2 uv = TerrainLevelPlace(probe_levels[level], hit.world.xz);
+    if (any(uv <= 0.f) || any(uv >= 1.f)) continue;
+    int2 texel = (int2)(uv * probe_sum_size);
+    float2 off = ((float2(texel) + 0.5f) / probe_sum_size) - uv;
+    float2 metres = off * float2(2.f, -2.f * probe_levels[level].w) * probe_levels[level].z;
+    float expected = hit.world.y - (dot(surface_here.xz, metres) / surface_here.y);
+    height_error = abs((probe_top - (LevelDepth(level, texel) * probe_range)) - expected);
+    break;
+  }
+  notes[id.xy] = float4(kind, height_error, abs(surface_here.y), sums.colour.w);
+}
+#else
+// Places on the ground (w: 1): a hit there against the far form at its own place.
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  uint count;
+  uint stride;
+  places.GetDimensions(count, stride);
+  if (id.x >= count) return;
+  Inputs inputs = (Inputs)0;
+  TerrainHit hit;
+  hit.world = places[id.x].xyz;
+  hit.footprint = 0.05f;
+  TerrainSums sums = ReadTerrainSums(inputs, hit.world.xz);
+  if ((probe_flags & FLAG_EMPTY_THROUGH_SUMS) != 0u) {
+    sums.colour.w = max(sums.colour.w, 1e-9f);
+  }
+  TerrainMaterial material = JoinTerrain(inputs, probe_join, sums, hit);
+  // The game's formula with nothing of a layer in it: the far maps, the mask by the far map's own share.
+  TerrainFar far = ReadTerrainFar(inputs, hit);
+  float mask = far.diffuse.a * far.diffuse.a;
+  float3 colour = sqrt(saturate(AddTerrainMask(inputs, hit, far, mask, far.diffuse.rgb * far.diffuse.rgb)));
+  float3 difference = abs(material.base_colour - colour);
+  point_differences[id.x] = float4(max(difference.x, max(difference.y, difference.z)), sums.colour.w, dot(material.base_colour, 1.f / 3.f), dot(colour, 1.f / 3.f));
+}
+#endif
