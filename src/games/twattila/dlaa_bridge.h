@@ -812,8 +812,8 @@ struct Shared {
   uint32_t rt_di_ok = 0;
   // The addon's (v32): Rough Diffuse's roughness (vMF diffuse at the receivers, 0-1; 0: Lambert).
   float rt_diffuse_roughness = 0.f;
-  // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: the light
-  // SSAO dims and the light it does not), for the addon's composite.
+  // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: slm,
+  // skinlm: the game's two light models; no ambient occlusion on either), for the addon's composite.
   uint64_t rt_di_light[2] = {};
   // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
   // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale

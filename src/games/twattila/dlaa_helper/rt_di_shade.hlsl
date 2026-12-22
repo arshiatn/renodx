@@ -17,8 +17,7 @@
 #include "./rt_rtxdi_bridge.hlsli"
 
 // The pixel's DI light into the addon's textures, the one place they are written (unified PT's demodulated pair swaps
-// this function): the slm light (the composite multiplies the game's SSAO into it) or the skinlm light (no SSAO), the
-// other 0.
+// this function): slm, skinlm: the game's two light models, the other 0; no ambient occlusion on either (R-2412).
 // ours: the one writer of the addon's two DI textures, the pixel's light by its model.
 void DiStore(uint2 pixel, uint model, float3 light) {
   // guard inert: NaN or infinite light to 0, light past the half floats' largest clamped there (none in a normal frame:

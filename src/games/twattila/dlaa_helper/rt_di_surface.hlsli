@@ -98,7 +98,7 @@ DiLocalLight DiLightOf(uint index, bool last) {
 }
 
 // The game's light of local light `light` at a light surface (its point-light shader with visibility 1, at the light's
-// centre; SSAO left out: the addon's composite multiplies it into the slm light, rt_di_shade). The DI passes' one
+// centre; slm, skinlm: the game's two light models; no ambient occlusion on either, R-2412). The DI passes' one
 // evaluation of it: the target (rt_rtxdi_bridge.hlsli) and the shading both call this. Highdef only: the addon leaves
 // the lowdef shaders' lights to the game (none drawn in any timing capture), so no lowdef light reaches DI. Deviation
 // from the game's shader (it takes the colour as sent, unclamped): the colour at 0 and up, as the paths' LightArriving
