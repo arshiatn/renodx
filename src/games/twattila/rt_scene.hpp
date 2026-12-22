@@ -1003,7 +1003,7 @@ static bool shadow_readers_installed = false;
 
 // The light draws' instances copied for the CPU into a ring of staging buffers, read when the ring comes round (three
 // frames on: the GPU done with them) into the lights the next trace picks from.
-constexpr UINT POINT_LIGHT_BYTES = 512 * 1024;
+using screen_space_lights::POINT_LIGHT_BYTES;
 struct PointLightCopy {
   UINT offset = 0;  // bytes into the staging buffer
   UINT count = 0;
@@ -1404,8 +1404,8 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       }
       auto& lights = readback.lights;
       // The frame's lights in read order. `twins_left_out`: without a copy whose records are, byte for byte, the first records
-      // of an earlier copy's (the game draws every light twice, a stencil variant each: night1's 9,593 twice, cut at the
-      // ring's 16,384); returns the records left out.
+      // of an earlier copy's (the game draws every light twice, a stencil variant each: night1's 9,593 twice); returns the
+      // records left out.
       const auto read = [&](bool twins_left_out) {
         lights.clear();
         size_t left_out = 0;

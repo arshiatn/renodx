@@ -6,6 +6,13 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the
+  ones that matter most. Now every torch counts.
+- Changed: **Torch and Fire Shadows** without ray tracing, at 100% render scale: the skipping of torches too far away to
+  matter now works in those night battles too. It switched itself off there before.
+
 ## Dev, object motion (2026-12-20; built only, not stamped, not installed, not run in game)
 
 - Fixed: **sails, ropes, flags and cloaks** now give DLSS, DLAA, FSR, XeSS and TAA their own movement. Until now only
