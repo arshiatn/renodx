@@ -1,7 +1,7 @@
 // The application's copies between an upgraded texture and one of its own 8-bit, 10-bit or R11G11B10 ones on D3D11: out of
 // the upgraded one (a screenshot or thumbnail read on the CPU) and into it from a texture the CPU reads or writes. utils'
-// own handlers run as ReShade calls them (a false answer: the application's copy runs) on a WARP device. ReShade itself
-// stays out: it skips the Microsoft Basic Render Driver. Each read-back is held against the same picture drawn into a
+// own handlers run as ReShade calls them (a false answer: the application's copy runs) on the graphics card. ReShade itself
+// stays out. Each read-back is held against the same picture drawn into a
 // texture of the original format and read back without utils, each copy into an upgraded texture against what a view of
 // the application's own texture shows after the same copy. Also: in-place rules leave a CPU-readable texture's format
 // alone (W20), and the application's resolve of an upgraded multisampled texture into one of its own formats leaves what
@@ -109,7 +109,7 @@ reshade::api::memory_heap Heap(const D3D11_TEXTURE2D_DESC& desc) {
   if (desc.Usage == D3D11_USAGE_STAGING) {
     return (desc.CPUAccessFlags == D3D11_CPU_ACCESS_READ) ? reshade::api::memory_heap::gpu_to_cpu : reshade::api::memory_heap::cpu_only;
   }
-  return (desc.CPUAccessFlags != 0u) ? reshade::api::memory_heap::custom : reshade::api::memory_heap::gpu_only;
+  return (desc.CPUAccessFlags != 0u) ? reshade::api::memory_heap::gpu_upload : reshade::api::memory_heap::gpu_only;
 }
 
 // A texture's description as ReShade's D3D11 device reads it (its own levels: never the 0 of a full chain's creation).
@@ -235,7 +235,7 @@ struct Test {
 
   Test(D3D_FEATURE_LEVEL feature_level, bool debug_layer) {
     const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0u);
-    Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, &feature_level, 1u, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native), "device");
+    Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &feature_level, 1u, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native), "device");
     commands.owner = &device;
     if (debug_layer) {
       Require(device.native.As(&info_queue), "debug layer queue");
