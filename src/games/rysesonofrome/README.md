@@ -106,6 +106,7 @@ GetString, +0x38 Set(int), +0x40 Set(float)).
 | `upscale00_0xCD8548F6` | Native upscaling (Rendering Resolution below 100%). |
 | `mb00_0x799A5EB8` | Motion blur velocity pack (its own target; the TAA's velocity is untouched). Camera part (static scenery at that depth) and object part (object velocity minus it) scaled apart, before the stock length limit. With DLSS / DLAA on, objects past the game's 32 m blur by the camera alone, as in the game (`motion_blur_range`). |
 | `dof00_0x910E0E0C` | Depth of field composite (before the tonemap). Depth of Field slider. |
+| `skin00_0xEDDDA22B`, `skin01_0xAF8CB4F0` | The skin's light blurred (across, then down onto the picture). Only with Natural Skin Light: Burley's curve in the second, a small bell its outer points read in the first (`skin_curve.hlsli`). |
 | `shafts00_0x4DFAE399`, `shafts01_0xF1FCED4E` | Sun shafts mask (sky depth x 1.32 x (r + g + b)) and radial blur (run twice). Stock, saturated: their quarter-size RGBA8 targets clamped to 0-1; upgraded to FP16 (back buffer aspect) the mask passed 1 far and the shafts were about 4x larger and blinding, also in SDR (ATN, fix22). |
 | `video00_0x37ABF6CF`, `video01_0xC1F889A4` | Scaleform YUV / YUVA videos (8-bit planes, BT.601 limited), shown at Paper White; Video Highlights. |
 
@@ -579,3 +580,17 @@ Tests: `test/tw_ryse_torch_shadows` (the header and its pass with the game's own
 The rays end 0.5 m before the flame: what is nearer to it (a fire basket's bars, the arm that holds the torch) casts no shadow.
 To check in game: a torch in someone's hand, a fire basket, a person behind the camera between a fire and a wall, people behind a pillar,
 the sun's shadows of the same people with the row on and off.
+
+Natural Skin Light (2026-12-22; tested on made surfaces, not run in game):
+New: Natural Skin Light (Experimental) (skin_curve; default Off, section Extra): the light inside skin spreads with Burley's
+curve (NVIDIA's RTX Character Rendering guide; Christensen and Burley 2015) instead of the game's two bell-curve passes:
+sharper pores, a soft warm edge where shadow begins. On skin that faces the camera as wide as the game's for each colour,
+kind of skin and strength the artists set; wider on cheeks turned away, narrower on noses, lips and fingers.
+Works on every graphics card and with every upscaler; with Ray Reconstruction it takes one random point a pixel, NVIDIA's
+form and count (it cleans the noise), else one fixed set. Light stays on its own surface (within about 5 mm): not across an
+arm's edge onto the chest behind it, and not from or into eyes, hair and clothes. Off: the game's own two shaders.
+Test key in ReShade.ini, [Ryse AA] SkinDiscToCamera=1: with Ray Reconstruction every second disc of points faces the camera, as
+in NVIDIA's sample (wider on skin turned away); without it all lie on the skin, as in RTX Remix.
+Tests: `test/tw_ryse_skin` (against the game's two shaders and the exact curve; `-Pictures`, `-Time`, `-Ball`, `-Arms`).
+To check in game: a face close up in a cutscene with the row off and on: the shadow's edge on the cheek, the nostrils, the
+hairline and the eyelids (no dark or bright rim), an arm in front of a body; the same with Ray Reconstruction (no grain).
