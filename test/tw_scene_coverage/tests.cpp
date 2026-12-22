@@ -287,6 +287,15 @@ cbuffer cb2 : register(b2) { float4 material[4]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if (t0.Sample(s0, uv).w * 2.f < material[3].x) discard;
 })";
+// A mask times a dissolve with its own noise and an opacity: the mask's cut-off.
+constexpr const char* DISSOLVED_MASK = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t1 : register(t1);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[50]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float4 colour : COLOR0) {
+  if (min(t0.Sample(s0, uv).w, colour.w) * (t1.Sample(s0, uv * 10.f).x + 0.1f - material[49].x) - 0.4f < 0.f) discard;
+})";
 constexpr const char* KEPT_BELOW = R"(
 Texture2D<float4> t0 : register(t0);
 SamplerState s0 : register(s0);
@@ -499,7 +508,11 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     }
     at += length;
   }
-  // The mask: a hole in its channel, another in the rest; every other flat texture white.
+  // The mask: a hole in its channel, another in the rest, both 0.2 wide where the shader cuts (a slope through its cut-off; not known: a
+  // step); every other flat texture white.
+  const auto [factor, offset] = Line(coverage.limit);
+  const float cutoff = (factor != 0.f && -offset / factor > 0.f && -offset / factor < 1.f) ? (-offset / factor) : 0.5f;
+  const float slope = coverage.limit.steps.empty() ? 1000.f : 3.f;
   const auto texture = [](UINT size, const std::vector<std::array<uint8_t, 4>>& texels) {
     const D3D11_TEXTURE2D_DESC desc = {size, size, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
     const D3D11_SUBRESOURCE_DATA init = {.pSysMem = texels.data(), .SysMemPitch = size * 4};
@@ -514,8 +527,8 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
   for (UINT y = 0; y < MASK_SIZE; ++y) {
     for (UINT x = 0; x < MASK_SIZE; ++x) {
       const auto outside = [&](float centre_x, float centre_y) -> uint8_t {
-        // From 0 in the middle to 1 a third of the texture away.
-        return static_cast<uint8_t>(std::min(std::hypot((static_cast<float>(x) / MASK_SIZE) - centre_x, (static_cast<float>(y) / MASK_SIZE) - centre_y) * 3.f, 1.f) * 255.f);
+        const float away = std::hypot((static_cast<float>(x) / MASK_SIZE) - centre_x, (static_cast<float>(y) / MASK_SIZE) - centre_y);
+        return static_cast<uint8_t>(std::clamp(cutoff + ((away - 0.2f) * slope), 0.f, 1.f) * 255.f);
       };
       for (UINT channel = 0; channel < 4; ++channel) {
         texels[(size_t{y} * MASK_SIZE) + x][channel] = (channel == coverage.mask_channel) ? outside(0.3f, 0.4f) : outside(0.7f, 0.65f);
@@ -678,7 +691,6 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
   const double agree = agreement(coverage.mask_channel, true, true);
   const double other_channel = agreement((coverage.mask_channel == 3) ? 0 : 3, true, true);
   const double as_it_comes = transform.steps.empty() ? 0. : agreement(coverage.mask_channel, false, true);
-  const auto [factor, offset] = Line(coverage.limit);
   const double at_half = agreement(coverage.mask_channel, true, false);
   const double holes = 100. - (100. * static_cast<double>(shown) / (SIZE * SIZE));
   const bool good = holes > 1. && holes < 99. && agree > 0.97 && other_channel < agree - 0.01 && as_it_comes < agree - 0.01;
@@ -773,7 +785,7 @@ int main(int argc, char** argv) {
     return (std::nearbyint((share - std::floor(share)) * 10.f) * size) + size;
   };
   const float sine = std::sin(Constant(0, 0, 2)), cosine = std::cos(Constant(0, 0, 2));
-  const std::array<Shape, 24> shapes = {{
+  const std::array<Shape, 25> shapes = {{
       {"unscaled", MASKED, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {Constant(1, 9, 1), -0.3333f}},
       {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}, {Constant(1, 9, 1), -0.3333f}},
       {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}, {Constant(1, 14, 0), -0.3333f}},
@@ -787,7 +799,7 @@ int main(int argc, char** argv) {
       {"turned", TURNED, core::Coverage::MASKED, 0, 3, 0, 0,
        {Constant(1, 3, 0) * Constant(1, 1, 0), Constant(1, 3, 0) * Constant(1, 1, 1),
         Constant(1, 3, 0) * (0.5f - (0.5f * (Constant(1, 1, 0) + Constant(1, 1, 1)))), Constant(1, 3, 1) * Constant(1, 2, 0),
-        Constant(1, 3, 1) * Constant(1, 2, 1), Constant(1, 3, 1) * (0.5f - (0.5f * (Constant(1, 2, 0) + Constant(1, 2, 1))))}, {}},
+        Constant(1, 3, 1) * Constant(1, 2, 1), Constant(1, 3, 1) * (0.5f - (0.5f * (Constant(1, 2, 0) + Constant(1, 2, 1))))}, {1.f, -0.3333f}},
       {"turned by an angle", TURNED_BY_ANGLE, core::Coverage::MASKED, 0, 3, 0, 0,
        {Constant(0, 0, 0) * cosine, Constant(0, 0, 1) * sine, 0.5f - (0.5f * (cosine + sine)), -Constant(0, 0, 0) * sine, Constant(0, 0, 1) * cosine,
         0.5f - (0.5f * (cosine - sine))}},
@@ -795,6 +807,7 @@ int main(int argc, char** argv) {
       {"blended by a vertex", BLENDED, core::Coverage::MASKED, 0, 0, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {}},
       {"a sail", SAIL, core::Coverage::MASKED, 1, 0, 1, 0, {Constant(0, 0, 0), 0.f, 0.f, 0.f, 1.f, 0.f}, {1.f, -0.5f}},
       {"cut at a register", REGISTER_LIMIT, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {2.f, -Constant(2, 3, 0)}},
+      {"a mask in a dissolve", DISSOLVED_MASK, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {1.f, -0.4f}},
       {"kept below 0.7", KEPT_BELOW, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {-1.f, 0.7f}},
       {"cut at a vertex' value", VERTEX_LIMIT, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {}},
       {"a shroud over the map", SHROUD, SOLID},
