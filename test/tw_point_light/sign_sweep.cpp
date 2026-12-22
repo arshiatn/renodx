@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// R-960 (O-DI6): where would DiTarget's negative branch come from? sign_sweep_cs.hlsl (dxc cs_6_5 -O3, D3D12 WARP) sweeps
+// R-960 (O-DI6): where would DiTarget's negative branch come from? sign_sweep_cs.hlsl (dxc cs_6_5 -O3, D3D12, the graphics card) sweeps
 // TwPointLight + Luminance over the G-buffer byte range and the light geometry, as DiLight calls it, and counts the sign
 // classes of the target before rt_rtxdi_bridge.hlsli's `target > 0 ? target : 0`.
 // Gates (sweep, 2^26 cases): B1 no negative luminance; B1c no negative rgb channel; B2 no NaN / infinity.
@@ -102,9 +102,8 @@ int main(int argc, char** argv) {
   ComPtr<IDxcBlob> object;
   result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
 
-  // WARP: the sweep's verdict is the include's IEEE behaviour, not a driver's (README: the byte gate is WARP's).
-  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(true);
-  if (adapter == nullptr) return setup_failed("no WARP adapter");
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  if (adapter == nullptr) return setup_failed("no adapter");
   ComPtr<ID3D12Device> device;
   if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return setup_failed("no D3D12 device");
   const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{

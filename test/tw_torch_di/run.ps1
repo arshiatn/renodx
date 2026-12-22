@@ -112,9 +112,11 @@ foreach ($mutant in $lightMutants) {
   $lightList += " X($($mutant.Name), `"$($mutant.What)`")"
 }
 $night = [IO.File]::ReadAllText((Join-Path $testRoot 'night_lights.hlsl'))
-$source = Join-Path $mutants 'place\night_lights.hlsl'
-[IO.File]::WriteAllText($source, (Edit-Once $night '#include "../../src/games/twattila/rt_local_lights.hlsli"' '#include "./rt_local_lights.hlsli"' 'night_lights'), $utf8)
-$shaders += @{ Name = 'night_lights_place'; Source = $source; Target = 'cs_5_0' }
+foreach ($name in @('place', 'steady')) {
+  $source = Join-Path $mutants "$name\night_lights.hlsl"
+  [IO.File]::WriteAllText($source, (Edit-Once $night '#include "../../src/games/twattila/rt_local_lights.hlsli"' '#include "./rt_local_lights.hlsli"' 'night_lights'), $utf8)
+  $shaders += @{ Name = "night_lights_$name"; Source = $source; Target = 'cs_5_0' }
+}
 $header = "#pragma once`n"
 foreach ($shader in $shaders) {
   $object = Join-Path $embed "$($shader.Name).cso"

@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Wrong arms that tests.cpp must see: each a line of the shaders changed in a copy of the arms' tree (arms.py --tree; the
 shipped files' in a copy of this tree), its arms built again beside the right ones and the test that should see it run. A
-mutant that passes its test is a FAIL here: the test proves nothing then.
+mutant that passes its test is a FAIL here: the test proves nothing then. --step build compiles every mutant's arms (no
+graphics card), --step run runs the tests on it (the caller holds the card's ticket).
 
-  python -I -B mutants.py --out <scratch folder> --arms <the arms tests.cpp runs on> --tree <the arms' tree> --exe <its exe> [--fxc <fxc.exe>]"""
+  python -I -B mutants.py --step build|run --out <scratch folder> --arms <the arms tests.cpp runs on> --tree <the arms' tree> --exe <its exe>
+                          [--fxc <fxc.exe>]"""
 import argparse
-import os
 import shutil
 import subprocess
 import sys
@@ -40,27 +41,29 @@ MUTANTS = [
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--step", choices=("build", "run"), required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--arms", type=Path, required=True)
     parser.add_argument("--tree", type=Path, required=True)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--fxc", type=Path, default=Path(r"D:\Dev\renodx\bin\fxc.exe"))
     arguments = parser.parse_args()
-    tree, arms_tree, arms = arguments.out / "tree", arguments.out / "arms_tree", arguments.out / "arms"
-    if arguments.out.exists():
-        shutil.rmtree(arguments.out)
-    shutil.copytree(arguments.arms, arms)
-    shutil.copytree(arguments.tree, arms_tree)
-    for folder in ("src/shaders", "src/games/twattila", "test/tw_ao_denoise"):
-        for path in (ROOT / folder).rglob("*"):
-            if path.suffix in (".hlsl", ".hlsli", ".h", ".py"):
-                copy = tree / path.relative_to(ROOT)
-                copy.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, copy)
+    tree, arms_tree = arguments.out / "tree", arguments.out / "arms_tree"
+    building = arguments.step == "build"
+    if building:
+        if arguments.out.exists():
+            shutil.rmtree(arguments.out)
+        shutil.copytree(arguments.tree, arms_tree)
+        for folder in ("src/shaders", "src/games/twattila", "test/tw_ao_denoise"):
+            for path in (ROOT / folder).rglob("*"):
+                if path.suffix in (".hlsl", ".hlsli", ".h", ".py"):
+                    copy = tree / path.relative_to(ROOT)
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, copy)
 
-    environment = dict(os.environ, RENODX_TW_TEST_WARP="1")
     missed = 0
-    for what, file, right, wrong, names, test, words in MUTANTS:
+    for index, (what, file, right, wrong, names, test, words) in enumerate(MUTANTS):
+        arms = arguments.out / f"arms_{index}"
         path = (tree if names == "shipped" else arms_tree) / file
         original = path.read_bytes()
         text = original.decode("utf-8").replace("\r\n", "\n")
@@ -68,25 +71,25 @@ def main():
             print(f"FAIL mutant {what}: its line is in {file} {text.count(right)} times")
             missed += 1
             continue
-        path.write_bytes(text.replace(right, wrong).encode("utf-8"))
-        build = subprocess.run([sys.executable, "-I", "-B", str(tree / "test" / "tw_ao_denoise" / "arms.py"), "--controls", "--only", names, "--out", str(arms),
-                                "--tree", str(arms_tree), "--fxc", str(arguments.fxc)], capture_output=True, text=True)
-        path.write_bytes(original)
         # The probes of the test compile from the wrong tree too.
-        if build.returncode == 0:
-            path.write_bytes(text.replace(right, wrong).encode("utf-8"))
-            run = subprocess.run([str(arguments.exe), str(tree), str(arms), str(arms_tree), test], capture_output=True, text=True, env=environment)
+        path.write_bytes(text.replace(right, wrong).encode("utf-8"))
+        try:
+            if building:
+                shutil.copytree(arguments.arms, arms)
+                build = subprocess.run([sys.executable, "-I", "-B", str(tree / "test" / "tw_ao_denoise" / "arms.py"), "--controls", "--only", names, "--out",
+                                        str(arms), "--tree", str(arms_tree), "--fxc", str(arguments.fxc)], capture_output=True, text=True)
+                if build.returncode != 0:
+                    missed += 1
+                    print(f"FAIL mutant {what} does not build: {build.stdout[-300:]}")
+                continue
+            run = subprocess.run([str(arguments.exe), str(tree), str(arms), str(arms_tree), test], capture_output=True, text=True, timeout=120)
+        finally:
             path.write_bytes(original)
-            named = [line for line in run.stdout.splitlines() if line.startswith("FAIL ") and words in line]
-        else:
-            named = []
-        seen = run.returncode == 1 and bool(named) if build.returncode == 0 else False
+        named = [line for line in run.stdout.splitlines() if line.startswith("FAIL ") and words in line]
+        seen = run.returncode == 1 and bool(named)
         missed += not seen
-        print(f"{'PASS' if seen else 'FAIL'} CONTROL mutant {what}: {named[0] if named else 'no test sees it' if build.returncode == 0 else build.stdout[-300:]}")
-        for name in names.split(","):
-            shutil.rmtree(arms / name)
-            shutil.copytree(arguments.arms / name, arms / name)
-    print(f"{'PASS' if missed == 0 else 'FAIL'} mutants: {len(MUTANTS) - missed} of {len(MUTANTS)} seen")
+        print(f"{'PASS' if seen else 'FAIL'} CONTROL mutant {what}: {named[0] if named else 'no test sees it'}")
+    print(f"{'PASS' if missed == 0 else 'FAIL'} mutants: {len(MUTANTS) - missed} of {len(MUTANTS)} {'built' if building else 'seen'}")
     return 1 if missed else 0
 
 
