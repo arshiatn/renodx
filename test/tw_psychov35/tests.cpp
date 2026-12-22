@@ -941,7 +941,7 @@ static void MoveWh3Sliders(wh3::ShaderInjectData* si, int set) {
   si->v31_dechroma = 0.3f;
   si->v31_highlight_saturation = 1.3f;
   si->v31_roll_off = 0.5f;
-  si->v31_gamut_compression = 0.7f;
+  si->v31_gamut_compression = 1.f;  // between 0 and 1 the row scales the fit now, it switched it on before (R-2336 S3)
   si->v31_gamut_compression_mode = (set == 1 ? 0.f : 3.f);
   si->v31_highlight_hue_shift = 0.5f;
   si->v31_highlight_saturation_shift = 0.4f;
@@ -2050,7 +2050,8 @@ static std::vector<uint8_t> GammaInjection(float mode, float encoding, float cor
 // WH3's t00 (its tone mapper and hdr_to_screen in one), burn 0.3, at the game's gamma 2.0 as the others (its g_gamma_output
 // has never been logged in a game run; at 2.2 its Gamma Correction changes nothing, part 1).
 static Bindings Wh3GammaBindings(const std::vector<Float4>& scene) {
-  Bindings b = Wh3ToneMapper(scene, true, 1.f, 0.3f);
+  // Burn 0.5: PsychoV35's response at the map's burn is 1 there (t00's table, R-2467); part 8 judges it at the others.
+  Bindings b = Wh3ToneMapper(scene, true, 1.f, 0.5f);
   b.words["g_gamma_output"] = F({2.f});
   b.words["g_inv_gamma_output"] = F({0.5f});
   return b;
