@@ -650,6 +650,12 @@ inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared) {
   return {.denoiser = denoiser, .reconstructed = reconstructed};
 }
 
+// Nrd12::Run's `drawn_jitter` for a ray tracing request (0 from an add-on or recording that does not say it).
+inline std::array<float, 2> DrawnJitterOf(const dlaa_bridge::Shared& shared) {
+  if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) == 0) return {};
+  return {shared.jitter_x / static_cast<float>(std::max(shared.rt_width, 1u)), shared.jitter_y / static_cast<float>(std::max(shared.rt_height, 1u))};
+}
+
 class RtScene12 {
  public:
   // X18's control (CONTROL_DXR11_QUERIES_ON_OMM, tests only): rt_cache_fill, rt_probe and the reference's traced passes
@@ -4197,6 +4203,21 @@ class RtScene12 {
     if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_SCALE", &bounce_scale, report)) return false;
     std::optional<uint32_t> new_scene_frame;
     if (!ReadWholeNumber("RENODX_TW_PLAY_NEW_SCENE", &new_scene_frame, report)) return false;
+    // RENODX_TW_PLAY_JITTER=1 (tests: R-2633, recordings older than RT_SCENE_JITTER): every request names the jitter its frame was
+    // drawn with, as today's add-on does. The next frame's trace request still holds it, its upscale's; the last frame keeps none.
+    // A recording that has the bit already names each frame's own and plays as recorded.
+    std::map<uint32_t, std::array<float, 2>> frame_jitter;
+    if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_JITTER", nullptr, 0) != 0) {
+      for (const PlaybackRequest& request : playback_.requests) {
+        if (request.header.request != 1) continue;
+        const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock(request, 0);
+        if ((block->rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) != 0) {
+          frame_jitter.clear();
+          break;
+        }
+        frame_jitter[request.header.frame - 1] = {block->jitter_x, block->jitter_y};
+      }
+    }
     // RENODX_TW_PLAY_PATH_BOUNCES=<n> (tests: R-117 / R-575's Nsight N1 at 2 bounces): every request's Path Bounces n.
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
@@ -4378,6 +4399,14 @@ class RtScene12 {
             const uint32_t recorded_scene_flags = std::exchange(block->rt_scene_flags, (block->rt_scene_flags & ~scene_masks.second) | scene_masks.first);
             if (loop == 0) {
               flags += std::format("; {}: scene flags {} -> {}", playback_.requests[index].path.filename().string(), recorded_scene_flags, block->rt_scene_flags);
+            }
+          }
+          if (const auto jitter = frame_jitter.find(playback_.requests[index].header.frame); jitter != frame_jitter.end()) {
+            block->jitter_x = jitter->second[0];
+            block->jitter_y = jitter->second[1];
+            block->rt_scene_flags |= dlaa_bridge::RT_SCENE_JITTER;
+            if (loop == 0) {
+              flags += std::format("; {}: jitter {} {}", playback_.requests[index].path.filename().string(), block->jitter_x, block->jitter_y);
             }
           }
           // RENODX_TW_PLAY_BOUNCE_SCALE=<1, 2, 4>: the Light Bounce's grid as the add-on asks for it at Full, Half and Quarter.
@@ -8137,7 +8166,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, restart,
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, restart,
                                                   nrd_width, nrd_height, &reblur, nrd_motion);
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -8163,7 +8192,7 @@ class RtScene12 {
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
         reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
-        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, restart,
+        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, restart,
                                                       nrd_width, nrd_height, &reblur, nrd_motion);
         if (ran) {
           nrd_occlusion->denoiser->Finish(list, nrd::ResourceType::OUT_SPEC_HITDIST, nullptr, POSITIONS_VIEW, specular_.Get(), DXGI_FORMAT_R16_FLOAT);
@@ -14816,7 +14845,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
+      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                             shared.rt_width, shared.rt_height, &sigma, nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -14864,7 +14893,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, frame == denoisers_reset_frame_,
+      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                                    shared.rt_width, shared.rt_height, &reblur, nrd_motion);
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -16802,9 +16831,11 @@ class RtScene12 {
     block->rt_frame += frame_offset;
     // At a render scale (PlayAtScale) the sizes the addon publishes there: every kind's active size, the Light Bounce's at
     // scale 1 (light_bounce.hpp: PowerOfTwo(resolution - EffectSteps(), 3), clamped at 2^0), and the trace's
-    // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter). The rest as recorded: no RT pass
-    // reads width / height / jitter / output_*, and Rays a Pixel stays the recorded count.
+    // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter); the jitter's words the same share of
+    // the picture. The rest as recorded: no RT pass reads width / height / output_*, and Rays a Pixel stays the recorded count.
     if (playback_.render_size[0] != 0) {
+      block->jitter_x *= static_cast<float>(playback_.render_size[0]) / static_cast<float>(std::max(block->rt_width, 1u));
+      block->jitter_y *= static_cast<float>(playback_.render_size[1]) / static_cast<float>(std::max(block->rt_height, 1u));
       block->rt_width = playback_.render_size[0];
       block->rt_height = playback_.render_size[1];
       if (request.header.request == 2) {
