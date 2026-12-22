@@ -567,12 +567,15 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> drawn_depth_srv;
   std::vector<std::pair<ComPtr<ID3D11BlendState>, ComPtr<ID3D11BlendState>>> drawn_blend_states;
   // The surfaces of the frame's solid draws of surface_export.hpp's shaders (surface_targets): made at the first such draw
-  // at the main depth's size, NOT_DRAWN in the depth at each frame's first.
+  // at the main depth's size, NOT_DRAWN in the depth between the frames (SetSurfaceTargets). Never cleared right before a
+  // draw: the card then left whole 16 x 16 tiles of it at the clear's value in 75 to 86 of 352 draws, cleared earlier in
+  // none (R-2397; legal D3D11, its cause not known), so the frame they are made in keeps none.
   struct Surface {
     std::array<ComPtr<ID3D11Texture2D>, surface_export::TARGETS> textures;
     std::array<ComPtr<ID3D11RenderTargetView>, surface_export::TARGETS> rtvs;
     std::array<ComPtr<ID3D11ShaderResourceView>, surface_export::TARGETS> srvs;
     std::array<UINT, 2> size = {};  // the size they were last made or refused at
+    bool cleared = false;           // since the last draw into them
     uint64_t frame = UINT64_MAX;
   } surface;
   InDrawLookup in_draw_lookup;
@@ -2244,14 +2247,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         }
         surface_target_view.store(reinterpret_cast<uint64_t>(own.rtvs[0].Get()), std::memory_order_relaxed);
       }
-      surface = surface && own.rtvs[surface_export::DEPTH];
+      surface = surface && (own.cleared || own.frame == frame);
       if (surface) {
         std::ranges::transform(own.rtvs, surface_slots.begin(), [](const auto& rtv) { return rtv.Get(); });
-        if (own.frame != frame) {
-          constexpr std::array<float, 4> NOT_DRAWN = {surface_export::NOT_DRAWN};
-          native->ClearRenderTargetView(own.rtvs[surface_export::DEPTH].Get(), NOT_DRAWN.data());
-          own.frame = frame;
-        }
+        own.cleared = false;
+        own.frame = frame;
       }
     }
     auto drawn_blend = std::ranges::find(objects.drawn_blend_states, game_blend,
@@ -2664,17 +2664,29 @@ inline void SetActive(bool active) {
   objects.last_depth_texture_desc = {};
 }
 
-// The in-draw draws of surface_export.hpp's shaders write their surface too from now on (true), or as the others (their
+// Every present, on the immediate context's thread: the in-draw draws of surface_export.hpp's shaders write their surface too
+// from now on (true; what the last frame drew is cleared here, long before the next one's first), or as the others (their
 // targets' memory back).
 inline void SetSurfaceTargets(bool wanted) {
-  if (internal::surface_targets.exchange(wanted, std::memory_order_relaxed) == wanted) return;
-  {
+  const bool changed = internal::surface_targets.exchange(wanted, std::memory_order_relaxed) != wanted;
+  if (changed) {
     const std::unique_lock pixel_lock(internal::pixel_shaders.mutex);
     internal::pixel_shaders.generation.fetch_add(1, std::memory_order_release);  // the last look-up is of the other version
   }
-  if (wanted) return;
+  if (!wanted && !changed) return;
   const std::unique_lock lock(internal::state.mutex);
-  internal::state.objects.surface = {};
+  auto& own = internal::state.objects.surface;
+  if (!wanted) {
+    own = {};
+  } else if (const auto& depth = own.rtvs[surface_export::DEPTH]; depth && !own.cleared) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> native;
+    depth->GetDevice(device.GetAddressOf());
+    device->GetImmediateContext(native.GetAddressOf());
+    constexpr std::array<float, 4> NOT_DRAWN = {surface_export::NOT_DRAWN};
+    native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());
+    own.cleared = true;
+  }
 }
 
 // The frame's end, after its last motion draw: the rigid objects' flags of a few frames back read (which meshes move),

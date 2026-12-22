@@ -2997,7 +2997,9 @@ static void TestSurface() {
   std::array<ComPtr<ID3D11Buffer>, 5> pixel_constants;  // b1-b5
   for (size_t slot = 0; slot < constants.size(); ++slot) pixel_constants[slot] = MakeBuffer(sizeof(constants[slot]), D3D11_BIND_CONSTANT_BUFFER, constants[slot].data());
 
+  bool surfaces_on = false;
   const auto begin = [&](int frame) {
+    om::SetSurfaceTargets(surfaces_on);  // the present before
     BeginFrame(NearCamera(frame), FRAME);
     std::array<float, 36 * 4> camera = {};
     std::memcpy(camera.data(), camera_uploaded.data(), sizeof(camera));
@@ -3035,7 +3037,7 @@ static void TestSurface() {
   const auto start = [&](bool surfaces) {
     Start(&host, RIGID_SM3);
     om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())].surface_code = surface_code;
-    om::SetSurfaceTargets(surfaces);
+    surfaces_on = surfaces;
     time_now = 1.f;
     for (const UINT instance : {0u, 1u}) {
       begin(static_cast<int>(instance));
@@ -3325,6 +3327,41 @@ static void TestSurface() {
   draw(1);
   EndFrame();
   Check(om::Surface(frame_number)[0] == nullptr, "T-SURFACE a draw that blends is no surface");
+  // L8 (R-2397): the depth's 16 x 16 tiles that kept the clear's value under a finished draw, 352 draws each way: cleared at
+  // the present, as the add-on does, and once more right before the draw (what it did before; on some cards some are lost).
+  if (control_header.empty()) {
+    std::array<size_t, 2> lost_tiles = {};
+    std::array<size_t, 2> lost_draws = {};
+    for (size_t late = 0; late < 2; ++late) {
+      for (int turn = 0; turn < 352; ++turn) {
+        begin(1);
+        bind();
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        if (late != 0) {
+          constexpr std::array<float, 4> CLEARED = {se::NOT_DRAWN};
+          context->ClearRenderTargetView(objects.surface.rtvs[se::DEPTH].Get(), CLEARED.data());
+        }
+        draw(1);
+        EndFrame();
+        const auto depth = ReadTexture(objects.surface.textures[se::DEPTH].Get(), 4);
+        size_t tiles = 0;
+        for (size_t top = 0; top < HEIGHT; top += 16) {
+          for (size_t left = 0; left < WIDTH; left += 16) {
+            bool same = true;
+            for (size_t row = top; row < std::min<size_t>(top + 16, HEIGHT) && same; ++row) {
+              const size_t at = ((row * WIDTH) + left) * 4;
+              same = std::memcmp(&depth[at], &drawn_depth[at], size_t{16} * 4) == 0;
+            }
+            tiles += (same ? 0u : 1u);
+          }
+        }
+        lost_tiles[late] += tiles;
+        lost_draws[late] += (tiles != 0 ? 1u : 0u);
+      }
+    }
+    Check(lost_draws[0] == 0, "T-SURFACE L8 no tile lost", std::format("cleared at the present: {} tiles in {} of 352 draws; right before the draw: {} in {}",
+                                                                       lost_tiles[0], lost_draws[0], lost_tiles[1], lost_draws[1]));
+  }
   om::SetSurfaceTargets(false);
   Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
   if (!control_header.empty()) {
