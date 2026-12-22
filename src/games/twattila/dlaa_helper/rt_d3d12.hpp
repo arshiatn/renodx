@@ -10974,6 +10974,8 @@ class RtScene12 {
   // rt_reference.hlsli's words.
   static constexpr uint32_t REF_STATE_WORDS = 256;
   static constexpr uint32_t REF_STATE_GROUP_SLICES = 144;
+  static constexpr uint32_t REF_STATE_GRASS_HITS = 209;
+  static constexpr uint32_t REF_STATE_FIRST_HITS = 251;
   static constexpr uint32_t REF_OP_CLEAR = 0;
   static constexpr uint32_t REF_OP_DIGEST_BEGIN = 1;
   static constexpr uint32_t REF_OP_DIGEST_END = 2;
@@ -11000,9 +11002,13 @@ class RtScene12 {
   static constexpr std::string_view REF_AUX_CENSUS = "grass_set+player_start";
 #elif defined(REF_GRASS_SET_CENSUS)
   static constexpr std::string_view REF_AUX_CENSUS = "grass_set";
+#elif defined(REF_GRASS_HITS)
+  static constexpr std::string_view REF_AUX_CENSUS = "grass_hits";  // in ref_state (meta.json's grass_hits), ref_aux's lanes the plain ones
 #else
   static constexpr std::string_view REF_AUX_CENSUS = "none";
 #endif
+  // The kinds of ray grass_hits counts (rt_reference.hlsli REF_RAY_*).
+  static constexpr std::array<std::string_view, 7> REF_RAY_KINDS = {"camera", "first_path", "later_path", "sun", "light", "first_reflection", "sky_contact"};
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
   static constexpr std::array<std::string_view, 7> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1", "uniform"};
   // RENODX_TW_REF_MASK: which grass the reference's rays meet, no_grass where unset (rt_reference.hlsli REF_MASK_*: the index in
@@ -11273,7 +11279,23 @@ class RtScene12 {
       }
       std::ofstream(run.folder / "census.json", std::ios::trunc) << "{" << census << "\n}\n";
       std::string group_slices;
-      for (uint32_t group = 0; group < run.groups; ++group) group_slices += std::format("{}{}", group == 0 ? "" : ", ", state[REF_STATE_GROUP_SLICES + group]);
+      uint64_t slices = 0;
+      for (uint32_t group = 0; group < run.groups; ++group) {
+        group_slices += std::format("{}{}", group == 0 ? "" : ", ", state[REF_STATE_GROUP_SLICES + group]);
+        slices += state[REF_STATE_GROUP_SLICES + group];
+      }
+      // The grass census: a kind's rays, those that met grass, those that met a still copy; the first hits (every slice counts
+      // each pixel's) and those off their pixel.
+      std::string grass_hits;
+      if (REF_AUX_CENSUS == "grass_hits") {
+        const auto counted = [&state](uint32_t word) { return state[word] | (uint64_t{state[word + 1]} << 32); };
+        for (uint32_t kind = 0; kind < REF_RAY_KINDS.size(); ++kind) {
+          const uint32_t word = REF_STATE_GRASS_HITS + (kind * 6);
+          grass_hits += std::format("{}\"{}\": [{}, {}, {}]", kind == 0 ? "" : ", ", REF_RAY_KINDS[kind], counted(word), counted(word + 2), counted(word + 4));
+        }
+        grass_hits = std::format("  \"grass_hits\": {{{}}},\n  \"first_hits\": {},\n  \"first_hits_off_pixel\": {},\n", grass_hits,
+                                 counted(REF_STATE_FIRST_HITS) / std::max<uint64_t>(slices, 1), counted(REF_STATE_FIRST_HITS + 2) / std::max<uint64_t>(slices, 1));
+      }
       std::string settings;
       for (const uint32_t word : run.frozen_settings) settings += std::format("{}{}", settings.empty() ? "" : ", ", word);
       PathConstants paths = {};
@@ -11284,7 +11306,7 @@ class RtScene12 {
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
           "  \"direct\": {},\n  \"light_disk\": {},\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
-          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n"
+          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n{}"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
@@ -11298,7 +11320,7 @@ class RtScene12 {
           run.frozen_sharc_scene_scale, run.direct, run.light_disk, (run.effect != ReferenceEffect::REFLECT) ? REF_LIGHT_SET
                                                                              : (!run.light ? "none" : (((paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) ? REF_LIGHT_SET_ENVIRONMENT : REF_LIGHT_SET)),
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
-          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_MASKS[mask_word + 1], REF_BREAKS[run.code_break],
+          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_MASKS[mask_word + 1], grass_hits, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,

@@ -269,7 +269,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = 1u;
     } else {
       SurfacePoint primary_point;
-      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow) ? 1u : 0u;
+      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow);
       surface = primary_point.position;
       origin = LeavingOrigin(surface, primary_point.face_normal, primary_point.error_scale);
 #if defined(REF_SHADED_NORMAL)
@@ -344,7 +344,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = 1u;
     } else {
       SurfacePoint primary_point;  // the traced passes' start keeps RefOffset at `surface` (the comment in rt_reference.hlsli)
-      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow) ? 1u : 0u;
+      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow);
       origin = RefOffset(surface, normal);
     }
 #endif
@@ -426,8 +426,14 @@ void main(uint3 id : SV_DispatchThreadID) {
         SurfacePoint hit_point;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
         counted = RefNearest(origin, direction, 1.0e4f, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
+#if defined(REF_GRASS_HITS)
+        RefCountNearest(REF_RAY_FIRST_REFLECTION, origin, direction, counted, hit_distance, record_index);
+#endif
       } else if (above && !light) {
         counted = !RefBlocked(origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), overflow);
+#if defined(REF_GRASS_HITS)
+        RefCountBlocked(REF_RAY_FIRST_REFLECTION, origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), !counted, false);
+#endif
       }
       if (light) {
         // RefIncoming's first ray repeats the met test's (the same query: the same hit).
@@ -453,9 +459,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
   // One census owns ref_aux's lanes (the precedence below would drop another silently); the player-start bits ride the
-  // grass-set census (alone they build nothing).
-#if defined(REF_CAP_CENSUS) + defined(REF_GAP_CENSUS) + defined(REF_GRASS_SET_CENSUS) > 1
-#error "REF_CAP_CENSUS, REF_GAP_CENSUS and REF_GRASS_SET_CENSUS: one at a time"
+  // grass-set census (alone they build nothing); REF_GRASS_HITS counts in ref_state, one with another's lanes would read as both.
+#if defined(REF_CAP_CENSUS) + defined(REF_GAP_CENSUS) + defined(REF_GRASS_SET_CENSUS) + defined(REF_GRASS_HITS) > 1
+#error "REF_CAP_CENSUS, REF_GAP_CENSUS, REF_GRASS_SET_CENSUS and REF_GRASS_HITS: one at a time"
+#endif
+#if defined(REF_GRASS_HITS)
+  for (uint count = 0u; count < REF_RAY_KINDS * 3u; ++count) {
+    if (ref_grass_hits[count / 3u][count % 3u] != 0u) RefAddState(REF_STATE_GRASS_HITS + count * 2u, ref_grass_hits[count / 3u][count % 3u]);
+  }
+  if (met != 0u) RefAddState(REF_STATE_FIRST_HITS, 1u);
+  if (met == 2u) RefAddState(REF_STATE_FIRST_HITS + 2u, 1u);
 #endif
 #if defined(REF_PLAYER_START_CENSUS) && !defined(REF_GRASS_SET_CENSUS)
 #error "REF_PLAYER_START_CENSUS needs REF_GRASS_SET_CENSUS"
