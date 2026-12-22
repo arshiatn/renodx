@@ -15,7 +15,8 @@
 //   changes while a walk runs; a walk on another thread; the test key's second line.
 // - The same particles: one effect after the other, all types on all cores with the loader's lock (the row as it was),
 //   and by type with ours: the same rows and the same effects behind every walk, whatever the order.
-// - The plugin DLL's own init and start on the mapped game, by variant.
+// - The plugin DLL's own init and start on the mapped game, by variant; the particles' random numbers (effect_random.hpp,
+//   whose own test is effect_random_test) there too: which word the game's two draws take.
 // effect_calls_test.exe [<the game's Linux executable> [rounds | dll <the plugin DLL> <variant>]]; exit code = failures.
 
 #include <windows.h>
@@ -42,6 +43,7 @@
 #include <utility>
 #include <vector>
 
+#include "../effect_random.hpp"
 #include "../hooks.hpp"
 #include "../patcher.hpp"
 #include "fake_loader.hpp"
@@ -906,18 +908,21 @@ struct Variant {
   int add_key = -1;  // -1: no key
   int limit_key = -1;
   int times_key = 0;
+  int numbers_key = -1;
   bool row_off = false;
   uint32_t flip_before_init = 0;  // a byte of the game that is not the game's any more
   uint32_t flip_before_start = 0;
   bool add_in = true;  // after init our jump is in the call
   bool type_in = true;
+  bool numbers_in = true;                      // with the add in: all five sites of the random numbers
   bool add_on = true;                          // after the start
+  bool numbers_on = true;                      // with the add on: each thread its own
   uint32_t limit = EFFECT_TYPE_LIMIT_DEFAULT;  // 0: the rule per node
   std::string_view line;                       // a line of its own
 };
 constexpr uint32_t ADD_SITE = effect_calls::ADD_CALL.site.address;
 constexpr uint32_t TYPE_SITE = effect_calls::TYPE_CALL.site.address;
-constexpr std::array<Variant, 23> VARIANTS = {{
+constexpr std::array<Variant, 29> VARIANTS = {{
     {.name = L"on"},
     {.name = L"keys-on", .add_key = 1, .limit_key = 128},
     {.name = L"keys-0", .add_key = 0, .limit_key = 0, .add_in = false, .type_in = false, .add_on = false, .limit = 0, .line = "effect calls: effect type: off (EffectKindLimit 0)"},
@@ -941,6 +946,12 @@ constexpr std::array<Variant, 23> VARIANTS = {{
     {.name = L"add-late", .flip_before_start = ADD_SITE - 0x50, .add_on = false, .line = "effect calls: particle add: game code differs (0x349ab50+0x10b)"},
     {.name = L"type-late", .flip_before_start = 0x34b34b0, .limit = 0, .line = "effect calls: effect type: game code differs (0x34b34ad+0xf8)"},
     {.name = L"sites-late", .add_on = false, .limit = 0, .line = "effect calls: particle add: off (site changed after we patched it)"},
+    {.name = L"numbers-0", .numbers_key = 0, .numbers_in = false, .line = "effect calls: particle numbers: off (ParticleNumbers 0)"},
+    {.name = L"numbers-minus", .numbers_key = -5},
+    {.name = L"numbers-foreign", .flip_before_init = 0x349b9c9, .numbers_in = false, .line = "effect calls: particle numbers: not used ("},
+    {.name = L"numbers-code", .flip_before_init = 0x349b8a0, .numbers_in = false, .line = "effect calls: particle numbers: game code differs (0x349b890+0x84)"},
+    {.name = L"numbers-late", .flip_before_start = 0x32fe740, .numbers_on = false, .line = "effect calls: particle numbers: game code differs (0x32fe735+0x62)"},
+    {.name = L"numbers-site-late", .flip_before_start = 0x349bae2, .numbers_on = false, .line = "effect calls: particle numbers: off (site changed after we patched it)"},
 }};
 
 int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view name) {
@@ -967,10 +978,30 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
   key(INI_VALUES_SECTION, INI_PARTICLE_ADD, variant.add_key);
   key(INI_VALUES_SECTION, INI_EFFECT_TYPE_LIMIT, variant.limit_key);
   key(INI_SECTION, INI_EFFECTS_TIMES, ((variant.times_key == 0) ? -1 : variant.times_key));
+  key(INI_SECTION, INI_PARTICLE_NUMBERS, variant.numbers_key);
   key(INI_SECTION, L"ParallelEffects", (variant.row_off ? 0 : -1));
   const auto game_call = [](const effect_calls::Call& call) {
     return std::memcmp(reinterpret_cast<const void*>(uintptr_t{call.site.address}), call.site.window.data() + SITE_MARGIN, call.site.length)
            == 0;
+  };
+  // The numbers' five sites hold what the game's file has there, all or none; and the game's draw of three on its word.
+  const auto numbers_game = [] {
+    return std::ranges::count_if(effect_random::PATCHES, [](const effect_random::Patch& patch) {
+      return std::memcmp(reinterpret_cast<const void*>(uintptr_t{patch.site.address}), patch.site.window.data() + SITE_MARGIN,
+                         patch.site.length)
+             == 0;
+    });
+  };
+  const auto draws_on_game_word = [] {
+    constexpr uint32_t WORD = 0x11333;
+    auto& word = At<uint32_t>(reinterpret_cast<uint8_t*>(effect_random::GAME_WORD), 0);
+    word = WORD;
+    std::array<float, 3> numbers = {-1.f, -1.f, -1.f};
+    reinterpret_cast<float*(ATTILA64_GAME_CALL*)(float*) noexcept>(uintptr_t{0x32fe730})(numbers.data());
+    Expect(std::ranges::all_of(numbers, [](float number) { return number >= 0.f && number <= 1.f; })
+               && (word == WORD || word == effect_random::StrideOf(3).From(WORD)),
+           "DLL: a draw of three numbers from 0 to 1");
+    return word != WORD;
   };
   WriteTweakObjects();
   flip(variant.flip_before_init);
@@ -988,6 +1019,14 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
              && Logged("effect calls: effect type: site 0x32fc34b: applied, jump ") == variant.type_in
              && Logged("effect calls") != variant.row_off && !Logged("particle add: on") && !Logged("effect type: on"),
          "DLL: init's lines");
+
+  const bool numbers_in = variant.add_in && variant.numbers_in;
+  const bool numbers_on = numbers_in && variant.add_on && variant.numbers_on;
+  Expect(numbers_game() == (numbers_in ? 0 : static_cast<ptrdiff_t>(effect_random::PATCHES.size()))
+             && Logged("effect calls: particle numbers: 5 sites applied") == numbers_in
+             && Logged("particle numbers") == variant.add_in,
+         "DLL: the numbers' five sites are ours, or all the game's");
+  Expect(draws_on_game_word(), "DLL: before the game's start the draws are on the game's word");
 
   // Before the game's start both pass everything on.
   std::mt19937 random(12);
@@ -1024,6 +1063,9 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
            "DLL: the start's lines, once however often the game says it has started");
   }
   Expect(variant.line.empty() || Logged(std::string(variant.line).c_str()), "DLL: the variant's line");
+  Expect(LoggedCount("effect calls: particle numbers: on (each thread its own)") == (numbers_on ? 1u : 0u)
+             && draws_on_game_word() != numbers_on,
+         "DLL: from the start each thread draws on its own word");
 
   // Automatic, Off and On on the shipped hooks, against the walks before the start.
   for (const uint32_t bits : {AUTOMATIC_BITS, 0u, CORE_EFFECTS}) {

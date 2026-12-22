@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "../effect_random.hpp"
 #include "../fatigue_memo.h"
 #include "../game_code.hpp"
 #include "../hooks.hpp"
@@ -132,6 +133,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(particle_ahead::CODE_RANGES),
                                effect_calls::ADD_CALL.ranges, effect_calls::TYPE_CALL.ranges,
+                               std::span<const battle_step::CodeRange>(effect_random::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
@@ -145,6 +147,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     for (const Site& site : SITES) {
       outside_ours = outside_ours && outside(site.address - SITE_MARGIN, site.address + site.length + SITE_MARGIN);
+    }
+    for (const effect_random::Patch& patch : effect_random::PATCHES) {
+      outside_ours = outside_ours && outside(patch.site.address - SITE_MARGIN, patch.site.address + patch.site.length + SITE_MARGIN);
     }
     // The ranges with tables of their own: the sound guard's (sound_guard.hpp), the step pieces row's (step_pieces.hpp)
     // and the grass draw's code that init and the game's start hash (hooks.hpp GRASS_DRAW_NO_LOD_BYTES). A later commit that compares or hashes game code

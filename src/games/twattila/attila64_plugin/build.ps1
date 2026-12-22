@@ -13,7 +13,7 @@
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
-# (no DLL), effect_calls_test, formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test
+# (no DLL), effect_calls_test, effect_random_test, formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test
 # with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range
 # taken, those are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number
 # of failures. -Bench has
@@ -183,7 +183,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
-                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'particle_ahead_test', 'effect_calls_test', 'effect_random_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
@@ -324,7 +324,8 @@ if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 $calls_skipped = $false
 foreach ($variant in @('', 'on', 'keys-on', 'keys-0', 'add-0', 'limit-0', 'limit-0-times', 'limit-2', 'limit-most',
                        'limit-1', 'limit-past', 'limit-minus', 'add-minus', 'row-off', 'add-foreign', 'add-window',
-                       'add-code', 'add-reader', 'add-word', 'type-foreign', 'type-code', 'add-late', 'type-late', 'sites-late')) {
+                       'add-code', 'add-reader', 'add-word', 'type-foreign', 'type-code', 'add-late', 'type-late', 'sites-late',
+                       'numbers-0', 'numbers-minus', 'numbers-foreign', 'numbers-code', 'numbers-late', 'numbers-site-late')) {
   if ($variant -and -not $Elf) { continue }
   $call_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $call_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
@@ -332,6 +333,10 @@ foreach ($variant in @('', 'on', 'keys-on', 'keys-0', 'add-0', 'limit-0', 'limit
   if ($LASTEXITCODE -eq 77) { $calls_skipped = $true } else { $failures += $LASTEXITCODE }
 }
 $elf_results += if ($calls_skipped) { 'effect_calls_test SKIPPED' } else { 'effect_calls_test ran' }
+# The particles' random numbers on the game's own two draws, with 14 threads; the same 77.
+& "$TestOut\effect_random_test.exe" @runs_arguments
+$elf_results += if ($LASTEXITCODE -eq 77) { 'effect_random_test SKIPPED' } else { 'effect_random_test ran' }
+if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 # The formation sort against the game's own function on random units, then the DLL's start with the row's value key, once
 # per process: without it, the check mode, 0, and a byte of the game's swap step changed between init and the start.
 if ($Elf) {
