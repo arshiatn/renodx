@@ -205,6 +205,7 @@ class HitTextures {
           std::ranges::move(made, std::back_inserter(made_));
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
           test_worker_busy_ = false;
+          test_worker_rests_.notify_all();
 #endif
         }
       });
@@ -401,11 +402,11 @@ class HitTextures {
   // Until the worker did all it was asked so far, so that the same calls always find the same: no test's result hangs on how
   // long a heap took.
   bool test_worker_busy_ = false;           // (worker_mutex_)
+  std::condition_variable test_worker_rests_;
   void TestWorkerIdle() {
-    for (bool idle = false; !idle; std::this_thread::yield()) {
-      const std::scoped_lock lock(worker_mutex_);
-      idle = !worker_.joinable() || (buffers_there_ && orders_.empty() && let_go_.empty() && !page_order_ && !test_worker_busy_);
-    }
+    if (!worker_.joinable()) return;
+    std::unique_lock lock(worker_mutex_);
+    while (!buffers_there_ || !orders_.empty() || !let_go_.empty() || page_order_ || test_worker_busy_) test_worker_rests_.wait_for(lock, std::chrono::milliseconds(5));
   }
   std::optional<double> test_seconds_;      // the policy's clock
   bool test_targets_ = false;               // each id's first mip from test_first_mip_ in place of the policy's
