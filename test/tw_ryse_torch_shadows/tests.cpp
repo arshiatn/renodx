@@ -37,7 +37,9 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -117,7 +119,7 @@ std::vector<char> ReadFile(const std::filesystem::path& path) {
 void Need(HRESULT result, const char* what) {
   if (SUCCEEDED(result)) return;
   std::printf("%s: 0x%08lx\n", what, static_cast<unsigned long>(result));
-  std::exit(2);
+  throw std::runtime_error(what);
 }
 
 struct Texture {
@@ -938,12 +940,19 @@ void TestSameBits(const Scene& scene, const Atlas& atlas) {
 // ---- T3
 void TestFaces() {
   std::printf("T3 the point light's face\n");
-  constexpr UINT EDGE = 1000;
-  Scene scene = {.width = EDGE, .height = EDGE, .camera = {0.0, 0.0, 0.0}};
+  // Every second pixel is sky: no surface is planar, so none is turned away and each direction is judged.
+  constexpr UINT WIDTH = 2000;
+  constexpr UINT HEIGHT = 1000;
+  constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
+  Scene scene = {.width = WIDTH, .height = HEIGHT, .camera = {0.0, 0.0, 0.0}};
   scene.per_batch[8 + 0] = 50.f;  // the camera away from the lamp
   scene.camera = {50.0, 0.0, 0.0};
   scene.per_batch_buffer = MakeBuffer(scene.per_batch.data(), sizeof(scene.per_batch), D3D11_BIND_CONSTANT_BUFFER);
-  for (UINT pixel = 0; pixel < EDGE * EDGE; ++pixel) {
+  for (UINT pixel = 0; pixel < PIXELS; ++pixel) {
+    if (((pixel % WIDTH) + (pixel / WIDTH)) % 2 != 0) {
+      scene.positions.push_back({});
+      continue;
+    }
     const float distance = Random(0.5f, 9.f);
     const Float3 direction = {Random(-1.f, 1.f), Random(-1.f, 1.f), Random(-1.f, 1.f)};
     const double length = std::max(Length(direction), 1e-3);
@@ -958,14 +967,17 @@ void TestFaces() {
   for (const LightEntry& entry : Entries(lamp, scene.camera)) list.Add(entry);
   const auto sent = NoteFrames({lamp}, list, scene, 8, atlas);
   const PlayedHelper helper = PlayHelper(scene, sent, [](UINT, UINT, uint32_t) { return false; });
-  const std::vector<uint16_t> clear(size_t{EDGE} * EDGE * 3 * 4, 0);
-  const Texture mask = MakeTexture(EDGE, EDGE, 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, clear.data(), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, true);
+  const std::vector<uint16_t> clear(PIXELS * 3 * 4, 0);
+  const Texture mask = MakeTexture(WIDTH, HEIGHT, 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, clear.data(), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, true);
   CHECK(ApplyTo({.texture = mask}, scene, helper.traced));
   const auto got = ReadMask({.texture = mask});
   size_t wrong = 0;
   size_t ties = 0;
   size_t skipped = 0;
-  for (size_t pixel = 0; pixel < size_t{EDGE} * EDGE; ++pixel) {
+  size_t judged = 0;
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    if (scene.positions[pixel][3] <= 0.f) continue;
+    ++judged;
     // 0x897232B5's rule as it stands there (r15: the unit vector toward the lamp).
     const auto& at = scene.positions[pixel];
     const float squared = (at[0] * at[0]) + (at[1] * at[1]) + (at[2] * at[2]);
@@ -984,16 +996,16 @@ void TestFaces() {
     const uint32_t face = (ay < ax) ? ((az < ax) ? x_face : z_face) : ((az < ay) ? y_face : z_face);
     std::vector<uint32_t> written;
     for (uint32_t place = 0; place < 12; ++place) {
-      if (got[(((size_t{place / 4} * EDGE * EDGE) + pixel) * 4) + (place % 4)] != 0) written.push_back(place);
+      if (got[(((size_t{place / 4} * PIXELS) + pixel) * 4) + (place % 4)] != 0) written.push_back(place);
     }
     if (written.empty()) {
-      ++skipped;  // a "planar" one turned away by chance
+      ++skipped;
     } else if (written != std::vector<uint32_t>{lamp.mask_places[face]}) {
       ++wrong;
     }
   }
-  std::printf("  %u directions: %zu wrong, %zu ties, %zu turned away\n", EDGE * EDGE, wrong, ties, skipped);
-  CHECK(wrong == 0 && ties < 100 && skipped < EDGE * EDGE / 100);
+  std::printf("  %zu directions: %zu wrong, %zu ties, %zu not written\n", judged, wrong, ties, skipped);
+  CHECK(judged == 1'000'000 && wrong == 0 && ties < 100 && skipped == 0);
 }
 
 // ---- T4
@@ -1132,7 +1144,23 @@ double TestLighting(const Scene& scene, const std::vector<char>& code, const cha
           const Float3 to_lamp = Minus({float(lamp.place[0]), float(lamp.place[1]), float(lamp.place[2])}, surface.position);
           const bool turned = surface.planar && Dot(surface.normal, to_lamp) <= surface.offset + (0.02 * Length(to_lamp)) + 1e-3;
           left_turned += turned ? 1 : 0;
-          if (!turned && Length(to_lamp) + surface.offset < lamp.reach - 1e-3) ++left;
+          if (!turned && Length(to_lamp) + surface.offset < lamp.reach - 1e-3) {
+            if (print && ++left <= 12) {
+              uint32_t slot = 0;
+              while (slot < 32 && helper.ListLight(scene, UINT(pixel % scene.width), UINT(pixel / scene.width), slot) != uint32_t(&lamp - lamps.data())) ++slot;
+              double change = 0.0;
+              double brightness = 0.0;
+              for (size_t channel = 0; channel < 8; ++channel) {
+                const size_t at = (((channel / 4) * pixels) + pixel) * 4 + (channel % 4);
+                change = std::max(change, std::abs(double(open[at]) - dark[at]));
+                brightness = std::max(brightness, std::abs(double(open[at])));
+              }
+              std::printf("    left: lamp %td place %u at %zu, %zu: to the lamp %.5f %.5f %.5f, distance %.5f + %.5f of %.2f, planar %d (its edge %.4g), facing %.5f, slot %u, "
+                          "from the camera %.4f, the game's change %.3g of %.3g\n",
+                          &lamp - lamps.data(), place, pixel % scene.width, pixel / scene.width, to_lamp[0], to_lamp[1], to_lamp[2], Length(to_lamp), surface.offset, lamp.reach,
+                          surface.planar ? 1 : 0, surface.planar_edge, Dot(surface.normal, to_lamp), slot, scene.positions[pixel][3], change, brightness);
+            }
+          }
         } else if (want < 2) {
           by_hand[value] = (want == 0) ? uint16_t{0} : HALF_ONE;
         }
@@ -1159,6 +1187,26 @@ double TestLighting(const Scene& scene, const std::vector<char>& code, const cha
 }
 
 // ---- T5: the pass's shader with a rule taken out, for `run`; the built one back after.
+class Includes : public ID3DInclude {
+ public:
+  explicit Includes(std::filesystem::path root) : root_(std::move(root)) {}
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
+    const auto from = files_.find(parent);
+    const auto path = (from != files_.end() ? from->second.first.parent_path() : root_) / name;
+    auto text = std::make_unique<std::vector<char>>(ReadFile(path));
+    if (text->empty()) return E_FAIL;
+    *data = text->data();
+    *bytes = static_cast<UINT>(text->size());
+    files_[*data] = {path, std::move(text)};
+    return S_OK;
+  }
+  HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
+
+ private:
+  std::filesystem::path root_;
+  std::map<LPCVOID, std::pair<std::filesystem::path, std::unique_ptr<std::vector<char>>>> files_;
+};
+
 template <typename Run>
 auto WithShader(const std::filesystem::path& repository, const std::string& from, const std::string& to, const Run& run) {
   const auto path = repository / "src/games/rysesonofrome/torch_shadows_apply.ps_5_0.hlsl";
@@ -1167,15 +1215,16 @@ auto WithShader(const std::filesystem::path& repository, const std::string& from
   const size_t at = source.find(from);
   if (at == std::string::npos) {
     std::printf("the planted fault's text is not in the shader: %s\n", from.c_str());
-    std::exit(2);
+    throw std::runtime_error("text");
   }
   source.replace(at, from.size(), to);
+  Includes includes(path.parent_path());
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  if (FAILED(D3DCompile(source.data(), source.size(), path.string().c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+  if (FAILED(D3DCompile(source.data(), source.size(), path.string().c_str(), nullptr, &includes, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
                         code.GetAddressOf(), errors.GetAddressOf()))) {
     std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compile");
-    std::exit(2);
+    throw std::runtime_error("compile");
   }
   ComPtr<ID3D11PixelShader> shader;
   Need(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf()), "the changed shader");

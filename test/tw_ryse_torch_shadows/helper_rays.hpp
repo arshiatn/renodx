@@ -13,9 +13,9 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -40,7 +40,7 @@ struct Request {
 inline void Need(HRESULT result, const char* what) {
   if (SUCCEEDED(result)) return;
   std::printf("the helper's rays: %s: 0x%08lx\n", what, static_cast<unsigned long>(result));
-  std::exit(2);
+  throw std::runtime_error(what);
 }
 
 // The light mask's texels, mask_width x mask_height.
