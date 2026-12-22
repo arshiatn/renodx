@@ -909,6 +909,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
 
 static void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
   resizing = resize;
+  output_encoding::OnDestroySwapchain(swapchain, resize);
   if (resize || !release_flip_chains_before_recreate || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto* chain = reinterpret_cast<IDXGISwapChain*>(swapchain->get_native());
   DXGI_SWAP_CHAIN_DESC chain_desc = {};
@@ -962,6 +963,7 @@ static HRESULT STDMETHODCALLTYPE CreateSwapChainOrGameChain(IDXGIFactory* factor
 
 static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   resizing = false;
+  output_encoding::OnInitSwapchain(swapchain);
   if (!release_flip_chains_before_recreate || create_swapchain_slot.installed_address != nullptr
       || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) {
     return;
@@ -983,7 +985,7 @@ static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
 
 // Registered before the swapchain mod: the old chain goes with its context's bindings and a Flush (D3D11 destroys late),
 // and a new chain's output is decided.
-static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain_desc& desc, void* hwnd) {
+static bool BeforeSwapchainMod(reshade::api::device_api device_api, reshade::api::swapchain_desc& desc, void* hwnd) {
   auto* window = static_cast<HWND>(hwnd);
   game_window.store(window, std::memory_order_relaxed);
   {
@@ -1015,7 +1017,10 @@ static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain
     if (desc.present_mode == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || desc.present_mode == DXGI_SWAP_EFFECT_FLIP_DISCARD) {
       native_flip_window = window;
     }
-    output_encoding::Decide(window);
+    // A followed output is the game's D3D11 chain's: another API's chain in the process has no say in it.
+    if (!output_encoding::config.follow_display || device_api == reshade::api::device_api::d3d11) {
+      output_encoding::Decide(window);
+    }
   }
   // A blt request for a window the game itself gave a flip chain: the game's fallback after 0x80070005. A game that
   // always asks for blt (Attila) has no such request to tell apart, and keeps its upgrade.
@@ -1062,10 +1067,12 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
 // A frame is a Present that came back without a lost device: ReShade raises finish_present for no other (not after
 // DXGI_ERROR_DEVICE_REMOVED / _RESET, nor WAS_STILL_DRAWING). It raises it for a DXGI_PRESENT_TEST too, which draws nothing
 // and has no present event.
-static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain*) {
+static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain) {
   if (!presenting.exchange(false, std::memory_order_relaxed)) return;
   presented.store(true, std::memory_order_relaxed);
   last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
+  // Between two presents: the frame drawn next is the first with another output, its colour space with it.
+  output_encoding::Follow(swapchain);
 }
 
 // Before renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH): create_swapchain callbacks run in registration order.
@@ -1142,6 +1149,7 @@ static void Uninstall() {
   }
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   reshade::unregister_event<reshade::addon_event::finish_present>(OnFinishPresent);
+  output_encoding::Uninstall();
   if (create_swapchain_slot.installed_address != nullptr) {
     try {
       renodx::utils::vtable::Uninstall(&create_swapchain_slot);
