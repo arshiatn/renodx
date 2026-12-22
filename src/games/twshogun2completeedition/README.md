@@ -15,13 +15,15 @@ What a player notices:
 - **Ray-traced water reflections** work on the sea (they never started there).
 - One missed ray-traced frame no longer flashes: the last frame's ambient occlusion is kept instead of none.
 - **DLSS preset** L by default, as in the other games; NVIDIA's own choice by render scale is in the list, the outdated E is gone.
-  Saved presets are cleared once.
+  A saved K or E is cleared once; the ray rows above too. A saved L or M stays.
+- **Ray Reconstruction**'s list is Off / NVIDIA's Default / F; a saved D or E becomes Default.
+- **Radiance Cache Detail** 50 by default, as NVIDIA's RTX Remix (was 35); a saved value stays.
 - **Texture LOD bias** also at 100 % (DLAA): sharper textures, as NVIDIA asks.
-- DLSS at 100 %: the motion vectors are marked as render-sized and the camera jitter is NVIDIA's longer pattern, so fine detail settles
-  better. Below 100 % DLSS and Ray Reconstruction get the light as it is, without a square root.
+- DLSS at 100 %: the motion vectors are marked as render-sized and the camera jitter is NVIDIA's pattern (8 positions at 100 %), so fine
+  detail settles better. Below 100 % DLSS and Ray Reconstruction get the light as it is, without a square root.
 - Ray Reconstruction gets NVIDIA's specular guide and sky values: metal, water and the sky's edge denoise better.
 - **Sun shadow softness**: its grain stands still (DLSS smeared the moving one); it moves only under Ray Reconstruction.
-- The campaign's rivers fade to black at the map's far edge as in the game; tilt-shift blur is right below 100 %.
+- Rivers and lakes in battles fade to black at the map's edge as in the game; tilt-shift blur is right below 100 %.
 
 Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game's own exit code (no add-on frame in it).
 

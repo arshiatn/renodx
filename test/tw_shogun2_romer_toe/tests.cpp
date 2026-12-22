@@ -391,6 +391,16 @@ static Float3 ToBt2020(const Float3& c) {
 
 static float Highest(const Float3& c) { return std::max({c[0], c[1], c[2]}); }
 
+// The tone mapper's working space before its last gamma: ApplyGameGamma undone, then BT.709 to AP1 through the game's white
+// balance (6500 K to 6000 K).
+static Float3 ToRollOffSpace(const Float3& c) {
+  Float3 linear;
+  for (size_t i = 0; i < 3; ++i) linear[i] = (c[i] < 1.f) ? std::pow(std::max(c[i], 0.f), 1.f / 1.1f) : 1.f + ((c[i] - 1.f) / 1.1f);
+  return {0.62268276f * linear[0] + 0.35433284f * linear[1] + 0.04692333f * linear[2],
+          0.06996274f * linear[0] + 0.90784416f * linear[1] + 0.01392962f * linear[2],
+          0.01922536f * linear[0] + 0.10362526f * linear[1] + 0.80671783f * linear[2]};
+}
+
 static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* older) {
   using ShogunData = shogun2::ShaderInjectData;
   const Bindings battle = Shogun2Scene(0.88f, 0.5f, 0.135f);
@@ -406,10 +416,25 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
   for (const float peak : {400.f, 1000.f, 2500.f}) {
     const float limit = peak / NITS;
     const auto ramp = RunShogun2(tonemap00, battle, extended(peak));
-    size_t below = 0, moved = 0, falls = 0, over = 0;
+    size_t below = 0, moved = 0, falls = 0, over = 0, rolled = 0, rolled_wrong = 0;
+    float rolled_off = 0.f;
     for (size_t i = 0; i < ramp.size(); ++i) {
       over += (Highest(ToBt2020(ramp[i])) > limit * 1.001f) ? 1 : 0;  // the display's channels, LimitToPeak's
       if (i >= WIDTH) falls += (Luminance(ramp[i]) < Luminance(ramp[i - WIDTH]) * 0.9999f) ? 1 : 0;
+      // Grey: each AP1 channel over Paper White rolled off to the Peak (Neutwo), where LimitToPeak leaves the colour alone.
+      if (i % WIDTH == 0 && Highest(ToBt2020(ramp[i])) < limit * 0.999f) {
+        const Float3 from = ToRollOffSpace(open[i]);
+        const Float3 to = ToRollOffSpace(ramp[i]);
+        const float shoulder = (limit - 1.f) / 1.1f;
+        for (size_t c = 0; c < 3; ++c) {
+          if (from[c] <= 1.f) continue;
+          const float over_white = from[c] - 1.f;
+          const float off = std::abs((to[c] / (1.f + (shoulder * over_white / std::hypot(over_white, shoulder)))) - 1.f);
+          ++rolled;
+          rolled_wrong += (off > 0.005f) ? 1 : 0;
+          rolled_off = std::max(rolled_off, off);
+        }
+      }
       // Grey: every channel below Paper White.
       if (i % WIDTH != 0 || Highest(open[i]) >= 0.99f) continue;
       ++below;
@@ -417,9 +442,12 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
     }
     CHECK(below > 40 && moved == 0, "HDR (Extended), Peak %.0f: %zu of %zu greys below Paper White moved by the Peak", peak, moved, below);
     CHECK(falls == 0 && over == 0, "HDR (Extended), Peak %.0f: %zu fall with more light, %zu over the Peak", peak, falls, over);
+    CHECK(rolled > 20 && rolled_wrong == 0, "HDR (Extended), Peak %.0f: %zu of %zu grey channels over Paper White off the roll-off, up to %.2f %%", peak,
+          rolled_wrong, rolled, rolled_off * 100.f);
     const float top = Luminance(ramp[(HEIGHT - 1) * WIDTH]);
     CHECK(top > 0.9f * limit, "HDR (Extended), Peak %.0f: the brightest grey only %.0f nits", peak, top * NITS);
-    std::printf("Shogun 2 HDR (Extended), Peak %.0f: %zu greys below Paper White the same at any Peak, the brightest %.0f nits\n", peak, below, top * NITS);
+    std::printf("Shogun 2 HDR (Extended), Peak %.0f: %zu greys below Paper White the same at any Peak, the brightest %.0f nits, "
+                "%zu channels above it within %.3f %% of the roll-off\n", peak, below, top * NITS, rolled, rolled_off * 100.f);
     if (older == nullptr) continue;
     const auto old_ramp = RunShogun2(older, battle, extended(peak));
     std::array<Range, 3> change;  // the grey's, where the older one shows up to 0.5, 0.5 - 1 and over 1 x Paper White
@@ -473,6 +501,7 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
     if (older == nullptr) continue;
     const auto [old_moved, old_jumped] = jumps(older);
     std::printf("   the older shader: %zu of %zu\n", old_jumped, old_moved);
+    // Known FAIL in mode 2 (117 of 972, 12 %): the 25 % is a guess, no sum behind it. It stands until ATN replaces it.
     CHECK(old_jumped * 4 > old_moved, "CONTROL mode %.0f: the older shader jumps at only %zu of %zu", mode, old_jumped, old_moved);
   }
   // SDR on an SDR display (swap_chain_encoding 2): the menu's Brightness; on an HDR display it stays at 10's.

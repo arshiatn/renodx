@@ -211,7 +211,7 @@ struct AaSliders {
   float dlss_mode = 0.f;  // RenderScale: RENDER_SCALES, then Custom
   float render_scale = CUSTOM_RENDER_SCALE_DEFAULT;  // RenderScaleCustom: Custom, in percent
   float preset = twattila::upscaler_feed::PRESET_L;  // Preset: the NGX value, PRESETS'
-  float ray_reconstruction = 0.f;  // AntiAliasingRayReconstruction: off, NVIDIA's preset, D, E, F
+  float ray_reconstruction = 0.f;  // AntiAliasingRayReconstruction: off, NVIDIA's Default, F
   float reflection_distance_hint = 1.f;  // AntiAliasingReflectionDistanceHint (upscaling.hpp BridgeUse)
   float frame_generation = 0.f;    // HelperFrameGeneration: off, 2x-6x, Dynamic
   float frame_backend = 0.f;       // FrameGenerationMethod: Auto, DLSS, FSR, XeSS
@@ -228,7 +228,7 @@ struct AaSliders {
   float jitter_flip = 0.f;       // the game's, X, Y or both flipped
 } aa_sliders;
 constexpr std::array<float, 6> RENDER_SCALES = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
-constexpr std::array<uint32_t, 5> RAY_RECONSTRUCTION_PRESETS = {0, 0, 4, 5, 6};  // NVSDK_NGX_RayReconstruction_Hint_Render_Preset
+constexpr std::array<uint32_t, 3> RAY_RECONSTRUCTION_PRESETS = {0, 0, 6};  // NVSDK_NGX_RayReconstruction_Hint_Render_Preset
 constexpr std::array<uint32_t, 4> FRAME_BACKENDS = {twattila::dlaa_bridge::FG_BACKEND_AUTO, twattila::dlaa_bridge::FG_BACKEND_DLSS,
                                                     twattila::dlaa_bridge::FG_BACKEND_FSR, twattila::dlaa_bridge::FG_BACKEND_XESS};
 struct PresetChoice {
@@ -348,7 +348,7 @@ struct RaySliders {
   float path_bounces = 1.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance cache depth: 0 SHaRC's 2, 1 3
-  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
+  float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50 [NV: RTX Remix's 0.02 voxelSize]
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float bounce_history = 0.f;  // Bounce history check: 0 Default, 1 RTXDI, 2 kajiya
@@ -547,7 +547,7 @@ bool OnDrawCapture(reshade::api::command_list* cmd_list) {
   if (desc.Width == 0 || desc.Width != back_buffer_width.load() || desc.Height != back_buffer_height.load()) return true;
   const float x = viewport.Width / static_cast<float>(desc.Width);
   const float y = viewport.Height / static_cast<float>(desc.Height);
-  constexpr float LEAST_SCALE = 0.05f;  // a smaller viewport is no render scale
+  constexpr float LEAST_SCALE = 0.049993165f;  // a smaller viewport is no render scale
   if (x < LEAST_SCALE || y < LEAST_SCALE) return true;
   Set(std::min(x, 1.f), std::min(y, 1.f));
   return true;
@@ -701,7 +701,7 @@ const Values RAYS_RESET = {
     {"PathTracingBounces", 1.f},
     {"RayTracedSharc", 0.f},
     {"RayTracedSharcDepth", 0.f},
-    {"RayTracedSharcDetail", 0.f},
+    {"RayTracedSharcDetail", 2.f},
     {"RayTracedReuseLean", 1.f},
     {"RayTracedReuseNear", 1.f},
     {"RayTracedBounceHistory", 0.f},
@@ -1701,7 +1701,7 @@ void BuildRuntimeData() {
       choice("AntiAliasingRayReconstruction", &aa_sliders.ray_reconstruction, 0.f, "Ray Reconstruction (Experimental)", aa_section,
              "DLSS Ray Reconstruction cleans the ray-traced effects (Ray Tracing below): sharper, steadier.\n"
              "NVIDIA only; with a ray-traced effect on.",
-             {"Off", "NVIDIA's preset", "D", "E", "F"}, {}, [] { return HelperUpscaling() && aa_sliders.method == 5.f; }),
+             {"Off", "NVIDIA's Default", "F"}, {}, [] { return HelperUpscaling() && aa_sliders.method == 5.f; }),
       choice("AntiAliasingReflectionDistanceHint", &aa_sliders.reflection_distance_hint, 1.f, "Reflection distance hint", aa_section,
              "Without ray-traced reflections: tells Ray Reconstruction that reflections show the far distance.\n"
              "Steadier water reflections while the camera moves.",
@@ -2215,7 +2215,7 @@ void BuildRuntimeData() {
                    renodx::utils::settings::UpdateSettings(RAYS_OWN_KEYS);
                    // Without Ray Reconstruction the rays have only the built-in denoisers (Attila's preset: F).
                    if (aa_sliders.method == 5.f && aa_sliders.ray_reconstruction == 0.f) {
-                     renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 4.f}});
+                     renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 2.f}});
                    }
                  }),
       ray_button("No RT/PT (Recommended)", "Every ray-traced effect off, their sliders kept (restart the game).",
@@ -2347,8 +2347,8 @@ void BuildRuntimeData() {
                  "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
                  "3: in tests the same at first, mixed once settled; slightly heavier.",
                  [paths] { return paths() && rt_sliders.sharc != 0.f; }),
-      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, 0.f, "Radiance Cache Detail (Experimental)", {"35", "40", "50"},
-                 "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 35: NVIDIA's default.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
+      ray_choice("RayTracedSharcDetail", &rt_sliders.sharc_detail, 2.f, "Radiance Cache Detail (Experimental)", {"35", "40", "50"},
+                 "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light, slower to fill. 50: as NVIDIA's RTX Remix.", [paths] { return paths() && rt_sliders.sharc != 0.f; }),
       ray_choice("RayTracedReuseLean", &rt_sliders.reuse_lean, 1.f, "Lean ReSTIR reuse", off_on,
                  "A faster ReSTIR GI for path tracing: the same look in tests.", paths),
       ray_choice("RayTracedReuseNear", &rt_sliders.reuse_near, 1.f, "Near ReSTIR reuse", off_on,
@@ -2547,7 +2547,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .reflections = ray_tracing_installed && rays.reflections,
       .upscaler = upscaler,
       .ray_reconstruction = (any_rays && DlssRayReconstruction())
-                                ? RAY_RECONSTRUCTION_PRESETS[std::clamp(static_cast<int>(aa_sliders.ray_reconstruction), 0, 4)] + 1
+                                ? RAY_RECONSTRUCTION_PRESETS[std::clamp(static_cast<int>(aa_sliders.ray_reconstruction), 0, 2)] + 1
                                 : 0u,
       .reflection_distance_hint = aa_sliders.reflection_distance_hint != 0.f,
       .frame_format = twattila::frame_generation::Format(),
@@ -2855,14 +2855,22 @@ void ConfigureAddon() {
   }
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
-  // 4: NVIDIA Reflex On (R-2016). 5: DLSS preset L (ATN 12-18), the rays in place of the shadow maps and the casters they
-  // then need (ATN 12-18). Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which
-  // would skip that copy, and they clear what it brings in at an old default.
+  // 4: NVIDIA Reflex On (R-2016). 5: the rays in place of the shadow maps and the casters they then need (ATN 12-18).
+  // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and they
+  // clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
   twattila::graphics_page::ClearSavedRows(4, {"Reflex"});
-  twattila::graphics_page::ClearSavedRows(5, {"Preset", "RayTracedReplaceShadowMaps", "RayTracedSpriteShadows", "RayTracedFarTreeShadows",
+  twattila::graphics_page::ClearSavedRows(5, {"RayTracedReplaceShadowMaps", "RayTracedSpriteShadows", "RayTracedFarTreeShadows",
                                               "RayTracedUnitsOutOfView", "RayTracedUntracedCasters"});
+  // DLSS preset L (ATN 12-18): a saved K (the old default) or E (gone) cleared once; L and M were never a default, so a saved
+  // one is the player's choice.
+  twattila::graphics_page::ClearSavedRows(1, {"Preset"}, "DlssPresetRevision", [](const std::string& preset) {
+    float saved = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "Preset", saved)
+           && (saved == static_cast<float>(twattila::upscaler_feed::PRESET_L) || saved == static_cast<float>(twattila::upscaler_feed::PRESET_M));
+  });
+  twattila::graphics_page::MoveSavedRayReconstruction();
 
   // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own revision,
   // also after that copy).
@@ -3100,6 +3108,8 @@ void DetachAddon() {
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
+  // After its draws' callbacks are gone: until then one may still use them.
+  tw::line_sweep_ao::internal::ReleaseObjects();
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);
   renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings, nullptr);
   twattila::pass_timing::Uninstall();

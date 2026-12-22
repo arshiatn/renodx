@@ -206,13 +206,16 @@ inline void OnJitter(uint8_t* camera, int32_t frame, int32_t width, int32_t heig
     return std::array<float, 2>{2.f * (twattila::frame_history::Halton(phase, 2) - 0.5f) / static_cast<float>(render[0]),
                                 2.f * (twattila::frame_history::Halton(phase, 3) - 0.5f) / static_cast<float>(render[1])};
   };
-  // Frame setup's thread only. The last frame's offset as it was written: a new pattern length or size changes it.
+  // Frame setup's thread only. The last frame's offset as it was written (a new pattern length or size changes it), of a
+  // camera of the same size alone.
   static int32_t written_frame = frame - 2;
+  static std::array<uint32_t, 2> written_display = {};
   static std::array<float, 2> current = {};
   static std::array<float, 2> previous = {};
-  if (frame != written_frame) {
-    previous = (frame == written_frame + 1) ? current : offset_of(frame - 1);
+  if (frame != written_frame || display != written_display) {
+    previous = (frame == written_frame + 1 && display == written_display) ? current : offset_of(frame - 1);
     written_frame = frame;
+    written_display = display;
   }
   current = offset_of(frame);
   auto* jitter = reinterpret_cast<float*>(camera + CAMERA_JITTER);

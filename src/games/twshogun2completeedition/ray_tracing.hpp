@@ -13,8 +13,11 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -258,6 +261,10 @@ struct State {
   // left from it (its mask valid).
   std::array<float, 4> sea_plane = {};
   uint64_t sea_frame = UINT64_MAX;
+  // Where the game filled the sea's buffer before its uploads were watched: a copy on the way from the GPU, the plane of the
+  // last one that came.
+  ComPtr<ID3D11Buffer> sea_copy;
+  std::optional<std::array<float, 4>> sea_copied;
   uint64_t water_frame = UINT64_MAX;
   Water water;
   // The battle water planes' draws of `water_draws_frame` (the first `water_draw_count`; their buffers kept for reuse).
@@ -385,6 +392,8 @@ inline bool PrepareObjects(ID3D11DeviceContext* native) {
   state.no_ambient.Reset();
   state.ambient_lighting.Reset();
   state.ambient_lighting_bytes = 0;
+  state.sea_copy.Reset();
+  state.sea_copied.reset();
   state.water = {};
   state.water_draws.clear();
   state.water_draw_count = 0;
@@ -917,12 +926,48 @@ inline void OnSeaDraw(reshade::api::command_list* cmd_list, bool bind) {
   ComPtr<ID3D11Buffer> ocean;
   if (bind) native->VSGetConstantBuffers(1, 1, ocean.GetAddressOf());
   std::array<float, 4> plane = {};
-  if (ocean) talesofarise::dlss::constants::Watch(ocean.Get(), 32);
-  if (ocean && talesofarise::dlss::constants::Read(ocean.Get(), 16, std::as_writable_bytes(std::span(plane)))) {
+  bool read = false;
+  if (ocean) {
+    talesofarise::dlss::constants::Watch(ocean.Get(), 32);
+    read = talesofarise::dlss::constants::Read(ocean.Get(), 16, std::as_writable_bytes(std::span(plane)));
+  }
+  // The buffer holds only values that never change: filled once before Watch, no upload ever comes. Then the GPU's copy of it,
+  // read when it is there (no wait) and asked for again; the last plane until then.
+  if (ocean && !read && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    D3D11_BUFFER_DESC desc = {};
+    ocean->GetDesc(&desc);
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    auto& state = internal::state;
+    const std::unique_lock lock(state.mutex);
+    if (state.device == device && state.settings.reflections && state.settings.water_reflections) {
+      D3D11_BUFFER_DESC kept_desc = {};
+      if (state.sea_copy) state.sea_copy->GetDesc(&kept_desc);
+      if (kept_desc.ByteWidth != desc.ByteWidth) {
+        const D3D11_BUFFER_DESC copy_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+        state.sea_copied.reset();
+        if (SUCCEEDED(device->CreateBuffer(&copy_desc, nullptr, state.sea_copy.ReleaseAndGetAddressOf()))) {
+          native->CopyResource(state.sea_copy.Get(), ocean.Get());
+        }
+      } else if (D3D11_MAPPED_SUBRESOURCE mapped = {};
+                 SUCCEEDED(native->Map(state.sea_copy.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+        std::memcpy(state.sea_copied.emplace().data(), static_cast<const std::byte*>(mapped.pData) + 16, sizeof(plane));
+        native->Unmap(state.sea_copy.Get(), 0);
+        native->CopyResource(state.sea_copy.Get(), ocean.Get());
+      }
+      read = state.sea_copied.has_value();
+      if (read) plane = *state.sea_copied;
+    }
+  }
+  if (read) {
     const float length = std::sqrt((plane[0] * plane[0]) + (plane[1] * plane[1]) + (plane[2] * plane[2]));
     const float up = (plane[1] < 0.f) ? -length : length;
     if (length > 0.f && std::abs(plane[1]) > 0.90003914f * length) {
       const std::unique_lock lock(internal::state.mutex);
+      if (internal::state.sea_frame == UINT64_MAX) {
+        renodx::utils::log::i("[Shogun 2] Ray-traced water reflections: the sea's plane found (",
+                              (internal::state.sea_copied ? "the GPU's copy" : "the game's upload"), ").");
+      }
       internal::state.sea_plane = {plane[0] / up, plane[1] / up, plane[2] / up, plane[3] / up};
       internal::state.sea_frame = internal::state.frame;
     }
@@ -1101,6 +1146,8 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     internal::state.ambient_lighting.Reset();
     internal::state.ambient_lighting_bytes = 0;
     internal::state.game_lighting.Reset();
+    internal::state.sea_copy.Reset();
+    internal::state.sea_copied.reset();
     internal::state.water = {};
     internal::state.water_draws.clear();
     internal::state.water_draw_count = 0;

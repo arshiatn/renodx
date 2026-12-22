@@ -1,5 +1,6 @@
 // Shogun 2's own ray tracing and helper-upscaler compute shaders (src/games/twshogun2completeedition) on the GPU.
-// tests <repo root> <DLSS input capture folder, or none: a made picture>
+// tests <repo root> <DLSS input capture folder, or none: a made picture> [the game's csos] [a water's hash: parts 7, 23 and
+// that water alone]
 // 1. rt_sun (Shogun 2's own) with the 2026-11-14 data run's three sun draws (battle, sea, campaign: lighting_VS_PS,
 //    the camera, environment_PS) and synthetic harmonics against the sun shaders' ambient (TestSun).
 // 2. upscale_inputs with the capture's frame 0 (render 2560x1440: RGBA16F colour, R24G8 depth, RG16F motion, NGX motion
@@ -71,6 +72,7 @@ using Microsoft::WRL::ComPtr;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static int failures = 0;
+static std::string only_water;  // main's last argument
 
 #define CHECK(x, ...)                                         \
   do {                                                        \
@@ -898,7 +900,7 @@ static ComPtr<ID3D11ShaderResourceView> Srv(ID3D11Resource* resource) {
 // camera_VS_PS looking down from (0, DOWN_HEIGHT, 0), screen up along +z: clip = (x, y, z, 1) M (its columns at c10-13, its inverse's
 // at c30-33), the depth DownDepth's, g_viewport_dimensions at c38.
 constexpr double DOWN_HEIGHT = 50.0;
-constexpr double DOWN_FOCAL = 1.5;
+constexpr double DOWN_FOCAL = 0.3;  // down to a view cosine of 0.2, where a guide without NVIDIA's view term shows
 constexpr double DOWN_DEPTH = 1000.0 / 999.0;
 
 static float DownDepth(double y) {
@@ -1194,6 +1196,7 @@ class FolderInclude : public ID3DInclude {
 //      colour changes where the mask is 1 and nowhere else. waterplane00 / 01's Water Clarity and Caustics (b13): at clarity 1,
 //      caustics 0 the game's outputs; clarity 4 and caustics 1 each change the colour (CONTROL that they reach it).
 static void TestWater(const std::string& games, const std::string& folder, const WaterShader& water) {
+  if (!only_water.empty() && only_water != water.hash) return;
   std::ifstream file(folder + "/0x" + water.hash + ".ps_5_0.cso", std::ios::binary);
   const std::vector<char> game_code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   const std::wstring path(games.begin(), games.end());
@@ -1350,6 +1353,14 @@ static void TestWater(const std::string& games, const std::string& folder, const
       const auto bytes = Read(outputs[index].Get(), (index < 3) ? 16 : 4);
       result[index].resize(bytes.size() / 4);
       std::memcpy(result[index].data(), bytes.data(), bytes.size());
+      // Released textures (0.46 GB a pass, as much read back) go at a Flush only.
+      targets[index].Reset();
+      outputs[index].Reset();
+      context->Flush();
+    }
+    if (tw_test::PrivateGb(false) > tw_test::MaxPrivateGb()) {
+      std::printf("past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB): SETUP FAIL\n", tw_test::PrivateGb(false));
+      std::exit(2);
     }
     return result;
   };
@@ -1466,6 +1477,7 @@ static void TestWater(const std::string& games, const std::string& folder, const
           clearer, caustics, pass_floor);
     std::printf("%s: clarity 1, caustics 0 the game's; clarity 4 changes %zu values, caustics 1 %zu\n", name.c_str(), clearer, caustics);
   }
+  std::printf("  %.2f GB private, peak %.2f\n", tw_test::PrivateGb(false), tw_test::PrivateGb(true));
   std::printf("%s %ux%u, probe and sky branches: the game's outputs unbound / no hits / flags off; %zu colour values the rays' under the mask\n",
               name.c_str(), WIDTH, HEIGHT, changed);
 }
@@ -1514,7 +1526,8 @@ static void TestWaters(const std::string& games, const std::string& folder) {
   TestWater(games, folder,
             {.hash = "E73D4A5E", .ours = L"ocean03_0xE73D4A5E", .vertex_source = ocean_vertex, .plain_slots = {0, 1, 2, 3, 7, 8, 9, 10, 11},
              .harmonics_slot = 7, .single_slots = {12}, .cube_slot = 4, .cube_array_slots = {5, 6}, .samplers = 9, .scalars = {0.3f, 0.7f, 0.f, 0.f}});
-  const std::vector<float> plane_scalars = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.f, 1.f, -1000.f, 1000.f, -1000.f, 1000.f, 0.f};
+  // The black border's limits (x, then z) inside the picture (-20 to 20), each side its own.
+  const std::vector<float> plane_scalars = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.f, 1.f, -12.f, 6.f, -15.f, 11.f, 0.f};
   TestWater(games, folder,
             {.hash = "9B9EC116", .ours = L"waterplane00_0x9B9EC116", .vertex_source = plane_vertex, .plain_slots = {3, 4, 5, 6, 7, 8},
              .harmonics_slot = 3, .single_slots = {}, .cube_slot = 0, .cube_array_slots = {1, 2}, .samplers = 7, .scalars = plane_scalars});
@@ -3822,6 +3835,14 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string games = std::string(argv[1]) + "/src/games";
+  if (argc > 4) {
+    only_water = argv[4];
+    TestWaterPlane(games);
+    TestGuides(games);
+    TestWaters(games, argv[3]);
+    std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   TestSun(games);
   TestInputs(games, argv[2]);
   TestOutput(games);
