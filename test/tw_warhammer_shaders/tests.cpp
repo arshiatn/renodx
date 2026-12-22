@@ -252,6 +252,10 @@
 //    game's with its sun_colour x (1 - t49) (1e-5), the reflected environment off (Warhammer II's level reads the sun's colour);
 //    on: under t49 1 the reflected environment as without a shadow. CONTROLS: without the flag (as it was) Patch gives nothing;
 //    Warhammer II without its rows' `shadowless_reads` darkens the reflected environment.
+// 40. Warhammer II's fog in-scattering at low fog quality (4E9E0C40) and with PCF or software shadows (16B7CF38), the build's embed, 256 x 144
+//    pixels of random constants and textures: nothing at t43 the game's bytes; t43 1 the same bits, Fog Strength 2 (b8) twice the light;
+//    t43 0.5 half the light where the camera ray's march lies between the clear distance and 400 m, the whole light at pixels nearer than
+//    the clear distance and where the march starts past 400 m; t44's torch light added. CONTROL: the game's bytes take no t43.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -5285,6 +5289,156 @@ static void TestFogDofOnGameBits(const std::string& root, const std::string& wh2
               gpu_is_warp ? "WARP" : "GPU", WIDTH, HEIGHT, off_total, RUNS, largest_gap, smallest_control, FLOOR);
 }
 
+// Part 40.
+static void TestLowFogShadows(const std::string& root, const std::string& wh2_dump) {
+  constexpr UINT WIDTH = 256;
+  constexpr UINT HEIGHT = 144;
+  struct Place {
+    const char* name;
+    float clear_distance;
+    float scale;        // the pixels 0.5 to 2.1 x it from the camera
+    float half_light;   // the light's share under t43 0.5
+  };
+  constexpr std::array<Place, 3> PLACES = {{{"50 - 206 m, clear to 0.05 m", 0.05f, 100.f, 0.5f},
+                                            {"50 - 206 m, clear to 1000 m", 1000.f, 100.f, 1.f},
+                                            {"500 - 2060 m, clear to 450 m", 450.f, 1000.f, 1.f}}};
+  const auto target = Texture(WIDTH, HEIGHT, nullptr, D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11RenderTargetView> rtv;
+  device->CreateRenderTargetView(target.Get(), nullptr, rtv.GetAddressOf());
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
+  std::vector<uint32_t> lights((128 * 4) + 4 + (128 * 4), 0u);  // rt_local_lights.hlsli: the glow (y of the counts) 1
+  lights[(128 * 4) + 1] = std::bit_cast<uint32_t>(1.f);
+  const auto light_constants = Constants(lights.data(), static_cast<UINT>(lights.size() * 4));
+  for (const uint32_t hash : {0x16B7CF38u, 0x4E9E0C40u}) {
+    const auto game_code = GameBytes(wh2_dump, hash);
+    const auto ours_code = Bytes(std::format("{}/build/twwarhammer2.include/embed/0x{:08X}.cso", root, hash));
+    ComPtr<ID3D11PixelShader> game;
+    ComPtr<ID3D11PixelShader> ours;
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (game_code.empty() || ours_code.empty()
+        || FAILED(device->CreatePixelShader(game_code.data(), game_code.size(), nullptr, game.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(ours_code.data(), ours_code.size(), nullptr, ours.GetAddressOf()))
+        || FAILED(D3DReflect(game_code.data(), game_code.size(), IID_ID3D11ShaderReflection, reinterpret_cast<void**>(reflection.GetAddressOf())))) {
+      CHECK(false, "low fog: %08X, the game's bytes or the build's cso", hash);
+      continue;
+    }
+    D3D11_SHADER_DESC desc = {};
+    reflection->GetDesc(&desc);
+    for (const auto& place : PLACES) {
+      const std::vector<NamedConstant> constants = {
+          {"camera_position", 0, {0.f, 0.f, -0.5f * place.scale}},
+          {"inv_view_projection", 0, {place.scale, 0.f, 0.f, 0.f, 0.f, place.scale, 0.f, 0.f, 0.f, 0.f, place.scale, 0.f, 0.f, 0.f, 0.f, 1.f}},
+          {"g_screen_size", 0, {WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT}},
+          {"g_viewport_dimensions", 0, {WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT}},
+          {"g_render_target_dimensions", 0, {WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT}},
+          {"g_vpos_texel_offset", 0, {0.f}},
+          {"g_spherical_harmonic_terms", 0, {4.f}},
+          {"g_fog_clear_distance", 0, {place.clear_distance}},
+          {"g_height_fog_clear_distance", 0, {place.clear_distance}},
+          {"g_legacy_force_fog", 0, {0.f, 50.f}},  // some fog at every distance
+      };
+      std::mt19937 random(hash);
+      std::uniform_real_distribution<float> constant(0.05f, 2.f);
+      std::uniform_real_distribution<float> texel(0.f, 1.f);
+      std::vector<ComPtr<ID3D11Buffer>> buffers;
+      std::vector<ComPtr<ID3D11ShaderResourceView>> views;
+      for (UINT index = 0; index < desc.BoundResources; ++index) {
+        D3D11_SHADER_INPUT_BIND_DESC bind = {};
+        reflection->GetResourceBindingDesc(index, &bind);
+        if (bind.Type == D3D_SIT_SAMPLER) {
+          context->PSSetSamplers(bind.BindPoint, 1, sampler.GetAddressOf());
+        } else if (bind.Type == D3D_SIT_CBUFFER) {
+          std::array<float, 1024> values = {};
+          for (float& value : values) value = constant(random);
+          for (const auto& named : constants) {
+            D3D11_SHADER_VARIABLE_DESC variable = {};
+            if (FAILED(reflection->GetConstantBufferByName(bind.Name)->GetVariableByName(named.name)->GetDesc(&variable))) continue;
+            std::ranges::copy(named.values, values.begin() + static_cast<ptrdiff_t>(variable.StartOffset / 4));
+          }
+          buffers.push_back(Constants(values.data(), sizeof(values)));
+          context->PSSetConstantBuffers(bind.BindPoint, 1, buffers.back().GetAddressOf());
+        } else if (bind.Type == D3D_SIT_TEXTURE && bind.Dimension == D3D_SRV_DIMENSION_TEXTURE3D) {
+          std::vector<Float4> texels(16 * 16 * 16);
+          for (Float4& value : texels) value.fill(texel(random));
+          const D3D11_TEXTURE3D_DESC volume_desc = {.Width = 16, .Height = 16, .Depth = 16, .MipLevels = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                                    .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+          const D3D11_SUBRESOURCE_DATA volume_data = {.pSysMem = texels.data(), .SysMemPitch = 16 * 16, .SysMemSlicePitch = 16 * 16 * 16};
+          ComPtr<ID3D11Texture3D> volume;
+          device->CreateTexture3D(&volume_desc, &volume_data, volume.GetAddressOf());
+          views.emplace_back();
+          device->CreateShaderResourceView(volume.Get(), nullptr, views.back().GetAddressOf());
+          context->PSSetShaderResources(bind.BindPoint, 1, views.back().GetAddressOf());
+        } else if (bind.Type == D3D_SIT_TEXTURE) {
+          std::vector<Float4> texels(static_cast<size_t>(WIDTH) * HEIGHT);
+          for (Float4& value : texels) value.fill(texel(random));
+          views.push_back(View(WIDTH, HEIGHT, texels));
+          context->PSSetShaderResources(bind.BindPoint, 1, views.back().GetAddressOf());
+        }
+      }
+      context->VSSetShader(full_screen.Get(), nullptr, 0);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+      context->RSSetViewports(1, &viewport);
+      context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+      context->PSSetConstantBuffers(9, 1, light_constants.GetAddressOf());
+      // `sun` at t43 and `torches` at t44 (< 0: unbound), Fog Strength 1 + `above_one`.
+      const auto draw = [&](ID3D11PixelShader* shader, float sun, float torches, float above_one) {
+        const auto rays = [](float value) {
+          return (value < 0.f) ? ComPtr<ID3D11ShaderResourceView>()
+                               : View(WIDTH / 4, HEIGHT / 4, std::vector<Float4>(static_cast<size_t>(WIDTH / 4) * (HEIGHT / 4), Float4{value, value, value, value}));
+        };
+        const std::array<ComPtr<ID3D11ShaderResourceView>, 2> traced = {rays(sun), rays(torches)};
+        context->PSSetShaderResources(43, 1, traced[0].GetAddressOf());
+        context->PSSetShaderResources(44, 1, traced[1].GetAddressOf());
+        const Float4 strength = {above_one, 0.f, 0.f, 0.f};
+        context->PSSetConstantBuffers(8, 1, Constants(strength.data(), sizeof(strength)).GetAddressOf());
+        context->PSSetShader(shader, nullptr, 0);
+        context->Draw(3, 0);
+        return Read(target.Get());
+      };
+      const auto theirs = draw(game.Get(), -1.f, -1.f, 0.f);
+      const auto unbound = draw(ours.Get(), -1.f, -1.f, 0.f);
+      const auto lit = draw(ours.Get(), 1.f, -1.f, 0.f);
+      const auto half = draw(ours.Get(), 0.5f, -1.f, 0.f);
+      const auto twice = draw(ours.Get(), -1.f, -1.f, 1.f);
+      const auto torch = draw(ours.Get(), 1.f, 0.25f, 0.f);
+      const auto torch_twice = draw(ours.Get(), 1.f, 0.5f, 0.f);
+      const auto theirs_half = draw(game.Get(), 0.5f, -1.f, 0.f);
+      context->ClearState();
+      size_t bright = 0;
+      size_t control = 0;
+      float off = 0.f;
+      float half_off = 0.f;
+      float twice_off = 0.f;
+      size_t lit_differs = 0;
+      size_t torch_misses = 0;
+      for (size_t pixel = 0; pixel < theirs.size(); ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const float value = theirs[pixel][channel];
+          lit_differs += (std::bit_cast<uint32_t>(lit[pixel][channel]) == std::bit_cast<uint32_t>(unbound[pixel][channel])) ? 0 : 1;
+          if (!(value > 1e-6f)) continue;
+          ++bright;
+          off = std::max(off, std::fabs(unbound[pixel][channel] - value) / value);
+          half_off = std::max(half_off, std::fabs(half[pixel][channel] - (place.half_light * unbound[pixel][channel])) / value);
+          twice_off = std::max(twice_off, std::fabs(twice[pixel][channel] - (2.f * unbound[pixel][channel])) / value);
+          control += (theirs_half[pixel][channel] == value) ? 1 : 0;
+          const float added = torch[pixel][channel] - lit[pixel][channel];
+          torch_misses += (added > 0.f && std::fabs(torch_twice[pixel][channel] - lit[pixel][channel] - (2.f * added)) <= 1e-4f * torch_twice[pixel][channel]) ? 0 : 1;
+        }
+      }
+      CHECK(bright > static_cast<size_t>(WIDTH) * HEIGHT && off <= 1e-4f && lit_differs == 0 && half_off <= 1e-4f && twice_off <= 1e-4f && torch_misses == 0 && control == bright,
+            "low fog %08X, %s: %zu values with light, unbound off by %.3g, t43 1 differs in %zu, t43 0.5 off by %.3g, Fog Strength 2 off by %.3g, %zu torch misses, CONTROL %zu", hash,
+            place.name, bright, off, lit_differs, half_off, twice_off, torch_misses, control);
+      std::printf("low fog %08X, %s: %zu values with light; t43 unbound off the game's by %.3g, t43 1 differs from it in %zu; t43 0.5 off x%.1f by %.3g; Fog Strength 2 "
+                  "off x2 by %.3g; t44's light %zu misses; CONTROL the game's under t43 0.5 unchanged in %zu\n",
+                  hash, place.name, bright, off, lit_differs, place.half_light, half_off, twice_off, torch_misses, control);
+    }
+  }
+}
+
 // A light shader's bytes over a view of 4 x 4 pixels in the corner of `size` x `size` targets, cb12's shares `share` (0:
 // unbound), its view's uv moved by `nudge`, its constants by name from the game's bytes (`game`) and its inputs by their semantics (`inputs`), nothing at t42 / b9.
 using LightInputs = std::vector<std::pair<std::string, Float4>>;
@@ -5869,6 +6023,7 @@ int main(int argc, char** argv) {
       {37, [&] { TestGroundCaptures(argv[1], argv[2], argv[3]); }},
       {38, [&] { TestCutOutMasks(games, argv[2], "twwarhammer", 101), TestCutOutMasks(games, argv[3], "twwarhammer2", 125); }},
       {39, [&] { TestShadowlessSuns(games, argv[2], "twwarhammer", 7), TestShadowlessSuns(games, argv[3], "twwarhammer2", 7); }},
+      {40, [&] { TestLowFogShadows(argv[1], argv[3]); }},
   };
   int ran = 0;
   for (const auto& [number, part] : parts) {
@@ -5877,7 +6032,7 @@ int main(int argc, char** argv) {
       ++ran;
     }
   }
-  CHECK(ran == (only.empty() ? 39 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
+  CHECK(ran == (only.empty() ? 40 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;
 }
