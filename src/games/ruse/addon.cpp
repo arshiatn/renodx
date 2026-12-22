@@ -268,7 +268,8 @@ const std::vector<std::pair<std::string, float>> RAYS_ON = {{"RuseRayTracedGroun
                                                             {"RuseRayTracedObjectShadows", 1.f},
                                                             {"RuseRayTracedGroundOcclusion", 1.f},
                                                             {"RuseGroundLightBounce", 2.f},
-                                                            {"RuseWaterReflections", 2.f}};
+                                                            {"RuseWaterReflections", 2.f},
+                                                            {"RayTracingDenoiser", 1.f}};
 const std::vector<std::pair<std::string, float>> RAYS_OFF = {{"RuseRayTracedGroundShadows", 0.f},
                                                              {"RuseRayTracedObjectShadows", 0.f},
                                                              {"RuseRayTracedGroundOcclusion", 0.f},
@@ -1737,7 +1738,7 @@ void ConfigureAddon() {
       .label = "Rays Replace Shadow Maps (Experimental)",
       .section = SHADOWS_SECTION,
       .tooltip = "On: the ray-traced shadows in place of the game's shadow maps (less GPU time).\n"
-                 "The game's keep the forests' alone.\n"
+                 "The game's shadow maps still draw the forests' shadows.\n"
                  "Off: both, the darker of the two (no shadow of the game's is lost).",
       .is_enabled = [] { return ruse::ray_tracing::state.ground; },
   });

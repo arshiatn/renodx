@@ -81,12 +81,13 @@ constexpr float BOUNCE_STRENGTH = 1.f;
 // centimetre; the T-run checks).
 constexpr float REFLECTION_REACH = 100000.f;
 constexpr float REFLECTION_THICKNESS = 500.f;
-// The rays' Light Bounce: a texel each BOUNCE_SCALE x BOUNCE_SCALE pixels, their paths a texel (NVIDIA's 1 [NV: RTXPT
-// 1.9.0 SampleUI.h:164, SampleCommon/CommandLine.h:48], as rt_scene.hpp's LIGHT_BOUNCE_RAYS_DEFAULT) and their reach past
-// the first surface in metres.
-constexpr UINT BOUNCE_SCALE = 2;
+// The rays' Light Bounce: one path a pixel at the render pixels, NVIDIA's [NV: RTXPT 1.9.0 SampleCommon/CommandLine.h:48
+// RealtimeSamplesPerPixel 1; SampleUI.h:164-165: one sample and no sub-sampling with ReSTIR GI], as rt_scene.hpp's
+// LIGHT_BOUNCE_RAYS_DEFAULT and LIGHT_BOUNCE_RESOLUTION_DEFAULT (full), and their reach past the first surface in metres
+// (rt_scene.hpp's LIGHT_BOUNCE_RANGE_DEFAULT; NVIDIA's 1000 [NV: RTXPT RTGI.hlsl:108] comes with the traced form's port).
+constexpr UINT BOUNCE_SCALE = 1;
 constexpr uint32_t BOUNCE_PATHS = 1;
-constexpr float BOUNCE_RANGE = 10.f;
+constexpr float BOUNCE_RANGE = 50.f;
 // After a frame without rays (the helper didn't trace, or no trace point) the next try this many frames on: the replay
 // records the frame before a try and the try's own, not every frame [OURS: scheduling only, no picture].
 constexpr uint32_t RAYS_RETRY_FRAMES = 60;

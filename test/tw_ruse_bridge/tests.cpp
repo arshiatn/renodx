@@ -79,9 +79,10 @@
 //    (KeepHudless), the frame ready at the present, KeepFrame's HUD-less pass through the proxy's swap chain shader
 //    (HDR10: its PQ code of the post's grey within 2), the inputs Evaluate kept (near 50 m and far 5e5 m from the trace
 //    camera, its forward axis), and the requests the proxy's present makes (frame_generation's OnReshadePresent,
-//    without ReShade's runtime) all answered once the first is, frame generation not failed. The frames DLSS-G shows a
-//    rendered one are printed, not checked: over the old 256 x 144 window it showed 2 in 7 of 11 runs and 1 ("no
-//    generated frames presented yet", no failure) in 4.
+//    without ReShade's runtime) all answered once the first is, frame generation not failed. DLSS-G generates only while the
+//    foreground window belongs to its process or that process's parent [NV: Streamline 2.14.16 source/core/sl.extra/extra.cpp
+//    :93-122 hasFocus], and Windows may refuse a test started in the background the front: 2 a rendered frame is checked
+//    where this window was in front for the last 60 presents, else printed as not judged.
 // 12. The rays end to end (ray_tracing.hpp ShadeGround with Ray-Traced Ground Shadows and the helper's ray tracing): the
 //    ground and a plateau floating 1,000 units over its middle (test 6's) drawn by the census ground VS at the trace
 //    camera's world (coordinates near 2e6 world units) and recorded as the replay records scene draws, the next frame's
@@ -2356,8 +2357,8 @@ int main(int argc, char** argv) {
       generation::Update({.multiplier = 2});
       RECT frame_rect = {0, 0, static_cast<LONG>(WIDTH), static_cast<LONG>(HEIGHT)};
       AdjustWindowRect(&frame_rect, WS_OVERLAPPEDWINDOW, FALSE);
-      // Topmost while it runs: covered by another window, DLSS-G presents no generated frames. The frame-sized client area
-      // over the screen's origin (its frame off the screen's edges).
+      // Topmost while it runs, and asked to the front: DLSS-G generates only for the window in front (header, 8). The
+      // frame-sized client area over the screen's origin (its frame off the screen's edges).
       SetWindowPos(devices.window, HWND_TOPMOST, frame_rect.left, frame_rect.top, frame_rect.right - frame_rect.left, frame_rect.bottom - frame_rect.top,
                    SWP_NOACTIVATE);
       ShowWindow(devices.window, SW_SHOW);
@@ -2377,6 +2378,7 @@ int main(int argc, char** argv) {
       int requests = 0;
       int presented = 0;
       int refused = 0;  // after the first presented
+      int front_frames = 0;  // presents in a row with this process's window in front
       for (int frame = 0; frame < 300; ++frame) {
         MSG message;
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
@@ -2426,9 +2428,12 @@ int main(int argc, char** argv) {
         } else if (presented > 0) {
           ++refused;
         }
+        DWORD front_process = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &front_process);
+        front_frames = (front_process == GetCurrentProcessId()) ? (front_frames + 1) : 0;
         if (frame % 60 == 59) {
-          std::printf("FG frame %d: %u shown a rendered frame; %s\n", frame + 1, twattila::dlaa_bridge::FrameGenerationPresented() & 0xFFu,
-                      twattila::dlaa_bridge::FrameGenerationStatus().c_str());
+          std::printf("FG frame %d: %u shown a rendered frame%s; %s\n", frame + 1, twattila::dlaa_bridge::FrameGenerationPresented() & 0xFFu,
+                      (front_frames > 0) ? "" : " (this window not in front: DLSS-G off)", twattila::dlaa_bridge::FrameGenerationStatus().c_str());
         }
         Sleep(16);
       }
@@ -2469,6 +2474,11 @@ int main(int argc, char** argv) {
       CHECK(ready_frames >= 298);
       CHECK(requests >= 298 && presented >= 280 && refused == 0);
       CHECK(!twattila::dlaa_bridge::FrameGenerationFailed());
+      if (front_frames >= 60) {
+        CHECK((twattila::dlaa_bridge::FrameGenerationPresented() & 0xFFu) == 2u);
+      } else {
+        std::printf("FG: 2 a rendered frame not judged: this window wasn't in front\n");
+      }
       CHECK(worst_code <= 2.0);
       // In metres, as the rays' camera (bridge.hpp HELPER_METRES).
       CHECK(std::abs(inputs.near_plane - 50.0) < 0.05 && std::abs(inputs.far_plane / 5e5 - 1.0) < 0.05);

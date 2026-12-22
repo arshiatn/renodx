@@ -330,8 +330,9 @@ inline void Record(const ReplayShader* shader, uint32_t index_count, uint32_t fi
   }
   // See-through draws, not solid in the rays: blended (water, shores, smoke, propellers, the forests' sprites, whose cards
   // turn with the camera: 483 of the trace's 1,806), without depth (the sky dome, the map's lines and text) or colour.
-  // The game's shadow maps keep the shadows of those that cast one. The trace's blended terrain (0x801A516E, 192 draws)
-  // is a ground layer above: each inside one of the pre-pass's patches (the same vertices and indices).
+  // The game's shadow maps keep the shadows of those that cast one (Rays Replace Shadow Maps on: the forests' only).
+  // The trace's blended terrain (0x801A516E, 192 draws) is a ground layer above: each inside one of the pre-pass's patches
+  // (the same vertices and indices).
   if (state.blended || !state.depth_tested || !state.depth_written || state.color_mask == 0) {
     ++state.counts.see_through;
     return;

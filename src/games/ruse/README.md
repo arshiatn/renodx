@@ -116,7 +116,8 @@ point: menus, the map table) asks again 60 frames on; the replay records only a 
 try whose last frame wasn't recorded whole shows the game's shadows that frame. Scene draws: a frame-sized target and
 viewport (not the sprite atlas or the bloom, which draw into the pre-pass's target); the replay leaves out vertex
 shaders without a camera (the camera pass's quad) and see-through draws (blended, no depth test or write, no colour: water, forest
-sprites, smoke, the sky dome, map lines and text), whose shadows the game's shadow maps keep.
+sprites, smoke, the sky dome, map lines and text), whose shadows the game's shadow maps keep (Rays Replace
+Shadow Maps on: the forests' only).
 
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): path tracing's ReSTIR GI now uses
 RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
