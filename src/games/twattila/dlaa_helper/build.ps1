@@ -463,7 +463,7 @@ $nrd_library = @()
 $nrd_defines = @()
 $nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT', 'REFLECT_OCCLUSION')
 foreach ($signal in $nrd_signals) { Remove-Item "$out\rt_nrd_front_$signal.h", "$out\rt_nrd_finish_$signal.h" -ErrorAction SilentlyContinue }
-Remove-Item "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
 if (Test-Path "$nrd\_Bin\NRD.lib") {
   "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
@@ -480,6 +480,9 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   # pixels, and ReSTIR GI's final shading with the light's direction.
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_BOUNCE -D NRD_BOUNCE_MOTION -D NRD_SH -Fh "$out\rt_nrd_front_BOUNCE_SH.h" -Vn RT_NRD_FRONT_BOUNCE_SH "$PSScriptRoot\rt_nrd_front.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -Fh "$out\rt_nrd_finish_BOUNCE_SH.h" -Vn RT_NRD_FINISH_BOUNCE_SH "$PSScriptRoot\rt_nrd_finish_sh.hlsl"
+  # The torches and the paths in one denoiser (R-2412, REBLUR_DIFFUSE_SPECULAR): no host runs it yet.
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_PAIR -Fh "$out\rt_nrd_front_PAIR.h" -Vn RT_NRD_FRONT_PAIR "$PSScriptRoot\rt_nrd_front.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FINISH_PAIR -Fh "$out\rt_nrd_finish_PAIR.h" -Vn RT_NRD_FINISH_PAIR "$PSScriptRoot\rt_nrd_finish.hlsl"
   if ($env:RENODX_TW_RECORDER_BUILD) {
     # The test arms of its resolve (RENODX_TW_TEST_NRD_SH_ARM).
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D SH_OWN_WINDOW -Fh "$out\rt_nrd_finish_BOUNCE_SH_WINDOW.h" -Vn RT_NRD_FINISH_BOUNCE_SH_WINDOW "$PSScriptRoot\rt_nrd_finish_sh.hlsl"
