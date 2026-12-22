@@ -4,7 +4,7 @@ The maintainer's in-game hours are the cost to avoid: every check that can run o
 
 ## Rules for every test
 
-- **Nothing for the graphics card runs on the processor.** No WARP or other software drawing in any test, gate, control or reference; only the maintainer or the coordinator names an exception. A bar written for WARP runs unchanged on the card. The few suites that still default to WARP: give them the hardware adapter when you touch them.
+- **Nothing for the graphics card runs on the processor.** No WARP or other software drawing in any test, gate, control or reference: the maintainer's rule, no exceptions. A bar written for WARP runs unchanged on the card.
 - **Every test has a time limit.** Measure one cell, multiply, state the expected minutes. Over 10 minutes: trim (fewer frames, cells, samples; the bars stay). Over 30 minutes of work: the coordinator's yes first. The hard limit is twice the stated time; at the limit find the cause, don't start it again.
 - **Bars before data**, never loosened after it. A bar changed after the results is said so, with the reason, and a reviewer checks that it hides no player risk. An absolute bar on a term the test scene barely lights proves nothing: state how much of that light the scene has.
 - **Planted faults**: every test has a control that must fail, on the smallest scene that shows it. A fault that can hang the card (a missing wait or barrier, a freed resource in use, an endless loop, an index past a buffer in a ray shader) is never run on it: count the waits in the log, use the debug layer on a scene that never submits the wrong work, or a state machine in plain C++.

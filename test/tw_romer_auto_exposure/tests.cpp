@@ -235,6 +235,10 @@ int main(int argc, char** argv) {
   ComPtr<ID3D11ComputeShader> addon;
   REQUIRE(SUCCEEDED(device->CreateComputeShader(game_bytes.data(), game_bytes.size(), nullptr, game.GetAddressOf())));
   REQUIRE(SUCCEEDED(device->CreateComputeShader(addon_bytes.data(), addon_bytes.size(), nullptr, addon.GetAddressOf())));
+  // What a player runs: the add-on's bytes as shipped. No bit bar (the driver joins their operations): the walk's own bar.
+  const auto shipped_bytes = ReadFile(argv[2]);
+  ComPtr<ID3D11ComputeShader> shipped;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(shipped_bytes.data(), shipped_bytes.size(), nullptr, shipped.GetAddressOf())));
 
   const std::array<Constants, 3> constant_sets = {
       MakeConstants(2.7725887f, -6.9314718f, 0.4f, 0.95f, 0.0166667f, 3.f, 1.5f, 11.f),
@@ -248,6 +252,7 @@ int main(int argc, char** argv) {
   int runs = 0;
   double worst_x = 0.0;
   double worst_z = 0.0;
+  double worst_shipped = 0.0;
   int control_moved = 0;
   int control_model = 0;
   for (int round = 0; round < 200; ++round) {
@@ -284,6 +289,7 @@ int main(int argc, char** argv) {
     // 2. The model.
     const Walk walk = Model(constants, histogram, INFINITY);
     worst_x = std::max(worst_x, std::abs(Exposure(walk.mean) / stock[0] - 1.0));
+    worst_shipped = std::max(worst_shipped, std::abs(Exposure(walk.mean) / Run(shipped.Get(), constants, histogram, previous, Injection(4.f, 0.f, 2.f))[0] - 1.0));
     if (previous[2] == 0.f) worst_z = std::max(worst_z, std::abs(walk.bright / stock[2] - 1.0));
     const Walk misread = Model(constants, histogram, INFINITY, false);
     if (std::abs(Exposure(misread.mean) / stock[0] - 1.0) > 1e-5) ++control_model;
@@ -292,6 +298,8 @@ int main(int argc, char** argv) {
               "middle bin a bin up: the game's output changed in %d of 200\n", runs, control_moved);
   REQUIRE(control_moved >= 190);
   REQUIRE(worst_x < 1e-5 && worst_z < 1e-5);
+  std::printf("   the add-on's bytes as shipped: x within %.2g of the walk\n", worst_shipped);
+  REQUIRE(worst_shipped < 1e-5);
   std::printf("2. the walk read from the assembly (double): x within %.2g, the first frame's z within %.2g of the game's; CONTROL "
               "the low share's bin whole: x off by more than 1e-5 in %d of 200\n", worst_x, worst_z, control_model);
   REQUIRE(control_model >= 100);

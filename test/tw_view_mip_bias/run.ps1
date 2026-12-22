@@ -30,6 +30,8 @@ foreach ($build in @(@('view_mip_bias', (Join-Path $repairRoot 'src\games\taleso
 Invoke-OnCard (Join-Path $testBuild 'view_mip_bias.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw 'View mip bias test failed' }
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { return }
-Invoke-OnCard (Join-Path $testBuild 'view_mip_bias_control.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock
-if ($LASTEXITCODE -eq 0) { throw 'Control passed: the test does not see the bias replace the game value' }
+$text = @(Invoke-OnCard (Join-Path $testBuild 'view_mip_bias_control.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock)
+$code = $LASTEXITCODE
+$text
+if ($code -ne 1 -or -not ($text -match '^FAIL A: bias ')) { throw "Control: exit $code. It must run and fail a row A, or the test does not see the bias replace the game value" }
 'Control failed as it must.'

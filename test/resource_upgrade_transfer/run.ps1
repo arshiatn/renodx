@@ -21,9 +21,9 @@ foreach ($name in 'd3d11_tests', 'cpu_readable_tests') {
       @includes (Join-Path $PSScriptRoot "$name.cpp") "/Fe:$name.exe" /link d3d11.lib d3d12.lib d3dcompiler.lib dxgi.lib version.lib 2>&1 | ForEach-Object { "$_" }
   if ($LASTEXITCODE -ne 0) { throw "$name compile failed" }
 }
-'resource_upgrade_transfer: expected 0.2 min on the card, each program stopped after 60 s'
+'resource_upgrade_transfer: expected 0.8 min on the card, d3d11_tests stopped after 2 min, cpu_readable_tests after 1'
 $failed = @()
-Invoke-OnCard (Join-Path $testBuild 'd3d11_tests.exe') $(if ($DebugLayer) { @('--debug-layer') } else { @() }) -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock
+Invoke-OnCard (Join-Path $testBuild 'd3d11_tests.exe') $(if ($DebugLayer) { @('--debug-layer') } else { @() }) -Minutes 2 -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { $failed += "d3d11_tests (exit $LASTEXITCODE)" }
 Invoke-OnCard (Join-Path $testBuild 'cpu_readable_tests.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { $failed += "cpu_readable_tests (exit $LASTEXITCODE)" }

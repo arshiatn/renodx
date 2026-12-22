@@ -2,7 +2,7 @@
 
 ## 1. What to run without the game
 
-**In the repo**: `ls test/tw_*` (`run.ps1` each, x86 and amd64 where the code ships in both; `tw_ue_patterns` is `run.py`). Run each suite a change touches; a new behaviour gets a case. Drawing and ray tracing suites run on the graphics card at 3840 x 2160 with a ticket of the GPU queue. A few still ask for WARP by default (`git grep -il warp -- test src`): give them the hardware adapter with the same bars when you touch them (`game-port-method`'s [measurement.md](../../game-port-method/references/measurement.md)). `tw_rt_open_sky` and `tw_rt_reference` run the helper's own ray tracing shaders: DXC in-process, bindings from the DXIL reflection (a bound name the shader lacks fails the test), constants set by name. `tw_rt_open_sky`'s default is `-Expect exact`; `-Expect now` holds the old helper's values.
+**In the repo**: `ls test/tw_*` (`run.ps1` each, x86 and amd64 where the code ships in both; `tw_ue_patterns` is `run.py`). Run each suite a change touches; a new behaviour gets a case. Drawing and ray tracing suites run on the graphics card at 3840 x 2160 with a ticket of the GPU queue. None has a software (WARP) switch any more; tw_attila_builds, tw_gtvbao_exact, tw_point_light, tw_thrones_ssr, tw_warhammer3_shaders and tw_vanilla_exact still lack a byte gate on the card (`game-port-method`'s [measurement.md](../../game-port-method/references/measurement.md)). `tw_rt_open_sky` and `tw_rt_reference` run the helper's own ray tracing shaders: DXC in-process, bindings from the DXIL reflection (a bound name the shader lacks fails the test), constants set by name. `tw_rt_open_sky`'s default is `-Expect exact`; `-Expect now` holds the old helper's values.
 
 **In the maintainer's `tools/tw`** (outside the repo):
 

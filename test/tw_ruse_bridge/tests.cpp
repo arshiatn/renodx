@@ -956,55 +956,69 @@ int main(int argc, char** argv) {
     // precision (vbao_reference.hpp), over the whole frame a second build of the shader's source (no optimization, IEEE
     // strict: no operation joined, moved or left out). The planted faults in that source must miss the formula.
     const std::vector<uint8_t> start_depth = ReadProxy(devices, state.depth.proxy.Get(), 4);
-    D3D11_BUFFER_DESC settings_desc = {};
-    rays.vbao_settings->GetDesc(&settings_desc);
-    settings_desc.Usage = D3D11_USAGE_STAGING;
-    settings_desc.BindFlags = 0;
-    settings_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Buffer> settings_copy;
-    REQUIRE(SUCCEEDED(devices.proxy->CreateBuffer(&settings_desc, nullptr, settings_copy.GetAddressOf())));
-    devices.context->CopyResource(settings_copy.Get(), rays.vbao_settings.Get());
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    REQUIRE(SUCCEEDED(devices.context->Map(settings_copy.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    std::vector<uint8_t> settings(settings_desc.ByteWidth);
-    std::memcpy(settings.data(), mapped.pData, settings.size());
-    devices.context->Unmap(settings_copy.Get(), 0);
     vbao_reference::Frame formula_input = {.depth = reinterpret_cast<const float*>(start_depth.data()), .width = WIDTH, .height = HEIGHT};
-    REQUIRE(settings.size() >= sizeof(formula_input.settings));
-    std::memcpy(formula_input.settings.data(), settings.data(), sizeof(formula_input.settings));
-    // A grid over the frame, and as many pixels again spread over those beside the plateau (the darkest, at its edges).
-    struct Sample {
-      size_t index;
-      double value;
+    // The constants the pass just run had, for the formula.
+    const auto read_settings = [&] {
+      D3D11_BUFFER_DESC settings_desc = {};
+      rays.vbao_settings->GetDesc(&settings_desc);
+      settings_desc.Usage = D3D11_USAGE_STAGING;
+      settings_desc.BindFlags = 0;
+      settings_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Buffer> settings_copy;
+      REQUIRE(settings_desc.ByteWidth >= sizeof(formula_input.settings)
+              && SUCCEEDED(devices.proxy->CreateBuffer(&settings_desc, nullptr, settings_copy.GetAddressOf())));
+      devices.context->CopyResource(settings_copy.Get(), rays.vbao_settings.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      REQUIRE(SUCCEEDED(devices.context->Map(settings_copy.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+      std::memcpy(formula_input.settings.data(), mapped.pData, sizeof(formula_input.settings));
+      devices.context->Unmap(settings_copy.Get(), 0);
     };
-    std::array<std::vector<Sample>, 2> samples;
-    const auto add_sample = [&](std::vector<Sample>* set, size_t index) {
-      set->push_back({index, vbao_reference::Occlusion(formula_input, static_cast<int>(index % WIDTH), static_cast<int>(index / WIDTH))});
+    read_settings();
+    // A grid over the frame; as many pixels again spread over those beside the plateau (the darkest, at its edges); and
+    // over those at an outline, where a pixel's two neighbours on an axis lie on two surfaces (the normal takes the
+    // nearer's).
+    struct SampleSet {
+      const char* name;
+      std::vector<size_t> pixels;
     };
+    std::array<SampleSet, 3> sample_sets = {{{.name = "over the frame"}, {.name = "beside the plateau"}, {.name = "at an outline"}}};
     constexpr size_t GRID = 120;
     for (size_t y = GRID / 2 + 1; y < HEIGHT; y += GRID) {
-      for (size_t x = GRID / 2 + 7; x < WIDTH; x += GRID) add_sample(samples.data(), (y * WIDTH) + x);
+      for (size_t x = GRID / 2 + 7; x < WIDTH; x += GRID) sample_sets[0].pixels.push_back((y * WIDTH) + x);
     }
     size_t beside_seen = 0;
-    for (size_t index = 0; index < static_cast<size_t>(WIDTH) * HEIGHT; ++index) {
-      if (on_plateau[index] != 0 || within_beside[index] == 0) continue;
-      if (beside_seen++ % std::max<size_t>(beside / samples[0].size(), 1) == 0) add_sample(&samples[1], index);
+    std::vector<size_t> outline;
+    for (size_t y = 1; y + 1 < HEIGHT; ++y) {
+      for (size_t x = 1; x + 1 < WIDTH; ++x) {
+        const size_t index = (y * WIDTH) + x;
+        if (on_plateau[index] == 0 && within_beside[index] != 0 && beside_seen++ % std::max<size_t>(beside / sample_sets[0].pixels.size(), 1) == 0) {
+          sample_sets[1].pixels.push_back(index);
+        }
+        const auto on_two_surfaces = [&](size_t step) {
+          const auto [near_side, far_side] = std::minmax({std::abs(Float(start_depth, index + step) - Float(start_depth, index)),
+                                                         std::abs(Float(start_depth, index) - Float(start_depth, index - step))});
+          return far_side > (10.f * near_side) + 5e-7f;  // past the depth's own steps (2^-24)
+        };
+        if (Float(start_depth, index) < 1.f && (on_two_surfaces(1) || on_two_surfaces(WIDTH))) outline.push_back(index);
+      }
     }
+    for (size_t index = 0; index < outline.size(); index += std::max<size_t>(outline.size() / 1000, 1)) sample_sets[2].pixels.push_back(outline[index]);
     constexpr double SECTOR = (1.0 / 128) + 1e-4;
     // Whether a picture is within one sector's share of the formula at 99% of each set's pixels.
     const auto is_formula = [&](const std::vector<uint8_t>& picture, const char* label) {
       bool holds = true;
-      for (size_t set = 0; set < samples.size(); ++set) {
+      for (const auto& [name, pixels] : sample_sets) {
         double largest = 0;
         size_t near_enough = 0;
-        for (const auto& [index, value] : samples[set]) {
-          const double difference = std::abs(Float(picture, index) - value);
+        for (const size_t index : pixels) {
+          const double difference =
+              std::abs(Float(picture, index) - vbao_reference::Occlusion(formula_input, static_cast<int>(index % WIDTH), static_cast<int>(index / WIDTH)));
           largest = std::max(largest, difference);
           if (difference <= SECTOR) ++near_enough;
         }
-        std::printf("GT-VBAO, %s, against the formula in doubles, %s: largest difference %.4f, %zu of %zu within 1 / 128\n", label,
-                    (set == 0) ? "over the frame" : "beside the plateau", largest, near_enough, samples[set].size());
-        holds = holds && samples[set].size() > 500 && near_enough * 100 >= samples[set].size() * 99;
+        std::printf("GT-VBAO, %s, against the formula in doubles, %s: largest difference %.4f, %zu of %zu within 1 / 128\n", label, name, largest,
+                    near_enough, pixels.size());
+        holds = holds && pixels.size() > 500 && near_enough * 100 >= pixels.size() * 99;
       }
       return holds;
     };
@@ -1071,6 +1085,19 @@ int main(int argc, char** argv) {
     CHECK(!is_formula(second_build("normalize(sample_position) * range.y", "normalize(sample_position) * 0.f"), "CONTROL no thickness"));
     CHECK(!is_formula(second_build("side <= 1; side += 2", "side <= 0; side += 2"), "CONTROL one side of each slice"));
     CHECK(!is_formula(second_build("SLICES = 4u", "SLICES = 3u"), "CONTROL three slices"));
+    CHECK(!is_formula(second_build("abs(right.z - position.z) < abs(position.z - left.z)", "abs(right.z - position.z) > abs(position.z - left.z)"),
+                      "CONTROL the farther neighbour's normal"));
+
+    // The Exact Depth Samples row: the same formula with its samples' depths between the pixels.
+    rays.vbao_exact = 1.f;
+    host->BeginScene();
+    REQUIRE(ruse::ray_tracing::ShadeGround(&command_list));
+    host->EndScene();
+    read_settings();
+    CHECK(formula_input.settings[29] == 1.f);
+    CHECK(is_formula(ReadHost(host, rays.occlusion.host_surface.Get(), 4), "Exact Depth Samples"));
+    CHECK(!is_formula(second_build("options.y != 0.f", "options.y > 1.f"), "CONTROL Exact Depth Samples left out"));
+    rays.vbao_exact = 0.f;
 
     // The game's swap chain ending (a D3D9 Reset: addon.cpp's destroy_swapchain): the bridge's and the rays' objects go,
     // and after the next frame's camera pass and mask copy ShadeGround makes them again (the same size here: the same
