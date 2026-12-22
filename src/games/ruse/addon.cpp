@@ -1816,7 +1816,7 @@ void ConfigureAddon() {
     settings.push_back(new renodx::utils::settings::Setting{
         .key = "RayTracedAORange",
         .binding = &ruse::ray_tracing::state.ambient_range,
-        .default_value = twattila::rt_scene::AMBIENT_RANGE_DEFAULT,
+        .default_value = ruse::ray_tracing::AMBIENT_RANGE_DEFAULT,
         .label = "Ray-Traced AO Range (Experimental)",
         .section = AO_SECTION,
         .tooltip = "How far its rays look for something in the way.",
