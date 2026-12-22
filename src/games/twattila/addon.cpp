@@ -84,6 +84,7 @@
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
+#include "./torch_di_host.hpp"
 #include "./water_effects.hpp"
 #include "./worker_pool.hpp"
 #include "./smoke_map.hpp"
@@ -876,7 +877,8 @@ bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
-twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = 0.f};  // t00 writes linear in every mode
+// DLSS Input: t00 writes linear in every mode. 32-bit has no such row and runs DLSS after the tone mapper: the square root.
+twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = (ATTILA64 ? 0.f : 2.f)};
 // Ray tracing's (twattila/rt_scene.hpp).
 twattila::rt_scene::Sliders rt_sliders;
 tw::engine_tweaks::Option dead_units;
@@ -2066,23 +2068,23 @@ inline bool OnUpdateOverlay(reshade::api::device* device, const reshade::api::su
 
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
-  if constexpr (ATTILA64) {
-    if (StandsDown(swapchain->get_device())) return;
-  }
-  auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  if (!peak.has_value()) {
-    peak = 1000.f;
-  }
-
-  // find and set
+// Peak's Reset value: the display's. The player's Peak stays as it is.
+void SetPeakReset(float peak_nits) {
   for (auto& setting : settings) {
     if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak.value();
-    setting->max = std::max(peak.value(), setting->max);
+    setting->default_value = peak_nits;
+    setting->max = std::max(peak_nits, setting->max);
     setting->can_reset = true;
     break;
   }
+}
+
+void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  if constexpr (ATTILA64) {
+    // A resized chain still names the output of its start (Microsoft: stale once the display changed): Follow's value stays.
+    if (resize || StandsDown(swapchain->get_device())) return;
+  }
+  SetPeakReset(renodx::utils::swapchain::GetPeakNits(swapchain).value_or(1000.f));
 
   // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
 }
@@ -3424,6 +3426,9 @@ void ConfigureAddon() {
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,
+        .follow_display = ATTILA64,
+        .sdr_linear_output = &shader_injection.sdr_linear_output,
+        .display_peak = &SetPeakReset,
     });
     settings.push_back(setting);
   }
@@ -3511,7 +3516,7 @@ void ConfigureAddon() {
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
-                                             .light_ratio = &rt_sliders.light_ratio,
+                                             .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
@@ -4585,7 +4590,8 @@ bool AttachAddon() {
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true, .at_100 = true});
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
-                                      sizeof(shader_injection), __fg_hdr10);
+                                      sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
+                                      &shader_injection.sdr_linear_output);
   // Ray tracing's sun draw hooks first: the screen-space shadows read its trace.
   // Their lighting buffer's ambient cube at c2 (lighting_VS_PS): the paths' sky; its sun_colour at c1 (B6DA03C5, C64DB947,
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.
@@ -4610,6 +4616,8 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.flushes_unit_captures = twattila::attila64_plugin_link::UnitFlushRunsHere;
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
+    // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
+    host.torch_di_ask = twattila::torch_di_host::Ask;
   } else {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
   }
@@ -4643,6 +4651,9 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
+  if constexpr (ATTILA64) {
+    twattila::torch_di_host::Install();
+  }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
   // Smoke's ray-traced shadows (the lit particles streamed out).
@@ -4746,6 +4757,9 @@ void DetachAddon() {
   twattila::graphics_hooks::shadow_map::Uninstall();
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
+  if constexpr (ATTILA64) {
+    twattila::torch_di_host::Uninstall();
+  }
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
