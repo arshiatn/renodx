@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -36,7 +37,7 @@ class SpatialTest {
     for (const bool reconstructed : {true, false}) {
       for (const bool by_history : {false, true}) FindsNeighbours(reconstructed, by_history);
     }
-    StaysOnItsSide();
+    for (const uint32_t sheet : {CLOTH, LEAVES}) StaysOnItsSide(sheet);
     AgesAndNumbers();
     CountsDuplicates();
     SmoothsAges();
@@ -57,7 +58,77 @@ class SpatialTest {
     StaysRight();
   }
 
+  // S-2c: a path whose first vertex lies on the sheet left it on the side its pixel stands on: a neighbour on the other side,
+  // which sees the vertex from behind, never takes it (NVIDIA's Jacobian, 0 there: Utils/Math.hlsli:144-168).
+  void StaysOnItsSide(uint32_t sheet) {
+    if (!picture_->HangSheet(sheet)) return Check(false, "S-2c: the sheet");
+    const std::string name = picture_->SheetName();
+    size_t across = 0;
+    size_t across_taken = 0;
+    size_t beside = 0;
+    size_t beside_taken = 0;
+    for (uint32_t seed = 0; seed < 16; ++seed) {
+      Chain chain(picture_);
+      chain.frame.arm = PtArm::SPATIAL_ONLY;
+      chain.frame.lean = false;
+      chain.Restart(500 + (seed * 8));
+      if (!chain.Paths(second_)) return Check(false, "S-2c: the paths");
+      const PtConstants constants = chain.Constants();
+      const Seen now = Surfaces(picture_, chain, false);
+      const std::vector<Row4> random = RandomNumbers(&chain);
+      const std::vector<Stored> before = picture_->Reservoirs(InputSlot(chain));
+      if (!chain.Pass("rt_pt_spatial.hlsl", {BY_HISTORY})) return Check(false, "S-2c: the spatial pass");
+      const std::vector<Stored> after = picture_->Reservoirs(OutputSlot(chain));
+      for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        if (!now.Valid(pixel) || std::abs(now.Position(pixel)[0]) < 0.01f) continue;
+        for (uint32_t number = 0; number < NeighboursAsked(constants.restirPT.spatialResampling, before[pixel], true); ++number) {
+          const uint32_t other = OnRing(constants, pixel, FirstOffset(constants, random[pixel]) + number);
+          bool edge = false;
+          const Stored& path = before[other];
+          if (other == pixel || !now.Valid(other) || !(path.Weight() > 0.f) || path.ReconnectionLength() != 2
+              || !AlikePlaces(now.Normal(pixel), now.Position(pixel)[3], now.Normal(other), now.Position(other)[3], &edge) || !AlikeMaterials(now, pixel, now, other, &edge) || edge) {
+            continue;
+          }
+          // On the sheet: words 0 to 2 are the first vertex's place, word 4's low half its normal's x (EncodeSnorm3x16). A vertex of the
+          // ground or of a wall in the sheet's plane is seen from both sides.
+          const float height = std::bit_cast<float>(path.words[1]);
+          if (std::abs(std::bit_cast<float>(path.words[0])) > 1e-3f || height < 0.f || height > Picture::SHEET_HEIGHT) continue;
+          if (std::abs(static_cast<int>(path.words[4] & 0xFFFFu) - 32767) < 32000) continue;
+          const bool taken = after[pixel].Weight() > 0.f && after[pixel].Seed() == path.Seed();
+          if ((now.Position(pixel)[0] > 0.f) == (now.Position(other)[0] > 0.f)) {
+            ++beside;
+            beside_taken += taken ? 1 : 0;
+          } else {
+            ++across;
+            across_taken += taken ? 1 : 0;
+          }
+        }
+      }
+    }
+    const double due = static_cast<double>(across) * static_cast<double>(beside_taken) / static_cast<double>(std::max<size_t>(beside, 1));
+    Check(across_taken == 0 && due >= 20., std::format("S-2c {}: {} of {} paths on the sheet taken across it ({} of {} on their own side, so {:.0f} without the rule)", name, across_taken, across, beside_taken, beside, due));
+    if (!picture_->HangSheet(0)) Check(false, "S-2c: the sheet down");
+  }
+
+  // S-2b beside a sheet a share of the paths passes.
+  void IsUnbiasedBeside(uint32_t sheet) {
+    if (!picture_->HangSheet(sheet)) return Check(false, "S-2b: the sheet");
+    const std::string name = "S-2b " + picture_->SheetName();
+    CompareLight(picture_, {{.name = name + ": both reuse passes, one neighbour", .lean = false, .change = OneWithin(32.f), .good = true},
+                            {.name = name + ": the spatial pass alone, one 60 pixels beside", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .change = OneWithin(60.f), .good = true, .seeds = 96},
+                            {.name = name + " control: weighed on a white surface", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {"MUTANT_TARGET_WHITE"}, .change = OneWithin(60.f), .seeds = 24}},
+                 {.sheet = sheet});
+  }
+
  private:
+  // One neighbour for every pixel, within `radius` pixels.
+  static std::function<void(PtConstants*)> OneWithin(float radius) {
+    return [radius](PtConstants* constants) {
+      constants->restirPT.spatialResampling.numSpatialSamples = 1;
+      constants->restirPT.spatialResampling.numDisocclusionBoostSamples = 1;
+      constants->restirPT.spatialResampling.samplingRadius = radius;
+    };
+  }
   inline static const std::string BY_HISTORY = "PT_NEIGHBOURS_BY_HISTORY=1";  // rt_pt_spatial.hlsl's test arm
   static double Share(size_t part, size_t whole) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); }
   static uint32_t InputSlot(const Chain& chain) { return chain.Constants().restirPT.bufferIndices.spatialResamplingInputBufferIndex; }
@@ -186,30 +257,17 @@ class SpatialTest {
   // neighbour for every pixel, whose shares add up too, over one frame and over six, and the pass's other controls; beside
   // a sheet a share of the paths passes.
   void IsUnbiased() {
-    const auto one_within = [](float radius) {
-      return [radius](PtConstants* constants) {
-        constants->restirPT.spatialResampling.numSpatialSamples = 1;
-        constants->restirPT.spatialResampling.numDisocclusionBoostSamples = 1;
-        constants->restirPT.spatialResampling.samplingRadius = radius;
-      };
-    };
     CompareLight(picture_, {{.name = "S-2 the arm by history, the spatial pass alone", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {BY_HISTORY}, .good = true},
                             {.name = "S-2 the arm by history, both reuse passes", .lean = false, .defines = {BY_HISTORY}, .good = true},
                             {.name = "S-2 control: NVIDIA's rule, the spatial pass alone", .arm = PtArm::SPATIAL_ONLY, .lean = false},
-                            {.name = "S-2b the spatial pass alone, one neighbour", .arm = PtArm::SPATIAL_ONLY, .lean = false, .change = one_within(32.f), .good = true},
-                            {.name = "S-2b both reuse passes, one neighbour", .lean = false, .change = one_within(32.f), .good = true},
-                            {.name = "S-2b the spatial pass alone, one within 60 pixels", .arm = PtArm::SPATIAL_ONLY, .lean = false, .change = one_within(60.f), .good = true},
-                            {.name = "S-2b both reuse passes, one within 60 pixels", .lean = false, .change = one_within(60.f), .good = true},
-                            {.name = "S-2b the spatial pass alone, one 60 pixels beside", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .change = one_within(60.f), .good = true, .seeds = 96},
-                            {.name = "S-2b control: beside, no shadow rays", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .change = one_within(60.f), .brighter = true, .seeds = 96},
-                            {.name = "S-2b control: weighed on a white surface", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {"MUTANT_TARGET_WHITE"}, .change = one_within(60.f), .seeds = 24}});
-    for (const uint32_t sheet : {CLOTH, LEAVES}) {
-      const std::string name = (sheet == CLOTH) ? "S-2b a cloth" : "S-2b leaves";
-      CompareLight(picture_, {{.name = name + ": both reuse passes, one neighbour", .lean = false, .change = one_within(32.f), .good = true},
-                              {.name = name + ": the spatial pass alone, one 60 pixels beside", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .change = one_within(60.f), .good = true, .seeds = 96},
-                              {.name = name + " control: weighed on a white surface", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {"MUTANT_TARGET_WHITE"}, .change = one_within(60.f), .seeds = 24}},
-                   {.sheet = sheet});
-    }
+                            {.name = "S-2b the spatial pass alone, one neighbour", .arm = PtArm::SPATIAL_ONLY, .lean = false, .change = OneWithin(32.f), .good = true},
+                            {.name = "S-2b both reuse passes, one neighbour", .lean = false, .change = OneWithin(32.f), .good = true},
+                            {.name = "S-2b the spatial pass alone, one within 60 pixels", .arm = PtArm::SPATIAL_ONLY, .lean = false, .change = OneWithin(60.f), .good = true},
+                            {.name = "S-2b both reuse passes, one within 60 pixels", .lean = false, .change = OneWithin(60.f), .good = true},
+                            {.name = "S-2b the spatial pass alone, one 60 pixels beside", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .change = OneWithin(60.f), .good = true, .seeds = 96},
+                            {.name = "S-2b control: beside, no shadow rays", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .change = OneWithin(60.f), .brighter = true, .seeds = 96},
+                            {.name = "S-2b control: weighed on a white surface", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {"MUTANT_TARGET_WHITE"}, .change = OneWithin(60.f), .seeds = 24}});
+    for (const uint32_t sheet : {CLOTH, LEAVES}) IsUnbiasedBeside(sheet);
   }
 
   // Frames of one still camera from a cut on, the whole picture's light of each: a run a seed.
@@ -362,57 +420,6 @@ class SpatialTest {
     if (!picture_->MoveBox(0.f)) Check(false, "S-11: the box back");
   }
 
-  // S-2c: a path whose first vertex lies on the sheet left it on the side its pixel stands on: a neighbour on the other side,
-  // which sees the vertex from behind, never takes it (NVIDIA's Jacobian, 0 there: Utils/Math.hlsli:144-168).
-  void StaysOnItsSide() {
-    for (const uint32_t sheet : {CLOTH, LEAVES}) {
-      if (!picture_->HangSheet(sheet)) return Check(false, "S-2c: the sheet");
-      size_t across = 0;
-      size_t across_taken = 0;
-      size_t beside = 0;
-      size_t beside_taken = 0;
-      for (uint32_t seed = 0; seed < 16; ++seed) {
-        Chain chain(picture_);
-        chain.frame.arm = PtArm::SPATIAL_ONLY;
-        chain.frame.lean = false;
-        chain.Restart(500 + (seed * 8));
-        if (!chain.Paths(second_)) return Check(false, "S-2c: the paths");
-        const PtConstants constants = chain.Constants();
-        const Seen now = Surfaces(picture_, chain, false);
-        const std::vector<Row4> random = RandomNumbers(&chain);
-        const std::vector<Stored> before = picture_->Reservoirs(InputSlot(chain));
-        if (!chain.Pass("rt_pt_spatial.hlsl", {BY_HISTORY})) return Check(false, "S-2c: the spatial pass");
-        const std::vector<Stored> after = picture_->Reservoirs(OutputSlot(chain));
-        for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-          if (!now.Valid(pixel) || std::abs(now.Position(pixel)[0]) < 0.01f) continue;
-          for (uint32_t number = 0; number < NeighboursAsked(constants.restirPT.spatialResampling, before[pixel], true); ++number) {
-            const uint32_t other = OnRing(constants, pixel, FirstOffset(constants, random[pixel]) + number);
-            bool edge = false;
-            const Stored& path = before[other];
-            if (other == pixel || !now.Valid(other) || !(path.Weight() > 0.f) || path.ReconnectionLength() != 2
-                || !AlikePlaces(now.Normal(pixel), now.Position(pixel)[3], now.Normal(other), now.Position(other)[3], &edge) || !AlikeMaterials(now, pixel, now, other, &edge) || edge) {
-              continue;
-            }
-            // On the sheet: words 0 to 2 are the first vertex's place.
-            const float height = std::bit_cast<float>(path.words[1]);
-            if (std::abs(std::bit_cast<float>(path.words[0])) > 1e-3f || height < 0.f || height > Picture::SHEET_HEIGHT) continue;
-            const bool taken = after[pixel].Weight() > 0.f && after[pixel].Seed() == path.Seed();
-            if ((now.Position(pixel)[0] > 0.f) == (now.Position(other)[0] > 0.f)) {
-              ++beside;
-              beside_taken += taken ? 1 : 0;
-            } else {
-              ++across;
-              across_taken += taken ? 1 : 0;
-            }
-          }
-        }
-      }
-      const double due = static_cast<double>(across) * static_cast<double>(beside_taken) / static_cast<double>(std::max<size_t>(beside, 1));
-      Check(across_taken == 0 && due >= 20., std::format("S-2c {}: {} of {} paths on the sheet taken across it ({} of {} on their own side, so {:.0f} without the rule)", (sheet == CLOTH) ? "a cloth" : "leaves", across_taken, across, beside_taken, beside, due));
-    }
-    if (!picture_->HangSheet(0)) Check(false, "S-2c: the sheet down");
-  }
-
   // S-3 and S-4: ages planted on one frame's paths, each with a number of its own.
   void AgesAndNumbers() {
     for (const bool reconstructed : {true, false}) {
@@ -466,9 +473,9 @@ class SpatialTest {
         }
         const char* const with = reconstructed ? "with Ray Reconstruction" : "without Ray Reconstruction";
         if (mutant.empty()) {
-          Check(off == 0 && taken >= 1000 && itself <= 40, std::format("S-3: {} kept paths' ages off the rule {} ({} are a neighbour's, {} the pixel's own as its own neighbour)", off, with, taken, itself));
+          Check(EnoughOf(taken, 1000) && off == 0 && itself <= 40, std::format("S-3: {} kept paths' ages off the rule {} ({} are a neighbour's, {} the pixel's own as its own neighbour)", off, with, taken, itself));
         } else if (reconstructed) {
-          Check(off >= 1000, std::format("S-3 control: a neighbour's path that keeps its age, {} off", off));
+          Check(EnoughOf(off, 1000), std::format("S-3 control: a neighbour's path that keeps its age, {} off", off));
         }
         if (!mutant.empty() || !reconstructed) continue;
         const std::vector<uint32_t> ids_after = picture_->SampleIds();

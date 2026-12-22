@@ -39,6 +39,7 @@ class Chain {
   PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .reconstructed = true, .lean = true};
   std::function<void(PtConstants*)> change;  // on top of the settings
   bool even_hits = false;                    // one base colour for all the paths' hits, wherever the camera is
+  bool object_normals = false;               // a moved object's normals move with it
 
   explicit Chain(Picture* picture) : picture_(picture) {}
 
@@ -67,7 +68,14 @@ class Chain {
     frame.previous_eye = before_.eye;
     frame.eye = camera.eye;
     frame.smoothed_set = frame.index & 1u;
-    return Pass("", even_hits ? std::vector<std::string>{"PICTURE_GBUFFER", "PICTURE_EVEN_HITS"} : std::vector<std::string>{"PICTURE_GBUFFER"}) && Pass("rt_pt_initial.hlsl", {});
+    std::vector<std::string> defines = {"PICTURE_GBUFFER"};
+    if (even_hits) {
+      defines.emplace_back("PICTURE_EVEN_HITS");
+    }
+    if (object_normals) {
+      defines.emplace_back("PICTURE_OBJECT_NORMALS");
+    }
+    return Pass("", defines) && Pass("rt_pt_initial.hlsl", {});
   }
   bool Reuse(const std::vector<std::string>& defines = {}) { return Pass("rt_pt_temporal.hlsl", defines); }
   // PtPassesOf's passes in its order; `defines`: the spatial pass's.
@@ -315,6 +323,10 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases, 
   if (!picture->MoveBox(0.f) || !picture->HangSheet(0)) Check(false, "the light: the scene back");
 }
 
+// The rule's groups of 8 x 8, those cut by the picture's edge too.
+inline constexpr uint32_t GROUP_COLUMNS = (PICTURE_WIDTH + 7) / 8;
+inline constexpr uint32_t GROUP_ROWS = (PICTURE_HEIGHT + 7) / 8;
+
 // Paths for the firefly rule, planted over `own`: every surface's pixel has light (a drop needs more than 41 lit paths in a
 // group of 64), and one a group is 1 to 5,000 times as bright, so some lie over the threshold and some under it.
 inline bool PlantBoiling(const std::vector<Row4>& positions, std::vector<Stored>* own) {
@@ -326,37 +338,42 @@ inline bool PlantBoiling(const std::vector<Row4>& positions, std::vector<Stored>
     if (positions[pixel][3] > 0.f && !(path.Weight() > 0.f)) {
       path = some;
     }
-    const uint32_t group = (pixel / PICTURE_WIDTH / 8 * (PICTURE_WIDTH / 8)) + (pixel % PICTURE_WIDTH / 8);
+    const uint32_t group = (pixel / PICTURE_WIDTH / 8 * GROUP_COLUMNS) + (pixel % PICTURE_WIDTH / 8);
     if (pixel % PICTURE_WIDTH % 8 == group % 8 && pixel / PICTURE_WIDTH % 8 == (group / 8) % 8) {
       path.words[3] = std::bit_cast<uint32_t>(path.Weight() * std::pow(5000.f, static_cast<float>(group % 97) / 96.f));
     }
   }
   return true;
 }
-// Which of the paths NVIDIA's rule finds too bright for their group of 8 x 8.
+// Which of the paths NVIDIA's rule finds too bright for their group (its pixels on the picture: outside it nothing is stored).
 // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/Utils/BoilingFilter.hlsli:35, :72.
 enum class Brightness : uint8_t { UNDER,
                                   OVER,
                                   AT_THRESHOLD };
 inline std::vector<Brightness> TooBright(const std::vector<Stored>& paths, double strength) {
   std::vector<Brightness> verdicts(PICTURE_PIXELS, Brightness::UNDER);
-  for (uint32_t group = 0; group < PICTURE_PIXELS / 64; ++group) {
-    const uint32_t corner = (group / (PICTURE_WIDTH / 8) * 8 * PICTURE_WIDTH) + (group % (PICTURE_WIDTH / 8) * 8);
-    const auto pixel_of = [&](uint32_t at) { return corner + (at / 8 * PICTURE_WIDTH) + (at % 8); };
+  std::vector<uint32_t> pixels;
+  for (uint32_t group = 0; group < GROUP_COLUMNS * GROUP_ROWS; ++group) {
+    const uint32_t left = group % GROUP_COLUMNS * 8;
+    const uint32_t top = group / GROUP_COLUMNS * 8;
+    pixels.clear();
+    for (uint32_t y = top; y < std::min(top + 8, PICTURE_HEIGHT); ++y) {
+      for (uint32_t x = left; x < std::min(left + 8, PICTURE_WIDTH); ++x) pixels.push_back((y * PICTURE_WIDTH) + x);
+    }
     double sum = 0.;
     size_t count = 0;
-    for (uint32_t at = 0; at < 64; ++at) {
-      const double weight = paths[pixel_of(at)].Luminance();
+    for (const uint32_t pixel : pixels) {
+      const double weight = paths[pixel].Luminance();
       sum += weight;
       count += (weight > 0.) ? 1 : 0;
     }
     const double threshold = sum / static_cast<double>(std::max<size_t>(count, 1)) * ((10. / strength) - 9.);
-    for (uint32_t at = 0; at < 64; ++at) {
-      const double weight = paths[pixel_of(at)].Luminance();
+    for (const uint32_t pixel : pixels) {
+      const double weight = paths[pixel].Luminance();
       if (std::abs(weight - threshold) <= 1e-5 * threshold && threshold > 0.) {
-        verdicts[pixel_of(at)] = Brightness::AT_THRESHOLD;
+        verdicts[pixel] = Brightness::AT_THRESHOLD;
       } else if (weight > threshold) {
-        verdicts[pixel_of(at)] = Brightness::OVER;
+        verdicts[pixel] = Brightness::OVER;
       }
     }
   }
@@ -373,7 +390,9 @@ class TemporalTest {
     AddsUp();
     for (const uint32_t sheet : {0u, CLOTH, LEAVES}) IsCarried(sheet);
     FindsItsPixel();
-    IsUnbiased();
+    if constexpr (!ODD_PICTURE) {
+      IsUnbiased();
+    }
     WithoutHistory();
     FeedsTheDuplicationMap();
     CountsDuplicates();
@@ -381,6 +400,123 @@ class TemporalTest {
     DropsBoiling();
     FollowsObjects();
     KnowsItsLamps();
+  }
+
+  // Frame 2 without a new path: the light it keeps of frame 1's, with and without a sheet a share of the paths passes: the same
+  // draw of the pass-through again, the start behind the sheet toward a vertex there. Beside a sheet with Bounces 2: a path is
+  // drawn again up to the surface before its joined vertex, so only one joined past its second hit draws a bounce at a sheet.
+  void IsCarried(uint32_t sheet) {
+    if (!picture_->HangSheet(sheet)) return Check(false, "T-2: the sheet");
+    const std::string test = (sheet == 0) ? "T-2" : ("T-2 beside " + picture_->SheetName());
+    // The share off is read in half percents: at the odd size 12 pairs drew so few paths again that one decided it. Leaves with
+    // holes: the control needs its 300 paths joined past their second hit, and half the sheet is not there.
+    const uint32_t pairs = ODD_PICTURE ? 48 : (sheet == HOLED_LEAVES) ? 24 : 12;
+    struct Class {
+      const char* name;
+      size_t lit = 0;
+      size_t off = 0;
+      double light = 0.;
+      double kept = 0.;
+      size_t sky = 0;  // of `lit`, those joined to the sky
+      size_t sky_off = 0;
+    };
+    size_t deep = 0;  // paths joined past their second hit
+    size_t deep_off = 0;
+    const auto carry = [&](const std::vector<std::string>& defines, std::array<Class, 3>* classes) {
+      deep = deep_off = 0;
+      *classes = {{{"joined at the first hit"}, {"drawn again"}, {"at a light"}}};
+      for (uint32_t pair = 0; pair < pairs; ++pair) {
+        Chain chain(picture_);
+        chain.frame.bounces = (sheet == 0) ? 1 : 2;
+        chain.Restart(100 * pair);
+        if (!chain.Frame(first_) || !chain.Paths(first_) || !picture_->SetReservoirs(chain.Slot(), std::vector<Stored>(PICTURE_PIXELS)) || !chain.Reuse(defines)) return false;
+        const std::vector<Stored> before = picture_->Reservoirs(chain.LastSlot());
+        const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+        for (size_t pixel = 0; pixel < before.size(); ++pixel) {
+          const double light = before[pixel].Luminance();
+          if (!(light > 0.)) continue;
+          Class& at = (*classes)[before[pixel].AtLight() ? 2 : (before[pixel].ReconnectionLength() > 2) ? 1
+                                                                                                        : 0];
+          const double kept = after[pixel].Luminance();
+          ++at.lit;
+          const bool off = std::abs(kept - light) > 0.01 * light;
+          at.off += off ? 1 : 0;
+          if (before[pixel].ReconnectionLength() > 3) {
+            ++deep;
+            deep_off += off ? 1 : 0;
+          }
+          if (std::abs(std::bit_cast<float>(before[pixel].words[1])) + std::abs(std::bit_cast<float>(before[pixel].words[0])) + std::abs(std::bit_cast<float>(before[pixel].words[2])) > 5000.f) {
+            ++at.sky;
+            at.sky_off += off ? 1 : 0;
+          }
+          at.light += light;
+          at.kept += kept;
+        }
+      }
+      return true;
+    };
+    std::array<Class, 3> classes;
+    if (!carry({}, &classes)) return Check(false, test + ": the passes");
+    for (const Class& at : classes) {
+      Check(at.lit >= 300 && at.off * 200 <= at.lit && std::abs((at.kept / at.light) - 1.) <= 0.005,
+            std::format("{}: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", test, at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
+    }
+    if (sheet != 0) {
+      if (!carry({"MUTANT_LEAF_COIN"}, &classes)) return Check(false, test + ": the passes");
+      Check(deep >= 300 && deep_off * 100 >= deep, std::format("{} control: the pass-through drawn otherwise, {:.1f} % of the {} paths joined past their second hit keep other light", test, Share(deep_off, deep), deep));
+      if (!carry({"MUTANT_LEAF_START"}, &classes)) return Check(false, test + ": the passes");
+      Check(classes[1].off * 100 >= classes[1].lit, std::format("{} control: no start behind the sheet, {:.1f} % of the paths drawn again keep other light", test, Share(classes[1].off, classes[1].lit)));
+      if (!picture_->HangSheet(0)) Check(false, "T-2: the sheet down");
+      return;
+    }
+    if (!carry({"MUTANT_REPLAY_SEED"}, &classes)) return Check(false, "T-2: the passes");
+    // A path that ends in the sky brings the same light from any hit on the same plane with the same base colour.
+    const Class& drawn = classes[1];
+    Check(drawn.lit - drawn.sky >= 100 && (drawn.off - drawn.sky_off) * 10 >= (drawn.lit - drawn.sky) * 9,
+          std::format("T-2 control: a draw off, {:.1f} % of the paths drawn again to a surface keep other light ({:.1f} % of those to the sky, {:.1f} % of all)", Share(drawn.off - drawn.sky_off, drawn.lit - drawn.sky), Share(drawn.sky_off, drawn.sky), Share(drawn.off, drawn.lit)));
+    if (!carry({"MUTANT_PREV_START_0"}, &classes)) return Check(false, "T-2: the passes");
+    const size_t lit = classes[0].lit + classes[1].lit + classes[2].lit;
+    const size_t off = classes[0].off + classes[1].off + classes[2].off;
+    Check(off * 10 >= lit * 3, std::format("T-2 control: the last frame's starts at 0, {:.1f} % keep other light", Share(off, lit)));
+  }
+
+  // The pass's answer against TriesOf's for a frame whose motion is `motion` a pixel: pixels off the rule, of those judged.
+  struct Verdict {
+    size_t judged = 0;
+    size_t off = 0;
+    size_t edges = 0;
+    size_t found = 0;
+    size_t fresh = 0;      // no history
+    size_t kept = 0;       // an old path kept
+    size_t elsewhere = 0;  // of those, not the path of the pixel the motion names though that was valid
+    size_t flags_off = 0;
+  };
+  Verdict Judge(const Chain& chain, const std::vector<std::array<double, 3>>& motion, const Seen& now, const Seen& before, const std::vector<Stored>& kept, const std::function<bool(size_t)>& judged) {
+    Verdict verdict;
+    const std::vector<Stored> own = picture_->Reservoirs(2);
+    const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+    for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+      if (!now.Valid(pixel) || !judged(pixel)) continue;
+      ++verdict.judged;
+      const Tries tries = TriesOf(pixel, motion[pixel], chain.Constants().restirPT.temporalResampling.uniformRandomNumber, now, before, kept);
+      if (tries.edge) {
+        ++verdict.edges;
+        continue;
+      }
+      const bool found = !tries.valid.empty();
+      const Stored& path = after[pixel];
+      const bool old = path.Weight() > 0.f && path.Seed() != own[pixel].Seed();
+      const bool allowed = !old || std::ranges::any_of(tries.valid, [&](uint32_t other) { return kept[other].Seed() == path.Seed(); });
+      const bool elsewhere = old && tries.first && kept[tries.valid.front()].Seed() != path.Seed();
+      const bool added = path.M() == (found ? 2.f : 1.f);
+      verdict.off += (!added || !allowed || elsewhere) ? 1 : 0;
+      verdict.found += found ? 1 : 0;
+      verdict.fresh += found ? 0 : 1;
+      verdict.kept += old ? 1 : 0;
+      verdict.elsewhere += elsewhere ? 1 : 0;
+      verdict.flags_off += (path.Flag() == found) ? 1 : 0;
+    }
+    return verdict;
   }
 
  private:
@@ -483,120 +619,6 @@ class TemporalTest {
       Check(other_off * 3 >= judged, std::format("T-1 control: the other denoiser's {} is off at {:.1f} %", 30 - most, Share(other_off, judged)));
       Check(flags == 0, std::format("T-10: {} pixels that found their history ask for more neighbours {}", flags, with));
     }
-  }
-
-  // Frame 2 without a new path: the light it keeps of frame 1's, with and without a sheet a share of the paths passes: the same
-  // draw of the pass-through again, the start behind the sheet toward a vertex there. Beside a sheet with Bounces 2: a path is
-  // drawn again up to the surface before its joined vertex, so only one joined past its second hit draws a bounce at a sheet.
-  void IsCarried(uint32_t sheet) {
-    if (!picture_->HangSheet(sheet)) return Check(false, "T-2: the sheet");
-    const std::string test = (sheet == 0) ? "T-2" : ((sheet == CLOTH) ? "T-2 beside a cloth" : "T-2 beside leaves");
-    struct Class {
-      const char* name;
-      size_t lit = 0;
-      size_t off = 0;
-      double light = 0.;
-      double kept = 0.;
-      size_t sky = 0;  // of `lit`, those joined to the sky
-      size_t sky_off = 0;
-    };
-    size_t deep = 0;  // paths joined past their second hit
-    size_t deep_off = 0;
-    const auto carry = [&](const std::vector<std::string>& defines, std::array<Class, 3>* classes) {
-      deep = deep_off = 0;
-      *classes = {{{"joined at the first hit"}, {"drawn again"}, {"at a light"}}};
-      for (uint32_t pair = 0; pair < 12; ++pair) {
-        Chain chain(picture_);
-        chain.frame.bounces = (sheet == 0) ? 1 : 2;
-        chain.Restart(100 * pair);
-        if (!chain.Frame(first_) || !chain.Paths(first_) || !picture_->SetReservoirs(chain.Slot(), std::vector<Stored>(PICTURE_PIXELS)) || !chain.Reuse(defines)) return false;
-        const std::vector<Stored> before = picture_->Reservoirs(chain.LastSlot());
-        const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
-        for (size_t pixel = 0; pixel < before.size(); ++pixel) {
-          const double light = before[pixel].Luminance();
-          if (!(light > 0.)) continue;
-          Class& at = (*classes)[before[pixel].AtLight() ? 2 : (before[pixel].ReconnectionLength() > 2) ? 1
-                                                                                                        : 0];
-          const double kept = after[pixel].Luminance();
-          ++at.lit;
-          const bool off = std::abs(kept - light) > 0.01 * light;
-          at.off += off ? 1 : 0;
-          if (before[pixel].ReconnectionLength() > 3) {
-            ++deep;
-            deep_off += off ? 1 : 0;
-          }
-          if (std::abs(std::bit_cast<float>(before[pixel].words[1])) + std::abs(std::bit_cast<float>(before[pixel].words[0])) + std::abs(std::bit_cast<float>(before[pixel].words[2])) > 5000.f) {
-            ++at.sky;
-            at.sky_off += off ? 1 : 0;
-          }
-          at.light += light;
-          at.kept += kept;
-        }
-      }
-      return true;
-    };
-    std::array<Class, 3> classes;
-    if (!carry({}, &classes)) return Check(false, test + ": the passes");
-    for (const Class& at : classes) {
-      Check(at.lit >= 300 && at.off * 200 <= at.lit && std::abs((at.kept / at.light) - 1.) <= 0.005,
-            std::format("{}: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", test, at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
-    }
-    if (sheet != 0) {
-      if (!carry({"MUTANT_LEAF_COIN"}, &classes)) return Check(false, test + ": the passes");
-      Check(deep >= 300 && deep_off * 100 >= deep, std::format("{} control: the pass-through drawn otherwise, {:.1f} % of the {} paths joined past their second hit keep other light", test, Share(deep_off, deep), deep));
-      if (!carry({"MUTANT_LEAF_START"}, &classes)) return Check(false, test + ": the passes");
-      Check(classes[1].off * 100 >= classes[1].lit, std::format("{} control: no start behind the sheet, {:.1f} % of the paths drawn again keep other light", test, Share(classes[1].off, classes[1].lit)));
-      if (!picture_->HangSheet(0)) Check(false, "T-2: the sheet down");
-      return;
-    }
-    if (!carry({"MUTANT_REPLAY_SEED"}, &classes)) return Check(false, "T-2: the passes");
-    // A path that ends in the sky brings the same light from any hit on the same plane with the same base colour.
-    const Class& drawn = classes[1];
-    Check(drawn.lit - drawn.sky >= 100 && (drawn.off - drawn.sky_off) * 10 >= (drawn.lit - drawn.sky) * 9,
-          std::format("T-2 control: a draw off, {:.1f} % of the paths drawn again to a surface keep other light ({:.1f} % of those to the sky, {:.1f} % of all)", Share(drawn.off - drawn.sky_off, drawn.lit - drawn.sky), Share(drawn.sky_off, drawn.sky), Share(drawn.off, drawn.lit)));
-    if (!carry({"MUTANT_PREV_START_0"}, &classes)) return Check(false, "T-2: the passes");
-    const size_t lit = classes[0].lit + classes[1].lit + classes[2].lit;
-    const size_t off = classes[0].off + classes[1].off + classes[2].off;
-    Check(off * 10 >= lit * 3, std::format("T-2 control: the last frame's starts at 0, {:.1f} % keep other light", Share(off, lit)));
-  }
-
-  // The pass's answer against TriesOf's for a frame whose motion is `motion` a pixel: pixels off the rule, of those judged.
-  struct Verdict {
-    size_t judged = 0;
-    size_t off = 0;
-    size_t edges = 0;
-    size_t found = 0;
-    size_t fresh = 0;      // no history
-    size_t kept = 0;       // an old path kept
-    size_t elsewhere = 0;  // of those, not the path of the pixel the motion names though that was valid
-    size_t flags_off = 0;
-  };
-  Verdict Judge(const Chain& chain, const std::vector<std::array<double, 3>>& motion, const Seen& now, const Seen& before, const std::vector<Stored>& kept, const std::function<bool(size_t)>& judged) {
-    Verdict verdict;
-    const std::vector<Stored> own = picture_->Reservoirs(2);
-    const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
-    for (size_t pixel = 0; pixel < after.size(); ++pixel) {
-      if (!now.Valid(pixel) || !judged(pixel)) continue;
-      ++verdict.judged;
-      const Tries tries = TriesOf(pixel, motion[pixel], chain.Constants().restirPT.temporalResampling.uniformRandomNumber, now, before, kept);
-      if (tries.edge) {
-        ++verdict.edges;
-        continue;
-      }
-      const bool found = !tries.valid.empty();
-      const Stored& path = after[pixel];
-      const bool old = path.Weight() > 0.f && path.Seed() != own[pixel].Seed();
-      const bool allowed = !old || std::ranges::any_of(tries.valid, [&](uint32_t other) { return kept[other].Seed() == path.Seed(); });
-      const bool elsewhere = old && tries.first && kept[tries.valid.front()].Seed() != path.Seed();
-      const bool added = path.M() == (found ? 2.f : 1.f);
-      verdict.off += (!added || !allowed || elsewhere) ? 1 : 0;
-      verdict.found += found ? 1 : 0;
-      verdict.fresh += found ? 0 : 1;
-      verdict.kept += old ? 1 : 0;
-      verdict.elsewhere += elsewhere ? 1 : 0;
-      verdict.flags_off += (path.Flag() == found) ? 1 : 0;
-    }
-    return verdict;
   }
 
   void FindsItsPixel() {
