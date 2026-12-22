@@ -395,8 +395,9 @@ static const uint DI_HISTORY_FRAMES = 4u;
 // and the same ray (R-2379 D-6). Where every torch was blocked, the temporal pass alone has 1 - (4 / 5)^(n + 1) of the light
 // back after n frames (tw_rt_di 4, 19).
 // The history's two tests are Remix's too (tw_rt_di 23): the depth within 1 % over the cosine between the view and the
-// surface's own plane (the depth's normal, not `surface.normal`, the game's shading normal), 100 % at most, the shading
-// normals within 0.8. The depth is the one along the view, Remix's the hit distance: both grow alike along a tilted plane.
+// surface's own plane, 100 % at most, and the shading normals within 0.8. [OURS: the plane from the depth, not from
+// `surface.normal` (the game's shading normal): the G-buffer holds no triangle normal, Remix's; the depth along the view
+// (RAB_GetSurfaceLinearDepth, the motion's unit), Remix's the hit distance: both grow alike along a tilted plane]
 // src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_temporal_reuse.comp.slang:90 (the cosine), :109-110.
 // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:53 GetDefaultReSTIRDITemporalResamplingParams (permutation on,
 // at every pixel as RTXPT's Rtxpt\RTXDI\TemporalResampling.hlsl:46-51, whose test for thin, detailed surfaces is commented
