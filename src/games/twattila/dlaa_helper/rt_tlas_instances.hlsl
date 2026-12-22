@@ -4,9 +4,9 @@
  */
 
 // The TLAS's instance descs from this frame's eye (dlaa_helper/rt_d3d12.hpp, right before the TLAS's build): each one copied, its
-// translation less the camera's place, one float32 subtraction [NV: NRD-Sample's camera-relative instances, GetRelative].
-// [OURS: on the GPU. NVIDIA's sample fills its descs on the CPU; most of ours are written on the GPU (rt_place.cs_6_5.hlsl), the CPU
-// never has their rows.]
+// translation less the camera's place, one float32 subtraction [NV: NRD-Sample's camera-relative instances, GetRelative
+// (NRDSample.cpp), there on the CPU]. On the GPU [NV: descs written by a compute shader, dx12_forest_ray_tracing and dxvk-remix's
+// point_instancer_culling]: most of ours are written there (rt_place.cs_6_5.hlsl), the CPU never has their rows.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_tlas_instances.h -Vn RT_TLAS_INSTANCES.
 
 // D3D12_RAYTRACING_INSTANCE_DESC, as bits.
