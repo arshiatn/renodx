@@ -1200,8 +1200,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     ReShadeLogMessage(nullptr, 0, (++scene_losses == 1)
                                       ? "[TW ray tracing] Started again on a new device, with GPU Micromap Baking and the Experimental Swaying "
-                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering and SHaRC Radiance Cache paused until the game "
-                                        "restarts."
+                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache and ReSTIR PT paused until "
+                                        "the game restarts."
                                       : "[TW ray tracing] Off until the game restarts (a second GPU reset).");
   };
   // An idle release destroys its device on a thread of its own, off the request loop: ray tracing's scene (its device and
@@ -1879,6 +1879,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
     if (settled) known.fetch_or(1u << feature, std::memory_order_release);
   };
+  // Whether Ray Reconstruction was refused, for the addon. DLSS's render sizes go first: the addon's next frame takes them
+  // (anti_aliasing.hpp NgxSizesFeature), and a frame that has to ask for them has no upscaler.
+  const auto answer_reconstruction_refused = [&](bool refused) {
+    if (version < 25) return;
+    if (refused && version >= 36
+        && ((std::atomic_ref(shared->render_sizes_known).load() & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) == 0
+            || shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height)) {
+      const auto sizes = backend.RenderSizes(device, shared->output_width, shared->output_height);
+      answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, shared->output_width, shared->output_height, sizes,
+                          SUCCEEDED(device->GetDeviceRemovedReason()));
+    }
+    shared->rr_refused = (refused ? 1u : 0u);
+  };
   // RENODX_TW_TEST_WARM_DELAY_MS=<ms> (a test switch, tw_helper_lifetime P4, tw_battle_start): a cold driver's long
   // warm-ahead on demand (the game's requests skipped meanwhile, READY_WARMING); unset (players): none.
   const auto test_warm_delay = [&] {
@@ -2494,7 +2507,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       evaluated = reconstruction->Evaluate(reconstruct);
       set_status(reconstruction->Status().c_str());
-      if (version >= 25) shared->rr_refused = (reconstruction->Refuses(reconstruction_key()) ? 1u : 0u);
+      answer_reconstruction_refused(reconstruction->Refuses(reconstruction_key()));
     } else if (fence) {
       reconstruction->ReleaseFeature();
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
@@ -2520,7 +2533,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
       // Asked for Ray Reconstruction that did not start or was refused this size, preset or evaluation: DLSS instead, and
       // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
-      if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
+      answer_reconstruction_refused(shared->ray_reconstruction != 0);
       std::string refusal;
       if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
       context4->Wait(fence.Get(), shared->value);
