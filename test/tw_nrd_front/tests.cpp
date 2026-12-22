@@ -296,7 +296,7 @@ int main(int argc, char** argv) {
       // space 1 (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX). This test's follows the shader and would not notice.
       if (path.find(L"rt_nrd_finish_sh") != std::wstring::npos
           && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
-        std::printf("%s is not where NRD's root signature has it\n", bind.Name);
+        std::printf("FAIL SH_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
         return out;
       }
       ranges.push_back({.RangeType = type, .NumDescriptors = 1, .BaseShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space,

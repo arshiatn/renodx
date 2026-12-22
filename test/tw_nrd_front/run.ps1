@@ -56,7 +56,7 @@ $mutants = @(
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
   @('SH_FINISH.scale1', 'NRD_SG_ResolveDiffuse(sg, normal, normal, 1.f)', 'NRD_SG_ExtractColor(sg)', 'rt_nrd_finish_sh.hlsl'),
-  @('SH_FINISH.scale1', 'register(b0, space1)', 'register(b0)', 'rt_nrd_finish_sh.hlsl'),
+  @('SH_FINISH.layout', 'register(b0, space1)', 'register(b0)', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale1', 'sum.sh1 = sh1[id.xy].xyz;', 'sum.sh1 = -sh1[id.xy].xyz;', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale2', 'sum.sh1 += sh1[texel].xyz * weight;', 'sum.sh1 += sh1[texel].xyz;', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale2', '(float2(id.xy) - float(scale / 2u)) / float(scale)', 'float2(id.xy) / float(scale)', 'rt_nrd_finish_sh.hlsl'),
