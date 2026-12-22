@@ -33,7 +33,8 @@
 //    set is taken; e. 16 new meshes a frame at most; f. never a set without its corners; g. other indices written meanwhile: the
 //    set of those; h. a dynamic index buffer: no draw for corners; i. nothing left out: 200 frames as before (a digest);
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
-//    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns.
+//    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
+//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp for each.
 // tests.exe [left_out: part 10 alone] [control: its difference must be found]; small [letters: those cases must fail]; or cpu (R-2372:
 // the left-out draws' CPU time, a number; and draws that all fit)
@@ -1048,6 +1049,51 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
               && table[1][first] == std::format("{:.3f}", asked) && table[1][first + 1] == table[1][first] && table[1].back() == "1" && table[8].back() == "0";
     expect('m', small_at == 5 && after == 5 && states && lines && columns,
            std::format("small from frame {} on, told {}; the draws without a set right {}, the report's lines {}, the profile's columns {}", small_at, after, states, lines, columns));
+  }
+
+  // n, o. Log Details off after one counted frame, two frames later on again: that frame's profile row holds nothing (none of its
+  // draws was counted), and the report's mean is over the two counted frames, not the five.
+  {
+    fresh();
+    runtime.new_static_time = 0;  // a report now: the next one's counts begin here
+    present();
+    draw(SOLDIERS_AT, soldiers[1], 2);
+    settings.debug_log = false;
+    present();
+    for (int frame = 0; frame < 2; ++frame) {
+      draw(SOLDIERS_AT, soldiers[1], 2);
+      present();
+    }
+    settings.debug_log = true;
+    core::StartProfile();
+    const auto profile_path = runtime.profile.path;
+    draw(SOLDIERS_AT, soldiers[1], 2);
+    present();
+    draw(SOLDIERS_AT, soldiers[1], 2);
+    const SceneSum counted = runtime.scene.asked[SCENE_SOLDIERS];
+    const uint32_t frames = runtime.costs.frames + 1;
+    runtime.new_static_time = 0;
+    runtime.profile.end_time = 0;
+    log_lines.clear();
+    present();
+    std::ifstream file(profile_path);
+    std::vector<std::string> asked;
+    size_t column = 0;
+    for (std::string line; std::getline(file, line);) {
+      std::vector<std::string> cells;
+      for (const auto cell : std::views::split(line, ',')) cells.emplace_back(cell.begin(), cell.end());
+      if (asked.empty()) {
+        column = static_cast<size_t>(std::ranges::find(cells, "asked_mtriangles") - cells.begin());
+      }
+      asked.push_back(column < cells.size() ? cells[column] : std::string("no column"));
+    }
+    const std::string triangles = std::format("{:.3f}", static_cast<double>(counted.triangles) / 1.0e6);
+    expect('n', asked.size() == 3 && asked[1] == "0.000" && asked[2] == triangles && triangles != "0.000",
+           std::format("the profile's rows after counting came on again: {} M triangles asked, then {}; {} drawn a frame", asked.size() > 1 ? asked[1] : "none",
+                       asked.size() > 2 ? asked[2] : "none", triangles));
+    const std::string mean = std::format("the scene a frame: soldiers {} M triangles asked, {} M in ({} draws, ", triangles, triangles, counted.draws);
+    const bool told = std::ranges::any_of(log_lines, [&](const std::string& line) { return line.find(mean) != std::string::npos; });
+    expect('o', told && frames == 5, std::format("the report's mean over the counted frames of {}: \"{}...\" {}", frames, mean, told ? "told" : "not told"));
   }
 #endif
 

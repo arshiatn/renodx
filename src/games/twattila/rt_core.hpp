@@ -972,7 +972,8 @@ struct Costs {
   uint64_t dynamic_vertices = 0;
   uint64_t left_out = 0;  // their share full; texels as they would have been captured (three a triangle without a set)
   uint64_t no_room = 0;   // the frame's captures or vertex texture full
-  SceneCounts scene;    // Runtime::scene of its frames
+  SceneCounts scene;    // Runtime::scene of its counted frames
+  uint32_t scene_frames = 0;  // how many those are: Log Details may come on between two reports
   SceneCounts fullest;  // and of the one that asked for the most triangles
   uint64_t fullest_triangles = 0;
   uint64_t compact_draws = 0;
@@ -5644,6 +5645,9 @@ inline void Update(const Settings& settings) {
   if (runtime.timed) {
     const auto& scene = runtime.scene;
     costs.scene.Add(scene);
+    if (internal::Enabled()) {
+      ++costs.scene_frames;
+    }
     uint64_t asked_triangles = 0;
     for (const auto& asked : scene.asked) asked_triangles += asked.triangles;
     if (asked_triangles > costs.fullest_triangles) {
@@ -5908,8 +5912,10 @@ inline void Update(const Settings& settings) {
         renodx::utils::log::i("[Total War] Ray tracing: the scene ", which, ": ", kinds, ". Missing: ", missing.empty() ? std::string("nothing") : missing,
                               ". The missing by their mesh: ", states, ".");
       };
-      log_scene("a frame", costs.scene, costs.frames);
-      log_scene("in the fullest frame", costs.fullest, 1.0);
+      if (costs.scene_frames != 0) {
+        log_scene("a frame", costs.scene, costs.scene_frames);
+        log_scene("in the fullest frame", costs.fullest, 1.0);
+      }
       std::vector<uint64_t> waits;
       for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
         if (mesh.small_after) waits.push_back(*mesh.small_after);
@@ -5974,9 +5980,7 @@ inline void Update(const Settings& settings) {
   runtime.tree_corners = 0;
   runtime.set_builds = 0;
   runtime.left_out_sets = 0;
-  if (runtime.timed) {
-    runtime.scene = {};
-  }
+  runtime.scene = {};
   runtime.plant_reads = 0;
   runtime.drawn.clear();
   runtime.placements.clear();

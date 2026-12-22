@@ -28,12 +28,14 @@ $Controls = @(
   @{ Name = 'set_after_share_twice'; Cases = 'adk'; Texts = @(
     'if (set_state != SET_NOT_YET || clip_captures || geometry_capture', 'if (dynamic || clip_captures || geometry_capture',
     'runtime.scene.Count(scene_kind, answer, set_state, sum);', 'sum.Add(sum); runtime.scene.Count(scene_kind, answer, set_state, sum);') },
-  # b: the captured vertices moved on by the corners; k: the reason of the last full share.
-  @{ Name = 'advances_last_share'; Cases = 'bk'; Texts = @(
+  # b: the captured vertices moved on by the corners; k: the reason of the last full share; n: a frame's counts kept while not counting.
+  @{ Name = 'advances_last_share'; Cases = 'bkn'; Texts = @(
+    '  runtime.scene = {};', '  if (runtime.timed) runtime.scene = {};',
     'copy_corners(&mesh, runtime.captured_vertices);', 'copy_corners(&mesh, runtime.captured_vertices); runtime.captured_vertices += arguments.index_count;',
     'full_share = static_cast<size_t>(std::ranges::find(full, true) - full.begin());', 'for (size_t share = 0; share < full.size(); ++share) { if (full[share]) full_share = share; }') },
-  # c: the corners copied after the next draw; k: the triangles before the instance count.
-  @{ Name = 'copy_late_one_instance'; Cases = 'ck'; Texts = @(
+  # c: the corners copied after the next draw; k: the triangles before the instance count; o: the mean over every frame.
+  @{ Name = 'copy_late_one_instance'; Cases = 'cko'; Texts = @(
+    'log_scene("a frame", costs.scene, costs.scene_frames);', 'log_scene("a frame", costs.scene, costs.frames);',
     'static bool clip_captures = false;', 'static std::function<void()> late_copy; static bool clip_captures = false;',
     'copy_corners(&mesh, runtime.captured_vertices);', 'late_copy = [native, late = &mesh, first = runtime.captured_vertices, count = arguments.index_count] { const D3D11_BUFFER_DESC desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ}; runtime.objects.device->CreateBuffer(&desc, nullptr, late->corners.ReleaseAndGetAddressOf()); const D3D11_BOX range = {first * 16, 0, 0, (first + count) * 16, 1, 1}; native->CopySubresourceRegion(late->corners.Get(), 0, 0, 0, 0, runtime.objects.captured.Get(), 0, &range); };',
     '  next_vertex += texels + row_texels;', '  if (late_copy) std::exchange(late_copy, nullptr)(); next_vertex += texels + row_texels;',
