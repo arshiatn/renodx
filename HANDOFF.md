@@ -1558,6 +1558,7 @@
 - [x] 12-22 19:5x: R-2397: Reader b: no fault in the C++ side. Where NVIDIA's fast way is missing for good, the standard triangle number stands in instead of our vertex number, which is wrong in 0.2 % of the normals; ours stays only for the first second after a start. Owner: coord.
 - [x] 12-22 19:5x: R-2397: Both readers: no fault. Eight small texts in one round, then one card run and it merges: a missing rule for edges two triangles share (most likely the two failing rows), and a depth limit that is too tight far from the map's middle. Owner: coord.
 - [x] 12-22 19:5x: R-2616: The motion judge for tomorrow evening is final: built and self-tested again, every planted fault caught, a still camera has to give exactly 0 as NVIDIA asks. Owner: coord.
+- [x] 12-22 20:1x: R-1865: NVIDIA's path reuse module (u9n_host_1222, 9e471adf4) is finished and with two reviewers. Two limits missed: a fast pan loses 0.5 % of the bounce light (cause open, next the same pan in NVIDIA's own sample), and with Ray Reconstruction its noise is not below ReSTIR GI's yet (repeat with Path-Traced Ambient on).; R-2738: The fairer rule for the card's queue is in. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
