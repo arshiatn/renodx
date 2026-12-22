@@ -587,6 +587,15 @@ inline constexpr int HAS_ITEMS_DEFAULT = 1;
 // prefetch stub (game_code.hpp FLAG_AHEAD) at its one site.
 inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
 inline constexpr int FLAG_AHEAD_DEFAULT = 1;
+// Load Soldiers Ahead for the next start, a whole number (ProfileInt): the soldier walk's prefetch stub (game_code.hpp
+// SOLDIERS_AHEAD) at its one site. Any number but 0 writes it when the game code row is in and Faster Game CPU Code is
+// on; 0, or no key, leaves the game's bytes, checked. Off until its timing bars have passed.
+inline constexpr wchar_t INI_SOLDIERS_AHEAD[] = L"SoldiersAhead";
+inline constexpr int SOLDIERS_AHEAD_DEFAULT = 0;
+// Faster Soldier Part Copy for the next start, as SoldiersAhead: the part copy's AVX stub (game_code.hpp PART_COPY_AVX)
+// at its one site, only with AVX2 Game Code usable. Off until its timing bars have passed.
+inline constexpr wchar_t INI_PART_COPY[] = L"PartCopyWide";
+inline constexpr int PART_COPY_DEFAULT = 0;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars

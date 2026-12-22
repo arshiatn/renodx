@@ -796,13 +796,161 @@ static_assert([] {
 }(), "the prefetch reads the object of the entry FLAG_AHEAD_ENTRIES further on as the game reads its entry's, and names "
      "the byte of it that the game compares");
 
+// The soldier walk's prefetch stub. The game's threads share the soldiers of a frame out in pieces of one list; the loop
+// over a piece draws one soldier after the other, and each soldier's own data (his object, his record of the last draw,
+// his body, his model's record and its lists) lies elsewhere in memory. The loop knows the next soldiers, so the stub
+// has their lines fetched while the soldiers before them are drawn. Three steps, since each needs what the step before
+// fetched: the third soldier on, his object and his last draw's record; the second on, his body and his model's record;
+// the next one, what that record points to. Prefetching along a chain of pointers in steps is the method of Chen,
+// Ailamaki, Gibbons and Mowry, "Improving Hash Join Performance through Prefetching" (ICDE 2004); the distances are ours
+// (1, 2, 3; 2, 4, 6 was no faster in draw_walk_bench).
+// It writes nothing, and it reads:
+//   the list, only below the end of this piece;
+//   the object pointers and last draw records of the soldiers the list names, as the game does for the same soldiers a
+//   moment later (an entry the list does not name can be null);
+//   an object's two pointers, which only its constructor writes;
+//   the model's record, only for a soldier drawn as a model when he was drawn last (his record's byte 0x11c: 2 seen,
+//   0x40 as a sprite): the game followed that pointer then. A sprite soldier's model data is read by nobody.
+// Everything else is a prefetch, which cannot fault. The model's shared lists of parts are not followed: another thread may
+// be filling them again.
+// The stub changes rdx, rsi, r8 to r11 and the flags beside the site's own registers: all of them are written before they
+// are read behind the site (the generator holds that over the site's held range, the whole loop).
+inline constexpr std::array<uint8_t, 261> SOLDIERS_AHEAD = {
+    /* +0x0 mov rdi, qword ptr [rbx] (this and the next three: the game's) */ 0x48, 0x8b, 0x3b,
+    /* +0x3 mov rax, qword ptr [rbx + 0x8] */ 0x48, 0x8b, 0x43, 0x08,
+    /* +0x7 mov ecx, ebp */ 0x89, 0xe9,
+    /* +0x9 mov rax, qword ptr [rax + 0x8] */ 0x48, 0x8b, 0x40, 0x08,
+    /* +0xd mov r8, qword ptr [rdi + 0x88] */ 0x4c, 0x8b, 0x87, 0x88, 0x00, 0x00, 0x00,
+    /* +0x14 mov r10, qword ptr [rdi + 0x448] */ 0x4c, 0x8b, 0x97, 0x48, 0x04, 0x00, 0x00,
+    /* +0x1b mov r9d, dword ptr [r14 + 0x4] */ 0x45, 0x8b, 0x4e, 0x04,
+    /* +0x1f sub r9d, ecx */ 0x41, 0x29, 0xc9,
+    /* +0x22 cmp r9d, 0x1 */ 0x41, 0x83, 0xf9, 0x01,
+    /* +0x26 jbe +0x100 */ 0x0f, 0x86, 0xd4, 0x00, 0x00, 0x00,
+    /* +0x2c mov edx, dword ptr [rax + 4*rcx + 0x4] */ 0x8b, 0x54, 0x88, 0x04,
+    /* +0x30 lea rsi, [rdx + 8*rdx] */ 0x48, 0x8d, 0x34, 0xd2,
+    /* +0x34 shl rsi, 0x5 */ 0x48, 0xc1, 0xe6, 0x05,
+    /* +0x38 movzx esi, byte ptr [r10 + rsi + 0x11c] */ 0x41, 0x0f, 0xb6, 0xb4, 0x32, 0x1c, 0x01, 0x00, 0x00,
+    /* +0x41 and esi, 0x42 */ 0x83, 0xe6, 0x42,
+    /* +0x44 cmp esi, 0x2 */ 0x83, 0xfe, 0x02,
+    /* +0x47 jne +0x70 */ 0x75, 0x27,
+    /* +0x49 mov rdx, qword ptr [r8 + 8*rdx] */ 0x49, 0x8b, 0x14, 0xd0,
+    /* +0x4d mov rdx, qword ptr [rdx + 0x110] */ 0x48, 0x8b, 0x92, 0x10, 0x01, 0x00, 0x00,
+    /* +0x54 test rdx, rdx */ 0x48, 0x85, 0xd2,
+    /* +0x57 je +0x70 */ 0x74, 0x17,
+    /* +0x59 mov rsi, qword ptr [rdx + 0x10] */ 0x48, 0x8b, 0x72, 0x10,
+    /* +0x5d mov rdx, qword ptr [rdx + 0x18] */ 0x48, 0x8b, 0x52, 0x18,
+    /* +0x61 prefetcht0 byte ptr [rsi] */ 0x0f, 0x18, 0x0e,
+    /* +0x64 prefetcht0 byte ptr [rsi + 0x40] */ 0x0f, 0x18, 0x4e, 0x40,
+    /* +0x68 prefetcht0 byte ptr [rdx + 0xc] */ 0x0f, 0x18, 0x4a, 0x0c,
+    /* +0x6c prefetcht0 byte ptr [rdx + 0x34] */ 0x0f, 0x18, 0x4a, 0x34,
+    /* +0x70 cmp r9d, 0x2 */ 0x41, 0x83, 0xf9, 0x02,
+    /* +0x74 jbe +0x100 */ 0x0f, 0x86, 0x86, 0x00, 0x00, 0x00,
+    /* +0x7a mov edx, dword ptr [rax + 4*rcx + 0x8] */ 0x8b, 0x54, 0x88, 0x08,
+    /* +0x7e lea r11, [rdx + 8*rdx] */ 0x4c, 0x8d, 0x1c, 0xd2,
+    /* +0x82 shl r11, 0x5 */ 0x49, 0xc1, 0xe3, 0x05,
+    /* +0x86 movzx r11d, byte ptr [r10 + r11 + 0x11c] */ 0x47, 0x0f, 0xb6, 0x9c, 0x1a, 0x1c, 0x01, 0x00, 0x00,
+    /* +0x8f mov rdx, qword ptr [r8 + 8*rdx] */ 0x49, 0x8b, 0x14, 0xd0,
+    /* +0x93 mov rsi, qword ptr [rdx + 0x20] */ 0x48, 0x8b, 0x72, 0x20,
+    /* +0x97 prefetcht0 byte ptr [rsi + 0x2f0] */ 0x0f, 0x18, 0x8e, 0xf0, 0x02, 0x00, 0x00,
+    /* +0x9e and r11d, 0x42 */ 0x41, 0x83, 0xe3, 0x42,
+    /* +0xa2 cmp r11d, 0x2 */ 0x41, 0x83, 0xfb, 0x02,
+    /* +0xa6 jne +0xbc */ 0x75, 0x14,
+    /* +0xa8 mov rdx, qword ptr [rdx + 0x110] */ 0x48, 0x8b, 0x92, 0x10, 0x01, 0x00, 0x00,
+    /* +0xaf test rdx, rdx */ 0x48, 0x85, 0xd2,
+    /* +0xb2 je +0xbc */ 0x74, 0x08,
+    /* +0xb4 prefetcht0 byte ptr [rdx + 0x8] */ 0x0f, 0x18, 0x4a, 0x08,
+    /* +0xb8 prefetcht0 byte ptr [rdx + 0x20] */ 0x0f, 0x18, 0x4a, 0x20,
+    /* +0xbc cmp r9d, 0x3 */ 0x41, 0x83, 0xf9, 0x03,
+    /* +0xc0 jbe +0x100 */ 0x76, 0x3e,
+    /* +0xc2 mov edx, dword ptr [rax + 4*rcx + 0xc] */ 0x8b, 0x54, 0x88, 0x0c,
+    /* +0xc6 lea rsi, [rdx + 8*rdx] */ 0x48, 0x8d, 0x34, 0xd2,
+    /* +0xca shl rsi, 0x5 */ 0x48, 0xc1, 0xe6, 0x05,
+    /* +0xce add rsi, r10 */ 0x4c, 0x01, 0xd6,
+    /* +0xd1 prefetcht0 byte ptr [rsi + 0x8] */ 0x0f, 0x18, 0x4e, 0x08,
+    /* +0xd5 prefetcht0 byte ptr [rsi + 0x11c] */ 0x0f, 0x18, 0x8e, 0x1c, 0x01, 0x00, 0x00,
+    /* +0xdc mov rdx, qword ptr [r8 + 8*rdx] */ 0x49, 0x8b, 0x14, 0xd0,
+    /* +0xe0 prefetcht0 byte ptr [rdx + 0x20] */ 0x0f, 0x18, 0x4a, 0x20,
+    /* +0xe4 prefetcht0 byte ptr [rdx + 0xf0] */ 0x0f, 0x18, 0x8a, 0xf0, 0x00, 0x00, 0x00,
+    /* +0xeb prefetcht0 byte ptr [rdx + 0x110] */ 0x0f, 0x18, 0x8a, 0x10, 0x01, 0x00, 0x00,
+    /* +0xf2 prefetcht0 byte ptr [rdx + 0x138] */ 0x0f, 0x18, 0x8a, 0x38, 0x01, 0x00, 0x00,
+    /* +0xf9 prefetcht0 byte ptr [rdx + 0x2a8] */ 0x0f, 0x18, 0x8a, 0xa8, 0x02, 0x00, 0x00,
+    /* +0x100 jmp (the game after the site) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<StubExit, 1> SOLDIERS_AHEAD_EXITS = {{
+    {.rel32_offset = SOLDIERS_AHEAD.size() - 4,
+     .target = SITES[LABEL_SOLDIERS_AHEAD_A5AA70].address + SITES[LABEL_SOLDIERS_AHEAD_A5AA70].length},
+}};
+static_assert(SOLDIERS_AHEAD[SOLDIERS_AHEAD_EXITS[0].rel32_offset - 1] == 0xe9
+              && std::ranges::equal(std::span(SOLDIERS_AHEAD).first(SITES[LABEL_SOLDIERS_AHEAD_A5AA70].length),
+                                    std::span(SITES[LABEL_SOLDIERS_AHEAD_A5AA70].window)
+                                        .subspan(SITE_MARGIN, SITES[LABEL_SOLDIERS_AHEAD_A5AA70].length)),
+              "the soldier walk's stub starts with its site's own instructions and ends with its jump back");
+
+// The part copy's stub (AVX). Every soldier part and every other rigid node goes through one function, which first copies
+// a record of 0x125 bytes, its caller's or the game's one default record, onto its own stack in about 35 small loads and
+// stores, and keeps five addresses inside the source. The stub copies the same bytes in ten 32-byte steps, keeps the
+// same five addresses and goes on behind the game's copy: fewer stores wait in the processor's store queue.
+// The order of the ten matters: the 16-byte reads the game does later at 0xb8, 0xc4 and 0x108 of the copy each lie inside
+// one store. The record has three gaps the game does not copy (0x55 to 0x57, 0xb4 to 0xb7, 0xdc to 0xdf); the stub
+// copies them too, and nobody reads them. The source and the copy never overlap.
+// The game's copy no longer runs, so another party's patch inside it would be stepped over: the site's held range is the
+// whole copy, and where it has changed by the game's start the site gets the game's bytes back (Stub::put_back).
+inline constexpr std::array<uint8_t, 244> PART_COPY_AVX = {
+    /* +0x0 vmovups ymm0, ymmword ptr [r15] */ 0xc4, 0xc1, 0x7c, 0x10, 0x07,
+    /* +0x5 vmovups ymmword ptr [rsp + 0x2a0], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0xa0, 0x02, 0x00, 0x00,
+    /* +0xe vmovups ymm0, ymmword ptr [r15 + 0x20] */ 0xc4, 0xc1, 0x7c, 0x10, 0x47, 0x20,
+    /* +0x14 vmovups ymmword ptr [rsp + 0x2c0], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0xc0, 0x02, 0x00, 0x00,
+    /* +0x1d vmovups ymm0, ymmword ptr [r15 + 0x40] */ 0xc4, 0xc1, 0x7c, 0x10, 0x47, 0x40,
+    /* +0x23 vmovups ymmword ptr [rsp + 0x2e0], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0xe0, 0x02, 0x00, 0x00,
+    /* +0x2c vmovups ymm0, ymmword ptr [r15 + 0x60] */ 0xc4, 0xc1, 0x7c, 0x10, 0x47, 0x60,
+    /* +0x32 vmovups ymmword ptr [rsp + 0x300], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0x00, 0x03, 0x00, 0x00,
+    /* +0x3b vmovups ymm0, ymmword ptr [r15 + 0x80] */ 0xc4, 0xc1, 0x7c, 0x10, 0x87, 0x80, 0x00, 0x00, 0x00,
+    /* +0x44 vmovups ymmword ptr [rsp + 0x320], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0x20, 0x03, 0x00, 0x00,
+    /* +0x4d vmovups ymm0, ymmword ptr [r15 + 0xa0] */ 0xc4, 0xc1, 0x7c, 0x10, 0x87, 0xa0, 0x00, 0x00, 0x00,
+    /* +0x56 vmovups ymmword ptr [rsp + 0x340], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0x40, 0x03, 0x00, 0x00,
+    /* +0x5f vmovups ymm0, ymmword ptr [r15 + 0xb8] */ 0xc4, 0xc1, 0x7c, 0x10, 0x87, 0xb8, 0x00, 0x00, 0x00,
+    /* +0x68 vmovups ymmword ptr [rsp + 0x358], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0x58, 0x03, 0x00, 0x00,
+    /* +0x71 vmovups ymm0, ymmword ptr [r15 + 0xd4] */ 0xc4, 0xc1, 0x7c, 0x10, 0x87, 0xd4, 0x00, 0x00, 0x00,
+    /* +0x7a vmovups ymmword ptr [rsp + 0x374], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0x74, 0x03, 0x00, 0x00,
+    /* +0x83 vmovups ymm0, ymmword ptr [r15 + 0xf0] */ 0xc4, 0xc1, 0x7c, 0x10, 0x87, 0xf0, 0x00, 0x00, 0x00,
+    /* +0x8c vmovups ymmword ptr [rsp + 0x390], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0x90, 0x03, 0x00, 0x00,
+    /* +0x95 vmovups ymm0, ymmword ptr [r15 + 0x105] */ 0xc4, 0xc1, 0x7c, 0x10, 0x87, 0x05, 0x01, 0x00, 0x00,
+    /* +0x9e vmovups ymmword ptr [rsp + 0x3a5], ymm0 */ 0xc5, 0xfc, 0x11, 0x84, 0x24, 0xa5, 0x03, 0x00, 0x00,
+    /* +0xa7 lea rax, [r15 + 0x64] */ 0x49, 0x8d, 0x47, 0x64,
+    /* +0xab mov qword ptr [rsp + 0x98], rax */ 0x48, 0x89, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00,
+    /* +0xb3 lea rax, [r15 + 0x8c] */ 0x49, 0x8d, 0x87, 0x8c, 0x00, 0x00, 0x00,
+    /* +0xba mov qword ptr [rsp + 0x90], rax */ 0x48, 0x89, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00,
+    /* +0xc2 lea rax, [r15 + 0xb8] */ 0x49, 0x8d, 0x87, 0xb8, 0x00, 0x00, 0x00,
+    /* +0xc9 mov qword ptr [rsp + 0x88], rax */ 0x48, 0x89, 0x84, 0x24, 0x88, 0x00, 0x00, 0x00,
+    /* +0xd1 lea rax, [r15 + 0xe0] */ 0x49, 0x8d, 0x87, 0xe0, 0x00, 0x00, 0x00,
+    /* +0xd8 mov qword ptr [rsp + 0x80], rax */ 0x48, 0x89, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00,
+    /* +0xe0 lea rax, [r15 + 0x118] */ 0x49, 0x8d, 0x87, 0x18, 0x01, 0x00, 0x00,
+    /* +0xe7 mov qword ptr [rsp + 0x78], rax */ 0x48, 0x89, 0x44, 0x24, 0x78,
+    /* +0xec vzeroupper */ 0xc5, 0xf8, 0x77,
+    /* +0xef jmp (the game behind its copy) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<StubExit, 1> PART_COPY_AVX_EXITS = {{
+    {.rel32_offset = PART_COPY_AVX.size() - 4,
+     .target = std::ranges::find(HELD_RANGES, LABEL_PART_COPY_33F2907, &HeldRange::label)->hi},
+}};
+static_assert(PART_COPY_AVX[PART_COPY_AVX_EXITS[0].rel32_offset - 1] == 0xe9,
+              "the part copy's stub ends with its jump behind the game's copy");
+
 // The key a stub is written behind, on top of the row's own (main.cpp reads each; a site whose stub is not wanted keeps
 // the game's bytes).
-enum StubKey : uint8_t { STUB_KEY_NONE, STUB_KEY_HAS_ITEMS, STUB_KEY_FLAG_AHEAD, STUB_KEY_COUNT };
+enum StubKey : uint8_t {
+  STUB_KEY_NONE,
+  STUB_KEY_HAS_ITEMS,
+  STUB_KEY_FLAG_AHEAD,
+  STUB_KEY_SOLDIERS_AHEAD,
+  STUB_KEY_PART_COPY,
+  STUB_KEY_COUNT
+};
 // A site's stub: its bytes and its jumps back into the game. No bytes: none is placed, the site is only checked.
 struct Stub {
   const char* word = nullptr;  // in the log's stub line
   StubKey key = STUB_KEY_NONE;
+  bool put_back = false;  // held code changed by the game's start: the site gets the game's bytes back (main.cpp)
   std::span<const uint8_t> code;
   std::span<const StubExit> exits;
 };
@@ -824,7 +972,19 @@ inline constexpr std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> STUB
                                                      .key = STUB_KEY_FLAG_AHEAD,
                                                      .code = FLAG_AHEAD,
                                                      .exits = FLAG_AHEAD_EXITS};
+  stubs[STUB_FORM_SSE2][LABEL_SOLDIERS_AHEAD_A5AA70] = {.word = "soldiers ahead",
+                                                        .key = STUB_KEY_SOLDIERS_AHEAD,
+                                                        .put_back = true,
+                                                        .code = SOLDIERS_AHEAD,
+                                                        .exits = SOLDIERS_AHEAD_EXITS};
+  // The part copy has an AVX stub alone: without AVX2 its site is only checked.
+  stubs[STUB_FORM_SSE2][LABEL_PART_COPY_33F2907] = {.key = STUB_KEY_PART_COPY, .put_back = true};
   stubs[STUB_FORM_AVX2] = stubs[STUB_FORM_SSE2];
+  stubs[STUB_FORM_AVX2][LABEL_PART_COPY_33F2907] = {.word = "part copy avx",
+                                                    .key = STUB_KEY_PART_COPY,
+                                                    .put_back = true,
+                                                    .code = PART_COPY_AVX,
+                                                    .exits = PART_COPY_AVX_EXITS};
   stubs[STUB_FORM_AVX2][LABEL_SPRITE_ROWS] = {.word = "sprite rows avx2",
                                               .code = SPRITE_ROWS_AVX2,
                                               .exits = SPRITE_ROWS_AVX2_EXITS};

@@ -559,6 +559,16 @@ int wmain(int argc, wchar_t** argv) {
              "the check site is in with the game's bytes");
       continue;
     }
+    if (site.kind == SITE_RAW_STUB) {
+      // The plugin writes these with the loader's patch, not its hook: a jump, int3 behind it, and the way back.
+      std::array<uint8_t, SITE_MAX_LENGTH> jump = {};
+      jump.fill(0xcc);
+      jump[0] = 0xe9;
+      Expect(ApplyPatch(api, site, jump.data(), &applied) == REFUSAL_NONE && SiteUnchanged(site, applied)
+                 && RevertPatch(api, site, &applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE,
+             "the fake loader writes the stub's site, and the site is put back");
+      continue;
+    }
     if (site.kind == SITE_MID) {
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                           MID_SITE_GATES[site.label], &applied)
