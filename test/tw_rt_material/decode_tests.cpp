@@ -1048,7 +1048,7 @@ static bool Applies(Fault fault, const Shader& shader, const Run& run) {
     case Fault::MADE_BITANGENT:  return lit && (object || tree || kind == MATERIAL_KIND_CAMPAIGN_TREE);
     case Fault::MAPS_ONE_OFF:    return true;
     case Fault::RAIN_WITH_ANY_WEATHER: return run.other_weather && (has(MATERIAL_RAIN) || tree);
-    case Fault::WHOLE_FAR_TREES: return shader.variables.contains("g_billboard_cull_distance_end");
+    case Fault::WHOLE_FAR_TREES: return has(MATERIAL_CAMERA_CUT);
     // (The unlit limbs and the texture-less plants, cloth, sails and imposters read none.)
     case Fault::OTHER_INSTANCE:  return lit && (object || tree || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_ROPE || kind == MATERIAL_KIND_BILLBOARD
                                                || kind == MATERIAL_KIND_BLEND || kind == MATERIAL_KIND_CAMPAIGN_TREE);
@@ -1379,7 +1379,15 @@ int main(int argc, char** argv) {
         const bool fourth = map == MATERIAL_MAP_COLOUR_MASK && (form & MATERIAL_BODY) != 0;
         if (r != 0 || (form & layer) == 0 || fourth || shader.map.Slot(static_cast<material::Role>(map)) == material::NO_SLOT) continue;
         Parameters other = parameters;
-        other.form &= ~layer;
+        // (Burning cloth: the dirt's layer makes the map's normal a unit one before the wind's is added to it. The same without dirt
+        // is the game's picture where the mask is 0.)
+        if (map == MATERIAL_MAP_DIRT && (form & MATERIAL_WIND) != 0) {
+          other.missing = (MATERIAL_MAP_DIRT_MASK + 1) | MISSING_ZERO;
+        } else if (map != MATERIAL_MAP_DIRT_MASK || (form & MATERIAL_WIND) == 0) {
+          other.form &= ~layer;
+        } else {
+          continue;
+        }
         const auto without = bench.Decode(other);
         other = parameters;
         other.missing = map + 1;
@@ -1398,6 +1406,7 @@ int main(int argc, char** argv) {
         const auto kept = [&](uint32_t missing) {
           Parameters other = parameters;
           other.missing = missing;
+          other.instance[0] = 0;  // not burning: fire fills the pattern
           const auto grass = bench.Decode(other);
           return static_cast<size_t>(std::ranges::count_if(grass, [](const Result& result) { return result.alpha >= result.cut_off; }));
         };

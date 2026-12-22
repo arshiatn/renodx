@@ -50,6 +50,7 @@
 #define MATERIAL_CUTS         0x200000u  // the writer or its depth pre-pass cuts; without it nothing of the surface is cut
 #define MATERIAL_NO_CLIP      0x400000u  // a unit's writer that cuts, but not by its colour map
 #define MATERIAL_SAMPLES      0x800000u  // a unit's MSAA build: its alpha is the shaded one, blood and fire fill the holes
+#define MATERIAL_CAMERA_CUT   0x1000000u  // The Dawnless Days' far trees whose card is gone where the camera is near the tree
 
 // The textures of a form, in rt_material.hpp's Role order (its first 34 roles) and the two after them.
 #define MATERIAL_MAP_DIFFUSE         0u

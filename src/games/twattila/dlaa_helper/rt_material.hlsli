@@ -53,8 +53,8 @@ struct MaterialDraw {
   float4 grass_middle;         // g_mid_distance_details
   float2 grass_middle_normal;  // its slope, its strength
   float3 grass_near;           // g_near_distance_details
-  float3 tree_camera;  // The Dawnless Days' far trees: g_billboard_cull_camera_position,
-  float2 tree_range;   // g_billboard_cull_distance_begin and _end; 0 for all others
+  float3 tree_camera;          // MATERIAL_CAMERA_CUT: g_billboard_cull_camera_position,
+  float2 tree_range;           // g_billboard_cull_distance_begin and _end
 };
 
 // What the game's pixel shader reads at the point (rt_material_inputs.hpp).
@@ -578,10 +578,10 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   decoded.fade = 1.f;
   decoded.specular = 1.f;
   decoded.alpha = min(pattern - hit.instance[0].z, colour.a - 0.5f) + 0.5f;
-  // The Dawnless Days take the card away where the camera is near and the tree itself stands there. (Their distance is to the point
-  // that the atlas pushes out of the card, a crown's radius off at most.)
+  // Where the camera is near the tree itself stands. (The game's distance is to the point that the atlas pushes out of the card, a
+  // crown's radius off at most.)
   const float away = length(hit.place - draw.tree_camera);
-  if (away <= draw.tree_range.y) {
+  if ((form & MATERIAL_CAMERA_CUT) != 0u && away <= draw.tree_range.y) {
     const float whole = (away - draw.tree_range.x) / (draw.tree_range.y - draw.tree_range.x);
     if (whole + inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(hit.uv.xy, 0.f), hit.level).x < 1.f) decoded.alpha = 0.f;
   }
