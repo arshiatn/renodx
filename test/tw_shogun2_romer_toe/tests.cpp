@@ -13,7 +13,7 @@
 // At 4K (R-631): the chart tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles bit-equal to its first, the fits
 // and the bars on that first tile.
 // First Shogun 2's tone mapper by itself (TestShogun2Output): HDR (Extended)'s roll-off starts at Paper White whatever the
-// Peak, rises and stays within it; Gamut Compression 0.5 lies halfway between 0 and 1; SDR on an SDR display follows the
+// Peak, rises and stays within it; a little Gamut Compression changes little; SDR on an SDR display follows the
 // game's Brightness.
 // tests <build folder> [shoulder: that part alone] [an older 0xEF060C7C.cso: HDR (Extended)'s change from it, a report]
 #include <windows.h>
@@ -408,7 +408,7 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
     const auto ramp = RunShogun2(tonemap00, battle, extended(peak));
     size_t below = 0, moved = 0, falls = 0, over = 0;
     for (size_t i = 0; i < ramp.size(); ++i) {
-      over += (Highest(ramp[i]) > limit * 1.001f) ? 1 : 0;
+      over += (Highest(ToBt2020(ramp[i])) > limit * 1.001f) ? 1 : 0;  // the display's channels, LimitToPeak's
       if (i >= WIDTH) falls += (Luminance(ramp[i]) < Luminance(ramp[i - WIDTH]) * 0.9999f) ? 1 : 0;
       // Grey: every channel below Paper White.
       if (i % WIDTH != 0 || Highest(open[i]) >= 0.99f) continue;
@@ -433,38 +433,47 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
     std::printf("   over the older shader: x%.3f..x%.3f up to half Paper White, x%.3f..x%.3f up to it, x%.3f..x%.3f over it\n", change[0].low,
                 change[0].high, change[1].low, change[1].high, change[2].low, change[2].high);
   }
-  // Gamut Compression, PsychoV31's and V35's: 0.5 halfway between 0 and 1 where those differ, in BT.2020 (the output stops
-  // each channel at 0 there: such channels are left out).
+  // Gamut Compression, PsychoV31's and V35's (each uses the slider inside and once more at the end): 0.05 moves a colour at most
+  // 15 % of the way from 0 to 1 (0.05 twice: 10 %), in BT.2020. CONTROL: the older shader jumps.
   for (const float mode : {2.f, 3.f}) {
-    const auto run = [&](float amount) {
-      auto si = Psycho35<ShogunData>(mode, 0.f, 1.f, 1.f);
-      si.exposure = si.highlights = si.shadows = si.contrast = 1.f;
-      si.saturation = 1.4f;
-      si.v35_saturation = 1.4f;
-      si.gamut_compression = si.v35_gamut_compression = amount;
-      si.peak_white_nits = 1e6f;
-      return RunShogun2(tonemap00, battle, si);
-    };
-    const auto none = run(0.f);
-    const auto half = run(0.5f);
-    const auto full = run(1.f);
-    size_t differ = 0, off = 0, near_full = 0;
-    for (size_t i = 0; i < none.size(); ++i) {
-      const Float3 from = ToBt2020(none[i]);
-      const Float3 middle = ToBt2020(half[i]);
-      const Float3 to = ToBt2020(full[i]);
-      for (size_t c = 0; c < 3; ++c) {
-        const float span = to[c] - from[c];
-        const float scale = std::max(Highest(to), 1e-4f);
-        if (!std::isfinite(span) || std::abs(span) < 0.02f * scale || from[c] < 1e-3f * scale) continue;
-        ++differ;
-        const float share = (middle[c] - from[c]) / span;
-        off += (std::abs(share - 0.5f) > 0.1f) ? 1 : 0;
-        near_full += (share > 0.9f) ? 1 : 0;
+    const auto jumps = [&](ID3D11PixelShader* shader) {
+      const auto run = [&](float amount) {
+        auto si = Psycho35<ShogunData>(mode, 0.f, 1.f, 1.f);
+        si.exposure = si.highlights = si.shadows = si.contrast = si.highlight_contrast = si.shadow_contrast = 1.f;
+        si.cone_response_exponent = si.highlight_saturation = si.roll_off = 1.f;
+        si.saturation = si.v35_saturation = 1.4f;
+        si.gamut_compression_mode = 1.f;
+        si.gamut_compression = si.v35_gamut_compression = amount;
+        si.peak_white_nits = 1e6f;
+        return RunShogun2(shader, battle, si);
+      };
+      const auto none = run(0.f);
+      const auto little = run(0.05f);
+      const auto full = run(1.f);
+      std::array<size_t, 2> count = {};  // colours the slider moves, those of them that jump
+      for (size_t i = 0; i < none.size(); ++i) {
+        const Float3 from = ToBt2020(none[i]);
+        const Float3 first = ToBt2020(little[i]);
+        const Float3 to = ToBt2020(full[i]);
+        float step = 0.f;
+        float span = 0.f;
+        for (size_t c = 0; c < 3; ++c) {
+          step = std::max(step, std::abs(first[c] - from[c]));
+          span = std::max(span, std::abs(to[c] - from[c]));
+        }
+        if (span < 0.02f * std::max(Highest(to), 1e-4f)) continue;
+        ++count[0];
+        count[1] += (step > 0.15f * span) ? 1 : 0;
       }
-    }
-    std::printf("Shogun 2 mode %.0f, Gamut Compression 0.5: %zu values between 0 and 1, %zu not halfway, %zu as 1\n", mode, differ, off, near_full);
-    CHECK(differ > 50 && off * 50 <= differ, "mode %.0f: Gamut Compression 0.5 is not halfway for %zu of %zu values", mode, off, differ);
+      return count;
+    };
+    const auto [moved, jumped] = jumps(tonemap00);
+    std::printf("Shogun 2 mode %.0f, Gamut Compression 0.05: %zu of %zu colours past 15 %% of the way to 1\n", mode, jumped, moved);
+    CHECK(moved > 50 && jumped * 50 <= moved, "mode %.0f: %zu of %zu colours jump at Gamut Compression 0.05", mode, jumped, moved);
+    if (older == nullptr) continue;
+    const auto [old_moved, old_jumped] = jumps(older);
+    std::printf("   the older shader: %zu of %zu\n", old_jumped, old_moved);
+    CHECK(old_jumped * 4 > old_moved, "CONTROL mode %.0f: the older shader jumps at only %zu of %zu", mode, old_jumped, old_moved);
   }
   // SDR on an SDR display (swap_chain_encoding 2): the menu's Brightness; on an HDR display it stays at 10's.
   const Bindings dim = Shogun2Scene(0.88f, 0.5f, 0.135f, 0.5f);
