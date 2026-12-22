@@ -1637,6 +1637,7 @@
 - [x] 12-22 23:4x:  Owner: coord.
 - [x] 12-22 23:4x: R-2718: release gate: until the start check is in, AMD and Intel cards use the card's own triangle number in every draw (exact, price there unknown) Owner: coord.
 - [x] 12-22 23:4x:  Owner: coord.
+- [x] 12-22 23:4x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
