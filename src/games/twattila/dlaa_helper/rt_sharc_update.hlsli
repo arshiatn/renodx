@@ -19,7 +19,6 @@
 #endif
 
 static const uint SHARC_BOUNCES = 4u;        // hits after the start, the last one stored too [NV: RXi:954, :967]
-static const float SHARC_RAY_LENGTH = 1e6f;  // metres: endless, whatever the player's Light Bounce range
 
 // The render pixel whose path updates the cache from block `cell` this frame: Remix's lattice, one jitter a frame for every
 // block, the host's [NV: RXg:33-38]; SHARC_RANDOM_PIXEL: a random one of each block.
@@ -42,6 +41,10 @@ float3 SharcLimited(SharcState state, float3 light) {
   if (voxel.accumulatedSampleNum <= SHARC_SAMPLE_NUM_THRESHOLD || mean <= 1e-6f) return light;
   const float handed = SharcLuma(light * state.sampleWeights[0]);
   const float most = mean * sharc_too_bright;
+#if defined(CONTROL_SHARC_COUNTS)
+  InterlockedAdd(sharc_keys[SHARC_COUNTS], uint64_t(1));
+  if (handed > most) InterlockedAdd(sharc_keys[SHARC_COUNTS + 1u], uint64_t(1));
+#endif
   return (handed > most) ? light * (most / handed) : light;
 #else
   return light;

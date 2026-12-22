@@ -1,7 +1,6 @@
 // Ryse: Son of Rome SMAA neighborhood blending. From 0xF2D692D1.ps_5_0.cso (3Dmigoto).
 // Stock: lerp of squared colors (gamma 2 -> linear), sqrt. Here signed (x * |x|, signed sqrt) so
 // wide-gamut negatives stay negative; identical for positive values. Writes the FP16 clone.
-#include "../shared.h"
 
 cbuffer PER_BATCH : register(b0)
 {

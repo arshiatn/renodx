@@ -31,13 +31,15 @@ void main(uint3 id : SV_DispatchThreadID)
   if ((channel & 4u) != 0u) {
     float values[MAX_STEPS];
     TakeSteps(limit, 1u, limit[0].x, limit, 1u + MAX_STEPS / 2u, values);
-    const float factor = values[min(limit[0].y, MAX_STEPS - 1u)];
-    const float at = -values[min(limit[0].z, MAX_STEPS - 1u)] / factor;
-    // Moved in one straight line so that the cut-off lies at the helper's 0.5: a filtered mask crosses it at the same place. One that
-    // would drop everything is a constant not set yet: the mask as it comes.
-    if (factor != 0.f && (factor > 0.f ? at < 1.f : at > 0.f) && isfinite(at)) {
-      mask = saturate(0.5f + (mask - at) * sign(factor) * 0.5f / max(max(at, 1.f - at), 0.5f));
+    float factor = values[min(limit[0].y, MAX_STEPS - 1u)];
+    float at = -values[min(limit[0].z, MAX_STEPS - 1u)] / factor;
+    // One that would drop everything is a constant not set yet: the game's one cut-off.
+    if (factor == 0.f || !isfinite(at) || (factor > 0.f ? at > 1.f : at < 0.f)) {
+      factor = 1.f;
+      at = asfloat(limit[0].w);
     }
+    // Moved in one straight line so that the cut-off lies at the helper's 0.5: a filtered mask crosses it at the same place.
+    mask = saturate(0.5f + (mask - at) * sign(factor) * 0.5f / max(max(at, 1.f - at), 0.5f));
   }
   atlas[uint3(id.xy, slice)] = mask;
 }

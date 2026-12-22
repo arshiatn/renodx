@@ -23,6 +23,9 @@ function Compile([string]$Source, [string]$Target, [string]$Entry, [string]$Outp
 }
 $addonShader = Join-Path $testBuild 'addon_0x30A1D40D.cso'
 Compile (Join-Path $repairRoot 'src\games\divinityoriginalsinenhanced\shaders\0x30A1D40D.ps_5_0.hlsl') ps_5_0 main $addonShader @('/Qstrip_reflect')
+# The swap chain's shader (part 2e).
+$proxyShader = Join-Path $testBuild 'swap_chain_proxy.cso'
+Compile (Join-Path $repairRoot 'src\games\divinityoriginalsinenhanced\swap_chain_proxy_pixel_shader.ps_5_x.hlsl') ps_5_0 main $proxyShader @('/Qstrip_reflect')
 # The add-on's tone map before the smooth grade shoulder (a6762afab^: the knee at 1, the bytes Smooth Grade Shoulder off
 # must give), from git with the files it includes.
 $oldRoot = Join-Path $testBuild 'before_shoulder'
@@ -33,7 +36,8 @@ New-Item -ItemType Directory -Force -Path $oldRoot | Out-Null
     src/games/divinityoriginalsinenhanced/shared.h src/games/divinityoriginalsinenhanced/psycho_test30.hlsli `
     src/games/twattila/psycho35.hlsli src/games/twattila/psycho_test35.hlsli
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed (a6762afab^)' }
-& tar -xf $oldTar -C $oldRoot
+# Windows' own tar: Git's, first in the path of its shells, reads C: as a host.
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $oldTar -C $oldRoot
 if ($LASTEXITCODE -ne 0) { throw 'tar failed (a6762afab^)' }
 $oldShader = Join-Path $testBuild 'before_shoulder_0x30A1D40D.cso'
 Compile (Join-Path $oldRoot 'src\games\divinityoriginalsinenhanced\shaders\0x30A1D40D.ps_5_0.hlsl') ps_5_0 main $oldShader @('/Qstrip_reflect')
@@ -66,7 +70,7 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'divinity1.exe') $GameShader $addonShader $gradeShader $controlShader $gradeOffShader $oldShader
+  & (Join-Path $testBuild 'divinity1.exe') $GameShader $addonShader $gradeShader $controlShader $gradeOffShader $oldShader $proxyShader
   if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 tone map test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

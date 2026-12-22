@@ -2,13 +2,13 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * The sun's light the add-on gives the paths (ray_tracing.hpp OnSunDraw: WriteSun's texel 2 = LightColor (c4) x View
- * 129.y / pi, toward the sun = c5 normalized) on WARP against the game's own sun light pass (0xC38C91CD from the shader
+ * The sun's light the add-on gives the paths (ray_tracing.hpp OnLightRectangle: WriteSun's texel 2 = LightColor (c4) x View
+ * 129.y / pi, toward the sun = c5 normalized) on the graphics card against the game's own sun light pass (0xC38C91CD from the shader
  * dump): on default-lit pixels the game's light must be the guides' albedo (base x (1 - metallic)) x texel 2 x N.L x
  * the screen shadow mask's shadow (t8: x squared x z squared), as rt_core.hpp WriteSun states. Specular is off (the
  * light's SpecularScale c5.w 0; diffuse is what texel 2 stands for), source radius and length 0, no distance fade, one
  * shadowed bit (no contact shadows). Controls: texel 2 without the 1 / pi, and the albedo without (1 - metallic), must
- * miss (no control for the shadow term). The texel's formula is re-stated here from ray_tracing.hpp OnSunDraw, not
+ * miss (no control for the shadow term). The texel's formula is re-stated here from ray_tracing.hpp OnLightRectangle, not
  * called: a later change there does not fail this test, so change both together.
  * Built and run by test/tw_expeditions_unit/run.ps1 (after the expeditionsrome target; its argument: the add-on's
  * source folder, the shader dump under the repository's bin).
@@ -235,7 +235,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::vector<char> sun_light((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                             context.GetAddressOf()));
     const auto result = Draw(device.Get(), context.Get(), sun_light);
     // Float32 throughout: the shader's own rounding (normalize, rsq) only.

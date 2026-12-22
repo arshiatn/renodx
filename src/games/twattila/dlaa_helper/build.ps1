@@ -230,7 +230,7 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
-Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h", "$out\rt_reflect*_sharc*.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
@@ -245,7 +245,17 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli
   # :23-26]; SHaRC's default depth 2 stays rt_sharc_update's [NV: SHARC include\SharcCommon.h:94-99].
   $sharc_depth_3 = 'SHARC_PROPAGATION_DEPTH=3 SHARC_ENABLE_CACHE_RESAMPLING=1 SHARC_RESAMPLING_DEPTH_MIN=2'
-  foreach ($sharc_shader in @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
+  # The reflections that read it: a twin of every build above but the test rows' (rt_d3d12.hpp reflect_sharc_twins_).
+  $sharc_reflect = foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'))) {
+    foreach ($graze in @(@('', ''), @(' BACK_FACING_COSINE=0.05f', '_graze'))) {
+      foreach ($whole in @(@('', ''), @(' REFLECT_WHOLE_FORM', '_whole'))) {
+        , @('rt_path.cs_6_5', "SHARC_QUERY=1 $($reflect[0])$($graze[0])$($whole[0])", "$($reflect[1])$($graze[1])$($whole[1])_sharc", "$($reflect[1])$($graze[1])$($whole[1])_sharc".ToUpper())
+      }
+    }
+  }
+  $sharc_reflect += @(@('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR', 'rt_reflect_reservoir_sharc', 'RT_REFLECT_RESERVOIR_SHARC'),
+                      @('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze_sharc', 'RT_REFLECT_RESERVOIR_GRAZE_SHARC'))
+  foreach ($sharc_shader in $sharc_reflect + @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_sharc_rows', 'RT_PATH_SHARC_ROWS'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_sharc_one_rows', 'RT_PATH_SHARC_ONE_ROWS'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE GI_RTXDI', 'rt_path_sharc_gi', 'RT_PATH_SHARC_GI'),

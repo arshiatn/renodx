@@ -19,8 +19,8 @@ New-Item -ItemType Directory -Force -Path $copies | Out-Null
 $mutants = @(
   @{ N = 1; Gate = 0; File = 'rt_core.hpp'; What = 'the route left out'; Anchor = '(dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR)'
      Edit = '(dlaa_bridge::RT_DI_UNIFIED | (tw_unified_mutant != 1 ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u))' },
-  @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told without the mode or the torches'; Anchor = '(((di_ask || unified_ask) && camera_cut'
-     Edit = '(((di_ask || unified_ask || tw_unified_mutant == 2) && camera_cut' },
+  @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told only with the mode or the torches'; Anchor = '| (camera_cut::untold_cut'
+     Edit = '| ((di_ask || unified_ask || tw_unified_mutant != 2) && camera_cut::untold_cut' },
   @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);'
      Edit = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || (unified_starts && tw_unified_mutant != 3));' },
   @{ N = 4; Gate = 2; File = 'rt_core.hpp'; What = 'the sky without the game''s cube'; Anchor = '(runtime.settings.path_kept_cube || runtime.settings.unified)'
@@ -51,14 +51,14 @@ $mutants = @(
   @{ N = 16; Gate = 1; File = 'rt_scene.hpp'; What = 'on with a helper that has none'; Anchor = 'return internal::unified_installed && sliders.unified'
      Edit = 'return (internal::unified_installed || tw_unified_mutant == 16) && sliders.unified' },
   @{ N = 17; Gate = 3; File = 'rt_scene.hpp'; What = 'the cut not told at the ambient occlusion pass'
-     Anchor = 'internal::NoteTraceCamera(native, ao_pass::internal::CAMERA_SLOT);'
-     Edit = 'if (tw_unified_mutant != 17) internal::NoteTraceCamera(native, ao_pass::internal::CAMERA_SLOT);' },
-  @{ N = 18; Gate = 4; File = 'rt_scene.hpp'; What = 'the cut not told at the sun draw'; Anchor = 'internal::NoteTraceCamera(native, draw.camera_slot);'
-     Edit = 'if (tw_unified_mutant != 18) internal::NoteTraceCamera(native, draw.camera_slot);' },
-  @{ N = 19; Gate = 3; File = 'rt_core.hpp'; What = 'the camera noted with both off'; Anchor = 'cut_before_trace.store(settings.torch_di || settings.unified,'
-     Edit = 'cut_before_trace.store(settings.torch_di || settings.unified || tw_unified_mutant == 19,' },
-  @{ N = 20; Gate = 3; File = 'rt_core.hpp'; What = 'the cut told in every frame'; Anchor = 'camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET'
-     Edit = '(camera_cut::frame_cut.load(std::memory_order_relaxed) || tw_unified_mutant == 20)) ? dlaa_bridge::RT_DI_RESET' },
+     Anchor = "if (frame_history::MainViewport(native)) {`n      anti_aliasing::NoteMainCamera(camera.Get());"
+     Edit = 'if (tw_unified_mutant != 17 && frame_history::MainViewport(native)) { anti_aliasing::NoteMainCamera(camera.Get());' },
+  @{ N = 18; Gate = 4; File = 'rt_scene.hpp'; What = 'the cut not told at the sun draw'; Anchor = "draw.camera_slot, 1, camera.GetAddressOf());`n    anti_aliasing::NoteMainCamera(camera.Get());"
+     Edit = 'draw.camera_slot, 1, camera.GetAddressOf()); if (tw_unified_mutant != 18) anti_aliasing::NoteMainCamera(camera.Get());' },
+  @{ N = 19; Gate = 3; File = 'rt_core.hpp'; What = 'a told cut told again'; Anchor = 'camera_cut::untold_cut.store(false, std::memory_order_relaxed);'
+     Edit = 'if (tw_unified_mutant != 19) camera_cut::untold_cut.store(false, std::memory_order_relaxed);' },
+  @{ N = 20; Gate = 3; File = 'rt_core.hpp'; What = 'the cut told in every frame'; Anchor = 'camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET'
+     Edit = '(camera_cut::untold_cut.load(std::memory_order_relaxed) || tw_unified_mutant == 20) ? dlaa_bridge::RT_DI_RESET' },
   @{ N = 21; Gate = 5; File = 'rt_core.hpp'; What = 'any answer taken for ReSTIR PT''s'; Anchor = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;"
      Edit = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u || tw_unified_mutant == 21;" },
   @{ N = 22; Gate = 6; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_PATHS;'
@@ -84,10 +84,26 @@ $mutants = @(
      Edit = 'const bool unified_sky = UnifiedAsked();' },
   @{ N = 29; Gate = 8; File = 'rt_core.hpp'; What = 'the mode''s frames counted as learned'; Anchor = 'if (unified_sky && runtime.path_frames > 1) {'
      Edit = 'if (unified_sky && runtime.path_frames > 1 && tw_unified_mutant != 29) {' },
-  @{ N = 33; Gate = 9; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable at Half Resolution'; Anchor = '&& sliders->ambient_quarter != 2.f && '
-     Edit = '&& (sliders->ambient_quarter != 2.f || tw_unified_mutant == 33) && ' },
-  @{ N = 34; Gate = 9; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable with Faster AO'; Anchor = 'sliders->faster_ao == 0.f'
-     Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 34)' }
+  @{ N = 33; Gate = 9; File = 'graphics_page.hpp'; What = 'the RT/PT button at Basic'; Anchor = 'renodx::utils::settings::UpdateSettings(changes);'
+     Edit = 'auto values = changes; if (tw_unified_mutant == 33) { for (auto& [key, value] : values) { if (key == "RayTracedReuseBalanced") value = 1.f; } } renodx::utils::settings::UpdateSettings(values);' },
+  @{ N = 34; Gate = 9; File = 'rt_core.hpp'; What = 'Ray Traced asked as Basic'; Anchor = '((runtime.settings.reuse_balanced == 2) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED'
+     Edit = '((runtime.settings.reuse_balanced == 2 && tw_unified_mutant != 34) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED' },
+  @{ N = 35; Gate = 10; File = 'rt_core.hpp'; What = 'real water asked at the game''s mirror'; Anchor = '(runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER'
+     Edit = '((runtime.settings.river_real_water || tw_unified_mutant == 35) ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER' },
+  @{ N = 36; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row with a helper that does not read it'; Anchor = 'if (b.river_mirror) {'
+     Edit = 'if (b.river_mirror || tw_unified_mutant == 36) {' },
+  @{ N = 37; Gate = 10; File = 'rt_scene.hpp'; What = 'the river row without effect'; Anchor = '.river_real_water = sliders.river_mirror != 0.f,'
+     Edit = '.river_real_water = sliders.river_mirror != 0.f && tw_unified_mutant != 37,' },
+  @{ N = 38; Gate = 10; File = 'rt_core.hpp'; What = 'a neighbour''s bit raised with the river''s'; Anchor = 'tw_unified_mutant == 35) ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER'
+     Edit = 'tw_unified_mutant == 35) ? (tw_unified_mutant == 38 ? 4096u : 0u) | dlaa_bridge::RT_SCENE_RIVER_REAL_WATER' },
+  @{ N = 39; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row''s names swapped'; Anchor = '.labels = {"Game''s (15%)", "Real Water (2%)"},'
+     Edit = '.labels = (tw_unified_mutant == 39 ? std::vector<std::string>{"Real Water (2%)", "Game''s (15%)"} : std::vector<std::string>{"Game''s (15%)", "Real Water (2%)"}),' },
+  @{ N = 40; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row at another slider'; Anchor = '.binding = &b.rt->river_mirror,'
+     Edit = '.binding = (tw_unified_mutant == 40 ? &b.rt->sharc : &b.rt->river_mirror),' },
+  @{ N = 41; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable at Half Resolution'; Anchor = '&& sliders->ambient_quarter != 2.f && '
+     Edit = '&& (sliders->ambient_quarter != 2.f || tw_unified_mutant == 41) && ' },
+  @{ N = 42; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable with Faster AO'; Anchor = 'sliders->faster_ao == 0.f'
+     Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 42)' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

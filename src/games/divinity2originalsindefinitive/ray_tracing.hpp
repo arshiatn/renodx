@@ -492,6 +492,7 @@ inline const twattila::rt_scene::Host HOST = {
     // The captures' clip positions go back to the world with the trace's camera (every G-buffer draw has the main view's).
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
+    .mask_uv_scales = true,
 };
 
 // LinearizeDepth drawn (the G-buffer complete, the depth kept by its on_draw): this frame's trace (once a frame), its sun

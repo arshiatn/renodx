@@ -104,7 +104,7 @@ GetString, +0x38 Set(int), +0x40 Set(float)).
 | `taa00_0x121C45E4` | TAA (SMAA 1TX style). |
 | `post00_0xD0B247FF`, `post01_0xB022AFEA`, `post02_0xC3A469C1`, `post03_0xCC6DF78E` | Film grain, with or without sharpening and lens flares (red-channel shift). `post.hlsli`. Texel offsets (sharpening taps, lens flare shift, chromatic aberration) from t0's size, not PS_ScreenSize: the DLSS addon draws this pass again at the display size with the render size there (7x too strong at 14%, fix25). |
 | `upscale00_0xCD8548F6` | Native upscaling (Rendering Resolution below 100%). |
-| `mb00_0x799A5EB8` | Motion blur velocity pack (its own target; the TAA's velocity is untouched). Camera part (static scenery at that depth) and object part (object velocity minus it) scaled apart, before the stock length limit. |
+| `mb00_0x799A5EB8` | Motion blur velocity pack (its own target; the TAA's velocity is untouched). Camera part (static scenery at that depth) and object part (object velocity minus it) scaled apart, before the stock length limit. With DLSS / DLAA on, objects past the game's 32 m blur by the camera alone, as in the game (`motion_blur_range`). |
 | `dof00_0x910E0E0C` | Depth of field composite (before the tonemap). Depth of Field slider. |
 | `shafts00_0x4DFAE399`, `shafts01_0xF1FCED4E` | Sun shafts mask (sky depth x 1.32 x (r + g + b)) and radial blur (run twice). Stock, saturated: their quarter-size RGBA8 targets clamped to 0-1; upgraded to FP16 (back buffer aspect) the mask passed 1 far and the shafts were about 4x larger and blinding, also in SDR (ATN, fix22). |
 | `video00_0x37ABF6CF`, `video01_0xC1F889A4` | Scaleform YUV / YUVA videos (8-bit planes, BT.601 limited), shown at Paper White; Video Highlights. |
@@ -285,7 +285,7 @@ fix53 (ATN's batch 5, untested in game; the helper GPU-tested): helper22 (in the
 (compared with Embark Studios' kajiya, MIT / Apache 2.0, not copied: a light switched on or off shows within 3
 frames), the partitioned TLAS fixed and on again.
 
-fix54 (draft, 2026-11-15, not stamped, built only, not run in game; DLSS add-on v116 draft): the fast draw dispatch
+fix54 (draft, 2026-11-15, built only, not run in game; DLSS add-on v116 draft): the fast draw dispatch
 (both add-ons opted in; off while the DevKit or an older partner build is loaded, the log says so); one constant mirror
 for both add-ons (cross_addon, its events once); a red full-download note on General and Ray Tracing while
 renodx-tw-dlaa64.exe is missing, a GitHub (Downloads) button; an **SDR (monitors without HDR)** preset, applied on a
@@ -317,7 +317,7 @@ moves there once, and Settings Mode starts on HDR & Effects.
 (`twattila/dlaa_bridge.hpp`, `upscaling.hpp`) in place of the in-process NGX D3D11 path (`ngx_backend.hpp` gone): the
 preparation pass's colour, depth (turned to 0 near) and motion go into the bridge (`upscale_inputs`), the helper's DLSS /
 DLAA, FSR or XeSS (`[Ryse AA] Upscaler`) evaluates, its result comes back (`upscale_output`, `twattila/upscale_output.hlsli`) for the copy and
-the post pass as before. Ray Reconstruction (Experimental, `[Ryse AA] RayReconstruction`, off by default) from the ray
+the post pass as before. Ray Reconstruction (Experimental, `[Ryse AA] RayReconstructionPreset`: Off, Default or F; off by default) from the ray
 tracing's guides while a ray-traced effect is on, the colour's square root as Attila's. Frame generation is the helper's
 (`twattila/frame_generation.hpp`; DLSS, FSR or XeSS, `FrameGenerationMethod` Auto; HUD recomposition, its preset, Reflex
 through `twattila/reflex.hpp`) in place of Streamline in process, Tales' keys kept (FrameGeneration,
@@ -385,11 +385,12 @@ sun. Census of the R0 traces (`tools/nontw/ryse/r0/shadow_readers.py`: the bound
 slots): the sun has three cascades redrawn every frame plus the character's own map (all 8192, R16) and a kept far map
 (drawn only when it moves); the 16384 atlas is the lights' shadow pool (torches, fires), not the sun's, and stays. The
 maps' readers: the mask passes (sunshadow00-04, which the rays already join at the tiled lighting), the hair's blended
-strands (six forward permutations sampling depthMapSampler0 / 1 themselves) and the fog volumes (ps 0x91A72BC2, all four
-maps); everything else (eyes, the hair's first pass, particles) reads the mask. Past the Near Ones leaves out the middle
-cascade (72-80% of the sun's caster draws in the nine traces): near you hair, fog and what is out of view keep the game's
-shadows. All leaves out every map but the kept far one: hair strands and fog volumes lose the sun's shadow, and things
-out of view cast none (the rays see only what is drawn on screen). Under the skip a frame without the rays' shadow draws
+strands (six forward permutations sampling depthMapSampler0 / 1 themselves), the water's fog (ps 0x91A72BC2, one test at
+its surface) and smoke and dust, in their vertex or domain shaders (corrected 2026-12-22: 312 + 44 of them in the packs,
+ten in the traces); the eyes and the hair's first pass read the mask. Past the Near Ones leaves out the middle
+cascade (72-80% of the sun's caster draws in the nine traces): near you hair, smoke, dust, water fog and what is out of
+view keep the game's shadows. All leaves out every map but the kept far one: hair strands, smoke, dust and water fog lose
+the sun's shadow, and things out of view cast none (the rays see only what is drawn on screen). Under the skip a frame without the rays' shadow draws
 the maps again. Test: `test/tw_ryse_shadow_skip` (WARP: the game's five mask passes and the built ones, PCSS too, write
 no shadow on a map cleared to 1, full shadow with a caster).
 **Path-Traced Ambient (Experimental, off; RT/PT keeps it off)** with Attila's two sub-rows (Own Sky Rays, Steady Bounce
@@ -455,7 +456,7 @@ the TW games keep b0 / c10), a triangle in the view collapsed (the G-buffer's dr
 indices a frame (7.5 M in the middle cascade) all streamed out every frame with the row on: its cost is the run's to
 measure. The rest of the shadow pass's PER_FRAME is 0 there: hair strands (0xDF6E8CD1) face the world's origin and bending
 foliage (0xCFE96F1E) stands still. Readers of the maps besides the mask passes (`r0/shadow_readers.txt`): the hair's
-forward strands and the fog volumes (ps 0x91A72BC2); the particles and smoke read the mask. Test (WARP, PASS):
+forward strands, the water's fog (ps 0x91A72BC2), and smoke and dust in their vertex shaders. Test (WARP, PASS):
 `test/tw_ryse_cascade_casters` (the game's 0x7EB6531F / 0x48CE820A through the geometry shaders: 0 of 1536 corners off
 the main view, outside triangles kept bit for bit, the rest collapsed, UV unchanged; CONTROLS: the light's PER_FRAME and
 row 10 put every corner off, the uncollapsed stream fails the rule: 532 corners).
@@ -525,3 +526,40 @@ tracing's bounce light checks what it kept from past frames. RTXDI skips the che
 AO under Ray Reconstruction removed (2026-12-18; built only, not run in game):
 Removed: AO under Ray Reconstruction (RayTracedAoReblur): under Ray Reconstruction the AO always keeps Light
 History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
+
+The reviews' faults (2026-12-22; built only, not run in game):
+Fixed: every setting of the game gets the add-on's work, not only the ones seen in a trace: HDR on the tone mapper without
+its colour chart (it stayed SDR), GT-VBAO and Ray-Traced AO on the ambient occlusion setting that got double dark corners,
+Sun Shadow Softness and the shadow map savers on 13 more shadow settings, highlights above Paper White with the game's
+other TAA, the light limit on all three lighting shaders. One shadow mask (0x671B02E5) stays the game's: it holds its depth
+another way and no trace shows it yet.
+Fixed: with the game's own reflections Off, Ray-Traced Reflections and Specular Occlusion show, and nothing loses a shade.
+Fixed: Ray Reconstruction and the traced reflections took metal for rougher than it is (blurry reflections); the guides now
+hold the game's own roughness, NVIDIA's specular albedo and NVIDIA's values for the sky.
+Changed: Rays Replace Shadow Maps and Shadow Casters Out of View on by default (the rays' sun shadows alone, not the darker
+of rays and maps). Rows saved Off are cleared once.
+Changed: sun shafts and lens flares are as bright as the game's up to 90 % of Paper White (they were brighter from 50 %).
+Fixed: GT-VBAO's, Contact Shadows' and Sun Shadow Softness's noise stands still without TAA / DLSS (it crawled).
+Fixed: Tab does nothing with Shift, Ctrl, Alt or Windows held (Shift + Tab is Steam's overlay).
+Fixed: the textures of Light Bounce and of the ray-traced effects are given back when their row is off; a feature that can
+not start says why in ReShade.log ("[Ryse] ... off: could not create ...").
+Fixed: moving soldiers, doors, carts and everything else that moves now casts ray-traced shadows and shows in ray-traced AO,
+bounce light and reflections (it was missing), and leaves no copy of itself where it stood.
+Fixed: the ray-traced shadows of flags, tents, cloth and trees move with them (they stood still).
+Fixed: of flags, soldiers or carts that look the same, every one is in the rays (only one of them was).
+Fixed: Rays Replace Shadow Maps keeps the clouds' shadow (it was gone).
+Fixed: walls and ground with parallax and holes (grates, broken walls) are in the rays; objects that fade between two detail
+levels no longer get holes in their ray-traced shadows.
+New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
+stone; some highlights get wider and softer.
+Fixed: soldiers, flags and carts out of view that look the same all keep their sun shadow (only one of them did), also while
+nothing in the picture moves (then none did).
+Merge note (internal, goes when done): no install and no release before capture_key_1222 is in and Ryse uses it
+(`Host::object_engine`). Until then of still things that look the same only the first one drawn is in the rays, and with Rays
+Replace Shadow Maps (on by default) the others cast no sun shadow.
+Tests: `test/tw_ryse_permutations` (the built shaders against the game's bytes), `test/tw_ryse_tiled_lights` (the light
+limit's shaders, and their headers made again from the game's), `test/tw_ryse_movers` (what moves and waves in the rays'
+scene), `test/tw_ryse_sun_replace` (the clouds' shadow beside the rays'), `test/tw_scene_coverage` parts 7 and 8 (cut-outs).
+To check in game: metal and wet stone with Ray-Traced Reflections (sharper than before), the sun's shadows of things
+behind the camera, a cutscene and an execution with DLSS (no ghost of the last shot), the clouds' shadow passing over the ground
+(ReShade.log: "the clouds' shadow kept", with the game's blend), a door or cart in motion, flags in the sun.

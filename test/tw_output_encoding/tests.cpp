@@ -56,6 +56,7 @@ static float shader_encoding = -1.f;
 static float tonemapper = 0.f;
 static float bloom = 0.f;
 static float video_autohdr = 0.f;
+static float peak = 0.f;
 static int sdr_applied = 0;
 static int recommended_applied = 0;
 
@@ -63,6 +64,7 @@ static settings::Settings rows = {
     new settings::Setting{.key = "tonemapper", .binding = &tonemapper, .value_type = settings::SettingValueType::INTEGER, .default_value = 1.f, .labels = {"SDR", "V30", "V31", "V35"}},
     new settings::Setting{.key = "bloom", .binding = &bloom, .default_value = 1.f, .max = 2.f},
     new settings::Setting{.key = "video_autohdr", .binding = &video_autohdr, .default_value = 0.f, .max = 1.f},
+    new settings::Setting{.key = "peak", .binding = &peak, .default_value = 400.f, .max = 10000.f},
     new settings::Setting{.key = "SwapChainEncoding", .value_type = settings::SettingValueType::INTEGER, .default_value = 3.f, .labels = {"HDR10", "scRGB", "SDR", "Auto"}, .is_global = true},
 };
 
@@ -84,7 +86,7 @@ constexpr output::WindowsHdr QUERY_FAILED = {.known = false, .on = false};
 
 // A game start: the addon loads its rows from the ini (settings::Use's order) and configures the output.
 static void Start(int output_setting = output::AUTO, const char* first_start_key = output::Config{}.first_start_key,
-                  bool game_owned_output = false) {
+                  bool game_owned_output = false, const char* peak_key = output::Config{}.peak_key) {
   output::decided = std::nullopt;
   output::first_start = false;
   for (auto* row : rows) row->Set(row->default_value);
@@ -97,6 +99,7 @@ static void Start(int output_setting = output::AUTO, const char* first_start_key
       .first_start_key = first_start_key,
       .recommended_preset = &RecommendedPreset,
       .game_owned_output = game_owned_output,
+      .peak_key = peak_key,
   });
 }
 
@@ -231,6 +234,35 @@ static int PlayerChanged() {
   output::Decide(HDR_OFF);
   CHECK(sdr_applied == 1 && video_autohdr == 0.5f && State() == "off");
   std::printf("PASS SDR first start -> HDR (Recommended) -> player changes a row -> SDR (nothing)\n");
+  return 0;
+}
+
+// A game whose Peak row follows the display (peak_key): the followed value is no change of the player's, Auto still switches;
+// another row's change ends the switch as before. The same steps without the key: the followed Peak ends it.
+static int PeakFollowsDisplay() {
+  for (const bool named : {true, false}) {
+    for (const bool player_changed : {false, true}) {
+      Fresh();
+      const char* peak_key = named ? "peak" : "";
+      Start(output::AUTO, "tonemapper", false, peak_key);
+      output::Decide(HDR_OFF);
+      CHECK(sdr_applied == 1 && Saved("peak") == "400" && State().starts_with("sdr "));
+      if (player_changed) {
+        PlayerSets("bloom", 0.5f);
+      }
+      settings::UpdateSetting("peak", 1000.f);
+      output::Decide(HDR_ON);
+      const bool switched = named && !player_changed;
+      CHECK(recommended_applied == (switched ? 1 : 0) && State().starts_with(switched ? "hdr " : "off"));
+      CHECK(peak == 1000.f);
+      // The next start on another display.
+      Start(output::AUTO, "tonemapper", false, peak_key);
+      settings::UpdateSetting("peak", 600.f);
+      output::Decide(HDR_OFF);
+      CHECK(sdr_applied == (switched ? 2 : 1) && peak == 600.f);
+    }
+  }
+  std::printf("PASS a Peak that follows the display is no changed row (peak_key); without the key it ends Auto's switch\n");
   return 0;
 }
 
@@ -1195,7 +1227,7 @@ int main(int argc, char** argv) {
     std::printf("control: %s\n", (result == 0) ? "passed (the test cannot see the missing mark)" : "failed as it must");
     return result;
   }
-  if (SdrFirstStart() != 0 || HdrFirstStart() != 0 || PlayerChanged() != 0 || OtherStarts() != 0 || FirstStartKeys() != 0
+  if (SdrFirstStart() != 0 || HdrFirstStart() != 0 || PlayerChanged() != 0 || PeakFollowsDisplay() != 0 || OtherStarts() != 0 || FirstStartKeys() != 0
       || NotConfigured() != 0 || GameOwnedOutput() != 0 || DefaultHdr() != 0 || RyseConfig() != 0) {
     return 1;
   }

@@ -644,6 +644,7 @@ inline const twattila::rt_scene::Host HOST = {
           return true;
         },
     .scene_draw = internal::SceneDraw,
+    .mask_uv_scales = true,
     // The water's guides are rt_water_plane's (WaterSurface), written with its depth.
     .rewrite_guides = [](ID3D11DeviceContext*) {},
     .cascade_last_view = true,
