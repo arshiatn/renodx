@@ -1950,8 +1950,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), then
   // the vegetation pool (vegetation_pool.hpp), then the two detail pools (detail_pool.hpp: the decal-dirt list's and
   // the billboard list's, both behind one value key), each a step of its own behind the game code row, with a value
-  // key, and this init's last requests for code
-  // near the game but the fatigue memo's. A step never writes rows_applied, rows_refused or rows_changed and no other
+  // key. Only the early sort, the soldier runs, the effect update's two jumps, the path count and the fatigue memo ask
+  // for code near the game after them. A step never writes rows_applied, rows_refused or rows_changed and no other
   // site: whatever refuses a pool leaves the row, every site of it and the other pools as they are, and the row's own
   // refusals never reach a pool's site (it is not in SITES). The hook stays the game's own function until the game's
   // start has checked the code and the list sort (block_pool::review). `functions`: the entry's replacement, then
@@ -2102,12 +2102,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         refusal = REFUSAL_DIFFERS;
       }
       uint8_t* jump = nullptr;
+      DWORD close_error = 0;
       if (refusal == REFUSAL_NONE) {
         jump = static_cast<uint8_t*>(near_api.code_near_game(effect_calls::JUMP_BLOCK_BYTES));
         std::array<uint8_t, effect_calls::JUMP.size() + sizeof(function)> bytes = {};
         std::ranges::copy(effect_calls::JUMP, bytes.begin());
         std::memcpy(bytes.data() + effect_calls::JUMP.size(), &function, sizeof(function));
-        DWORD close_error = 0;
         // The site is the rel32 of a 5-byte call.
         if (jump == nullptr || !trampoline::InJumpReach(call.site.address - 1, reinterpret_cast<uintptr_t>(jump))) {
           refusal = REFUSAL_NO_MEMORY;
@@ -2124,6 +2124,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                     reinterpret_cast<uintptr_t>(jump));
       } else {
         loader->log("renodx_attila64: effect calls: %s: not used (%s)", call.name, REFUSAL_WORDS[refusal]);
+      }
+      if (close_error != 0) {
+        loader->log("renodx_attila64: effect calls: %s: its code near the game stays writable (error %lu)", call.name,
+                    close_error);
       }
     };
     if (values_int(INI_PARTICLE_ADD, PARTICLE_ADD_DEFAULT) == 0) {

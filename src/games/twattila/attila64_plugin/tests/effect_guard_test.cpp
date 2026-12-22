@@ -573,7 +573,7 @@ int wmain(int argc, wchar_t** argv) {
   log_lines.clear();
   ApplyEffectsLimitKey(3000);
   Expect(log_lines.size() == 1
-             && log_lines[0] == "renodx_attila64: parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit)",
+             && log_lines[0] == "renodx_attila64: parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit, only with EffectKindLimit 0)",
          "limit: the key's line");
   Expect(walk_with(0, 2999) && walk_record.flag == 0 && walk_with(0, 3000) && walk_record.flag == 1
              && Logged("node 0 on (3000 instances, from 3000)") && walk_with(0, 2400) && walk_record.flag == 1

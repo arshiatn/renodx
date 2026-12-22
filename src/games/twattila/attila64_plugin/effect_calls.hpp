@@ -64,10 +64,18 @@ inline constexpr size_t CONTROL_DESCRIPTION = 0xa8;
 // Per description three uint32_t: its event links, and the lengths of its two sounds' names.
 inline constexpr std::array<size_t, 3> DESCRIPTION_LINKS = {0x40c, 0x380, 0x398};
 
-// The game code each call stands on. The add: the append and the buffer's "is there room" behind the pipeline's table,
-// and the one function that adds, up to its call. The type: the per-type update around its read of the flag (which the
-// row's own offer checks, main.cpp), the emitters' loop of an effect's update and the description's place in an emitter.
-inline constexpr std::array<battle_step::CodeRange, 3> ADD_RANGES = {{
+// The game code each call stands on. The add: the count's one reader, the append and the buffer's "is there room" behind
+// the pipeline's table, and the one function that adds, up to its call. The type: the per-type update around its read of
+// the flag (which the row's own offer checks, main.cpp), the emitters' loop of an effect's update and the description's
+// place in an emitter.
+inline constexpr std::array<battle_step::CodeRange, 8> ADD_RANGES = {{
+    // The reader, the walk's last call: its entry, the copy of the counted rows, the draw's test of the count, the
+    // count's set back to 0, and the walk's call of it.
+    {.address = 0x34e10e0, .length = 0x1b, .hash = 0xc8681847040646e7},
+    {.address = 0x34e1286, .length = 0x70, .hash = 0x7864f5952caf7216},
+    {.address = 0x34e16b0, .length = 0x2b, .hash = 0x17e8de5c9f985a35},
+    {.address = 0x34e1869, .length = 0x15, .hash = 0x5b523fdee3dbf160},
+    {.address = 0x32fc477, .length = 0x1b, .hash = 0xf1d635ce92ae2681},
     {.address = 0x34e1e40, .length = 0x4a, .hash = 0x464b830826ab147f},
     {.address = 0x34e1af0, .length = 0xe, .hash = 0x2eb8ac375c0deef5},
     {.address = 0x349ab50, .length = 0x10b, .hash = 0x1dc60991f03e6586},

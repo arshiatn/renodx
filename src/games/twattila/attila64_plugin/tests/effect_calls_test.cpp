@@ -313,6 +313,20 @@ void TestAdds(uint32_t rounds) {
     Expect(!effect_calls::AddParticle(node.data(), particle.data()) && pipeline.Count() == 1, "add: a buffer without memory");
     At<Row*>(pipeline.buffer.data(), effect_calls::BUFFER_ROWS) = pipeline.rows.data();
   }
+  {
+    // The next battle's pipeline has a buffer of its own: its particles go there, whatever came before.
+    std::array<uint8_t, 0x40> next_buffer = {};
+    std::array<Row, 2> next_rows = {};
+    At<uint32_t>(next_buffer.data(), effect_calls::BUFFER_SIZE) = 2;
+    At<Row*>(next_buffer.data(), effect_calls::BUFFER_ROWS) = next_rows.data();
+    At<uint8_t*>(pipeline.pipeline.data(), effect_calls::PIPELINE_BUFFER) = next_buffer.data();
+    pipeline.Empty(4);
+    effect_calls::add_without_lock = true;
+    Expect(effect_calls::AddParticle(node.data(), particle.data()) && pipeline.Count() == 0
+               && At<uint32_t>(next_buffer.data(), effect_calls::BUFFER_COUNT) == 1,
+           "add: each buffer its own particles");
+    At<uint8_t*>(pipeline.pipeline.data(), effect_calls::PIPELINE_BUFFER) = pipeline.buffer.data();
+  }
   // Another pipeline's add was not read: its table decides.
   std::array<uint8_t, TABLE_ADD + sizeof(void*)> other_table = {};
   At<effect_calls::AddFn>(other_table.data(), TABLE_ADD) = &OtherAdd;
@@ -867,7 +881,7 @@ struct Variant {
 };
 constexpr uint32_t ADD_SITE = effect_calls::ADD_CALL.site.address;
 constexpr uint32_t TYPE_SITE = effect_calls::TYPE_CALL.site.address;
-constexpr std::array<Variant, 20> VARIANTS = {{
+constexpr std::array<Variant, 23> VARIANTS = {{
     {.name = L"on"},
     {.name = L"keys-on", .add_key = 1, .limit_key = 128},
     {.name = L"keys-0", .add_key = 0, .limit_key = 0, .add_in = false, .type_in = false, .add_on = false, .limit = 0, .line = "effect calls: effect type: off (EffectKindLimit 0)"},
@@ -878,10 +892,13 @@ constexpr std::array<Variant, 20> VARIANTS = {{
     {.name = L"limit-most", .limit_key = 1000000, .limit = 1000000, .line = "effect type: on (all cores from 1000000 effects)"},
     {.name = L"limit-1", .limit_key = 1, .line = "effect calls: effect type: on (all cores from 128 effects)"},
     {.name = L"limit-past", .limit_key = 1000001, .line = "EffectKindLimit=1000001 is not 0 to 1000000 (128 is used)"},
+    {.name = L"limit-minus", .limit_key = -5, .line = "EffectKindLimit=-5 is not 0 to 1000000 (128 is used)"},
+    {.name = L"add-minus", .add_key = -5},
     {.name = L"row-off", .row_off = true, .add_in = false, .type_in = false, .add_on = false, .limit = 0},
     {.name = L"add-foreign", .flip_before_init = ADD_SITE + 1, .add_in = false, .add_on = false, .line = "effect calls: particle add: not used ("},
     {.name = L"add-window", .flip_before_init = ADD_SITE - 12, .add_in = false, .add_on = false, .line = "effect calls: particle add: not used ("},
     {.name = L"add-code", .flip_before_init = 0x34e1e45, .add_in = false, .add_on = false, .line = "effect calls: particle add: game code differs (0x34e1e40+0x4a)"},
+    {.name = L"add-reader", .flip_before_init = 0x34e1870, .add_in = false, .add_on = false, .line = "effect calls: particle add: game code differs (0x34e1869+0x15)"},
     {.name = L"add-word", .flip_before_init = 0x3c64230, .add_in = false, .add_on = false, .line = "effect calls: particle add: game code differs (0x3c64230+0x8)"},
     {.name = L"type-foreign", .flip_before_init = TYPE_SITE + 1, .type_in = false, .limit = 0, .line = "effect calls: effect type: not used ("},
     {.name = L"type-code", .flip_before_init = 0x34ad1f0, .type_in = false, .limit = 0, .line = "effect calls: effect type: game code differs (0x34ad1e5+0x208)"},

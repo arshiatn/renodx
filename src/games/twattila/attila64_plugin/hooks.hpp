@@ -1855,7 +1855,8 @@ static void ApplyEffectsLimitKey(int key) noexcept {
   }
   effect_walk.auto_on = static_cast<uint32_t>(key);
   effect_walk.auto_off = std::max(effect_walk.auto_on * 4 / 5, AUTO_FLOOR);
-  loader->log("renodx_attila64: parallel effects: Automatic on from %u, off below %u (test key EffectsLimit)",
+  loader->log("renodx_attila64: parallel effects: Automatic on from %u, off below %u (test key EffectsLimit, only with "
+              "EffectKindLimit 0)",
               effect_walk.auto_on, effect_walk.auto_off);
 }
 
