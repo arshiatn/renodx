@@ -120,11 +120,13 @@ struct ClusterBudget {
   static constexpr uint64_t STEP_BYTES = 128ull << 20;
 
   uint64_t mapped = 0;
-  uint64_t limit = 0;    // the most it may grow to; a refused growth doesn't lower it
+  uint64_t limit = 0;    // the most it may grow to; a refused growth doesn't lower it, nor does a lower one free anything
   uint64_t grown = 0;    // what of `mapped` this request added; 0 again where the worker is asked for the next one
   bool refused = false;  // the last growth's last step was
-  // [OURS, a test arm, set in the opening alone: all the steps of a growth in one request. NVIDIA's cluster that finds no room
-  // shows its coarser parent; a soldier has none and is missing until the memory is there.]
+  // Set in the opening: all the steps of a growth in one request, for what has no coarser level to show meanwhile (a soldier
+  // without room is in no ray). NVIDIA steps only the levels it streams in above one that is always there; that one's room it
+  // makes whole, at its real size, before it is drawn [NV: vk_lod_clusters scene_streaming.cpp:3036-3064,
+  // scene_preloaded.cpp:482-493; vk_animated_clusters renderer_raytrace_clusters.cpp:838-851, :900-903]. A test arm leaves it off.
   bool all_steps = false;
 
   // `kept_free`: bytes another run needs behind this one. `wanted` may be a refused query's UINT64_MAX.
@@ -170,9 +172,9 @@ struct ClusterBudget {
   }
 
   // What should be mapped (a growth is due when that is more than `mapped`): a step to spare past the known bytes; none past
-  // the clusters still waiting for their size, whose bytes shrink when it is back. One step a request, however often it is
-  // asked in it, in the opening too [NV: vk_lod_clusters scene_streaming.cpp:535-550, :2646-2661, which counts the loads under
-  // way at their most as well].
+  // the clusters still waiting for their size, whose bytes shrink when it is back. After the opening one step a request, however
+  // often it is asked in it [NV: vk_lod_clusters scene_streaming.cpp:535-550, :2646-2661, which counts the loads under way at
+  // their most as well].
   [[nodiscard]] constexpr uint64_t Target(uint64_t known, uint64_t waiting) const {
     const uint64_t wanted = std::max(known + waiting, known + STEP_BYTES);
     const uint64_t target = std::min((wanted + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit);

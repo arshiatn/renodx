@@ -236,6 +236,7 @@ enum class Fault : uint8_t {
   GROWTH_IN_ONE_PIECE,  // refused, it gets nothing and lowers the limit
   LIMIT_LOWERED,        // the steps before the refusal kept
   ALL_KEPT_FOR_BUILT,
+  OPENING_STEP_BY_STEP,  // ClusterBudget::all_steps never set: the opening too grows one step a request
 };
 
 // What the CLASes' room is: C2's (template instances at their places in a room of counts x the driver's most), C3's budget,
@@ -313,7 +314,7 @@ class Model {
   Coverage coverage;
   ArgumentsLayout rooms;
   std::map<uint64_t, Set> sets;
-  bool all_steps_in_opening = false;  // the test arm of ClusterBudget::all_steps
+  bool all_steps_in_opening = true;  // ClusterBudget::all_steps; off: the test arm, one step a request there too
 
   Model(Mode mode, Fault fault, uint64_t limit, ArgumentsLayout first_rooms)
       : budget{.mapped = ClusterBudget::STEP_BYTES, .limit = limit}, rooms(first_rooms), mode_(mode), fault_(fault) {
@@ -361,7 +362,7 @@ class Model {
     machine.buffers[std::string(STEP_CLAS)].spans.clear();
     counts_grew_ = false;
     card_steps_ = frame.card_steps;
-    budget.all_steps = all_steps_in_opening && frame.opening;
+    budget.all_steps = all_steps_in_opening && frame.opening && fault_ != Fault::OPENING_STEP_BY_STEP;
     GrowTo(std::exchange(worker_target_, 0));
     std::erase_if(pending_frees_, [&](const std::array<uint64_t, 3>& pending) {
       const auto [request, first, count] = pending;
@@ -1319,7 +1320,8 @@ void TestFullCard() {
       const uint64_t left_out = model.coverage.draws_left_out;
       model.Request(frame);
       if (all_in == 0 && model.coverage.draws_left_out == left_out) all_in = request + 1;
-      Check(arm == Arm::ALL_STEPS || model.budget.mapped <= before + ClusterBudget::STEP_BYTES, "full card: more than one step in a request");
+      Check((arm == Arm::ALL_STEPS && frame.opening) || model.budget.mapped <= before + ClusterBudget::STEP_BYTES,
+            "full card: more than one step in a request");
     }
     Outcome outcome = last(&model, frame);
     outcome.all_in = all_in;
@@ -1358,6 +1360,27 @@ void TestFullCard() {
   Check(shared.placed > 8000 && shared.placed < 10000 && shared.captures > 36000 && shared.captures < 45000, "full card: both runs give way by the load");
   const Outcome starved = crowded(Fault::ALL_KEPT_FOR_BUILT);
   Check(starved.placed == 0, "full card: everything kept for the captures isn't seen");
+  // The logged battle start (12-20, log 161711): 92,768 captured clusters in the first request, no template yet, 555 MB. On
+  // paper 256, 384 and 512 MB hold 42,785, 64,178 and 85,570 of them.
+  const auto logged_start = [](Arm arm, Fault fault) {
+    Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.templated = CLUSTER_STEP, .built = CLUSTER_STEP});
+    model.all_steps_in_opening = arm == Arm::ALL_STEPS;
+    std::array<uint64_t, 6> left_out = {};
+    for (uint64_t& captures : left_out) {
+      const uint64_t before = model.coverage.captures_left_out;
+      model.Request({.captures = 92768});
+      captures = model.coverage.captures_left_out - before;
+    }
+    Check(model.machine.findings.empty() && model.budget.mapped == 768 * MB, "logged battle start: its faults or its memory at the end");
+    return left_out;
+  };
+  constexpr std::array<uint64_t, 6> STEPPED_START = {49983, 28590, 7198};
+  Check(logged_start(Arm::ALL_STEPS, Fault::NONE) == std::array<uint64_t, 6>{}, "logged battle start: nothing left out with all steps at once");
+  Check(logged_start(Arm::ONE_STEP, Fault::NONE) == STEPPED_START, "logged battle start: one step a request is whole at the 4th");
+  const std::array<uint64_t, 6> not_set = logged_start(Arm::ALL_STEPS, Fault::OPENING_STEP_BY_STEP);
+  Check(not_set == STEPPED_START, "logged battle start: an opening that grows step by step isn't seen");
+  std::printf("caught the opening one step a request: %llu, %llu and %llu of 92,768 captures left out in requests 1 to 3 (all steps at once: none)\n",
+              not_set[0], not_set[1], not_set[2]);
   // As many soldiers of one model, in one draw: they give way one by one.
   const Outcome one_model = [&] {
     Model model(Mode::BUDGET, Fault::NONE, 2 * ClusterBudget::STEP_BYTES, {.templated = CLUSTER_STEP, .built = CLUSTER_STEP});
@@ -1413,7 +1436,8 @@ void TestRandom() {
   uint32_t rebakes = 0;
   uint32_t drops = 0;
   const int failures_before = failures;
-  // Ten scenes with one step a request, ten with the arm. A scene is 50 requests; a request that can't be recorded ends one in the helper too (its list dropped with it).
+  // Ten scenes with the arm (one step a request in the opening too), ten without. A scene is 50 requests; a request that can't
+  // be recorded ends one in the helper too (its list dropped with it).
   for (uint32_t scene = 0; scene < 20; ++scene) {
     Model model(MODES[scene % MODES.size()], Fault::NONE, (2 + below(12)) * ClusterBudget::STEP_BYTES, {.templated = CLUSTER_STEP, .built = CLUSTER_STEP});
     model.all_steps_in_opening = scene >= 10;
@@ -1450,7 +1474,8 @@ void TestRandom() {
       }
       const uint64_t mapped_before = model.budget.mapped;
       model.Request(frame);
-      Check(model.all_steps_in_opening || model.budget.mapped <= mapped_before + ClusterBudget::STEP_BYTES, "random: more than one step in a request");
+      Check((model.all_steps_in_opening && frame.opening) || model.budget.mapped <= mapped_before + ClusterBudget::STEP_BYTES,
+            "random: more than one step in a request");
       Check(model.machine.findings.empty(), std::format("random scene {} request {}: {}", scene, request,
                                                         model.machine.findings.empty() ? "" : model.machine.findings[0].text));
       if (failures != failures_before) return;
@@ -1515,9 +1540,9 @@ std::vector<Finding> RunLog(const std::vector<Step>& steps) {
 }
 
 // The log made wrong, one way at a time: at each read, the write under it taken out, moved by its length or swapped with the
-// read, the waits between them taken out (for the processor's reads also the fence alone); at each write, the waits since the last use of its bytes, and those on its
-// buffer since a use in another state; each buffer's maps taken out; each CLAS write moved onto the one before it and off its
-// block. All must be caught.
+// read, the waits between them taken out (for the processor's reads also the fence alone); at each write, the waits since the
+// last use of its bytes, and those on its buffer since a use in another state; each buffer's maps taken out; each CLAS write
+// moved onto the one before it and off its block. All must be caught.
 void SpoilLog(const std::vector<Step>& steps) {
   std::map<std::string, std::array<uint32_t, 2>> tried;  // by kind: spoiled logs, caught ones
   // `first`: the rule's finding is the first one (a wait taken out may break another rule before).
