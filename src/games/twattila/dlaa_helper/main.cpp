@@ -1568,14 +1568,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       log_memory("DLSS let go", false);
     }
   };
-  // Ray Reconstruction is the feature in use: by what the settings ask (v41; WARM_RECONSTRUCTION alone also follows the
-  // guides beside DLSS), else by the last DLSS request (an addon that tells nothing).
+  // Ray Reconstruction is what the settings ask for (v41; WARM_RECONSTRUCTION alone also follows the guides beside DLSS). An
+  // addon that tells nothing keeps its 10 s: DLSS turned off there sends no request and no empty set (Ryse, Tales, Expeditions
+  // Rome, Shogun 2, Divinity EE), so its last request would hold the memory for the session.
   const auto reconstruction_chosen = [&] {
     using namespace twattila::dlaa_bridge;
-    if (version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0) {
-      return (shared->warm_features & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
-    }
-    return reconstruction_wanted() && shared->ray_reconstruction != 0;
+    return version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0
+           && (shared->warm_features & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
   };
   // RENODX_TW_TEST_FREE_RECONSTRUCTION=1 (a test arm [OURS], R-2431): its feature (~0.65 GB) freed after IDLE_RELEASE too.
   std::array<wchar_t, 4> free_reconstruction = {};
@@ -1883,7 +1882,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t warm_without_rays = 0;  // made but for ray tracing (too little commit)
   uint32_t warm_low_said = 0;
   const auto warm_for_settings = [&] {
-    if (version < 41 || replayable || helper_restarting) return;
+    // A request's making of ray tracing that outlived its wait is finish_scene_making's, which opens the request's set: taken
+    // here, the set would stay closed, and the game's requests be skipped for the rest of the making.
+    if (version < 41 || replayable || helper_restarting || scene_making.valid()) return;
     const uint32_t asked = std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire);
     if (asked == warm_serial) return;
     const uint32_t features = shared->warm_features;
@@ -1894,10 +1895,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto low_memory = [&](uint64_t needed, const char* what) {
       MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
       if (!GlobalMemoryStatusEx(&system)) return false;
-      // RENODX_TW_TEST_FREE_COMMIT_GB=<n> (tests only, tw_battle_start): as if that much were left; unset (players): none.
+      // RENODX_TW_TEST_FREE_COMMIT_GB="<n>[ <seconds>]" (tests only, tw_battle_start): as if that much were left, and enough
+      // <seconds> after the first look; unset (players): none.
       if (std::array<wchar_t, 16> value = {};
           GetEnvironmentVariableW(L"RENODX_TW_TEST_FREE_COMMIT_GB", value.data(), static_cast<DWORD>(value.size())) != 0) {
-        system.ullAvailPageFile = uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 30;
+        static const auto first_look = std::chrono::steady_clock::now();
+        wchar_t* end = nullptr;
+        system.ullAvailPageFile = uint64_t{std::wcstoul(value.data(), &end, 10)} << 30;
+        if (const long seconds = std::wcstol(end, nullptr, 10); seconds != 0 && ms_since(first_look) >= seconds * 1000) {
+          system.ullAvailPageFile = needed;
+        }
       }
       if (system.ullAvailPageFile >= needed) return false;
       if (std::exchange(warm_low_said, asked) != asked) {
@@ -1910,10 +1917,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool rays_left = warm_without_rays == asked;
     if (low_memory(rays_left ? COMMIT_WITH_RAYS : COMMIT, "what the settings ask for")) return;
     std::atomic_ref ready(shared->ready);
-    ready.store(twattila::dlaa_bridge::READY_WARMING);
+    const bool answered_before = ready.exchange(twattila::dlaa_bridge::READY_WARMING) == twattila::dlaa_bridge::READY_WARMED;
     // A request that came as this wait ended goes first (a steady one's GPU wait is queued already); made at the next idle
-    // wake.
-    if (WaitForSingleObject(request, 0) == WAIT_OBJECT_0) {
+    // wake. An add-on that read READY_WARMED just before sends its event a moment later (dlaa_bridge.hpp Request: its trace
+    // motion, a flush, its fields): waited for.
+    if (WaitForSingleObject(request, (answered_before ? 100 : 0)) == WAIT_OBJECT_0) {
       SetEvent(request);
       ready.store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
       return;

@@ -167,11 +167,13 @@ int RunCase(std::string_view name) {
     Check(Lines(RAYS_RELEASED) == 0 && Lines(RECONSTRUCTION_RELEASED) == 0, "what was made ahead waits for its first use");
     menus.guides = true;
     menus.rays = true;
-    Check(menus.Prepare() && NgxRenderSizes(RENDER_SIZES_RR).has_value() && !NgxRenderSizes(RENDER_SIZES_DLSS).has_value(),
+    const auto known = menus.Prepare() ? NgxRenderSizes(RENDER_SIZES_RR) : std::nullopt;
+    Check(known.has_value() && (*known)[RENDER_SIZES_PERFORMANCE].width == 960 && (*known)[RENDER_SIZES_PERFORMANCE].height == 540
+              && !NgxRenderSizes(RENDER_SIZES_DLSS).has_value(),
           "Ray Reconstruction's render sizes known from the warm-up");
     menus.EvaluateSoon(true, "the battle's first picture");
-    menus.Trace();
     for (unsigned frame = 0; frame < 60; ++frame) menus.Evaluate(true);
+    menus.Trace();
     Check(Lines(RECONSTRUCTION_MADE) == 1 && Lines(RAYS_MADE) == 1 && Lines("Opened side by side") == 0, "nothing made twice");
     Check(Lines(RAYS_RELEASED) == 0, "nothing let go at the first request");
     return end();
@@ -374,6 +376,61 @@ int RunCase(std::string_view name) {
     menus.Present();
     menus.EvaluateSoon(true, "Ray Reconstruction runs on the fresh helper");
     for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "and goes on");
+    return end();
+  }
+  if (name == "making_taken") {
+    // Rays turned on in a battle, their making longer than the request's 3 s (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000); then
+    // 1.6 s without a frame (alt-tab, a hitch). Their set must open once they are made.
+    menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
+    menus.EvaluateSoon(false, "the battle with DLSS alone");
+    for (unsigned frame = 0; frame < 20; ++frame) menus.Evaluate(false);
+    menus.features = WARM_DLSS | WARM_RAY_TRACING;
+    menus.rays = true;
+    menus.Evaluate(false);
+    menus.Trace();
+    Sleep(1600);
+    unsigned skipped = 0;
+    unsigned ran = 0;
+    for (const auto started = Clock::now(); MsSince(started) < 18000.0;) {
+      (menus.Evaluate(false) ? ran : skipped) += 1;
+      menus.Trace();
+    }
+    std::printf("  frames with DLSS %u, without %u; 'Ray tracing opened in' lines %u, made on their own thread after the request %u, warmed %u\n", ran, skipped,
+                Lines("Ray tracing opened in"), Lines("made on their own thread in"), Lines("Warmed ahead (the settings): Ray Reconstruction not asked, ray tracing"));
+    Check(Lines("Ray tracing opened in") == 1, "ray tracing's set opened once it was made");
+    return end();
+  }
+  if (name == "untold") {
+    // An add-on that tells nothing (every other game; WarmAhead with nothing to make writes nothing): Ray Reconstruction ran,
+    // then DLSS goes off without a new set (Ryse, Tales, Expeditions, Shogun 2): its runtime goes after 10 s, as before v41.
+    menus.guides = true;
+    menus.EvaluateSoon(true, "Ray Reconstruction runs");
+    for (unsigned frame = 0; frame < 30; ++frame) menus.Evaluate(true);
+    Check(bridge.shared->warm_serial == 0, "nothing told");
+    menus.PresentFor(16000);
+    Check(Lines(RECONSTRUCTION_RELEASED) == 1, "an add-on that tells nothing: let go after 10 s");
+    return end();
+  }
+  if (name == "changed_while_warming") {
+    // A second change told while the first is being made (RENODX_TW_TEST_WARM_DELAY_MS=3000): both made in the end, the last
+    // one's display size answered.
+    menus.features = WARM_DLSS;
+    Check(menus.PresentUntil([&] { return bridge.shared != nullptr && bridge.shared->ready == READY_WARMING && Lines("Test: the warm-ahead") == 1; }), "warming");
+    menus.features = WARM_DLSS | WARM_RECONSTRUCTION;
+    menus.width = 1600;
+    menus.height = 900;
+    menus.Present();
+    Check(bridge.shared->ready == READY_WARMING && bridge.shared->warm_serial == 2, "told while it warms");
+    Check(menus.PresentUntil([&] { return Lines(RECONSTRUCTION_MADE) == 1 && bridge.shared->ready == READY_WARMED; }, 30000), "the second change made at the next idle wake");
+    menus.guides = true;
+    Check(menus.Prepare() && NgxRenderSizes(RENDER_SIZES_RR).has_value() && NgxRenderSizes(RENDER_SIZES_DLSS).has_value(), "both features' sizes at the new display's size");
+    return end();
+  }
+  if (name == "low_memory_ends") {
+    // RENODX_TW_TEST_FREE_COMMIT_GB="3 5": low memory for the first 5 s, then enough: ray tracing made at a later idle wake.
+    menus.Tell(WARM_DLSS | WARM_RAY_TRACING, "DLSS's runtime made in the menus");
+    Check(Lines("ray tracing not made ahead (tried again)") == 1 && Lines(RAYS_MADE) == 0, "no ray tracing ahead on low memory");
+    Check(menus.PresentUntil([] { return Lines(RAYS_MADE) == 1; }, 30000), "ray tracing made once there is memory");
     return end();
   }
   std::fprintf(stderr, "no case %.*s\n", static_cast<int>(name.size()), name.data());

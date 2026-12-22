@@ -373,6 +373,7 @@ struct Bridge {
   uint64_t value = 0;
   bool answered = false;  // the helper's first answer came (NVIDIA's set-up: up to seconds)
   uint64_t warming_since = 0;  // QueryUnbiasedInterruptTime when WarmAhead first saw the helper start or warm (0: it does not)
+  bool warming_rays = false;   // ray tracing asked for since then (turned off meanwhile, its making goes on)
   // R-863 (grs_first_frame v6): a request that may open the helper's devices (a set's first, a kind's first or one idle
   // past STEADY_GAP_MS) unanswered in OPEN_FIRST_MS, as on a cold shader cache (NVIDIA's DXCache empty after an update, a
   // new driver or a cleared cache). Frames go on without the helper until its late answer (PollOpening), OPEN_BUDGET_MS
@@ -1638,11 +1639,16 @@ inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler
     QueryUnbiasedInterruptTime(&now);
     if (bridge.warming_since == 0) {
       bridge.warming_since = now;
+      bridge.warming_rays = false;
     }
-    if ((now - bridge.warming_since) / 10000 >= OPEN_BUDGET_MS) {
+    bridge.warming_rays = bridge.warming_rays || (features & WARM_RAY_TRACING) != 0;
+    // Ray tracing's pipelines after a new driver come from threads of the lowest priority (R-2595: over 40 s on 32 processors,
+    // minutes on 4 cores beside a loading game): five times the time [OURS: not measured on a slow processor; Remix waits without
+    // a limit, which hides a hanging start].
+    if ((now - bridge.warming_since) / 10000 >= OPEN_BUDGET_MS * (bridge.warming_rays ? 5 : 1)) {
       // The watcher ends the helper.
       bridge.watchdog.failed.store(true);
-      internal::Fail(std::format("DLAA: the helper did not start in {} s (off).", OPEN_BUDGET_MS / 1000));
+      internal::Fail(std::format("DLAA: the helper did not start in {} s (off).", (now - bridge.warming_since) / 10000000));
       return;
     }
   }

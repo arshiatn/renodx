@@ -88,6 +88,9 @@ $mutantList = @(
   @{ Name = 'M29'; Kills = 'B15c'; Old = 'dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));'; New = 'dlaa_bridge::AskRenderSizes(native, 3u);' },
   @{ Name = 'M30'; Kills = 'B15d'; Old = '++runtime.size_asks[NgxSizesFeature(runtime.settings)] == NGX_SIZE_ASKS)'
      New = '(++runtime.size_asks[0], ++runtime.size_asks[1]) == NGX_SIZE_ASKS)' },
+  # What the menus tell: DLSS and Ray Reconstruction swapped; object motion once the helper runs, before a set.
+  @{ Name = 'M31'; Kills = 'B15e'; Old = '(settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS)'; New = '(settings.ray_reconstruction ? dlaa_bridge::WARM_DLSS : 0u)' },
+  @{ Name = 'M32'; Kills = 'B15f'; Old = '(Upscales(settings.method) && dlaa_bridge::bridge.width != 0));'; New = '(Upscales(settings.method) && dlaa_bridge::bridge.started));' },
   @{ Name = 'M13'; Kills = 'B14'; Old = '        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '        ;' },
   # The scene path through BT.2020 (prepare's matrix, finish's inverse: the round trip alone hides it).
   @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },

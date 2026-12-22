@@ -8,7 +8,9 @@ param(
   [double]$NeedVramGb = 4,
   [double]$NeedRamGb = 4,
   [switch]$BuildOnly,
-  [switch]$RunOnly
+  [switch]$RunOnly,
+  # The caller holds the card (an exclusive ticket, for the times).
+  [switch]$NoLock
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -30,12 +32,14 @@ if ($Rows.Count -eq 0) {
   $Rows = @('case=nothing', 'case=hold', 'case=change', 'case=reconstruction_stays',
     'case=reconstruction_freed|RENODX_TW_TEST_FREE_RECONSTRUCTION=1', 'case=killed', 'case=restarted', 'case=change_after_battle', 'case=change_and_back',
     'case=change_in_battle', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
-    'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
+    'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=low_memory_ends|RENODX_TW_TEST_FREE_COMMIT_GB=3 5', 'case=untold',
+    'case=changed_while_warming|RENODX_TW_TEST_WARM_DELAY_MS=3000', 'case=making_taken|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000',
+    'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
 Copy-Item -LiteralPath $exe -Destination $folder -Force
 $failed = @()
-$record = Enter-CardTicket 'tw_battle_start' $NeedVramGb $NeedRamGb
+$record = Enter-CardTicket 'tw_battle_start' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   $log = Join-Path $folder 'renodx-tw-dlaa64.log'
   foreach ($row in $Rows) {

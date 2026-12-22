@@ -604,6 +604,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                              ImGui::TextWrapped("%s", (bridge.failed               ? bridge.status.c_str()
                                                        : dlaa_bridge::Opening()    ? "Opening (first start after an update or a new driver): "
                                                                                      "DLAA and ray tracing come on when it is done."
+                                                       : (bridge.shared != nullptr && !anti_aliasing::internal::HelperAnswers())
+                                                           ? "Getting ready (a few seconds, up to a minute after a new driver): it comes on when that is done."
                                                        : bridge.shared != nullptr  ? bridge.shared->status
                                                                                    : "Upscaling off"));
                            }

@@ -28,6 +28,7 @@
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
 // B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
 //     back. B15d 120 answers without its sizes, then Ray Reconstruction refused in the same set: DLSS's are asked for all the same.
+// B15e (R-2647) what the menus tell the helper to make is what the settings' set opens, told once; B15f no object motion before a set.
 // The review pair's bars (ruling_s04 E2-E12, 12-19, set before their data):
 // B1b a pixel shader view_share patches is found by the game's hash: one draw callback on its pipeline.
 // B2  the engine draws into the scene after its first reader (SCENE_LATE_DRAWS) in frame n: from n + 1 one evaluation a frame,
@@ -1697,6 +1698,47 @@ int main() {
     reflex::state.running = false;
     reflex::state.set_latency_marker = nullptr;
     reflex::state.device.Reset();
+  }
+
+  // B15e (R-2647, reviewer b): what the menus tell the helper is what the settings' set opens; B15f: no object motion before a set.
+  {
+    cold();
+    const uint32_t vendor = bridge_ns::gpu_vendor.exchange(0x10DE);
+    aa::Settings told = half;
+    told.warm_ahead = true;
+    told.object_motion = true;
+    present(told);
+    CHECK("B15f", !twattila::object_motion::Active());
+    told.object_motion = false;
+    struct Case { const char* name; uint32_t wanted; void (*change)(aa::Settings*); };
+    constexpr uint32_t D = bridge_ns::WARM_DLSS, R = bridge_ns::WARM_RECONSTRUCTION, T = bridge_ns::WARM_RAY_TRACING, G = bridge_ns::WARM_FRAME_GENERATION;
+    const Case cases[] = {
+        {"DLSS", D, [](aa::Settings*) {}},
+        {"DLAA", D, [](aa::Settings* s) { s->render_scale = 1.f; s->dlss_mode = bridge_ns::RENDER_SIZES_DLAA; }},
+        {"Ray Reconstruction", R, [](aa::Settings* s) { s->ray_reconstruction = true; }},
+        {"DLSS beside path tracing", D | R | T, [](aa::Settings* s) { s->ray_tracing = true; s->ray_traced_guides = true; }},
+        {"DLSS, the guides at the trace point", D | R | T, [](aa::Settings* s) { s->ray_tracing = true; s->trace_guides = true; }},
+        {"Ray Reconstruction with the rays", R | T, [](aa::Settings* s) { s->ray_reconstruction = true; s->ray_tracing = true; }},
+        {"FSR", 0u, [](aa::Settings* s) { s->method = aa::Method::FSR; }},
+        {"XeSS with the rays", T, [](aa::Settings* s) { s->method = aa::Method::XESS; s->ray_tracing = true; s->trace_guides = true; }},
+        {"DLSS and frame generation, Auto", D | G, [](aa::Settings* s) { s->frame_generation = 2; s->frame_backend = bridge_ns::FG_BACKEND_AUTO; }},
+        {"FSR and FSR's frame generation", 0u, [](aa::Settings* s) { s->method = aa::Method::FSR; s->frame_generation = 2; s->frame_backend = bridge_ns::FG_BACKEND_FSR; }},
+        {"TAA with the rays", 0u, [](aa::Settings* s) { s->method = aa::Method::TAA; s->ray_tracing = true; }},
+        {"Off", 0u, [](aa::Settings* s) { s->method = aa::Method::OFF; }},
+    };
+    for (const Case& one : cases) {
+      aa::Settings settings = told;
+      one.change(&settings);
+      present(settings);
+      const uint32_t serial = shared.warm_serial;
+      present(settings);
+      if (shared.warm_features != one.wanted) std::printf("  B15e %s: told %u, wanted %u\n", one.name, shared.warm_features, one.wanted);
+      CHECK("B15e", shared.warm_features == one.wanted && shared.warm_serial == serial);
+      CHECK("B15e", one.wanted == 0 || (shared.warm_output_width == W && shared.warm_output_height == H));
+    }
+    present(half);
+    bridge_ns::gpu_vendor.store(vendor);
+    cold();
   }
 
   stop.store(true);
