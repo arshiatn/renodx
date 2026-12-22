@@ -73,6 +73,8 @@ $mutants = @(
      Edit = 'return tw_unified_mutant != 26 && GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn(' },
   @{ N = 27; Gate = 7; File = 'graphics_page.hpp'; What = 'Bounces at ReSTIR GI alone'; Anchor = '"PathTracingBounces", .section = section, .shown = path_gi,'
      Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && !(tw_unified_mutant == 27 && unified_on()); },' },
+  @{ N = 30; Gate = 7; File = 'graphics_page.hpp'; What = 'Steady Bounce Light without its own greying'; Anchor = 'return feature_settings::Upscaling(*b.aa) && not_unified();'
+     Edit = 'return (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 30) && not_unified();' },
   # 28's edit is mutant 4's line.
   @{ N = 28; Gate = 8; File = 'rt_core.hpp'; What = 'the learned light in a frame without Ray Reconstruction'; Anchor = 'const bool unified_sky = UnifiedAsked();'
      Edit = 'const bool unified_sky = UnifiedAsked();' },

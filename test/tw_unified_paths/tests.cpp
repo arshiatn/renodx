@@ -521,6 +521,16 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(std::ranges::none_of(HIDDEN, shown));
   EXPECT(std::ranges::all_of(OWN, shown) && shown("PathTracingBounces") && enabled("PathTracingBounces"));
   EXPECT(!shown("PathTracedUnified"));
+  // Without an upscaler no path is traced, whatever the slider's place.
+  rows.aa.method = 0.f;
+  for (const int method : {page::GI_PATHS, page::GI_UNIFIED}) {
+    page::ChooseGi(rows.bindings, method);
+    page::ChooseAo(rows.bindings, page::AO_PATHS);
+    const bool greyed = !enabled("RayTracedPathKeptCube");
+    if (!greyed) rows.aa.method = 5.f;
+    EXPECT(greyed);
+  }
+  rows.aa.method = 5.f;
   rows.aa.ray_reconstruction = 0.f;
   const bool without_reconstruction = as_without();
   rows.aa.ray_reconstruction = 1.f;
