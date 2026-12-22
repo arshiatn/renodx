@@ -771,7 +771,7 @@ Output main(uint id : SV_VertexID) {
       const auto frame = ConstantBuffer(constants.data(), 64);
       const std::vector<std::array<uint8_t, 2>> mask_bytes(SIZE_X * SIZE_Y, {255, 77});
       const auto mask = MakeTexture(SIZE_X, SIZE_Y, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, mask_bytes.data(), SIZE_X * 2);
-      twromeremastered::contact_shadows::internal::Draw(context1.Get(), depth_srv.Get(), battle, frame.Get(), Rtv(mask.Get()).Get());
+      twromeremastered::contact_shadows::internal::Draw(context1.Get(), depth_srv.Get(), battle, frame.Get(), Rtv(mask.Get()).Get(), {SIZE_X, SIZE_Y});
       context->ClearState();
       return ReadBack<std::array<uint8_t, 2>>(mask.Get());
     };
@@ -836,6 +836,54 @@ Output main(uint id : SV_VertexID) {
     CHECK(control_dark < 0.05);
     CHECK(partial(soft) > partial(hard));
     CHECK(std::abs(soft_dark - shadow_dark) < 0.15);
+
+    // Length on screen below 100% Resolution Scale: Length 60 with the scene drawn at a third (the depth of every third
+    // pixel's centre, 3n + 1) and shown at the full size shadows the same share of the shadow's ground as at 100% (within
+    // 0.05), plain and with Softer Away from the Caster; CONTROL: the shown size not given (60 of the render's pixels, 180
+    // on screen): at least 0.1 more.
+    {
+      constexpr UINT LOW_X = SIZE_X / 3;
+      constexpr UINT LOW_Y = SIZE_Y / 3;
+      std::vector<float> low_depth(static_cast<size_t>(LOW_X) * LOW_Y);
+      const auto full_at = [](UINT x, UINT y) { return (((static_cast<size_t>(y) * 3) + 1) * SIZE_X) + (static_cast<size_t>(x) * 3) + 1; };
+      for (UINT y = 0; y < LOW_Y; ++y) {
+        for (UINT x = 0; x < LOW_X; ++x) low_depth[(static_cast<size_t>(y) * LOW_X) + x] = depth[full_at(x, y)];
+      }
+      const auto low_texture = MakeTexture(LOW_X, LOW_Y, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, low_depth.data(), LOW_X * 4);
+      const auto low_srv = Srv(low_texture.Get());
+      std::array<float, 16> constants = frame_constants;
+      for (int axis = 0; axis < 3; ++axis) constants[8 + axis] = static_cast<float>(toward_sun[axis]);
+      const auto low_frame = ConstantBuffer(constants.data(), 64);
+      const auto low_dark = [&](const std::array<UINT, 2>& screen) {
+        const std::vector<std::array<uint8_t, 2>> mask_bytes(static_cast<size_t>(LOW_X) * LOW_Y, {255, 77});
+        const auto mask = MakeTexture(LOW_X, LOW_Y, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                                      mask_bytes.data(), LOW_X * 2);
+        twromeremastered::contact_shadows::internal::Draw(context1.Get(), low_srv.Get(), battle, low_frame.Get(), Rtv(mask.Get()).Get(), screen);
+        context->ClearState();
+        const auto red = ReadBack<std::array<uint8_t, 2>>(mask.Get());
+        size_t count = 0;
+        size_t dark = 0;
+        for (UINT y = 0; y < LOW_Y; ++y) {
+          for (UINT x = 0; x < LOW_X; ++x) {
+            if (kind[full_at(x, y)] != 3) continue;
+            ++count;
+            dark += (red[(static_cast<size_t>(y) * LOW_X) + x][0] < 128) ? 1 : 0;
+          }
+        }
+        return static_cast<double>(dark) / static_cast<double>(std::max<size_t>(count, 1));
+      };
+      for (const float distance_softness : {0.f, 0.5f}) {
+        twromeremastered::contact_shadows::rows = {.enabled = 1.f, .length = 0.f, .distance_softness = distance_softness};
+        const double at_full = std::get<1>(shares(shadowed(toward_sun)));
+        const double at_third = low_dark({SIZE_X, SIZE_Y});
+        const double control = low_dark({LOW_X, LOW_Y});
+        std::printf("contact shadows, Length 60, softer %.1f: %.3f of the shadow dark at 100%%, %.3f drawn at a third; CONTROL without the shown size %.3f\n",
+                    distance_softness, at_full, at_third, control);
+        CHECK(std::abs(at_third - at_full) < 0.05);
+        CHECK(control > at_full + 0.1);
+      }
+      twromeremastered::contact_shadows::rows = {};
+    }
 
     // Softer Away from the Caster at the row's most (2 degrees): the penumbra (R16F) of the shadow's pixels against the CPU's
     // caster distance x tan(1 degree) x half the height x the projection's y scale / the view depth (the penumbra's cap

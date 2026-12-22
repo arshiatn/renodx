@@ -285,7 +285,7 @@ fix53 (ATN's batch 5, untested in game; the helper GPU-tested): helper22 (in the
 (compared with Embark Studios' kajiya, MIT / Apache 2.0, not copied: a light switched on or off shows within 3
 frames), the partitioned TLAS fixed and on again.
 
-fix54 (draft, 2026-11-15, not stamped, built only, not run in game; DLSS add-on v116 draft): the fast draw dispatch
+fix54 (draft, 2026-11-15, built only, not run in game; DLSS add-on v116 draft): the fast draw dispatch
 (both add-ons opted in; off while the DevKit or an older partner build is loaded, the log says so); one constant mirror
 for both add-ons (cross_addon, its events once); a red full-download note on General and Ray Tracing while
 renodx-tw-dlaa64.exe is missing, a GitHub (Downloads) button; an **SDR (monitors without HDR)** preset, applied on a

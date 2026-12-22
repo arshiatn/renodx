@@ -65,15 +65,24 @@ constexpr Key TYPE_KEY = {4, "fire"};
 ATTILA64_GAME_CALL void CopyString(Key* to, const Key* from) noexcept { *to = *from; }
 ATTILA64_GAME_CALL void EndString(Key* /*string*/) noexcept {}
 
-// The pass and the update: what the case wants done inside.
+// The pass, the update and the walk: what the case wants done inside.
 std::function<void()> in_pass;
 ATTILA64_GAME_CALL void GamePass(void* /*render*/, void* /*context*/, const void* /*viewport*/, uintptr_t /*face*/) noexcept {
   if (in_pass) {
     in_pass();
   }
 }
-ATTILA64_GAME_CALL void GameUpdate(uint8_t* /*node*/, float /*step*/) noexcept {}
-ATTILA64_GAME_CALL void GameWalk(uint8_t* /*node*/, float /*first_float*/, float /*second_float*/) noexcept {}
+std::function<void()> in_update;
+ATTILA64_GAME_CALL void GameUpdate(uint8_t* /*node*/, float /*step*/) noexcept {
+  if (in_update) {
+    in_update();
+  }
+}
+ATTILA64_GAME_CALL void GameWalk(uint8_t* /*node*/, float /*first_float*/, float /*second_float*/) noexcept {
+  if (in_update) {
+    in_update();
+  }
+}
 
 // An emitter table of the cases' own: its count runs `emitter_hook` on every thread, then answers 3.
 std::function<void()> emitter_hook;
@@ -139,10 +148,31 @@ uint8_t* AddNode(Arena* arena, std::mt19937* random, uint32_t slots, uint32_t ef
   return node;
 }
 
-// The live scene: a list of other nodes with the case's own at random places.
+// A node of `types` types with one effect each, whose one emitter (written to `emitters`) is of `table` and counted.
+uint8_t* AddPlainNode(Arena* arena, std::mt19937* random, uint32_t types, uintptr_t table, std::vector<uint8_t*>* emitters) {
+  uint8_t* node = AddNode(arena, random, types, 1, 0, table);
+  for (uint32_t index = 0; index < types; ++index) {
+    uint8_t* type = At<uint8_t*>(At<uint8_t*>(node, EFFECT_TABLE_SLOTS) + (index * EFFECT_SLOT_BYTES), EFFECT_SLOT_VALUE);
+    uint8_t* effect = At<uint8_t*>(At<uint8_t*>(type, 0x30), 0);
+    uint8_t* emitter = AddEmitter(arena, random, table);
+    At<uint32_t>(emitter, 0xc0) = 1;
+    At<uint8_t>(emitter, 0x85) = 0;
+    At<float>(emitter, 0xc) = 100.f;
+    At<uint32_t>(effect, 0x7c) = 1;
+    At<uint8_t*>(effect, 0x80) = arena->Take(8);
+    At<uint8_t*>(At<uint8_t*>(effect, 0x80), 0) = emitter;
+    emitters->push_back(emitter);
+  }
+  return node;
+}
+
+// The live scene: a list of other nodes with the case's own at random places. Every Set is another scene, the one
+// before it is gone: a read of it ends the test.
 struct Scene {
   std::array<uint8_t, 0x20> render = {};
-  std::vector<uint8_t> scene = std::vector<uint8_t>(0x800);
+  std::array<uint8_t*, 2> pages = {
+      static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)),
+      static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))};
   std::array<uint64_t, 4> other_kind = {0x3c3c000};
   std::vector<uint8_t*> nodes;
 
@@ -155,9 +185,13 @@ struct Scene {
       } while (nodes[place] != reinterpret_cast<uint8_t*>(other_kind.data()));
       nodes[place] = node;
     }
-    At<uint8_t*>(render.data(), particle_ahead::RENDER_SCENE) = scene.data();
-    At<uint32_t>(scene.data(), particle_ahead::SCENE_NODE_COUNT) = static_cast<uint32_t>(nodes.size());
-    At<uint8_t**>(scene.data(), particle_ahead::SCENE_NODES) = nodes.data();
+    std::swap(pages[0], pages[1]);
+    DWORD old = 0;
+    VirtualProtect(pages[0], 0x1000, PAGE_READWRITE, &old);
+    VirtualProtect(pages[1], 0x1000, PAGE_NOACCESS, &old);
+    At<uint8_t*>(render.data(), particle_ahead::RENDER_SCENE) = pages[0];
+    At<uint32_t>(pages[0], particle_ahead::SCENE_NODE_COUNT) = static_cast<uint32_t>(nodes.size());
+    At<uint8_t**>(pages[0], particle_ahead::SCENE_NODES) = nodes.data();
   }
 };
 Scene scene;
@@ -358,15 +392,9 @@ void TestCheckMode() {
 
   // An emitter changed inside the pass, behind the job: check mode counts it and gives the game's number.
   arena.used = 0;
-  node = AddNode(&arena, &random, 1, 1, 0, COUNTED_EMITTER);
-  uint8_t* effect = At<uint8_t*>(At<uint8_t*>(At<uint8_t*>(At<uint8_t*>(node, EFFECT_TABLE_SLOTS), EFFECT_SLOT_VALUE), 0x30), 0);
-  At<uint32_t>(effect, 0x7c) = 1;
-  uint8_t* emitter = AddEmitter(&arena, &random, COUNTED_EMITTER);
-  At<uint8_t*>(effect, 0x80) = arena.Take(8);
-  At<uint8_t*>(At<uint8_t*>(effect, 0x80), 0) = emitter;
-  At<uint32_t>(emitter, 0xc0) = 1;
-  At<uint8_t>(emitter, 0x85) = 0;
-  At<float>(emitter, 0xc) = 100.f;
+  std::vector<uint8_t*> emitters;
+  node = AddPlainNode(&arena, &random, 1, COUNTED_EMITTER, &emitters);
+  uint8_t* emitter = emitters[0];
   scene.Set(std::span<uint8_t* const>(&node, 1), &random);
   ResetRow(true);
   Frame([&] { ParticleSumEntry(node); });
@@ -405,8 +433,87 @@ void TestCheckMode() {
   }
 }
 
+// The sentinel in a player's session: one node's number counted ahead is wrong in every frame. Whatever its place among
+// the frame's nodes and however often each is asked, the row ends within SENTINEL_HITS frames.
+void TestSentinel() {
+  std::mt19937 random(8);
+  Arena arena;
+  uint32_t found = 0;
+  uint32_t cases = 0;
+  for (uint32_t count = 1; count <= EFFECT_NODE_LIMIT; ++count) {
+    for (uint32_t wrong = 0; wrong < count; ++wrong) {
+      for (uint32_t questions = 1; questions <= 3; ++questions) {
+        arena.used = 0;
+        std::vector<uint8_t*> emitters;
+        std::vector<uint8_t*> nodes;
+        while (nodes.size() < count) nodes.push_back(AddPlainNode(&arena, &random, 1, COUNTED_EMITTER, &emitters));
+        scene.Set(nodes, &random);
+        ResetRow(false);
+        for (uint64_t frame = 0; frame <= SENTINEL_HITS && !particle_sum.ended; ++frame) {
+          Frame([&] {
+            if (frame != 0) {
+              WaitForJob(particle_ahead::DONE);
+              At<float>(emitters[wrong], 0xc) = 900.f;
+            }
+            for (uint32_t question = 0; question < questions; ++question) {
+              for (const uint8_t* node : nodes) ParticleSumEntry(node);
+            }
+            At<float>(emitters[wrong], 0xc) = 100.f;
+          });
+        }
+        ++cases;
+        found += (particle_sum.ended && particle_sum.mismatches == 1) ? 1 : 0;
+      }
+    }
+  }
+  Expect(found == cases, "sentinel: a number that is wrong in every frame ends the row, whichever node's it is");
+}
+
+// A question that comes too late tells the thread to stop and does not wait: the thread is out at its next type, inside
+// the pass, and the job has no number for the other node either.
+void TestLate() {
+  std::mt19937 random(9);
+  Arena arena;
+  HANDLE inside = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  HANDLE go_on = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  std::atomic<uint32_t> visits = 0;
+  std::vector<uint8_t*> emitters;
+  const auto table = reinterpret_cast<uintptr_t>(hooked_table.data());
+  const std::array nodes = {AddPlainNode(&arena, &random, 40, table, &emitters),
+                            AddPlainNode(&arena, &random, 7, table, &emitters)};
+  scene.Set(nodes, &random);
+  ResetRow(false);
+  Frame([&] {
+    for (const uint8_t* node : nodes) ParticleSumEntry(node);
+  });
+  emitter_hook = [&] {
+    if (GetCurrentThreadId() == main_thread) return;
+    if (visits.fetch_add(1) == 5) {
+      SetEvent(inside);
+      WaitForSingleObject(go_on, INFINITE);
+    }
+  };
+  Frame([&] {
+    WaitForSingleObject(inside, INFINITE);
+    Expect(ParticleSumEntry(nodes[0]) == 3 * 40 && particle_ahead::state.late == 1
+               && particle_ahead::state.job.load() == particle_ahead::STOPPING,
+           "late: the game's own sum at once, and the thread is told to stop");
+    SetEvent(go_on);
+    Expect(WaitForJob(particle_ahead::IDLE) && visits.load() == 6, "late: the thread is out at its next type, inside the pass");
+    Expect(ParticleSumEntry(nodes[1]) == 3 * 7 && ParticleSumEntry(nodes[1]) == 3 * 7 && particle_ahead::state.late == 2
+               && particle_ahead::state.answered == 0,
+           "late: the other node's number is the game's own too, counted once");
+  });
+  Expect(particle_ahead::state.fence_waits.load() == 0 && particle_ahead::state.cancelled.load() == 0,
+         "late: nobody waited");
+  emitter_hook = [] {};
+  CloseHandle(inside);
+  CloseHandle(go_on);
+}
+
 // The thread held back inside a job at a random type: the question gets the game's sum at once, the pass's end waits,
-// and after it nothing of the game's is read (its memory is gone).
+// and after it nothing of the game's is read (its memory is gone; for an update or a walk already when the game's
+// function is entered).
 void TestFence() {
   std::mt19937 random(4);
   Arena arena;
@@ -415,14 +522,19 @@ void TestFence() {
   std::atomic<uint32_t> visits = 0;
   std::atomic<uint32_t> hold_at = 0;
   constexpr uint32_t TYPES = 40;
-  uint8_t* node = AddNode(&arena, &random, TYPES, 1, 1, reinterpret_cast<uintptr_t>(hooked_table.data()));
-  // One emitter per type.
+  std::vector<uint8_t*> emitters;
+  uint8_t* node = AddPlainNode(&arena, &random, TYPES, reinterpret_cast<uintptr_t>(hooked_table.data()), &emitters);
+  // Keys that differ in their last byte only: a thread that goes on walking the table is still in it when the memory goes.
+  constexpr uint32_t KEY_BYTES = 0x8000;
+  std::array<std::string, 3> keys;
+  for (size_t kind = 0; kind < keys.size(); ++kind) {
+    keys[kind].assign(KEY_BYTES, 'k');
+    keys[kind].back() = static_cast<char>('0' + kind);
+  }
+  At<Key>(node, EFFECT_EMPTY_KEY) = {KEY_BYTES, keys[0].data()};
+  At<Key>(node, EFFECT_DELETED_KEY) = {KEY_BYTES, keys[1].data()};
   for (uint32_t index = 0; index < TYPES; ++index) {
-    uint8_t* effect = At<uint8_t*>(
-        At<uint8_t*>(At<uint8_t*>(At<uint8_t*>(node, EFFECT_TABLE_SLOTS) + (index * EFFECT_SLOT_BYTES), EFFECT_SLOT_VALUE), 0x30), 0);
-    At<uint32_t>(effect, 0x7c) = 1;
-    At<uint8_t*>(effect, 0x80) = arena.Take(8);
-    At<uint8_t*>(At<uint8_t*>(effect, 0x80), 0) = AddEmitter(&arena, &random, reinterpret_cast<uintptr_t>(hooked_table.data()));
+    At<Key>(At<uint8_t*>(node, EFFECT_TABLE_SLOTS), index * EFFECT_SLOT_BYTES) = {KEY_BYTES, keys[2].data()};
   }
   scene.Set(std::span<uint8_t* const>(&node, 1), &random);
   emitter_hook = [&] {
@@ -433,7 +545,7 @@ void TestFence() {
     }
   };
   // The way out: 0 the pass's end, 1 a node update inside the pass, 2 an effect walk inside it, 3 an update on another
-  // thread.
+  // thread. In every second set of four nobody asks first, so the way out finds the job running and not told to stop.
   for (uint32_t round = 0; round < 40; ++round) {
     ResetRow(false);
     visits = 1000;
@@ -447,14 +559,15 @@ void TestFence() {
     const uint32_t way = round % 4;
     Frame([&] {
       WaitForSingleObject(inside, INFINITE);
-      const uint32_t before = particle_ahead::state.fence_waits.load();
-      right = ParticleSumEntry(node) == 3 * TYPES && particle_ahead::state.late == 1 && particle_ahead::state.answered == 0
-              && before == 0;
+      const bool asks = round / 4 % 2 == 0;
+      right = (!asks || ParticleSumEntry(node) == 3 * TYPES) && particle_ahead::state.late == (asks ? 1u : 0u)
+              && particle_ahead::state.answered == 0 && particle_ahead::state.fence_waits.load() == 0;
       later = std::thread([&] {
         Sleep(50);
         released = GetTickCount64();
         SetEvent(go_on);
       });
+      in_update = [&] { arena.Protect(PAGE_NOACCESS); };
       if (way == 1) {
         ParticleEpochEntry(node, 0.f);
       } else if (way == 2) {
@@ -462,6 +575,7 @@ void TestFence() {
       } else if (way == 3) {
         std::thread([&] { ParticleEpochEntry(node, 0.f); }).join();
       }
+      in_update = nullptr;
       if (way != 0) {
         fenced = GetTickCount64();
         arena.Protect(PAGE_NOACCESS);
@@ -478,7 +592,8 @@ void TestFence() {
     Expect(released != 0 && fenced >= released && particle_ahead::state.fence_waits.load() == 1
                && particle_ahead::state.fence_longest_qpc.load() > 0,
            "fence: it ends only when the thread has gone on");
-    Expect(visits.load() == hold_at.load() + 1, "fence: a stopped job counts no further type");
+    Expect(visits.load() == hold_at.load() + 1 && particle_ahead::state.job.load() == particle_ahead::IDLE,
+           "fence: a stopped job counts no further type and is not a finished one");
   }
   emitter_hook = [] {};
 }
@@ -561,6 +676,7 @@ void TestNotStarted() {
   Frame([] {});
   Expect(particle_ahead::state.job.load() == particle_ahead::IDLE && particle_ahead::state.cancelled.load() == 2,
          "not started: the pass's end takes the job back");
+  Frame([&] { Expect(particle_ahead::state.count == 0, "a node nobody asked for in the last frame: not handed out"); });
   // Not in the game's debug mode, not after a mismatch, not on another thread's frame.
   const auto no_job = [&](const char* what) {
     particle_ahead::state.cancelled.store(0);
@@ -581,7 +697,8 @@ void TestNotStarted() {
   particle_ahead::state.thread_up = false;
 }
 
-// The code the thread runs: every byte range and table word changed once.
+// The code the thread runs: every byte range and table word changed once, and every byte of the rounding block, of
+// which the game's form and ours are taken.
 void TestCode(const LoaderApi& api) {
   log_lines.clear();
   Expect(particle_ahead::CheckGameCode(api) && log_lines.empty(), "code: the game's file is the code that was read");
@@ -601,8 +718,18 @@ void TestCode(const LoaderApi& api) {
     changed(range.address + range.length - 1);
   }
   for (const battle_step::TableWord& word : particle_ahead::TABLE_WORDS) changed(word.address);
-  Expect(seen == (2 * particle_ahead::CODE_RANGES.size()) + particle_ahead::TABLE_WORDS.size(),
-         "code: a changed byte in any range or table word is seen, one line");
+  constexpr PfxBlock BLOCK = particle_ahead::ROUNDING_BLOCK;
+  for (uint32_t offset = 0; offset < BLOCK.length; ++offset) changed(BLOCK.fld + offset);
+  Expect(seen == (2 * particle_ahead::CODE_RANGES.size()) + particle_ahead::TABLE_WORDS.size() + BLOCK.length,
+         "code: a changed byte in any range, table word or the rounding block is seen, one line");
+  auto* rounding = reinterpret_cast<uint8_t*>(uintptr_t{BLOCK.fld});
+  std::array<uint8_t, BLOCK.length> games = {};
+  std::memcpy(games.data(), rounding, games.size());
+  std::memcpy(rounding, game_code::EncodePfxBlock(BLOCK).bytes.data(), games.size());
+  log_lines.clear();
+  Expect(std::memcmp(rounding, games.data(), games.size()) != 0 && particle_ahead::CheckGameCode(api) && log_lines.empty(),
+         "code: the game code row's own rounding block is taken");
+  std::memcpy(rounding, games.data(), games.size());
 }
 
 // Bars written before data (cpu_small 1.7): the hand-out with the list search and the wake <= 5 us, taking a finished
@@ -702,6 +829,8 @@ int wmain(int argc, wchar_t** argv) {
   TestLimit();
   TestDeadNodes();
   TestCheckMode();
+  TestSentinel();
+  TestLate();
   TestFence();
   TestTwoClosers(rounds);
   TestRandom(rounds, 0);
