@@ -48,14 +48,14 @@ if ($Step -eq 'build') {
   if ($LASTEXITCODE -ne 0) { throw 'rt_rrg_check.hlsl did not compile' }
   $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/D_WINDOWS', "-imsvc$Fsr\api\include", "-imsvc$Fsr\denoisers\include")
+  & $clang @flags /W4 -Wno-missing-designated-field-initializers -Wno-deprecated-declarations -ferror-limit=0 /DRENODX_TW_RRG_TEST "$PSScriptRoot\driver.cpp" "/Fo$Out\driver.obj" "/Fe:$Out\driver.exe" /link d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'driver.cpp did not compile' }
   & $clang @flags /LD "$PSScriptRoot\mock.cpp" "/Fo$Out\mock.obj" "/Fe:$Out\amd_fidelityfx_loader_dx12.dll" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'mock.cpp did not compile' }
   & $clang @flags /DMOCK_WITHOUT_DISPATCH /LD "$PSScriptRoot\mock.cpp" "/Fo$Out\without_dispatch\mock.obj" "/Fe:$Out\without_dispatch\amd_fidelityfx_loader_dx12.dll" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'mock.cpp without ffxDispatch did not compile' }
   # An empty file: it must be there and nobody may load it.
   foreach ($folder in $Out, (Join-Path $Out 'without_dispatch')) { [IO.File]::WriteAllBytes((Join-Path $folder 'amd_fidelityfx_denoiser_dx12.dll'), [byte[]]@()) }
-  & $clang @flags /W4 /DRENODX_TW_RRG_TEST "$PSScriptRoot\driver.cpp" "/Fo$Out\driver.obj" "/Fe:$Out\driver.exe" /link d3d12.lib dxgi.lib dxguid.lib
-  if ($LASTEXITCODE -ne 0) { throw 'driver.cpp did not compile' }
   if ($Mutants) {
     foreach ($change in $changes) {
       $tree = Join-Path $Out "mutant\$($change[0])"
