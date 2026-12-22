@@ -1474,7 +1474,7 @@ struct PixelCoverage {
 static std::shared_mutex pixel_coverage_mutex;
 static std::unordered_map<uint64_t, PixelCoverage> pixel_coverage;
 static bool clip_captures = false;  // the scene shaders stream out their SV_Position
-static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world): those in world space (WORLD_BASE)
+static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world, or sun cards): those in world space (WORLD_BASE)
 static bool cascade_captures = false;  // some capture the cascades' draws, with the camera of the last main-view draw before them
 // The bridge's rt_leaf_cutoff: Host::leaf_cutoff or the scene shaders' largest SceneShader::alpha_cutoff (0: the helper's).
 static float leaf_cutoff = 0.f;
@@ -3143,8 +3143,11 @@ void Capture(Context& command, const SceneShader& shader) {
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through under Light Through Leaves.
                          | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u) | ((foliage && shader.alpha_cutoff != 0.f) ? dlaa_bridge::RT_OWN_CUTOFF : 0u);
-  // Placed meshes, and SceneShader::cascade_world's world positions, in a clip-space game: the world part.
-  const bool world_part = clip_captures && (placed || (cascade_draw && shader.cascade_world));
+  // A clip-space game's card with a capture version turned to the sun (Warhammer III's far trees): that version, in world space. The
+  // game's own shader turns the card to the camera: its shadow changed with the view, and its place shook with each frame's jitter.
+  const bool sun_card = clip_captures && !placed && !cascade_draw && host.scene_draw == nullptr && shader.sun_facing && !shader.capture_shader.empty();
+  // Placed meshes, sun cards, and SceneShader::cascade_world's world positions, in a clip-space game: the world part.
+  const bool world_part = clip_captures && (placed || sun_card || (cascade_draw && shader.cascade_world));
   uint32_t& next_vertex = (world_part ? runtime.world_vertices : runtime.captured_vertices);
   const UINT end_vertex = ((world_captures && !world_part) ? WORLD_BASE : MAX_VERTICES);
   dlaa_bridge::RtCapture* joined = (runtime.captures.empty() ? nullptr : &runtime.captures.back());
@@ -3197,7 +3200,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // it could not be).
   // A SceneShader::cascade_world cascade draw's capture version streams out through its cascade_keep in a world-space game too
   // (clip-space games take that path already).
-  const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed);
+  const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed && !sun_card);
   const bool clip_uv = clip_space && foliage && shader.uv_semantic != nullptr;
   // SceneShader::uv_scale_slot: its material register (16 bytes of the bound buffer) copied beside its vertices for rt_vertices.
   // Out of this frame's scene when that register isn't bound or the frame's room is full.
@@ -6516,7 +6519,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
                                      && !((host.cascade_world || shader.cascade_world) && !shader.cascade_keep.empty());
                             });
   internal::world_captures = internal::clip_captures && std::ranges::any_of(shaders, [](const SceneShader& shader) {
-                               return !shader.rows_shader.empty() || shader.cascade_world;
+                               return !shader.rows_shader.empty() || shader.cascade_world || (shader.sun_facing && !shader.capture_shader.empty());
                              });
   internal::cascade_captures =
       host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });
