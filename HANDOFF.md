@@ -1375,6 +1375,7 @@
 - [x] 12-22 05:0x: R-2397: soldier motion: shaders right (vanilla and TDD), one test proved the wrong case and one safety mark came too late; fix round running on a joint branch; R-203: reflections steps 1 and 2 passed the last review, in line to merge Owner: coord.
 - [x] 12-22 05:1x: R-2386: burning triangles as lights: all review points in, list against rays within 3 percent on 16 real wall textures; one last review; R-2041: step 5 (the whole campaign sea takes the ray-traced sun shadow) is merged into the joint build; R-2545: first part merged into the joint build; R-2520: NVIDIA's light picker merged into the joint build, nothing calls it yet; R-2529: soldier runs: rebuilt as a run-time copy, 8.9 million draw calls without a difference; one last review, then the quiet speed test Owner: coord.
 - [x] 12-22 05:1x: R-1865: NVIDIA's ReSTIR PT module is complete with its spatial step; one test shows light lost with NVIDIA's own neighbour rule, two reviews find out whose fault that is Owner: coord.
+- [x] 12-22 05:2x: R-2610: found by tonight's review: bounce and ambient light on skin and foliage come out too dark, because the colour is squared there although the game does not; fix running; R-2385: ambient light steps passed the last review, in line to merge; R-2379: the torch light switch passed both reviews, merging with the upright trees and the HDR switch Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
