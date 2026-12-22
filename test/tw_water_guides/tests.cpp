@@ -2338,7 +2338,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   const Guides whole = sun_guides;
   const ComPtr<ID3D11Buffer> bed_lighting = runtime.objects.water_bed.lighting;  // held: no other buffer comes to its address
   frame({.settings = settings, .scaled = true});
-  Bar(bed_lighting && runtime.objects.water_bed.lighting == bed_lighting, false, "B22 the water's lighting constants kept in the same buffer from frame to frame");
+  Bar(bed_lighting && runtime.objects.water_bed.lighting == bed_lighting, false, "B23 the water's lighting constants kept in the same buffer from frame to frame");
   {
     const auto& kept = runtime.objects.water_bed.textures;
     const auto diffuse = Read<uint32_t>(kept[1].texture.Get());
