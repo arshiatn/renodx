@@ -5,7 +5,8 @@
 //    Reconstruction, the sky's light or a helper without it): every field as without the place.
 // T3 The Light Bounce's words from a battle's first frame on: the mode from the first, its sky from the second with the frame
 //    before shown once more, kept over a refused trace, the game's cube with it always; never the mode without the same
-//    frame's trace, nor with Ray Reconstruction not running; and back after a gap.
+//    frame's trace, nor with Ray Reconstruction not running; and back after a gap. Left after 200 frames: the 150 frames
+//    without the paths' sky unless they were before it; frames without Ray Reconstruction inside it keep the game's cube.
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
 //    once; none in steady frames; with the mode and the torch light off nothing notes the camera there.
 // T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked.
@@ -347,6 +348,30 @@ static bool BattleStart(Scene* scene) {
   return true;
 }
 
+static bool ModeLeft(Scene* scene) {
+  const auto sky = [](const Bounced& frame) { return frame.bounce.has_value() ? (frame.bounce->paths & SKY) : 0u; };
+  constexpr int IN_THE_MODE = 200;
+  // From a battle's first frame in the mode: its first frame alone had the game's ambient light on screen.
+  for (int frame = 0; frame < IN_THE_MODE; ++frame) BounceFrame(scene, {.stands = frame != 0});
+  EXPECT(sky(BounceFrame(scene, {})) == SKY);
+  scene->settings.unified = false;
+  scene->settings.torch_di = false;
+  for (uint32_t frame = 2; frame < core::internal::PATH_AMBIENT_FRAMES; ++frame) EXPECT(sky(BounceFrame(scene, {})) == 0u);
+  EXPECT(sky(BounceFrame(scene, {})) == bridge_api::RT_PATH_AMBIENT);
+  // Learned before the mode: three frames without Ray Reconstruction in it keep the sky with the game's cube, and it goes on
+  // without the cube once the mode is off.
+  scene->settings.unified = true;
+  for (int frame = 0; frame < IN_THE_MODE; ++frame) EXPECT(sky(BounceFrame(scene, {})) == SKY);
+  for (int frame = 0; frame < 3; ++frame) {
+    const Bounced without = BounceFrame(scene, {.reconstructing = false});
+    EXPECT(without.bounce.has_value() && without.bounce->restir == 0u && sky(without) == SKY);
+  }
+  EXPECT(sky(BounceFrame(scene, {})) == SKY);
+  scene->settings.unified = false;
+  EXPECT(sky(BounceFrame(scene, {})) == bridge_api::RT_PATH_AMBIENT);
+  return true;
+}
+
 static bool CameraCuts(Scene* scene, Place place) {
   const auto reset = [&](float metres) {
     Present(scene, metres);
@@ -509,7 +534,7 @@ struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
 };
-static constexpr std::array<Gate, 8> GATES = {{
+static constexpr std::array<Gate, 9> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -518,6 +543,7 @@ static constexpr std::array<Gate, 8> GATES = {{
     {"T5 what the page says", State},
     {"T6 the slider's places", Slider},
     {"T7 the page in the mode", PageInTheMode},
+    {"T3 the mode left after 200 frames", ModeLeft},
 }};
 
 int main() {

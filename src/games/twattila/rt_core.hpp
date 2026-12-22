@@ -4827,6 +4827,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // where the frame before can be shown once more (`hold` below: the draws before this bounce have the game's ambient in).
   const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
   const bool unified_sky = UnifiedAsked();
+  // The helper learns nothing under its sky, so its frames are no part of the paths' PATH_AMBIENT_FRAMES; what they
+  // learned before it stands.
+  if (unified_sky && runtime.path_frames > 1) {
+    --runtime.path_frames;
+  }
   const bool unified_starts = unified_sky
                               && ((runtime.path_ambient_on && runtime.path_frames != 0) || (runtime.sun_frame == runtime.frame && shows_last));
   runtime.path_ambient_on = runtime.settings.path_ambient && (runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);
@@ -4852,7 +4857,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // through their spatial merge reads up to 3 % dark beside taller faces (gq 58's T1 before).
                                                      | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || runtime.settings.reuse_balanced != 2))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
-                                                     | ((runtime.path_ambient_on && (runtime.settings.path_kept_cube || unified_sky)) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)
+                                                     // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
+                                                     // that does not come): the picture does not change over to the learned light for them.
+                                                     | ((runtime.path_ambient_on && (runtime.settings.path_kept_cube || runtime.settings.unified)) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)
                                                      | ((runtime.path_ambient_on && (sun_colour != 0 || sun_light_written.load(std::memory_order_relaxed)))
                                                             ? dlaa_bridge::RT_PATH_SUN_LIGHT : 0u)
                                                      | (runtime.settings.path_ser ? dlaa_bridge::RT_PATH_SER : 0u)

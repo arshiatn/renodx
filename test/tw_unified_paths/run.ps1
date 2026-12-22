@@ -23,8 +23,8 @@ $mutants = @(
      Edit = '(((di_ask || unified_ask || tw_unified_mutant == 2) && camera_cut' },
   @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);'
      Edit = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || (unified_starts && tw_unified_mutant != 3));' },
-  @{ N = 4; Gate = 2; File = 'rt_core.hpp'; What = 'the sky without the game''s cube'; Anchor = '(runtime.settings.path_kept_cube || unified_sky)'
-     Edit = '(runtime.settings.path_kept_cube || (unified_sky && tw_unified_mutant != 4))' },
+  @{ N = 4; Gate = 2; File = 'rt_core.hpp'; What = 'the sky without the game''s cube'; Anchor = '(runtime.settings.path_kept_cube || runtime.settings.unified)'
+     Edit = '(runtime.settings.path_kept_cube || (tw_unified_mutant == 28 ? unified_sky : (runtime.settings.unified && tw_unified_mutant != 4)))' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the sky in the first frame'; Anchor = '(runtime.sun_frame == runtime.frame && shows_last)'
      Edit = '(runtime.sun_frame == runtime.frame && (shows_last || tw_unified_mutant == 5))' },
   @{ N = 6; Gate = 2; File = 'rt_core.hpp'; What = 'after a gap the sky on top of the game''s'; Anchor = '(runtime.path_ambient_on && runtime.path_frames != 0)'
@@ -72,7 +72,12 @@ $mutants = @(
   @{ N = 26; Gate = 7; File = 'graphics_page.hpp'; What = 'the rows not taken over'; Anchor = 'return GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn('
      Edit = 'return tw_unified_mutant != 26 && GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn(' },
   @{ N = 27; Gate = 7; File = 'graphics_page.hpp'; What = 'Bounces at ReSTIR GI alone'; Anchor = '"PathTracingBounces", .section = section, .shown = path_gi,'
-     Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && !(tw_unified_mutant == 27 && unified_on()); },' }
+     Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && !(tw_unified_mutant == 27 && unified_on()); },' },
+  # 28's edit is mutant 4's line.
+  @{ N = 28; Gate = 8; File = 'rt_core.hpp'; What = 'the learned light in a frame without Ray Reconstruction'; Anchor = 'const bool unified_sky = UnifiedAsked();'
+     Edit = 'const bool unified_sky = UnifiedAsked();' },
+  @{ N = 29; Gate = 8; File = 'rt_core.hpp'; What = 'the mode''s frames counted as learned'; Anchor = 'if (unified_sky && runtime.path_frames > 1) {'
+     Edit = 'if (unified_sky && runtime.path_frames > 1 && tw_unified_mutant != 29) {' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
