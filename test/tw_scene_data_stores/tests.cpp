@@ -9,13 +9,21 @@
 // 3. The stores as whole lines (R-2364) write what a thread's own three stores do (CONTROL_LANE_POSITION_STORES).
 // 4. A left-out triangle sharing vertices with good ones: the same bytes in every run (its NaN marks come after the
 //    group's barrier).
+// 5. Captures whose structure is updated in place (CAPTURE_UPDATED, R-2511): what is left out of them is a point, no NaN: past the
+//    grass's range at its own first vertex, garbage and triangles that came empty at the camera; the counts as without the mark.
+//    CONTROLS: the marks taken off the table (today's NaN), the marks on every capture (points everywhere), garbage at its own
+//    first vertex (past MAX_COORDINATE).
+// 6. The host's camera (rt_camera.hpp) from 1000 view-projections with jitter within 1 cm, 5 km from the origin. CONTROL: row 2 for
+//    row 3.
+// 7. A structure of 64 triangles updated 30 times while some become points and points become triangles: every ray's hit as a fresh
+//    build's (the first run of a changed test 7 alone, -Alone, with D3D12's debug layer).
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
 // kind, far-off and stretched triangles, grass past its range; clusters of 1, 85, 127 and 128 triangles, from templates and
 // built, instances left out by their rows and by the units' range; over 65535 groups in both passes (a second row).
 // CONTROLS, each must fail part 1: the model with two corners swapped (every written triangle), the model or the kernels
 // (CONTROL_POSITIONS_ALWAYS) with positions for part 1's skipped triangles (exactly those).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [another tree's dlaa_helper folder]
-// The third: its two kernels must write the same bytes (but part 1's skipped triangles and part 4's case).
+// The third: its two kernels must write the same bytes (but part 1's skipped triangles, part 4's case and part 5).
 #include <windows.h>
 #include <d3d12.h>
 #include <dxcapi.h>
@@ -29,10 +37,12 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../../src/games/twattila/dlaa_helper/rt_camera.hpp"
 #include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -53,6 +63,13 @@ constexpr uint32_t RECORD_SMOKE = 4;
 constexpr float OWN_CUTOFF = 0.25f;
 constexpr float LEAF_ALPHA_CUTOFF = 0.5f;
 constexpr float RANGE = 500.f;                // the grass's, the units' and the sway's, along z (the views below)
+constexpr uint32_t CAPTURE_UPDATED = 0x80000000u;  // rt_scene_data.cs_6_5.hlsl
+constexpr std::array<float, 3> CAMERA = {12.5f, 30.f, -7.f};
+constexpr float MAX_COORDINATE = 2.0e5f;
+
+bool IsNaN(uint32_t bits) {
+  return (bits & 0x7FFFFFFFu) > 0x7F800000u;
+}
 
 // What a run reads and what it must write.
 struct Scene {
@@ -75,6 +92,7 @@ struct Scene {
   std::array<uint32_t, 3> left_out = {};
   std::vector<std::array<uint32_t, 13>> left_out_triangles;  // source, 3 x 4 words
   bool shared_garbage = false;          // part 4: another tree's kernels may race there
+  std::vector<uint32_t> updated_vertices;  // part 5: the marked captures' vertices
 };
 
 struct Output {
@@ -161,7 +179,7 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
   std::array<double, 3> normal = {(u[1] * v[2]) - (u[2] * v[1]), (u[2] * v[0]) - (u[0] * v[2]), (u[0] * v[1]) - (u[1] * v[0])};
   const double length = std::hypot(normal[0], normal[1], normal[2]);
   for (double& axis : normal) axis /= length;
-  scene->normals[slot] = normal;
+  scene->normals[slot] = (length > 0.0) ? normal : std::array{0.0, 1.0, 0.0};  // one with a NaN: the kernel's for no area
   if (positions) {
     scene->written.push_back(slot);
     for (size_t corner = 0; corner < 3; ++corner) {
@@ -203,8 +221,9 @@ constexpr std::array KINDS = {
 };
 
 // Captures of every kind over `triangles` triangles or more; `shared`: all of them over the same few vertices (no garbage,
-// none past the range), for a count past a row of groups.
-Scene Captures(uint32_t seed, uint32_t triangles, bool shared) {
+// none past the range), for a count past a row of groups; `updated`: those captured every frame marked but the sun-alone ones, some
+// triangles of every capture come empty (whole, or one coordinate) and some start far off, past the grass's range.
+Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = false) {
   random_bits.seed(seed);
   struct Capture {
     uint32_t first_vertex = 0;
@@ -242,6 +261,17 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared) {
                                             (garbage == 0) ? Garbage::FAR_OFF : ((garbage == 1) ? Garbage::STRETCHED : Garbage::NO))) {
           scene.vertices.push_back(corner);
         }
+        if (updated) {
+          const std::span corners = std::span(scene.vertices).last(3);
+          const uint32_t special = Pick(0, 29);
+          if (special == 0) {
+            for (Uint4& corner : corners) std::fill_n(corner.begin(), 3, EMPTY);
+          } else if (special == 1) {
+            corners[Pick(0, 2)][Pick(0, 2)] = 0xFFC00001u;
+          } else if (special == 2 && garbage > 1) {  // two far corners' normal is past a float's
+            corners[0][2] = std::bit_cast<uint32_t>(-3.0e6f);
+          }
+        }
       }
     }
     if ((capture.kind.record_flags & RECORD_MASKED) != 0) {
@@ -264,25 +294,48 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared) {
   scene.dispatch = {static_cast<uint32_t>(captures.size()), count, std::bit_cast<uint32_t>(OWN_CUTOFF), std::bit_cast<uint32_t>(RANGE),
                     0, 0, std::bit_cast<uint32_t>(1.f), 0};
   scene.groups = (count + 63) / 64;
+  std::ranges::transform(CAMERA, scene.templates.begin(), [](float axis) { return std::bit_cast<uint32_t>(axis); });
   for (uint32_t index = 0; index < captures.size(); ++index) {
     const Capture& capture = captures[index];
     const uint32_t held = capture.triangles - (capture.cut_short ? std::min(capture.triangles - 1, 3u) : 0);
     const uint32_t record = index + 3;
     scene.table.push_back({capture.first_vertex, held * 3, capture.placed ? capture.slot : NONE, capture.uv});
-    scene.table.push_back({record, capture.slice | (capture.kind.record_flags << 16), capture.first, capture.kind.flags});
+    const bool marked = updated && (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0 && capture.kind.positions;
+    scene.table.push_back({record, capture.slice | (capture.kind.record_flags << 16), capture.first, capture.kind.flags | (marked ? CAPTURE_UPDATED : 0u)});
     if (!capture.placed) continue;
     const bool masked = (capture.kind.record_flags & RECORD_MASKED) != 0;
     const bool drawn_grass = (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SUN_ONLY | dlaa_bridge::RT_INSTANCED))
                              == (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS);
     for (uint32_t triangle = 0; triangle < held; ++triangle) {
       const uint32_t first = capture.first_vertex + (triangle * 3);
-      if (drawn_grass && std::abs(std::bit_cast<float>(scene.vertices[first][2])) > RANGE) {
-        for (uint32_t corner = 0; corner < 3; ++corner) std::fill_n(scene.vertices_after[first + corner].begin(), 3, EMPTY);
-        continue;
+      std::array<uint32_t, 3> at = {EMPTY, EMPTY, EMPTY};
+      if (marked) {
+        std::copy_n(scene.templates.begin(), 3, at.begin());
+        scene.updated_vertices.insert(scene.updated_vertices.end(), {first, first + 1, first + 2});
       }
-      ModelTriangle(&scene, {first, first + 1, first + 2},
-                    (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN)) == dlaa_bridge::RT_DYNAMIC, index,
-                    capture.slot + triangle, masked ? capture.uv + (triangle * 3) : NONE, capture.kind.positions);
+      bool left_out = false;
+      // InViewRange, its row 3 (0, 0, 1, 0): one NaN of the three is past the range.
+      const bool in_range = std::abs(std::bit_cast<float>(scene.vertices[first][2])) <= RANGE
+                            && std::ranges::none_of(std::span(scene.vertices[first]).first(3), IsNaN);
+      if (drawn_grass && !in_range) {
+        left_out = true;
+        const std::span own = std::span(scene.vertices[first]).first(3);
+        if (marked && std::ranges::all_of(own, [](uint32_t axis) { return std::abs(std::bit_cast<float>(axis)) <= MAX_COORDINATE; })) {
+          std::ranges::copy(own, at.begin());
+        }
+      } else {
+        const size_t garbage = scene.left_out_triangles.size();
+        ModelTriangle(&scene, {first, first + 1, first + 2},
+                      (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN)) == dlaa_bridge::RT_DYNAMIC, index,
+                      capture.slot + triangle, masked ? capture.uv + (triangle * 3) : NONE, capture.kind.positions);
+        left_out = scene.left_out_triangles.size() != garbage;
+        for (uint32_t corner = 0; corner < 3 && marked; ++corner) {
+          left_out = left_out || std::ranges::any_of(std::span(scene.vertices[first + corner]).first(3), IsNaN);
+        }
+      }
+      if (left_out) {
+        for (uint32_t corner = 0; corner < 3; ++corner) std::ranges::copy(at, scene.vertices_after[first + corner].begin());
+      }
     }
     scene.records[record] = {capture.uv, capture.slot, capture.slice | (capture.kind.record_flags << 16),
                              masked ? std::bit_cast<uint32_t>(((capture.kind.flags & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? OWN_CUTOFF : LEAF_ALPHA_CUTOFF) : 0};
@@ -521,6 +574,11 @@ int main(int argc, char** argv) {
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
+  if (GetEnvironmentVariableA("RENODX_TW_TEST_DEBUG_LAYER", nullptr, 0) != 0) {
+    ComPtr<ID3D12Debug> debug_layer;
+    CHECK(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug_layer))));
+    debug_layer->EnableDebugLayer();
+  }
   // A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   CHECK(adapter != nullptr);
@@ -742,7 +800,8 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> swapped = scene.positions;
     for (const uint32_t slot : scene.written) std::swap_ranges(swapped.begin() + (size_t{slot} * 9) + 3, swapped.begin() + (size_t{slot} * 9) + 6, swapped.begin() + (size_t{slot} * 9) + 6);
     const size_t swapped_off = SlotsOff(output.positions, swapped).size();
-    expect(swapped_off == scene.written.size(), "CONTROL corners swapped", std::to_string(swapped_off) + " of " + std::to_string(scene.written.size()) + " fail");
+    const size_t swapped_all = SlotsOff(swapped, scene.positions).size();  // not the triangles that came empty: their corners are alike
+    expect(swapped_all != 0 && swapped_off == swapped_all, "CONTROL corners swapped", std::to_string(swapped_off) + " of " + std::to_string(swapped_all) + " fail");
     Output unskipped;
     if (!run(always, scene, &unskipped)) return false;
     std::vector<uint32_t> skipped = scene.skipped;
@@ -787,7 +846,51 @@ int main(int argc, char** argv) {
       if (!run(shipped, scene, &repeated)) return false;
       if (const std::string off_again = differing(repeated, output, nullptr); !off_again.empty()) expect(false, "run " + std::to_string(again), "differ:" + off_again);
     }
-    if (!other_helper.empty()) {
+    // Part 5.
+    if (!scene.updated_vertices.empty()) {
+      const auto worst = [&](const std::vector<uint32_t>& vertices) {
+        size_t empty = 0;
+        float farthest = 0.f;
+        for (const uint32_t vertex : scene.updated_vertices) {
+          for (size_t axis = 0; axis < 3; ++axis) {
+            const uint32_t bits = vertices[(size_t{vertex} * 4) + axis];
+            if (IsNaN(bits)) {
+              ++empty;
+            } else {
+              farthest = std::max(farthest, std::abs(std::bit_cast<float>(bits)));
+            }
+          }
+        }
+        return std::pair{empty, farthest};
+      };
+      const auto [empty, farthest] = worst(output.vertices);
+      expect(empty == 0 && farthest <= MAX_COORDINATE, "no NaN and nothing far off in what is updated",
+             std::to_string(empty) + " NaN, the farthest " + std::to_string(farthest) + " m, of " + std::to_string(scene.updated_vertices.size()) + " vertices");
+      const std::span model(reinterpret_cast<const uint32_t*>(scene.vertices_after.data()), scene.vertices_after.size() * 4);
+      Scene unmarked = scene;
+      Scene marked = scene;
+      for (size_t entry = 1; entry < scene.table.size(); entry += 2) {
+        unmarked.table[entry][3] &= ~CAPTURE_UPDATED;
+        marked.table[entry][3] |= CAPTURE_UPDATED;
+      }
+      Output today;
+      Output everywhere;
+      if (!run(shipped, unmarked, &today) || !run(shipped, marked, &everywhere)) return false;
+      expect(worst(today.vertices).first > 0, "CONTROL today's NaN", std::to_string(worst(today.vertices).first) + " NaN");
+      expect(std::equal(today.left_out.begin(), today.left_out.begin() + 3, output.left_out.begin()), "the counts as without the mark",
+             std::to_string(today.left_out[0]) + " / " + std::to_string(today.left_out[1]) + " / " + std::to_string(today.left_out[2]));
+      expect(!std::ranges::equal(everywhere.vertices, model), "CONTROL points in every capture", "differ from the model");
+      std::vector<uint32_t> own_first(model.begin(), model.end());
+      const std::array<uint32_t, 3> camera = {scene.templates[0], scene.templates[1], scene.templates[2]};
+      for (size_t index = 0; index < scene.updated_vertices.size(); ++index) {
+        const uint32_t vertex = scene.updated_vertices[index];
+        if (std::memcmp(own_first.data() + (size_t{vertex} * 4), camera.data(), 12) == 0) {
+          std::copy_n(scene.vertices[scene.updated_vertices[index / 3 * 3]].begin(), 3, own_first.begin() + static_cast<ptrdiff_t>(size_t{vertex} * 4));
+        }
+      }
+      expect(worst(own_first).second > MAX_COORDINATE, "CONTROL garbage at its own first vertex", "the farthest " + std::to_string(worst(own_first).second) + " m");
+    }
+    if (!other_helper.empty() && scene.updated_vertices.empty()) {
       Output others;
       if (!run(other, scene, &others)) return false;
       const std::string others_off = differing(output, others, &scene.written);
@@ -808,6 +911,214 @@ int main(int argc, char** argv) {
   CHECK(judge({.name = "captures past a row of groups", .scene = Captures(5, (ROW_GROUPS * 64) + 1000, true)}));
   CHECK(judge({.name = "compact clusters past a row of groups", .scene = Compact(6, 1, ROW_GROUPS + 2000, false)}));
   CHECK(judge({.name = "left-out triangles on shared vertices", .scene = Compact(7, 160, 0, true), .runs = 16}));
+  CHECK(judge({.name = "captures updated in place", .scene = Captures(8, 20000, false, true)}));
+
+  // Part 6.
+  {
+    random_bits.seed(9);
+    double farthest = 0.0;
+    double nearest_control = 1e30;
+    for (int view = 0; view < 1000; ++view) {
+      using Row = std::array<double, 4>;
+      const double turn = Between(-3.14f, 3.14f);
+      const double tilt = Between(-1.5f, 1.5f);
+      const double distance = Between(0.f, 5000.f);
+      const double around = Between(-3.14f, 3.14f);
+      const std::array<double, 3> eye = {distance * std::cos(around), Between(-100.f, 800.f), distance * std::sin(around)};
+      const std::array<double, 3> forward = {std::cos(tilt) * std::sin(turn), std::sin(tilt), std::cos(tilt) * std::cos(turn)};
+      const std::array<double, 3> right = {std::cos(turn), 0.0, -std::sin(turn)};
+      const std::array<double, 3> up = {(forward[1] * right[2]) - (forward[2] * right[1]), (forward[2] * right[0]) - (forward[0] * right[2]),
+                                        (forward[0] * right[1]) - (forward[1] * right[0])};
+      const auto along = [&](const std::array<double, 3>& axis) { return Row{axis[0], axis[1], axis[2], -((axis[0] * eye[0]) + (axis[1] * eye[1]) + (axis[2] * eye[2]))}; };
+      const Row x = along(right);
+      const Row y = along(up);
+      const Row w = along(forward);
+      const double scale = 1.0 / std::tan(Between(0.2f, 0.8f));
+      const std::array<double, 2> jitter = {Between(-1.f, 1.f) / 3840.0, Between(-1.f, 1.f) / 2160.0};
+      std::array<float, 16> view_projection = {};
+      for (size_t column = 0; column < 4; ++column) {
+        view_projection[column] = static_cast<float>((x[column] * scale * 9.0 / 16.0) + (w[column] * jitter[0]));
+        view_projection[4 + column] = static_cast<float>((y[column] * scale) + (w[column] * jitter[1]));
+        view_projection[8 + column] = static_cast<float>((w[column] * 1.0001) - ((column == 3) ? 0.5 : 0.0));
+        view_projection[12 + column] = static_cast<float>(w[column]);
+      }
+      const auto off = [&](const std::array<float, 3>& camera) { return std::hypot(camera[0] - eye[0], camera[1] - eye[1], camera[2] - eye[2]); };
+      farthest = std::max(farthest, off(twattila::dlaa_helper::CameraAt(view_projection.data())));
+      std::copy_n(view_projection.begin() + 8, 4, view_projection.begin() + 12);
+      nearest_control = std::min(nearest_control, off(twattila::dlaa_helper::CameraAt(view_projection.data())));
+    }
+    std::printf("the host's camera\n");
+    expect(farthest <= 0.01, "1000 views with jitter", std::to_string(farthest * 1000.0) + " mm off at most");
+    expect(nearest_control > 0.01, "CONTROL row 2 for row 3", std::to_string(nearest_control * 1000.0) + " mm off at least");
+    expect(twattila::dlaa_helper::CameraAt(std::array<float, 16>{}.data()) == std::array<float, 3>{}, "a view without a camera", "the origin");
+  }
+
+  // Part 7.
+  if (GetEnvironmentVariableA("RENODX_TW_TEST_NO_RAYS", nullptr, 0) != 0) {
+    std::printf("part 7 NOT RUN (-NoRays)\n");
+  } else {
+    std::printf("a structure updated while triangles become points and back\n");
+    constexpr uint32_t TRIANGLES = 64;
+    constexpr uint32_t UPDATES = 30;
+    ComPtr<ID3D12Device5> device5;
+    ComPtr<ID3D12GraphicsCommandList4> list4;
+    CHECK(SUCCEEDED(device.As(&device5)) && SUCCEEDED(list.As(&list4)));
+    constexpr char TRACE[] = "RaytracingAccelerationStructure scene : register(t0); RWStructuredBuffer<uint2> hits : register(u0);\n"
+                             "[numthreads(64, 1, 1)] void main(uint ray : SV_DispatchThreadID) {\n"
+                             "  RayDesc desc; desc.Origin = float3((ray % 8u) * 10.f + 1.f, (ray / 8u) * 10.f + 1.f, -5.f); desc.TMin = 0.f;\n"
+                             "  desc.Direction = float3(0.f, 0.f, 1.f); desc.TMax = 100.f;\n"
+                             "  RayQuery<RAY_FLAG_FORCE_OPAQUE> query; query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, desc); query.Proceed();\n"
+                             "  const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;\n"
+                             "  hits[ray] = hit ? uint2(query.CommittedPrimitiveIndex(), asuint(query.CommittedRayT())) : 0xFFFFFFFFu; }";
+    ComPtr<ID3D12RootSignature> trace_signature;
+    ComPtr<ID3D12PipelineState> trace_pipeline;
+    {
+      std::array<D3D12_ROOT_PARAMETER, 2> parameters = {};
+      parameters[0] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV};
+      parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV};
+      const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 2, .pParameters = parameters.data()};
+      ComPtr<ID3DBlob> blob;
+      ComPtr<ID3DBlob> error;
+      CHECK(SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)));
+      CHECK(SUCCEEDED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&trace_signature))));
+      std::array<LPCWSTR, 5> arguments = {L"trace", L"-T", L"cs_6_5", L"-E", L"main"};
+      const DxcBuffer text = {.Ptr = TRACE, .Size = sizeof(TRACE) - 1, .Encoding = DXC_CP_ACP};
+      ComPtr<IDxcResult> result;
+      ComPtr<IDxcBlob> code;
+      HRESULT status = E_FAIL;
+      CHECK(SUCCEEDED(compiler->Compile(&text, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result))));
+      CHECK(SUCCEEDED(result->GetStatus(&status)) && SUCCEEDED(status) && SUCCEEDED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&code), nullptr)));
+      const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = trace_signature.Get(), .CS = {code->GetBufferPointer(), code->GetBufferSize()}};
+      CHECK(SUCCEEDED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&trace_pipeline))));
+    }
+    const ComPtr<ID3D12Resource> vertices = buffer(uint64_t{TRIANGLES} * 48, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    const ComPtr<ID3D12Resource> instances = buffer(sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    CHECK(vertices && instances);
+    std::array<std::array<float, 4>, TRIANGLES * 3>* placed = nullptr;
+    D3D12_RAYTRACING_INSTANCE_DESC* placed_instances = nullptr;
+    CHECK(SUCCEEDED(vertices->Map(0, nullptr, reinterpret_cast<void**>(&placed))) && SUCCEEDED(instances->Map(0, nullptr, reinterpret_cast<void**>(&placed_instances))));
+    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = TRIANGLES * 3, .VertexBuffer = {vertices->GetGPUVirtualAddress(), 16}}};
+    // As rt_d3d12.hpp's build_dynamic.
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom = {
+        .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+        .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE,
+        .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry};
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top_inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1,
+                                                                             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = instances->GetGPUVirtualAddress()};
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottom_info = {};
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO top_info = {};
+    device5->GetRaytracingAccelerationStructurePrebuildInfo(&bottom, &bottom_info);
+    device5->GetRaytracingAccelerationStructurePrebuildInfo(&top_inputs, &top_info);
+    CHECK(bottom_info.ResultDataMaxSizeInBytes != 0 && top_info.ResultDataMaxSizeInBytes != 0);
+    // Updated in place, then built anew each time; a scratch each, no two builds share one.
+    std::array<ComPtr<ID3D12Resource>, 2> bottoms;
+    std::array<ComPtr<ID3D12Resource>, 2> tops;
+    std::array<ComPtr<ID3D12Resource>, 4> scratches;
+    std::array<ComPtr<ID3D12Resource>, 2> hits;
+    std::array<ComPtr<ID3D12Resource>, 2> hits_read;
+    for (size_t form = 0; form < 2; ++form) {
+      bottoms[form] = buffer(bottom_info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+      tops[form] = buffer(top_info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+      scratches[form] = buffer(std::max(bottom_info.ScratchDataSizeInBytes, bottom_info.UpdateScratchDataSizeInBytes), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+      scratches[2 + form] = buffer(top_info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+      hits[form] = buffer(uint64_t{TRIANGLES} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+      hits_read[form] = buffer(uint64_t{TRIANGLES} * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+      CHECK(bottoms[form] && tops[form] && scratches[form] && scratches[2 + form] && hits[form] && hits_read[form]);
+      placed_instances[form] = {.InstanceMask = 0xFF, .AccelerationStructure = bottoms[form]->GetGPUVirtualAddress()};
+      for (size_t axis = 0; axis < 3; ++axis) placed_instances[form].Transform[axis][axis] = 1.f;
+    }
+    random_bits.seed(10);
+    size_t wrong_updated = 0;
+    size_t wrong_fresh = 0;
+    size_t became_points = 0;
+    size_t became_triangles = 0;
+    std::array<bool, TRIANGLES> was_point = {};
+    for (uint32_t update = 0; update <= UPDATES; ++update) {
+      std::array<bool, TRIANGLES> point = {};
+      std::array<float, TRIANGLES> depth = {};
+      for (uint32_t triangle = 0; triangle < TRIANGLES; ++triangle) {
+        // Triangle 5 a point at the build, a triangle at the first update and so on; 6 the other way round; the others at random.
+        point[triangle] = (triangle == 5) ? update % 2 == 0 : ((triangle == 6) ? update % 2 == 1 : Pick(0, 3) == 0);
+        depth[triangle] = Between(0.f, 50.f);
+        const float x = static_cast<float>(triangle % 8) * 10.f;
+        const float y = static_cast<float>(triangle / 8) * 10.f;
+        const std::array<std::array<float, 4>, 3> corners = {{{x, y, depth[triangle], 0.f}, {x + 4.f, y, depth[triangle], 0.f}, {x, y + 4.f, depth[triangle], 0.f}}};
+        for (size_t corner = 0; corner < 3; ++corner) {
+          (*placed)[(triangle * 3) + corner] = point[triangle] ? std::array<float, 4>{CAMERA[0], CAMERA[1], CAMERA[2], 0.f} : corners[corner];
+        }
+        if (update != 0 && point[triangle] != was_point[triangle]) ++(point[triangle] ? became_points : became_triangles);
+      }
+      was_point = point;
+      const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+      for (size_t form = 0; form < 2; ++form) {
+        const bool refit = form == 0 && update != 0;
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = bottoms[form]->GetGPUVirtualAddress(), .Inputs = bottom,
+                                                                    .SourceAccelerationStructureData = refit ? bottoms[form]->GetGPUVirtualAddress() : 0,
+                                                                    .ScratchAccelerationStructureData = scratches[form]->GetGPUVirtualAddress()};
+        if (refit) build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+        list4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+      }
+      list4->ResourceBarrier(1, &built);
+      for (size_t form = 0; form < 2; ++form) {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = tops[form]->GetGPUVirtualAddress(), .Inputs = top_inputs,
+                                                                    .ScratchAccelerationStructureData = scratches[2 + form]->GetGPUVirtualAddress()};
+        build.Inputs.InstanceDescs += form * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+        list4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+      }
+      list4->ResourceBarrier(1, &built);
+      list4->SetComputeRootSignature(trace_signature.Get());
+      list4->SetPipelineState(trace_pipeline.Get());
+      for (size_t form = 0; form < 2; ++form) {
+        D3D12_RESOURCE_BARRIER state = {};
+        state.Transition = {.pResource = hits[form].Get(), .StateBefore = D3D12_RESOURCE_STATE_COMMON, .StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+        list4->ResourceBarrier(1, &state);
+        list4->SetComputeRootShaderResourceView(0, tops[form]->GetGPUVirtualAddress());
+        list4->SetComputeRootUnorderedAccessView(1, hits[form]->GetGPUVirtualAddress());
+        list4->Dispatch(1, 1, 1);
+        state.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        state.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        list4->ResourceBarrier(1, &state);
+        list4->CopyBufferRegion(hits_read[form].Get(), 0, hits[form].Get(), 0, uint64_t{TRIANGLES} * 8);
+      }
+      CHECK(SUCCEEDED(list4->Close()));
+      ID3D12CommandList* lists[] = {list4.Get()};
+      queue->ExecuteCommandLists(1, lists);
+      queue->Signal(fence.Get(), ++fence_value);
+      fence->SetEventOnCompletion(fence_value, nullptr);
+      CHECK(device->GetDeviceRemovedReason() == S_OK && SUCCEEDED(allocator->Reset()) && SUCCEEDED(list4->Reset(allocator.Get(), nullptr)));
+      std::array<std::array<std::array<uint32_t, 2>, TRIANGLES>, 2> found = {};
+      for (size_t form = 0; form < 2; ++form) {
+        void* mapped = nullptr;
+        CHECK(SUCCEEDED(hits_read[form]->Map(0, nullptr, &mapped)));
+        std::memcpy(&found[form], mapped, sizeof(found[form]));
+        hits_read[form]->Unmap(0, nullptr);
+      }
+      for (uint32_t ray = 0; ray < TRIANGLES; ++ray) {
+        const auto& [primitive, distance] = found[1][ray];
+        const bool right = point[ray] ? primitive == NONE : (primitive == ray && std::abs(std::bit_cast<float>(distance) - (depth[ray] + 5.f)) < 1e-3f);
+        wrong_fresh += right ? 0u : 1u;
+        wrong_updated += (found[0][ray] == found[1][ray]) ? 0u : 1u;
+      }
+    }
+    expect(wrong_fresh == 0, "a fresh build's hits", std::to_string(wrong_fresh) + " off the triangles as placed");
+    expect(wrong_updated == 0, "the updated structure's hits",
+           std::to_string(wrong_updated) + " of " + std::to_string((UPDATES + 1) * TRIANGLES) + " not a fresh build's (" + std::to_string(became_points) + " triangles became points, "
+               + std::to_string(became_triangles) + " points triangles)");
+  }
+  if (ComPtr<ID3D12InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
+    for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+      SIZE_T size = 0;
+      messages->GetMessage(index, nullptr, &size);
+      std::vector<uint8_t> bytes(size);
+      auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
+      if (FAILED(messages->GetMessage(index, message, &size)) || message->Severity > D3D12_MESSAGE_SEVERITY_WARNING) continue;
+      if (message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR) ++failures;
+      if (index < 20) std::printf("  debug layer: %s\n", message->pDescription);
+    }
+    std::printf("the debug layer's messages: %llu\n", messages->GetNumStoredMessages());
+  }
   std::printf(failures == 0 ? "PASSED\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }
