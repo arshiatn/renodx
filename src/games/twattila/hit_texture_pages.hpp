@@ -1002,7 +1002,10 @@ class PageWriter {
       }
 #endif
       if ((output.probe_done & asked) != asked) {
-        if (++probe_lists_ == PROBE_LISTS) {
+        const auto wants = std::span(output.wants).first(std::min(output.want_count, MAX_WANTS));
+        if (std::ranges::any_of(wants, [](const Want& want) { return want.id < FIRST_ID; })) {
+          probes_sent_ = false;  // no memory for one of them yet, which says nothing of the route: they go again
+        } else if (++probe_lists_ == PROBE_LISTS) {
           NextRoute(std::format("no answer from the pages of kinds {:#x} in {} lists", asked & ~output.probe_done, PROBE_LISTS));
         }
         return;
