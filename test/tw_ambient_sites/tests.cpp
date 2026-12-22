@@ -54,7 +54,27 @@
 //    fails B3. C-B3' on frames (b) and (c)'s skins: the single factor (lobe reads 0) fails B3'. Frame (c)'s lobe share
 //    (4 x sum |single - fix| at t49 = 0.5 over sum |G - G0|) >= 10% on the skins, else a setup failure (moved from (b),
 //    whose share came out 0.074: bars_g2_fix.md 11:07).
-// AMBIENT_SITES_PART=pa: parts 1 and 2; =shadowless: parts 1 and 3 (default: all).
+// 4. R-2385 W6 (G5; written before its data, 12-22): RTXPT's multi-bounce occlusion on the kept cube (RENODX_TW_TRACED_GI_FORM,
+//    Attila 64 alone: ambient_patch_traced_gi, this tree's code with it; every other namespace here is without). WARP, the
+//    band from BOUNCE_ROW, lighting c11.x 1 and 0, G-buffer 2 on FILL's 6 x 6 grid (each colour channel and the metalness
+//    a random multiple of 1/5). RTXPT's factor over the plain AO, F = 1 / (1 - a (1 - ao)) where ao > 1e-3, else 1
+//    (DeferredLightingCombine.hlsl:56-66), a = colour ^ 2 (1 - metalness), in float32 as RTXPT's shader has it; the AO and the
+//    colour are what the shader read (its code cut right after that read, the value put out). G = the chain with t51
+//    unbound, Gc = G with c2-c7 = 0, Pb = the chain with t51 = (0, 1) (R32G32_FLOAT).
+//    B0 (bytes, Attila's rows: no other game's add-on has the macro, part 1 has their bytes): Patch the same with and without
+//    the macro; PatchAmbient the same but on the 24 rows of BOUNCES, each another; the 24 of PLAIN_AO (the foliage ones) seen
+//    and the same.
+//    B1 |Pb - (Gc + (G - Gc) F)| <= 4 x 2^-23 x (|G| + |Gc|) x F per rgb value, o0's alpha G's bit for bit; ao in
+//    BOUNCE_AO on a 1 x 1 AO. A saturated o0: only values whose G, Gc and expected value lie in [0, 0.999], at least a
+//    quarter of them so, else a setup failure. B2 ao = 1: Pb == G bit for bit. B3 traced GI's texel (R32_FLOAT 1): Gc bit for bit,
+//    at every pixel. B4 t51 unbound, and R32_FLOAT 0.5: the picture of the chain without the macro, bit for bit (GT-VBGI
+//    and the game's AO: the game's picture). B5 B1 again with a random AO picture (per texel, in [0, 1]) of the target's
+//    size and of half of it, view_share's patch first with cb12 at 1, 0.67 and 0.5. B6 B1 with g_apply_environment_specular 1.
+//    Each must FAIL: C1 (B1) the chain without the macro, on every value with a > 0.1, ao < 1 and a cube term above 1e-4 x
+//    max(1, |Gc|), at ao 0.5 to 0.05; C2 (B6) the factor on the environment specular too (Pb + its part (F - 1)); C3 (B3) a load
+//    of the 1 x 1 texture at the pixel: past its texel (0, 0) it reads 0, as t51 unbound; C4 (B5) the AO one texel to the right
+//    (at least a quarter of the values outside).
+// AMBIENT_SITES_PART=pa: parts 1 and 2; =shadowless: parts 1 and 3; =bounce: part 4 alone (default: all).
 // AMBIENT_SITES_HASH=<hash>[,<hash>...] (8 upper-case hex digits each): those rows' draws alone. AMBIENT_SITES_DRAWS=0:
 // the bytes alone.
 #include <windows.h>
@@ -288,7 +308,7 @@ constexpr const char* VERTEX = R"(float4 main(uint id : SV_VertexID) : SV_Positi
 // The synthetic G-buffer (per pixel and sample) and AO (per pixel).
 // `back_lit` (part 3's frame (c), [OURS] as its header says): each normal with z > 0 flipped (facing the camera, away
 // from AGAINST_VIEW's sun).
-constexpr const char* FILL = R"(cbuffer fill : register(b0) { uint sheen_off; uint width; uint back_lit; uint unused; };
+constexpr const char* FILL = R"(cbuffer fill : register(b0) { uint sheen_off; uint width; uint back_lit; uint grid; };
 uint Hash(uint x) { x ^= x >> 17; x *= 0xed5ad4bbu; x ^= x >> 11; x *= 0xac4c1b51u; x ^= x >> 15; x *= 0x31848babu; x ^= x >> 14; return x; }
 float Unit(uint key, uint index) { return float(Hash(key * 16u + index) >> 8) * (1.0 / 16777216.0); }
 struct GBuffer { float4 normal : SV_Target0; float4 colour : SV_Target1; float4 constants : SV_Target2; float4 depth : SV_Target3; };
@@ -303,6 +323,7 @@ GBuffer main(float4 position : SV_Position, uint sample_index : SV_SampleIndex) 
   GBuffer o;
   o.normal = float4(normal * 0.5 + 0.5, Unit(key, 2));
   o.colour = float4(Unit(key, 3), Unit(key, 4), Unit(key, 5), Unit(key, 6));
+  if (grid != 0u) o.colour = floor(o.colour * 6.0) / 5.0;  // part 4
   o.constants = float4(sheen_off != 0u ? 0.0 : Unit(key, 7), Unit(key, 8), Unit(key, 9), Unit(key, 10));
   o.depth = float4(0.05 + 0.9 * Unit(key, 11), Unit(key, 12), Unit(key, 13), Unit(key, 14));
   return o;
@@ -429,8 +450,8 @@ static void SetBand(UINT first_row) {
 }
 
 static void FillDraw(ID3D11PixelShader* shader, std::span<ID3D11RenderTargetView* const> outputs, bool sheen_off, UINT first_row,
-                     bool back_lit = false) {
-  const std::array<uint32_t, 4> constants = {sheen_off ? 1u : 0u, W, back_lit ? 1u : 0u, 0};
+                     bool back_lit = false, bool grid = false) {
+  const std::array<uint32_t, 4> constants = {sheen_off ? 1u : 0u, W, back_lit ? 1u : 0u, grid ? 1u : 0u};
   std::vector<uint8_t> bytes(16);
   std::memcpy(bytes.data(), constants.data(), 16);
   const auto buffer = Constants(bytes);
@@ -446,10 +467,10 @@ static void FillDraw(ID3D11PixelShader* shader, std::span<ID3D11RenderTargetView
 
 // The band from `first_row`; `sheen_off`: G-buffer 3 .x = 0 (Gs's inputs); `back_lit`: FILL's. The shaders read their own
 // pixel's G-buffer.
-static void FillGBuffer(const Targets& targets, bool sheen_off, UINT first_row, bool back_lit = false) {
+static void FillGBuffer(const Targets& targets, bool sheen_off, UINT first_row, bool back_lit = false, bool grid = false) {
   const std::array<ID3D11RenderTargetView*, 4> outputs = {targets.gbuffer[0].target.Get(), targets.gbuffer[1].target.Get(),
                                                           targets.gbuffer[2].target.Get(), targets.gbuffer[3].target.Get()};
-  FillDraw(fill_shader.Get(), outputs, sheen_off, first_row, back_lit);
+  FillDraw(fill_shader.Get(), outputs, sheen_off, first_row, back_lit, grid);
 }
 
 struct Buffer {
@@ -603,6 +624,8 @@ struct Inputs {
   ID3D11ShaderResourceView* occlusion = nullptr;  // t49 (null: unbound)
   bool against_view = false;  // part 3's frame (b): sun_direction AGAINST_VIEW
   float render_share = 0.f;  // SHOULD 1's CS3: cb12's xyzw (0: unbound, as at 100%, which view_share's patch reads as 1)
+  ID3D11ShaderResourceView* ambient = nullptr;  // part 4: t51 (else `share`'s)
+  ID3D11ShaderResourceView* ao = nullptr;       // part 4: s_ssao (null: ao_view)
 };
 
 // Part 3's frame (b): the sun against the view (the camera at z -0.5 looks along +z), V.(-L) > 0: the skins' translucency
@@ -636,8 +659,9 @@ static std::vector<float> Draw(const Frame& frame, const Targets& targets, ID3D1
   std::array<ID3D11ShaderResourceView*, 64> views = {};
   for (size_t index = 0; index < views.size(); ++index) views[index] = frame.views[index].Get();
   for (size_t channel = 0; channel < 4; ++channel) views[frame.gbuffer_slots[channel]] = targets.gbuffer[channel].view.Get();
-  views[frame.ao_slot] = ao_view.Get();
+  views[frame.ao_slot] = (inputs.ao != nullptr) ? inputs.ao : ao_view.Get();
   if (inputs.share >= 0.f) views[ambient_patch::AMBIENT_SLOT] = (inputs.share == 1.f) ? share_one.Get() : share_half.Get();
+  if (inputs.ambient != nullptr) views[ambient_patch::AMBIENT_SLOT] = inputs.ambient;
   if (inputs.occlusion != nullptr) views[ambient_patch::MASK_SLOT] = inputs.occlusion;
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   context->PSSetSamplers(0, static_cast<UINT>(frame.samplers.size()), frame.samplers.data());
@@ -764,6 +788,126 @@ static ComPtr<ID3D11PixelShader> Shader(const std::vector<uint8_t>& code) {
   ComPtr<ID3D11PixelShader> shader;
   if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader))) return nullptr;
   return shader;
+}
+
+// Part 4 (its bars in the file's head).
+constexpr std::array<uint32_t, 24> BOUNCES = {0x4816852C, 0x73310E1D, 0x837C91EB, 0x95A706E4, 0x9A79AB20, 0xB01BD600, 0xB6DA03C5, 0xC64DB947,
+                                              0xCA3AAE00, 0xE7BAB48E, 0xFAD02810, 0xFE8DFAA1, 0x32539E8C, 0x54C48CB4, 0x60D325D6, 0x66A4E910,
+                                              0x7B036C94, 0xB3D8781B, 0xC7E46DDE, 0xCE8427DD, 0xCF85CE09, 0xDFCD4A25, 0xE86B51A4, 0xEBFFED86};
+constexpr std::array<uint32_t, 24> PLAIN_AO = {0x00D1F51E, 0x085807B8, 0x23E4B7D8, 0x39BCCAB9, 0x592DA747, 0x6202730B, 0x94E77C68, 0xBA04D236,
+                                               0xCC911898, 0xD40229F1, 0xD620D623, 0xDF104626, 0x0969A752, 0x0C1E6AE3, 0x1B03A9FA, 0x2E104183,
+                                               0x44519729, 0x52252829, 0x8414658A, 0x8D6F220D, 0xB0B816EB, 0xB5D97BD8, 0xB8693711, 0xCE41C3F9};
+constexpr std::array<float, 5> BOUNCE_AO = {1.f, 0.5f, 0.25f, 0.05f, 0.0005f};
+constexpr UINT BOUNCE_ROW = 960;
+
+// The chain with the macro.
+static std::vector<uint8_t> BounceChain(const std::vector<uint8_t>& code, uint32_t colour_register, uint32_t sites, bool shadowless, uint32_t lobe_reads) {
+  bool foliage = false;
+  const auto shadow = ambient_patch_traced_gi::Patch(code, false, colour_register, false, false, shadowless, lobe_reads);
+  auto ambient = ambient_patch_traced_gi::PatchAmbient(shadow.empty() ? code : shadow, &foliage, sites);
+  if (!ambient.empty()) return ambient;
+  return shadow.empty() ? code : shadow;
+}
+
+// `code` cut right after its first read of the texture at `slot`, what it read put out as o0; `channels`: the component of
+// o0 each of the texture's channels is in (4: not read). Empty: no such read outside every branch.
+static std::vector<uint8_t> CutAfterRead(const std::vector<uint8_t>& code, UINT slot, std::array<uint32_t, 4>* channels) {
+  namespace dxbc = twattila::dxbc;
+  constexpr uint32_t TYPE_TEMP = 0, TYPE_OUTPUT = 2, TYPE_RESOURCE = 7;
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  size_t depth = 0;
+  for (size_t at = 2; at < tokens.size();) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    depth += (opcode == dxbc::OP_IF) ? 1 : 0;
+    depth -= (opcode == dxbc::OP_ENDIF) ? 1 : 0;
+    if (opcode != dxbc::OP_CUSTOMDATA && (opcode < dxbc::OP_DCL_RESOURCE || opcode > dxbc::OP_DCL_GLOBAL_FLAGS)) {
+      size_t next = at + 1;
+      for (uint32_t token = tokens[at]; (token >> 31) != 0; ++next) token = tokens[next];
+      dxbc::Operand dest, operand;
+      for (size_t index = 0; next < at + length; ++index) {
+        const size_t operand_length = dxbc::ParseOperand(tokens, next, at + length, &operand);
+        if (operand_length == 0) return {};
+        next += operand_length;
+        if (index == 0) dest = operand;
+        if (operand.type != TYPE_RESOURCE || operand.index[0] != slot) continue;
+        if (depth != 0 || dest.type != TYPE_TEMP) return {};
+        channels->fill(4);
+        for (uint32_t component = 0; component < 4; ++component) {
+          if (((dest.select >> component) & 1) != 0) (*channels)[(operand.select >> (2 * component)) & 3] = component;
+        }
+        const std::array<uint32_t, 6> cut = {dxbc::OP_MOV | (5u << 24), 2u | (0xFu << 4) | (TYPE_OUTPUT << 12) | (1u << 20), 0,
+                                             2u | (1u << 2) | (0xE4u << 4) | (1u << 20), dest.index[0], dxbc::OP_RET | (1u << 24)};
+        tokens.resize(at + length);
+        tokens.insert(tokens.end(), cut.begin(), cut.end());
+        tokens[1] = static_cast<uint32_t>(tokens.size());
+        return dxbc::Write(code, program);
+      }
+    }
+    at += length;
+  }
+  return {};
+}
+
+struct BounceCount {
+  uint64_t judged = 0, outside = 0, alpha = 0, values = 0;
+  uint64_t must_fail = 0, passed = 0;  // C1's values, and those within the tolerance
+  uint64_t beyond = 0;                 // outside and more than 2^-23 off (told, no bar)
+  double largest = 0.0;                // |p - expected| / tol
+  std::array<double, 4> worst = {};    // there: G, Gc, F, the difference in 2^-24
+};
+
+// `p` against the bar B1; `ao_offset`: the AO taken that many pixels to the right (C4). `game_ao` / `colour`: what the shader
+// read, its channels at `ao_channels` / `colour_channels`. `fixed_factor`: this factor instead of RTXPT's (the null).
+static BounceCount JudgeBounce(const std::vector<float>& p, const std::vector<float>& g, const std::vector<float>& gc, const std::vector<float>& ao,
+                               const std::array<uint32_t, 4>& ao_channels, const std::vector<float>& colour,
+                               const std::array<uint32_t, 4>& colour_channels, bool clamped, UINT samples, UINT ao_offset = 0,
+                               double fixed_factor = 0.0) {
+  BounceCount count;
+  if (p.empty() || g.size() != p.size() || gc.size() != p.size() || ao.size() != p.size() || colour.size() != p.size()) {
+    count.outside = UINT64_MAX;  // a draw not read back
+    return count;
+  }
+  const auto inside = [](double value) { return value >= 0.0 && value <= 0.999; };
+  for (size_t pixel = 0; pixel < p.size(); pixel += 4) {
+    if ((pixel / 4 / samples) % W + ao_offset >= W) continue;
+    const float occlusion = ao[pixel + size_t{ao_offset} * samples * 4 + ao_channels[0]];
+    const float dielectric = 1.f - colour[pixel + colour_channels[3]];
+    count.alpha += (std::bit_cast<uint32_t>(p[pixel + 3]) != std::bit_cast<uint32_t>(g[pixel + 3])) ? 1 : 0;
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const float raw = colour[pixel + colour_channels[channel]];
+      const float albedo = (raw * raw) * dielectric;
+      const float divisor = (occlusion > 1e-3f) ? (1.f - albedo * (1.f - occlusion)) : 1.f;
+      // The shader's mad may round once or twice (D3D11 allows both): the divisor each way, the nearer one judged.
+      const float fused = (occlusion > 1e-3f) ? std::fma(-albedo, 1.f - occlusion, 1.f) : 1.f;
+      const double game = g[pixel + channel], without = gc[pixel + channel];
+      const auto with = [&](double by) { return without + (game - without) * by; };
+      const auto apart = [&](double by) { return std::fabs(static_cast<double>(p[pixel + channel]) - with(by)); };
+      double factor = 1.0 / static_cast<double>(divisor);
+      if (apart(1.0 / static_cast<double>(fused)) < apart(factor)) factor = 1.0 / static_cast<double>(fused);
+      if (fixed_factor > 0.0) factor = fixed_factor;
+      const double expected = with(factor);
+      ++count.values;
+      if (clamped && !(inside(game) && inside(without) && inside(expected))) continue;
+      ++count.judged;
+      const double tolerance = 4.0 * std::ldexp(1.0, -23) * (std::fabs(game) + std::fabs(without)) * factor;
+      const double difference = apart(factor);
+      const bool outside = !(difference <= tolerance);
+      count.outside += outside ? 1 : 0;
+      count.beyond += (outside && difference > std::ldexp(1.0, -23)) ? 1 : 0;
+      if (tolerance > 0.0 && difference / tolerance > count.largest) {
+        count.largest = difference / tolerance;
+        count.worst = {game, without, factor, difference / std::ldexp(1.0, -24)};
+      }
+      if (albedo > 0.1f && occlusion < 1.f && game - without > 1e-4 * std::max(1.0, std::fabs(without))) {
+        ++count.must_fail;
+        count.passed += outside ? 0 : 1;
+      }
+    }
+  }
+  return count;
 }
 
 // Part 1's verdict on a row, on the game's bytes or (SHOULD 1) on view_share's patch of them; the kinds in the order
@@ -1054,6 +1198,208 @@ int main(int argc, char** argv) {
   };
   const char* part_name = std::getenv("AMBIENT_SITES_PART");
   const std::string part = (part_name != nullptr) ? part_name : "";
+  if (part.empty() || part == "bounce") {
+    const char* only = std::getenv("AMBIENT_SITES_HASH");
+    const std::array<float, 2> kept_cube = {0.f, 1.f};
+    const D3D11_TEXTURE2D_DESC kept_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32_FLOAT,
+                                            .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA kept_data = {.pSysMem = kept_cube.data(), .SysMemPitch = 8};
+    ComPtr<ID3D11Texture2D> kept_texture;
+    ComPtr<ID3D11ShaderResourceView> kept_view;
+    device->CreateTexture2D(&kept_desc, &kept_data, &kept_texture);
+    device->CreateShaderResourceView(kept_texture.Get(), nullptr, &kept_view);
+    const std::array<ComPtr<ID3D11ShaderResourceView>, 2> pictures = {Picture(W, H, 1, false, 77), Picture(W / 2, H / 2, 1, false, 78)};
+    int bad_rows = 0, rows = 0, same_rows = 0, changed_rows = 0, plain_rows = 0;
+    std::vector<Drawn> bounces;
+    {
+      const std::string game = "twattila";
+      const GameTable& table = tables[game];
+      for (const Row& row : table.rows) {
+        const auto path = Cso(table.cso, row.hash);
+        if (path.empty()) continue;  // part 1 reports it
+        const auto code = ReadBytes(path);
+        const auto today = Chain(code, table.colour_register, row.sites, false, row.shadowless, row.lobe_reads);
+        const auto now = BounceChain(code, table.colour_register, row.sites, row.shadowless, row.lobe_reads);
+        const bool patch_same = ambient_patch::Patch(code, false, table.colour_register, false, false, row.shadowless, row.lobe_reads)
+                                == ambient_patch_traced_gi::Patch(code, false, table.colour_register, false, false, row.shadowless, row.lobe_reads);
+        const bool bounce = std::ranges::find(BOUNCES, row.hash) != BOUNCES.end();
+        const bool plain = std::ranges::find(PLAIN_AO, row.hash) != PLAIN_AO.end();
+        const bool changed = now != today.code;
+        ++(changed ? changed_rows : same_rows);
+        if (bounce) {
+          bounces.push_back({.game = game, .hash = row.hash, .sites = row.sites, .colour_register = table.colour_register, .path = path,
+                             .multisampled = Disassembly(code).find("sampleIndex") != std::string::npos, .shadowless = row.shadowless,
+                             .lobe_reads = row.lobe_reads});
+        }
+        plain_rows += (plain && !changed) ? 1 : 0;
+        if (!patch_same || changed != bounce) {
+          std::printf("%s %08X: B0 FAIL (Patch %s, PatchAmbient %s)\n", game.c_str(), row.hash, patch_same ? "the same" : "ANOTHER",
+                      changed ? "another" : "the same");
+          ++failures;
+        }
+      }
+    }
+    std::printf("B0: %d rows another with the macro (24 wanted), %d the same, of them %d of the 24 with the plain AO\n", changed_rows, same_rows, plain_rows);
+    failures += (changed_rows == static_cast<int>(BOUNCES.size()) && plain_rows == static_cast<int>(PLAIN_AO.size())) ? 0 : 1;
+    std::ranges::stable_partition(bounces, [](const Drawn& row) { return !row.multisampled; });
+    Targets targets;
+    for (const Drawn& row : bounces) {
+      if (only != nullptr && std::string(only).find(std::format("{:08X}", row.hash)) == std::string::npos) continue;
+      ++rows;
+      const auto code = ReadBytes(row.path);
+      Frame frame;
+      std::array<uint32_t, 4> ao_channels = {}, colour_channels = {};
+      const auto today = Chain(code, row.colour_register, row.sites, false, row.shadowless, row.lobe_reads).code;
+      const auto shared = Shared(code, row.hash, view_shares[row.game]).code;
+      const auto today_shader = Shader(today);
+      const auto shader = Shader(BounceChain(code, row.colour_register, row.sites, row.shadowless, row.lobe_reads));
+      const auto shared_shader = Shader(BounceChain(shared, row.colour_register, row.sites, row.shadowless, row.lobe_reads));
+      const auto shared_today_shader = Shader(Chain(shared, row.colour_register, row.sites, false, row.shadowless, row.lobe_reads).code);
+      bool made = MakeFrame(code, &frame) && today_shader && shader && shared_shader && shared_today_shader;
+      ComPtr<ID3D11PixelShader> ao_read, colour_read, shared_ao_read, shared_colour_read;
+      if (made) {
+        ao_read = Shader(CutAfterRead(code, frame.ao_slot, &ao_channels));
+        colour_read = Shader(CutAfterRead(code, frame.gbuffer_slots[1], &colour_channels));
+        shared_ao_read = Shader(CutAfterRead(shared, frame.ao_slot, &ao_channels));
+        shared_colour_read = Shader(CutAfterRead(shared, frame.gbuffer_slots[1], &colour_channels));
+        made = ao_read && colour_read && shared_ao_read && shared_colour_read && ao_channels[0] < 4
+               && std::ranges::all_of(colour_channels, [](uint32_t component) { return component < 4; });
+      }
+      if (!made) {
+        std::printf("%08X: no frame, or a shader not created: SETUP FAIL\n", row.hash);
+        ++failures;
+        continue;
+      }
+      if (targets.samples != frame.samples) {
+        targets = {};
+        targets = MakeTargets(frame.samples);
+      }
+      const bool clamped = std::regex_search(Disassembly(code), std::regex(R"(_sat o0\.)"));
+      FillGBuffer(targets, false, BOUNCE_ROW, false, true);
+      Frame specular = frame;
+      for (auto& buffer : specular.buffers) buffer.SetInteger("g_apply_environment_specular", 1);
+      const auto draw = [&](const Frame& inputs_frame, ID3D11PixelShader* pixel_shader, const Inputs& inputs) {
+        auto values = Draw(inputs_frame, targets, pixel_shader, inputs, BOUNCE_ROW);
+        if (const HRESULT removed = device->GetDeviceRemovedReason(); removed != S_OK) {
+          std::printf("%08X: the device was removed (0x%08lX): SETUP FAIL\n", row.hash, static_cast<unsigned long>(removed));
+          std::fflush(stdout);
+          std::exit(2);
+        }
+        return values;
+      };
+      bool ok = true;
+      std::string line;
+      double largest = 0.0;
+      uint64_t c2_outside = 0, c4_outside = 0, c4_judged = 0;
+      for (const bool hdr : {true, false}) {
+        for (const float level : BOUNCE_AO) {
+          const auto ao = Texel(level);
+          const auto g = draw(frame, today_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+          const auto gc = draw(frame, today_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
+          const auto p = draw(frame, shader.Get(), {.hdr = hdr, .ambient = kept_view.Get(), .ao = ao.Get()});
+          const auto traced = draw(frame, shader.Get(), {.hdr = hdr, .ambient = share_one.Get(), .ao = ao.Get()});
+          const auto unbound = draw(frame, shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+          const auto half = draw(frame, shader.Get(), {.hdr = hdr, .share = 0.5f, .ao = ao.Get()});
+          const auto half_today = draw(frame, today_shader.Get(), {.hdr = hdr, .share = 0.5f, .ao = ao.Get()});
+          const auto ao_values = draw(frame, ao_read.Get(), {.hdr = hdr, .ao = ao.Get()});
+          const auto colour_values = draw(frame, colour_read.Get(), {.hdr = hdr, .ao = ao.Get()});
+          const auto count = JudgeBounce(p, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          const auto plain = JudgeBounce(g, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          largest = std::max(largest, count.largest);
+          const uint64_t b2 = (level == 1.f) ? BitsApart(p, g) : 0;
+          const uint64_t b3 = BitsApart(traced, gc);
+          const uint64_t c3 = BitsApart(unbound, gc);
+          const uint64_t b4 = BitsApart(unbound, g) + BitsApart(half, half_today);
+          const bool c1 = level == 1.f || level < 1e-3f || (plain.must_fail > 0 && plain.passed == 0);
+          const bool setup = NotFinite(g) + NotFinite(gc) == 0 && 4 * count.judged >= count.values;
+          const bool case_ok = setup && count.outside == 0 && count.alpha == 0 && b2 == 0 && b3 == 0 && b4 == 0 && c1 && c3 > 0;
+          if (!case_ok) {
+            line += std::format("\n  hdr {} ao {}: setup {}, B1 outside {} of {} (alpha {}, largest {:.2f} tol), B2 {}, B3 {}, B4 {}, C1 {} of {} passed, C3 {}",
+                                hdr, level, setup, count.outside, count.judged, count.alpha, count.largest, b2, b3, b4, plain.passed, plain.must_fail, c3);
+          }
+          ok = ok && case_ok;
+          if (count.outside != 0) {
+            line += std::format("\n    its worst: G {:.6f} Gc {:.6f} F {:.4f}, {:.1f} x 2^-24 off; {} more than 2^-23 off", count.worst[0], count.worst[1],
+                                count.worst[2], count.worst[3], count.beyond);
+          }
+          if (level != 0.25f) continue;
+          // The null (no bar): the shipped scale (1 - t51's texel, today's bytes) by plain factors, judged as B1.
+          for (const float texel : {-1.f / 3.f, -2.f}) {
+            const auto scaled_view = Texel(texel);
+            const auto scaled = draw(frame, today_shader.Get(), {.hdr = hdr, .ambient = scaled_view.Get(), .ao = ao.Get()});
+            const auto null = JudgeBounce(scaled, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, 0,
+                                          1.0 - static_cast<double>(texel));
+            line += std::format("\n  hdr {} null, today's chain x {:.4f}: outside {} of {}, largest {:.2f} tol", hdr, 1.f - texel, null.outside, null.judged,
+                                null.largest);
+          }
+          // B6, C2.
+          const auto sg = draw(specular, today_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+          const auto sgc = draw(specular, today_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
+          const auto sp = draw(specular, shader.Get(), {.hdr = hdr, .ambient = kept_view.Get(), .ao = ao.Get()});
+          const auto b6 = JudgeBounce(sp, sg, sgc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          largest = std::max(largest, b6.largest);
+          auto both = sp;
+          for (size_t pixel = 0; pixel < both.size(); pixel += 4) {
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const float raw = colour_values[pixel + colour_channels[channel]];
+              const float albedo = raw * raw * (1.f - colour_values[pixel + colour_channels[3]]);
+              both[pixel + channel] += (sgc[pixel + channel] - gc[pixel + channel]) * (1.f / (1.f - albedo * 0.75f) - 1.f);
+            }
+          }
+          const auto c2 = JudgeBounce(both, sg, sgc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          c2_outside += c2.outside;
+          if (b6.outside != 0 || b6.alpha != 0 || c2.outside == 0) {
+            ok = false;
+            line += std::format("\n  hdr {}: B6 outside {} of {} (alpha {}, largest {:.2f} tol), C2 outside {}", hdr, b6.outside, b6.judged, b6.alpha, b6.largest,
+                                c2.outside);
+          }
+        }
+        for (size_t picture = 0; picture < pictures.size(); ++picture) {
+          for (const float share : {1.f, 0.67f, 0.5f}) {
+            const Inputs base{.hdr = hdr, .render_share = share, .ao = pictures[picture].Get()};
+            Inputs none = base, bound = base;
+            none.zero_cubes = true;
+            bound.ambient = kept_view.Get();
+            const auto g = draw(frame, shared_shader.Get(), base);
+            const auto gc = draw(frame, shared_shader.Get(), none);
+            const auto p = draw(frame, shared_shader.Get(), bound);
+            const auto ao_values = draw(frame, shared_ao_read.Get(), base);
+            const auto colour_values = draw(frame, shared_colour_read.Get(), base);
+            const auto count = JudgeBounce(p, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+            const UINT texel = static_cast<UINT>(std::ceil((picture == 0 ? 1.f : 2.f) / share));
+            const auto shifted = JudgeBounce(p, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, texel);
+            largest = std::max(largest, count.largest);
+            c4_outside += shifted.outside;
+            c4_judged += shifted.judged;
+            const bool setup = NotFinite(g) + NotFinite(gc) == 0 && 4 * count.judged >= count.values;
+            if (!setup || count.outside != 0 || count.alpha != 0 || shifted.outside * 4 < shifted.judged) {
+              ok = false;
+              line += std::format("\n  hdr {} AO picture {} share {}: setup {}, B5 outside {} of {} (alpha {}, largest {:.2f} tol), C4 outside {}", hdr, picture,
+                                  share, setup, count.outside, count.judged, count.alpha, count.largest, shifted.outside);
+              Inputs scaled = base;
+              const auto scaled_view = Texel(-1.f / 3.f);
+              scaled.ambient = scaled_view.Get();
+              const auto null = JudgeBounce(draw(frame, shared_today_shader.Get(), scaled), g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped,
+                                            frame.samples, 0, 1.0 + static_cast<double>(1.f / 3.f));
+              line += std::format("\n    its worst: G {:.6f} Gc {:.6f} F {:.4f}, {:.1f} x 2^-24 off; {} more than 2^-23 off; null, today's chain x 1.3333: outside {}, "
+                                  "largest {:.2f} tol",
+                                  count.worst[0], count.worst[1], count.worst[2], count.worst[3], count.beyond, null.outside, null.largest);
+            }
+          }
+        }
+      }
+      std::printf("%08X: %u sample(s), o0 %s, largest %.3f tol, C2 outside %llu, C4 outside %.3f: %s%s\n", row.hash, frame.samples,
+                  clamped ? "saturated" : "not saturated", largest, static_cast<unsigned long long>(c2_outside),
+                  double(c4_outside) / double(std::max<uint64_t>(c4_judged, 1)), ok ? "ok" : "FAIL", line.c_str());
+      bad_rows += ok ? 0 : 1;
+    }
+    failures += bad_rows + ((rows == 0) ? 1 : 0);
+    std::printf("part 4: %d rows drawn, %d FAIL\n", rows, bad_rows);
+    if (part == "bounce") {
+      std::printf(failures == 0 ? "AMBIENT SITES (BYTES, BOUNCE) ALL PASSED\n" : "AMBIENT SITES (BYTES, BOUNCE): %d FAILED\n", failures);
+      return failures == 0 ? 0 : 1;
+    }
+  }
 
   // 3. G2's draws (before 2's, the shorter): r2042_shadow\bars_g2_fix.md (12-18 10:52).
   if (part != "pa") {

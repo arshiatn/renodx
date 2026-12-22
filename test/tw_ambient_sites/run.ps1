@@ -5,12 +5,13 @@
 # ReShade's), -Base's addon.cpp of each game into base\<game>_addon.cpp.
 # -Base: the commit before the fix (1e4fcebfe, atn-mods 12-18 with E-ID0). -OutDir: where the exe is built and run (an antivirus-
 # excluded folder; default tools\tw\testbin\tw_ambient_sites). -BytesOnly: part 1 alone. -Part pa / shadowless: part 1
-# with part 2 (PA / PA2) or part 3 (R-2042 G2) alone. AMBIENT_SITES_HASH (tests.cpp): those rows' part 2 draws.
+# with part 2 (PA / PA2) or part 3 (R-2042 G2) alone; bounce: part 4 (R-2385 W6: this tree's code with
+# RENODX_TW_TRACED_GI_FORM too, as ambient_patch_traced_gi) after part 1. AMBIENT_SITES_HASH (tests.cpp): those rows' part 2 draws.
 # -G2Base: part 1 alone against R-2019's merged code (-Base b937f713e unless given): only G2's rows may differ.
 # -Step build: the headers, -Base's files and the exe alone (the build queue's part: build_lock.py run -- ... -Step build);
 # -Step run: the exe -Step build made, run alone (no compile); default both.
 param([string]$Base = '1e4fcebfe', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$OutDir = '', [switch]$BytesOnly,
-      [ValidateSet('', 'pa', 'shadowless')][string]$Part = '', [switch]$G2Base, [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
+      [ValidateSet('', 'pa', 'shadowless', 'bounce')][string]$Part = '', [switch]$G2Base, [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 if ($G2Base) {
   if (-not $PSBoundParameters.ContainsKey('Base')) { $Base = 'b937f713e' }
   $BytesOnly = $true
@@ -30,8 +31,11 @@ if ($Step -ne 'run') {
   $slots = ($shadows -split "`r?`n" | Where-Object { $_ -match '^constexpr UINT \w+_SLOT' }) -join "`n"
   $sites = ([IO.File]::ReadAllLines((Join-Path $twattila 'light_bounce.hpp')) | Where-Object { $_ -match '^constexpr uint32_t AMBIENT_' }) -join "`n"
   $dxbc = (Join-Path $twattila 'dxbc.hpp') -replace '\\', '/'
+  $patch = $shadows.Substring($start, $end - $start)
   $header = "#pragma once`n#include `"$dxbc`"`nnamespace twattila::light_bounce {`n$sites`n}`n" +
-            "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$($shadows.Substring($start, $end - $start))`n}  // namespace ambient_patch`n"
+            "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$patch`n}  // namespace ambient_patch`n" +
+            "#define RENODX_TW_TRACED_GI_FORM`nnamespace ambient_patch_traced_gi {`nusing namespace twattila;`n$slots`n$patch`n" +
+            "}  // namespace ambient_patch_traced_gi`n#undef RENODX_TW_TRACED_GI_FORM`n"
   # view_share.hpp's Reflect / Patch (as view_share_patch; R-2019 SHOULD 1: the runtime patches the render scale first),
   # the span tw_overlay_reads\run.ps1 copies.
   $share = [IO.File]::ReadAllText((Join-Path $twattila 'view_share.hpp'))
