@@ -13,6 +13,9 @@
 // farther from the camera than g_sss_light_range (metres, 0 any) are not picked.
 #include "./sss.hlsli"
 #include "./sss_dispatch.hlsli"
+#ifdef SSS_LIGHTS_REACH
+#include "../../shaders/math.hlsl"
+#endif
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -139,7 +142,11 @@ void main(uint thread : SV_GroupThreadID)
     for (uint candidate = thread; candidate < candidates; candidate += THREADS)
     {
       const float score = scores[candidate];
-      // A NaN score (a NaN colour) is left out: the rank against every other gave it place 0 beside the first.
+      // A NaN score (a NaN colour) is left out: the rank against every other gave it place 0 beside the first. fxc makes
+      // !(score >= 0.f) score < 0.f, which a NaN passes, so Attila's form tests its bits.
+#ifdef SSS_LIGHTS_REACH
+      if (renodx::math::IsNaN(score)) continue;
+#endif
       if (!(score >= 0.f) || (taken[candidate >> 5] & (1u << (candidate & 31u))) != 0u) continue;
       if (own == NONE || PickedBefore(score, candidate, own_score, own))
       {

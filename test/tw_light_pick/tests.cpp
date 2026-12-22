@@ -1,0 +1,427 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Torch and Fire Shadows' pick (twattila/sss_lights.cs_5_0.hlsl, Attila's forms) and its march's cull (bend_sss_gpu.hlsli
+// BEND_SSS_LIGHT_FORM) on the graphics card, each shader dispatched alone on planted inputs. run.ps1 compiles both from this
+// tree (tree_*.cso) and from the commit before the fixes (base_*.cso: the CONTROLs, which must fail).
+// 1. A light whose three colours are NaN is never listed, wherever it stands: the list is the finite lights' own.
+// 2. A NaN distance keeps the march's lane: a light whose list position is NaN gets the bits it gets without the cull. The
+//    CONTROL is the plain form's: in the precise ones fxc keeps !(a > b) as it is written, so they kept the lane before.
+// tests.exe <folder of the csos>
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <random>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "../tw_device.hpp"
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+constexpr uint32_t MAX_DRAWS = 256;    // screen_space_lights.hpp's
+constexpr uint32_t LIST_LIGHTS = 128;  // rt_local_lights.hlsli's b9 arrays
+constexpr uint32_t LIST_ENTRIES = (LIST_LIGHTS * 2) + 1;
+constexpr uint32_t MAX_LIGHTS = 32;
+constexpr uint32_t MAX_ENTRIES = 1 + (2 * MAX_LIGHTS * 8);
+constexpr uint32_t INSTANCE_BYTES = 1024 * 1024;  // POINT_LIGHT_BYTES
+constexpr uint32_t WIDTH = 480;
+constexpr uint32_t HEIGHT = 270;
+
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+int failures = 0;
+
+void Check(bool passed, const std::string& what) {
+  std::printf("  %s: %s\n", passed ? "PASS" : "FAIL", what.c_str());
+  failures += passed ? 0 : 1;
+}
+
+[[noreturn]] void Stop(const char* what) {
+  std::printf("SETUP FAILED: %s\n", what);
+  std::exit(2);
+}
+
+struct Buffer {
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+};
+
+// `stride` 0: raw.
+Buffer MakeBuffer(uint32_t bytes, uint32_t stride, bool written) {
+  Buffer made;
+  const D3D11_BUFFER_DESC desc = {
+      .ByteWidth = bytes,
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_SHADER_RESOURCE | (written ? D3D11_BIND_UNORDERED_ACCESS : 0u),
+      .MiscFlags = static_cast<UINT>((stride == 0) ? D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS : D3D11_RESOURCE_MISC_BUFFER_STRUCTURED),
+      .StructureByteStride = stride,
+  };
+  if (FAILED(device->CreateBuffer(&desc, nullptr, made.buffer.GetAddressOf()))) Stop("buffer");
+  const DXGI_FORMAT format = (stride == 0) ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
+  const uint32_t elements = bytes / ((stride == 0) ? 4 : stride);
+  const D3D11_SHADER_RESOURCE_VIEW_DESC srv = {
+      .Format = format,
+      .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+      .BufferEx = {.FirstElement = 0, .NumElements = elements, .Flags = (stride == 0) ? D3D11_BUFFEREX_SRV_FLAG_RAW : 0u},
+  };
+  if (FAILED(device->CreateShaderResourceView(made.buffer.Get(), &srv, made.srv.GetAddressOf()))) Stop("buffer view");
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC uav = {
+      .Format = format,
+      .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+      .Buffer = {.FirstElement = 0, .NumElements = elements, .Flags = (stride == 0) ? D3D11_BUFFER_UAV_FLAG_RAW : 0u},
+  };
+  if (written && FAILED(device->CreateUnorderedAccessView(made.buffer.Get(), &uav, made.uav.GetAddressOf()))) Stop("buffer view");
+  return made;
+}
+
+ComPtr<ID3D11Buffer> MakeConstants(const void* data, uint32_t bytes) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+  ComPtr<ID3D11Buffer> made;
+  if (FAILED(device->CreateBuffer(&desc, &initial, made.GetAddressOf()))) Stop("constants");
+  return made;
+}
+
+std::vector<uint32_t> Read(ID3D11Buffer* source) {
+  D3D11_BUFFER_DESC desc = {};
+  source->GetDesc(&desc);
+  desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  if (FAILED(device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()))) Stop("staging");
+  context->CopyResource(staging.Get(), source);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) Stop("map");
+  std::vector<uint32_t> words(desc.ByteWidth / 4);
+  std::memcpy(words.data(), mapped.pData, desc.ByteWidth);
+  context->Unmap(staging.Get(), 0);
+  return words;
+}
+
+ComPtr<ID3D11ComputeShader> Load(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  const std::vector<char> code((std::istreambuf_iterator<char>(file)), {});
+  ComPtr<ID3D11ComputeShader> shader;
+  if (code.empty() || FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) Stop(path.c_str());
+  return shader;
+}
+
+// A light as the game's draws hold it (POSITION1 its colour, POSITION2 its place and reach).
+struct Light {
+  std::array<float, 4> colour = {};
+  std::array<float, 4> place = {};
+};
+static_assert(sizeof(Light) == 32);
+
+// screen_space_shadows.hpp's ExtendedSettings.
+struct ExtendedSettings {
+  std::array<float, 6> march = {0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+  uint32_t lights_wanted = MAX_LIGHTS;
+  uint32_t light_draws = 0;
+  float light_range = 0.f;
+  uint32_t light_cull = 0;
+  uint32_t light_reach_floor = 0;
+  float padding = 0.f;
+};
+static_assert(sizeof(ExtendedSettings) == 48);
+
+struct Scene {
+  Buffer instances = MakeBuffer(INSTANCE_BYTES, 0, false);
+  Buffer draws = MakeBuffer(MAX_DRAWS * 16, 16, false);
+  Buffer dispatches = MakeBuffer(MAX_ENTRIES * 16, 16, true);
+  Buffer coordinates = MakeBuffer(MAX_LIGHTS * 16, 16, true);
+  Buffer list = MakeBuffer(LIST_ENTRIES * 16, 16, true);
+  ComPtr<ID3D11Buffer> arguments;
+  ComPtr<ID3D11UnorderedAccessView> arguments_uav;
+  ComPtr<ID3D11Buffer> camera;
+  ComPtr<ID3D11Buffer> settings;
+  ComPtr<ID3D11Buffer> extended;
+};
+
+constexpr float SCALE_X = 1.f;
+constexpr float SCALE_Y = SCALE_X * WIDTH / HEIGHT;
+constexpr float NEAR_PLANE = 0.1f;
+constexpr float FAR_PLANE = 1000.f;
+constexpr float DEPTH_A = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+constexpr float DEPTH_B = -NEAR_PLANE * DEPTH_A;
+
+Scene MakeScene() {
+  Scene scene;
+  const D3D11_BUFFER_DESC desc = {
+      .ByteWidth = 12,
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+      .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS,
+  };
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {
+      .Format = DXGI_FORMAT_R32_TYPELESS,
+      .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+      .Buffer = {.FirstElement = 0, .NumElements = 3, .Flags = D3D11_BUFFER_UAV_FLAG_RAW},
+  };
+  if (FAILED(device->CreateBuffer(&desc, nullptr, scene.arguments.GetAddressOf()))
+      || FAILED(device->CreateUnorderedAccessView(scene.arguments.Get(), &view, scene.arguments_uav.GetAddressOf()))) {
+    Stop("arguments");
+  }
+  // camera_VS_PS: the camera at the origin, looking along +z (its matrices' columns, one a register).
+  std::array<std::array<float, 4>, 36> camera = {};
+  const std::array<std::array<float, 4>, 4> projection = {{{SCALE_X, 0.f, 0.f, 0.f}, {0.f, SCALE_Y, 0.f, 0.f}, {0.f, 0.f, DEPTH_A, DEPTH_B}, {0.f, 0.f, 1.f, 0.f}}};
+  const std::array<std::array<float, 4>, 4> inverse = {
+      {{1.f / SCALE_X, 0.f, 0.f, 0.f}, {0.f, 1.f / SCALE_Y, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, 1.f / DEPTH_B, -DEPTH_A / DEPTH_B}}};
+  for (size_t column = 0; column < 4; ++column) {
+    camera[5 + column] = camera[9 + column] = projection[column];
+    camera[17 + column] = camera[21 + column] = inverse[column];
+  }
+  scene.camera = MakeConstants(camera.data(), sizeof(camera));
+  // sss.hlsli's b2: a march of 120 samples at 100 % (Attila's thickness).
+  const std::array<float, 24> settings = {WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT, 0.005f, 120.f, 4.f, 0.02f, 4.f, 8.f, 0.f, 0.f,
+                                          0.f, 0.f, 0.f, 0.f, 1.f, WIDTH, HEIGHT, 1.f, 0.f, 0.f, 0.f, 0.f};
+  scene.settings = MakeConstants(settings.data(), sizeof(settings));
+  const ExtendedSettings extended;
+  scene.extended = MakeConstants(&extended, sizeof(extended));
+  return scene;
+}
+
+void Dispatch(ID3D11ComputeShader* shader, std::span<ID3D11ShaderResourceView* const> srvs, std::span<ID3D11UnorderedAccessView* const> uavs,
+              std::span<ID3D11Buffer* const> constants, ID3D11Buffer* indirect) {
+  context->ClearState();
+  context->CSSetShader(shader, nullptr, 0);
+  context->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
+  context->CSSetShaderResources(0, static_cast<UINT>(srvs.size()), srvs.data());
+  if (indirect == nullptr) {
+    context->Dispatch(1, 1, 1);
+  } else {
+    context->DispatchIndirect(indirect, 0);
+  }
+  context->ClearState();
+}
+
+// `lights` as light draws of `per_draw` instances `stride` bytes apart, the colour first.
+void SetLights(const Scene& scene, std::span<const Light> lights, uint32_t per_draw, uint32_t stride, ExtendedSettings settings) {
+  std::vector<uint8_t> bytes(INSTANCE_BYTES);
+  if (lights.size() * stride > bytes.size() || lights.size() > size_t{per_draw} * MAX_DRAWS) Stop("too many lights");
+  std::array<std::array<uint32_t, 4>, MAX_DRAWS> draws = {};
+  for (size_t index = 0; index < lights.size(); ++index) std::memcpy(&bytes[index * stride], &lights[index], sizeof(Light));
+  for (uint32_t first = 0; first < lights.size(); first += per_draw) {
+    draws[settings.light_draws++] = {first * stride, std::min(per_draw, static_cast<uint32_t>(lights.size()) - first), stride, offsetof(Light, place)};
+  }
+  context->UpdateSubresource(scene.instances.buffer.Get(), 0, nullptr, bytes.data(), 0, 0);
+  context->UpdateSubresource(scene.draws.buffer.Get(), 0, nullptr, draws.data(), 0, 0);
+  context->UpdateSubresource(scene.extended.Get(), 0, nullptr, &settings, 0, 0);
+}
+
+void Pick(const Scene& scene, ID3D11ComputeShader* shader) {
+  constexpr std::array<UINT, 4> ZERO = {};
+  const std::array uavs = {scene.dispatches.uav.Get(), scene.coordinates.uav.Get(), scene.arguments_uav.Get(), scene.list.uav.Get()};
+  for (auto* uav : uavs) context->ClearUnorderedAccessViewUint(uav, ZERO.data());
+  Dispatch(shader, std::array{scene.instances.srv.Get(), scene.draws.srv.Get()}, uavs,
+           std::array<ID3D11Buffer*, 5>{scene.camera.Get(), nullptr, scene.settings.Get(), nullptr, scene.extended.Get()}, nullptr);
+}
+
+// The listed lights' places and colours, in the pick's order.
+std::vector<Light> Listed(const Scene& scene) {
+  const auto words = Read(scene.list.buffer.Get());
+  std::vector<Light> listed(words[LIST_LIGHTS * 4]);
+  for (size_t index = 0; index < listed.size(); ++index) {
+    std::memcpy(listed[index].place.data(), &words[index * 4], 16);
+    std::memcpy(listed[index].colour.data(), &words[(LIST_LIGHTS + 1 + index) * 4], 16);
+  }
+  return listed;
+}
+
+float Score(const Light& light) {
+  const auto& [x, y, z, reach] = light.place;
+  return std::max({light.colour[0], light.colour[1], light.colour[2]}) * reach * reach / std::max((x * x) + (y * y) + (z * z), 1.f);
+}
+
+bool Same(const Light& a, const Light& b) { return std::memcmp(&a, &b, sizeof(Light)) == 0; }
+
+// Whether `listed` is a right pick of `wanted` of `lights`: that many (all of the different ones where there are fewer), each
+// one of them and once, the highest score first and none left out that beats a listed one. The card's division may round the
+// last bit another way: scores within 1e-6 of each other may trade places.
+bool RightPick(std::span<const Light> lights, const std::vector<Light>& listed, uint32_t wanted) {
+  std::vector<Light> different;
+  for (const Light& light : lights) {
+    if (Score(light) >= 0.f && light.place[3] > 0.f) different.push_back(light);
+  }
+  std::ranges::sort(different, [](const Light& a, const Light& b) { return std::memcmp(&a, &b, sizeof(Light)) < 0; });
+  different.erase(std::unique(different.begin(), different.end(), Same), different.end());
+  std::ranges::stable_sort(different, [](const Light& a, const Light& b) { return Score(a) > Score(b); });
+  if (listed.size() != std::min<size_t>(wanted, different.size())) return false;
+  for (size_t index = 0; index < listed.size(); ++index) {
+    const auto same = [&](const Light& other) { return Same(other, listed[index]); };
+    if (std::abs(Score(listed[index]) - Score(different[index])) > 1e-6f * Score(different[index])) return false;
+    if (std::ranges::count_if(listed, same) != 1 || std::ranges::none_of(different, same)) return false;
+  }
+  return true;
+}
+
+std::vector<Light> RandomLights(std::mt19937* random, size_t count) {
+  std::uniform_real_distribution<float> unit(0.f, 1.f);
+  std::vector<Light> lights(count);
+  for (Light& light : lights) {
+    const float distance = 9.f + (51.f * unit(*random));
+    light = {.colour = {0.5f + (4.f * unit(*random)), 0.5f + unit(*random), 0.2f, 0.f},
+             .place = {(unit(*random) - 0.5f) * distance, -1.2f, distance, 2.f + (6.f * unit(*random))}};
+  }
+  return lights;
+}
+
+void TestNanColours(const Scene& scene, const std::string& folder) {
+  std::printf("1. Lights with NaN colours among 600\n");
+  std::mt19937 random(5);
+  const auto lights = RandomLights(&random, 600);
+  auto planted = lights;
+  for (const auto& [index, bits] : {std::pair{0, 0x7FC00000u}, {5, 0xFFC00001u}, {256, 0x7F800001u}, {300, 0x7FFFFFFFu}, {599, 0xFF800001u}}) {
+    planted[index].colour = {std::bit_cast<float>(bits), std::bit_cast<float>(bits), std::bit_cast<float>(bits), 0.f};
+  }
+  const auto run = [&](const char* name) {
+    const auto shader = Load(folder + "\\" + name + ".cso");
+    SetLights(scene, planted, 40, sizeof(Light), {});
+    Pick(scene, shader.Get());
+    const auto listed = Listed(scene);
+    const auto nans = std::ranges::count_if(listed, [](const Light& light) { return std::isnan(light.colour[0]); });
+    const bool right = nans == 0 && RightPick(planted, listed, MAX_LIGHTS);
+    std::printf("   %s: %zu listed, %td of them NaN, the pick %s\n", name, listed.size(), nans, right ? "right" : "WRONG");
+    return right;
+  };
+  Check(run("tree_sss_lights_reach"), "no NaN light is listed, the finite ones are the CPU's pick");
+  Check(!run("base_sss_lights_reach"), "CONTROL: the shader before lists one");
+}
+
+// A floor 2 m below the camera, a wall at 30 m and a pillar before them (|x| <= 0.5 m, its top 1 m below the camera, 9.5 m
+// away), beside a torch.
+Buffer MakeDepth(ComPtr<ID3D11Texture2D>* texture) {
+  std::vector<float> depth(size_t{WIDTH} * HEIGHT);
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+      const float slope_x = ((((x + 0.5f) / WIDTH) * 2.f) - 1.f) / SCALE_X;
+      const float slope_y = (1.f - (((y + 0.5f) / HEIGHT) * 2.f)) / SCALE_Y;
+      float distance = (slope_y < 0.f) ? std::min(30.f, -2.f / slope_y) : 30.f;
+      if (std::abs(slope_x * 9.5f) <= 0.5f && slope_y * 9.5f <= -1.f) distance = std::min(distance, 9.5f);
+      depth[(size_t{y} * WIDTH) + x] = DEPTH_A + (DEPTH_B / distance);
+    }
+  }
+  const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = depth.data(), .SysMemPitch = WIDTH * 4};
+  Buffer made;
+  if (FAILED(device->CreateTexture2D(&desc, &initial, texture->GetAddressOf()))
+      || FAILED(device->CreateShaderResourceView(texture->Get(), nullptr, made.srv.GetAddressOf()))) {
+    Stop("depth");
+  }
+  return made;
+}
+
+void TestNanDistance(const Scene& scene, const std::string& folder) {
+  std::printf("2. A torch whose list position is NaN\n");
+  ComPtr<ID3D11Texture2D> depth_texture;
+  const Buffer depth = MakeDepth(&depth_texture);
+  const Buffer parameters = MakeBuffer(64 * 16, 16, false);
+  const std::vector<uint8_t> zeros(64 * 16);
+  context->UpdateSubresource(parameters.buffer.Get(), 0, nullptr, zeros.data(), 0, 0);
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_BORDER,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_BORDER, .AddressW = D3D11_TEXTURE_ADDRESS_BORDER,
+                                           .ComparisonFunc = D3D11_COMPARISON_NEVER, .BorderColor = {1.f, 1.f, 1.f, 1.f}, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  if (FAILED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf()))) Stop("sampler");
+  const D3D11_TEXTURE2D_DESC mask_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT,
+                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  D3D11_TEXTURE2D_DESC staging_desc = mask_desc;
+  staging_desc.Usage = D3D11_USAGE_STAGING;
+  staging_desc.BindFlags = 0;
+  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> mask;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11UnorderedAccessView> mask_uav;
+  if (FAILED(device->CreateTexture2D(&mask_desc, nullptr, mask.GetAddressOf()))
+      || FAILED(device->CreateUnorderedAccessView(mask.Get(), nullptr, mask_uav.GetAddressOf()))
+      || FAILED(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()))) {
+    Stop("mask");
+  }
+  const Light torch = {.colour = {4.f, 2.f, 0.5f, 0.f}, .place = {2.f, -1.2f, 10.f, 6.f}};
+  SetLights(scene, std::span(&torch, 1), 1, sizeof(Light), {});
+  Pick(scene, Load(folder + "\\tree_sss_lights_reach.cso").Get());  // light_cull 0: its cull radius +infinity
+  constexpr std::array<uint32_t, 4> LIGHT_MODE = {0, 1, 0, 0};
+  const auto mode = MakeConstants(LIGHT_MODE.data(), sizeof(LIGHT_MODE));
+  // The pixels the torch leaves dark, with `position` in the list the cull reads.
+  const auto shadowed = [&](const std::string& name, const std::array<float, 4>& position) {
+    std::array<std::array<float, 4>, LIST_ENTRIES> list = {};
+    list[0] = position;
+    const auto constants = MakeConstants(list.data(), sizeof(list));
+    constexpr std::array<UINT, 4> ALL_LIT = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+    context->ClearUnorderedAccessViewUint(mask_uav.Get(), ALL_LIT.data());
+    const auto shader = Load(folder + "\\" + name + ".cso");
+    context->ClearState();
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    const std::array<ID3D11ShaderResourceView*, 6> srvs = {depth.srv.Get(), parameters.srv.Get(), nullptr, nullptr, scene.dispatches.srv.Get(), scene.coordinates.srv.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 4> uavs = {nullptr, nullptr, nullptr, mask_uav.Get()};
+    const std::array<ID3D11Buffer*, 5> buffers = {scene.camera.Get(), constants.Get(), scene.settings.Get(), mode.Get(), scene.extended.Get()};
+    context->CSSetShaderResources(0, 6, srvs.data());
+    context->CSSetUnorderedAccessViews(0, 4, uavs.data(), nullptr);
+    context->CSSetConstantBuffers(0, 5, buffers.data());
+    context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+    context->DispatchIndirect(scene.arguments.Get(), 0);
+    context->ClearState();
+    context->CopyResource(staging.Get(), mask.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) Stop("map");
+    std::vector<bool> dark(size_t{WIDTH} * HEIGHT);
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      const auto* row = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+      for (uint32_t x = 0; x < WIDTH; ++x) dark[(size_t{y} * WIDTH) + x] = (row[x] & 1u) == 0;
+    }
+    context->Unmap(staging.Get(), 0);
+    return dark;
+  };
+  constexpr float NOT_A_NUMBER = std::numeric_limits<float>::quiet_NaN();
+  const std::array<float, 4> broken = {NOT_A_NUMBER, NOT_A_NUMBER, NOT_A_NUMBER, 6.f};
+  for (const std::string form : {"sss_bend_lights", "sss_bend_lights_short_precise"}) {
+    const auto whole = shadowed("tree_" + form, torch.place);
+    const auto tree = shadowed("tree_" + form, broken);
+    const auto base = shadowed("base_" + form, broken);
+    const auto count = [](const std::vector<bool>& dark) { return std::ranges::count(dark, true); };
+    std::printf("   %s: %td pixels dark with the position, %td with NaN, %td with NaN before the fix\n", form.c_str(), count(whole), count(tree), count(base));
+    Check(count(whole) > 100 && tree == whole, form + ": the NaN keeps every lane");
+    Check(shadowed("base_" + form, torch.place) == whole, form + ": the finite position's bits are the ones before the fix");
+    if (form == "sss_bend_lights") {
+      Check(count(base) == 0, form + ": CONTROL: before the fix the NaN dropped the shadow");
+    } else {
+      Check(base == whole, form + ": the precise form kept it before the fix too");
+    }
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 2) Stop("usage: tests.exe <folder of the csos>");
+  const auto adapter = tw_test::Adapter();
+  if (!adapter
+      || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+                                  context.GetAddressOf()))) {
+    Stop("device");
+  }
+  const Scene scene = MakeScene();
+  TestNanColours(scene, argv[1]);
+  TestNanDistance(scene, argv[1]);
+  std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
+  return (failures == 0) ? 0 : 1;
+}

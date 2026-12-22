@@ -952,7 +952,7 @@ struct DispatchParameters
 		// has no light; d_sssl_1205.md 2.2]: a lane whose written pixel lies beyond
 		// the light's reach for every light draw that reads its bit writes nothing (its bit stays lit, which those draws
 		// multiply by a falloff of 0), and a group with no lane in reach returns before its reads. A non-finite write_xy, a
-		// NaN or infinite distance or radius keep the lane (today's path). Off-screen pixels and, in Bend's default sampling
+		// NaN or infinite distance or an infinite radius (R_j is never NaN) keep the lane (today's path). Off-screen pixels and, in Bend's default sampling
 		// mode, the sky and a NaN depth are out of reach (skipped): today's march writes none of them either.
 		bool in_reach = any((asuint(write_xy) & 0x7f800000) == 0x7f800000);
 		[branch] if (!in_reach && all(write_xy >= 0) && all(write_xy < inParameters.RenderSize))
@@ -971,7 +971,9 @@ struct DispatchParameters
 				const float slack = LIGHT_CULL_SLACK_M + 1.0000301e-6 * (length(world) + length(inParameters.LightCullCenter))
 				                    + max(distance(LightFormWorld(inParameters, ndc, depth + depth_step), world),
 				                          distance(LightFormWorld(inParameters, ndc, depth - depth_step), world));
-				in_reach = !(distance(world, inParameters.LightCullCenter) - slack > inParameters.LightCullRadius);
+				// fxc makes !(a > b) a <= b, false for a NaN (not where the march is precise): its bits.
+				const float nearest = distance(world, inParameters.LightCullCenter) - slack;
+				in_reach = nearest <= inParameters.LightCullRadius || renodx::math::IsNaN(nearest);
 	#endif
 			}
 		}
