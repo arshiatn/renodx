@@ -1,5 +1,11 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness. Set them again if you liked
+  yours better.
+
 ### AO under Ray Reconstruction removed (2026-12-18; built only, not run in game)
 
 - Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
@@ -776,7 +782,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
   replaces. ReShade and the addons go into Remastered CE's own folder (CE\RemasteredCE, where its executable runs).
 
 
-## v72 (2026-11-14): variantrigid out of view, dissolved leaves, reflection rows, coloured shadows (stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game; first install with the helper: NVIDIA DLLs 310.9.16, the game's 310.5.2 renamed aside)
+## v72 (2026-11-14): variantrigid out of view, dissolved leaves, reflection rows, coloured shadows (installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game; first install with the helper: NVIDIA DLLs 310.9.16, the game's 310.5.2 renamed aside)
 
 - **Shadow casters out of view** (the same Experimental row, off) also takes variantrigid's shadow draws (B0E006EE: 10 draws,
   4 to 256 instances in the battle trace), placed by their instances' rows (v8-v10) as the rigid ones
@@ -1739,7 +1745,7 @@ that pass (waterplane, ocean: debug18's trace) keeps the motion of what is under
 - Under Path-traced AO: **own sky rays** (RayTracedPathSkyApart) and **steady bounce light** (RayTracedPathKeptCube), both
   Experimental, off, in Reset, not in RT/PT.
 
-### v65 (2026-11-14): RT/PT as Attila's ("shogun2 v73 dlss addon" beside the unchanged HDR addon v72, stamped and installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
+### v65 (2026-11-14): RT/PT as Attila's ("shogun2 v73 dlss addon" beside the unchanged HDR addon v72, installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - **RT/PT now matches Attila's preset** (ATN 2026-11-14): this section's rows at their defaults first, then Attila's values:
   coloured, sprite soldier and far tree shadows, Path-traced AO with own sky rays and steady bounce light, reflection reuse
@@ -1747,7 +1753,7 @@ that pass (waterplane, ocean: debug18's trace) keeps the motion of what is under
   Illumination strength 1; of this game's own rows shadow casters out of view on (as Warhammer III's), ray-traced AO kept
   on (the HDR addon turns it off itself while Path-traced AO runs; the campaign keeps it). No RT/PT and Reset as before.
 
-### v64 (2026-11-14): reflection rows and coloured shadows for the HDR addon v72 (stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### v64 (2026-11-14): reflection rows and coloured shadows for the HDR addon v72 (installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - Under the reflections: **Reflection reuse (Experimental)** (RayTracedReflectionReuse: Off, From ReSTIR GI, Own ReSTIR) and,
   under the water reflections, **Steadier water reflections (Experimental)** (RayTracedWaterSteady). Both off, in Reset,
