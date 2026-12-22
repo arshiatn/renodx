@@ -43,6 +43,8 @@ $Controls = @(
   @{ Name = 'game_constants_lost'; Part = 'kept'; From = 'ID3D11Buffer* game_vs_constants = kept.vs_constants.Get();'; To = 'ID3D11Buffer* game_vs_constants = nullptr;' },
   @{ Name = 'game_camera_lost'; Part = 'kept'; From = '(CameraOurs(objects, bound_vs_camera) ? kept.vs_camera.Get() : bound_vs_camera)'; To = '(CameraOurs(objects, bound_vs_camera) ? nullptr : bound_vs_camera)' },
   @{ Name = 'game_views_lost'; Part = 'kept'; From = 'GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);'; To = 'GameBinding(bound_views[slot], kept.our_views[slot], ComPtr<ID3D11ShaderResourceView>());' },
+  @{ Name = 'geometry_left'; Part = 'soldier'; From = "  } else {`n    RestoreSoldierBindings(native);`n  }"; To = '  }' },
+  @{ Name = 'geometry_not_restored'; Part = 'soldier'; From = "  RestoreSoldierBindings(native);`n  ComPtr<ID3D11PixelShader> pixel_shader;"; To = '  ComPtr<ID3D11PixelShader> pixel_shader;' },
   @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = '' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '' },

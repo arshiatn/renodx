@@ -66,6 +66,9 @@ struct Config {
   float* sdr_linear_output = nullptr;
   // The peak in nits of the display the window is on, from each settled answer with Windows HDR on. Null: not asked.
   void (*display_peak)(float nits) = nullptr;
+  // The key of a Peak row the game itself keeps at the display's peak: its value is no change by the player, so Auto's preset
+  // switch does not count it. Empty: every row counts.
+  const char* peak_key = "";
 };
 
 static Config config;
@@ -191,7 +194,7 @@ inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first
       }
     };
     for (const auto* setting : *renodx::utils::settings::settings) {
-      if (setting->key.empty() || setting->is_global || !setting->HasNumericValue()) continue;
+      if (setting->key.empty() || setting->is_global || !setting->HasNumericValue() || setting->key == config.peak_key) continue;
       const float value = setting->GetValue();
       add(std::as_bytes(std::span(setting->key.c_str(), setting->key.size() + 1)));
       add(std::as_bytes(std::span(&value, 1)));
