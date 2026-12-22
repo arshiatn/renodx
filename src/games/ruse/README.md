@@ -19,12 +19,15 @@ ReShade.log, and the game presents through its own D3D9 swap chain in SDR. Resta
 | Extended | The SDR picture up to Paper White, each channel above it rolled off to Peak (Ryse fix32's Neutwo shoulder). Reset selects it. |
 
 The `rendering_mode` key: 0 SDR, 1 Native Tone, 2 Full Replacement, 3 PsychoV35, 4 Extended. Output: HDR10, scRGB, SDR or
-Auto (default: scRGB with Windows HDR on, else SDR; `twattila/output_encoding.hpp`). SDR output keeps the game's picture
+Auto (default: HDR10 with Windows HDR on, else SDR; `twattila/output_encoding.hpp`). SDR output keeps the game's picture
 (Peak, Paper White and UI at the back buffer's 203-nit white). A first start without Windows HDR takes the SDR preset;
 Output Auto switches to Recommended and back as Windows HDR changes.
 
 Presets: Reset (Extended), SDR (Rendering Mode SDR and Output SDR), Recommended (PsychoV35, Motion Blur off, Video
 AutoHDR 0.2). They write the look rows only, never Peak, Paper White or UI.
+
+If the DirectX 11 output stops for good (its device lost), one log line says so and the game goes on in its own SDR look
+until a restart.
 
 ## Settings pages
 
@@ -52,6 +55,12 @@ INTZ depth (Readable Scene Depth: the back-buffer-sized single-sample D24 surfac
 encoding. The scene draws get a Halton jitter in their camera registers c0-c3. GPU Sync waits on shared fences instead
 of the CPU, at the anti-aliasing and at the trace point's two hand-overs (bridge.hpp HandToProxy / HandToHost). The GPU's vendor comes from the proxy's device: off NVIDIA's GPUs the row lists Game's / FSR / XeSS, and a
 saved DLAA runs (and is saved) as XeSS Native AA on Intel's, else FSR Native AA (one log line).
+
+DLSS Preset (live): K, M, L (default) or NVIDIA's own choice (K for DLAA). The upscaler gets the scene as linear light, since
+it runs before the game's tone mapper (`twattila/upscaler_feed.hpp`, SCENE_LINEAR). Its history starts again on a camera cut
+(`twattila/camera_cut.hpp`) and after menus and loading, so no smear of the old view. The scene's textures are one level
+sharper under DLAA and FSR, over the bias the game sets by material (0 or -0.5; NVIDIA's guide 3.5), and as the game's with
+XeSS.
 
 The row sets the game's own MSAA to 1x (`Option.ini` MainRTAA 1: RUSE.exe pairs 1, 2, 4, 8, 8.5, 16, 16.5 with "1x"
 ... "16x MSAA"; ATN's 8.5 is "8x MSAA"), when it changes and at each start, for the game's next start; Game's gives the
@@ -90,8 +99,9 @@ the ground at 256 x 144, at 4K about a quarter of the rays' surface offset). Our
 | Ground Debug View (live) | Over the scene at the bloom: the ground mask's red (the game's term with ours), our sun visibility (rays or Bend), the ground's occlusion (rays or GT-VBAO); black shadowed, magenta where that frame made none. |
 
 Not covered: 2 shaders whose shadow select writes an output (the ground mask's pre-passes `0x8588D239` / `0x1AD365A4`:
-the mask is covered by its target, whichever draws it), 60 lit object shaders the guides can't patch (52 without the
-sun's N.L, 6 without uniAmbientColor / uniSunDirection, 2 whose light goes into a `lrp`), 2 terrain shaders without
+the mask is covered by its target, whichever draws it), 24 lit object shaders the guides can't patch (16 whose light is
+multiplied into fewer than three channels, 6 without uniAmbientColor / uniSunDirection, 2 whose light goes into a `lrp`:
+619 objects and water edges take the bounced light), 2 terrain shaders without
 uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading). The game's shadow-map pass still draws
 (its readers: water, sprites, the shaders above).
 

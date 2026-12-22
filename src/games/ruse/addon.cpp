@@ -101,6 +101,9 @@ struct GenerationSliders {
 UINT host_frame_latency = 3u;  // IDirect3DDevice9Ex's default
 // Whether the helper presents the frames (frame generation), and its changes logged this start (a few, never a line a frame).
 bool generation_presenting = false;
+// The DX11 proxy stopped for good (its device removed, or not made: utils/device_proxy.hpp), until the game's next swap chain.
+bool proxy_stopped = false;
+bool replay_before_stop = false;  // the replay's row then
 uint32_t generation_changes_logged = 0;
 
 void OnLogResource(reshade::api::device* device, const reshade::api::resource_desc& desc, const reshade::api::subresource_data*,
@@ -660,10 +663,15 @@ bool IsHdrOutput() {
 constexpr float HUE_CLIP_DEFAULT = 100.f;
 
 // The controls a host frame draws with. SDR output: Peak, Paper White and UI all the display's white (the back buffer's
-// 203-nit reference), so the game's picture reaches the display as it is.
+// 203-nit reference), so the game's picture reaches the display as it is. So too once the DX11 proxy stopped for good
+// (`proxy_stopped`): the game presents its own 8-bit back buffer then, in the game's own look.
 void LatchFrameInjection() {
   frame_injection = shader_injection;
-  if (!IsHdrOutput()) {
+  if (proxy_stopped) {
+    frame_injection.hdr = 0.f;
+    frame_injection.swap_chain_encoding = static_cast<float>(twattila::output_encoding::SDR);
+  }
+  if (!IsHdrOutput() || proxy_stopped) {
     frame_injection.peak_white_nits = RUSE_REFERENCE_WHITE;
     frame_injection.diffuse_white_nits = RUSE_REFERENCE_WHITE;
     frame_injection.graphics_white_nits = RUSE_REFERENCE_WHITE;
@@ -716,14 +724,33 @@ void OnPresentFrame(
     return;
   }
   presenting_host = reinterpret_cast<IDirect3DDevice9*>(device->get_native());
+  // The proxy stopped: everything of ours on its device goes, and the bridge, the rays and the replay stop with it.
+  if (const bool stopped = renodx::utils::device_proxy::device_proxy_creation_failed; stopped != proxy_stopped) {
+    proxy_stopped = stopped;
+    if (stopped) {
+      replay_before_stop = std::exchange(ruse::replay::state.enabled, false);
+      if (auto* proxy = renodx::utils::device_proxy::proxy_device_reshade; proxy != nullptr) {
+        OnDestroyGenerationDevice(proxy);
+        ruse::replay::OnDestroyDevice(proxy);
+        ruse::ray_tracing::OnDestroyDevice(proxy);
+        ruse::bridge::OnDestroyDevice(proxy);
+      }
+      ruse::bridge::state.failed = true;
+      ruse::ray_tracing::state.failed = true;
+      reshade::log::message(reshade::log::level::warning,
+                            "[R.U.S.E.] The HDR output stopped (its DirectX 11 device is gone): the game's own SDR picture until a restart");
+    } else {
+      ruse::replay::state.enabled = replay_before_stop;
+    }
+  }
   ruse::bridge::OnPresent(presenting_host);
   const float multiplier = generation_sliders.frame_generation;
   twattila::frame_generation::Update({
       // 2-6 frames shown per rendered frame, 1 Dynamic, 0 off (twattila/feature_settings.hpp AaSettings).
-      .multiplier = (!ruse::bridge::state.enabled ? 0u
-                     : multiplier >= 6.f          ? 1u
-                     : multiplier >= 1.f          ? static_cast<uint32_t>(multiplier) + 1u
-                                                  : 0u),
+      .multiplier = ((!ruse::bridge::state.enabled || proxy_stopped) ? 0u
+                     : multiplier >= 6.f                             ? 1u
+                     : multiplier >= 1.f                             ? static_cast<uint32_t>(multiplier) + 1u
+                                                                     : 0u),
       .reflex_boost = generation_sliders.reflex == 2.f,
       .frame_limit = static_cast<uint32_t>(generation_sliders.frame_limit),
       .preset = static_cast<uint32_t>(generation_sliders.preset),
