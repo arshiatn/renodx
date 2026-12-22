@@ -17,10 +17,13 @@
 // tests.exe --units <before root> <after root> [<game>]: the campaign map's scale (SI.units_per_metre) in the 15 Total War passes
 // (units.py compiles both roots, each shader alone), on the graphics card, over a depth with boxes 0.5 to 5 m high:
 //   battle    the shader before against this one at 1, Auto Thickness off and on: 0 values apart in every output
-//   map       the same place drawn as a world of 0.04 units a metre, the field 0.04: the battle's AO (at most 0.1 % of the pixels
-//             more than 1 / 255 apart): a radius and a thickness in the scene's own units, NVIDIA's form for the radius
-//   CONTROL   must differ: the battle's place at 0.04 and at 0 (nobody set the field). Must fail the map's bar: that world at 1,
-//             and with a thickness still in metres (Auto Thickness off)
+//   1/32      the same place drawn as a world of 1 / 32 units a metre, the field 1 / 32: the battle's AO (at most 0.1 % of the
+//             pixels more than 1 / 255 apart): a radius and a thickness in the scene's own units, NVIDIA's form for the radius. A
+//             power of two rounds nothing anew, so what differs is a length left in metres
+//   0.04      the same at Attila's map's scale: every distance is rounded anew there, and one sector of 32 in one of two slices is
+//             1 / 64 of the AO. At most twice what a world of 1.04 units a metre shows (1.04: that rounding alone), and 0.1 %
+//   CONTROL   must differ: the battle's place at 0.04 and at 0 (nobody set the field). Must fail the 0.1 %: the world of 1 / 32 with
+//             the field 1, and with a thickness still in metres (Auto Thickness off)
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -150,6 +153,7 @@ constexpr const char* UNITS_ONE_PASS =
 constexpr const char* UNITS_LINEAR =
     "g_Resolution=3840,2160,0.000260416667,0.000462962963 g_ToViewTransform=2.0528,-1.1547005,-1.0264,0.57735027 g_render_scale=0,0,0,0";
 constexpr const char* UNITS_MATRIX = "inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
+constexpr const char* UNITS_WARHAMMER3 = "ssao_overscan=1 ao_inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
 constexpr const char* UNITS_COLLECT = "ao_inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
 constexpr const char* UNITS_SHOGUN2 =
     "g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963 inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
@@ -167,11 +171,13 @@ constexpr std::array<UnitsJob, 15> UNITS_JOBS = {{
     {"twpharaohdynasties", "ao_bitmask_blur", true, false, UNITS_MATRIX},
     {"twwarhammer", "ao_bitmask_blur", true, false, UNITS_MATRIX},
     {"twwarhammer2", "ao_bitmask_collect", true, false, UNITS_COLLECT},
-    {"twwarhammer3", "ao_bitmask_collect01", true, false, UNITS_COLLECT},
-    {"twwarhammer3", "ao_bitmask_collect02", true, false, UNITS_COLLECT},
+    {"twwarhammer3", "ao_bitmask_collect01", true, false, UNITS_WARHAMMER3},
+    {"twwarhammer3", "ao_bitmask_collect02", true, false, UNITS_WARHAMMER3},
     {"twshogun2completeedition", "ao_bitmask_collect", true, false, UNITS_SHOGUN2},
 }};
-constexpr float MAP_UNITS = 0.04f;
+constexpr float ATTILA_MAP = 0.04f;
+constexpr float EXACT_MAP = 1.f / 32.f;
+constexpr float ROUNDED_BATTLE = 1.04f;
 
 // --units: channel 0 of every texture (WIDTH x HEIGHT; empty: the planes), no Depth Levels bound.
 std::vector<float> scene_depth;
@@ -764,8 +770,8 @@ int TestUnits(const std::string& before_root, const std::string& after_root, con
   }
   int failures = 0;
   int judged = 0;
-  std::printf("%-26s %-22s | %10s %10s | %9s %8s | %11s %11s | %9s %9s | %11s %11s\n", "game", "shader", "battle", "auto", "mean", "<0.999", "CTRL 0.04", "CTRL 0",
-              "map", "map auto", "CTRL at 1", "CTRL thick");
+  std::printf("%-26s %-22s | %7s %7s | %8s %7s | %9s %9s | %8s %8s | %8s %8s | %8s %8s | %7s %7s\n", "game", "shader", "battle", "auto", "mean", "<0.999", "CTRL 0.04", "CTRL 0", "1/32",
+              "auto", "0.04", "auto", "1.04", "auto", "CTRL 1", "CTRL t");
   for (const auto& job : UNITS_JOBS) {
     if (!only.empty() && only != job.game) continue;
     ++judged;
@@ -813,7 +819,7 @@ int TestUnits(const std::string& before_root, const std::string& after_root, con
       return static_cast<double>(count) / (size_t{WIDTH} * HEIGHT);
     };
     std::array<size_t, 2> battle_apart = {};
-    std::array<double, 2> map_apart = {};
+    std::array<double, 2> exact_apart = {}, map_apart = {}, rounding_apart = {};
     std::array<Result, 2> battle;
     for (const size_t auto_thickness : {size_t{0}, size_t{1}}) {
       const float row = static_cast<float>(auto_thickness);
@@ -825,19 +831,24 @@ int TestUnits(const std::string& before_root, const std::string& after_root, con
         std::printf("    as written (refactoringAllowed cleared): %zu values differ\n",
                     Differing(draw(AsWritten(before_code), 1.f, 1.f, row, 0.1f), draw(AsWritten(after_code), 1.f, 1.f, row, 0.1f)));
       }
-      map_apart[auto_thickness] = apart(battle[auto_thickness], draw(after_code, MAP_UNITS, MAP_UNITS, row, 0.1f));
+      for (const auto& [world, share] : {std::pair{EXACT_MAP, &exact_apart}, std::pair{ATTILA_MAP, &map_apart}, std::pair{ROUNDED_BATTLE, &rounding_apart}}) {
+        (*share)[auto_thickness] = apart(battle[auto_thickness], draw(after_code, world, world, row, 0.1f));
+      }
     }
-    const size_t control_scaled = Differing(battle[0], draw(after_code, 1.f, MAP_UNITS, 0.f, 0.1f));
+    const size_t control_scaled = Differing(battle[0], draw(after_code, 1.f, ATTILA_MAP, 0.f, 0.1f));
     const size_t control_unset = Differing(battle[0], draw(after_code, 1.f, 0.f, 0.f, 0.1f));
-    const double control_metres = apart(battle[0], draw(after_code, MAP_UNITS, 1.f, 0.f, 0.1f));
-    const double control_thickness = apart(battle[0], draw(after_code, MAP_UNITS, MAP_UNITS, 0.f, 0.1f / MAP_UNITS));
+    const double control_metres = apart(battle[0], draw(after_code, EXACT_MAP, 1.f, 0.f, 0.1f));
+    const double control_thickness = apart(battle[0], draw(after_code, EXACT_MAP, EXACT_MAP, 0.f, 0.1f / EXACT_MAP));
     const auto [mean, under] = Channel0(battle[0]);
     constexpr double MAP_BAR = 0.001;
     const bool shaded = under > 0.1 && mean > 0.2;  // the place has AO to judge
-    const bool pass = ran && shaded && battle_apart[0] == 0 && battle_apart[1] == 0 && map_apart[0] <= MAP_BAR && map_apart[1] <= MAP_BAR && control_scaled != 0
-                      && control_unset != 0 && control_metres > MAP_BAR && control_thickness > MAP_BAR;
-    std::printf("%-26s %-22s | %10zu %10zu | %9.5f %8.4f | %11zu %11zu | %9.6f %9.6f | %11.4f %11.4f %s\n", job.game, job.cso, battle_apart[0], battle_apart[1], mean, under,
-                control_scaled, control_unset, map_apart[0], map_apart[1], control_metres, control_thickness, pass ? "PASS" : (ran ? "FAIL" : "FAIL: not run"));
+    bool pass = ran && shaded && control_scaled != 0 && control_unset != 0 && control_metres > MAP_BAR && control_thickness > MAP_BAR;
+    for (size_t row = 0; row < 2; ++row) {
+      pass = pass && battle_apart[row] == 0 && exact_apart[row] <= MAP_BAR && map_apart[row] <= (2.0 * rounding_apart[row]) + MAP_BAR;
+    }
+    std::printf("%-26s %-22s | %7zu %7zu | %8.5f %7.4f | %9zu %9zu | %8.6f %8.6f | %8.6f %8.6f | %8.6f %8.6f | %7.4f %7.4f %s\n", job.game, job.cso, battle_apart[0], battle_apart[1], mean,
+                under, control_scaled, control_unset, exact_apart[0], exact_apart[1], map_apart[0], map_apart[1], rounding_apart[0], rounding_apart[1], control_metres, control_thickness,
+                pass ? "PASS" : (ran ? "FAIL" : "FAIL: not run"));
     failures += pass ? 0 : 1;
   }
   std::printf("%s units: %d of %d shaders\n", (failures == 0 && judged != 0) ? "PASS" : "FAIL", judged - failures, judged);
