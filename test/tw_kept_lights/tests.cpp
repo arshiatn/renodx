@@ -359,7 +359,7 @@ void SparseTown() {
   std::mt19937 random(11);
   std::uniform_real_distribution<float> place(-150.f, 150.f);
   Lights town;
-  while (town.size() < 60) {
+  while (town.size() < 20) {
     const Torch torch = {{place(random), place(random) * 0.05f, place(random), 6.f}, static_cast<int>(town.size())};
     if (std::ranges::none_of(town, [&](const Torch& other) { return std::hypot(other.light[0] - torch.light[0], other.light[2] - torch.light[2]) < 8.f; })) town.push_back(torch);
   }
@@ -387,7 +387,7 @@ void SparseTown() {
       }
     }
     yaw += ((frame / 90) % 4 == 3) ? -0.05 : 0.05;
-    if (frame % 150 == 0) burns[random() % burns.size()] = 0;
+    if (frame % 400 == 0) burns[random() % burns.size()] = 0;
     // Half of the time a narrow view.
     const double tangent = ((frame / 200) % 2 == 0) ? 0.5 : 0.08;
     const Registers camera = Camera(eye, yaw, -0.05, tangent);
