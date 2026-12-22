@@ -26,7 +26,9 @@
 //    reading that AO texture gives 1 - visibility in alpha (CONTROL: the texture before the write gives the game's AO);
 //    rt_frame_sun takes PerFrame's column-major row 0 (CONTROL: its registers' first three floats point elsewhere).
 // 7. The overlays (decals, the ground's surfaces, water) left out of the rays' scene by their shipped pixel shaders'
-//    bytes (CONTROL: an opaque material's shader).
+//    bytes (CONTROL: an opaque material's shader). Walls that open around a hidden character and the terrain's paint layers
+//    (WHOLE_PIXEL_SHADERS, each a shipped pixel shader's CRC32) are taken into it whole, each draw anew (CONTROLS: without
+//    their note rt_core's test leaves every one out; a surface stays out, a cut-out at t0 (0x197366AF) stays cut out).
 // 8. Skip the Game's Shadow Maps: the draws into the cascades' atlas (learned at the replaced mask's draw) skipped under
 //    the rays' sun (CONTROLS: another depth target, the row off, no trace this frame).
 // 9. Path-Traced Ambient and Global Illumination against the game's DeferredSky (0x518005B9, the census's bytes): the
@@ -1007,6 +1009,73 @@ int main(int argc, char** argv) {
     CHECK(shipped == static_cast<int>(rays::internal::OVERLAY_PIXEL_SHADERS.size()));
     CHECK(surface_noted && decal_noted && surface_let_go);
     CHECK(!wall_noted);
+
+    // Through SceneDraw with the G-buffer bound, rt_core's own test told of each shader as in the game.
+    namespace core = twattila::rt_scene::internal;
+    const auto kept_host = core::host;
+    const bool kept_clip = core::clip_captures;
+    const bool kept_world = core::world_captures;
+    const auto kept_scene = core::scene_shaders;
+    const float kept_cutoff = core::leaf_cutoff;
+    auto& scene_size = dlaa::internal::state.depth_size;
+    const auto kept_size = scene_size;
+    twattila::rt_scene::InstallReplayedScene(rays::HOST);
+    scene_size = {WIDTH, HEIGHT};
+    std::array<ComPtr<ID3D11RenderTargetView>, 4> gbuffer;
+    std::array<ID3D11RenderTargetView*, 4> gbuffer_views = {};
+    for (size_t i = 0; i < gbuffer.size(); ++i) {
+      gbuffer[i] = Rtv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET).Get());
+      gbuffer_views[i] = gbuffer[i].Get();
+    }
+    ComPtr<ID3D11DepthStencilView> scene_depth;
+    REQUIRE(SUCCEEDED(device->CreateDepthStencilView(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr,
+                                                     scene_depth.GetAddressOf())));
+    context->OMSetRenderTargets(4, gbuffer_views.data(), scene_depth.Get());
+    struct Drawn {
+      bool in = false;
+      bool without_note = false;
+      twattila::rt_scene::SceneShader shader;
+    };
+    const auto drawn = [&](uint32_t hash) {
+      const auto shader = made(hash);
+      REQUIRE(shader);
+      const auto code = read(hash);
+      const reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+      const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = const_cast<reshade::api::shader_desc*>(&desc)};
+      core::OnInitPipeline(&mock_device, {}, 1, &subobject, {reinterpret_cast<uint64_t>(shader.Get())});
+      context->PSSetShader(shader.Get(), nullptr, 0);
+      Drawn result;
+      result.in = rays::internal::SceneDraw(context.Get(), &result.shader);
+      rays::internal::OnDestroyPipeline(&mock_device, {reinterpret_cast<uint64_t>(shader.Get())});
+      twattila::rt_scene::SceneShader unnoted;
+      result.without_note = rays::internal::SceneDraw(context.Get(), &unnoted);
+      context->PSSetShader(nullptr, nullptr, 0);
+      return result;
+    };
+    size_t whole = 0;
+    size_t whole_without_note = 0;
+    for (const uint32_t hash : rays::internal::WHOLE_PIXEL_SHADERS) {
+      const auto code = read(hash);
+      CHECK(!code.empty() && renodx::utils::hash::ComputeCRC32(code.data(), code.size()) == hash);
+      const Drawn draw = drawn(hash);
+      whole += (draw.in && !draw.shader.foliage && draw.shader.dynamic && draw.shader.every_draw) ? 1 : 0;
+      whole_without_note += draw.without_note ? 1 : 0;
+    }
+    const Drawn blood = drawn(0x77C8D237);
+    const Drawn cut_out = drawn(0x197366AF);
+    std::printf("whole for the rays: %zu of %zu walls and paint layers in the scene; CONTROLS without their note %zu, a surface %d, a cut-out at t0 %d (cut %d)\n",
+                whole, rays::internal::WHOLE_PIXEL_SHADERS.size(), whole_without_note, blood.in, cut_out.in, cut_out.shader.foliage);
+    CHECK(whole == rays::internal::WHOLE_PIXEL_SHADERS.size());
+    CHECK(whole_without_note == 0);
+    CHECK(!blood.in);
+    CHECK(cut_out.in && cut_out.shader.foliage);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    core::host = kept_host;
+    core::clip_captures = kept_clip;
+    core::world_captures = kept_world;
+    core::scene_shaders = kept_scene;
+    core::leaf_cutoff = kept_cutoff;
+    scene_size = kept_size;
   }
 
   // 8. Skip the Game's Shadow Maps: the mask's draw (the cascades' atlas at its t1) under the rays' sun writes the

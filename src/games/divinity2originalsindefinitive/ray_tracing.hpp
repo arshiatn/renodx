@@ -102,6 +102,18 @@ constexpr std::array<uint32_t, 107> OVERLAY_PIXEL_SHADERS = {
     0xDB7751E1, 0xDBAE1C57, 0xE486915F, 0xE50A8259, 0xEB074F94, 0xEB4FF5F6, 0xEE9C5480, 0xEEADB9A5,
     0xEFEAEAA8, 0xF0BD3D36, 0xFD61875E};
 static_assert(std::ranges::is_sorted(OVERLAY_PIXEL_SHADERS));
+// Pixel shaders (sorted) that are whole for the rays though they throw pixels away. Of the 782 with the G-buffer's targets all
+// 24 whose only test is the hole the game opens around a character whom a wall hides from the camera (SeeThroughEnabled: a
+// noise at t0, at the UV times 2): walls, houses, rocks, trees (R1b's city: 311 of 1,024 G-buffer draws, the menu: 432 of 546).
+// [OURS: the hole follows the camera and the character, no surface has it; a ray sees the wall.] And the terrain's six paint
+// layers (4D4CB4CC, 7815D112, 8FECB6CD, B0E9A0C9, D028808F, DC580104), drawn through the base terrain's position code on pieces
+// of its grid: the base lacks triangles where they lie, and where both are they are one surface.
+constexpr auto WHOLE_PIXEL_SHADERS = std::to_array<uint32_t>({
+    0x1A60D2B5, 0x1D5CCE6B, 0x20B40412, 0x3E4E48E2, 0x4D4CB4CC, 0x60E22773, 0x60F74A65, 0x670E70AC,
+    0x70E3EC85, 0x71FBB6F5, 0x725E4113, 0x7815D112, 0x80F51255, 0x81FB65AC, 0x8FECB6CD, 0x93CF0DBB,
+    0x9FF84B4B, 0xA1B6AB38, 0xA5370BB2, 0xAD27FF81, 0xB0E9A0C9, 0xC01DD68D, 0xCE14EC06, 0xD028808F,
+    0xDC580104, 0xDE291658, 0xE72E7748, 0xE88693F9, 0xEC6228CC, 0xEEC99E52});
+static_assert(std::ranges::is_sorted(WHOLE_PIXEL_SHADERS));
 // The passes that light with the game's IBL diffuse (RDEF: their IBL_Diffuse_RGB / _2_RGB cubes' slots): the sky
 // (DeferredSky and its fades: the distant probe, Path-Traced Ambient's sky from its t1) and the local light probes. Under
 // Path-Traced Ambient their diffuse cubes are black (the paths bring that light); their specular stays.
@@ -193,10 +205,11 @@ struct IblView {
   std::array<uint32_t, 4> size;
 };
 static bool installed = false;
-// The game's overlay pixel shaders as made (ReShade's D3D11 pipeline handle is the native shader); its own lock:
-// destroy_pipeline also fires inside D3D11 calls made under state.mutex.
-static std::shared_mutex overlay_mutex;
+// The game's OVERLAY_PIXEL_SHADERS and WHOLE_PIXEL_SHADERS as made (ReShade's D3D11 pipeline handle is the native shader); their
+// own lock: destroy_pipeline also fires inside D3D11 calls made under state.mutex.
+static std::shared_mutex pixel_shader_mutex;
 static std::unordered_set<uint64_t> overlay_pixel_shaders;
+static std::unordered_set<uint64_t> whole_pixel_shaders;
 // The cascades' atlas (the sun mask's t1, R1: R16 4096 x 4096), learned at the mask's draw and held so its address stays
 // its own; the draws while it is the bound depth target are skipped (the render thread's).
 static std::shared_mutex atlas_mutex;
@@ -238,20 +251,23 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[index].data);
     if (subobjects[index].type != reshade::api::pipeline_subobject_type::pixel_shader || desc == nullptr || desc->code == nullptr) continue;
     const uint32_t hash = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size);
-    if (!std::ranges::binary_search(OVERLAY_PIXEL_SHADERS, hash)) continue;
-    const std::unique_lock lock(overlay_mutex);
-    overlay_pixel_shaders.insert(pipeline.handle);
+    const bool overlay = std::ranges::binary_search(OVERLAY_PIXEL_SHADERS, hash);
+    if (!overlay && !std::ranges::binary_search(WHOLE_PIXEL_SHADERS, hash)) continue;
+    const std::unique_lock lock(pixel_shader_mutex);
+    auto& shaders = (overlay ? overlay_pixel_shaders : whole_pixel_shaders);
+    shaders.insert(pipeline.handle);
   }
 }
 
 inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipeline) {
-  const std::unique_lock lock(overlay_mutex);
+  const std::unique_lock lock(pixel_shader_mutex);
   overlay_pixel_shaders.erase(pipeline.handle);
+  whole_pixel_shaders.erase(pipeline.handle);
 }
 
 // A G-buffer draw of the main view: four targets (five for some characters) and the scene's depth at the display's
-// size, not an overlay's (OVERLAY_PIXEL_SHADERS), its pixel shader's coverage (rt_core's SceneCoverage); captured every
-// frame.
+// size, not an overlay's (OVERLAY_PIXEL_SHADERS), whole (WHOLE_PIXEL_SHADERS) or its pixel shader's coverage (rt_core's
+// SceneCoverage); captured every frame.
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   std::array<ID3D11RenderTargetView*, 4> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -265,13 +281,16 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   const D3D11_TEXTURE2D_DESC depth_desc = dlaa::internal::TextureOf(depth_view.Get());
   const auto [width, height] = dlaa::SceneSize();
   if (width == 0 || depth_desc.Width != width || depth_desc.Height != height || depth_desc.SampleDesc.Count != 1) return false;
+  bool whole = false;
   {
     ComPtr<ID3D11PixelShader> pixel_shader;
     native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
-    const std::shared_lock lock(overlay_mutex);
-    if (overlay_pixel_shaders.contains(reinterpret_cast<uint64_t>(pixel_shader.Get()))) return false;
+    const auto handle = reinterpret_cast<uint64_t>(pixel_shader.Get());
+    const std::shared_lock lock(pixel_shader_mutex);
+    if (overlay_pixel_shaders.contains(handle)) return false;
+    whole = whole_pixel_shaders.contains(handle);
   }
-  if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
+  if (!whole && !twattila::rt_scene::SceneCoverage(native, shader)) return false;
   shader->dynamic = true;
   // Each draw its own capture: one mesh drawn with other object matrices (VS b1, outside rt_core's key) is other triangles.
   shader->every_draw = true;

@@ -258,7 +258,9 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   while the main view's depth is bound. Not run in game yet.
 - **Ray-traced sun shadows / AO** (`ray_tracing.hpp`, Experimental, off,
   restart after turning on; needs one of the upscalers): the G-buffer draws
-  (decals, the ground's surfaces and water left out by their shaders) streamed
+  (decals, the ground's surfaces and water left out by their shaders; walls that
+  open around a hidden character stay whole for the rays, so their shadow and
+  shade stay and the character inside stands in them) streamed
   out into the helper's scene; the trace right after LinearizeDepth. Sun
   shadows: the traced visibility in the full-screen mask's place (every filter
   and cascade count). AO: the SAO chain not drawn, its two blurs write the
