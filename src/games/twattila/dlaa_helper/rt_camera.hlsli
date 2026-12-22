@@ -147,4 +147,31 @@ float3 StartPast(float3 origin, float4 position) {
   return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(position.w));
 }
 
+// How far a place unprojected from the depth buffer can lie from its surface (metres): 4 steps of a 24-bit depth there, each
+// distance^2 / (near plane x 2^24), and 16 float32 steps of the place itself (SurfaceOffset's SURFACE_OFFSET_DERIVED, whose
+// comment derives both; here the near plane is the projection's own: clip z = a x clip w + b, |b| = near).
+float DepthPlaceError(float distance_to_camera) {
+  const float a = dot(view_projection[2].xyz, view_projection[3].xyz) / dot(view_projection[3].xyz, view_projection[3].xyz);
+  const float near_plane = abs(view_projection[2].w - a * view_projection[3].w);
+  return distance_to_camera * distance_to_camera * (4.f / 16777216.f) / near_plane
+         + (length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
+}
+
+// Where a ray leaves the surface a pixel shows: from the pixel's own place along `offset_direction` (the sun's direction for the
+// sun's ray) [NV: NRD-Sample GetXoffset, RaytracingShared.hlsli:126-132; TraceOpaque.cs.hlsl:665-666], by
+// - a quarter of a pixel at its depth (NRD-Sample's PT_SHADOW_RAY_OFFSET, Shared.hlsli:117);
+// - and the depth's own error: NRD-Sample traces its first hit and has none. An amount that grows with the distance and its
+//   square is NVIDIA's for places from a rasterised G-buffer [NV: KickstartRT offset_ray, Reflection_Bindings.hlsli:180-189;
+//   Shadows_rt.hlsli:315]. [OURS: its numbers, which NVIDIA's guide has each game try (SDK_Integration_Guide.md:760-764; the
+//   defaults are 4 m at 200 m): DepthPlaceError lies along the camera's way, twice of it clears a surface up to twice as
+//   edge-on to the ray as to the camera.]
+// Measured on lit planar solid pixels (R-2609; Attila day1, night1, stress_1220): the ray meets something within 1 m though the
+// ray from the traced surface is free: two steps of SurfaceOffset 0.278 / 0.152 / 0.057 %, NRD-Sample's quarter pixel alone
+// 0.177 / 0.537 / 0.038 %, this 0.146 / 0.087 / 0.038 %. KickstartRT's direction (the normal plus the way to the camera) has
+// 0.165 / 0.092 / 0.034 % and passes 9 to 14 % more of what blocks that ray.
+float3 PixelRayStart(float4 position, float3 offset_direction) {
+  const float quarter_pixel = 0.25f * abs(ClipOf(position.xyz, view_projection).w) * 2.f / (float(height) * length(view_projection[1].xyz));
+  return StartPast(position.xyz + offset_direction * (quarter_pixel + 2.f * DepthPlaceError(position.w)), position);
+}
+
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
