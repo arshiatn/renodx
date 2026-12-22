@@ -52,6 +52,11 @@ RWTexture2D<float> hit_distance : register(u44);
 RWTexture2D<float> view_z : register(u45);
 RWTexture2D<unorm float4> normal_roughness : register(u46);
 RWTexture2D<float4> signal : register(u47);
+#if defined(NRD_SH)
+// The SH mode's (REBLUR_DIFFUSE_SH): `signal` is IN_DIFF_SH0, this IN_DIFF_SH1; in: the light's mean direction (rt_path.hlsli,
+// rt_gi_final.hlsl nrd_direction), out: packed.
+RWTexture2D<float4> signal_direction : register(u119);
+#endif
 cbuffer Bounce : register(b2) {
   float4 view_projection[4];
   uint bounce_width;
@@ -131,6 +136,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     translucency[id.xy] = 1.f;
 #else
     signal[id.xy] = 0.f;
+#if defined(NRD_SH)
+    signal_direction[id.xy] = 0.f;
+#endif
 #endif
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
     ambient_view_z[id.xy] = SKY_VIEW_Z;
@@ -187,7 +195,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   // TraceOpaque.cs.hlsl:265, :354-355, :845].
   const float bounce_hit =
       REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f);
+#if defined(NRD_SH)
+  float4 packed_direction;
+  signal[id.xy] = REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true);
+  signal_direction[id.xy] = packed_direction;
+#else
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true);
+#endif
 #elif defined(NRD_FRONT_AMBIENT)
   // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's normalized
   // hit distance averaged (min(hit, range) / range; a miss 1) [NV: NRD.hlsli:55-58 "normalized hit distance is AO",

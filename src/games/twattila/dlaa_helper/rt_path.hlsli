@@ -50,6 +50,11 @@ RWTexture2D<unorm float> specular_occlusion : register(u21);
 RWTexture2D<float> specular_open : register(u96);          // the same output where it is R16_FLOAT (a host with the environment): StoreOpen
 RWTexture2D<float> specular_hit_distance : register(u31);  // out (PATH_RAW): Ray Reconstruction's guide, metres
 RWTexture2D<float> nrd_hit_distance : register(u44);       // out (PATH_NRD, the Light Bounce's): metres
+#if defined(NRD_HIT_CLAMP)
+// out (PATH_NRD, the Light Bounce's; null without NRD's SH mode): the mean of the paths' first directions, in its IN_DIFF_SH1
+// until the front packs it [NV: NRD README.md:356 "diffDirection += ray1", :380].
+RWTexture2D<float4> nrd_direction : register(u119);
+#endif
 RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the reflections'): light x the share that met, metres
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
@@ -2616,6 +2621,7 @@ void PathTraceTexel(uint2 id) {
   // (one ray, D-2) after the path, from the re-read surface. Without it (Ray Reconstruction's and the built-in denoisers'
   // builds, whose requests write none): a miss counts first_range and hits past f are kept.
 #if defined(NRD_HIT_CLAMP)
+  float3 direction_sum = 0.f;
 #define REBLUR_PATH_HIT(distance) min(nrd_first_hit, ReblurRequestHitNormalization(position.xyz, view_projection[3]))
   nrd_reach = ((path_flags & PATH_NRD) != 0u) ? ReblurRequestHitNormalization(position.xyz, view_projection[3]) : 0.f;
 #else
@@ -2657,6 +2663,9 @@ void PathTraceTexel(uint2 id) {
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
+#if defined(NRD_HIT_CLAMP)
+    direction_sum += direction * first_weight;
+#endif
 #endif
     if (first_distance >= 1e29f) sky += sample_light * first_weight;
 #if defined(TEXEL_READ_AGAIN)
@@ -2689,6 +2698,9 @@ void PathTraceTexel(uint2 id) {
   position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
+#if defined(NRD_HIT_CLAMP)
+  direction_sum = ray_direction * first_weight;
+#endif
 #endif
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
@@ -2699,6 +2711,9 @@ void PathTraceTexel(uint2 id) {
   if (!reuse && (path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = hit_sum / samples;
 #else
   if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = hit_sum / samples;
+#endif
+#if defined(NRD_HIT_CLAMP)
+  if ((path_flags & PATH_NRD) != 0u) nrd_direction[id] = float4(direction_sum / samples, 0.f);
 #endif
   if (!reuse) {
 #if defined(NRD_HIT_TRACE)

@@ -469,6 +469,12 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FRONT_$signal" @front_defines -Fh "$out\rt_nrd_front_$signal.h" -Vn "RT_NRD_FRONT_$signal" "$PSScriptRoot\rt_nrd_front.hlsl"
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -Fh "$out\rt_nrd_finish_$signal.h" -Vn "RT_NRD_FINISH_$signal" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
+  # The Light Bounce's SH mode (RT_SCENE_BOUNCE_SH, rt_d3d12.hpp nrd_bounce_sh_): its front, its resolve at the render
+  # pixels, and ReSTIR GI's final shading with the light's direction.
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_BOUNCE -D NRD_BOUNCE_MOTION -D NRD_SH -Fh "$out\rt_nrd_front_BOUNCE_SH.h" -Vn RT_NRD_FRONT_BOUNCE_SH "$PSScriptRoot\rt_nrd_front.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -Fh "$out\rt_nrd_finish_BOUNCE_SH.h" -Vn RT_NRD_FINISH_BOUNCE_SH "$PSScriptRoot\rt_nrd_finish_sh.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -Fh "$out\rt_gi_final_nrd.h" -Vn RT_GI_FINAL_NRD "$PSScriptRoot\rt_gi_final.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -D OPACITY_MICROMAPS -Fh "$out\rt_gi_final_nrd_omm.h" -Vn RT_GI_FINAL_NRD_OMM "$PSScriptRoot\rt_gi_final.hlsl"
   # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA normalizes it;
   # rt_d3d12.hpp nrd_path_twins_, made at the first request that denoises it with NRD), so the builds above, Ray
   # Reconstruction's, carry none of its code.

@@ -82,12 +82,16 @@
 #include "rt_nrd_finish_AMBIENT.h"         // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_AMBIENT_VIEW_Z.h"  // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_BOUNCE.h"          // dxc -Fh (build.ps1)
+#include "rt_nrd_finish_BOUNCE_SH.h"       // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_REFLECT.h"         // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_REFLECT_OCCLUSION.h"  // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_SUN.h"             // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_SUN_VIEW_Z.h"      // dxc -Fh (build.ps1)
 #include "rt_nrd_front_AMBIENT.h"          // dxc -Fh (build.ps1)
 #include "rt_nrd_front_BOUNCE.h"           // dxc -Fh (build.ps1)
+#include "rt_nrd_front_BOUNCE_SH.h"        // dxc -Fh (build.ps1)
+#include "rt_gi_final_nrd.h"               // dxc -Fh (build.ps1)
+#include "rt_gi_final_nrd_omm.h"           // dxc -Fh (build.ps1)
 #include "rt_path_nrd.h"                   // dxc -Fh (build.ps1)
 #include "rt_path_nrd_omm.h"               // dxc -Fh (build.ps1)
 #include "rt_path_one_nrd.h"               // dxc -Fh (build.ps1)
@@ -2243,7 +2247,7 @@ class RtScene12 {
     sun_rays_.Reset();
     sun_rays_refused_ = false;
 #if defined(RENODX_NRD)
-    for (NrdSignal* signal : {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_}) {
+    for (NrdSignal* signal : NrdSignals()) {
       signal->denoiser.reset();
       signal->failed = false;
     }
@@ -2726,6 +2730,7 @@ class RtScene12 {
         nrd("nrd_bounce_view_z", NRD_BOUNCE_VIEW_Z),
         nrd("nrd_bounce_normal_roughness", NRD_BOUNCE_NORMAL_ROUGHNESS),
         nrd("nrd_bounce_signal", NRD_BOUNCE_SIGNAL),
+        nrd("nrd_bounce_direction", NRD_BOUNCE_DIRECTION),
         nrd("nrd_reflect_view_z", NRD_REFLECT_VIEW_Z),
         nrd("nrd_reflect_normal_roughness", NRD_REFLECT_NORMAL_ROUGHNESS),
         nrd("nrd_reflect_signal", NRD_REFLECT_SIGNAL),
@@ -4168,6 +4173,8 @@ class RtScene12 {
     }
     // RENODX_TW_PLAY_NEW_SCENE=<played frame> (tests: R-1564's proof): that frame's requests carry kept frames 1, as the
     // addon's first traced frame after a scene went (its meshes, kept instances and SHaRC's cache let go). Unset: as recorded.
+    std::optional<uint32_t> bounce_scale;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_SCALE", &bounce_scale, report)) return false;
     std::optional<uint32_t> new_scene_frame;
     if (!ReadWholeNumber("RENODX_TW_PLAY_NEW_SCENE", &new_scene_frame, report)) return false;
     // RENODX_TW_PLAY_PATH_BOUNCES=<n> (tests: R-117 / R-575's Nsight N1 at 2 bounces): every request's Path Bounces n.
@@ -4319,6 +4326,13 @@ class RtScene12 {
             if (loop == 0) {
               flags += std::format("; {}: scene flags {} -> {}", playback_.requests[index].path.filename().string(), recorded_scene_flags, block->rt_scene_flags);
             }
+          }
+          // RENODX_TW_PLAY_BOUNCE_SCALE=<1, 2, 4>: the Light Bounce's grid as the add-on asks for it at Full, Half and Quarter.
+          if (const uint32_t scale = bounce_scale.value_or(0u); scale != 0u && block->rt_bounce_scale != 0u) {
+            if (loop == 0) flags += std::format("; {}: bounce scale {} -> {}", playback_.requests[index].path.filename().string(), block->rt_bounce_scale, scale);
+            block->rt_bounce_scale = scale;
+            block->rt_bounce_width = (block->rt_width + scale - 1u) / scale;
+            block->rt_bounce_height = (block->rt_height + scale - 1u) / scale;
           }
           if (rays.has_value()) {
             const uint32_t recorded_rays = std::exchange(block->rt_bounce_rays, *rays);
@@ -5917,6 +5931,7 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       NrdSignal* nrd_signal = nullptr;
       NrdSignal* nrd_occlusion = nullptr;
+      bool bounce_sh = false;  // the Light Bounce's in SH mode, resolved at the render pixels
       if ((requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         if (reflections) {
           static constexpr std::array<NrdTexture, 4> TEXTURES = {{
@@ -5960,7 +5975,31 @@ class RtScene12 {
           if (!nrd_bounce_hit_distance_ && Texture(DXGI_FORMAT_R16_FLOAT, &nrd_bounce_hit_distance_)) {
             Written(nrd_bounce_hit_distance_.Get(), DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
           }
-          if (nrd_bounce_hit_distance_
+          // SH mode (RT_SCENE_BOUNCE_SH): only where the request's guides hold the normals its resolve needs and the paths
+          // write their directions. One form at a time: they share the inputs' descriptors.
+          bounce_sh = uses_paths && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
+                      && !nrd_bounce_sh_.failed;
+          if (NrdSignal& other = (bounce_sh ? nrd_bounce_ : nrd_bounce_sh_); other.denoiser && WaitFor(own_value_)) {
+            other.denoiser.reset();
+            if (!bounce_sh) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
+          }
+          static constexpr std::array<NrdTexture, 6> SH_TEXTURES = {{
+              {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_BOUNCE_VIEW_Z},
+              {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_BOUNCE_NORMAL_ROUGHNESS},
+              {nrd::ResourceType::IN_DIFF_SH0, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_SIGNAL},
+              {nrd::ResourceType::IN_DIFF_SH1, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION},
+              {nrd::ResourceType::OUT_DIFF_SH0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
+              {nrd::ResourceType::OUT_DIFF_SH1, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
+          }};
+          if (bounce_sh) {
+            // Refused (said by EnsureNrd): this frame's bounce as it was traced, the next request's by REBLUR_DIFFUSE.
+            if (nrd_bounce_hit_distance_
+                && EnsureNrd(&nrd_bounce_sh_, nrd::Denoiser::REBLUR_DIFFUSE_SH, "NRD REBLUR SH (Light Bounce)",
+                             {RT_NRD_FRONT_BOUNCE_SH, sizeof(RT_NRD_FRONT_BOUNCE_SH)}, {RT_NRD_FINISH_BOUNCE_SH, sizeof(RT_NRD_FINISH_BOUNCE_SH)},
+                             shared.rt_bounce_width, shared.rt_bounce_height, SH_TEXTURES, frame)) {
+              nrd_signal = &nrd_bounce_sh_;
+            }
+          } else if (nrd_bounce_hit_distance_
               && EnsureNrd(&nrd_bounce_, nrd::Denoiser::REBLUR_DIFFUSE, "NRD REBLUR (Light Bounce)", {RT_NRD_FRONT_BOUNCE, sizeof(RT_NRD_FRONT_BOUNCE)},
                            {RT_NRD_FINISH_BOUNCE, sizeof(RT_NRD_FINISH_BOUNCE)}, shared.rt_bounce_width, shared.rt_bounce_height, TEXTURES, frame)) {
             nrd_signal = &nrd_bounce_;
@@ -7526,8 +7565,21 @@ class RtScene12 {
                                   .boil_strength = ((gi_off & 2u) == 0) ? 0.35f : 0.f,
                                   .roles = roles};
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, sizeof(gi_pass) / sizeof(uint32_t), &gi_pass, 0);
+          ID3D12PipelineState* final_pipeline = gi_final_pipeline_.Get();
+#if defined(RENODX_NRD)
+          // The final shading that also writes where its light comes from (rt_gi_final.hlsl NRD_SH), made at its first use;
+          // not made: the own path's direction stays.
+          if (nrd_signal != nullptr && bounce_sh) {
+            if (!nrd_gi_final_pipeline_ && !std::exchange(nrd_gi_final_tried_, true)
+                && !(dxr12_ ? MakePso(RT_GI_FINAL_NRD_OMM, sizeof(RT_GI_FINAL_NRD_OMM), &nrd_gi_final_pipeline_)
+                            : MakePso(RT_GI_FINAL_NRD, sizeof(RT_GI_FINAL_NRD), &nrd_gi_final_pipeline_))) {
+              nrd_gi_final_pipeline_.Reset();
+            }
+            if (nrd_gi_final_pipeline_) final_pipeline = nrd_gi_final_pipeline_.Get();
+          }
+#endif
           for (const auto& [name, pipeline] : {std::pair{L"reuse temporal", gi_temporal_pipeline_.Get()}, std::pair{L"reuse spatial", gi_spatial_pipeline_.Get()},
-                                               std::pair{L"reuse final", gi_final_pipeline_.Get()}}) {
+                                               std::pair{L"reuse final", final_pipeline}}) {
             list->ResourceBarrier(1, &uav_barrier);
             Mark(list, name);
             list->SetPipelineState(pipeline);
@@ -7948,7 +8000,10 @@ class RtScene12 {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &read);
         }
-        if (nrd_light_ran) {
+        if (nrd_light_ran && bounce_sh) {
+          nrd_signal->denoiser->FinishSh(list, positions_.Get(), POSITIONS_VIEW, guide_normals_.Get(), bounce_.Get(), shared.rt_width, shared.rt_height,
+                                         std::max(shared.rt_bounce_scale, 1u));
+        } else if (nrd_light_ran) {
           ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
           nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(),
                                        POSITIONS_VIEW, output, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -8643,7 +8698,9 @@ class RtScene12 {
     // as written.
     DI_LAST_LIGHTS,
     LIGHT_PDF_WRITTEN,
-    DESCRIPTOR_COUNT = LIGHT_PDF_WRITTEN + LIGHT_PDF_MIPS,
+    // u119: IN_DIFF_SH1 of the Light Bounce's SH mode (rt_path.hlsli, rt_gi_final.hlsl nrd_direction; null without it).
+    NRD_BOUNCE_DIRECTION = LIGHT_PDF_WRITTEN + LIGHT_PDF_MIPS,
+    DESCRIPTOR_COUNT,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -10002,6 +10059,7 @@ class RtScene12 {
     for (UINT mip = 0; mip < LIGHT_PDF_MIPS; ++mip) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(LIGHT_PDF_WRITTEN + mip));
     }
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(NRD_BOUNCE_DIRECTION));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_DI_LAST_LIGHTS, Descriptor(DI_LAST_LIGHTS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
@@ -10923,7 +10981,7 @@ class RtScene12 {
       if (texture.descriptor != 0) Written(resource, texture.format, texture.descriptor);
 #if defined(NRD_INPUT_HASH)
       if (texture.type == nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST || texture.type == nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST
-          || texture.type == nrd::ResourceType::IN_DIFF_HITDIST) {
+          || texture.type == nrd::ResourceType::IN_DIFF_HITDIST || texture.type == nrd::ResourceType::IN_DIFF_SH0) {
         signal->hashed_input = resource;
       }
 #endif
@@ -13798,11 +13856,12 @@ class RtScene12 {
     static const bool nrd_ao_off = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_OFF", nullptr, 0) != 0;
     static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
-    for (NrdSignal* signal : {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_}) {
+    for (NrdSignal* signal : NrdSignals()) {
       if (signal->denoiser && signal->used_frame + NRD_RELEASE_FRAMES < frame) {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
-        if (signal == &nrd_bounce_) {
+        if (signal == &nrd_bounce_sh_) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
+        if (signal == &nrd_bounce_ || signal == &nrd_bounce_sh_) {
           // The two textures the Light Bounce's REBLUR alone reads go with it.
           nrd_bounce_hit_distance_.Reset();
           Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
@@ -14763,7 +14822,7 @@ class RtScene12 {
     if (!details_) return true;
     std::string denoisers;
 #if defined(RENODX_NRD)
-    denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient ? ", NRD AO" : "", nrd_bounce_.denoiser ? ", NRD Light Bounce" : "",
+    denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient ? ", NRD AO" : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
                             nrd_specular_occlusion_.denoiser ? (nrd_reflections_.denoiser ? ", NRD reflections and their occlusion" : ", NRD specular occlusion")
                                                              : (nrd_reflections_.denoiser ? ", NRD reflections" : ""));
 #endif
@@ -17464,7 +17523,7 @@ class RtScene12 {
   [[nodiscard]] bool SnapshotWaiting() const { return snapshot_waited_ != 0 && own_value_ < snapshot_waited_ + 8; }
 #if defined(RENODX_NRD)
   // Recordings name them by their place: a new one comes last.
-  std::array<NrdSignal*, 5> NrdSignals() { return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_}; }
+  std::array<NrdSignal*, 6> NrdSignals() { return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_}; }
 #endif
 
   // A recorded frame's request (RecordFrames; Trace, Paths, Di): its block and new sets' data, the inputs it read (the vertex
@@ -17921,6 +17980,9 @@ class RtScene12 {
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
   NrdSignal nrd_specular_occlusion_;
+  NrdSignal nrd_bounce_sh_;  // the Light Bounce's in SH mode (RT_SCENE_BOUNCE_SH), in nrd_bounce_'s place
+  ComPtr<ID3D12PipelineState> nrd_gi_final_pipeline_;  // rt_gi_final_nrd (_omm)
+  bool nrd_gi_final_tried_ = false;
   NrdFrameClock nrd_clock_;  // NRD's history in frames (EnsureNrd ticks it)
   // The front for SIGMA and the AO REBLUR at once (rt_nrd_front_SUN_AMBIENT; R-876), made at its first use.
   ComPtr<ID3D12PipelineState> nrd_front_both_;
@@ -18569,9 +18631,9 @@ class RtScene12 {
     uint32_t sun_rays_used = 0;
     uint32_t room_requests = 0;
 #if defined(RENODX_NRD)
-    std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 5> nrd;
+    std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 6> nrd;
     // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
-    std::array<std::optional<uint32_t>, 5> recorded_nrd;
+    std::array<std::optional<uint32_t>, 6> recorded_nrd;
 #endif
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
@@ -18708,7 +18770,7 @@ class RtScene12 {
     Nrd12::Kept kept;
     std::vector<std::vector<uint8_t>> history;
   };
-  std::array<std::optional<RecordedNrd>, 5> recorded_nrd_;
+  std::array<std::optional<RecordedNrd>, 6> recorded_nrd_;
 #endif
   std::unordered_map<uint64_t, Journal> journal_;
   std::unordered_map<uint64_t, Journal> micromap_journal_;

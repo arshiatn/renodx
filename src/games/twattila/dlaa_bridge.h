@@ -471,6 +471,10 @@ constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 // NRDSample.cpp:3758-3759], for the rays and for REBLUR (R-2378). Without it (the older add-ons, and the player's own
 // Ray-Traced AO Range) both take `rt_ambient_range`.
 constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
+// With RT_NRD's Light Bounce: REBLUR's SH mode, its light resolved at every render pixel's own normal, so the shared bounce
+// holds a value each render pixel whatever rt_bounce_scale is (rt_nrd_finish_sh.hlsl), and the add-on draws it one to one.
+// Only for the paths' requests with the G-buffer's guides; a helper without it leaves the texels as before.
+constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

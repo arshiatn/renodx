@@ -461,6 +461,31 @@ class Nrd12 {
     list->ResourceBarrier(1, &uav_barrier);
   }
 
+  // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
+  // denoised texel each way: t0 / t2 this object's SH outputs, t1 `positions` (as `positions_view` says) and t3 `normals`,
+  // both readable now, u0 `written` (R16G16B16A16_FLOAT, a UAV now).
+  void FinishSh(ID3D12GraphicsCommandList* list, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* normals,
+                ID3D12Resource* written, uint32_t width, uint32_t height, uint32_t scale) {
+    const UINT table = TableStart();
+    std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    Shown(&own_[nrd::ResourceType::OUT_DIFF_SH0], table, 0, &barriers);
+    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 1));
+    Shown(&own_[nrd::ResourceType::OUT_DIFF_SH1], table, 2, &barriers);
+    device_->CreateShaderResourceView(normals, nullptr, Cpu(table + 3));
+    if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
+    const std::array<uint32_t, 5> resolve = {last_width_, last_height_, width, height, scale};
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, resolve.data(), sizeof(resolve));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
+    list->SetComputeRootDescriptorTable(1, Gpu(table));
+    list->SetPipelineState(finish_.Get());
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &uav_barrier);
+  }
+
   // The inputs (and output: its contents stay) back to UAVs for the caller's passes before the next Run.
   void ToWritten(ID3D12GraphicsCommandList* list) {
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
