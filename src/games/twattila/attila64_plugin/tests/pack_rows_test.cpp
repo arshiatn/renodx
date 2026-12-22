@@ -1245,8 +1245,8 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   if (variant == L"foreign") push_bytes[2] ^= 1;
   const bool on = !off && variant != L"foreign";
   Expect(LineWith("pack rows: on, ") == on && LineWith("pack rows: game code differs (0x34f37f6+0x7)") == (variant == L"foreign")
-             && LineWith("node clears: pool of ") && (!off || !LineWith("pack rows")),
-         "DLL: the start's line, and a pool without the node clears row");
+             && LineWith("node clears: pool of ") == (variant != L"foreign") && (!off || !LineWith("pack rows")),
+         "DLL: the start's line, and a pool for the pack alone; none when neither row wants it");
   bool same = true;
   for (uint32_t turn = 0; turn < pack_rows::TIMES_CALLS; ++turn) {
     same = same && Same(game, RunCall(world, all, WHO_GAME), variant == L"check");
