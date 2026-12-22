@@ -52,6 +52,7 @@ void main(float4 v0 : SV_Position0, out uint2 o0 : SV_Target0) {
   }
   float2 octahedron = normal.xy / (abs(normal.x) + abs(normal.y) + abs(normal.z));
   if (normal.z < 0.f) octahedron = (1.f - abs(octahedron.yx)) * ((octahedron >= 0.f) ? 1.f : -1.f);
-  const uint2 encoded = uint2(round(saturate(octahedron * 0.5f + 0.5f) * 65535.f));
+  // precise: the same plane to the last bit in every shader that finds it this way.
+  precise const uint2 encoded = uint2(round(saturate(octahedron * 0.5f + 0.5f) * 65535.f));
   o0 = uint2(asuint(depth), encoded.x | (encoded.y << 16));
 }

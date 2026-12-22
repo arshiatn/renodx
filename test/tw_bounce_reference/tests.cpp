@@ -1219,7 +1219,7 @@ const Mutation F4_STORE = {"light_bounce_prepare.hlsli", "  o1 = uint2(asuint(de
                            "  const float3 plane = BouncePlaneNormal(texel, depth, position);\n"
                            "  float2 folded = plane.xy / (abs(plane.x) + abs(plane.y) + abs(plane.z));\n"
                            "  if (plane.z < 0.f) folded = (1.f - abs(folded.yx)) * ((folded >= 0.f) ? 1.f : -1.f);\n"
-                           "  const uint2 stored = uint2(round(saturate(folded * 0.5f + 0.5f) * 65535.f));\n"
+                           "  precise const uint2 stored = uint2(round(saturate(folded * 0.5f + 0.5f) * 65535.f));\n"
                            "  o1 = uint2(asuint(depth), stored.x | (stored.y << 16));"};
 // The receiver keeps its G-buffer normal for its hemisphere; its own plane (F4's) culls.
 const Mutation S_RECEIVER_VIEW = {"light_bounce_trace.hlsli", "Texture2D<float4> t_prepared_light : register(t46);",
@@ -3228,6 +3228,11 @@ int main(int argc, char** argv) {
         Invalid(drawn == 0, "   the shipped screen reach with its levels against F1 + P, density with one texel's light: %zu texels differ, by %.6f at most", drawn, largest);
         const size_t mean_levels = against(published, Inputs::TODAY, shipped_published, Inputs::TODAY, lb, &largest);
         Invalid(mean_levels > 0, "   CONTROL it with today's levels must differ: %zu texels", mean_levels);
+        const auto test_planes = ReadBack(prepared.plane_geometry);
+        const auto shipped_planes = ReadBack(prepared.shipped_planes);
+        size_t planes_apart = 0;
+        for (size_t i = 0; i < test_planes.size(); ++i) planes_apart += (test_planes[i] != shipped_planes[i]) ? 1 : 0;
+        std::printf("   (information) the planes themselves, the shipped against the test's own: %zu texels differ\n", planes_apart);
         const size_t apart = against(pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
         Invalid(apart == 0, "   the shipped planes' trace against the test's own form C: %zu texels differ, by %.6f at most", apart, largest);
         const size_t narrow = against(narrow_pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
