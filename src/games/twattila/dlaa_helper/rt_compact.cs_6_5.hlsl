@@ -14,6 +14,7 @@
 // arguments marked in their last word (rt_sway.cs_6_5.hlsl leaves them out), its triangles not written (but its first
 // instance's: the set's micromap bake reads those UVs).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_compact.h -Vn RT_COMPACT.
+#define SCENE_GROUP 128
 #include "./rt_scene_data.hlsli"
 #include "./rt_sway.hlsli"
 
@@ -61,7 +62,7 @@ uint2 Address(uint2 base, uint bytes) {
   return uint2(low, base.y + ((low < base.x) ? 1u : 0u));
 }
 
-[numthreads(128, 1, 1)]
+[numthreads(SCENE_GROUP, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   // Rows of 65535 groups (D3D12's most along x).
   const uint cluster = group.y * 65535u + group.x;
@@ -115,13 +116,30 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     records_written[first_record + cluster] = uint4(masked ? block.w + first_triangle * 3u : NO_UVS, block.z + first_triangle, kind.x,
                                                     masked ? asuint(((kind.z & CAPTURE_OWN_CUTOFF) != 0u) ? own_cutoff : LEAF_ALPHA_CUTOFF) : 0u);
   }
-  if ((left_out && instance != 0u) || thread.x >= desc.w) return;
-  // Its three bytes, from the two words around them.
-  const uint address = corners + thread.x * 3u;
-  const uint2 words = sets.Load2(address & ~3u);
-  const uint shift = (address & 3u) * 8u;
-  const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
-  const uint triangle_index = first_triangle + thread.x;
-  WriteTriangle(first_vertex + uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu), (kind.z & CAPTURE_TERRAIN) == 0u, kind.y,
-                block.z + triangle_index, masked ? block.w + triangle_index * 3u : NO_UVS);
+  const bool written = !left_out || instance == 0u;
+  // The whole group's at once, before its barrier: by its rows, which this pass never writes. A unit's is by its block's first
+  // vertex, which another group may be emptying (StoreEmpty), so its threads may differ: they go on, each by its own.
+  if (rows != NO_ROWS && !written) return;
+  staged_slots[thread.x] = NO_SLOT;
+  uint3 vertex = 0u;
+  bool left_out_triangle = false;
+  if (written && thread.x < desc.w) {
+    // Its three bytes, from the two words around them.
+    const uint address = corners + thread.x * 3u;
+    const uint2 words = sets.Load2(address & ~3u);
+    const uint shift = (address & 3u) * 8u;
+    const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
+    const uint triangle_index = first_triangle + thread.x;
+    vertex = first_vertex + uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
+    left_out_triangle = WriteTriangle(thread.x, vertex, (kind.z & CAPTURE_TERRAIN) == 0u, kind.y, block.z + triangle_index,
+                                      masked ? block.w + triangle_index * 3u : NO_UVS, true);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (left_out_triangle) {
+    StoreEmpty(vertex);
+  }
+  // Without the first triangle's none has any: the cluster its first thread marked left out.
+  if (staged_slots[0] != NO_SLOT) {
+    StorePositions(thread.x);
+  }
 }

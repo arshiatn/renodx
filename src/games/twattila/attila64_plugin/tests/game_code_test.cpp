@@ -23,8 +23,6 @@
 // of the row, the frame and the objects, the game's whole loop of four rows, both factors of a product NaNs, the
 // upper halves of ymm0-15 at both ways out, and (the long runs, skipped once a check above has failed) every 2^32
 // value in all lanes at once and in each lane alone.
-// The half's stub, which the DLL does not write: placed here as the DLL would (its bytes, the game's function behind
-// them, the site's jump through the plugin's own ApplyJump), against the reference for all 2^32 inputs, then taken out.
 // The maths kernels, in the block the DLL's init placed and through the call sites it wrote, against each window's own
 // x87 bytes: the sites' and the block's bytes, the Ziv leaf on made-up values around a float's midpoints, the state
 // contract at every site by every way through a kernel (registers, flags, MXCSR, the x87 control word, top and tags,
@@ -42,14 +40,14 @@
 // to the game's sort on fakes at each window's own two game functions, the keys, and the refusals by group.
 // game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -mutant <name>]; SKIPPED (exit 77, reported by
 // build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
-// of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
-// rows' stub a row. -mutant writes one wrong kernel of maths_mutants.h or of SORT_MUTANTS (or of the other call-only
-// forms' tables: PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS, SORT_ENTRY_MUTANTS, MULTIPLY_MUTANTS) over the placed block,
-// or one of CELL_MUTANTS over the cell copy's written bytes, and ends after the kernels' and the cell copy's cases, which
-// must then fail: the tests' own control, run by hand. One of SQRT_MUTANTS (a wrong reference, or wrong bytes at a
-// square root site) ends after the square root sites' runs, which must then fail. One of STLF_MUTANTS (wrong bytes at
-// a store-forward window) ends after those rows' state cases, which must then fail. One of sprite_mutants.h (wrong
-// bytes over its form's placed sprite rows' stub) runs that form alone and ends after its runs, which must then fail.
+// of their inputs only, no gate): the region against the sprite rows' stub a row. -mutant writes one wrong kernel of
+// maths_mutants.h or of SORT_MUTANTS (or of the other call-only forms' tables: PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS,
+// SORT_ENTRY_MUTANTS, MULTIPLY_MUTANTS) over the placed block, or one of CELL_MUTANTS over the cell copy's written
+// bytes, and ends after the kernels' and the cell copy's cases, which must then fail: the tests' own control, run by
+// hand. One of SQRT_MUTANTS (a wrong reference, or wrong bytes at a square root site) ends after the square root
+// sites' runs, which must then fail. One of STLF_MUTANTS (wrong bytes at a store-forward window) ends after those
+// rows' state cases, which must then fail. One of sprite_mutants.h (wrong bytes over its form's placed sprite rows'
+// stub) runs that form alone and ends after its runs, which must then fail.
 
 #include <windows.h>
 
@@ -71,6 +69,7 @@
 #include <iterator>
 #include <memory>
 #include <new>
+#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -113,9 +112,13 @@ inline constexpr auto GROUP_COUNT = static_cast<size_t>(std::ranges::count_if(SI
   return site.row == ROW_GAME_CODE && site.group == site.label;
 }));
 // This table's groups are the sprite pair, the cell copy's three sites, each store-forward row with its check site, the
-// element copy's four sites with theirs, each call site alone and each list sort window alone (asserted below): a new
-// site of the row that is none of those has to be argued about here.
-static_assert(GROUP_COUNT == CALL_SITES.size() + 8 + list_sort::WINDOW_COUNT);
+// element copy's four sites with theirs, each call site alone, each list sort window alone and each site whose stub has
+// a key of its own alone (asserted below): a new site of the row that is none of those has to be argued about here.
+inline constexpr auto KEYED_STUBS = static_cast<size_t>(
+    std::ranges::count_if(game_code::STUBS[game_code::STUB_FORM_SSE2], [](const game_code::Stub& stub) {
+      return stub.key != game_code::STUB_KEY_NONE;
+    }));
+static_assert(GROUP_COUNT == CALL_SITES.size() + 8 + list_sort::WINDOW_COUNT + KEYED_STUBS);
 // The group cases' call site and the one behind it in the table: each a group of its own, each with held game code
 // behind its own bytes. A byte of the first one's margin in front of it lies in no held range and in no other site's
 // window, so only that site sees it.
@@ -230,12 +233,13 @@ inline constexpr std::array<const char*, game_code::STUB_FORM_COUNT> ROWS_STUB_W
 // The stubs line prints each stub's size: a stub that changes size fails here, not only in that line's check.
 static_assert(game_code::SPRITE_ROWS.size() == 0x51b && game_code::SPRITE_ROWS_AVX2.size() == 0x2c8
               && game_code::SPRITE_ROWS_AVX512.size() == 0x2d8);
-// The sprite rows' stub is the row's one placed stub, and its block the SSE2 stub's on whole cache lines: the AVX2
-// and AVX-512 forms moved nothing in the code near the game.
+// The sprite rows' stub is the row's first placed stub, and its block the SSE2 stub's on whole cache lines: the AVX2
+// and AVX-512 forms moved nothing in the code near the game. Each stub with a key of its own takes one line behind it.
 static_assert(game_code::LAYOUT.offsets[LABEL_SPRITE_ROWS] == 0
               && game_code::LAYOUT.bytes
                      == ((game_code::SPRITE_ROWS.size() + game_code::BLOCK_ALIGNMENT - 1)
-                         & ~(game_code::BLOCK_ALIGNMENT - 1)));
+                         & ~(game_code::BLOCK_ALIGNMENT - 1))
+                            + (KEYED_STUBS * game_code::BLOCK_ALIGNMENT));
 // The upper halves of ymm0-15, which CpuState does not carry.
 using YmmUppers = std::array<std::array<uint8_t, 16>, 16>;
 // zmm16-31 whole, which neither CpuState nor YmmUppers carries: loaded from and stored to memory around a run of the
@@ -1938,6 +1942,10 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
+    // The stubs with a key of their own (the soldier lists' has-items byte, the billboard count's prefetch): only
+    // checked here; their own cases set the keys.
+    WritePrivateProfileStringW(INI_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
     // The list sort's windows too (on without a key): only checked here; the sort's own cases set the key (sort_ini).
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
   };
@@ -2026,15 +2034,20 @@ int wmain(int argc, wchar_t** argv) {
     return plugin.block != nullptr && plugin.block->rows_applied == applied
            && (plugin.block->rows_refused & GAME_CODE) == refused && plugin.block->rows_tried == tried;
   };
-  // The game start's count line. With the whole row written the sites in are all of the row's but the half's, which
-  // is only checked, and the list sort's windows, which are written with a value key of their own (code_sites leaves
-  // them out); with the value key 0 only its check sites are in.
+  // The game start's count line. With the whole row written the sites in are all of the row's but the half's and the
+  // sites whose stub has a key of its own (write_ini has them at 0), which are only checked, and the list sort's
+  // windows, which are written with a value key of their own (code_sites leaves them out); with the value key 0 only
+  // its check sites are in.
   const auto started_line = [](size_t sites) {
     return "renodx_attila64: game started: " + std::to_string(sites) + " sites unchanged";
   };
   const auto code_sites = static_cast<size_t>(
       std::ranges::count_if(SITES,
-                            [](const Site& site) { return site.row == ROW_GAME_CODE && site.kind != SITE_SLOT_CALL; })
+                            [](const Site& site) {
+                              return site.row == ROW_GAME_CODE && site.kind != SITE_SLOT_CALL
+                                     && game_code::STUBS[game_code::STUB_FORM_SSE2][site.label].key
+                                            == game_code::STUB_KEY_NONE;
+                            })
       - 1);
   const auto code_check_sites = static_cast<size_t>(std::ranges::count_if(
       SITES, [](const Site& site) { return site.row == ROW_GAME_CODE && site.kind == SITE_CHECK; }));
@@ -2044,7 +2057,8 @@ int wmain(int argc, wchar_t** argv) {
     return (memory + lead + (game_code::BLOCK_ALIGNMENT - 1)) & ~uintptr_t{game_code::BLOCK_ALIGNMENT - 1};
   };
   // The sprite rows' site jumps to `stubs`, int3 after the jump; there the bytes of `stub_form`'s stub, its two jumps
-  // leading to the game's code after the region and after the site, and int3 from the stub's end to its block's.
+  // leading to the game's code after the region and after the site, and int3 from the stub's end to its block's; behind
+  // it the stubs with a key of their own, which no site jumps to here (write_ini), their jumps not filled in.
   const auto rows_stub_is_in = [&](uintptr_t stubs) {
     std::array<uint8_t, 6> jump = {0xe9, 0, 0, 0, 0, 0xcc};
     const auto displacement = static_cast<uint32_t>(stubs - (ROWS_SITE.address + 5));
@@ -2053,6 +2067,12 @@ int wmain(int argc, wchar_t** argv) {
     std::array<uint8_t, game_code::LAYOUT.bytes> block;
     block.fill(0xcc);
     std::ranges::copy(stub.code, block.begin());
+    for (const Site& site : SITES) {
+      const game_code::Stub& keyed = game_code::STUBS[stub_form][site.label];
+      if (keyed.key != game_code::STUB_KEY_NONE) {
+        std::ranges::copy(keyed.code, block.begin() + game_code::LAYOUT.offsets[site.label]);
+      }
+    }
     for (const game_code::StubExit& stub_exit : stub.exits) {
       const auto back = static_cast<uint32_t>(stub_exit.target - (stubs + stub_exit.rel32_offset + 4));
       std::memcpy(block.data() + stub_exit.rel32_offset, &back, sizeof(back));
@@ -2109,8 +2129,9 @@ int wmain(int argc, wchar_t** argv) {
   };
   // Every site of the row after an init. `words_of(site)`: the words of the site's last line, nullptr for a start
   // without a refusal: `written_words` for the sprite rows' site and the rewrites in place, `call_words` for a call
-  // site, the half's site and the check site only ever checked, a list sort window checked while its own value key
-  // is 0 (write_ini). Each site has that line once, a `skipped` line only when those are its words (a refused site
+  // site, the half's site and the check site only ever checked, a list sort window and a stub's site with a key of its
+  // own checked with the words of a key at 0 (write_ini; the speed test's log check stops at any other site's "check
+  // only"). Each site has that line once, a `skipped` line only when those are its words (a refused site
   // says so once), and holds our bytes exactly when the words say so (applied, or left in: not put back, or kept for
   // the site behind it).
   const auto row_sites_are = [&](const char* written_words, const char* call_words, const auto& words_of) {
@@ -2120,8 +2141,10 @@ int wmain(int argc, wchar_t** argv) {
       if (words == nullptr && site.kind == SITE_CHECK) {
         words = "applied (game's bytes kept)";
       } else if (words == nullptr && site.label == LABEL_HALF_ENTRY) {
-        words = "checked (check only)";
-      } else if (words == nullptr && site.kind == SITE_SLOT_CALL) {
+        words = ((std::string_view(written_words) == "checked (value 0)") ? written_words : "checked (check only)");
+      } else if (words == nullptr
+                 && (site.kind == SITE_SLOT_CALL
+                     || game_code::STUBS[stub_form][site.label].key != game_code::STUB_KEY_NONE)) {
         words = "checked (value 0)";
       } else if (words == nullptr) {
         words = ((site.kind == SITE_CALL) ? call_words : written_words);
@@ -6991,9 +7014,9 @@ int wmain(int argc, wchar_t** argv) {
     refused_patch = [](uintptr_t) { return true; };
     const auto [plugin, result] = init_case((sort_on ? L"group_all_out_sort" : L"group_all_out"), 0);
     refused_patch = nullptr;
-    const size_t windows_in = (sort_on ? 0 : list_sort::WINDOW_COUNT);
+    const size_t checked_in = (sort_on ? 0 : list_sort::WINDOW_COUNT) + KEYED_STUBS;
     Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE) && Logged("sprites off, game code off")
-               && logged_count(groups_line(windows_in, &*std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
+               && logged_count(groups_line(checked_in, &*std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
                                            REFUSAL_WRITE_FAILED))
                       == 1
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
@@ -7009,7 +7032,7 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("game code stubs") && !Logged("x87 maths slots 0x") && !Logged(": withdrawn (")
                && near_code_used - used_before == ROW_NEAR_CODE,
            "group: with every patch refused every written group is out, each site in its own words, and the row is "
-           "off: windows that were only checked do not keep it on");
+           "off: windows and stubs' sites that were only checked do not keep it on");
     const auto line_at = [](const std::string& line) {
       const std::shared_lock lock(log_mutex);
       return std::ranges::find(log_lines, line) - log_lines.begin();
@@ -7028,7 +7051,7 @@ int wmain(int argc, wchar_t** argv) {
     };
     const auto [plugin, result] = init_case(L"group_windows_alone", 0);
     refused_patch = nullptr;
-    Expect(groups_in(plugin, result, GROUP_COUNT - list_sort::WINDOW_COUNT,
+    Expect(groups_in(plugin, result, GROUP_COUNT - list_sort::WINDOW_COUNT - KEYED_STUBS,
                      *std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row), REFUSAL_WRITE_FAILED)
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
                                 [](const Site& site) -> const char* {
@@ -7041,6 +7064,67 @@ int wmain(int argc, wchar_t** argv) {
                                + std::to_string(list_sort::WINDOW_COUNT) + " windows")
                       == 1,
            "group: with every patch but the list sort's windows refused the written windows alone keep the row on");
+  }
+  // G-9d: the loader refuses every patch while some groups are only checked: the pair rewrites (StlfPairArm 0), the
+  // SSE4.1 forms' call sites (StlfSse41Arm 0, and 2 for a CPU without it), every call site (no memory for the kernels).
+  // Those groups are in on the groups' line, but nothing of the row is written: the row is off and no later step runs.
+  struct CheckedOnly {
+    const wchar_t* folder = nullptr;
+    const wchar_t* key = nullptr;
+    const wchar_t* value = nullptr;
+    bool (*is_checked)(const Site& site) = nullptr;
+  };
+  const auto sse41_site = [](const Site& site) {
+    return std::ranges::any_of(CALL_SITES, [&site](const CallSite& call) {
+      return call.label == site.label && call.form != FORM_ATAN2_LRINT
+             && game_code::FORM_SLOT[call.form] >= game_code::SLOT_FORM_COUNT - game_code::STLF_SSE41_FORMS;
+    });
+  };
+  for (const CheckedOnly& only : std::initializer_list<CheckedOnly>{
+           {.folder = L"group_all_out_pair_0",
+            .key = INI_STLF_PAIR_ARM,
+            .value = L"0",
+            .is_checked =
+                [](const Site& site) {
+                  return site.label == LABEL_STLF_3004F8B || site.label == LABEL_STLF_3020033
+                         || site.label == LABEL_STLF_AC356A;
+                }},
+           {.folder = L"group_all_out_sse41_0", .key = INI_STLF_SSE41_ARM, .value = L"0", .is_checked = sse41_site},
+           {.folder = L"group_all_out_sse41_2", .key = INI_STLF_SSE41_ARM, .value = L"2", .is_checked = sse41_site},
+           {.folder = L"group_all_out_no_memory",
+            .is_checked = [](const Site& site) { return site.kind == SITE_CALL; }}}) {
+    write_ini(true, true);
+    if (only.key != nullptr) {
+      WritePrivateProfileStringW(INI_SECTION, only.key, only.value, ini_path.c_str());
+    } else {
+      swapped_import = "VirtualAlloc";
+      import_stand_in = reinterpret_cast<void*>(NoKernelsAlloc);
+    }
+    refused_patch = [](uintptr_t) { return true; };
+    const auto [plugin, result] = init_case(only.folder, 0);
+    refused_patch = nullptr;
+    const auto checked_groups = static_cast<size_t>(std::ranges::count_if(SITES, only.is_checked));
+    Expect(result == 0 && swapped_import == nullptr && checked_groups != 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && Logged("sprites off, game code off")
+               && logged_count(groups_line(list_sort::WINDOW_COUNT + KEYED_STUBS + checked_groups,
+                                           &*std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
+                                           REFUSAL_WRITE_FAILED))
+                      == 1
+               && std::ranges::all_of(SITES,
+                                      [&](const Site& site) {
+                                        if (site.row != ROW_GAME_CODE) return true;
+                                        if (!holds_game_bytes(site)) return false;
+                                        if (only.is_checked(site)) {
+                                          return logged_count(site_line(site, "checked (check only)")) == 1;
+                                        }
+                                        return site.kind != SITE_CHECK || !only.is_checked(SITES[site.group])
+                                               || logged_count(site_line(site, "check dropped (a site of its row "
+                                                                               "failed)"))
+                                                      == 1;
+                                      })
+               && !Logged("game code: sqrt sites"),
+           "group: with every patch refused, groups that are only checked (a test arm, no SSE4.1, no memory for the "
+           "kernels) do not keep the row on");
   }
   {
     // G-9b: the loader refuses every call site and nothing else: the sprite and cell groups are in and the row with
@@ -7211,17 +7295,26 @@ int wmain(int argc, wchar_t** argv) {
            "store-forward, StlfPairArm 0 and StlfSse41Arm 0 with Faster Game CPU Code 0: every site checked, no arm "
            "line");
   }
-  {
-    // The SSE4.1 forms without their test key's yes (StlfSse41Arm 0 in the plugin's own section; the CPU's no takes
-    // the same path): one line says so, their sites are only checked and hold the game's bytes, no slot is asked for
-    // them, every other site and rewrite is written. The first request asks for the ten other forms' slots and
-    // atan2_lrint's (95 bytes: 7 of slack and 8 a slot), and atan2_lrint's slot lies right behind the ten, inside
-    // that grant: a form behind the SSE4.1 forms' slots needs this sentence of its own.
+  struct Sse41Gate {
+    const wchar_t* key = nullptr;
+    const wchar_t* folder = nullptr;
+    const char* line = nullptr;
+  };
+  static_assert(STLF_SSE41_ARM_NO_CPU_BIT == 2, "the key of the second case");
+  for (const Sse41Gate& gate : std::initializer_list<Sse41Gate>{
+           {.key = L"0", .folder = L"stlf_sse41_arm_off", .line = "SSE4.1 arm off"},
+           {.key = L"2", .folder = L"stlf_no_sse41", .line = "no SSE4.1"}}) {
+    // The SSE4.1 forms left out, each way there: the test key's no (StlfSse41Arm 0), and the CPU's (its answer read as
+    // "no SSE4.1", STLF_SSE41_ARM_NO_CPU_BIT), which a CPU that has SSE4.1 reaches no other way. One line says which,
+    // their sites are only checked and hold the game's bytes, no slot is asked for them, every other site and rewrite
+    // is written. The first request asks for the ten other forms' slots and atan2_lrint's (95 bytes: 7 of slack and 8
+    // a slot), and atan2_lrint's slot lies right behind the ten, inside that grant: a form behind the SSE4.1 forms'
+    // slots needs this sentence of its own.
     write_ini(true, true);
-    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, gate.key, ini_path.c_str());
     const uintptr_t memory = next_code();
     const size_t used_before = near_code_used;
-    const auto [plugin, result] = init_case(L"stlf_sse41_arm_off", 0);
+    const auto [plugin, result] = init_case(gate.folder, 0);
     const auto [slots, kernels] = maths_placed();
     const uintptr_t lrint_slot = lrint_placed().second;
     constexpr size_t GATED_SLOTS_BYTES = 95;
@@ -7230,8 +7323,8 @@ int wmain(int argc, wchar_t** argv) {
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0 && slots == slots_at(memory)
                && lrint_slot == slots + (GATED_SLOTS * sizeof(uintptr_t))
                && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + GATED_SLOTS_BYTES
-               && logged_count("renodx_attila64: game code: stlf sse4.1 forms: SSE4.1 arm off, their sites checked "
-                               "only")
+               && logged_count(std::string("renodx_attila64: game code: stlf sse4.1 forms: ") + gate.line
+                               + ", their sites checked only")
                       == 1
                && std::ranges::all_of(CALL_SITES,
                                       [&](const CallSite& call) {
@@ -7249,14 +7342,14 @@ int wmain(int argc, wchar_t** argv) {
                                       })
                && logged_line(stlf_kernels_line(kernels, GATED_SLOTS))
                && Logged("slots asked 95 B, granted 10 of 13 forms)") && !Logged("atan2_lrint off"),
-           "multiply: with StlfSse41Arm 0 the three SSE4.1 forms are asked no slot and their sites only checked, said "
+           "multiply: without SSE4.1, or StlfSse41Arm 0, the three SSE4.1 forms get no slot and are only checked, said "
            "in one line; atan2_lrint's slot is right behind the ten others, every other site and rewrite is written");
     if (kernels != 0 && lrint_slot != 0) {
       uintptr_t lrint_entry = 0;
       std::memcpy(&lrint_entry, at(lrint_slot), sizeof(lrint_entry));
       Expect(lrint_entry == kernels + game_code::LRINT_BASE + game_code::LRINT_ENTRY
                  && lrint_sites_hold(true, [lrint_slot](const Site&) { return lrint_slot; }),
-             "multiply: with StlfSse41Arm 0 atan2_lrint's slot holds its kernel and its sites call through it");
+             "multiply: without the SSE4.1 forms atan2_lrint's slot holds its kernel and its sites call through it");
     }
     if (kernels != 0 && plugin.game_started != nullptr) {
       plugin.game_started(&api);
@@ -7307,6 +7400,50 @@ int wmain(int argc, wchar_t** argv) {
       Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we wrote it")
                  && !Logged("changed after we patched it"),
              "multiply, first request refused, game start: only the asked slots are looked at again");
+    }
+  }
+  {
+    // StlfSse41Arm 0 with MathsLrintArm 0: no first request of atan2_lrint's, so the ten other forms' slots alone are
+    // asked (87 bytes, granted at once), the SSE4.1 forms' sites are only checked, atan2_lrint's written as atan2 with
+    // its arm's words, on the block without the lrint edits.
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_SSE41_ARM, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_MATHS_LRINT_ARM, L"0", ini_path.c_str());
+    const uintptr_t memory = next_code();
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(L"stlf_sse41_and_lrint_arms_off", 0);
+    const auto [slots, kernels] = maths_placed();
+    constexpr size_t GATED_SLOTS_BYTES = 87;
+    constexpr size_t GATED_SLOTS = game_code::SLOT_FORM_COUNT - game_code::STLF_SSE41_FORMS;
+    static_assert(GATED_SLOTS_BYTES == (sizeof(uintptr_t) - 1) + (GATED_SLOTS * sizeof(uintptr_t)));
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0 && slots == slots_at(memory)
+               && lrint_placed().second == 0
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + GATED_SLOTS_BYTES
+               && logged_count("renodx_attila64: game code: stlf sse4.1 forms: SSE4.1 arm off, their sites checked "
+                               "only")
+                      == 1
+               && logged_count("renodx_attila64: game code: x87 maths: atan2_lrint off (MathsLrintArm=0), its 10 "
+                               "sites as atan2")
+                      == 1
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) {
+                                        const Site& site = SITES[call.label];
+                                        if (game_code::FORM_SLOT[as_atan2(call.form)] < GATED_SLOTS) {
+                                          return logged_line(site_line(site, "applied")) && !holds_game_bytes(site);
+                                        }
+                                        return logged_line(site_line(site, "checked (check only)"))
+                                               && holds_game_bytes(site);
+                                      })
+               && logged_line(stlf_kernels_line(kernels, GATED_SLOTS))
+               && Logged("slots asked 87 B, granted 10 of 13 forms)")
+               && block_is(kernels, game_code::KERNEL_BLOCK_PLAIN),
+           "multiply: with StlfSse41Arm 0 and MathsLrintArm 0 one request asks for the ten other forms' slots, the "
+           "three SSE4.1 forms' sites are only checked and atan2_lrint's written as atan2");
+    if (kernels != 0 && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we wrote it")
+                 && !Logged("changed after we patched it"),
+             "multiply, both arms off, game start: only the asked slots are looked at again");
     }
   }
   {
@@ -8442,6 +8579,344 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(at(address + 1), &displacement, sizeof(displacement));
   };
 
+  // Where the jump at a written stub's site leads: the placed stub's first byte.
+  const auto keyed_code = [&](const Site& site) {
+    int32_t to_stub = 0;
+    std::memcpy(&to_stub, at(site.address + 1), sizeof(to_stub));
+    return uintptr_t{site.address} + trampoline::JUMP_BYTES + to_stub;
+  };
+  // Whether each jump back of the stub placed at `label`'s site, read from its bytes in memory, leads to the game's code
+  // right behind that site.
+  const auto jumps_back = [&](SiteLabel label) {
+    const Site& site = SITES[label];
+    const uintptr_t code = keyed_code(site);
+    return std::ranges::all_of(game_code::STUBS[stub_form][label].exits, [&](const game_code::StubExit& stub_exit) {
+      const uintptr_t rel32 = code + stub_exit.rel32_offset;
+      int32_t displacement = 0;
+      std::memcpy(&displacement, at(rel32), sizeof(displacement));
+      return *at(rel32 - 1) == 0xe9
+             && rel32 + sizeof(displacement) + displacement == uintptr_t{site.address} + site.length;
+    });
+  };
+  std::printf("  the stubs with a key of their own, all on\n");
+  {
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_HAS_ITEMS, L"1", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
+    const auto [plugin, result] = init_case(L"keyed_stubs", 0);
+    const auto is_keyed = [&](const Site& site) {
+      return game_code::STUBS[stub_form][site.label].key != game_code::STUB_KEY_NONE;
+    };
+    const bool sites_in = result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                          && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1
+                          && row_sites_are("applied", "applied", [&](const Site& site) -> const char* {
+                               return is_keyed(site) ? "applied" : nullptr;
+                             });
+    Expect(sites_in, "keyed stubs: with both keys on every site of theirs is written beside the row's others");
+    Expect(sites_in && std::ranges::all_of(SITES, [&](const Site& site) {
+             return !is_keyed(site) || (*at(site.address) == 0xe9 && jumps_back(static_cast<SiteLabel>(site.label)));
+           }),
+           "keyed stubs: each stub jumps back right behind its own site");
+    if (sites_in && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && logged_line(started_line(code_sites + KEYED_STUBS)),
+             "keyed stubs, game start: every written site and held range is unchanged");
+    }
+  }
+
+  // The next two cases' test stack. Windows puts a fault's record (some KB) on the stack the code runs on, and the
+  // arena lies on this thread's own one, a few bytes above the caller's variables.
+  std::vector<uint8_t> fault_stack(0x20000);
+  const uintptr_t fault_rsp = (reinterpret_cast<uintptr_t>(fault_stack.data()) + 0x18000) & ~uintptr_t{0xf};
+
+  // The soldier lists' has-items stubs (game_code.hpp HAS_ITEMS_LABELS), written by their key.
+  std::printf("  the has-items stubs\n");
+  {
+    // The entries of the list append and of the lists' merge, whose first bytes another party compares before it turns
+    // its own list path on: no site of any row and none of this row's writes may touch them.
+    static constexpr std::array<uint32_t, 2> COMPARED_ENTRIES = {0x353dc30, 0x353df40};
+    constexpr size_t COMPARED_BYTES = 11;
+    std::array<std::array<uint8_t, COMPARED_BYTES>, COMPARED_ENTRIES.size()> entries = {};
+    for (size_t index = 0; index < entries.size(); ++index) {
+      std::memcpy(entries[index].data(), at(COMPARED_ENTRIES[index]), COMPARED_BYTES);
+    }
+    Expect(std::ranges::none_of(SITES, [](const Site& site) {
+             return std::ranges::any_of(COMPARED_ENTRIES, [&site](uint32_t entry) {
+               return site.address < entry + COMPARED_BYTES && entry < site.address + site.length;
+             });
+           }),
+           "has items: no site of any row lies in the first bytes of the lists' append and merge");
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_HAS_ITEMS, L"1", ini_path.c_str());
+    const auto [plugin, result] = init_case(L"has_items", 0);
+    const bool sites_in = std::ranges::all_of(game_code::HAS_ITEMS_LABELS, [&](SiteLabel label) {
+      return logged_line(site_line(SITES[label], "applied")) && *at(SITES[label].address) == 0xe9;
+    });
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && sites_in
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
+           "has items: with their key the four sites are written, every group in");
+    // A stub that jumps back elsewhere is not run: it would run on in the game's code.
+    const bool jumps_right = sites_in && std::ranges::all_of(game_code::HAS_ITEMS_LABELS, jumps_back);
+    Expect(jumps_right, "has items: each stub jumps back right behind its own site");
+    for (size_t index = 0; index < entries.size(); ++index) {
+      Expect(std::memcmp(entries[index].data(), at(COMPARED_ENTRIES[index]), COMPARED_BYTES) == 0,
+             "has items: the first bytes of the lists' append and merge stay the game's");
+    }
+    if (sites_in && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0
+                 && logged_line(started_line(code_sites + game_code::HAS_ITEMS_LABELS.size())),
+             "has items, game start: the written sites and their held ranges are unchanged");
+      const Site& last_site = SITES[game_code::HAS_ITEMS_LABELS.back()];
+      Expect(changed_at_start(plugin, GAME_CODE, last_site.address + last_site.length)
+                 && logged_line(changed_line(last_site)),
+             "has items, game start: a changed byte behind a site is seen");
+    }
+    // Each site from one state, the game's bytes against ours: the byte after, every register and MXCSR. The flags
+    // differ by design (game_code.hpp). On a page that cannot be written our stub passes with the byte at 1 and
+    // faults with any other value; the game's store faults with both (the control).
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, PAGE_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    void* handler = AddVectoredExceptionHandler(1, ResumeAfterFault);
+    constexpr size_t BYTE_AT = 0x7e8;
+    constexpr uint64_t LIST_OFFSET = 0x3d0;
+    for (size_t index = 0; jumps_right && page != nullptr && index < game_code::HAS_ITEMS_LABELS.size(); ++index) {
+      const Site& site = SITES[game_code::HAS_ITEMS_LABELS[index]];
+      std::array<uint8_t, SITE_MAX_LENGTH> ours = {};
+      std::memcpy(ours.data(), at(site.address), site.length);
+      write_jump(site.address + site.length, exit_pad);
+      bool same = true;
+      bool wrong_seen = true;
+      bool pages_right = true;
+      for (const uint8_t value : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{0x80}, uint8_t{0xff}}) {
+        CpuState in;
+        for (uint64_t& reg : in.gpr) {
+          reg = random();
+        }
+        const uint64_t list_register = (random() & 0xff) * 0x30;
+        in.gpr[RSP] = fault_rsp;
+        in.gpr[(index == 1) ? R15 : RBP] = list_register;
+        in.gpr[RBX] = reinterpret_cast<uintptr_t>(page) + BYTE_AT - LIST_OFFSET - list_register;
+        const auto run_site = [&](const uint8_t* bytes, bool writable, CpuState* out) {
+          std::memcpy(at(site.address), bytes, site.length);
+          FlushInstructionCache(GetCurrentProcess(), at(site.address), site.length);
+          page[BYTE_AT] = value;
+          DWORD old_protection = 0;
+          VirtualProtect(page, PAGE_BYTES, (writable ? PAGE_READWRITE : PAGE_READONLY), &old_protection);
+          fault_seen = false;
+          fault_expected = !writable;
+          run(site.address, in, out);
+          fault_expected = false;
+          VirtualProtect(page, PAGE_BYTES, PAGE_READWRITE, &old_protection);
+          return page[BYTE_AT];
+        };
+        CpuState game_out;
+        CpuState our_out;
+        const uint8_t* game = site.window.data() + SITE_MARGIN;
+        const uint8_t game_byte = run_site(game, true, &game_out);
+        const uint8_t our_byte = run_site(ours.data(), true, &our_out);
+        same = same && game_byte == 1 && our_byte == 1 && game_out.gpr == our_out.gpr && game_out.xmm == our_out.xmm
+               && game_out.mxcsr == our_out.mxcsr;
+        run_site(ours.data(), false, &our_out);
+        pages_right = pages_right && fault_seen == (value != 1);
+        run_site(game, false, &game_out);
+        pages_right = pages_right && fault_seen;
+        // The control: the stub's jne to its store made a jmp to the way back, so nothing is ever stored.
+        std::memcpy(at(site.address), ours.data(), site.length);
+        uint8_t* const jne = at(keyed_code(site) + site.length);
+        const uint8_t opcode = jne[0];
+        const uint8_t distance = jne[1];
+        jne[0] = 0xeb;
+        jne[1] = 0;
+        FlushInstructionCache(GetCurrentProcess(), jne, 2);
+        wrong_seen = wrong_seen && ((run_site(ours.data(), true, &our_out) == 1) == (value == 1));
+        jne[0] = opcode;
+        jne[1] = distance;
+        FlushInstructionCache(GetCurrentProcess(), jne, 2);
+      }
+      // The game's bytes behind the site again: a later site's stub that jumped here would not come back.
+      std::memcpy(at(site.address + site.length), site.window.data() + SITE_MARGIN + site.length,
+                  trampoline::JUMP_BYTES);
+      Expect(same, "has items: the byte is 1 after the game's bytes and after ours, every register the same");
+      Expect(pages_right, "has items: our stub writes nothing when the byte is 1 already, the game's store always writes");
+      Expect(wrong_seen, "has items, control: a stub without its store is seen");
+    }
+    RemoveVectoredExceptionHandler(handler);
+    Expect(page != nullptr, "has items: a page for the byte");
+    if (page != nullptr) VirtualFree(page, 0, MEM_RELEASE);
+  }
+
+  // The billboard count's prefetch stub (game_code.hpp FLAG_AHEAD), written by its key.
+  std::printf("  the billboard count's prefetch stub\n");
+  {
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
+    const auto [plugin, result] = init_case(L"flag_ahead", 0);
+    const Site& site = SITES[LABEL_FLAG_AHEAD_32A9B90];
+    constexpr uint32_t COUNT_LOAD = 0x32a9b6a;  // mov eax, dword ptr [rbx + 0xb4], in front of the loop
+    const bool site_in = logged_line(site_line(site, "applied")) && *at(site.address) == 0xe9;
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && site_in
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1,
+           "flag ahead: with its key the site is written, every group in");
+    if (site_in && plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && logged_line(started_line(code_sites + 1)),
+             "flag ahead, game start: the written site and its held range are unchanged");
+      Expect(changed_at_start(plugin, GAME_CODE, COUNT_LOAD) && logged_line(changed_line(site)),
+             "flag ahead, game start: a changed byte of the game's load of the entry count is seen");
+    }
+    // The game's whole loop from its head to its end, with the site the game's and with ours, from one state: the
+    // entries, the objects' flags, the sum and every register but rcx (dead on every way out). The entries end where
+    // memory ends, so a read past them faults; the control lets the stub read one entry further.
+    constexpr uint32_t LOOP_END = 0x32a9bd4;
+    constexpr size_t ENTRY_BYTES = 0x50;
+    constexpr size_t MOST_ENTRIES = 100;
+    constexpr size_t FLAG_BYTES = 8;  // an object here: one flag byte per view
+    constexpr size_t SPAN_BYTES = 3 * PAGE_BYTES;
+    static_assert(MOST_ENTRIES * ENTRY_BYTES <= SPAN_BYTES);
+    auto* span = static_cast<uint8_t*>(VirtualAlloc(nullptr, SPAN_BYTES + PAGE_BYTES, MEM_RESERVE, PAGE_NOACCESS));
+    const bool span_there = span != nullptr && VirtualAlloc(span, SPAN_BYTES, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    Expect(span_there, "flag ahead: memory for the entries");
+    const bool jump_right = site_in && jumps_back(LABEL_FLAG_AHEAD_32A9B90);
+    Expect(jump_right, "flag ahead: the stub jumps back right behind its site");
+    if (jump_right && span_there) {
+      std::array<uint8_t, SITE_MAX_LENGTH> ours = {};
+      std::memcpy(ours.data(), at(site.address), site.length);
+      uint8_t* const code = at(keyed_code(site));
+      uint8_t* const limit = code + site.length + 2;
+      void* handler = AddVectoredExceptionHandler(1, ResumeAfterFault);
+      {
+        // Which byte the prefetch names: with its opcode byte 0x0d made 0xb6 it is `movzx ecx, byte ptr [the same
+        // address]`, and rcx holds what is there. The stub alone, from the first entries of an array whose objects'
+        // flags all differ: the flag, for this view, of the entry FLAG_AHEAD_ENTRIES further on; and from the entry
+        // that has none there, rcx as it was.
+        constexpr size_t OPCODE = 0x16;
+        constexpr uint32_t ENTRIES = game_code::FLAG_AHEAD_ENTRIES + 4;
+        static_assert(ENTRIES * FLAG_BYTES <= 0x100);
+        std::vector<uint8_t> objects(size_t{ENTRIES} * FLAG_BYTES);
+        std::iota(objects.begin(), objects.end(), uint8_t{0});
+        std::vector<uint8_t> entries(ENTRIES * ENTRY_BYTES);
+        const auto object_of = [](uint32_t entry) { return (ENTRIES - 1 - entry) * FLAG_BYTES; };
+        for (uint32_t entry = 0; entry < ENTRIES; ++entry) {
+          const uint8_t* object = objects.data() + object_of(entry);
+          std::memcpy(entries.data() + (entry * ENTRY_BYTES) + 8, &object, sizeof(object));
+        }
+        std::array<uint8_t, 0x100> node = {};
+        const uint8_t* const first_entry = entries.data();
+        std::memcpy(node.data() + 0xb8, &first_entry, sizeof(first_entry));
+        const bool is_prefetch = code[OPCODE] == 0x0d;
+        code[OPCODE] = 0xb6;
+        FlushInstructionCache(GetCurrentProcess(), code + OPCODE, 1);
+        write_jump(site.address + site.length, exit_pad);
+        bool right_byte = true;
+        for (uint32_t entry = 0; entry + game_code::FLAG_AHEAD_ENTRIES <= ENTRIES; ++entry) {
+          for (uint64_t view = 0; view < FLAG_BYTES; ++view) {
+            CpuState in;
+            for (uint64_t& reg : in.gpr) {
+              reg = random();
+            }
+            in.gpr[RAX] = ENTRIES - entry;
+            in.gpr[RBX] = reinterpret_cast<uintptr_t>(node.data());
+            in.gpr[RSP] = fault_rsp;
+            in.gpr[RSI] = (entry * ENTRY_BYTES) + 8;
+            in.gpr[R13] = view;
+            CpuState out;
+            fault_seen = false;
+            fault_expected = true;
+            run(site.address, in, &out);
+            fault_expected = false;
+            const uint32_t ahead = entry + game_code::FLAG_AHEAD_ENTRIES;
+            const uint64_t expected = ((ahead < ENTRIES) ? (object_of(ahead) + view) : in.gpr[RCX]);
+            right_byte = right_byte && !fault_seen && out.gpr[RCX] == expected;
+          }
+        }
+        code[OPCODE] = 0x0d;
+        FlushInstructionCache(GetCurrentProcess(), code + OPCODE, 1);
+        std::memcpy(at(site.address + site.length), site.window.data() + SITE_MARGIN + site.length,
+                    trampoline::JUMP_BYTES);
+        Expect(is_prefetch && right_byte,
+               "flag ahead: the prefetch names the flag byte of the entry 16 further on, for the same view");
+      }
+      write_jump(LOOP_END, exit_pad);
+      struct LoopResult {
+        CpuState out;
+        std::vector<uint8_t> entries;
+        std::vector<uint8_t> flags;
+        uint32_t sum = 0;
+      };
+      bool same = true;
+      bool control_faults = (*limit == game_code::FLAG_AHEAD_ENTRIES);
+      for (const uint32_t count : {1u, 2u, 15u, 16u, 17u, 18u, 32u, 33u, static_cast<uint32_t>(MOST_ENTRIES)}) {
+        std::vector<uint8_t> first_flags(size_t{count} * FLAG_BYTES);
+        std::vector<uint8_t> flags = first_flags;
+        std::vector<uint8_t> first_entries(count * ENTRY_BYTES);
+        for (uint8_t& byte : first_entries) {
+          byte = static_cast<uint8_t>(random());
+        }
+        for (uint32_t index = 0; index < count; ++index) {
+          // The objects in another order than the entries.
+          const uint8_t* object = flags.data() + ((size_t{index} * 7 % count) * FLAG_BYTES);
+          if (count % 7 == 0) {
+            object = flags.data() + (size_t{index} * FLAG_BYTES);
+          }
+          std::memcpy(first_entries.data() + (index * ENTRY_BYTES) + 8, &object, sizeof(object));
+        }
+        for (uint8_t& flag : first_flags) {
+          flag = static_cast<uint8_t>(random() & 1);
+        }
+        uint8_t* const entries = span + SPAN_BYTES - first_entries.size();
+        std::vector<uint8_t> node(0x100);
+        std::memcpy(node.data() + 0xb8, &entries, sizeof(entries));
+        uint32_t sum = 0;
+        CpuState in;
+        for (uint64_t& reg : in.gpr) {
+          reg = random();
+        }
+        in.gpr[RAX] = count;
+        in.gpr[RBX] = reinterpret_cast<uintptr_t>(node.data());
+        in.gpr[RSP] = fault_rsp;
+        in.gpr[RSI] = 8;
+        in.gpr[uint8_t{8}] = 1;
+        in.gpr[uint8_t{9}] = uint64_t{1} << (random() % 64);
+        in.gpr[R13] = random() % FLAG_BYTES;
+        in.gpr[R15] = reinterpret_cast<uintptr_t>(&sum);
+        const auto run_loop = [&](const uint8_t* bytes) {
+          std::memcpy(at(site.address), bytes, site.length);
+          FlushInstructionCache(GetCurrentProcess(), at(site.address), site.length);
+          std::memcpy(entries, first_entries.data(), first_entries.size());
+          std::ranges::copy(first_flags, flags.begin());
+          sum = 0;
+          LoopResult loop;
+          fault_seen = false;
+          fault_expected = true;
+          run(site.address, in, &loop.out);
+          fault_expected = false;
+          loop.entries.assign(entries, entries + first_entries.size());
+          loop.flags = flags;
+          loop.sum = sum;
+          loop.out.gpr[RCX] = 0;
+          return loop;
+        };
+        const LoopResult game = run_loop(site.window.data() + SITE_MARGIN);
+        same = same && !fault_seen;
+        const LoopResult stub = run_loop(ours.data());
+        same = same && !fault_seen && game.out.gpr == stub.out.gpr && game.out.xmm == stub.out.xmm
+               && game.out.mxcsr == stub.out.mxcsr && game.entries == stub.entries && game.flags == stub.flags
+               && game.sum == stub.sum;
+        *limit = game_code::FLAG_AHEAD_ENTRIES - 1;
+        FlushInstructionCache(GetCurrentProcess(), limit, 1);
+        run_loop(ours.data());
+        control_faults = control_faults && fault_seen == (count >= game_code::FLAG_AHEAD_ENTRIES);
+        *limit = game_code::FLAG_AHEAD_ENTRIES;
+        FlushInstructionCache(GetCurrentProcess(), limit, 1);
+      }
+      RemoveVectoredExceptionHandler(handler);
+      Expect(same, "flag ahead: the game's loop and ours leave the same entries, flags, sum and registers, and neither "
+                   "reads past the last entry");
+      Expect(control_faults, "flag ahead, control: a stub that looks one entry too far reads past the array");
+    }
+    if (span != nullptr) VirtualFree(span, 0, MEM_RELEASE);
+  }
+
   // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10): its two guards through the built DLL, with the unit LOD
   // row, whose hook stores the guards' switch. The fake loader's hook leaves a jump at the unit LOD site, so that
   // site's bytes are put back before each case as well.
@@ -9411,160 +9886,8 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
   };
-  // The half's stub. The DLL does not write it (game_code.hpp), so it is placed here as the DLL would place it: its
-  // bytes on a cache line past the gap, the game's function behind them, and the site's jump through the plugin's own
-  // ApplyJump. Then it is reached through the game's own entry, against the reference.
-  std::printf("  the half's stub\n");
-  const uintptr_t half_stub = stubs_at(
-      reinterpret_cast<uintptr_t>(api.code_near_game(game_code::LEAD_GAP_BYTES + (game_code::BLOCK_ALIGNMENT - 1)
-                                                     + game_code::HALF.size() + HALF_BYTES)),
-      game_code::LEAD_GAP_BYTES);
-  std::memcpy(at(half_stub), game_code::HALF.data(), game_code::HALF.size());
-  std::memcpy(at(half_stub + game_code::HALF.size()), reference_half, HALF_BYTES);
-  FlushInstructionCache(GetCurrentProcess(), at(half_stub), game_code::HALF.size() + HALF_BYTES);
-  AppliedSite half_applied;
-  const bool half_in = (ApplyJump(api, HALF_SITE, half_stub, &half_applied) == REFUSAL_NONE && half_applied.applied
-                        && *at(HALF_SITE.address) == 0xe9 && HeldRangeUnchanged(HALF_RANGE, true)
-                        && !HeldRangeUnchanged(HALF_RANGE, false));
-  Expect(half_in, "the half's stub is in for its runs: the site's jump, the rest of its function the game's");
-  if (!half_in) {
-    std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
-    return failures;
-  }
-  // Inputs [first, last): each called (its return address on the test stack points at the capture) in the reference and
-  // through the game's entry from one state, the other registers, the flags and the memory drawn anew every 4096
-  // inputs. Equal: every general register (rsp past the return address), every flag, MXCSR, every xmm register; and
-  // the memory as it was, [rdi] included, but for the thunk's own flags slot below rsp. *bad: the input that differs,
-  // or `last`.
-  const auto half_inputs_differ = [&](uint64_t first, uint64_t last, size_t thread, uint64_t* bad) {
-    std::mt19937_64 generator(0x7a1f + thread);
-    Arena memory;
-    Arena expected;
-    CpuState in;
-    *bad = last;
-    for (uint64_t input = first; input < last; ++input) {
-      if (input == first || (input & 0xfff) == 0) {
-        if (input_differs.load(std::memory_order_relaxed)) return;
-        for (uint8_t& byte : memory.bytes) {
-          byte = static_cast<uint8_t>(generator());
-        }
-        in = random_state_from(&generator);
-        in.gpr[RSP] = reinterpret_cast<uintptr_t>(memory.bytes.data() + ARENA_RSP);
-        in.gpr[RDI] = reinterpret_cast<uintptr_t>(memory.bytes.data() + ARENA_INPUT);
-        std::memcpy(memory.bytes.data() + ARENA_RSP, &capture, sizeof(capture));
-        std::memcpy(memory.bytes.data() + ARENA_RSP - 8, &in.flags, sizeof(in.flags));
-        expected = memory;
-      }
-      const auto x = static_cast<uint32_t>(input);
-      std::memcpy(memory.bytes.data() + ARENA_INPUT, &x, sizeof(x));
-      std::memcpy(expected.bytes.data() + ARENA_INPUT, &x, sizeof(x));
-      CpuState game;
-      run(reinterpret_cast<uintptr_t>(reference_half), in, &game);
-      const bool game_kept = (memory == expected);
-      CpuState ours;
-      run(HALF_ENTRY, in, &ours);
-      if (game_kept && memory == expected && difference(game, ours, ~uint64_t{0}) == nullptr
-          && ours.gpr[RSP] == in.gpr[RSP] + 8) {
-        continue;
-      }
-      *bad = input;
-      input_differs = true;
-      return;
-    }
-  };
-  // Known answers first, one per class, so that a stub that is not reached cannot pass: 1.0f, infinity for a NaN, the
-  // smallest half's two neighbours, and a denormal half (the game's own code behind the stub). Each from a random
-  // state: code that did nothing would leave a random rax.
-  {
-    const auto half_of = [&](uintptr_t target, uint32_t x) {
-      arena = {};
-      std::memcpy(arena.bytes.data() + ARENA_INPUT, &x, sizeof(x));
-      std::memcpy(arena.bytes.data() + ARENA_RSP, &capture, sizeof(capture));
-      CpuState in = random_state();
-      in.gpr[RSP] = arena_at(ARENA_RSP);
-      in.gpr[RDI] = arena_at(ARENA_INPUT);
-      CpuState out;
-      run(target, in, &out);
-      return static_cast<uint16_t>(out.gpr[RAX]);
-    };
-    bool known = true;
-    for (const auto& [x, half] : std::initializer_list<std::pair<uint32_t, uint16_t>>{
-             {FLOAT_ONE, HALF_ONE}, {0xffc00001, 0xfc00}, {0x33000400, 0x0000}, {0x33000401, 0x0001},
-             {0x38000000, 0x0200}}) {
-      known = known && half_of(reinterpret_cast<uintptr_t>(reference_half), x) == half
-              && half_of(HALF_ENTRY, x) == half;
-    }
-    Expect(known, "the half's stub and the reference: 1.0f, a NaN, the smallest half's edge and a denormal half");
-  }
-  if (failures == 0) {
-    Expect(inputs_equal("the half", half_inputs_differ),
-           (bench ? "the half's stub equals the game's function for 2^20 inputs (-bench)"
-                  : "the half's stub equals the game's function for all 2^32 inputs: every register, the flags, MXCSR "
-                    "and the memory"));
-  }
-
-  if (bench) {
-    // The half as its callers use it (a float stored to a slot, the slot's address passed, the low word of the result
-    // stored): the game's function (the reference copy) against the game's entry with our jump and stub, on three
-    // input sets, each timed twice in turn (A/A). The number for the rule: the stub is written by default only when
-    // it is at least 10 % faster a call.
-    constexpr size_t SET = 4096;
-    constexpr int PASSES = 5000;
-    for (const char* set : {"normal", "tiny", "mixed"}) {
-      std::array<float, SET> values = {};
-      for (size_t index = 0; index < SET; ++index) {
-        const bool tiny = (set[0] == 't' || (set[0] == 'm' && (random() % 4) == 0));
-        values[index] = (tiny ? 0.f : (((random() % 2) == 0) ? position(random) : unit(random)));
-      }
-      std::array<uint16_t, SET> words = {};
-      const auto time_calls = [&](HalfCall half) {
-        // The pointer is read through a volatile so that neither run is specialised for its target.
-        HalfCall volatile target = half;
-        const auto start = std::chrono::steady_clock::now();
-        for (int pass = 0; pass < PASSES; ++pass) {
-          const HalfCall call = target;
-          for (size_t index = 0; index < SET; ++index) {
-            uint32_t slot = 0;
-            std::memcpy(&slot, &values[index], sizeof(slot));
-            words[index] = static_cast<uint16_t>(call(&slot));
-          }
-        }
-        const std::chrono::duration<double, std::nano> took = std::chrono::steady_clock::now() - start;
-        return took.count() / (double{PASSES} * SET);
-      };
-      // Nine timings of each in turn; the median of each, and of the nine gains, for both halves of the A/A.
-      for (const char* pass : {"A", "A'"}) {
-        constexpr size_t TIMINGS = 9;
-        std::array<double, TIMINGS> game = {};
-        std::array<double, TIMINGS> ours = {};
-        std::array<double, TIMINGS> gain = {};
-        for (size_t timing = 0; timing < TIMINGS; ++timing) {
-          game[timing] = time_calls(reinterpret_cast<HalfCall>(reference_half));
-          ours[timing] = time_calls(reinterpret_cast<HalfCall>(HALF_ENTRY));
-          gain[timing] = 100.0 * (game[timing] - ours[timing]) / game[timing];
-        }
-        std::ranges::sort(game);
-        std::ranges::sort(ours);
-        std::ranges::sort(gain);
-        std::printf("  bench %s: the half, %s inputs: the game's %.3f ns a call, the stub %.3f ns, %+.1f %% faster "
-                    "(%+.1f .. %+.1f)\n",
-                    pass, set, game[TIMINGS / 2], ours[TIMINGS / 2], gain[TIMINGS / 2], gain.front(), gain.back());
-      }
-    }
-  }
-
-  // The half's site out again, as the row's step takes a site out when a later one fails: a put-back the loader
-  // refuses leaves our jump in and the site counted as out (RevertPatch's rule); the next one puts the game's bytes
-  // back.
-  failing_patch_calls = 1;
-  const bool put_back_refused = !RevertPatch(api, HALF_SITE, &half_applied) && !half_applied.applied
-                                && *at(HALF_SITE.address) == 0xe9;
-  Expect(put_back_refused && RevertPatch(api, HALF_SITE, &half_applied) && holds_game_bytes(HALF_SITE)
-             && HeldRangeUnchanged(HALF_RANGE, false),
-         "the half's site out again: a refused put-back leaves the jump, the next one the game's whole function");
-
-  // The sprite rows' long runs, after the half's shorter one, every form in one pass: the first form's stub behind its
-  // site's jump, each other form's entered where its own site's jump leads (that jump was each case's way in above).
+  // The sprite rows' long runs, every form in one pass: the first form's stub behind its site's jump, each other
+  // form's entered where its own site's jump leads (that jump was each case's way in above).
   if (failures != 0) {
     std::printf("  the sprite rows' long runs are skipped: a check above failed\n");
   } else {
