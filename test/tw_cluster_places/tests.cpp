@@ -1112,7 +1112,8 @@ const std::vector<Planted> PLANTED = {
         .rule = Rule::OVERLAP,
         .scene = [](Model* model) {
           model->Send(1, 100);
-          Repeat(model, 5, {.draws = {{1, 2}}, .captures = 100});
+          Repeat(model, 4, {.draws = {{1, 2}}});
+          Repeat(model, 2, {.draws = {{1, 40}}, .captures = 2000});
         },
     },
     {
@@ -1508,7 +1509,7 @@ void SpoilLog(const std::vector<Step>& steps) {
       spoil("wait out", at, Rule::WAIT, without_waits(written, at, true), false);
     }
   }
-  for (const auto& [kind, counts] : tried) std::printf("spoiled %-24s %u of %u caught\n", kind.c_str(), counts[1], counts[0]);
+  for (const auto& [kind, counts] : tried) std::printf("spoiled %-29s %u of %u caught\n", kind.c_str(), counts[1], counts[0]);
   for (const char* kind : {"map out", "write out", "write and read swapped", "write moved", "wait out", "wait before a write out", "transition before a write out"}) {
     Check(tried.contains(kind), std::format("spoiled log: no {}", kind));
   }
