@@ -81,6 +81,7 @@
 //   T-DUMP  (part "dump") four moving draws in a row in a "draws" frame of the pass dump, its event before the motion's own callback as
 //           in the add-on: every event has the game's shaders and its three targets, and the picture, depth and motions are those of a run
 //           without a dump. CONTROL: the dump without restore_game_state must keep a shader that is not the game's.
+//           The game's clock steps alike from 16 presents before a take until its last frame is read; CONTROL: a host without one.
 //   COST    (ruling V34; part "cost", only when named: run.ps1 -Cost) V27's cost: 64 full-screen layers in the draw, the
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
 //   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
@@ -2382,6 +2383,62 @@ static void TestDump() {
   dump::restore_game_state = nullptr;
   std::vector<Texel> unused;
   run("ours", &unused);
+  // The game's clock around a take: per present its rate then, and which presents were recorded.
+  static uint32_t clock_rate;
+  static uint64_t clock_set_at;
+  static int clock_calls;
+  static int clock_on;  // presents that ended with it held
+  const auto clock_take = [&](bool has_clock, const char* text, uint64_t trace, int presents) {
+    clock_rate = 0;
+    clock_set_at = 0;
+    clock_calls = 0;
+    clock_on = 0;
+    dump::constant_frame_rate = (!has_clock ? nullptr : +[](uint32_t rate) {
+      clock_rate = rate;
+      clock_set_at = (rate != 0 ? dump::state.presents : clock_set_at);
+      ++clock_calls;
+      return true;
+    });
+    const uint64_t asked = dump::state.presents;
+    {
+      const std::unique_lock lock(dump::state.mutex);
+      dump::Arm(text);
+    }
+    std::vector<uint64_t> recorded;
+    bool held = true;  // at every recorded frame, and at its reading
+    for (int present = 0; present < presents; ++present) {
+      held = held && (dump::state.finishing == nullptr || clock_rate == 60);
+      dump::Present(context.Get());
+      held = held && (!twattila::pass_dump::Recording() || clock_rate == 60);
+      clock_on += (clock_rate != 0 ? 1 : 0);
+      if (twattila::pass_dump::Recording()) {
+        recorded.push_back(dump::state.presents);
+        const twattila::pass_dump::Pass pass(context.Get(), "clock.pass");
+      }
+      twattila::pass_dump::TraceFrame(++trace);
+    }
+    twattila::pass_dump::TraceFrame(0);
+    dump::constant_frame_rate = nullptr;
+    dump::state.clock_held = false;
+    const bool in_a_row = recorded.size() == 2 && recorded[1] == recorded[0] + 1;
+    return std::tuple{held && clock_calls == 2 && clock_rate == 0, in_a_row, (in_a_row ? recorded[0] - clock_set_at : 0),
+                      (in_a_row ? recorded[0] - asked : 0)};
+  };
+  {
+    // Asked 150 frames ahead at the ray tracing's frame 1000; the first present after it starts the frame 1001.
+    const auto [held, in_a_row, lead, start] = clock_take(true, "2 clock draws @1150", 1000, 200);
+    Check(held && in_a_row && lead == 16 && start == 150, "T-DUMP the clock steps alike 16 presents before a pair until it is read",
+          std::format("held {}, in a row {}, {} presents before, the pair at present {}", held, in_a_row, lead, start));
+    const auto [now_held, now_in_a_row, now_lead, now_start] = clock_take(true, "2 clock draws", 1000, 40);
+    Check(now_held && now_in_a_row && now_lead == 16 && now_start == 17, "T-DUMP a pair asked at once waits for the clock",
+          std::format("held {}, in a row {}, {} presents before, the pair at present {}", now_held, now_in_a_row, now_lead, now_start));
+    clock_take(true, "8 clock @1150", 1000, 170);
+    Check(clock_calls == 2 && clock_rate == 0 && clock_on == 25 && !twattila::pass_dump::Recording(), "T-DUMP the clock alone: held 16 presents before, over 8 frames and one more, nothing copied",
+          std::format("{} calls, held over {} presents", clock_calls, clock_on));
+    const auto [none_held, none_in_a_row, none_lead, none_start] = clock_take(false, "2 clock draws", 1000, 40);
+    Check(!none_held && none_in_a_row && none_start == 1, "CONTROL T-DUMP without a clock: the pair at once, no clock held",
+          std::format("held {}, in a row {}, the pair at present {}", none_held, none_in_a_row, none_start));
+  }
   Check(dump::Stop(60000), "T-DUMP the dump's worker ended");
   size_t differ = 0;
   size_t drawn = 0;

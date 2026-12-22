@@ -371,12 +371,20 @@ static int RunRecord(bool all) {
   twattila::pass_dump::TraceFrame(1001);
   hooks::internal::OnReshadePresent(&runtime);
   for (const wchar_t* marker : markers) CHECK(!std::filesystem::exists(folder / marker));
+  // The helper alone for more frames: their number in its own marker, the dump holds the game's clock over them.
+  std::ofstream(folder / L"renodx_set_now", std::ios::binary) << "0:record_frames=8;";
+  hooks::internal::OnReshadePresent(&runtime);
+  CHECK(read(markers[0]) == "1151 8" && read(markers[1]) == (all ? "8 clock @1151" : "") && read(markers[2]) == (all ? "1151" : "") && read(markers[3]) == "1151");
+  for (const wchar_t* marker : markers) std::filesystem::remove(folder / marker);
   // The dump's reading of its marker: the same number, the words apart.
   {
     auto& dump = twattila::pass_dump::internal::state;
     const std::unique_lock lock(dump.mutex);
     twattila::pass_dump::internal::Arm("2 p1 draws @1150");
-    CHECK(dump.armed == 2 && dump.armed_draws && dump.armed_from == 1150 && dump.label == "p1");
+    CHECK(dump.armed == 2 && dump.armed_draws && !dump.armed_clock && dump.armed_from == 1150 && dump.label == "p1");
+    dump.armed = 0;
+    twattila::pass_dump::internal::Arm("8 clock @1151");
+    CHECK(dump.armed == 8 && !dump.armed_draws && dump.armed_clock && dump.armed_from == 1151);
   }
   hooks::Uninstall();
   std::printf("PASS record%s: one frame number in every marker, asked for once\n", all ? "" : " without the dump and the light log");

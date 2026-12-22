@@ -49,7 +49,9 @@
 // same words) starts the helper's recording, the pass dump, the light records' log and the frame trace at one ray tracing
 // frame, RECORD_LEAD ahead, by their markers with its number (each but the frame trace's, which has no switch, only where
 // its own switch is set; the light records'
-// log takes no number: with RENODX_TW_LIGHT_ID_LOG at 200 frames or more it holds that frame), the key "memory" logs the
+// log takes no number: with RENODX_TW_LIGHT_ID_LOG at 200 frames or more it holds that frame), the key "record_frames"
+// (its value: how many) does the same but the helper records that many frames in a row and the dump only holds the game's
+// clock over them (a moving camera's take: every frame steps the battle alike), the key "memory" logs the
 // address space (free, the largest free block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a
 // function returning text) before including this, its own reservations (Attila: the constant buffer ring's).
 // RENODX_TW_SET_FILE=<path>: the same entries from a file, one "<seconds>:<key>=<value>;" per line in time order, without
@@ -214,7 +216,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     } else if (key == "trace") {
       std::ofstream(exe_folder / L"renodx_trace_now", std::ios::binary | std::ios::trunc);
       renodx::utils::log::i(std::format("{} Test: renodx_trace_now written.", log_name));
-    } else if (key == "pass_dump" || key == "record") {
+    } else if (key == "pass_dump" || key == "record" || key == "record_frames") {
       // A marker's reader may look while this writes it: a temp file renamed over it.
       const auto mark = [&](const std::filesystem::path& folder, const std::string& name, const std::string& text) {
         std::error_code error;
@@ -235,10 +237,11 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
         const std::string from = std::to_string(pass_dump::LastTraceFrame() + RECORD_LEAD);
         const auto set = [](const wchar_t* name) { return GetEnvironmentVariableW(name, nullptr, 0) != 0; };
         if (dlaa_bridge::RecorderAsked()) {
-          mark(std::filesystem::path(dlaa_bridge::internal::HelperPath()).parent_path(), "renodx_record_now", from);
+          mark(std::filesystem::path(dlaa_bridge::internal::HelperPath()).parent_path(), "renodx_record_now",
+               (key == "record_frames" ? std::format("{} {}", from, value) : from));
         }
         if (set(L"RENODX_TW_PASS_DUMP")) {
-          mark(exe_folder, "renodx_pass_dump_now", value + " @" + from);
+          mark(exe_folder, "renodx_pass_dump_now", value + (key == "record_frames" ? " clock @" : " @") + from);
         }
         if (set(L"RENODX_TW_LIGHT_ID_LOG")) {
           mark(exe_folder, "renodx_light_id_now", from);

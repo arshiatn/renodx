@@ -75,6 +75,10 @@
 //   under it is void); a void "draws" frame's folder is removed and the frame not tried again; less than 2 GB of the video memory budget left skips
 //   the frame (a GPU reset ends the 64-bit port's session); a deferred context is skipped. Multisampled resources are
 //   named, not copied.
+// - The game's clock (constant_frame_rate, the host sets it): a "draws" frame can take over 10 s, and the game steps its
+//   battle by up to 0.3 s after such a frame, too far to pair a soldier of one frame with himself in the next. So from
+//   CLOCK_LEAD presents before a take until its last frame is read every frame steps the battle by the same 16 ms.
+//   "<n> clock @<frame>" holds it alone, for n frames another recorder takes.
 // - A frame folder holds blobs\, manifest.json and uses.tsv (lab\dead_outputs.py's columns; rtv / dsv kinds), then
 //   done.txt, then the log line "pass_dump: frame <present> done" (no Uninstall needed: the port's AddonUninit never
 //   runs). Without done.txt a folder is void.
@@ -93,6 +97,8 @@ constexpr size_t BACKLOG_BYTES = size_t{2} << 30;
 constexpr uint64_t FREE_DISK_BYTES = uint64_t{50} << 30;
 constexpr uint64_t DISK_CHECK_BYTES = uint64_t{512} << 20;  // written between two looks at the free space
 constexpr uint64_t VIDEO_MEMORY_MARGIN = uint64_t{2} << 30;
+constexpr uint64_t CLOCK_LEAD = 16;              // presents: more than the frames the game can have under way
+constexpr uint32_t CLOCK_FRAMES_PER_SECOND = 60;  // 1000 / 60 = 16 whole milliseconds a frame
 constexpr size_t MAX_IN_FLIGHT = 4096;  // staging copies not read yet ("draws": thousands of small constant buffers)
 constexpr UINT CONSTANTS_BYTES = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16;
 constexpr const wchar_t* MARKER = L"renodx_pass_dump_now";
@@ -179,7 +185,10 @@ struct State {
   uint64_t presents = 0;
   uint32_t armed = 0;
   bool armed_draws = false;
+  bool armed_clock = false;  // only the game's clock is held for them
   uint64_t armed_from = 0;  // the ray tracing's frame the armed ones start at (0: at once)
+  bool clock_held = false;     // constant_frame_rate is set
+  uint64_t clock_since = 0;    // the present it was set at
   std::string label = "dump";
   std::shared_ptr<Frame> frame;      // being recorded
   std::shared_ptr<Frame> finishing;  // recorded, read at the next present
@@ -229,6 +238,9 @@ static void (*restore_game_state)(ID3D11DeviceContext* native) = nullptr;
 // A "draws" frame's calls by name: the game's own bound shaders as JSON members, whatever the add-on replaced them with
 // (the host sets it).
 static std::string (*game_shaders)(reshade::api::command_list* cmd_list) = nullptr;
+// The game's own constant frame rate: each of its frames then steps the battle by 1000 / that many whole milliseconds,
+// however long the frame takes (0: by the time that went by). False: not set. Null: this game has none.
+static bool (*constant_frame_rate)(uint32_t frames_per_second) = nullptr;
 // The free bytes on `folder`'s disk (the self test puts its own number here).
 static uint64_t (*free_disk_bytes)(const std::filesystem::path& folder) = [](const std::filesystem::path& folder) -> uint64_t {
   std::error_code error;
@@ -978,15 +990,16 @@ inline void Work() {
     if (error && failed.empty()) {
       failed = std::format("blobs folder: {}", error.message());
     }
+    // False: not there, or cut.
     const auto write_file = [&](const std::filesystem::path& path, std::string_view bytes) {
-      if (frame->disk_floor) return;
+      if (frame->disk_floor) return false;
       unchecked_bytes += bytes.size();
       if (unchecked_bytes >= DISK_CHECK_BYTES) {
         // Room for this file and all until the next look.
         if (free_disk_bytes(state.root) < FREE_DISK_BYTES + DISK_CHECK_BYTES + bytes.size()) {
           frame->disk_floor = true;
           failed = std::format("the disk would go under {} GB free", FREE_DISK_BYTES >> 30);
-          return;
+          return false;
         }
         unchecked_bytes = 0;
       }
@@ -996,6 +1009,7 @@ inline void Work() {
       if (!file && failed.empty()) {
         failed = std::format("{} not written", path.filename().string());
       }
+      return static_cast<bool>(file);
     };
     const auto write_blobs = [&](Copy* copy) {
       if (copy->read_failed && failed.empty()) {
@@ -1046,6 +1060,7 @@ inline void Work() {
                             copy.desc, (copy.multisampled ? "true" : "false"), (copy.reason.empty() ? "" : std::format(R"("reason":"{}",)", copy.reason)),
                             subresources);
     }
+    // "version": raise it whenever a member goes or changes its meaning (its readers refuse another number).
     const std::string manifest = std::format(
         "{{\"version\":1,\"present\":{},\"label\":{},\"pointer_bits\":{},\"settings\":{{{}}},\"values\":{{{}}},\n{}\"copies\":[\n{}\n],\n\"events\":[\n{}\n]}}\n",
         frame->present, Quoted(frame->label), sizeof(void*) * 8, frame->settings, frame->values,
@@ -1053,8 +1068,9 @@ inline void Work() {
                                     frame->stats)
                       : ""),
         copies, frame->events);
-    write_file(frame->folder / "manifest.json.tmp", manifest);
-    std::filesystem::rename(frame->folder / "manifest.json.tmp", frame->folder / "manifest.json", error);
+    if (write_file(frame->folder / "manifest.json.tmp", manifest)) {
+      std::filesystem::rename(frame->folder / "manifest.json.tmp", frame->folder / "manifest.json", error);
+    }
     if (error && failed.empty()) {
       failed = std::format("manifest rename: {}", error.message());
     }
@@ -1114,6 +1130,7 @@ inline void Arm(std::string_view text) {
     from = std::strtoull(label.c_str() + mark + 2, nullptr, 10);
     label.resize(mark);
   }
+  const bool clock_alone = label == " clock";
   const bool draws = label.ends_with(DRAWS_WORD);
   if (draws) {
     if constexpr (sizeof(void*) == 4) {
@@ -1132,8 +1149,9 @@ inline void Arm(std::string_view text) {
   }
   state.armed += frames;
   state.armed_draws = draws;
+  state.armed_clock = clock_alone;
   state.armed_from = from;
-  Log(std::format("armed {} frames (label {}){}{}{}", frames, state.label, (draws ? " with every draw" : ""),
+  Log(std::format("armed {} frames (label {}){}{}{}", frames, state.label, (draws ? " with every draw" : (clock_alone ? ", the game's clock alone" : "")),
                   (from != 0 ? std::format(" from the ray tracing's frame {} on", from) : ""),
                   (plain ? "" : "; the label is not plain, the last one kept")));
 }
@@ -1262,7 +1280,24 @@ inline void Present(ID3D11DeviceContext* native) {
     }
   }
   // The next frame right away while armed (consecutive frames: the histories go on).
-  if (state.armed == 0 || trace_frame.load(std::memory_order_relaxed) + 1 < state.armed_from) return;
+  const uint64_t next_trace = trace_frame.load(std::memory_order_relaxed) + 1;
+  if (const bool hold = state.finishing != nullptr || (state.armed != 0 && next_trace + CLOCK_LEAD >= state.armed_from);
+      constant_frame_rate != nullptr && hold != state.clock_held) {
+    const bool set = constant_frame_rate(hold ? CLOCK_FRAMES_PER_SECOND : 0);
+    state.clock_held = hold;
+    state.clock_since = state.presents;
+    Log(std::format("present {}: the game's clock {}", state.presents,
+                    (!set ? "NOT set: another build of the game"
+                          : (hold ? std::format("steps {} ms a frame", 1000 / CLOCK_FRAMES_PER_SECOND) : std::string("is its own again")))));
+  }
+  if (state.armed == 0 || next_trace < state.armed_from) return;
+  if (state.armed_from == 0 && constant_frame_rate != nullptr && state.presents < state.clock_since + CLOCK_LEAD) return;
+  if (state.armed_clock) {
+    if (next_trace >= state.armed_from + state.armed) {
+      state.armed = 0;
+    }
+    return;
+  }
   if (const uint64_t space = free_disk_bytes(state.root); space < FREE_DISK_BYTES) {
     Log(std::format("stopped: {} GB free on the dump folder's disk (needs {})", space >> 30, FREE_DISK_BYTES >> 30));
     state.armed = 0;

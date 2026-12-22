@@ -4480,6 +4480,23 @@ bool AttachAddon() {
                          renodx::utils::state::GetCurrentShaderHash(cmd_list, pixel_shader),
                          renodx::utils::state::GetCurrentShaderHash(cmd_list, compute_shader));
     };
+    twattila::pass_dump::internal::constant_frame_rate = [](uint32_t frames_per_second) {
+      // The frame update's own read of it ("mov ecx, [rip + 0x46A3557]", "test ecx, ecx") tells the game's build.
+      constexpr uintptr_t READ_AT = 0x570773;
+      constexpr std::array<uint8_t, 8> READ = {0x8B, 0x0D, 0x57, 0x35, 0x6A, 0x04, 0x85, 0xC9};
+      constexpr uintptr_t FRAME_RATE = 0x4C13CD0;
+      constexpr DWORD READABLE = PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE;
+      MEMORY_BASIC_INFORMATION code = {};
+      MEMORY_BASIC_INFORMATION data = {};
+      if (VirtualQuery(reinterpret_cast<const void*>(READ_AT), &code, sizeof(code)) == 0 || code.State != MEM_COMMIT || (code.Protect & READABLE) == 0
+          || std::memcmp(reinterpret_cast<const void*>(READ_AT), READ.data(), READ.size()) != 0
+          || VirtualQuery(reinterpret_cast<const void*>(FRAME_RATE), &data, sizeof(data)) == 0 || data.State != MEM_COMMIT
+          || (data.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE)) == 0) {
+        return false;
+      }
+      InterlockedExchange(reinterpret_cast<volatile LONG*>(FRAME_RATE), static_cast<LONG>(frames_per_second));
+      return true;
+    };
     twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
   }
 
