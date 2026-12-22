@@ -21,7 +21,7 @@ $mutants = @(
   # Its cofactors in float32: 1's edit and this one.
   @{ N = 2; Gates = '1SC'; Jittered = 'true'; File = 'anti_aliasing.hpp'; What = 'JitterCamera''s inverses with float32 cofactors, as before'
      Anchor = '    if (const auto inverse = Inverse(rows)) {'; Edit = '    if (const auto inverse = (tw_places_mutant == 2 ? Float32Cofactors(rows) : Inverse(rows))) {' },
-  @{ N = 3; Gates = '1S'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the depth not turned round in the rows'
+  @{ N = 3; Gates = '2S'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the depth not turned round in the rows'
      Anchor = '(*inverse)[row + 3] += (*inverse)[row + 2];'; Edit = 'if (tw_places_mutant == 3) break; (*inverse)[row + 3] += (*inverse)[row + 2];' },
   @{ N = 4; Gates = '13S'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'rows from a place 3 cm beside the camera (last frame''s)'
      Anchor = 'frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position)'

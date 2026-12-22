@@ -12,7 +12,9 @@
 //    no more: S).
 // P2 along the view: 99.9 % within one step of the 24-bit depth and four roundings of the place.
 // P3 the whole frame's common shift (each axis' median error) within two roundings of the map's coordinates.
-// S  every place within 2^-23 x (the camera's distance from the origin + twice the pixel's): its own float32.
+// S  every place, the near ones too, within float32's own roundings: 2^-24 x (the camera's distance from the origin + 21 x the
+//    pixel's), counted from the arithmetic: the camera's place added 1; the three dots, a product and three sums of terms up to 1.73
+//    x the result, 6.9; the matrix's rounding 1.7; the pixel's clip place 5.3; clip w 3; its reciprocal and the product 3.
 // Z  the sky (depth 1) and an empty texel (0) are 0; w is the distance; the sun texture's texel 1 the camera.
 // C  the constants the game's shaders read: without a jitter not one byte is changed; with one, both inverses are the doubles'
 //    to the last place.
@@ -271,7 +273,7 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
         worst_across = std::max(worst_across, across);
       }
       along_in += std::abs(along) <= depth_step + (4. * ROUNDING * (from_origin + distance)) ? 1 : 0;
-      const double held = 2. * ROUNDING * (from_origin + (2. * distance));
+      const double held = ROUNDING * (from_origin + (21. * distance));
       beyond += (size > held || !std::isfinite(size)) ? 1 : 0;
       worst_share = std::max(worst_share, size / held);
       verdict.z = verdict.z && std::abs(got[3] - distance) <= size + (4. * ROUNDING * (from_origin + distance));
