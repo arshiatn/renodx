@@ -6,6 +6,10 @@
 //   ground after a frame that nobody ended. Everything bound after each of the game's draws is what was bound before it.
 //   The levels go with the setting, with a new size, two presents after the last bake, with their device and with the add-on: at
 //   least 9 tenths of their memory is given back; the new size is not made in the frame that let the old one go.
+//   Beside that memory (added on 12-22: Windows' number counts what is resident, and a driver may keep freed memory for itself): D3D11 has
+//   destroyed every one of their textures once the present is through, where the next frame makes new ones. One view kept: 1 is left.
+//   With the setting off none of the listed draws gets a callback.
+//   A predicate of the game's that skips its draws, and an output view beside its targets: the frame's levels pass (i), both stay bound.
 //   A shader is made while the bake's lock is held; a draw that waits for the pipelines' map holds none of the bake's locks.
 //   A layer drawn again reads through the game's samplers, not the upscaler's biased clones: the same numbers as without clones.
 // `planted`: the same program with run.ps1's faults, each of which must fail its cell. `in_flight`: the levels let go while the card
@@ -125,6 +129,9 @@ static void ReportBind(ID3D11DeviceChild* shader, bool is_vertex) {
 static ComPtr<ID3D11SamplerState> biased_clone;
 static bool upscaler_biases = false;  // its clones are bound in the game's samplers' places
 static int glue_state_changes = 0;
+static BOOL skipping_value = FALSE;
+static ComPtr<ID3D11Predicate> game_predicate;  // bound at every draw, with an output view beside the targets
+static bool predicate_seen = true;              // the snapshots tell both from none
 
 static bool ReportDraw(UINT count, bool indexed) {
   std::array<ID3D11SamplerState*, lod_bias::SLOTS> game_samplers = {};
@@ -137,6 +144,13 @@ static bool ReportDraw(UINT count, bool indexed) {
       if (game_samplers[slot] == wrapped.Get()) context->PSSetSamplers(slot, 1, biased_clone.GetAddressOf());
     }
   }
+  const auto bind_output = [](ID3D11UnorderedAccessView* view) {
+    context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, 7, 1, &view, nullptr);
+  };
+  if (game_predicate) {
+    context->SetPredication(game_predicate.Get(), skipping_value);
+    bind_output(probe_output_views[0].Get());
+  }
   const Snapshot before = TakeSnapshot();
   const bool skipped = (indexed ? Fire<Event::draw_indexed>(static_cast<reshade::api::command_list*>(commands.get()), count, 1u, 0u, 0, 0u)
                                 : Fire<Event::draw>(static_cast<reshade::api::command_list*>(commands.get()), count, 1u, 0u, 0u));
@@ -148,6 +162,11 @@ static bool ReportDraw(UINT count, bool indexed) {
     }
   }
   glue_state_changes += (TakeSnapshot() == before ? 0 : 1);
+  if (game_predicate) {
+    context->SetPredication(nullptr, FALSE);
+    bind_output(nullptr);
+    predicate_seen = predicate_seen && TakeSnapshot() != before;
+  }
   if (upscaler_biases) {
     context->PSSetSamplers(0, lod_bias::SLOTS, game_samplers.data());
     for (auto* sampler : game_samplers) {
@@ -157,11 +176,23 @@ static bool ReportDraw(UINT count, bool indexed) {
   return true;
 }
 
+static ComPtr<IDXGISwapChain1> chain;  // no window, never shown: its present is D3D11's own
+
+// OnDraw as the add-on registers it, counted.
+static int asked = 0;
+static int answered = 0;
+constexpr auto CountedOnDraw = []<typename Context>(Context& command) -> action::CallbackResult<Context> {
+  const auto result = terrain::OnDraw(command);
+  ++asked;
+  answered += (result.post_callback != nullptr ? 1 : 0);
+  return result;
+};
+
 static void Present() {
   Fire<Event::present>(static_cast<reshade::api::command_queue*>(&queue), static_cast<reshade::api::swapchain*>(&swapchain),
                        static_cast<const reshade::api::rect*>(nullptr), static_cast<const reshade::api::rect*>(nullptr), 0u,
                        static_cast<const reshade::api::rect*>(nullptr));
-  context->Flush();
+  CHECK_HR(chain->Present(0, 0));
 }
 
 // ---- the game's frames ----
@@ -217,7 +248,25 @@ static Result CompareHits(const View& view, const terrain::FrameOutput& output, 
   constants.join = output.join;
   constants.rock_blends = output.rock_blends.front();
   constants.global_blends = output.global_blends;
-  return Hits(bake, constants, join);
+  handed_inputs = &output.inputs;
+  const Result result = Hits(bake, constants, join);
+  handed_inputs = nullptr;
+  return result;
+}
+
+static std::vector<uint8_t> ReadConstants(ID3D11Buffer* buffer) {
+  D3D11_BUFFER_DESC desc = {};
+  buffer->GetDesc(&desc);
+  desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  CHECK_HR(device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()));
+  context->CopyResource(staging.Get(), buffer);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  CHECK_HR(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+  const auto* bytes = static_cast<const uint8_t*>(mapped.pData);
+  std::vector<uint8_t> contents(bytes, bytes + desc.ByteWidth);
+  context->Unmap(staging.Get(), 0);
+  return contents;
 }
 
 // Counts the textures that it is told of and that D3D11 has not destroyed yet: their private data goes with them, once nobody holds
@@ -233,7 +282,7 @@ class Alive final : public IUnknown {
       CHECK_HR(resource->SetPrivateDataInterface(ALIVE, alive.Get()));
     };
     for (const auto& sum : bake.sums) watch(sum.Get());
-    for (const auto& view : bake.depth_views) {
+    for (const auto& view : std::span(bake.depth_views).first(bake.slices)) {
       ComPtr<ID3D11Resource> depth;
       view->GetResource(depth.GetAddressOf());
       watch(depth.Get());
@@ -328,6 +377,7 @@ static void LetDeviceGo() {
   no_number.Reset();
   game_device->native.Reset();
   commands->native.Reset();
+  chain.Reset();
   context->Flush();
   context.Reset();
   device.Reset();
@@ -345,7 +395,6 @@ int main(int count, char** arguments) {
   const bool planted = mode == "planted";
   waits_for_card = mode != "in_flight";
   const auto size = static_cast<uint32_t>(std::atoi(arguments[4]));
-  const double levels_bytes = 8. * 26. * size * size;
   auto& runtime = terrain::internal::runtime;
   auto& places = terrain::internal::shader_places;
   // A cell that one of the planted faults must fail.
@@ -364,7 +413,7 @@ int main(int count, char** arguments) {
   MakeGameObjects();
   // As the add-on attaches: its callbacks first, command_action takes the events that they ask for.
   for (const auto& shader : terrain::SHADERS) {
-    action::Register(terrain::OnDraw, {.shader_hash = shader.hash, .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
+    action::Register(CountedOnDraw, {.shader_hash = shader.hash, .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
   }
   action::Use(DLL_PROCESS_ATTACH);
   hooks = {.made = ReportShader, .bound = ReportBind, .draw = ReportDraw};
@@ -373,6 +422,37 @@ int main(int count, char** arguments) {
     SetUp(count, arguments, false);
     game_device->native = device;
     commands->native = context;
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> factory;
+    CHECK_HR(device.As(&dxgi_device));
+    CHECK_HR(dxgi_device->GetAdapter(adapter.GetAddressOf()));
+    CHECK_HR(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())));
+    const DXGI_SWAP_CHAIN_DESC1 desc = {.Width = 64, .Height = 64, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1}, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                                        .BufferCount = 2, .SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL};
+    CHECK_HR(factory->CreateSwapChainForComposition(device.Get(), &desc, nullptr, chain.GetAddressOf()));
+  };
+  // What the levels are made of now, by their formats.
+  const auto levels_bytes = [&]() { return (24. + (runtime.bake.whole_depth ? 4. : 2.)) * runtime.bake.slices * size * size; };
+  // The old levels' textures after the present that ends the frame that let them go; the planted run keeps a view of one.
+  ComPtr<ID3D11DepthStencilView> kept_view;
+  int textures = 0;
+  const auto watch_textures = [&]() {
+    if (planted) kept_view = runtime.bake.depth_targets.front();
+    Alive::Watch(runtime.bake);
+    textures = Alive::count;
+    Require(textures == static_cast<int>(terrain::SUMS + runtime.bake.slices), "the levels' textures watched");
+  };
+  const auto are_destroyed = [&](const char* name) {
+    const int left = Alive::count;
+    std::printf("  of the %d old textures %d are left after the present\n", textures, left);
+    if (planted) {
+      Control(name, left == 1);
+      kept_view.Reset();
+      context->Flush();
+    } else {
+      Bar(name, left == 0);
+    }
   };
   set_up();
   terrain::Install(heights_code);
@@ -408,10 +488,30 @@ int main(int count, char** arguments) {
   Require(IsBaked(output), "a baked frame");
   const uint32_t draws = runtime.bake.draws;
   bar("(i) through the hooks", say("through the hooks", CompareHits(view_a, *output, {}, 0x4EF8E3EA)));
+  {
+    // What the hits above read: this frame's own copies, not the buffers that the game goes on writing.
+    const auto& constants = output->inputs.constants;
+    bool same = true;
+    size_t handed = 0;
+    for (size_t index = 0; index < constants.size(); ++index) {
+      if (!constants[index]) continue;
+      ++handed;
+      same = same && ReadConstants(constants[index].Get()) == ReadConstants(buffers.at(std::string(terrain::JOIN_CONSTANTS[index])).Get());
+    }
+    const auto camera = ReadConstants(constants[0].Get());
+    SetMainCamera(view_b);
+    const bool stays = ReadConstants(constants[0].Get()) == camera && ReadConstants(buffers.at("camera_VS_PS").Get()) != camera;
+    const auto maps = std::ranges::count_if(output->inputs.maps, [](const auto& map) { return map != nullptr; });
+    std::printf("  handed over: %zu of the join's constants, %zu maps\n", handed, static_cast<size_t>(maps));
+    bar("the join's constants are handed over as they were at its draw", handed != 0 && maps != 0 && same && stays);
+    terrain::FrameOutput without = *output;
+    without.inputs.maps[0].Reset();
+    if (!planted) Control("a map of the join's left out: colour", !CompareHits(view_a, without, {}, 0x4EF8E3EA).all_ground.ColourPasses());
+  }
   bar("nothing is baked after the hand-over", runtime.bake.draws == draws);
   bar("the rocks' blends come by their depth draws", output->rock_blends == std::vector<uint32_t>(rocks.size(), ALL_ADD));
   WaitForCard();
-  std::printf("  the levels' memory %.0f MiB, by their formats %.0f\n", static_cast<double>(UsedMemory() - empty) / 1048576., levels_bytes / 1048576.);
+  std::printf("  the levels' memory %.0f MiB, by their formats %.0f\n", static_cast<double>(UsedMemory() - empty) / 1048576., levels_bytes() / 1048576.);
   Present();
 
   // 2. A frame that nobody ends; what it left must not come into the next.
@@ -442,6 +542,10 @@ int main(int count, char** arguments) {
   for (const bool global_layer : {true, true, false}) {
     GameFrame(view_a, {.join = 0x7A90748A, .global_layer = global_layer});
     output = HandOver();
+    if (global_layer && IsBaked(output)) {
+      const Options options = {.join = 0x7A90748A, .global_layer = true};
+      bar("7A90748A over 78D5A2EC, by what is handed over", say("7A90748A over 78D5A2EC", CompareHits(view_a, *output, options, 0x7A90748A)));
+    }
     Present();
     if (global_layer) bar("78D5A2EC's blend word is handed over", output && output->global_blends == ALL_ADD && output->join == (terrain::JOIN_GLOBAL_BLEND | terrain::JOIN_RAIN_CONSTANTS));
   }
@@ -462,9 +566,14 @@ int main(int count, char** arguments) {
     CHECK_HR(device->CreateSamplerState(&desc, biased_clone.GetAddressOf()));
     const auto slots = lod_bias::SlotsFor(game_device.get(), true);
     // Both frames with the depths over the ground's own heights, which are read back some frames late.
-    for (int tries = 0; tries < 50 && !(IsBaked(output) && runtime.bake.ranges.front().height < 20.f); ++tries) {
+    // They are found anew where the map's ends change the last level: until four frames in a row have the same.
+    float height = 0.f;
+    for (int tries = 0, same = 0; tries < 50 && same < 4; ++tries) {
       WaitForCard();
       Require(baked_again(), "a baked frame");
+      const float now = runtime.bake.ranges.front().height;
+      same = (runtime.bake.map && now < 20.f && now == height ? same + 1 : 0);
+      height = now;
     }
     bar("the ground's heights are known", runtime.bake.heights && runtime.bake.ranges.front().height < 20.f);
     GameFrame(view_a);
@@ -488,6 +597,38 @@ int main(int count, char** arguments) {
     cell("a layer drawn again reads through the game's samplers",
          biased.all_ground.colour_mean == unbiased.all_ground.colour_mean && biased.all_ground.colour_95 == unbiased.all_ground.colour_95
              && biased.all_ground.gloss_mean == unbiased.all_ground.gloss_mean);
+    Present();
+  }
+
+  // A predicate that skips the game's draws, and an output view beside its targets.
+  {
+    constexpr D3D11_QUERY_DESC DESC = {.Query = D3D11_QUERY_OCCLUSION_PREDICATE};
+    ComPtr<ID3D11Predicate> nothing_seen;
+    CHECK_HR(device->CreatePredicate(&DESC, nothing_seen.GetAddressOf()));
+    context->Begin(nothing_seen.Get());
+    context->End(nothing_seen.Get());
+    // The value that skips, by a clear under it.
+    const auto skips = [&](BOOL value) {
+      ID3D11RenderTargetView* target = frame.sums[0].target.Get();
+      const std::array<float, 4> before = {0.f, 0.f, 0.f, 0.f};
+      const std::array<float, 4> after = {1.f, 1.f, 1.f, 1.f};
+      context->ClearRenderTargetView(target, before.data());
+      const auto cleared = ReadTexture(frame.sums[0].texture.Get());
+      context->SetPredication(nothing_seen.Get(), value);
+      context->ClearRenderTargetView(target, after.data());
+      context->SetPredication(nullptr, FALSE);
+      return ReadTexture(frame.sums[0].texture.Get()) == cleared;
+    };
+    skipping_value = (skips(TRUE) ? TRUE : FALSE);
+    bar("the predicate skips", skips(skipping_value) && !skips(!skipping_value));
+    game_predicate = nothing_seen;
+    // Another camera than the frame before: a skipped redraw would leave that one's levels.
+    GameFrame(view_b);
+    game_predicate.Reset();
+    output = HandOver();
+    Require(IsBaked(output), "a baked frame");
+    cell("(i) with a predicate that skips the game's draws", say("the game's predicate", CompareHits(view_b, *output, {}, 0x4EF8E3EA)));
+    bar("the snapshots tell the predicate and the output view", predicate_seen);
     Present();
   }
 
@@ -538,9 +679,31 @@ int main(int count, char** arguments) {
   }
   Present();
 
+  // The setting off: the listed draws are left alone.
+  asked = 0;
+  answered = 0;
+  GameFrame(view_a);
+  HandOver();
+  Present();
+  std::printf("  the setting on: %d listed draws in a frame, %d callbacks\n", asked, answered);
+  bar("with the setting on every listed draw has its callback", asked > 0 && answered == asked);
+  output.reset();
+  BeforeFree();
+  terrain::Use(0, false);
+  asked = 0;
+  answered = 0;
+  GameFrame(view_a);
+  HandOver();
+  Present();
+  std::printf("  off: %d listed draws, %d callbacks\n", asked, answered);
+  cell("with the setting off no listed draw has one", asked > 0 && answered == 0);
+  terrain::Use(size, false);
+
   // 8. A join without sums: nothing to bake, and the levels' memory goes.
   Require(baked_again() && baked_again(), "a baked frame");
   output.reset();
+  watch_textures();
+  double expected_bytes = levels_bytes();
   uint64_t before = UsedMemory();
   for (uint64_t index = 0; index < terrain::internal::RETAIN_FRAMES + 1; ++index) {
     GameFrame(view_a, {.join = 0xC219B2B6});
@@ -549,14 +712,15 @@ int main(int count, char** arguments) {
     Present();
   }
   bar("the low join bakes nothing and is handed over", output && output->join == terrain::JOIN_LOW && !IsBaked(output));
-  bar("the levels go two frames after the last bake", runtime.bake.size == 0 && GivenBack(before, levels_bytes) >= 0.9);
+  are_destroyed("their textures are destroyed two frames after the last bake");
+  bar("the levels go two frames after the last bake", runtime.bake.size == 0 && GivenBack(before, expected_bytes) >= 0.9);
 
   // 9. Another size, the sums shared with the helper's device.
   Require(baked_again() && baked_again(), "a baked frame");
   uint32_t generation = output->generation;
   output.reset();
-  Alive::Watch(runtime.bake);
-  const int watched = Alive::count;
+  watch_textures();
+  expected_bytes = levels_bytes();
   BeforeFree();
   before = UsedMemory();
   terrain::Use(size / 2, true);
@@ -564,12 +728,9 @@ int main(int count, char** arguments) {
   GameFrame(view_a);
   HandOver();
   cell("the new ones are not made in the same frame", runtime.bake.size == 0);
-  WaitForCard();
-  context->Flush();
-  std::printf("  of the %d old textures %d are left\n", watched, Alive::count.load());
-  bar("the old textures are destroyed first", watched == static_cast<int>(terrain::SUMS + terrain::LEVELS) && Alive::count == 0);
-  bar("their memory came back first", planted || GivenBack(before, levels_bytes) >= 0.9);
   Present();
+  are_destroyed("the old textures are destroyed first");
+  bar("their memory came back first", planted || GivenBack(before, expected_bytes) >= 0.9);
   bar("the new size is baked, as a new generation", baked_again() && output->size == size / 2 && output->generation == generation + 1);
   Require(IsBaked(output), "a baked frame");
   {
@@ -632,11 +793,15 @@ int main(int count, char** arguments) {
 
   // 13. The add-on goes.
   output.reset();
+  watch_textures();
+  expected_bytes = levels_bytes();
   BeforeFree();
   before = UsedMemory();
-  action::Unregister(terrain::OnDraw);
+  action::Unregister(CountedOnDraw);
   terrain::Uninstall();
-  bar("the levels go with the add-on", runtime.bake.size == 0 && places.vertex.empty() && places.pixel.empty() && GivenBack(before, levels_bytes) >= 0.9);
+  Present();
+  are_destroyed("their textures are destroyed with the add-on");
+  bar("the levels go with the add-on", runtime.bake.size == 0 && places.vertex.empty() && places.pixel.empty() && GivenBack(before, expected_bytes) >= 0.9);
   const auto is_registered = [](Event event, void* callback) { return std::ranges::count(event_lists[static_cast<size_t>(event)], callback) != 0; };
   bar("no event calls it any more", !is_registered(Event::present, reinterpret_cast<void*>(&terrain::internal::OnPresent))
                                         && !is_registered(Event::destroy_device, reinterpret_cast<void*>(&terrain::internal::OnDestroyDevice)));

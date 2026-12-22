@@ -21,8 +21,10 @@
 #include <vector>
 
 #include "./dxbc.hpp"
+#include "./output_bindings.hpp"
 
 #ifdef TWATTILA_HIT_MATERIALS
+#include <atomic>
 #include <format>
 #include <memory>
 #include <shared_mutex>
@@ -54,11 +56,12 @@ namespace twattila::rt_terrain {
 
 using Microsoft::WRL::ComPtr;
 
-// [REF: rtx_terrain_baker.h:131-140] 8 levels of 4096 texels, the first 10 m to each side. [OURS] Always the eight: Remix makes fewer
-// where the terrain ends within 640 m of the camera (.cpp:1128-1133), which no battle map or campaign map of the game's does.
+// [REF: rtx_terrain_baker.h:131-140] At most 8 levels of 4096 texels, the first 10 m to each side; as many as reach the terrain's ends
+// (BeginFrame), 1000 m to each side where those are not known.
 constexpr uint32_t LEVELS = 8;
 constexpr uint32_t DEFAULT_SIZE = 4096;
 constexpr float FIRST_HALF_WIDTH = 10.f;
+constexpr float DEFAULT_HALF_WIDTH = 1000.f;
 constexpr uint32_t SUMS = 3;  // colour, normal, gloss; each with its weight
 // [REF: rtx_terrain_baker.cpp:1080-1087] How far past the terrain's ends the last level reaches, in metres.
 constexpr float MAP_MARGIN = 10.f;
@@ -132,6 +135,38 @@ constexpr auto SHADERS = std::to_array<Shader>({
     {.hash = 0xC4631712, .pass = Pass::JOIN, .join = JOIN_GLOBAL_MESH},
 });
 
+// What a hit's join reads of the game's, in the order of rt_terrain_join.hlsli's TERRAIN_CONSTANTS_* and TERRAIN_MAP_*; the maps' names
+// without their first two letters (s_ or t_, from shader to shader).
+constexpr auto JOIN_CONSTANTS = std::to_array<std::string_view>({
+    "camera_VS_PS",
+    "weather_shared",
+    "vs_height_map_cb",
+    "ps_height_map_cb",
+    "ps_texture_array_cb",
+    "ps_mapping_array",
+    "ps_global_blend_mapping_array",
+});
+constexpr auto JOIN_MAPS = std::to_array<std::string_view>({
+    "far_diffuse_map",
+    "far_normal_map",
+    "infield_diffuse_map",
+    "infield_normal_map",
+    "mask_map",
+    "mid_distance_detail_map_colour",
+    "mid_distance_detail_map_normal",
+    "near_distance_detail_map_colour",
+    "snow_normals",
+    "diffuse_array",
+    "normal_array",
+    "lf_normal_map",
+    "global_blend",
+});
+// Null: the game's shaders of this frame do not bind it, and that form of the join does not read it.
+struct JoinInputs {
+  std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()> constants;  // copies of the frame's contents
+  std::array<ComPtr<ID3D11ShaderResourceView>, JOIN_MAPS.size()> maps;
+};
+
 // Where a shader binds what the bake replaces or reads, by the names in its resource definitions: the slots differ from
 // shader to shader.
 constexpr uint32_t NO_SLOT = UINT32_MAX;
@@ -141,6 +176,8 @@ struct Places {
   uint32_t shroud = NO_SLOT;      // shroud_PS
   uint32_t depth = NO_SLOT;       // the texture s_depth_map
   bool by_camera = false;         // it reads view_projection: a vertex shader that places its vertices on the screen
+  std::array<uint32_t, JOIN_CONSTANTS.size()> join_constants = {};
+  std::array<uint32_t, JOIN_MAPS.size()> join_maps = {};
 };
 
 inline std::optional<Places> ReadPlaces(std::span<const uint8_t> code) {
@@ -150,7 +187,7 @@ inline std::optional<Places> ReadPlaces(std::span<const uint8_t> code) {
     const auto* binding = reflection->FindBinding(name, kind);
     return (binding != nullptr ? binding->slot : NO_SLOT);
   };
-  return Places{
+  Places places = {
       .camera = slot("camera_VS_PS", dxbc::Reflection::KIND_CONSTANT_BUFFER),
       .height_map = slot("vs_height_map_cb", dxbc::Reflection::KIND_CONSTANT_BUFFER),
       .shroud = slot("shroud_PS", dxbc::Reflection::KIND_CONSTANT_BUFFER),
@@ -159,6 +196,16 @@ inline std::optional<Places> ReadPlaces(std::span<const uint8_t> code) {
         return variable.used && variable.name == "view_projection";
       }),
   };
+  std::ranges::transform(JOIN_CONSTANTS, places.join_constants.begin(),
+                         [&](std::string_view name) { return slot(name, dxbc::Reflection::KIND_CONSTANT_BUFFER); });
+  std::ranges::transform(JOIN_MAPS, places.join_maps.begin(), [&](std::string_view name) {
+    const auto binding = std::ranges::find_if(reflection->bindings, [&](const auto& candidate) {
+      const std::string_view bound = candidate.name;
+      return candidate.kind == dxbc::Reflection::KIND_TEXTURE && bound.size() > 2 && bound.substr(2) == name;
+    });
+    return (binding != reflection->bindings.end() ? binding->slot : NO_SLOT);
+  });
+  return places;
 }
 
 // Whether the bake draws a DEPTH or LAYER shader's draw again. A vertex shader without the camera writes a map of the game's
@@ -220,6 +267,8 @@ struct Heights {
 
 struct Bake {
   uint32_t size = 0;
+  bool shared = false;       // the sums, with another device
+  uint32_t slices = 0;       // the levels that the textures have room for
   bool whole_depth = false;  // 32 bits, not 16
   std::array<ComPtr<ID3D11Texture2D>, SUMS> sums;
   std::array<ComPtr<ID3D11ShaderResourceView>, SUMS> sum_views;
@@ -227,6 +276,7 @@ struct Bake {
   std::array<ComPtr<ID3D11DepthStencilView>, LEVELS> depth_targets;
   std::array<ComPtr<ID3D11ShaderResourceView>, LEVELS> depth_views;
 
+  uint32_t level_count = 0;          // the last begun frame's
   std::array<Level, LEVELS> levels;  // half width 0: this frame has none
   std::array<DepthRange, LEVELS> ranges;
   bool cleared = false;  // this frame's (at BeginFrame: the last one's): its first draw came
@@ -275,7 +325,7 @@ inline bool CreateDepths(ID3D11Device* device, bool whole, Bake* bake) {
       .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
       .Texture2D = {.MipLevels = 1},
   };
-  for (uint32_t level = 0; level < LEVELS; ++level) {
+  for (uint32_t level = 0; level < bake->slices; ++level) {
     ComPtr<ID3D11Texture2D> depth;
     if (FAILED(device->CreateTexture2D(&desc, nullptr, depth.GetAddressOf()))
         || FAILED(device->CreateDepthStencilView(depth.Get(), &target_desc, bake->depth_targets[level].ReleaseAndGetAddressOf()))
@@ -287,44 +337,50 @@ inline bool CreateDepths(ID3D11Device* device, bool whole, Bake* bake) {
   return true;
 }
 
-// The sums and depths at `size` for a `bake` that holds none; `shared`: the sums for another device (NT handles); `heights_code`:
-// rt_terrain_heights.cs_5_0.hlsl's (none, or one that can not be made: 32-bit depths). False: out of memory, nothing kept.
+// The sums' textures and their views, for a `bake` that holds none.
 //
 // [OURS] The sums are the game's own, before its join, as 16-bit floats in an array's slices; Remix keeps the finished material in 8 bits
 // a channel in one atlas. Rocks weigh 10 in them and normals have a sign, and the join needs the hit's own distance and rocks. The
 // normal's fourth channel is read by no join; there is no signed target of three.
+inline bool CreateSums(ID3D11Device* device, Bake* bake) {
+  const D3D11_TEXTURE2D_DESC desc = {
+      .Width = bake->size,
+      .Height = bake->size,
+      .MipLevels = 1,
+      .ArraySize = bake->slices,
+      .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+      .SampleDesc = {.Count = 1},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+      .MiscFlags = (bake->shared ? static_cast<UINT>(D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED) : 0u),
+  };
+  for (uint32_t sum = 0; sum < SUMS; ++sum) {
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, bake->sums[sum].GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(bake->sums[sum].Get(), nullptr, bake->sum_views[sum].GetAddressOf()))) {
+      return false;
+    }
+    for (uint32_t level = 0; level < bake->slices; ++level) {
+      const D3D11_RENDER_TARGET_VIEW_DESC slice = {
+          .Format = desc.Format,
+          .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
+          .Texture2DArray = {.FirstArraySlice = level, .ArraySize = 1},
+      };
+      if (FAILED(device->CreateRenderTargetView(bake->sums[sum].Get(), &slice, bake->targets[level][sum].GetAddressOf()))) return false;
+    }
+  }
+  return true;
+}
+
+// The sums and depths at `size` for a `bake` that holds none; `shared`: the sums for another device (NT handles); `heights_code`:
+// rt_terrain_heights.cs_5_0.hlsl's (none, or one that can not be made: 32-bit depths). False: out of memory, nothing kept.
 //
 // Each level keeps a depth of its own: the layers and custom tiles come one at a time after all depth draws and each goes into
 // every level, so the depths of all levels live at once. One depth for all would hold every draw back to the join, with copies of the
 // constants and instances the game overwrites between them. Remix has no depth at all; here 60A41D54 takes its height from the depth
 // buffer and the custom tiles test against it.
 inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, std::span<const uint8_t> heights_code, Bake* bake) {
-  Bake made = {.size = size};
-  const D3D11_TEXTURE2D_DESC sums_desc = {
-      .Width = size,
-      .Height = size,
-      .MipLevels = 1,
-      .ArraySize = LEVELS,
-      .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-      .SampleDesc = {.Count = 1},
-      .Usage = D3D11_USAGE_DEFAULT,
-      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
-      .MiscFlags = (shared ? static_cast<UINT>(D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED) : 0u),
-  };
-  for (uint32_t sum = 0; sum < SUMS; ++sum) {
-    if (FAILED(device->CreateTexture2D(&sums_desc, nullptr, made.sums[sum].GetAddressOf()))
-        || FAILED(device->CreateShaderResourceView(made.sums[sum].Get(), nullptr, made.sum_views[sum].GetAddressOf()))) {
-      return false;
-    }
-    for (uint32_t level = 0; level < LEVELS; ++level) {
-      const D3D11_RENDER_TARGET_VIEW_DESC slice = {
-          .Format = sums_desc.Format,
-          .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
-          .Texture2DArray = {.FirstArraySlice = level, .ArraySize = 1},
-      };
-      if (FAILED(device->CreateRenderTargetView(made.sums[sum].Get(), &slice, made.targets[level][sum].GetAddressOf()))) return false;
-    }
-  }
+  Bake made = {.size = size, .shared = shared, .slices = LEVELS};
+  if (!CreateSums(device, &made)) return false;
   constexpr UINT FOUND_BYTES = 8;
   const D3D11_BUFFER_DESC found_desc = {
       .ByteWidth = FOUND_BYTES,
@@ -351,8 +407,9 @@ inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, std:
 }
 
 // Before a frame's first draw: the levels round the main camera at `eye`. `view_projection`: its rows, as camera_VS_PS holds them.
-// False: no memory for the depths that the ground's heights ask for.
+// False: no memory for the textures that the map's ends or the ground's heights ask for. New sums have another number of `slices`.
 [[nodiscard]] inline bool BeginFrame(ID3D11DeviceContext* context, std::span<const float, 3> eye, std::span<const float, 16> view_projection, Bake* bake) {
+  const PredicateOff copies_always(context);
   if (bake->map_read && !bake->map) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(context->Map(bake->map_read.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
@@ -396,7 +453,7 @@ inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, std:
     context->UpdateSubresource(bake->heights_found.Get(), 0, nullptr, START.data(), 0, 0);
     constexpr UINT KEEP_COUNT = UINT_MAX;
     context->CSSetShader(bake->heights_shader.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 1, bake->depth_views.back().GetAddressOf());
+    context->CSSetShaderResources(0, 1, bake->depth_views[bake->level_count - 1].GetAddressOf());
     context->CSSetUnorderedAccessViews(0, 1, bake->heights_target.GetAddressOf(), &KEEP_COUNT);
     // The shader's groups of 32 x 32 threads, each thread 4 texels from the next.
     const UINT groups = (bake->size + 127) / 128;
@@ -405,25 +462,44 @@ inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, std:
     context->CSSetShaderResources(0, 1, game_view.GetAddressOf());
     context->CSSetShader(game_shader.Get(), nullptr, 0);
     context->CopyResource(bake->heights_read.Get(), bake->heights_found.Get());
-    bake->heights_asked = bake->ranges.back();
+    bake->heights_asked = bake->ranges[bake->level_count - 1];
   }
+  // [REF: rtx_terrain_baker.cpp:1078-1096, :1128-1132] As many levels as cover the terrain round the camera.
+  float half_width = DEFAULT_HALF_WIDTH;
+  if (bake->map) {
+    const auto& [ends_x, ends_z] = *bake->map;
+    half_width = MAP_MARGIN
+                 + std::max({std::abs(ends_x[0] - eye[0]), std::abs(ends_x[1] - eye[0]), std::abs(ends_z[0] - eye[2]), std::abs(ends_z[1] - eye[2])});
+  }
+  bake->level_count = std::min(LEVELS, 1 + static_cast<uint32_t>(std::ceil(std::log2(std::max(1.f, half_width / FIRST_HALF_WIDTH)))));
+  // [REF: rtx_terrain_baker.cpp:1138-1139, :716-718] The textures are made anew where Remix's are: its atlas has room for a square of levels,
+  // or for one row less.
+  const auto columns = static_cast<uint32_t>(std::ceil(std::sqrt(static_cast<float>(bake->level_count))));
+  const uint32_t slices = std::min(LEVELS, columns * ((bake->level_count + columns - 1) / columns));
   bake->ranges.fill({.top = eye[1] + SEARCH_HEIGHT, .height = 2.f * SEARCH_HEIGHT});
   bool whole_depth = !bake->heights_shader;
   if (bake->heights) {
     const auto [low, high] = *bake->heights;
     const float margin = HEIGHT_MARGIN + (HEIGHT_MARGIN_SHARE * (high - low));
     const DepthRange range = {.top = high + margin, .height = high - low + (2.f * margin)};
-    std::ranges::fill(std::span(bake->ranges).first<LEVELS - 1>(), range);
+    std::ranges::fill(std::span(bake->ranges).first(bake->level_count - 1), range);
     whole_depth = range.height > HALF_DEPTH_HEIGHT;
   }
   bake->levels = {};
-  if (whole_depth != bake->whole_depth) {
+  if (const bool has_new_sums = slices != bake->slices; has_new_sums || whole_depth != bake->whole_depth) {
     ComPtr<ID3D11Device> device;
     context->GetDevice(device.GetAddressOf());
-    // D3D11 gives freed memory back at a flush: the old depths go before the new ones come.
+    // D3D11 gives freed memory back at a flush: the old textures go before the new ones come.
     bake->depth_targets = {};
     bake->depth_views = {};
+    if (has_new_sums) {
+      bake->targets = {};
+      bake->sum_views = {};
+      bake->sums = {};
+      bake->slices = slices;
+    }
     context->Flush();
+    if (has_new_sums && !CreateSums(device.Get(), bake)) return false;
     if (!CreateDepths(device.Get(), whole_depth, bake)) return false;
   }
   // The sides that the draws cull must stay the game's: the same handedness as its own view, by the determinant of its
@@ -434,7 +510,7 @@ inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, std:
   const auto distance = row(3);
   const float determinant = (x[0] * ((y[1] * distance[2]) - (y[2] * distance[1]))) - (x[1] * ((y[0] * distance[2]) - (y[2] * distance[0])))
                             + (x[2] * ((y[0] * distance[1]) - (y[1] * distance[0])));
-  for (uint32_t level = 0; level < LEVELS; ++level) {
+  for (uint32_t level = 0; level < bake->level_count; ++level) {
     bake->levels[level] = {
         .centre_x = eye[0],
         .centre_z = eye[2],
@@ -442,13 +518,9 @@ inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, std:
         .sign = (determinant < 0.f ? -1.f : 1.f),
     };
   }
-  if (bake->map) {
-    // [REF: rtx_terrain_baker.cpp:1080-1096, :1171-1180] The last one over the whole terrain.
-    const auto& [ends_x, ends_z] = *bake->map;
-    float& half_width = bake->levels.back().half_width;
-    for (const float end : ends_x) half_width = std::max(half_width, std::abs(end - eye[0]) + MAP_MARGIN);
-    for (const float end : ends_z) half_width = std::max(half_width, std::abs(end - eye[2]) + MAP_MARGIN);
-  }
+  // [REF: rtx_terrain_baker.cpp:1135-1137, :1171-1180] The last one over the whole terrain, where eight are too few.
+  float& last_half_width = bake->levels[bake->level_count - 1].half_width;
+  last_half_width = std::max(last_half_width, half_width);
   bake->cleared = false;
   bake->camera.Reset();
   bake->draws = 0;
@@ -467,8 +539,9 @@ inline void OnConstantsWritten(const ID3D11Buffer* camera, Bake* bake) {
 // levels any more (part of the ground would be missing in them).
 template <typename DrawAgain>
 [[nodiscard]] bool DrawIntoLevels(ID3D11Device* device, ID3D11DeviceContext* context, Pass pass, const Places& vertex, const Places& pixel, Bake* bake,
-                    DrawAgain&& draw_again) {
+                                  DrawAgain&& draw_again) {
   // camera_VS_PS's bytes that a level replaces. Its camera_position (byte 0) stays: the shaders fade by the distance to it.
+  // So does the texel offset (byte 448), which the design replaces too: nothing where the game's is 0, not looked up in a game frame.
   struct Run {
     UINT offset = 0;
     UINT bytes = 0;
@@ -482,6 +555,8 @@ template <typename DrawAgain>
 
   // A draw before this one failed.
   if (bake->levels.front().half_width == 0.f) return true;
+  // The game's own draw may hang on a predicate, which would skip the copies, clears and redraws too.
+  const PredicateOff draws_always(context);
   const auto fail = [&]() {
     bake->levels = {};
     return false;
@@ -499,7 +574,7 @@ template <typename DrawAgain>
     }
     const D3D11_BUFFER_DESC copy_desc = {.ByteWidth = camera_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const auto size = static_cast<float>(bake->size);
-    for (uint32_t index = 0; index < LEVELS; ++index) {
+    for (uint32_t index = 0; index < bake->level_count; ++index) {
       const Level& level = bake->levels[index];
       const auto [top, height] = bake->ranges[index];
       const float half = level.half_width;
@@ -580,18 +655,15 @@ template <typename DrawAgain>
   }
 
   if (!bake->cleared) {
-    // Every frame: the layers add up [Remix leaves this off, rtx_terrain_baker.h:68: its draws replace what is there].
+    // Every frame: the layers add up [Remix leaves this off, rtx_terrain_baker.h:72: its draws replace what is there].
     constexpr std::array<float, 4> ZERO = {};
-    for (uint32_t level = 0; level < LEVELS; ++level) {
+    for (uint32_t level = 0; level < bake->level_count; ++level) {
       for (const auto& target : bake->targets[level]) context->ClearRenderTargetView(target.Get(), ZERO.data());
       context->ClearDepthStencilView(bake->depth_targets[level].Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
     }
     bake->cleared = true;
   }
 
-  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets = {};
-  ComPtr<ID3D11DepthStencilView> game_depth_target;
-  context->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.GetAddressOf());
   std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> game_viewports = {};
   auto viewport_count = static_cast<UINT>(game_viewports.size());
   context->RSGetViewports(&viewport_count, game_viewports.data());
@@ -606,12 +678,12 @@ template <typename DrawAgain>
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(bake->size), .Height = static_cast<float>(bake->size), .MaxDepth = 1.f};
   const D3D11_RECT scissor = {.right = static_cast<LONG>(bake->size), .bottom = static_cast<LONG>(bake->size)};
   // Unbound first: a level's depth is a target of the draw before and a texture of this one, or the other way round.
-  context->OMSetRenderTargets(0, nullptr, nullptr);
+  const OutputsOff game_outputs(context);
   context->RSSetViewports(1, &viewport);
   context->RSSetScissorRects(1, &scissor);
   context->RSSetState(unclipped->second.Get());
   if (game_shroud) context->PSSetConstantBuffers(pixel.shroud, 1, bake->shroud_off.GetAddressOf());
-  for (uint32_t level = 0; level < LEVELS; ++level) {
+  for (uint32_t level = 0; level < bake->level_count; ++level) {
     context->VSSetConstantBuffers(vertex.camera, 1, bake->cameras[level].GetAddressOf());
     if (pixel.camera != NO_SLOT) context->PSSetConstantBuffers(pixel.camera, 1, bake->cameras[level].GetAddressOf());
     if (pass == Pass::DEPTH) {
@@ -629,10 +701,6 @@ template <typename DrawAgain>
 
   context->OMSetRenderTargets(0, nullptr, nullptr);
   if (pixel.depth != NO_SLOT) context->PSSetShaderResources(pixel.depth, 1, game_depth_view.GetAddressOf());
-  context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.Get());
-  for (auto* target : game_targets) {
-    if (target != nullptr) target->Release();
-  }
   context->RSSetViewports(viewport_count, game_viewports.data());
   context->RSSetScissorRects(scissor_count, game_scissors.data());
   context->RSSetState(game_rasterizer.Get());
@@ -711,6 +779,33 @@ inline uint32_t FindRockBlends(std::span<const Rock> rocks, const RockKey& key, 
   return rock->blend;
 }
 
+// At a draw of the whole-map layer or the join: what its pixel shader binds of JoinInputs. `copies`: the constants' own buffers, kept from
+// frame to frame. False: no memory for one.
+[[nodiscard]] inline bool ReadJoinInputs(ID3D11Device* device, ID3D11DeviceContext* context, const Places& pixel,
+                                         std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()>* copies, JoinInputs* inputs) {
+  const PredicateOff copies_always(context);
+  for (size_t index = 0; index < JOIN_CONSTANTS.size(); ++index) {
+    if (pixel.join_constants[index] == NO_SLOT) continue;
+    ComPtr<ID3D11Buffer> game;
+    context->PSGetConstantBuffers(pixel.join_constants[index], 1, game.GetAddressOf());
+    if (!game) continue;
+    auto& copy = (*copies)[index];
+    D3D11_BUFFER_DESC desc = {};
+    game->GetDesc(&desc);
+    D3D11_BUFFER_DESC kept_desc = {};
+    if (copy) copy->GetDesc(&kept_desc);
+    desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (kept_desc.ByteWidth != desc.ByteWidth && FAILED(device->CreateBuffer(&desc, nullptr, copy.ReleaseAndGetAddressOf()))) return false;
+    context->CopyResource(copy.Get(), game.Get());
+    inputs->constants[index] = copy;
+  }
+  for (size_t index = 0; index < JOIN_MAPS.size(); ++index) {
+    if (pixel.join_maps[index] == NO_SLOT) continue;
+    context->PSGetShaderResources(pixel.join_maps[index], 1, inputs->maps[index].ReleaseAndGetAddressOf());
+  }
+  return true;
+}
+
 #ifdef TWATTILA_HIT_MATERIALS
 
 namespace internal {
@@ -757,12 +852,18 @@ struct Runtime {
   std::array<float, 16> view_projection = {};  // the camera that the levels' constants were copied from
   uint32_t join = NO_JOIN;                     // the last join drawn, and its frame
   uint64_t join_frame = 0;
+  JoinInputs join_inputs;             // this frame's
   uint32_t global_blends = NO_LAYER;  // this frame's whole-map layer
   std::vector<Rock> rocks;            // this frame's
+
+  std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()> join_copies;  // the constants of `join_inputs`
+  ID3D11Device* join_device = nullptr;                                  // theirs; compared only
 
   std::array<uint32_t, static_cast<size_t>(Fault::COUNT)> faults = {};
 };
 static Runtime runtime;
+// Use's size is not 0, for OnDraw: without a callback behind it the game's draw is neither held back nor looked at.
+static std::atomic<bool> is_on = false;
 
 // runtime.mutex held, as in FreeBake.
 inline void NoteFault(Fault fault, const std::string& what) {
@@ -783,6 +884,13 @@ inline void FreeBake() {
                                       memory, constants, shader, blend, by_mesh, alone));
   }
   runtime.faults = {};
+}
+
+// What was taken of the game's join, runtime.mutex held.
+inline void FreeJoin() {
+  runtime.join_inputs = {};
+  runtime.join_copies = {};
+  runtime.join_device = nullptr;
 }
 
 inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count,
@@ -810,6 +918,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   ++runtime.frame;
   runtime.rocks.clear();
   runtime.global_blends = NO_LAYER;
+  runtime.join_inputs = {};  // the game's textures are its own again
   if (runtime.bake.size != 0 && runtime.frame >= runtime.begun_frame + RETAIN_FRAMES) {
     FreeBake();
   }
@@ -824,6 +933,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (runtime.device == native) {
     FreeBake();
   }
+  if (runtime.join_device == native) {
+    FreeJoin();
+  }
+  // Another device may have the memory.
+  runtime.refused = false;
 }
 
 }  // namespace internal
@@ -883,6 +997,19 @@ void AfterDraw(Context& command, const void*) {
     auto& bake = runtime.bake;
     const std::unique_lock lock(runtime.mutex);
     if (runtime.size == 0) return;
+    const auto read_join_inputs = [&]() {
+      if (!pixel) {
+        internal::NoteFault(Fault::SHADER, std::format("the shader {:08X} of the terrain's join was not seen when it was made: left out.", pixel_hash));
+        return false;
+      }
+      if (runtime.join_device != device.Get()) {
+        internal::FreeJoin();
+        runtime.join_device = device.Get();
+      }
+      if (ReadJoinInputs(device.Get(), context, *pixel, &runtime.join_copies, &runtime.join_inputs)) return true;
+      internal::NoteFault(Fault::CONSTANTS, "a copy of the join's constants could not be made: no terrain material in that frame.");
+      return false;
+    };
     switch (shader->pass) {
       case Pass::DEPTH:
       case Pass::LAYER: {
@@ -915,11 +1042,15 @@ void AfterDraw(Context& command, const void*) {
           if (runtime.shared) {
             dlaa_bridge::BeforeSharedWrites(context);
           }
+          const uint32_t slices_before = bake.slices;
           if (!BeginFrame(context, main_camera.position, main_camera.view_projection, &bake)) {
             runtime.refused = true;
-            internal::NoteFault(Fault::MEMORY, std::format("no graphics memory for the depths of {} texels: off until the setting changes.", runtime.size));
+            internal::NoteFault(Fault::MEMORY, std::format("no graphics memory for the changed levels of {} texels: off until the setting changes.", runtime.size));
             internal::FreeBake();
             return;
+          }
+          if (bake.slices != slices_before) {
+            ++runtime.generation;
           }
           runtime.begun_frame = runtime.frame;
         } else if (main_camera.view_projection != runtime.view_projection) {
@@ -946,6 +1077,7 @@ void AfterDraw(Context& command, const void*) {
       }
       case Pass::GLOBAL_LAYER:
       case Pass::ROCK: {
+        if (shader->pass == Pass::GLOBAL_LAYER && !read_join_inputs()) return;
         const uint32_t blends = ReadBlends(context);
         if ((blends & BLENDS_UNKNOWN) != 0) {
           internal::NoteFault(Fault::BLEND, std::format("{:08X}'s blend state is none that we know ({:06o}): its own colour and normal replace the ground's.", pixel_hash, blends));
@@ -967,6 +1099,8 @@ void AfterDraw(Context& command, const void*) {
         return;
       }
       case Pass::JOIN:
+        // After the whole-map layer: what both bind is the join's.
+        if (!read_join_inputs()) return;
         runtime.join = shader->join;
         runtime.join_frame = runtime.frame;
         return;
@@ -976,17 +1110,19 @@ void AfterDraw(Context& command, const void*) {
 
 // On SHADERS, as the add-on registers it (addon.cpp).
 constexpr auto OnDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!internal::is_on.load(std::memory_order_relaxed)) return {};
   return {.post_callback = &AfterDraw<Context>, .post_data = &internal::runtime};
 };
 
 // What a frame's hits read. The textures are only for the helper to open where `generation` is a new one: kept, they would hold
 // the levels' memory.
 struct FrameOutput {
-  std::array<ComPtr<ID3D11Texture2D>, SUMS> sums;
+  std::array<ComPtr<ID3D11Texture2D>, SUMS> sums;  // arrays of 1 to LEVELS slices, one a level
   uint32_t generation = 0;
   uint32_t size = 0;
-  std::array<Level, LEVELS> levels;  // half width 0: nothing baked, every hit takes the join's form for a place without layers
+  std::array<Level, LEVELS> levels;  // half width 0: not there; the first: nothing baked, every hit takes the join's form for a place without layers
   uint32_t join = NO_JOIN;
+  JoinInputs inputs;  // of the join, and of the whole-map layer where `global_blends` is one
   uint32_t global_blends = NO_LAYER;
   std::vector<uint32_t> rock_blends;  // of each of `captured_rocks`
 };
@@ -1000,8 +1136,9 @@ inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_roc
   runtime.handed_over_frame = runtime.frame;
   const std::vector<Rock> rocks = std::exchange(runtime.rocks, {});
   const uint32_t global_blends = std::exchange(runtime.global_blends, NO_LAYER);
+  JoinInputs inputs = std::exchange(runtime.join_inputs, {});
   if (runtime.size == 0 || runtime.join_frame != runtime.frame) return {};
-  FrameOutput output = {.join = runtime.join, .global_blends = global_blends};
+  FrameOutput output = {.join = runtime.join, .inputs = std::move(inputs), .global_blends = global_blends};
   if (runtime.bake.size != 0 && runtime.begun_frame == runtime.frame) {
     output.sums = runtime.bake.sums;
     output.generation = runtime.generation;
@@ -1028,8 +1165,12 @@ inline void Use(uint32_t size, bool shared) {
   runtime.size = size;
   runtime.shared = shared;
   runtime.refused = false;
+  internal::is_on.store(size != 0, std::memory_order_relaxed);
   if (runtime.bake.size != 0) {
     internal::FreeBake();
+  }
+  if (size == 0) {
+    internal::FreeJoin();
   }
 }
 

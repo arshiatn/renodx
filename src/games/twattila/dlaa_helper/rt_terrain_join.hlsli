@@ -17,7 +17,6 @@
 //   float2 Size(uint map);                              its largest mip's texels
 //   float4 SampleSum(uint sum, float3 place);           linear, clamped; z: the level
 //   float4 Level(uint level);                           rt_terrain_bake.hpp's Level
-//   float SumSize();                                    a level's texels a side
 
 // rt_terrain_bake.hpp's JOIN_*.
 #define TERRAIN_JOIN_FULL           0u  // 4EF8E3EA
@@ -89,24 +88,32 @@ float2 TerrainLevelPlace(float4 level, float2 place) {
   return 0.5f + (float2(0.5f, -0.5f * level.w) * (place - level.xy) / level.z);
 }
 
-// The sums at a world place, from the finest level that holds it with half a texel to its border; past the last, or where the frame has
-// no levels (half width 0): none.
-// [OURS] By the level's square: Remix takes the level by the distance from the middle (surface_interaction.slangh:710-724), which
-// leaves a level's corners, drawn and paid for, to the next coarser one.
+// The sums at a world place, from the level that its distance from the camera falls into [REF: dxvk-remix surface_interaction.slangh:714-723];
+// past the last one's square, or where the frame has no levels (half width 0): none.
 TerrainSums ReadTerrainSums(TERRAIN_INPUTS inputs, float2 place) {
   TerrainSums sums = (TerrainSums)0;
-  float border = 0.5f / inputs.SumSize();
-  for (uint index = 0u; index < TERRAIN_LEVELS; ++index) {
-    float4 level = inputs.Level(index);
-    if (level.z <= 0.f) continue;
-    float2 uv = TerrainLevelPlace(level, place);
-    if (all(uv >= border) && all(uv <= 1.f - border)) {
-      sums.colour = inputs.SampleSum(0u, float3(uv, index));
-      sums.normal = inputs.SampleSum(1u, float3(uv, index));
-      sums.gloss = inputs.SampleSum(2u, float3(uv, index));
-      break;
-    }
+  float4 level = inputs.Level(0u);
+  if (level.z <= 0.f) return sums;
+#ifdef TERRAIN_TEST_LEVEL_BY_SQUARE
+  // [OURS] Only the test's arm: the finest level whose square holds the place.
+  uint index = 0u;
+  for (uint next = 1u; next < TERRAIN_LEVELS && any(abs(place - level.xy) > level.z) && inputs.Level(next).z > 0.f; ++next) {
+    index = next;
+    level = inputs.Level(next);
   }
+#else
+  float offset = length(place - level.xy) / level.z;
+  uint index = (offset > 1.f ? min((uint)ceil(log2(offset)), TERRAIN_LEVELS - 1u) : 0u);
+  while (index > 0u && inputs.Level(index).z <= 0.f) {
+    --index;  // to the last that the frame has
+  }
+  level = inputs.Level(index);
+#endif
+  float2 uv = TerrainLevelPlace(level, place);
+  if (any(uv < 0.f) || any(uv > 1.f)) return sums;
+  sums.colour = inputs.SampleSum(0u, float3(uv, index));
+  sums.normal = inputs.SampleSum(1u, float3(uv, index));
+  sums.gloss = inputs.SampleSum(2u, float3(uv, index));
   return sums;
 }
 

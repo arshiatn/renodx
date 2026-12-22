@@ -18,6 +18,8 @@
 //   16 bits of depth over 512 m, at three heights of the range: at most 1 ground pixel in 1000 whose colour error differs by over
 //        1 / 255 from the 32-bit depth's (written for the first trial of 12-22).
 //   the ground's heights as the bake finds them: within 1 m (its margin) of the drawn ground's lowest and highest place.
+//   the number of levels, the last one's half width and the textures' slices: exactly Remix's, for nine maps and an unknown one; the level
+//        that a place is read from: exactly Remix's by the distance, nothing outside the last one's square (written before their first run).
 // Every planted fault must fail the bar it names.
 //
 // tests.exe <repository> <vanilla .cso folder> <TDD .cso folder> <level size> <folder of the test's own .cso> <all | bars | debug>
@@ -933,6 +935,15 @@ static Snapshot TakeSnapshot() {
   std::array<ID3D11UnorderedAccessView*, 8> writes = {};
   context->CSGetUnorderedAccessViews(0, 8, writes.data());
   for (auto* view : writes) keep(view);
+  // Slot 7 alone: a slot that a target may hold is not asked for.
+  ID3D11UnorderedAccessView* output = nullptr;
+  context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 7, 1, &output);
+  keep(output);
+  ID3D11Predicate* predicate = nullptr;
+  BOOL predicate_value = FALSE;
+  context->GetPredication(&predicate, &predicate_value);
+  keep(predicate);
+  snapshot.values.push_back(static_cast<uint64_t>(predicate_value));
   return snapshot;
 }
 
@@ -1199,13 +1210,17 @@ struct Result {
   double height_99 = 0.;
 };
 
+// What the add-on's part handed over of the join's, in the place of the scene's own (glue_tests.cpp).
+static const terrain::JoinInputs* handed_inputs = nullptr;
+
 // `join`: only its maps are bound, and the whole-map layer's where it is asked for.
 static void BindHits(const terrain::Bake& bake, uint32_t join, const ProbeConstants& constants) {
   if (!probe_buffer) probe_buffer = MakeBuffer(sizeof(ProbeConstants), D3D11_BIND_CONSTANT_BUFFER, nullptr);
   context->UpdateSubresource(probe_buffer.Get(), 0, nullptr, &constants, 0, 0);
   UINT slot = 0;
-  for (const char* name : {"camera_VS_PS", "weather_shared", "vs_height_map_cb", "ps_height_map_cb", "ps_texture_array_cb", "ps_mapping_array", "ps_global_blend_mapping_array"}) {
-    context->CSSetConstantBuffers(slot++, 1, buffers.at(name).GetAddressOf());
+  for (const auto name : terrain::JOIN_CONSTANTS) {
+    context->CSSetConstantBuffers(slot, 1, (handed_inputs != nullptr ? handed_inputs->constants[slot] : buffers.at(std::string(name))).GetAddressOf());
+    ++slot;
   }
   context->CSSetConstantBuffers(slot, 1, probe_buffer.GetAddressOf());
   std::vector<ID3D11ShaderResourceView*> resources;
@@ -1219,7 +1234,9 @@ static void BindHits(const terrain::Bake& bake, uint32_t join, const ProbeConsta
       });
     };
     const bool is_bound = reads(join) || (constants.global_blends != terrain::NO_LAYER && reads(0x78D5A2EC));
-    resources.push_back(is_bound ? views.at(name).Get() : no_number.Get());
+    ID3D11ShaderResourceView* map = (is_bound ? views.at(name).Get() : nullptr);
+    if (handed_inputs != nullptr) map = handed_inputs->maps[resources.size() - terrain::SUMS].Get();
+    resources.push_back(map != nullptr ? map : no_number.Get());
   }
   for (const auto& view : bake.depth_views) resources.push_back(view.Get());
   for (const auto& target : frame.gbuffer) resources.push_back(target.view.Get());
@@ -1303,6 +1320,7 @@ struct Empty {
   size_t with_weight = 0;
   size_t not_whole = 0;  // a part of the material that is no number, or a normal of another length than 1
   float darkest = 1.f;   // mean of the channels
+  std::vector<std::pair<Float4, float>> weights;  // every place and the layers' weight read there
 };
 
 // Places on the ground that no drawn box covers, a texel of the coarse levels away from its edge: behind the camera and past the
@@ -1343,6 +1361,7 @@ static Empty EmptyPlaces(const terrain::Bake& bake, const ProbeConstants& consta
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   CHECK_HR(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
   for (const auto& value : std::span(static_cast<const Float4*>(mapped.pData), places.size())) {
+    empty.weights.emplace_back(places[empty.weights.size()], value[1]);
     empty.worst = std::max(empty.worst, std::isfinite(value[0]) ? value[0] : 1.f);
     empty.with_weight += (value[1] != 0.f ? 1 : 0);
     empty.not_whole += (value[2] == 1.f ? 0 : 1);
@@ -1447,7 +1466,7 @@ int main(int count, char** arguments) {
   const auto size = static_cast<uint32_t>(std::atoi(arguments[4]));
   std::printf("Levels of %u\n", size);
 
-  // The same join with the faults of its first form (run.ps1's $Planted).
+  // The join in another form: with the faults of its first one (run.ps1's $Planted), or the test's arm.
   const auto planted = [&](const char* name) {
     const auto code = ReadFile(std::filesystem::path(arguments[5]) / name);
     ComPtr<ID3D11ComputeShader> shader;
@@ -1456,6 +1475,9 @@ int main(int count, char** arguments) {
   };
   const View view_a = MakeView({0.f, 14.f, -58.f}, 0.f, -22.f);
   const View view_b = MakeView({22.f, 14.f, -38.f}, -30.f, -22.f);
+  // The test's arm: a hit's level by its square.
+  ComPtr<ID3D11ComputeShader> square_probe = planted("join_probe_square.cso");
+  ComPtr<ID3D11ComputeShader> square_points = planted("join_probe_points_square.cso");
   std::printf("The bars: colour 0.02 / 0.06, normal 5 deg, gloss 0.05, third target 1 / 255, twins 1.5 x, height 0.05 m, empty places 2 / 255\n");
 
   // The interface's own cells: no draw needed.
@@ -1484,6 +1506,35 @@ int main(int count, char** arguments) {
       if (handle != nullptr) CloseHandle(handle);
     }
     Bar("the sums can be shared", made);
+  }
+  {
+    // Remix's numbers (rtx_terrain_baker.cpp:1078-1139), worked out by hand for a camera in a square map's middle.
+    struct Expected {
+      float half_map = 0.f;  // 0: not known
+      uint32_t levels = 0;
+      float last_half_width = 0.f;
+      uint32_t slices = 0;
+    };
+    constexpr auto CASES = std::to_array<Expected>({{0.f, 8, 1280.f, 8}, {5.f, 2, 20.f, 2}, {30.f, 3, 40.f, 4}, {70.f, 4, 80.f, 4}, {71.f, 5, 160.f, 6}, {310.f, 6, 320.f, 6},
+                                                    {630.f, 7, 640.f, 8}, {631.f, 8, 1280.f, 8}, {1270.f, 8, 1280.f, 8}, {2000.f, 8, 2010.f, 8}});
+    terrain::Bake little;
+    Require(terrain::CreateTargets(device.Get(), 64, false, heights_code, &little), "small levels");
+    constexpr std::array<float, 3> EYE = {100.f, 20.f, -300.f};
+    bool all = true;
+    for (const auto& expected : CASES) {
+      const float half = expected.half_map;
+      little.map.reset();
+      if (half != 0.f) little.map = {{{EYE[0] - half, EYE[0] + half}, {EYE[2] - half, EYE[2] + half}}};
+      Require(terrain::BeginFrame(context.Get(), EYE, view_a.view_projection, &little), "small levels");
+      const auto there = static_cast<uint32_t>(std::ranges::count_if(little.levels, [](const auto& level) { return level.half_width > 0.f; }));
+      D3D11_TEXTURE2D_DESC desc = {};
+      little.sums[0]->GetDesc(&desc);
+      const float last = little.levels[little.level_count - 1].half_width;
+      const bool same = little.level_count == expected.levels && there == expected.levels && last == expected.last_half_width && desc.ArraySize == expected.slices;
+      if (!same) std::printf("  a map of 2 x %.0f m: %u levels, the last %.0f m, %u slices\n", half, little.level_count, last, desc.ArraySize);
+      all = all && same;
+    }
+    Bar("as many levels as Remix, as wide, in as many slices", all);
   }
   const uint64_t before = UsedMemory();
   terrain::Bake bake;
@@ -1531,7 +1582,10 @@ int main(int count, char** arguments) {
   bake_and_draw(view_a, {}, 0.f, false);
   Bar("the depths span the ground's heights, the last level the search range",
       bake.heights && bake.ranges[0].top > bake.heights->high && bake.ranges[0].top - bake.ranges[0].height < bake.heights->low && bake.ranges[0].height < 20.f
-          && bake.ranges.back().height == 2.f * terrain::SEARCH_HEIGHT);
+          && bake.ranges[bake.level_count - 1].height == 2.f * terrain::SEARCH_HEIGHT);
+  // The ground reaches 138 m from the camera: 5 levels.
+  std::printf("  %u levels in %u slices: %.0f MiB measured\n", bake.level_count, bake.slices, static_cast<double>(UsedMemory() - before) / 1048576.);
+  Bar("no more levels than the map needs", bake.level_count == 5 && bake.slices == 6);
   {
     const Result result = Hits(bake, HitConstants(bake, 0x4EF8E3EA));
     std::printf("  redraws %u, steep faces left out %zu px\n", bake.draws, result.steep);
@@ -1680,10 +1734,47 @@ int main(int count, char** arguments) {
     say_empty(cell, empty);
     return result.all_ground.Passes() && result.rock.Passes() && empty.count > 0 && empty.worst <= 2.f / 255.f;
   };
+  {
+    // Which level a place is read from: each filled with its own number for a weight. The last one's square ends within the grid.
+    for (uint32_t level = 0; level < bake.level_count; ++level) {
+      const std::array<float, 4> number = {0.f, 0.f, 0.f, static_cast<float>(level + 1)};
+      context->ClearRenderTargetView(bake.targets[level][0].Get(), number.data());
+    }
+    ProbeConstants constants = HitConstants(bake, 0x4EF8E3EA);
+    constexpr uint32_t COUNT = 3;
+    std::fill(constants.levels.begin() + COUNT, constants.levels.end(), terrain::Level{});
+    const auto wrong = [&]() {
+      std::array<size_t, COUNT + 1> read = {};
+      size_t others = 0;
+      for (const auto& [place, weight] : EmptyPlaces(bake, constants, view_b).weights) {
+        const float x = std::abs(place[0] - constants.levels[0].centre_x);
+        const float z = std::abs(place[2] - constants.levels[0].centre_z);
+        const float distance = std::hypot(x, z) / terrain::FIRST_HALF_WIDTH;
+        const uint32_t level = (distance >= 1.f ? std::min(static_cast<uint32_t>(std::ceil(std::log2(distance))), COUNT - 1) : 0);
+        const uint32_t expected = (std::max(x, z) <= constants.levels[COUNT - 1].half_width ? level + 1 : 0);
+        ++read[expected];
+        others += (weight == static_cast<float>(expected) ? 0 : 1);
+      }
+      std::printf("  places by level %zu %zu %zu, outside %zu; read from another level %zu\n", read[1], read[2], read[3], read[0], others);
+      Require(std::ranges::all_of(read, [](size_t places) { return places != 0; }), "places in every level");
+      return others;
+    };
+    Bar("a place is read from Remix's level", wrong() == 0);
+    points_probe.Swap(square_points);
+    Control("the level by its square", wrong() != 0);
+    points_probe.Swap(square_points);
+  }
   bake_and_draw(view_a, {}, 0.f, false);
   const auto old_levels = bake.levels;
   bake_and_draw(view_b, {}, 0.f, false);
   Bar("(ii) turned 30 degrees, moved 30 m", second("(ii)", HitConstants(bake, 0x4EF8E3EA)));
+  const auto by_square = [&]() {
+    probe.Swap(square_probe);
+    points_probe.Swap(square_points);
+  };
+  by_square();
+  second("  the test's arm: level by its square", HitConstants(bake, 0x4EF8E3EA));
+  by_square();
   {
     // The far form against the game's own: its join with the far maps taking over before the camera, the hits with empty levels and the
     // true range. All of the material; the tiles alone (rocks and custom tiles keep their own).
@@ -1692,7 +1783,7 @@ int main(int count, char** arguments) {
     DrawGame(view_b, {});
     SetFarRange(45.f, 85.f);
     constexpr std::array<float, 4> ZERO = {};
-    for (const auto& level : bake.targets) {
+    for (const auto& level : std::span(bake.targets).first(bake.level_count)) {
       for (const auto& target : level) context->ClearRenderTargetView(target.Get(), ZERO.data());
     }
     ProbeConstants constants = HitConstants(bake, 0x4EF8E3EA);
@@ -1728,13 +1819,14 @@ int main(int count, char** arguments) {
   }
   if (mode != "bars") {
     // Arm T-W (measured only): levels that stay where they are in the world until the camera leaves their middle half; what
-    // stays is neither moved nor cleared, the draws add to it.
+    // stays is neither moved nor cleared, the draws add to it. Read by their squares: they have no middle in common.
+    by_square();
     SetWeather(0.f, false, false);
     DrawGame(view_a, {.bake = &bake});
     const auto anchored = bake.levels;
     Require(terrain::BeginFrame(context.Get(), view_b.eye, view_b.view_projection, &bake), "the depths' memory");
     uint32_t moved = 0;
-    for (uint32_t level = 0; level < terrain::LEVELS; ++level) {
+    for (uint32_t level = 0; level < bake.level_count; ++level) {
       const auto& old = anchored[level];
       if (std::max(std::abs(old.centre_x - view_b.eye[0]), std::abs(old.centre_z - view_b.eye[2])) <= old.half_width / 2.f) {
         bake.levels[level] = old;
@@ -1748,7 +1840,7 @@ int main(int count, char** arguments) {
     const auto anchored_again = bake.levels;
     bake.cleared = true;
     DrawGame(view_b, {.bake = &bake, .no_begin = true});
-    std::printf("  T-W: %u of %u levels anchored again\n", moved, terrain::LEVELS);
+    std::printf("  T-W: %u of %u levels anchored again\n", moved, bake.level_count);
     second("T-W (measured only)", HitConstants(bake, 0x4EF8E3EA));
     // Its fault: the hits read round the new anchors, the draws went round the old ones.
     DrawGame(view_a, {.bake = &bake});
@@ -1759,6 +1851,7 @@ int main(int count, char** arguments) {
     ProbeConstants constants = HitConstants(bake, 0x4EF8E3EA);
     constants.levels = anchored_again;
     Control("T-W not anchored again: (ii)", !second("  T-W not anchored again", constants));
+    by_square();
   }
 
   // The other planted faults.

@@ -97,7 +97,6 @@ struct Inputs {
     return level_sums[2].SampleLevel(clamped, place, 0.f);
   }
   float4 Level(uint level) { return probe_levels[level]; }
-  float SumSize() { return probe_sum_size; }
 };
 #define TERRAIN_INPUTS Inputs
 #include "../../src/games/twattila/dlaa_helper/rt_terrain_join.hlsli"

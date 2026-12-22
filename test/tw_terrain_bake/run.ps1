@@ -46,7 +46,9 @@ if ($Step -ne 'run') {
     @("if (is_empty) {`n        // [OURS] This form binds no map", "if (false) {`n        // [OURS] This form binds no map"))
   foreach ($shader in @('rt_terrain_heights.cso', "$game\rt_terrain_heights.cs_5_0.hlsl", @()), @('join_probe.cso', "$repairRoot\$probe", @()),
                       @('join_probe_points.cso', "$repairRoot\$probe", @('/DPOINTS=1')), @('join_probe_planted.cso', "$planted\$probe", @()),
-                      @('join_probe_points_planted.cso', "$planted\$probe", @('/DPOINTS=1'))) {
+                      @('join_probe_points_planted.cso', "$planted\$probe", @('/DPOINTS=1')),
+                      @('join_probe_square.cso', "$repairRoot\$probe", @('/DTERRAIN_TEST_LEVEL_BY_SQUARE=1')),
+                      @('join_probe_points_square.cso', "$repairRoot\$probe", @('/DPOINTS=1', '/DTERRAIN_TEST_LEVEL_BY_SQUARE=1'))) {
     $defines = $shader[2]
     & fxc.exe /nologo /T cs_5_0 /E main /O3 @defines /Fo $shader[0] $shader[1]
     if ($LASTEXITCODE -ne 0) { throw "$($shader[0]) did not compile" }
@@ -57,14 +59,17 @@ if ($Step -ne 'run') {
   & $clang @options "$PSScriptRoot\tests.cpp" /Fe:terrain_bake.exe /link /OPT:REF /OPT:ICF @libraries
   if ($LASTEXITCODE -ne 0) { throw 'The terrain bake test did not compile' }
   # The glue's faults: the hashes asked for under the lock, a shader's making waiting for that lock, the game's biased samplers left on,
-  # the levels kept past their device, the new size made in the frame that let the old one go.
+  # the levels kept past their device, the new size made in the frame that let the old one go, callbacks with the setting off, the redraws
+  # under the game's predicate. (The program itself keeps a view of the old levels.)
   Copy-Planted (Join-Path $game 'rt_terrain_bake.hpp') (Join-Path $planted 'rt_terrain_bake.hpp') @(
     @("    const auto hash_of = [&]", "    const std::unique_lock planted_lock(internal::runtime.mutex);`n    const auto hash_of = [&]"),
     @("    const std::unique_lock lock(runtime.mutex);`n    if (runtime.size == 0) return;", '    if (runtime.size == 0) return;'),
     @("    const std::unique_lock lock(shader_places.mutex);`n    (is_vertex", "    const std::unique_lock planted_lock(runtime.mutex);`n    const std::unique_lock lock(shader_places.mutex);`n    (is_vertex"),
     @('is_biased = slots->tracking;', 'is_biased = false;'),
     @('if (runtime.device == native) {', 'if (false) {'),
-    @('if (runtime.freed_frame == runtime.frame) return;', ''))
+    @('if (runtime.freed_frame == runtime.frame) return;', ''),
+    @('if (!internal::is_on.load(std::memory_order_relaxed)) return {};', ''),
+    @('const PredicateOff draws_always(context);', ''))
   $external = Join-Path $repairRoot 'external'
   $options += '/bigobj', '-Wno-deprecated-declarations', '/I', $repairRoot, '/I', $Include, '/I', $game, '/I', "$external\reshade"
   foreach ($library in 'frozen', 'Detours', 'gtl') { $options += '/I', "$external\$library\include" }
