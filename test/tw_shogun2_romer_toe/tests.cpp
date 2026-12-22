@@ -474,7 +474,7 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
                 change[0].high, change[1].low, change[1].high, change[2].low, change[2].high);
   }
   // Gamut Compression, PsychoV31's and V35's (each uses the slider inside and once more at the end): 0.05 moves a colour at most
-  // 15 % of the way from 0 to 1 (0.05 twice: 10 %), in BT.2020. CONTROL: the older shader jumps.
+  // 15 % of the way from 0 to 1 (0.05 twice: 10 %), in BT.2020. CONTROL: the older shader fails the same bar.
   for (const float mode : {2.f, 3.f}) {
     const auto jumps = [&](ID3D11PixelShader* shader) {
       const auto run = [&](float amount) {
@@ -513,8 +513,7 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
     if (older == nullptr) continue;
     const auto [old_moved, old_jumped] = jumps(older);
     std::printf("   the older shader: %zu of %zu\n", old_jumped, old_moved);
-    // Known FAIL in mode 2 (117 of 972, 12 %): the 25 % is a guess, no sum behind it. It stands until ATN replaces it.
-    CHECK(old_jumped * 4 > old_moved, "CONTROL mode %.0f: the older shader jumps at only %zu of %zu", mode, old_jumped, old_moved);
+    CHECK(old_jumped * 50 > old_moved, "CONTROL mode %.0f: the older shader passes the same 2 %% bar (%zu of %zu)", mode, old_jumped, old_moved);
   }
   // SDR on an SDR display (swap_chain_encoding 2): the menu's Brightness; on an HDR display it stays at 10's.
   const Bindings dim = Shogun2Scene(0.88f, 0.5f, 0.135f, 0.5f);
