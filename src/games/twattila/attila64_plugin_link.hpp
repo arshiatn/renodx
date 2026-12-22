@@ -92,6 +92,7 @@ enum class RestartSwitch : uint8_t {
   GAME_CODE_AVX2,
   SOLDIERS_AHEAD,
   PART_COPY,
+  POSE_MULTIPLY,
   LOS_LANES,
   FATIGUE_MEMO,
   SOLDIER_POOL,
@@ -186,6 +187,7 @@ inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
 inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
 inline constexpr auto SOLDIERS_AHEAD_KEY = Narrow(plugin::INI_SOLDIERS_AHEAD);
 inline constexpr auto PART_COPY_KEY = Narrow(plugin::INI_PART_COPY);
+inline constexpr auto POSE_MULTIPLY_KEY = Narrow(plugin::INI_POSE_MULTIPLY);
 inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
 inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
 inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
@@ -282,6 +284,8 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = SOLDIERS_AHEAD_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIERS_AHEAD_DEFAULT},
     {.restart_switch = RestartSwitch::PART_COPY,
      .name = PART_COPY_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PART_COPY_DEFAULT},
+    {.restart_switch = RestartSwitch::POSE_MULTIPLY,
+     .name = POSE_MULTIPLY_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::POSE_MULTIPLY_DEFAULT},
     {.restart_switch = RestartSwitch::LOS_LANES,
      .name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
     {.restart_switch = RestartSwitch::FATIGUE_MEMO,

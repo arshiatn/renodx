@@ -743,9 +743,10 @@ inline constexpr wchar_t INI_STEP_PIECES_CHECK[] = L"StepPiecesCheck";
 // with the rest of the row.
 inline constexpr wchar_t INI_MATHS_LRINT_ARM[] = L"MathsLrintArm";
 inline constexpr int MATHS_LRINT_ARM_DEFAULT = 1;
-// A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 leaves the game's own multiply of a
-// soldier's bones by the bind pose (pose_multiply.hpp); any other number, or no key, uses ours when the game code row is
-// in, Faster Game CPU Code is on and AVX2 Game Code is usable. The same results either way.
+// Faster Soldier Bones of the game code row, a whole number: 0 leaves the game's own multiply of a soldier's bones by the
+// bind pose (pose_multiply.hpp); any other number, or no key, uses ours when the game code row is in, Faster Game CPU
+// Code is on and AVX2 Game Code is usable. The same results either way. Read once at init from [Attila64Plugin.Values]
+// (the add-on's row) and from [Attila64Plugin] (the ini alone, for tests): 0 in either one is off.
 inline constexpr wchar_t INI_POSE_MULTIPLY[] = L"PoseMultiply";
 inline constexpr int POSE_MULTIPLY_DEFAULT = 1;
 

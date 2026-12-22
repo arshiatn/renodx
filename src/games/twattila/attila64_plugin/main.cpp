@@ -1926,7 +1926,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // game's own function runs.
   if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
     const char* off = nullptr;
-    if (ini_int(INI_POSE_MULTIPLY, POSE_MULTIPLY_DEFAULT) == 0) {
+    if (ini_int(INI_POSE_MULTIPLY, POSE_MULTIPLY_DEFAULT) == 0
+        || values_int(INI_POSE_MULTIPLY, POSE_MULTIPLY_DEFAULT) == 0) {
       off = "PoseMultiply 0";
     } else if (!game_code_wanted) {
       off = "FasterGameCpuCode 0";

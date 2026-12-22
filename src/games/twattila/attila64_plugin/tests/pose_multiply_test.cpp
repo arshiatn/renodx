@@ -387,15 +387,18 @@ int wmain(int argc, wchar_t** argv) {
     std::array<uint32_t, 2> changed_late = {};  // the same between init and the game's start
     const char* init_line = nullptr;
     const char* start_line = nullptr;  // nullptr: none
+    const wchar_t* pose_section = INI_SECTION;
     bool call_refused = false;         // the loader refuses our call's bytes at init
     bool put_back_refused = false;     // the loader refuses the call's own bytes at the game's start
     uint32_t mxcsr = _MM_MASK_MASK;    // this thread's at init
   };
   constexpr const char* IN_LINE = "pose multiply: in (call";
-  const std::array<DllCase, 14> cases = {{
+  const std::array<DllCase, 15> cases = {{
       {.folder = L"default", .init_line = IN_LINE, .start_line = "pose multiply: in, game code unchanged"},
       {.folder = L"key_1", .pose = L"1", .init_line = IN_LINE, .start_line = "pose multiply: in, game code unchanged"},
       {.folder = L"key_0", .pose = L"0", .init_line = "pose multiply: off (PoseMultiply 0)"},
+      {.folder = L"row_0", .pose = L"0", .init_line = "pose multiply: off (PoseMultiply 0)",
+       .pose_section = INI_VALUES_SECTION},
       {.folder = L"avx2_0", .avx2 = L"0", .init_line = "pose multiply: off (GameCodeAvx2 0)"},
       {.folder = L"game_code_0", .game_code = L"0", .init_line = "pose multiply: off (FasterGameCpuCode 0)"},
       {.folder = L"function_byte", .changed = pose_multiply::FUNCTION + 0x100, .init_line = "pose multiply: game code differs"},
@@ -438,7 +441,7 @@ int wmain(int argc, wchar_t** argv) {
       if (row == ROW_GAME_CODE) continue;
       WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
     }
-    WritePrivateProfileStringW(INI_SECTION, INI_POSE_MULTIPLY, dll_case.pose, ini_path.c_str());
+    WritePrivateProfileStringW(dll_case.pose_section, INI_POSE_MULTIPLY, dll_case.pose, ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, dll_case.avx2, ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, dll_case.game_code, ini_path.c_str());
     if (dll_case.changed != 0) *at(dll_case.changed) ^= 1;

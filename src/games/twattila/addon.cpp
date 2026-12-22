@@ -1663,6 +1663,8 @@ constexpr float SOLDIERS_AHEAD_DEFAULT = (twattila::attila64_plugin::SOLDIERS_AH
 float soldiers_ahead_row = SOLDIERS_AHEAD_DEFAULT;
 constexpr float PART_COPY_DEFAULT = (twattila::attila64_plugin::PART_COPY_DEFAULT != 0 ? 1.f : 0.f);
 float part_copy_row = PART_COPY_DEFAULT;
+constexpr float FASTER_SOLDIER_BONES_DEFAULT = (twattila::attila64_plugin::POSE_MULTIPLY_DEFAULT != 0 ? 1.f : 0.f);
+float soldier_bones_row = FASTER_SOLDIER_BONES_DEFAULT;
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_FATIGUE_LOOKUPS_DEFAULT = (twattila::attila64_plugin::FATIGUE_MEMO_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_SOLDIER_POOL_DEFAULT = (twattila::attila64_plugin::SOLDIER_POOL_DEFAULT != 0 ? 1.f : 0.f);
@@ -2450,6 +2452,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    soldiers_ahead_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PART_COPY,
                                                    part_copy_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::POSE_MULTIPLY,
+                                                   soldier_bones_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
                                                    los_lanes_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
@@ -4128,6 +4132,20 @@ void ConfigureAddon() {
                    "+ Fewer memory writes for every soldier part, same picture. - Not measured in the game yet.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PART_COPY,
+        .is_enabled = [avx2_usable = avx2_row.enabled, game_code_on] {
+          return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;
+        },
+        .isa_row = avx2_row,
+    });
+    add_switch_row({
+        .key = "PoseMultiply",
+        .binding = &soldier_bones_row,
+        .default_value = FASTER_SOLDIER_BONES_DEFAULT,
+        .label = "Faster Soldier Bones (restart)",
+        .tooltip = "Places soldiers' bones with AVX2 code. Needs Faster Game CPU Code and AVX2 Game Code.\n"
+                   "+ A little less CPU work for every soldier, same picture. - Not measured in the game yet.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::POSE_MULTIPLY,
         .is_enabled = [avx2_usable = avx2_row.enabled, game_code_on] {
           return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;
         },
