@@ -22,7 +22,7 @@
 //   diffuse albedo, water's specular albedo, nearly smooth (its own gloss there is no roughness; Softer Water
 //   Reflections: at least g_water_roughness). Its specular albedo by g_water_guide (anti_aliasing.hpp Settings::water_guide),
 //   F0 as every other surface's, reflectance x specular colour (src: the game's water PS: 0.15 in the five river and plane
-//   ones, as 0x2E9F5935, 0.02 in the ten sea and lake ones, as 0x2BD86A89; TW_RR_MIRRORS_AT_ZERO's games: 0.02):
+//   ones, as 0x2E9F5935, 0.02 in the ten sea and lake ones, as 0x2BD86A89) under TW_RR_LATE; else 0.02):
 //   0 NVIDIA's: F0 pre-integrated at water's roughness and this view as every other surface's (RRG 3.4.2 and its Appendix
 //   "Specular Albedo Calculation": EnvBRDFApprox2). It takes the float roughness, as every other surface's does; the
 //   roughness guide stores it in 8 bits. d_water_1210 4.11 item 4's check: equal bytes at the roughness settings, but one
@@ -170,10 +170,10 @@ void main(uint3 id : SV_DispatchThreadID)
   const float water_roughness = max(0.0300061f, g_water_roughness);
   float3 water_specular = (float3)WATER_CONSTANT;
   if (water && g_water_guide != WATER_GUIDE_CONSTANT) {
-#ifdef TW_RR_MIRRORS_AT_ZERO
-    water_specular = RrSpecularAlbedo((float3)WATER_F0, water_roughness, n_dot_v);
-#else
+#ifdef TW_RR_LATE
     water_specular = RrSpecularAlbedo(colour.a * material.rgb, water_roughness, n_dot_v);
+#else
+    water_specular = RrSpecularAlbedo((float3)WATER_F0, water_roughness, n_dot_v);
 #endif
   }
   if (water && g_water_guide == WATER_GUIDE_FADED) {
