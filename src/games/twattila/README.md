@@ -32,8 +32,10 @@
 - Changed: **Torch and Fire Shadows** without ray tracing, at 100% render scale: the skipping of torches too far away to
   matter now works in those night battles too. It switched itself off there before.
 - New (64-bit, off by default): **Path-Traced Torch Light (Experimental)**, NVIDIA's RTXDI: where many torches and fires
-  overlap, a few sampled rays light a pixel instead of one ray to each fire. Needs Ray Reconstruction and Torch and Fire
-  Shadows. In a frame where it can't run, the game lights its torches as before.
+  overlap, a few rays picked among all of them light a pixel. Set Torch and Fire Shadow Lights to 128 for it: at 32 it
+  hardly changes the picture. Torch light then has no ambient occlusion, as in NVIDIA's form, so corners near torches are
+  lighter. Needs Ray Reconstruction and Torch and Fire Shadows. In a frame where it can't run, the game lights its torches
+  as before. **Importance-Sampled Torch Shadows** and **Steady Torch Shadows** are greyed out while it is on.
 - Fixed: where two torch lights stand at one place, each now has its own ray-traced shadow. Before, both took the same
   one, so a few spots only the wider light reaches had no shadow.
 
