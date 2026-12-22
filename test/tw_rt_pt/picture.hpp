@@ -159,6 +159,9 @@ class Picture {
   // This frame's lamps in the order opposite to the last frame's, and b4's map from one list to the other.
   bool lamps_turned = false;
   bool lamps_mapped = true;
+  // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
+  std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
+  std::map<std::string, Bound> added;
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -199,6 +202,19 @@ class Picture {
     return Fill();
   }
 
+  // A floor with a soft shadow edge along x, near z 2 to 3.5: its light comes from a panel in the sun (z 0, 1.5 to 3.5 m up,
+  // long along x), and the box is a slab between them, 0.9 m up, whose edge lies at z 1.5. Or, `overhead`, the box is a board
+  // 1.5 m wide at 4.5 m, whose shadow falls on the panel alone.
+  bool CreateSoftEdge(bool overhead) {
+    Quad({-60.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {120.f, 0.f, 0.f});
+    Quad({-20.f, 1.5f, 0.f}, {0.f, 2.f, 0.f}, {40.f, 0.f, 0.f});
+    box_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    const float half = overhead ? 0.75f : 20.f;
+    Quad({-half, overhead ? 4.5f : 0.9f, overhead ? 0.5f : 0.1f}, {0.f, 0.f, 1.4f}, {2.f * half, 0.f, 0.f});
+    sheet_triangle_ = holed_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    return Fill();
+  }
+
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
     defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
@@ -235,6 +251,9 @@ class Picture {
     lights.light_count = 3;
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
     lights.light_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
+    for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
+      for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
+    }
     lights.light_previous.fill(255);
     lights.light_previous[0] = 0;
     lights.light_previous[1] = 1;
@@ -249,7 +268,7 @@ class Picture {
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
     const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
-    const std::map<std::string, Bound> bound = {
+    std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
         {"positions", texture(positions_)},
         {"picture_positions", texture(positions_)},
@@ -281,6 +300,7 @@ class Picture {
         {"pt_previous_base_colour", texture(previous_[1])},
         {"pt_previous_specular_rough", texture(previous_[2])},
         {"picture_rows", {.resource = rows_.Get(), .elements = PICTURE_PIXELS * 6, .stride = 16}}};
+    for (const auto& [name, view] : added) bound[name] = view;
     UINT group_x = 1;
     UINT group_y = 1;
     UINT group_z = 1;
