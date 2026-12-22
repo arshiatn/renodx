@@ -19,6 +19,8 @@ namespace twattila::dlaa_bridge {
 // not share R32G32_FLOAT. An older helper would view it as RG16F (NRD, ray tracing) or refuse it (DLSS), so it refuses
 // this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
+// VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
+// bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
 constexpr uint32_t VERSION = 39;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -74,13 +76,14 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // - DI pixels get no Screen-Space Shadows contact shadow (sss_bend clears mask bits; theirs is 0 already): a seam can
 //   show between DI and exact pixels (a 4d look line).
 constexpr uint32_t RT_DI_LIGHTS = 1;
-// The unified path tracing mode (unified_pt.md section 7 "Signalling", A9.2, A10.1; flag values, no bytes, no VERSION bump:
-// the mode's one bump is U6p's; helpers before U1 ignore them; no addon sends them yet). Each request's word carries its own
+// The unified path tracing mode (unified_pt.md section 7 "Signalling", A9.2, A10.1; flag values, no bytes; helpers before U1
+// ignore them; add-ons send them from RT_UNIFIED_PATHS on: ReSTIR PT, R-2411). Each request's word carries its own
 // stream's mode bit (below: RT_RESTIR_UNIFIED, RT_REFLECTION_UNIFIED). The helper runs the mode only where the selected
 // route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
 // - RT_DI_UNIFIED: the mode, this frame (the trace request).
-// - RT_DI_RESET: a camera cut, a load's end or a replay jump this frame (A10.1's first row; the upscale request's `reset` is
-//   the last upscale's when a trace request is read, so the trace request carries its own). [DLSS Programming Guide 3.13
+// - RT_DI_RESET: the camera cut (or a replay jumped) this frame, with RT_DI_LIGHTS or RT_DI_UNIFIED (A10.1's first row; the
+//   upscale request's `reset` is the last upscale's when a trace request is read, so the trace request carries its own; a
+//   load is the helper's own gap event). [DLSS Programming Guide 3.13
 //   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
 //   transition only; wrong resets show as temporal flicker.] A row the helper cannot tell from the frame's content (Torch
 //   and Fire Light in the Light Bounce on or off) is the addon's to signal, as this one.
@@ -108,12 +111,15 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 //   frame whose DI request never comes keeps the last one's value until then; a trace request that ends before it decides
 //   (no visibility, a failed record) keeps it too. Read at a steady answer, the value is the previous DI request's (the
 //   answer comes before the helper runs the request).
-// - RT_DI_OK_UNIFIED: the trace request ran the unified mode (its route's pipelines ready).
+// - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
+// - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
+//   request without RT_DI_UNIFIED clears it too).
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
 // Ray Regeneration, 32 the DI pair demodulated, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
+constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
 // Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
@@ -131,6 +137,14 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
 // not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
+// With RT_RESTIR_UNIFIED, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset (0 Medium, 1 Fast,
+// 2 Ultra [NV: RTXDI FullSample UserInterface.cpp:364-426, the default UserInterface.h:215]) and how far its rays reach (0 no
+// limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). [OURS: the numbers and the three shorter reaches]
+constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
+constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
+// The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
+// asks for none of the unified mode: its helper would run the older unified GI.
+constexpr bool RT_UNIFIED_PATHS = false;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
