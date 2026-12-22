@@ -12,7 +12,8 @@
 //    A moved camera: the votes follow the picture. rt_neeat_inputs.hlsl's depth and motion against the processor's.
 // 4. The mean of many frames against the sum over all torches with their shadows, for the picture and for each 8 x 8 tile:
 //    29 to 9,576 torches, the list shuffled every frame; near the screen and far from it; every pair of NEEAT_PICKS. The
-//    firefly filter is off here, it takes light away; a row a preset says how much. The noise at one frame of picks a trace.
+//    firefly filter is off here, it takes light away; a row a preset says how much, at three middle greys. The noise at one
+//    frame of picks a trace.
 // 5. rt_neeat_first.hlsl over a ray traced scene with a wall, torches without a size, of 0.25 m (the game's default) and 1 m:
 //    each colour's mean, and each tile's light, against every listed torch's own rays. LightPoint.
 // Faults (each must fail the part named) in the bridge, the shaders, the host's steps, constants and maps.
@@ -30,6 +31,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -768,7 +770,11 @@ TileError TileErrors(const std::vector<double>& blocks, const std::vector<double
     double variance = 0.;
     for (const double block : sums[tile]) variance += (block - mean) * (block - mean) / (BLOCKS - 1);
     if (!(variance > 0.)) {
-      if (mean == 0.) error.never_found += wanted[tile] / all;
+      if (mean == 0.) {
+        error.never_found += wanted[tile] / all;
+      } else if (std::abs(mean - wanted[tile]) > 1e-3 * wanted[tile]) {
+        error.worst = std::numeric_limits<double>::infinity();  // the same wrong light in every block: no noise excuses it
+      }
       continue;
     }
     ++error.tiles;
@@ -788,6 +794,7 @@ struct Mean {
   double error;  // three standard errors of it
   double noise;  // a pixel's variance over the frames, over the truth's mean squared
   TileError tiles;
+  double automatic_grey;  // the middle grey of RTXPT's automatic exposure, over the truth's mean light
   bool Off() const { return std::abs(ratio - 1.) > error; }
   bool Moved() const { return tiles.Wrong(); }
 };
@@ -796,7 +803,8 @@ struct Run {
   uint32_t frames_a_trace = 16;  // frames of picks over one trace's lists
   bool near_screen = true;
   bool maps_by_index = false;
-  bool firefly = false;  // the filter, the picture's mean light as the middle grey (its automatic exposure)
+  bool firefly = false;  // the filter
+  double grey = 1.;      // its middle grey over the picture's mean light
   uint32_t dlss_mode = BALANCED;
   bool dark_tiles_black = false;  // a fault put into the numbers: no light in the tiles under 1 % of the mean tile's
 };
@@ -818,7 +826,7 @@ Mean Converge(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buffer
   const std::vector<double> truths(truth_pixels.begin(), truth_pixels.end());
   double truth = 0.;
   for (const double light : truths) truth += light;
-  lists->middle_grey = static_cast<float>(truth / PIXELS);
+  lists->middle_grey = static_cast<float>(run.grey * truth / PIXELS);
   lists->dlss_mode = run.dlss_mode;
   const NeeatSettings settings = run.firefly ? NeeatSettings{} : NO_FILTER;
   buffers->Clear(gpu);
@@ -863,7 +871,11 @@ Mean Converge(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buffer
   for (const double block : ratios) ratio += block / BLOCKS;
   double variance = 0.;
   for (const double block : ratios) variance += (block - ratio) * (block - ratio) / (BLOCKS - 1);
-  return {.ratio = ratio, .error = 3. * std::sqrt(variance / BLOCKS), .noise = noise / std::pow(truth / PIXELS, 2.), .tiles = TileErrors(blocks, truths, WIDTH)};
+  // [NV: 0.18 / the exposure, 0.042 / the mean of the light's logarithm: ToneMapping_cb.h:15, ToneMappingPasses.cpp:430 and :459,
+  // luminance_ps.hlsl:28]
+  double logarithms = 0.;
+  for (const double light : truths) logarithms += std::log2(std::max(1e-4, light)) / PIXELS;
+  return {.ratio = ratio, .error = 3. * std::sqrt(variance / BLOCKS), .noise = noise / std::pow(truth / PIXELS, 2.), .tiles = TileErrors(blocks, truths, WIDTH), .automatic_grey = 0.18 / 0.042 * std::exp2(logarithms) / (truth / PIXELS)};
 }
 std::string Say(const Mean& mean) {
   return std::format("mean {:.4f} +- {:.4f} of the truth, noise {:.2f}, {} tiles' error {:.2f} (1: noise alone; worst {:.1f} at light {:.1e}; never found {:.1e})", mean.ratio, mean.error, mean.noise, mean.tiles.tiles, mean.tiles.mean, mean.tiles.worst, mean.tiles.worst_light, mean.tiles.never_found);
@@ -902,16 +914,26 @@ void PartMean(gpu::Device* gpu, const Paths& paths, Lists* lists, std::map<uint3
   const Mean by_power = Converge(gpu, lists, &silent, buffers, town, one);
   Report(by_index.noise > 2. * voted.noise && by_power.noise > 2. * voted.noise,
          std::format("4 noise at one frame of picks a trace, 1000 torches, 5 looked at, 1 ray: {:.0f} with the votes, {:.0f} without ({:.1f} times), {:.0f} with the votes for the wrong torch (their means {:.3f}, {:.3f}, {:.3f} are not judged here)", voted.noise, by_power.noise, by_power.noise / voted.noise, by_index.noise, voted.ratio, by_power.ratio, by_index.ratio));
-  // What RTXPT's firefly filter takes away at each preset, one frame of picks a trace: no bar but that it never adds light.
+  // What RTXPT's firefly filter takes away at each preset, one frame of picks a trace, with a middle grey of ten times the
+  // picture's mean light, of that light, and of RTXPT's automatic exposure. No bar but that it never adds light and takes
+  // more the lower the grey is.
   std::map<uint32_t, Mean> open;
   for (uint32_t mode = 0; mode < 5; ++mode) {  // the sixth is Quality's again
     const NeeatPickCounts& preset = NEEAT_PICKS[mode];
     const uint32_t picks = preset.candidates * 10 + preset.rays;
     if (!open.contains(picks)) open.emplace(picks, Converge(gpu, lists, &probes->at(picks), buffers, town, {.traces = 8192, .frames_a_trace = 1}));
     const Mean& whole = open.at(picks);
-    const Mean filtered = Converge(gpu, lists, &probes->at(picks), buffers, town, {.traces = 8192, .frames_a_trace = 1, .firefly = true, .dlss_mode = mode});
-    Report(filtered.ratio <= whole.ratio && filtered.noise < whole.noise,
-           std::format("4 the firefly filter of DLSS mode {} ({}), 1000 torches, {} looked at, {} ray(s), one frame of picks a trace: it takes {:.2f} % of the light away; noise {:.2f}, without it {:.2f}", mode, preset.firefly_filter, preset.candidates, preset.rays, 100. * (1. - filtered.ratio / whole.ratio), filtered.noise, whole.noise));
+    std::string losses;
+    double last_ratio = whole.ratio;
+    bool right = true;
+    for (const double grey : {10., 1., whole.automatic_grey}) {
+      const Mean filtered = Converge(gpu, lists, &probes->at(picks), buffers, town, {.traces = 8192, .frames_a_trace = 1, .firefly = true, .grey = grey, .dlss_mode = mode});
+      right = right && filtered.ratio <= last_ratio && filtered.noise < whole.noise;
+      last_ratio = filtered.ratio;
+      losses += std::format("{:.2f} % at {:.3f} (noise {:.2f}), ", 100. * (1. - filtered.ratio / whole.ratio), grey, filtered.noise);
+    }
+    Report(right && whole.automatic_grey < 1.,
+           std::format("4 the firefly filter of DLSS mode {} ({}), 1000 torches, {} looked at, {} ray(s), one frame of picks a trace: of the light it takes, by the middle grey over the picture's mean light (the last: RTXPT's automatic exposure), {}noise without it {:.2f}", mode, preset.firefly_filter, preset.candidates, preset.rays, losses, whole.noise));
   }
 }
 
@@ -942,6 +964,8 @@ void PartFaults(gpu::Device* gpu, const Paths& paths, Lists* lists, ProbeBuffers
     const Mean lost = Converge(gpu, lists, &faint_lost, buffers, TownOf(29, 80.f), {.traces = 512});
     Report(!lost.Off() && lost.Moved(), "4 fault torches under 0.1 a pixel are never picked, right on average, 29 torches: " + Say(lost));
     Probe healthy(gpu, paths, ForwardSlashes(paths.Helper("rt_neeat.hlsli")), {5, 1});
+    const std::vector<double> even(64, 1.);
+    Report(TileErrors(std::vector<double>(64 * BLOCKS, 1.1), even, 8).Wrong() && !TileErrors(std::vector<double>(64 * BLOCKS, 1.), even, 8).Wrong(), "4 fault a tile with the same light, a tenth too much, in every block: caught");
     const Mean black = Converge(gpu, lists, &healthy, buffers, TownOf(29, 80.f), {.traces = 256, .dark_tiles_black = true});
     Report(!black.Off() && black.Moved(), "4 fault no light at all in the dark tiles, right on average, 29 torches: " + Say(black));
     Probe shifted(gpu, paths, ForwardSlashes(paths.Helper("rt_neeat.hlsli")), {5, 1}, {"-D", "PROBE_SHIFT=8u"});
