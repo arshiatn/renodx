@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <type_traits>
 
@@ -68,6 +69,11 @@
 //
 // Waiting: a helper that loses its core inside a piece makes main wait until it runs again. Main cannot do that piece
 // itself (a late helper would write over a later call's place), so the thread needs a core: PackRowsWaitArm.
+//
+// Check mode (PackRows 2): each call runs ours without the upload, keeps what it wrote, puts the memory back in reverse
+// order, runs the game's whole function and compares every byte. The game goes on with its own result, so the check
+// cannot change the picture; the first difference is logged and ends the row. The record list keeps the buffer it grew
+// into (the game's push has freed the old one): only its count goes back to 0.
 namespace twattila::attila64_plugin::pack_rows {
 
 using battle_step::At;
@@ -152,7 +158,7 @@ inline constexpr uint32_t LOOP_TOP = 0x3416de0;
 inline constexpr std::array<uint8_t, 7> LOOP_TOP_BYTES = {0x89, 0xc0, 0x48, 0x8b, 0x4c, 0x24, 0x58};
 inline constexpr uint32_t LOOP_TOP_SECOND = 2;
 
-// Why a call was the game's own.
+// Why a call was the game's own; the check mode's line names them.
 enum Reason : uint32_t {
   REASON_NONE,
   REASON_THREAD,
@@ -168,6 +174,10 @@ enum Reason : uint32_t {
   REASON_BAD_PART,
   REASON_COUNT
 };
+
+inline constexpr std::array<const char*, REASON_COUNT> REASON_WORDS = {
+    "", "another thread", "inside a call", "forced", "at the end", "few parts", "end past the list", "texture", "records",
+    "no rows", "too big to check", "no animation"};
 
 struct Record {
   uint32_t row = 0;
@@ -234,7 +244,7 @@ struct KeepKey {
 // The test seam's places (State::pause), each with the block it is at; ENTER with the helper's index.
 enum PausePoint : uint32_t { PAUSE_GATHER, PAUSE_PLACE, PAUSE_WRITE, PAUSE_ENTER };
 
-// Main's, but for what a helper reads: `helper_count`, the prefetch distances and `pause`, written while none is inside.
+// Main's, but for what a helper reads: `helper_count` and `pause`, written while none is inside.
 struct State {
   std::atomic<DWORD> main_tid = 0;  // the game's main thread, once the row runs; 0: every call is the game's
   std::atomic<bool> start_pending = false;  // the code check held at init and no game start has taken it yet
@@ -248,10 +258,13 @@ struct State {
   uint32_t min_parts = MIN_PARTS;
   uint32_t list_ahead = 64;  // main's prefetches in the ring and of the animations: the 32-bit form's
   uint32_t animation_ahead = 32;
+  const LoaderApi* loader = nullptr;
+  int64_t frequency = 0;   // QPC ticks a second
   int64_t lend_after = 0;  // QPC ticks
   int64_t yield_after = 0;
   int64_t long_join = 0;
   std::array<bool, node_clears::POOL_THREADS_CAP> lent = {};
+  bool nested = false;  // a call came inside this one
   KeepKey key;
   // The tests' seam, nullptr in the DLL.
   void (*pause)(PausePoint point, uint32_t block) = nullptr;
@@ -272,8 +285,37 @@ struct Times {
 };
 static Times times;
 
+// The check mode's memory, made at the row's start; a longer call runs unchecked as the game's own.
+inline constexpr uint32_t CHECK_PARTS = 1u << 20;
+struct PartWords {
+  uint32_t texture = 0;
+  uint32_t place = 0;
+  [[nodiscard]] bool operator==(const PartWords&) const = default;
+};
+using AnimationWords = std::array<uint32_t, 3>;  // generation, texture, place
+static_assert(ANIMATION_TEXTURE == ANIMATION_GENERATION + 4 && ANIMATION_PLACE == ANIMATION_GENERATION + 8);
+struct Placement {
+  uint8_t* animation = nullptr;
+  AnimationWords before = {};
+  AnimationWords ours = {};
+};
+struct CheckMemory {
+  std::array<PartWords, CHECK_PARTS> parts_before;
+  std::array<PartWords, CHECK_PARTS> parts_ours;
+  std::array<Placement, CHECK_PARTS> placements;
+  std::array<Record, CHECK_PARTS> records;
+};
+// The check mode's totals, one line per TIMES_CALLS calls and at a difference.
+struct Check {
+  CheckMemory* memory = nullptr;
+  uint64_t calls = 0;
+  uint64_t parts = 0;
+  std::array<std::atomic<uint64_t>, REASON_COUNT> game_calls = {};
+};
+static Check check;
+
 static_assert(std::is_trivially_destructible_v<Ring> && std::is_trivially_destructible_v<Job>
-              && std::is_trivially_destructible_v<State>);
+              && std::is_trivially_destructible_v<State> && std::is_trivially_destructible_v<Check>);
 
 // Into this core's cache with the right to write it. An instruction of its own: without the CPU flag the compiler's
 // builtin makes it a read prefetch, and every 64-bit CPU Windows 10 runs on has it.
@@ -459,8 +501,8 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     reason = REASON_THREAD;
   } else if (state.in_call) {
     reason = REASON_NESTED;
+    state.nested = true;
     Close();
-    state.key = {};
   } else if (flag) {
     reason = REASON_FORCED;
   } else if (first >= end) {
@@ -473,6 +515,8 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     reason = REASON_TEXTURE;
   } else if (records[1] != 0) {
     reason = REASON_RECORDS;
+  } else if (state.check && end - first > CHECK_PARTS) {
+    reason = REASON_CHECK_SIZE;
   } else {
     void* const texture_object = At<void**>(self, CACHE_TEXTURES)[texture];
     row_limit = std::min(battle_step::Slot<RowsFn>(texture_object, TEXTURE_ROWS_SLOT)(texture_object), end - first);
@@ -481,9 +525,13 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     }
   }
   if (reason != REASON_NONE) {
+    if (state.check) {
+      check.game_calls[reason].fetch_add(1, std::memory_order_relaxed);
+    }
     [[clang::musttail]] return state.game(self, context, flag, list, texture, cursor, end, written);
   }
   state.in_call = true;
+  state.nested = false;
   const int64_t entered = (state.times_on ? Now() : 0);
 
   const uint32_t generation = At<uint32_t>(self, CACHE_GENERATION);
@@ -503,6 +551,16 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     job.base = first;
     job.count = end;
     job.blocks = (end - first + BLOCK_PARTS - 1) / BLOCK_PARTS;
+  }
+  uint8_t* const* const list_parts = job.list;
+  const auto part_words = [](uint8_t* part) {
+    return PartWords{.texture = At<uint32_t>(part, PART_TEXTURE), .place = At<uint32_t>(part, PART_PLACE)};
+  };
+  uint32_t placements = 0;
+  for (uint32_t index = first; state.check && index < end; ++index) {
+    if (uint8_t* part = list_parts[index]; part != nullptr) {
+      check.memory->parts_before[index - first] = part_words(part);
+    }
   }
   uint32_t block = (first - job.base) / BLOCK_PARTS;
   uint32_t next_gather = block;
@@ -594,6 +652,11 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
           // A full list grows in the game's own push: the heap calls stay the game's.
           reinterpret_cast<PushFn>(uintptr_t{RECORD_PUSH})(records, &record);
         }
+        if (state.check) {
+          check.memory->placements[placements] = {.animation = animation,
+                                                  .before = At<AnimationWords>(animation, ANIMATION_GENERATION)};
+          ++placements;
+        }
         At<uint32_t>(animation, ANIMATION_GENERATION) = generation;
         At<uint32_t>(animation, ANIMATION_TEXTURE) = texture;
         At<uint32_t>(animation, ANIMATION_PLACE) = place;
@@ -614,6 +677,97 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
   }
   *cursor = part;
   const int64_t looped = (state.times_on ? Now() : 0);
+  if (state.check) {
+    Close();
+    CheckMemory& memory = *check.memory;
+    const std::array<uint32_t, 2> list_ours = {records[0], records[1]};
+    Record* const buffer_ours = At<Record*>(records, 8);
+    std::memcpy(memory.records.data(), buffer_ours, size_t{list_ours[1]} * sizeof(Record));
+    // All of ours is read before the first word is put back: an animation or a part can be in the call twice.
+    for (uint32_t index = 0; index < placements; ++index) {
+      memory.placements[index].ours = At<AnimationWords>(memory.placements[index].animation, ANIMATION_GENERATION);
+    }
+    for (uint32_t index = placements; index-- > 0;) {
+      At<AnimationWords>(memory.placements[index].animation, ANIMATION_GENERATION) = memory.placements[index].before;
+    }
+    for (uint32_t index = first; index < end; ++index) {
+      if (uint8_t* words_of = list_parts[index]; words_of != nullptr) {
+        memory.parts_ours[index - first] = part_words(words_of);
+      }
+    }
+    for (uint32_t index = first; index < end; ++index) {
+      if (uint8_t* words_of = list_parts[index]; words_of != nullptr) {
+        At<uint32_t>(words_of, PART_TEXTURE) = memory.parts_before[index - first].texture;
+        At<uint32_t>(words_of, PART_PLACE) = memory.parts_before[index - first].place;
+      }
+    }
+    records[1] = 0;
+    // The record behind the last one shows whether the game made more.
+    constexpr int UNWRITTEN = 0xff;
+    std::memset(static_cast<void*>(buffer_ours), UNWRITTEN, size_t{records[0]} * sizeof(Record));
+    *cursor = first;
+    const bool game_result = state.game(self, context, flag, list, texture, cursor, end, written);
+    if (!state.nested) {
+      const char* field = nullptr;
+      uint32_t at = 0;
+      uint64_t ours = 0;
+      uint64_t games = 0;
+      const auto differs = [&](const char* what, uint32_t index, const void* our_bytes, const void* game_bytes, size_t bytes) {
+        if (field != nullptr || std::memcmp(our_bytes, game_bytes, bytes) == 0) return;
+        field = what;
+        at = index;
+        std::memcpy(&ours, our_bytes, std::min(bytes, sizeof(ours)));
+        std::memcpy(&games, game_bytes, std::min(bytes, sizeof(games)));
+      };
+      differs("the cursor", 0, &part, cursor, sizeof(part));
+      differs("the record list's size", 0, list_ours.data(), records, sizeof(uint32_t));
+      Record* const buffer_games = At<Record*>(records, 8);
+      differs("the record list's place", 0, &buffer_ours, &buffer_games, sizeof(buffer_ours));
+      for (uint32_t index = 0; index < list_ours[1] && field == nullptr; ++index) {
+        differs("a record", index, &memory.records[index], &buffer_games[index], sizeof(Record));
+      }
+      if (list_ours[1] < list_ours[0] && field == nullptr) {
+        std::array<uint8_t, sizeof(Record)> unwritten = {};
+        unwritten.fill(UNWRITTEN);
+        differs("the record count", list_ours[1], unwritten.data(), &buffer_games[list_ours[1]], sizeof(Record));
+      }
+      for (uint32_t index = 0; index < placements && field == nullptr; ++index) {
+        const Placement& placement = memory.placements[index];
+        differs("an animation", index, placement.ours.data(), placement.animation + ANIMATION_GENERATION,
+                sizeof(placement.ours));
+      }
+      for (uint32_t index = first; index < end && field == nullptr; ++index) {
+        if (uint8_t* words_of = list_parts[index]; words_of != nullptr) {
+          const PartWords words = part_words(words_of);
+          differs("a part", index, &memory.parts_ours[index - first], &words, sizeof(words));
+        }
+      }
+      ++check.calls;
+      check.parts += end - first;
+      if (field != nullptr) {
+        state.loader->log("renodx_attila64: pack rows: check: %s differs at %u (ours %#llx, the game's %#llx), the row is off",
+                          field, at, static_cast<unsigned long long>(ours), static_cast<unsigned long long>(games));
+        state.main_tid.store(0, std::memory_order_relaxed);
+      }
+      if (field != nullptr || check.calls % TIMES_CALLS == 0) {
+        std::array<char, 400> reasons = {};
+        size_t length = 0;
+        for (uint32_t index = REASON_NONE + 1; index < REASON_COUNT; ++index) {
+          const uint64_t calls = check.game_calls[index].load(std::memory_order_relaxed);
+          if (calls == 0) continue;
+          length += static_cast<size_t>(std::snprintf(reasons.data() + length, reasons.size() - length, ", %s %llu",
+                                                      REASON_WORDS[index], static_cast<unsigned long long>(calls)));
+        }
+        state.loader->log("renodx_attila64: pack rows: check: %llu calls and %llu parts compared; the game's own calls%s",
+                          static_cast<unsigned long long>(check.calls), static_cast<unsigned long long>(check.parts),
+                          reasons.data());
+      }
+    }
+    state.key = ((!state.nested && return_address == PREPARE_RETURN) ? key : KeepKey{});
+    state.key.next = part;
+    state.in_call = false;
+    return game_result;
+  }
   if (bad_part) {
     // The game reads through the empty pointer: it does so here as well, from this part on.
     Close();
@@ -623,10 +777,8 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
   }
   const bool result = state.game(self, context, flag, list, texture, cursor, part, written);
   const int64_t uploaded = (state.times_on ? Now() : 0);
-  // Before Close: a nested call has emptied it already.
-  const bool still_open = job.open.load(std::memory_order_relaxed);
   Close();
-  state.key = ((still_open && return_address == PREPARE_RETURN) ? key : KeepKey{});
+  state.key = ((!state.nested && return_address == PREPARE_RETURN) ? key : KeepKey{});
   state.key.next = part;
   state.in_call = false;
   if (state.times_on) {
@@ -638,6 +790,16 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     times.join += joined;
     times.longest_join = std::max(times.longest_join, joined);
     times.long_joins += ((joined > state.long_join) ? 1 : 0);
+    if (times.calls == TIMES_CALLS && state.loader != nullptr) {
+      const auto microseconds = [](int64_t ticks) { return static_cast<double>(ticks) * 1e6 / static_cast<double>(state.frequency); };
+      state.loader->log("renodx_attila64: pack rows: %llu calls, %llu parts, us a call: loop %.1f (waits %.1f), join %.2f; longest "
+                        "join %.1f us, %llu joins over 500 us, priority lent %llu times",
+                        static_cast<unsigned long long>(times.calls), static_cast<unsigned long long>(times.parts),
+                        microseconds(times.loop) / TIMES_CALLS, microseconds(times.wait) / TIMES_CALLS,
+                        microseconds(times.join) / TIMES_CALLS, microseconds(times.longest_join),
+                        static_cast<unsigned long long>(times.long_joins), static_cast<unsigned long long>(times.lends));
+      times = {};
+    }
   }
   return result;
 }
@@ -684,13 +846,23 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
 // The row goes on: on the game's main thread at the game's start, once the pool is made with Help in it.
 static void Start(PackFn game, const LoaderApi& loader) noexcept {
   state.game = game;
+  state.loader = &loader;
   state.helper_count = node_clears::state.pool_threads;
   if (state.helper_count == 0) {
     loader.log("renodx_attila64: pack rows: off (no pool)");
     return;
   }
+  if (state.check) {
+    check.memory = static_cast<CheckMemory*>(
+        VirtualAlloc(nullptr, sizeof(CheckMemory), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (check.memory == nullptr) {
+      loader.log("renodx_attila64: pack rows: off (no memory for the check, error %lu)", GetLastError());
+      return;
+    }
+  }
   LARGE_INTEGER frequency = {};
   QueryPerformanceFrequency(&frequency);
+  state.frequency = frequency.QuadPart;
   constexpr int64_t SECOND_US = 1000000;
   state.lend_after = LEND_AFTER_US * frequency.QuadPart / SECOND_US;
   state.yield_after = YIELD_AFTER_US * frequency.QuadPart / SECOND_US;
