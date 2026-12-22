@@ -214,7 +214,7 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-#if defined(TEST_SUN_START_TRACED)
+#if !defined(TEST_SUN_START_OURS)
       const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
 #else
       const float3 start = PixelSunStart(position, depth_normal, toward) + spot;

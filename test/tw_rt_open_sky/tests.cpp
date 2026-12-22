@@ -1892,6 +1892,7 @@ int main(int argc, char** argv) {
                          {"positions", sheet_positions_texture.Get()},
                          {"sun", overhead_sun_texture.Get()},
                          {"records", records_buffer.Get()},
+                         {"position_pool", sheet_scene.vertices.Get()},
                          {"sun_rays", sun_rays_texture.Get()}});
       set_uint(&trace, "Settings", "frame", 1);
       set_uint(&trace, "Settings", "flags", SUN_SHADOWS | LEAF_LIGHT | SHEETS_UNSELFED | PART_SUN);
@@ -1900,7 +1901,7 @@ int main(int argc, char** argv) {
       set_float(&trace, "Settings", "sun_cone", 1.0e-3f);  // > 0 and no RR: sun_rays (lit, blocker distance), straight up
       set_uint(&trace, "Settings", "shadow_rays", 1);
       // The camera at the sun texture's place (10 m up, straight down), a pixel STEP wide, the near plane at 1 m: the sun ray's
-      // start takes its pixel's size and the depth's step from it (rt_camera.hlsli PixelSunStart).
+      // start as TEST_SUN_START_OURS takes its pixel's size and the depth's step from it (rt_camera.hlsli PixelSunStart).
       constexpr float FOCAL = 2.f * 10.f / (SHEET_HEIGHT * STEP);
       constexpr std::array<std::array<float, 4>, 4> DOWN = {{{FOCAL * SHEET_HEIGHT / SHEET_WIDTH, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
       set_constant(&trace, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));

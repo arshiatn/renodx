@@ -204,41 +204,26 @@ float3 PixelRayStart(float4 position, float3 offset_direction) {
   return place + offset_direction * (QuarterPixel(position.xyz) + 2.f * DepthPlaceError(position.w));
 }
 
-// Nearer than this (metres) the sun's ray also leaves its surface along the normal: PixelSunStart.
+// TEST_SUN_START_OURS alone: nearer than this (metres) the sun's ray also leaves its surface along the normal.
 static const float SUN_START_NORMAL_REACH = 60.f;
 
-// Where a pixel's sun ray starts: PixelRayStart along `toward`, nearer than SUN_START_NORMAL_REACH a quarter of a pixel along the
-// depth's `normal` too, on the sun's side (a surface turned away leaves on its far side [NV: Falcor MinimalPathTracer.rt.slang:277
-// flips the normal so]) [NV: NRD-Sample's other offset: its bounce rays, TraceOpaque.cs.hlsl:522, and its light through
-// surfaces, RaytracingShared.hlsli:706].
-// Exactly NVIDIA's start for a place from a depth buffer can not be used here (R-2609, eight 4K views, the same pixels; mean
-// distance of the sun's visibility from the traced surface's own ray, and solids wrongly dark: today's start 0.106, 84 000
-// pixels; this 0.068, 46 000):
-// - RTXPT's for the sun, the place + normal x max(0.1 mm, 1e-4 x distance), TMin 0 (IntroSample DirectLightingPass.hlsl:94-98):
-//   0.075, 132 000. Its depth is 32-bit float; one step of the game's 24-bit depth is 6 cm at 1 km, its offset 10 cm: night1's
-//   lit solids shade themselves in stripes, 8 % at 500 to 1000 m, 15 % at 1 to 2 km (today 1.0 and 0.7 %, this 0.5 and 0.3 %).
-//   With twice the depth's error added along the sun 0.073, 55 000.
-// - RTXDI's for shadow rays, the place with TMin 1 mm (FullSample RAB_VisibilityTest.hlsli:19-29): 0.097; its BRDF rays' TMin
-//   0.001 x max(1, 0.1 x distance) (BrdfRayTracing.hlsl:66-69): 0.068, but 195 000. 73 and 68 % of day1_low's lit solids at 20
-//   to 60 m shade themselves: the drawn place lies about 0.1 pixel under the traced triangle there (30 depth steps: not the
-//   depth's rounding).
-// - KickstartRT's, (normal - view) x (c + l d + q d^2) (KickstartRT_inl.h:283-285): 0.169: its step toward the camera leaves
-//   blades and leaves behind it and the sun comes through them.
-// - vk_lod_clusters' for a rasterised first hit, no depth at all: the raster names the triangle (a visibility buffer), the start is
-//   the camera's ray x that triangle, TMin 1 mm x (1 + distance) (5da505b render_hybridpath_hit.glsl:32-112,
-//   render_pathtrace_raygen.glsl:313-314). The game's raster names none; TEST_SUN_START_TRACED asks a ray for it.
-// [OURS: both of NRD-Sample's quarters at once, and the 60 m: at every distance the normal's step passed leaves again
-// (stress_1220 0.207, without it 0.141, today 0.229).] Without the normal's step 11 % of day1_low's solids at 20 to 60 m shaded
-// themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the class means move by at most 0.009 there.
-// Known: past 60 m a solid whose drawn place lies more than 0.05 pixel under its triangle shades itself, 6 % at 130 to 250 m
-// (today 2 %), 1.0 % at 250 to 500 m (0.3 %); worst, a flat wall in grazing sun, 41 % (0.7 %).
-// Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXPT, TEST_SUN_START_RTXDI,
-// TEST_SUN_START_KICKSTART; TEST_SUN_START_TRACED: the start of NVIDIA's own tracers, the traced surface, left along its face
-// [NV: RTXPT GBufferHelpers.hlsli:191-194; Falcor MinimalPathTracer.rt.slang:277; NRD-Sample TraceOpaque.cs.hlsl:473, :666].
-// [OURS: how it is found. NVIDIA traces the camera's ray whole or reads the raster's triangle (above); here that ray is asked across
-// the drawn place alone, two steps of SurfaceOffset to each side, blades too.] None met there (1 to 57 % of the lit pixels): the
-// start above. Worked out from the eight views' recorded values, not played: mean distance 0.057 (the start above 0.068), that
-// flat wall 41 -> 0 %. Ground drawn lifted goes wrong with it past 60 m: R-2613's start has to come first.
+// Where a pixel's sun ray starts: on the triangle the pixel shows, left along its face on the sun's side as a path leaves a hit
+// [NV: RTXPT GBufferHelpers.hlsli:191-194; Falcor MinimalPathTracer.rt.slang:277; NRD-Sample TraceOpaque.cs.hlsl:473, :666]; where
+// the short ray meets none, RTXDI's shading ray from the pixel's place.
+// Judged on eight 4K views, the places exact and the ground traced where it is drawn (R-2609; mean distance of the sun's visibility
+// from the traced surface's own ray, wrongly dark pixels past 20 m): this 0.0127, 1 037. The test arms and controls:
+// - TEST_SUN_START_OURS, both of NRD-Sample's quarters and the depth's error: 0.0283, 13 135.
+// - CONTROL_SUN_START_TWO_STEPS, two steps of SurfaceOffset: 0.0974, 88 513.
+// - TEST_SUN_START_RTXPT, the place + normal x max(0.1 mm, 1e-4 x distance), TMin 0 (IntroSample DirectLightingPass.hlsl:94-98):
+//   0.0433, 136 447. Its depth is 32-bit float; one step of the game's 24-bit depth is 6 cm at 1 km, its offset 10 cm.
+// - RTXDI's shading ray everywhere (FullSample RAB_VisibilityTest.hlsli:84): 0.0430, 820 475. TEST_SUN_START_RTXDI is her test
+//   inside reuse, 1 mm (:19): 0.1460.
+// - vk_lod_clusters' hybrid word for word, TMin 1 mm x (1 + distance) (render_pathtrace_raygen.glsl:313-314): 0.0651, 14 628.
+// - TEST_SUN_START_NORMAL_FAR, OURS with the normal's step at every distance: 0.0426, 49 485.
+// - TEST_SUN_START_KICKSTART, (normal - view) x (c + l d + q d^2) (KickstartRT_inl.h:283-285): not in that table; 0.169 to OURS' 0.068
+//   in the one before it.
+// Ground drawn over the traced ground (the game's 9 cm lift) needs the ground traced where it is drawn (R-2613): the camera's ray
+// meets it metres behind else.
 float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
 #if defined(TEST_SUN_START_RTXDI)
@@ -249,34 +234,32 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 view = normalize(position.xyz - sun[uint2(1, 0)].xyz);
   return position.xyz + ((dot(normal, toward) >= 0.f) ? (normal - view) : (view - normal))
                             * (0.00174f - 0.0001547f * position.w + 0.0000996f * position.w * position.w);
-#elif defined(TEST_SUN_START_TRACED)
+#elif defined(TEST_SUN_START_NORMAL_FAR)
+  return PixelRayStart(position, toward) + side * QuarterPixel(position.xyz);
+#elif defined(TEST_SUN_START_OURS)  // the depth's place, a quarter pixel and twice the depth's error along the sun; nearer than 60 m the normal's quarter too
+  const float3 start = PixelRayStart(position, toward);
+  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
+#else
+  // The drawn triangle, left as a path leaves a hit [NV: RTXPT GBufferHelpers.hlsli:191-194, PathTracerHelpers.hlsli:27-32]. [OURS: a short ray
+  // across the drawn place finds it, until the draws name it (R-2725); NVIDIA's raster does, vk_lod_clusters render_hybridpath_hit.glsl:32-112.]
   const float3 way = normalize(position.xyz - sun[uint2(1, 0)].xyz);
   RayDesc shown;
   shown.Origin = position.xyz - way * (2.f * SurfaceOffset(position.w));
   shown.Direction = way;
   shown.TMin = 0.f;
   shown.TMax = 4.f * SurfaceOffset(position.w);
-  if (all(StartPast(shown.Origin, position) == shown.Origin)) {  // no hidden shape around the place
-    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) first;
-    first.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, shown);
-    while (first.Proceed()) {
-      if (CANDIDATE_PASSES(first)) first.CommitNonOpaqueTriangleHit();
-    }
-    if (first.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const float3 met = shown.Origin + way * first.CommittedRayT();
-      const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
-                                    first.CommittedObjectToWorld3x4());
-      // From the ray's length, not the triangle's corners (position_pool is not bound for the trace), so four times the error.
-      return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * max(abs(met.x), max(abs(met.y), abs(met.z))));
-    }
+  if (any(StartPast(shown.Origin, position) != shown.Origin)) return PixelRayStart(position, toward);  // a hidden shape around the place: past it
+  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) first;
+  first.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, shown);
+  while (first.Proceed()) {
+    if (CANDIDATE_PASSES(first)) first.CommitNonOpaqueTriangleHit();
   }
-  const float3 start = PixelRayStart(position, toward);
-  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
-#elif defined(TEST_SUN_START_NORMAL_FAR)
-  return PixelRayStart(position, toward) + side * QuarterPixel(position.xyz);
-#else
-  const float3 start = PixelRayStart(position, toward);
-  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
+  if (first.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    const SurfacePoint met = HitSurfacePoint(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(),
+                                             first.CommittedTriangleBarycentrics(), first.CommittedObjectToWorld3x4(), way);
+    return LeavingOrigin(met.position, (dot(met.face_normal, toward) >= 0.f) ? met.face_normal : -met.face_normal, met.error_scale);
+  }
+  return position.xyz + toward * 0.01f;  // none met [NV: RTXDI's shading ray, FullSample RAB_VisibilityTest.hlsli:84, :22-26]
 #endif
 }
 

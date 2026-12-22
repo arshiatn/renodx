@@ -524,7 +524,8 @@ int main(int argc, char** argv) {
                            .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1};
+            // Only `records` is ever bound: 16 bytes each.
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 16) : 1u};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr) ? resource->GetDesc().DepthOrArraySize : 1u};
@@ -603,7 +604,11 @@ int main(int argc, char** argv) {
   }
   std::vector<ComPtr<ID3D12Resource>> kept;
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
+  std::vector<std::array<uint32_t, 4>> record_rows;  // an instance's first triangle in the position pool (the sun rays' start)
+  std::vector<std::array<float, 3>> pool_corners;
   for (const auto& [mask, corners] : triangles) {
+    record_rows.push_back({0u, static_cast<uint32_t>(pool_corners.size() / 3), 0u, 0u});
+    pool_corners.insert(pool_corners.end(), corners.begin(), corners.end());
     kept.push_back(upload(corners.data(), corners.size() * 12));
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
@@ -612,10 +617,12 @@ int main(int argc, char** argv) {
                       .VertexCount = static_cast<UINT>(corners.size()),
                       .VertexBuffer = {.StartAddress = kept.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
     kept.push_back(structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry}));
-    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask, .AccelerationStructure = kept.back()->GetGPUVirtualAddress()};
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(instances.size()), .InstanceMask = mask, .AccelerationStructure = kept.back()->GetGPUVirtualAddress()};
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
     instances.push_back(instance);
   }
+  const ComPtr<ID3D12Resource> records = upload(record_rows.data(), record_rows.size() * sizeof(record_rows.front()));
+  const ComPtr<ID3D12Resource> position_pool = upload(pool_corners.data(), pool_corners.size() * sizeof(pool_corners.front()));
   kept.push_back(upload(instances.data(), instances.size() * sizeof(instances.front())));
   const ComPtr<ID3D12Resource> tlas = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
                                                  .NumDescs = static_cast<UINT>(instances.size()),
@@ -793,7 +800,8 @@ int main(int argc, char** argv) {
     Pass two_rays;
     CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &two_rays));
     const auto sun_texels = [&](Pass* pass, uint32_t flags) {
-      bind_pass(pass, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()}});
+      bind_pass(pass, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()},
+                       {"records", records.Get()}, {"position_pool", position_pool.Get()}});
       set_uint(pass, "Settings", "frame", FRAME);
       set_uint(pass, "Settings", "flags", SUN_SHADOWS | NRD_SUN | flags);
       set_float(pass, "Settings", "sun_cone", 0.005f);
@@ -816,8 +824,8 @@ int main(int argc, char** argv) {
       uint64_t off = 0;
       double lit = 0.0;
       double distance = 0.0;
-      // The ray starts two offsets from its surface (off its normal, then toward the sun).
-      const double nearest = 0.6 - 2.0 * SurfaceOffset(camera_distance(index));
+      // The ray starts on its surface's triangle (rt_camera.hlsli PixelSunStart).
+      const double nearest = 0.6;
       for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
         for (uint32_t x = static_cast<uint32_t>(index) * column + 2; x < (index + 1) * column - 2; ++x) {
           const size_t texel = (size_t{y} * WIDTH) + x;

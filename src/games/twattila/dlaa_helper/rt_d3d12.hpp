@@ -14819,6 +14819,8 @@ class RtScene12 {
     const D3D12_GPU_VIRTUAL_ADDRESS smoke_address = (smoke_scene ? smoke_tlas_->GetGPUVirtualAddress() : scene_address);
     list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
     list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
+    // The corners of the triangle a pixel shows (rt_camera.hlsli PixelSunStart).
+    list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
     const float softness = (version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f;
     // Under Ray Reconstruction no soft-shadow filter (rt_trace jitters its sun ray; src: NRD-Sample NRDSample.cpp:3888, its
     // NRD passes the noisy signals through, split screen 1, whenever RR runs).
