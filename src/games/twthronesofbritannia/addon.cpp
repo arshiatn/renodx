@@ -1400,7 +1400,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 32> MOTION_SHADERS =
 // frame, so the rule would make every alpha-tested rigid object thin (th_drawn_names.py over the data run's traces).
 float rays_banner_light_row = 0.f;
 // Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
-float rays_untraced_casters_row = 0.f;
+float rays_untraced_casters_row = 1.f;
 
 constexpr std::array<twattila::rt_scene::SceneShader, 44> SCENE_SHADERS = {{
     {.hash = 0x289AC6F1, .capture_shader = __rt_capture_terrain_sm3, .terrain = true},
@@ -2324,24 +2324,37 @@ void ConfigureAddon() {
   twattila::feature_settings::SetTints({}, engine_sections);
 
   // Graphics 1 of 2's layout (twattila/graphics_page.hpp, as Attila's and Rome II's), ATN's RT/PT preset as the defaults of
-  // what the methods leave, then Settings Mode's pages. Light Through Foliage, both Smoke Shadows, Water Caustics and the
-  // sprite soldiers' and far trees' ray-traced shadows Experimental (no run has shown them here); Light Through All Banners
-  // off (no trace has drawn the unit banners). Steady Bounce Light and Torch and Fire Shadow Lights at their own rows'
+  // what the methods leave, then Settings Mode's pages. Light Through Foliage, both Smoke Shadows and Water Caustics
+  // Experimental (no run has shown them here), so are the sprite soldiers' and far trees' ray-traced shadows, but on: under the
+  // rays the game's shadow map is left empty (InstallShadowsOnly), so off they cast no sun shadow at all. Light Through All
+  // Banners off (no trace has drawn the unit banners). Steady Bounce Light and Torch and Fire Shadow Lights at their own rows'
   // defaults (both Experimental: off, 32; ATN 2026-11-22). RT/PT sets them all as Attila's does (ATN 2026-11-14).
   twattila::graphics_page::SetRaysPresetDefaults(&settings);
   for (auto* setting : settings) {
-    if (setting->key == "RayTracedSmokeShadows" || setting->key == "RayTracedSpriteShadows" || setting->key == "RayTracedFarTreeShadows"
-        || setting->key == "WaterCaustics" || setting->key == "RayTracedBannerLight" || setting->key == "RayTracedPathKeptCube"
-        || setting->key == "RayTracedLightCount") {
+    if (setting->key == "RayTracedSmokeShadows" || setting->key == "WaterCaustics" || setting->key == "RayTracedBannerLight"
+        || setting->key == "RayTracedPathKeptCube" || setting->key == "RayTracedLightCount") {
       setting->default_value = 0.f;
     }
   }
+  // Rarer Objects in the Rays: the game's own row and not the page's (Bindings::rays_untraced_casters, off there), so that on is
+  // also what the page's presets set: the shadow maps the rays replace held these casters.
+  settings.push_back(new renodx::utils::settings::Setting{
+      .key = "RayTracedUntracedCasters",
+      .binding = &rays_untraced_casters_row,
+      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+      .default_value = 1.f,
+      .label = "Rarer Objects in the Rays (Experimental)",
+      .section = twattila::feature_settings::AA_SECTION,
+      .tooltip = "Ropes, and objects the game tessellates (its Tessellation on), also cast ray-traced shadows.",
+      .labels = {"Off", "On"},
+      .is_enabled = [] { return twattila::feature_settings::Upscaling(aa_sliders); },
+      .is_visible = [] { return rt_sliders.sun_shadows != 0.f; },
+  });
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_softness = &smoke_map_sliders.softness,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
-                                             .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row,
                                              .motion_in_draw = &motion_in_draw_row,
@@ -2394,8 +2407,9 @@ bool AttachAddon() {
   // Rows saved at an old default, cleared once (as Rome II's): Graphics 1 of 2 (SetRaysPresetDefaults) raised these, hidden
   // until what they act on is hooked: they show then at ATN's values. 2: the sliders split from Unit Animation and Campaign
   // Detail start at the saved value of the one they come from. 3: Steady Bounce Light and Torch and Fire Shadow Lights
-  // saved at SetRaysPresetDefaults' on and 128, off and 32 now.
-  constexpr int SETTINGS_REVISION = 3;
+  // saved at SetRaysPresetDefaults' on and 128, off and 32 now. 4: the casters only the game's shadow maps had, saved off, on
+  // now (the rays leave those maps empty).
+  constexpr int SETTINGS_REVISION = 4;
   if (int revision = 0; !reshade::get_config_value(nullptr, "renodx", "SettingsRevision", revision) || revision < SETTINGS_REVISION) {
     for (const char* preset : {"renodx-preset1", "renodx-preset2", "renodx-preset3"}) {
       if (revision < 1) {
@@ -2406,6 +2420,11 @@ bool AttachAddon() {
       }
       if (revision < 3) {
         for (const char* key : {"RayTracedPathKeptCube", "RayTracedLightCount"}) {
+          reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
+        }
+      }
+      if (revision < 4) {
+        for (const char* key : {"RayTracedFarTreeShadows", "RayTracedSpriteShadows", "RayTracedUntracedCasters"}) {
           reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
         }
       }

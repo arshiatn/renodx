@@ -5,11 +5,16 @@
 Changed:
 - **Ray-traced sun shadows replace the game's shadow maps** (they were multiplied): Softness shows in full, no blocky second
   shadow. The baked far shadows from about 200 m, smoke, clouds and the water's shadows stay the game's.
+- **The flat far trees and far soldiers cast ray-traced shadows by default** (Far Tree Shadows, Sprite Soldier Shadows), and so do
+  the ground and objects under the game's Tessellation (Rarer Objects in the Rays): the replaced shadow maps held them. A saved Off
+  is cleared once.
 - A new install starts in **HDR (PsychoV35)**, as Reset and Recommended set it. A saved mode stays.
 - One big fire (fire_5s_timed) is drawn at the game's brightness at VFX Fire Brightness 1; it was at a fifth.
-- Peak goes down to 100 nits. Preset **Off** shows the game's own look.
+- Peak goes down to 100 nits. Preset **Off** shows the game's own look on the HDR & Effects page; ray
+  tracing, DLSS, Water Clarity and the Graphics pages stay as set.
 - More Tests: no rows that change the game's rules (fog of war, unit sight, animals, fire durations) and none that a slider of
-  Graphics already moves.
+  Graphics already moves. A changed rigid_campaign_tree_lod moves to Campaign Tree Detail Distance (now 0.25x to 8x); a switched
+  vegetation_create_default_soft_collision keeps its row.
 
 Fixed:
 - Ray tracing: a black circle on the ground under the camera, and ground shadows that changed while the camera moved.
@@ -17,14 +22,15 @@ Fixed:
 - VFX Brightness reaches 15 more kinds of fire, smoke, blood and arrows (shader model 3.0 / 4.1 and lower qualities); the
   Lens Flare slider reaches the ghosts of the game's HDR flare.
 - Below 100 % render scale the bloom sits on its light and the vignette on the middle of the screen.
-- Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early.
+- Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early in
+  the main output pass (one rarer pass, 32F67EF7, still cuts it).
 - PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
 - The memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer computed.
 
 Checked: the 16 newly replaced effect shaders against the game's own bytes on the card (equal at slider 1, all different at 0.99).
 
 In game: a battle with RT shadows at each in-game Shadows setting (no lit band where the shadow maps ended, far shadows from about
-200 m as before); a burning siege with VFX Brightness 1 and 2; two battles in a row with ray tracing (memory falls between them).
+200 m as before, far trees and far soldiers cast shadows); a burning siege with VFX Brightness 1 and 2; two battles in a row with ray tracing (memory falls between them).
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -53,7 +59,7 @@ In game: a battle with RT shadows at each in-game Shadows setting (no lit band w
 
 ### Open items G01 (2026-11-22; built only, not run in game)
 
-New (off until the Rome II trace pass: `RAYS_REPLACE_MAPS` 0, the rays multiply the maps as before):
+New (then off, `RAYS_REPLACE_MAPS` 0; on since the review fixes of 2026-12-22 above):
 - Ray-traced sun shadows can **replace** the game's per-frame shadow maps (one method, as Warhammer II's, Troy's and
   Pharaoh's; ATN 2026-11-22: Replace by default once the proof and a trace pass are in): Softness shows in full, no
   double shadow where the game's map and the rays disagree. The baked far map (from about 200 m), smoke, clouds and the water's shadows stay the game's. Shadow Map
