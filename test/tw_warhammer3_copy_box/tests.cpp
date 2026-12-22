@@ -39,6 +39,7 @@ int main() {
   constexpr int32_t WIDTH = 64;
   constexpr int32_t HEIGHT = 48;
 
+  renodx::utils::resource::upgrade::Use(DLL_PROCESS_ATTACH);  // the handler asks its records for a clone of the target
   mock::Device device;
   mock::CommandList commands;
   const auto adapter = tw_test::Adapter();
