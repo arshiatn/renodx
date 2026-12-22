@@ -37,7 +37,7 @@ Anti-Aliasing stays at the game's TAA and the rows show the full-download note.
 
 Fixes 2026-12-22 (built only, not run in game): the DLSS and ray tracing part's are in `README_DLSS.md`. Here: window and
 render sizes that are no multiple of 4 keep HDR; Hue Clip Emulation no longer turns blue skies past the game's own SDR hue
-(at the default 70 bright skies change a little: check one against SDR); PsychoV31's Exposure also works without its LUT;
+(at the default 70 bright skies change a little: check one against SDR); PsychoV31's backup curve follows Exposure too;
 Sun Haze at 0 leaves no black pixels; Video AutoHDR's default is 0.2.
 
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing
