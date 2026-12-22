@@ -40,7 +40,7 @@ namespace twattila::rt_scene {
 // game sets at the draw, so they are steps for rt_vertices.cs_5_0.hlsl to take, not values.
 struct MaskTransform {
   static constexpr size_t MAX_REGISTERS = 6;
-  static constexpr size_t MAX_STEPS = 24;
+  static constexpr size_t MAX_STEPS = 40;
   // The steps' operations, rt_vertices.cs_5_0.hlsl's numbers.
   enum class Operation : uint8_t {
     NUMBER,
@@ -82,7 +82,7 @@ namespace internal {
 enum class Coverage : uint8_t {
   SOLID,     // no discard, or only fades and tests against no texture
   MASKED,    // cut by one channel of a texture
-  LEFT_OUT,  // cut by a texture at a UV that could not be followed
+  LEFT_OUT,  // cut by a texture at a UV that could not be followed, or an effect
 };
 struct PixelCoverage {
   Coverage coverage = Coverage::SOLID;
@@ -101,8 +101,9 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   constexpr uint32_t MAX_TEMPS = 4096;
   constexpr size_t MAX_READS = 256;
   constexpr uint32_t ALPHA = 3;
-  // What a UV's constants are worked out with besides add, mul, mad and div.
+  // What a UV's constants are worked out with besides add, mul and mad.
   constexpr std::pair<uint32_t, MaskTransform::Operation> CONSTANT_OPERATIONS[] = {
+      {dxbc::OP_DIV, MaskTransform::Operation::DIVIDE},
       {dxbc::OP_MIN, MaskTransform::Operation::MINIMUM},
       {dxbc::OP_MAX, MaskTransform::Operation::MAXIMUM},
       {dxbc::OP_FRC, MaskTransform::Operation::FRACTION},
@@ -175,6 +176,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     bool constants = false;        // whether it depends on a constant buffer
     std::bitset<MAX_READS> masks;  // the texture reads (`reads`) it depends on
     std::bitset<MAX_READS> fades;  // those of them met by a changing threshold
+    std::bitset<MAX_READS> effects;  // and those by one its vertices carry, on every path
     bool operator==(const Value&) const = default;
   };
   // A texture channel read at one instruction.
@@ -217,6 +219,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   bool changed = false;
   std::bitset<MAX_READS> cut_by;
   std::bitset<MAX_READS> cut_by_fades;
+  std::bitset<MAX_READS> cut_by_effects;
 
   const auto join = [](const Value& left, const Value& right) {
     if (!left.written) return right;
@@ -227,6 +230,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     joined.constants = left.constants || right.constants;
     joined.masks |= right.masks;
     joined.fades |= right.fades;
+    joined.effects |= right.effects;
     if (left.affine != right.affine) {
       joined.affine = {};
     }
@@ -276,6 +280,9 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     for (const auto& [texture, threshold] : {std::pair{&left, &right}, std::pair{&right, &left}}) {
       if (texture->masks.any() && threshold->masks.none() && (threshold->constants || (threshold->inputs & ~texture->scaled_by) != 0)) {
         value.fades |= texture->masks;
+        if ((threshold->inputs & ~texture->inputs & ~position_registers) != 0) {
+          value.effects |= texture->masks;
+        }
       }
     }
     // A UV shifted by what is no number and no constant (parallax: along the view, as far as a height map says): the UV before the
@@ -360,6 +367,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
         const Value tested = read(operands[0], 0);
         cut_by |= tested.masks | condition;
         cut_by_fades |= tested.fades;
+        cut_by_effects |= tested.effects;
         destinations = 0;
         break;
       }
@@ -421,8 +429,10 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
             for (size_t component = 0; component < 4; ++component) {
               Value& value = temps[temp][component];
               if (value == other[temp][component]) continue;
+              const auto effects = value.effects & other[temp][component].effects;
               value = join(value, other[temp][component]);
               value.masks |= block.condition;
+              value.effects = effects;
             }
           }
         } else if (opcode != dxbc::OP_ENDIF) {
@@ -492,6 +502,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
             // What the UV was read from (a height map) is no mask of this one's.
             results[component].masks.reset();
             results[component].fades.reset();
+            results[component].effects.reset();
             results[component].masks.set(place->second);
           }
         }
@@ -510,7 +521,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
         }
         if (opcode == dxbc::OP_MOV) {
           value = read(sources[0], component);
-        } else if (opcode == dxbc::OP_DIV && second.Constant()) {
+        } else if (opcode == dxbc::OP_DIV && first.Moving() && second.Constant()) {
           value.affine = affine_product(first, {.known = true, .offset = express(Operation::DIVIDE, ONE, second.offset)});
         } else if (opcode == dxbc::OP_ADD && sources.size() == 2) {
           value = sum(read(sources[0], component), read(sources[1], component));
@@ -525,6 +536,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
           value.constants = value.constants || condition_value.constants;
           value.masks |= condition_value.masks;
           value.fades |= condition_value.fades;
+          value.effects = read(sources[1], component).effects & read(sources[2], component).effects;
         }
         if (((tokens[at] >> 13) & 1) != 0) {
           value.affine = {};
@@ -568,7 +580,9 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       masks.push_back(&reads[index]);
     }
   }
-  if (masks.empty()) return {};
+  // [OURS: with nothing but noise against what the vertices carry, a particle's or a glow's opacity, it is no surface: out of the scene.
+  // NVIDIA's games mark those as blended.]
+  if (masks.empty()) return {.coverage = cut_by_effects.any() ? Coverage::LEFT_OUT : Coverage::SOLID};
   std::ranges::stable_sort(masks, {}, [](const Read* mask) { return std::pair{mask->channel != ALPHA, mask->slot}; });
   for (const Read* mask : masks) {
     // The two components both are made of, next to each other in one register.

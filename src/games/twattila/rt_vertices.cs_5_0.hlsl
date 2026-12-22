@@ -16,7 +16,7 @@ Buffer<uint4> uv_scale_ranges : register(t2);
 Buffer<float4> uv_scales : register(t3);
 // MaskTransform's.
 static const uint MAX_REGISTERS = 6u;
-static const uint MAX_STEPS = 24u;
+static const uint MAX_STEPS = 40u;
 static const uint RANGE_TEXELS = 1u + MAX_STEPS / 2u;
 #endif
 

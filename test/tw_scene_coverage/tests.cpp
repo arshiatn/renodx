@@ -272,6 +272,13 @@ cbuffer cb1 : register(b1) { float4 material[10]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if (t0.Sample(s0, position.xy * material[1].xy).w - 0.5f < 0.f) discard;
 })";
+// A glow: noise against the opacity its particle carries.
+constexpr const char* EFFECT = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float4 particle : COLOR0) {
+  if (saturate((t0.Sample(s0, uv).x - 1.f + particle.w) * 4.f) - 0.3333f < 0.f) discard;
+})";
 // CONTROL: a UV scaled by a computed value.
 constexpr const char* COMPUTED = R"(
 Texture2D<float4> t0 : register(t0);
@@ -623,7 +630,7 @@ int main(int argc, char** argv) {
     return (std::nearbyint((share - std::floor(share)) * 10.f) * size) + size;
   };
   const float sine = std::sin(Constant(0, 0, 2)), cosine = std::cos(Constant(0, 0, 2));
-  const std::array<Shape, 17> shapes = {{
+  const std::array<Shape, 18> shapes = {{
       {"unscaled", MASKED, core::Coverage::MASKED},
       {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}},
       {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}},
@@ -647,6 +654,7 @@ int main(int argc, char** argv) {
       {"a see-through hole", SEE_THROUGH, SOLID},
       {"a detail level's fade", DETAIL_FADE, SOLID},
       {"a dither over the screen", DITHER, SOLID},
+      {"a glow", EFFECT, LEFT_OUT},
       {"CONTROL x frac(computed)", COMPUTED, LEFT_OUT},
   }};
   std::array<ComPtr<ID3D11PixelShader>, shapes.size()> bound;
