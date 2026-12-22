@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <format>
 #include <mutex>
 #include <span>
 #include <sstream>
@@ -214,7 +215,12 @@ constexpr auto OnEffectDraw = []<typename Context>(Context& command) -> renodx::
       runtime.buffer.Reset();
       runtime.uploaded = {-1.f, -1.f};
       const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      device->CreateBuffer(&desc, nullptr, runtime.buffer.GetAddressOf());
+      if (const HRESULT result = device->CreateBuffer(&desc, nullptr, runtime.buffer.GetAddressOf()); FAILED(result)) {
+        reshade::log::message(reshade::log::level::error,
+                              std::format("[Divinity] VFX Brightness: its constant buffer could not be made (0x{:08X}): the effects keep the game's brightness.",
+                                          static_cast<uint32_t>(result))
+                                  .c_str());
+      }
     }
     if (runtime.buffer && runtime.uploaded != runtime.brightness) {
       const std::array<float, 4> value = {runtime.brightness[0] - 1.f, runtime.brightness[1] - 1.f, 0.f, 0.f};

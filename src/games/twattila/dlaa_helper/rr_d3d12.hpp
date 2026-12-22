@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
@@ -422,6 +423,21 @@ class RayReconstruction12 {
       };
     }
     list->ResourceBarrier(barrier_count, barriers.data());
+    // The time since the last frame [NV: DLSS Programming Guide 9.4 item 8, optional: "helps in determining the amount to
+    // denoise or anti-alias"; RTX Remix rtx_context.cpp:2029 sends it, Streamline's sl.dlss_d has no field for it].
+    // Ray Reconstruction 310.9.16 does not read it: the same picture at 0 to 100 ms (preset F, which Default is, 12-22; a
+    // newer DLL: compare 0 against 100 again). A feature's first evaluation has no earlier one: Remix's default, 16 ms
+    // (rtx_ray_reconstruction.h:53); at every other reset the real time, as Remix.
+    // RENODX_TW_TEST_RR_FRAME_MS (tests; the harness sets 16.6667): this value every frame, so that equal runs stay equal.
+    static const std::optional<float> test_frame_ms = [] {
+      std::array<char, 32> value = {};
+      const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_RR_FRAME_MS", value.data(), static_cast<DWORD>(value.size()));
+      return (length != 0 && length < value.size()) ? std::optional(std::strtof(value.data(), nullptr)) : std::nullopt;
+    }();
+    const bool reset = request.reset || first_frame_;
+    const auto now = std::chrono::steady_clock::now();
+    const float frame_ms = (first_frame_ ? 16.f : std::chrono::duration<float, std::milli>(now - last_time_).count());
+    last_time_ = now;
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;
     auto view_to_clip = request.view_to_clip;
@@ -439,7 +455,7 @@ class RayReconstruction12 {
         .InJitterOffsetX = request.jitter_x,
         .InJitterOffsetY = request.jitter_y,
         .InRenderSubrectDimensions = {.Width = request.width, .Height = request.height},
-        .InReset = (request.reset || first_frame_) ? 1 : 0,
+        .InReset = reset ? 1 : 0,
         .InMVScaleX = 1.f,
         .InMVScaleY = 1.f,
         .pInColorBeforeTransparency = test_specular_mv ? nullptr : extra[COLOR_BEFORE],
@@ -447,6 +463,7 @@ class RayReconstruction12 {
         .pInSpecularHitDistance = hit_distance,
         .pInWorldToViewMatrix = world_to_view.data(),
         .pInViewToClipMatrix = view_to_clip.data(),
+        .InFrameTimeDeltaInMsec = test_frame_ms.value_or(frame_ms),
         .pInMotionVectorsReflections = test_specular_mv ? extra[COLOR_BEFORE] : nullptr,
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
@@ -488,6 +505,7 @@ class RayReconstruction12 {
   bool initialized_ = false;
   bool failed_ = false;
   bool first_frame_ = true;
+  std::chrono::steady_clock::time_point last_time_;  // of the last evaluation
   std::string status_ = "Ray Reconstruction off";
 };
 

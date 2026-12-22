@@ -1642,6 +1642,7 @@ int main() {
     };
     {
       const std::unique_lock lock(reflex::state.mutex);
+      reflex::state.marking = true;
       reflex::state.running = true;
       reflex::state.set_latency_marker = NoteMarker;
       reflex::state.device = device;
@@ -1656,6 +1657,7 @@ int main() {
     CHECK("R1", started_by([&] { reflex::OnBindRenderTargets(&commands, 0, nullptr, {0}); }));
     CHECK("R1", !started_by([&] { aa::internal::OnMapBufferRegion(&other_device, buffer, 0, UINT64_MAX, reshade::api::map_access::write_discard, nullptr); }));
     const std::unique_lock lock(reflex::state.mutex);
+    reflex::state.marking = false;
     reflex::state.running = false;
     reflex::state.set_latency_marker = nullptr;
     reflex::state.device.Reset();

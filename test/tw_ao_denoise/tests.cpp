@@ -1816,7 +1816,7 @@ void TestFromEye(const std::string& repository) {
   ComPtr<ID3D11PixelShader> ao_motion;
   Require(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &ao_motion), "the AO's motion");
   std::string ssr_text = text_of("ssr_resolve.cs_5_0.hlsl");
-  const std::string place_line = "  const float2 history_uv = before.xy / before.w * float2(0.5f, -0.5f) + 0.5f;";
+  const std::string place_line = "  float2 history_uv = before.xy / before.w * float2(0.5f, -0.5f) + 0.5f;";
   const size_t place_at = ssr_text.find(place_line);
   if (place_at == std::string::npos) {
     std::printf("FAIL setup: the reflections' history place not found in ssr_resolve.cs\n");
