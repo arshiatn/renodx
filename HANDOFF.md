@@ -1569,6 +1569,7 @@
 - [x] 12-22 20:5x: R-2409: The better rounding works: with two blended waters no pixel is over the limit any more, the limit is unchanged. All 52 rows and 55 of 55 planted faults pass. Now it waits for the torch list's wiring. Owner: coord.
 - [x] 12-22 21:0x: R-2444: Fix round done (60ee60403): 22 of 22 shaders give the same pixels with the row off, 8 of 8 planted faults caught, Reset and the presets turn it off. Experimental, off, until ATN has looked. Owner: coord.
 - [x] 12-22 21:0x: R-2756: ATN 12-22 21:0x: go ahead. A slider for the torches' brightness comes with it, RTX Remix's own factor, 100 % by default. The design's second revision with both reviews' texts is being written. Owner: coord.
+- [x] 12-22 21:0x: R-2773: Counted again 21:07: 101 cold wake-ups an hour before the rules, 13 after, 0 with the agents started since 20:42. The one-hour cache would make it 2 to 18 % dearer now; my pick: not now. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
