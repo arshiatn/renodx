@@ -4,8 +4,8 @@
  */
 
 // Fires as lights (rt_fire_lights.cs_6_5.hlsl; run.ps1), R-2386's T8 (a)-(b3): planted burning meshes, whose light on an open
-// floor is known, through the fire passes, NVIDIA's own list passes and its light sampler; the matches, the room, the votes'
-// maps; the fire formula against the game's own shaders. Every planted fault must be caught.
+// floor is known, through the fire passes, NVIDIA's own list passes and its light sampler, and as a path's rays meet them; the
+// matches, the room, the votes; the fire formula against the game's own shaders. Every planted fault must be caught.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,7 +30,7 @@
 
 #include "./game_draw.hpp"
 
-#include "../../src/games/twattila/dlaa_helper/rt_neeat_host.hpp"
+#include "../../src/games/twattila/dlaa_helper/rt_fire_host.hpp"
 
 using namespace twattila::dlaa_helper;
 
@@ -62,6 +62,7 @@ struct Paths {
   std::string truth;
   std::string shaders;
   std::string mod_shaders;
+  std::string maps;  // empty: without them
 };
 
 // rt_fire_inputs.hlsli's records.
@@ -123,8 +124,8 @@ struct Blocks {
 
 constexpr uint32_t MAX_SLOTS = 32768;
 constexpr uint32_t MAX_TORCHES = 32768;
-// rt_neeat.hlsli wants a pair of picks compiled in; the probe picks by itself and reads neither.
-const std::array<std::string, 2> PICKS = {"RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=3", "RTXPT_NEE_FULL_SAMPLE_COUNT=2"};
+// The picks compiled in (rt_neeat.hlsli), each list's part of them too, as RTXPT does [NV: Sample.cpp:1319-1326].
+const std::array<std::string, 4> PICKS = {"RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=3", "RTXPT_NEE_FULL_SAMPLE_COUNT=2", "RTXPT_NEE_LOCAL_CANDIDATE_SAMPLE_COUNT=2", "RTXPT_NEE_GLOBAL_CANDIDATE_SAMPLE_COUNT=1"};
 constexpr uint32_t MAX_CORNERS = 3 * 131072;
 constexpr uint32_t MAX_TASKS = 4096;
 constexpr uint32_t MAX_BLOCK = 131072;
@@ -132,11 +133,15 @@ constexpr uint32_t MAX_FLOOR = 4096;
 
 // Planted fire maps. Set 0: eight columns whose x channel is 0.2 x COLUMN_WEIGHTS (0.2: a full glow). Set 1: a checkerboard of
 // 0.2 and 0, a square 1 / 32 of the map. Both with z 1 and w 0, over a black material: FireWeight is FULL_WEIGHT x the
-// column's at BURN. Set 2: noise, for the formula's own test.
+// column's at BURN. Set 2: noise, for the formula's own test. Set 3: a full glow without embers over a wall whose colour is a
+// checkerboard, black and too bright to glow; or one of the game's own walls (PartMaterials).
 constexpr float BURN = 0.5f;
 constexpr double FULL_WEIGHT = 2. * (0.53 * 0.2126 + 0.07 * 0.7152) * 0.5 * (1. - 0.475);
 constexpr std::array<double, 8> COLUMN_WEIGHTS = {1., 0.25, 0., 0.5, 0.75, 0.1, 0.35, 0.9};
 constexpr uint32_t MAP_SIZE = 256;
+// All of a torch's light from this area x weight on (rt_fire_weight.hlsli FireShare).
+constexpr double WHOLE_AREA = 0.2 * 0.0855;
+constexpr uint32_t PROBE_SAMPLES = 16384;
 
 // A UV in the middle of the column with that weight (FireUv: x 1.2).
 std::array<float, 2> ColumnUv(double weight) {
@@ -255,6 +260,22 @@ struct Fault {
   std::string to;
 };
 
+// Other forms of a triangle's mean weight (TriangleWeight).
+const std::string POINT_READ = "FireRead(slot, uv, 0.f, 0.f, fire_time)";
+const Fault WIDE_READ = {"rt_fire_lights.cs_6_5.hlsl", POINT_READ, "FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time)"};
+Fault Reads(int count) { return {"rt_fire_lights.cs_6_5.hlsl", "FIRE_READS = 128u", std::format("FIRE_READS = {}u", count)}; }
+Fault ShareRead(int side) { return {"rt_fire_lights.cs_6_5.hlsl", POINT_READ, std::format("FireRead(slot, uv, (uvs[1] - uvs[0]) / {}.f, (uvs[2] - uvs[0]) / {}.f, fire_time)", side, side)}; }
+const std::vector<std::pair<std::string, std::vector<Fault>>> READ_FORMS = {
+    {"one wide read a map", {WIDE_READ}},
+    {"4 points", {Reads(4)}},
+    {"16 points", {Reads(16)}},
+    {"32 points", {Reads(32)}},
+    {"64 points", {Reads(64)}},
+    {"256 points", {Reads(256)}},
+    {"16 reads, each a 16th of the triangle wide", {Reads(16), ShareRead(4)}},
+    {"64 reads, each a 64th of the triangle wide", {Reads(64), ShareRead(8)}},
+};
+
 enum Mode : uint32_t { CLEAR,
                        LIST,
                        MATCH,
@@ -303,67 +324,73 @@ struct Buffers {
       views[resource.name] = {made[resource.name].Get(), resource.format, resource.width, resource.stride};
     }
     for (const auto& [ours, theirs] : std::map<std::string, std::string>{
-             {"fire_lights", "u_lightsBuffer"}, {"fire_lights_ex", "u_lightsExBuffer"}, {"fire_current_to_past", "u_historyRemapCurrentToPast"}, {"fire_past_to_current", "u_historyRemapPastToCurrent"}, {"neeat_control", "u_controlBuffer"}, {"neeat_lights", "u_lightsBuffer"}, {"neeat_lights_ex", "u_lightsExBuffer"}, {"neeat_proxy_counts", "u_perLightProxyCounters"}, {"neeat_proxies", "u_lightSamplingProxies"}, {"neeat_tiles", "u_localSamplingBuffer"}, {"neeat_boost", "u_lightWeightsBoost"}, {"neeat_vote_weight", "u_feedbackTotalWeight"}, {"neeat_vote_light", "u_feedbackCandidates"}, {"probe_twins", "fire_twin_bits"}}) {
+             {"fire_lights", "u_lightsBuffer"}, {"fire_lights_ex", "u_lightsExBuffer"}, {"fire_current_to_past", "u_historyRemapCurrentToPast"}, {"fire_past_to_current", "u_historyRemapPastToCurrent"}, {"neeat_control", "u_controlBuffer"}, {"neeat_lights", "u_lightsBuffer"}, {"neeat_lights_ex", "u_lightsExBuffer"}, {"neeat_proxy_counts", "u_perLightProxyCounters"}, {"neeat_proxies", "u_lightSamplingProxies"}, {"neeat_tiles", "u_localSamplingBuffer"}, {"neeat_boost", "u_lightWeightsBoost"}, {"neeat_vote_weight", "u_feedbackTotalWeight"}, {"neeat_vote_light", "u_feedbackCandidates"}, {"probe_areas", "fire_torch_areas"}, {"probe_entries", "fire_entries"}}) {
       views[ours] = views.at(theirs);
     }
 
-    // The maps, with all their levels (each the mean of four texels).
     std::mt19937 random(11);
-    using Texel = std::array<float, 4>;
-    const auto mapped = [&](const std::function<Texel(uint32_t, uint32_t)>& texel) {
-      std::vector<std::vector<Texel>> levels(1, std::vector<Texel>(MAP_SIZE * MAP_SIZE));
-      for (uint32_t y = 0; y < MAP_SIZE; ++y) {
-        for (uint32_t x = 0; x < MAP_SIZE; ++x) levels[0][y * MAP_SIZE + x] = texel(x, y);
-      }
-      for (uint32_t size = MAP_SIZE / 2; size > 0; size /= 2) {
-        std::vector<Texel> level(size_t{size} * size);
-        const std::vector<Texel>& finer = levels.back();
-        for (uint32_t y = 0; y < size; ++y) {
-          for (uint32_t x = 0; x < size; ++x) {
-            for (size_t channel = 0; channel < 4; ++channel) {
-              const size_t at = size_t{y} * 2 * size * 2 + x * 2;
-              level[size_t{y} * size + x][channel] = 0.25f * (finer[at][channel] + finer[at + 1][channel] + finer[at + size * 2][channel] + finer[at + size * 2 + 1][channel]);
-            }
-          }
-        }
-        levels.push_back(std::move(level));
-      }
-      const D3D12_HEAP_PROPERTIES card = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = MAP_SIZE, .Height = MAP_SIZE, .DepthOrArraySize = 1, .MipLevels = static_cast<UINT16>(levels.size()), .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
-      gpu::ComPtr<ID3D12Resource> texture;
-      game::Check(gpu->device->CreateCommittedResource(&card, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)), "map");
-      for (UINT level = 0; level < levels.size(); ++level) {
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
-        uint64_t total = 0;
-        gpu->device->GetCopyableFootprints(&desc, level, 1, 0, &footprint, nullptr, nullptr, &total);
-        std::vector<uint8_t> rows(total);
-        const uint32_t size = MAP_SIZE >> level;
-        for (uint32_t y = 0; y < size; ++y) std::memcpy(rows.data() + size_t{y} * footprint.Footprint.RowPitch, levels[level].data() + size_t{y} * size, size * sizeof(Texel));
-        uploads.push_back(gpu->Upload(rows.data(), rows.size()));
-        const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = texture.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = level};
-        const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = uploads.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
-        gpu->list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-      }
-      return texture;
-    };
-    maps["fire_maps[0]"] = mapped([](uint32_t x, uint32_t) { return Texel{static_cast<float>(0.2 * COLUMN_WEIGHTS[x * COLUMN_WEIGHTS.size() / MAP_SIZE]), 0.f, 1.f, 0.f}; });
-    maps["fire_maps[1]"] = mapped([](uint32_t x, uint32_t y) { return Texel{((x / 8 + y / 8) % 2 == 0) ? 0.2f : 0.f, 0.f, 1.f, 0.f}; });
+    maps["fire_maps[0]"] = Map(gpu, MAP_SIZE, [](uint32_t x, uint32_t) { return Texel{static_cast<float>(0.2 * COLUMN_WEIGHTS[x * COLUMN_WEIGHTS.size() / MAP_SIZE]), 0.f, 1.f, 0.f}; });
+    maps["fire_maps[1]"] = Map(gpu, MAP_SIZE, [](uint32_t x, uint32_t y) { return Texel{((x / 8 + y / 8) % 2 == 0) ? 0.2f : 0.f, 0.f, 1.f, 0.f}; });
     const auto noise = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
-    maps["fire_maps[2]"] = mapped([&](uint32_t, uint32_t) { return Texel{noise(0.f, 0.3f), 0.5f, noise(0.f, 0.5f), noise(0.f, 1.f)}; });
+    maps["fire_maps[2]"] = Map(gpu, MAP_SIZE, [&](uint32_t, uint32_t) { return Texel{noise(0.f, 0.3f), 0.5f, noise(0.f, 0.5f), noise(0.f, 1.f)}; });
     // The same without its x: what a game shader draws with it, less what it draws with this, is the glow.
     std::mt19937 again(11);
     const auto repeat = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(again); };
-    maps["no_glow"] = mapped([&](uint32_t, uint32_t) {
+    maps["no_glow"] = Map(gpu, MAP_SIZE, [&](uint32_t, uint32_t) {
       repeat(0.f, 0.3f);
       const float still = repeat(0.f, 0.5f);
       return Texel{0.f, 0.5f, still, repeat(0.f, 1.f)};
     });
-    maps["black"] = mapped([](uint32_t, uint32_t) { return Texel{0.f, 0.f, 0.f, 1.f}; });
-    maps["white"] = mapped([](uint32_t, uint32_t) { return Texel{1.f, 1.f, 1.f, 1.f}; });
-    maps["fire_colour_maps[2]"] = mapped([](uint32_t, uint32_t) { return Texel{0.02f, 0.03f, 0.04f, 0.9f}; });
-    maps["premultiplied"] = mapped([](uint32_t, uint32_t) { return Texel{0.02f * 0.9f, 0.03f * 0.9f, 0.04f * 0.9f, 0.9f}; });
-    maps["fire_burnt_maps[2]"] = mapped([](uint32_t, uint32_t) { return Texel{0.01f, 0.012f, 0.008f, 0.95f}; });
+    maps["fire_maps[3]"] = Map(gpu, MAP_SIZE, [](uint32_t, uint32_t) { return Texel{0.2f, 0.f, 0.f, 0.f}; });
+    maps["fire_colour_maps[3]"] = Map(gpu, MAP_SIZE, [](uint32_t x, uint32_t y) {
+      const float grey = ((x / 8 + y / 8) % 2 == 0) ? 0.1f : 0.f;
+      return Texel{grey, grey, grey, 1.f};
+    });
+    maps["black"] = Map(gpu, MAP_SIZE, [](uint32_t, uint32_t) { return Texel{0.f, 0.f, 0.f, 1.f}; });
+    maps["white"] = Map(gpu, MAP_SIZE, [](uint32_t, uint32_t) { return Texel{1.f, 1.f, 1.f, 1.f}; });
+    maps["fire_colour_maps[2]"] = Map(gpu, MAP_SIZE, [](uint32_t, uint32_t) { return Texel{0.02f, 0.03f, 0.04f, 0.9f}; });
+    maps["premultiplied"] = Map(gpu, MAP_SIZE, [](uint32_t, uint32_t) { return Texel{0.02f * 0.9f, 0.03f * 0.9f, 0.04f * 0.9f, 0.9f}; });
+    maps["fire_burnt_maps[2]"] = Map(gpu, MAP_SIZE, [](uint32_t, uint32_t) { return Texel{0.01f, 0.012f, 0.008f, 0.95f}; });
     gpu->Finish();
+  }
+
+  using Texel = std::array<float, 4>;
+  // A square map with all its levels, each the mean of four texels.
+  gpu::ComPtr<ID3D12Resource> Map(gpu::Device* gpu, uint32_t map_size, const std::function<Texel(uint32_t, uint32_t)>& texel) {
+    std::vector<std::vector<Texel>> levels(1, std::vector<Texel>(map_size * map_size));
+    for (uint32_t y = 0; y < map_size; ++y) {
+      for (uint32_t x = 0; x < map_size; ++x) levels[0][y * map_size + x] = texel(x, y);
+    }
+    for (uint32_t size = map_size / 2; size > 0; size /= 2) {
+      std::vector<Texel> level(size_t{size} * size);
+      const std::vector<Texel>& finer = levels.back();
+      for (uint32_t y = 0; y < size; ++y) {
+        for (uint32_t x = 0; x < size; ++x) {
+          for (size_t channel = 0; channel < 4; ++channel) {
+            const size_t at = size_t{y} * 2 * size * 2 + x * 2;
+            level[size_t{y} * size + x][channel] = 0.25f * (finer[at][channel] + finer[at + 1][channel] + finer[at + size * 2][channel] + finer[at + size * 2 + 1][channel]);
+          }
+        }
+      }
+      levels.push_back(std::move(level));
+    }
+    const D3D12_HEAP_PROPERTIES card = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = map_size, .Height = map_size, .DepthOrArraySize = 1, .MipLevels = static_cast<UINT16>(levels.size()), .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    gpu::ComPtr<ID3D12Resource> texture;
+    game::Check(gpu->device->CreateCommittedResource(&card, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)), "map");
+    for (UINT level = 0; level < levels.size(); ++level) {
+      D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+      uint64_t total = 0;
+      gpu->device->GetCopyableFootprints(&desc, level, 1, 0, &footprint, nullptr, nullptr, &total);
+      std::vector<uint8_t> rows(total);
+      const uint32_t size = map_size >> level;
+      for (uint32_t y = 0; y < size; ++y) std::memcpy(rows.data() + size_t{y} * footprint.Footprint.RowPitch, levels[level].data() + size_t{y} * size, size * sizeof(Texel));
+      uploads.push_back(gpu->Upload(rows.data(), rows.size()));
+      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = texture.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = level};
+      const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = uploads.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+      gpu->list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    return texture;
   }
 
   // The pass's table, and its maps with all their levels.
@@ -428,6 +455,34 @@ class FirePasses {
   std::map<uint32_t, gpu::Pass> passes_;
 };
 
+// probe.hlsl; with faults, a copy of it and of the helper's files it includes, at their places in the repository.
+std::string ProbeFile(const Paths& paths, const std::vector<Fault>& faults) {
+  const std::filesystem::path root = paths.repository;
+  const std::filesystem::path probe = "test/tw_rt_fire/probe.hlsl";
+  if (faults.empty()) return (root / probe).string();
+  const std::filesystem::path copy = std::filesystem::path(paths.scratch) / "fault_tree";
+  const std::filesystem::path helper = "src/games/twattila/dlaa_helper";
+  std::filesystem::create_directories(copy / helper);
+  std::filesystem::create_directories((copy / probe).parent_path());
+  for (const char* file : {"rt_neeat.hlsli", "rt_fire_hits.hlsli", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli"}) {
+    std::ifstream input(root / helper / file);
+    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    for (const Fault& fault : faults) {
+      if (fault.file != file) continue;
+      const size_t at = text.find(fault.from);
+      if (at == std::string::npos) gpu::Fail("the fault's line is not there: " + fault.from);
+      text.replace(at, fault.from.size(), fault.to);
+    }
+    std::ofstream(copy / helper / file) << text;
+  }
+  std::filesystem::copy_file(root / probe, copy / probe, std::filesystem::copy_options::overwrite_existing);
+  return (copy / probe).string();
+}
+
+std::vector<std::string> ProbeFlags(const Paths& paths, uint32_t fault) {
+  return {"-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-I", paths.rtxdi, "-D", "TARGET_D3D12", "-D", PICKS[0], "-D", PICKS[1], "-D", PICKS[2], "-D", PICKS[3], "-D", std::format("PROBE_FAULT={}", fault)};
+}
+
 struct FrameNumbers {
   uint32_t frame = 1;
   bool past_valid = false;
@@ -465,13 +520,13 @@ class Frame {
   }
 
   // The fire passes, in the order and groups rt_fire_lights.cs_6_5.hlsl gives.
-  // `times`: two timestamps a pass, before and after it.
-  void Burn(FirePasses* passes, const Blocks& blocks, const FrameNumbers& numbers, ID3D12QueryHeap* times = nullptr) {
+  // `times`: two timestamps a pass, before and after it. `modes`: only so many of them.
+  void Burn(FirePasses* passes, const Blocks& blocks, const FrameNumbers& numbers, ID3D12QueryHeap* times = nullptr, uint32_t modes = MODES) {
     const auto groups = [](uint32_t items) { return (items + 63) / 64; };
     const auto stamp = [&](UINT index) {
       if (times != nullptr) gpu_->list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, index);
     };
-    for (uint32_t mode = 0; mode < MODES; ++mode) {
+    for (uint32_t mode = 0; mode < modes; ++mode) {
       gpu::Pass* pass = passes->Get(mode);
       stamp(2 * mode);
       const auto set = [&](const char* name, auto value) { gpu::Device::Set(pass, "Fire", name, value); };
@@ -666,7 +721,7 @@ Table ReadTable(const std::string& path) {
 class Probe {
  public:
   Probe(gpu::Device* gpu, const Paths& paths, const Buffers& buffers, uint32_t fault) : gpu_(gpu), buffers_(&buffers) {
-    pass_ = gpu->Compile(paths.repository + "\\test\\tw_rt_fire\\probe.hlsl", "Light", {"-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-I", paths.rtxdi, "-D", "TARGET_D3D12", "-D", PICKS[0], "-D", PICKS[1], "-D", std::format("PROBE_FAULT={}", fault)});
+    pass_ = gpu->Compile(ProbeFile(paths, {}), "Light", ProbeFlags(paths, fault));
     buffers.Bind(gpu, &pass_);
   }
 
@@ -677,7 +732,7 @@ class Probe {
     gpu_->Execute();
     const auto set = [&](const char* name, uint32_t value) { gpu::Device::Set(&pass_, "Probe", name, value); };
     set("probe_count", static_cast<uint32_t>(places.size()));
-    set("probe_samples", 1024);
+    set("probe_samples", PROBE_SAMPLES);
     set("probe_seed", 1);
     set("probe_twins_kept", twins_kept ? 1 : 0);
     gpu_->Dispatch(&pass_, static_cast<uint32_t>(places.size() + 63) / 64, 1, 1);
@@ -691,6 +746,60 @@ class Probe {
   gpu::Pass pass_;
 };
 
+// The other way to a fire: a path's rays, on the table's floor.
+class RayProbe {
+ public:
+  RayProbe(gpu::Device* gpu, const Paths& paths, const Buffers& buffers, bool votes, const std::vector<Fault>& faults = {}) : gpu_(gpu), buffers_(&buffers) {
+    std::vector<std::string> flags = ProbeFlags(paths, 0);
+    if (!votes) flags.insert(flags.end(), {"-D", "RTXPT_SKIP_NEEAT_FEEDBACK=1"});
+    const std::string file = ProbeFile(paths, faults);
+    rays_ = gpu->Compile(file, "Rays", flags);
+    glow_ = gpu->Compile(file, "Glow", flags);
+    buffers.Bind(gpu, &rays_);
+    buffers.Bind(gpu, &glow_);
+  }
+
+  // RAYS_WEIGHED: with their weight, but without the light samples, which vote too.
+  enum Ways : uint32_t { RAYS_ALONE,
+                         BOTH_WEIGHED,
+                         RAYS_WEIGHED };
+
+  // The light samples' part and the rays'.
+  std::vector<std::array<float, 4>> Rays(const std::vector<std::array<double, 4>>& floor, uint32_t triangles, Ways ways, uint32_t samples) {
+    std::vector<std::array<float, 4>> places;
+    for (const auto& row : floor) places.push_back({static_cast<float>(row[0]), 0.f, static_cast<float>(row[1]), 0.f});
+    gpu_->Write(buffers_->Get("probe_floor"), places.data(), places.size() * sizeof(places[0]));
+    gpu_->Execute();
+    gpu::Device::Set(&rays_, "NeeatFirefly", "neeat_firefly_threshold", 0.f);
+    return Run(&rays_, static_cast<uint32_t>(places.size()), triangles, ways, samples);
+  }
+
+  // Each triangle's mean weight, from `samples` points.
+  std::vector<std::array<float, 4>> Glow(uint32_t triangles, uint32_t samples) { return Run(&glow_, triangles, triangles, RAYS_ALONE, samples); }
+
+  // After other maps.
+  void BindMaps() { buffers_->Bind(gpu_, &glow_); }
+
+ private:
+  std::vector<std::array<float, 4>> Run(gpu::Pass* pass, uint32_t count, uint32_t triangles, Ways ways, uint32_t samples) {
+    const auto set = [&](const char* name, uint32_t value) { gpu::Device::Set(pass, "Probe", name, value); };
+    set("probe_count", count);
+    set("probe_samples", samples);
+    set("probe_seed", 3);
+    set("probe_twins_kept", 0);
+    set("probe_ways", ways);
+    set("probe_triangles", triangles);
+    gpu_->Dispatch(pass, (count + 63) / 64, 1, 1);
+    gpu_->Execute();
+    return gpu_->Read<std::array<float, 4>>(buffers_->Get("probe_light"), count);
+  }
+
+  gpu::Device* gpu_;
+  const Buffers* buffers_;
+  gpu::Pass rays_;
+  gpu::Pass glow_;
+};
+
 struct Tools {
   gpu::Device* gpu;
   const Paths* paths;
@@ -698,6 +807,7 @@ struct Tools {
   Frame* frame;
   FirePasses* good;
   std::array<Probe*, 3> probes;  // by PROBE_FAULT
+  RayProbe* rays;
 };
 
 // planted_ground.py's bar, T8 (a): the floor's sum and each ring's within 5 % of the truth; at most 0.1 % of the brightest
@@ -783,10 +893,10 @@ void PartGround(const Tools& tools) {
     const bool picks = (table.triangles.size() > 4 || few.through_clusters == 0.) && on.through_clusters > 0. && off.through_clusters == 0.;
     Report(few.Passes() && on.Passes() && off.Passes() && worst_radiance <= 0.005 && picks && std::max({few.chance, on.chance, off.chance}) <= 1e-5 && std::abs(on.sum / off.sum - 1.) <= 0.01,
            std::format("(a) {}: total and rings off by {:.2f} % at most ({} triangles), {:.2f} % ({} triangles, clusters on), {:.2f} % (off), bar 5 %; where the truth is 0: {:.3f} % of the brightest, bar 0.1 %; radiance off by {:.3f} %; a light's chance by {:.1e}; {:.0f} % of the picks through clusters",
-                       name, 100. * few.worst, table.triangles.size(), 100. * on.worst, table.triangles.size() * 16, 100. * off.worst, 100. * std::max({few.dark, on.dark, off.dark}), 100. * worst_radiance, std::max({few.chance, on.chance, off.chance}), 100. * on.through_clusters / (1024. * static_cast<double>(table.floor.size()))));
+                       name, 100. * few.worst, table.triangles.size(), 100. * on.worst, table.triangles.size() * 16, 100. * off.worst, 100. * std::max({few.dark, on.dark, off.dark}), 100. * worst_radiance, std::max({few.chance, on.chance, off.chance}), 100. * on.through_clusters / (static_cast<double>(PROBE_SAMPLES) * static_cast<double>(table.floor.size()))));
   }
   // The wall with a checkerboard: the sheet, its fire map once across the wall's height; the truth is the board's own light,
-  // summed over its squares. The wall is there twice, each with half the light: with half of its 3 m2 dark, one is no twin.
+  // summed over its squares.
   for (const char* name : {"sheet_smooth", "sheet_linear"}) {
     Table table = GroundTable(*tools.paths, name);
     std::vector<Triangle> triangles;
@@ -815,7 +925,7 @@ void PartGround(const Tools& tools) {
     for (size_t cell = 0; cell < 3; ++cell) {
       Scene scene;
       scene.torches.push_back(TorchAt(table.light, table.linear));
-      for (int wall = 0; wall < 2; ++wall) Place(&scene, Split(triangles, (cell == 0) ? 0 : 2), {}, 1);
+      Place(&scene, Split(triangles, (cell == 0) ? 0 : 2), {}, 1);
       tools.frame->Load(scene);
       tools.frame->Build(tools.good, {}, cell != 2);
       judged[cell] = Judge(table.floor, tools.probes[0]->Light(table.floor, false));
@@ -926,11 +1036,12 @@ Answer Expect(const Scene& scene) {
     double area = 0.;
     for (size_t index = 0; index < scene.slots.size(); ++index) area += holds[index][torch] ? answer.run_areas[index] : 0.;
     answer.torch_areas[torch] = area;
-    answer.twins[torch] = area >= 0.2;
+    answer.twins[torch] = area > 0.;
+    const double share = std::min(area / WHOLE_AREA, 1.);
     if (!answer.twins[torch]) continue;
     for (size_t channel = 0; channel < 3; ++channel) {
-      answer.flux[channel] += Flux(scene.torches[torch], channel);
-      for (size_t index = 0; index < scene.slots.size(); ++index) answer.scales[index][channel] += holds[index][torch] ? Flux(scene.torches[torch], channel) / (PI * area) : 0.;
+      answer.flux[channel] += share * Flux(scene.torches[torch], channel);
+      for (size_t index = 0; index < scene.slots.size(); ++index) answer.scales[index][channel] += holds[index][torch] ? share * Flux(scene.torches[torch], channel) / (PI * area) : 0.;
     }
   }
   return answer;
@@ -990,8 +1101,6 @@ void PartSums(const Tools& tools) {
   size_t twins = 0;
   size_t wrong_twins = 0;
   for (size_t torch = 0; torch < scene.torches.size(); ++torch) {
-    // Within a thousandth of the bar either answer is right.
-    if (std::abs(answer.torch_areas[torch] - 0.2) < 2e-4) continue;
     twins += answer.twins[torch] ? 1 : 0;
     wrong_twins += (answer.twins[torch] != result.IsTwin(static_cast<uint32_t>(torch))) ? 1 : 0;
   }
@@ -1120,15 +1229,7 @@ Scene RowScene(const std::vector<uint32_t>& order, const std::array<uint32_t, 6>
 
 // (g)
 void PartRoom(const Tools& tools) {
-  Scene scene = RowScene({0, 1, 2, 3, 4});
-  // Two large triangles in each: also the smallest glows over 0.2 m2.
-  for (Slot& slot : scene.slots) {
-    for (uint32_t corner = 0; corner < 6; ++corner) {
-      Corner& stored = scene.corners[slot.first_corner + corner];
-      stored.place[1] += (corner % 3 == 2) ? 2.f : 0.f;
-      stored.place[0] += (corner % 3 == 1) ? 2.f : 0.f;
-    }
-  }
+  const Scene scene = RowScene({0, 1, 2, 3, 4});
   tools.frame->Load(scene);
   tools.frame->Burn(tools.good, {}, {});
   const Result whole = Read(tools.gpu, *tools.buffers, *tools.frame, {});
@@ -1156,6 +1257,12 @@ void PartRoom(const Tools& tools) {
     }
     if (!cell) detail += std::format("blocks {} {} {} wrong (runs {}, left out {}); ", blocks.triangles, blocks.clusters, blocks.tasks, result.counts.runs, result.counts.left_out);
     good = good && cell;
+  }
+  // The host's room: always under NVIDIA's most lights, whatever was wanted.
+  for (const uint32_t wanted : {0u, 5000u, 1u << 20u, 1u << 24u}) {
+    const FireBlocks room = FireRoom(MAX_TORCHES, wanted, wanted / 5, wanted / 256);
+    const bool whole = room.triangles >= 2 * wanted && room.clusters >= 2 * (wanted / 5);
+    good = good && uint64_t{MAX_TORCHES} + room.triangles + room.clusters < NEEAT_MAX_LIGHTS && room.triangles >= 4096 && room.clusters >= 128 && room.tasks <= 65535 && whole == (wanted < (1u << 20u));
   }
   Report(good, "(g) room: a triangle, a cluster and a task too few for the third of five meshes; it is left out whole, its torch stays, the others are the same bytes" + (detail.empty() ? "" : ": " + detail));
 }
@@ -1224,20 +1331,20 @@ void PartRepeat(const Tools& tools) {
   Report(same == 4 && first.counts.runs > 100, std::format("(i) the town again: {} of 4 the same bytes, lists, maps, patches and counts ({} runs)", same, first.counts.runs));
 }
 
-// (j)
+// (j): a small fire shares the light with its torch, and what both give is always the torch's F.
 void PartSmall(const Tools& tools) {
   std::string detail;
   bool good = true;
-  for (const double area : {0., 0.1, 0.19, 0.21}) {
+  for (const double wanted : {0., 0.02, 0.25, 0.5, 0.98, 3.}) {
     Table table = GroundTable(*tools.paths, "sheet_smooth");
     // The sheet's weight cannot be that small: its triangles shrink about the light instead.
-    const double shrink = std::sqrt(std::max(area, 0.1) / (3. * FULL_WEIGHT));
+    const double shrink = std::sqrt(((wanted > 0.) ? wanted : 1.) * WHOLE_AREA / (3. * FULL_WEIGHT));
     std::vector<Triangle> triangles;
     for (auto& [corners, weight] : table.triangles) {
       for (Vector& corner : corners) {
         for (size_t axis = 0; axis < 3; ++axis) corner[axis] = table.light[axis] + (corner[axis] - table.light[axis]) * shrink;
       }
-      triangles.push_back(Plain(corners, (area > 0.) ? 1. : 0.));
+      triangles.push_back(Plain(corners, (wanted > 0.) ? 1. : 0.));
     }
     Scene scene;
     scene.torches.push_back(TorchAt(table.light, table.linear));
@@ -1246,7 +1353,7 @@ void PartSmall(const Tools& tools) {
     tools.frame->Build(tools.good, {}, true);
     const Result result = Read(tools.gpu, *tools.buffers, *tools.frame, {});
     const std::vector<std::array<float, 4>> light = tools.probes[0]->Light(table.floor, false);
-    const bool twin = area >= 0.2;
+    const double share = std::min(wanted, 1.);
     bool finite = true;
     double got = 0.;
     double point = 0.;
@@ -1256,10 +1363,31 @@ void PartSmall(const Tools& tools) {
       point += table.floor[index][3];
     }
     for (const nvidia::PolymorphicLightInfo& stored : result.lights) finite = finite && std::isfinite(stored.Center.x) && std::isfinite(stored.Center.y) && std::isfinite(stored.Center.z);
-    const bool cell = finite && result.IsTwin(0) == twin && (result.entries[0][0] != NO_LIGHT) == twin && std::abs(got / point - (twin ? 0. : 1.)) <= 0.02 && (twin || RunFlux(result, result.runs[0]) == Vector{});
-    good = good && cell;
-    detail += std::format(" {:.2f} m2: {}, the torch gives {:.1f} %{};", area, result.IsTwin(0) ? "twin" : "no twin", 100. * got / point, finite ? "" : ", NOT FINITE");
+    const double fire = RunFlux(result, result.runs[0])[0] / Flux(scene.torches[0]);
+    good = good && finite && result.IsTwin(0) == (wanted > 0.) && (result.entries[0][0] != NO_LIGHT) == (wanted > 0.) && std::abs(got / point - (1. - share)) <= 0.02 && std::abs(fire - share) <= 0.01;
+    detail += std::format(" {:.2f}: the fire gives {:.1f} %, the torch {:.1f} %{};", wanted, 100. * fire, 100. * got / point, finite ? "" : ", NOT FINITE");
   }
+  // One wall while it burns down, in fine steps where the glow begins: the sum stays, and the light goes over to the fire
+  // without a jump.
+  double worst_sum = 0.;
+  double worst_step = 0.;
+  double last_share = 0.;
+  const Table sheet = GroundTable(*tools.paths, "sheet_smooth");
+  for (int step = 0; step <= 200; ++step) {
+    Scene burning;
+    burning.torches.push_back(TorchAt(sheet.light, sheet.linear));
+    Place(&burning, TrianglesOf(sheet));
+    burning.slots[0].burn = static_cast<float>(std::pow(step / 200., 3.));
+    tools.frame->Load(burning);
+    tools.frame->Burn(tools.good, {}, {});
+    const Result result = Read(tools.gpu, *tools.buffers, *tools.frame, {});
+    const double fire = (result.counts.runs != 0) ? RunFlux(result, result.runs[0])[0] / Flux(burning.torches[0]) : 0.;
+    const double torch = 1. - std::min(double{tools.gpu->Read<float>(tools.buffers->Get("fire_torch_areas"), 1)[0]} / WHOLE_AREA, 1.);
+    worst_sum = std::max(worst_sum, std::abs(fire + torch - 1.));
+    worst_step = std::max(worst_step, std::abs(fire - last_share));
+    last_share = fire;
+  }
+  good = good && worst_sum <= 0.01 && worst_step <= 0.15 && last_share > 0.;
   // Values no fire has.
   Scene scene;
   const float nan = std::nanf("");
@@ -1275,7 +1403,205 @@ void PartSmall(const Tools& tools) {
   const Result odd = Read(tools.gpu, *tools.buffers, *tools.frame, {});
   size_t lit = 0;
   for (uint32_t light = 5; light < 5 + 4096; ++light) lit += (StoredColour(odd.lights[light]) != Vector{}) ? 1 : 0;
-  Report(good && odd.counts.twins == 0 && lit == 0, "(j) small fires:" + detail + std::format(" a burn or transform or torch that is no number: {} twins, {} lit triangles", odd.counts.twins, lit));
+  Report(good && odd.counts.twins == 0 && lit == 0, "(j) small fires, in parts of the area that takes all of the light:" + detail + std::format(" a wall burning down in 200 steps: fire and torch sum up to F within {:.2f} %, the largest step {:.1f} % of it, bar 15 %; a burn or transform or torch that is no number: {} twins, {} lit triangles", 100. * worst_sum, 100. * worst_step, odd.counts.twins, lit));
+}
+
+// The sheet as a wall whose colour is a checkerboard, 32 squares over 1.5 m; what its rays alone bring against its list alone.
+Judged BoardByRays(const Tools& tools, FirePasses* passes, int splits) {
+  Table table = GroundTable(*tools.paths, "sheet_smooth");
+  std::vector<Triangle> triangles = TrianglesOf(table);
+  for (Triangle& triangle : triangles) {
+    for (size_t corner = 0; corner < 3; ++corner) triangle.uvs[corner] = {static_cast<float>((triangle.corners[corner][2] + 1.) / 1.5), static_cast<float>((triangle.corners[corner][1] - 0.5) / 1.5)};
+  }
+  Scene scene;
+  scene.torches.push_back(TorchAt(table.light, table.linear));
+  Place(&scene, Split(triangles, splits), {}, 3);
+  tools.frame->Load(scene);
+  tools.frame->Build(passes, {}, true);
+  const std::vector<std::array<float, 4>> list = tools.probes[0]->Light(table.floor, false);
+  for (size_t index = 0; index < list.size(); ++index) table.floor[index][2] = list[index][0];
+  return Judge(table.floor, tools.rays->Rays(table.floor, scene.slots[0].triangles, RayProbe::RAYS_ALONE, PROBE_SAMPLES));
+}
+
+// (c): a path's rays bring what the list gives, alone and weighed against light samples.
+void PartRays(const Tools& tools) {
+  for (const std::string name : {"sheet_smooth", "box_weights_smooth"}) {
+    const Table table = GroundTable(*tools.paths, name);
+    for (const int splits : {0, 2}) {
+      RunTable(tools, table, splits, true);
+      const uint32_t triangles = static_cast<uint32_t>(table.triangles.size()) << (2 * splits);
+      const Judged alone = Judge(table.floor, tools.rays->Rays(table.floor, triangles, RayProbe::RAYS_ALONE, PROBE_SAMPLES));
+      const std::vector<std::array<float, 4>> both = tools.rays->Rays(table.floor, triangles, RayProbe::BOTH_WEIGHED, PROBE_SAMPLES);
+      const Judged weighed = Judge(table.floor, both);
+      double rays = 0.;
+      for (const std::array<float, 4>& light : both) rays += light[1];
+      Report(alone.Passes() && weighed.Passes() && rays > 0.01 * weighed.sum, std::format("(c) {}, {} triangles: rays alone off by {:.2f} % at most, light samples and rays weighed by {:.2f} % ({:.0f} % of it the rays'), bar 5 %; dark places {:.3f} %", name, triangles, 100. * alone.worst, 100. * weighed.worst, 100. * rays / weighed.sum, 100. * std::max(alone.dark, weighed.dark)));
+    }
+  }
+  for (const int splits : {0, 2}) {
+    const Judged judged = BoardByRays(tools, tools.good, splits);
+    Report(judged.Passes(), std::format("(c) a wall whose colour is a checkerboard, {} triangles: rays alone against the list alone, off by {:.2f} % at most, bar 5 %", 2 << (2 * splits), 100. * judged.worst));
+  }
+  FirePasses wide(tools.gpu, *tools.paths, *tools.buffers, {WIDE_READ}, {AREA}, tools.good);
+  const Judged judged = BoardByRays(tools, &wide, 0);
+  Report(!judged.Passes(), std::format("planted fault caught by (c): one wide read a map in place of the points: off by {:.1f} %", 100. * judged.worst));
+}
+
+// The pixels of 64 whose vote is wrong: a triangle's where rays brought its light, else none.
+size_t VotesWrong(const Tools& tools, RayProbe* probe) {
+  const Table table = GroundTable(*tools.paths, "sheet_smooth");
+  RunTable(tools, table, 0, true);
+  std::vector<std::array<double, 4>> floor;
+  for (const auto& row : table.floor) {
+    if (row[2] > 0. && floor.size() < 64) floor.push_back(row);
+  }
+  ID3D12Resource* weight = tools.buffers->Get("u_feedbackTotalWeight");
+  ID3D12Resource* light = tools.buffers->Get("u_feedbackCandidates");
+  const D3D12_RESOURCE_DESC desc = weight->GetDesc();
+  const std::vector<uint32_t> none(static_cast<size_t>(desc.Width) * desc.Height, 0);
+  tools.gpu->WriteTexture(weight, none.data(), 4);
+  tools.gpu->WriteTexture(light, none.data(), 4);
+  tools.gpu->Execute();
+  const std::vector<std::array<float, 4>> got = probe->Rays(floor, 2, RayProbe::RAYS_WEIGHED, 4096);
+  const std::vector<float> weights = tools.gpu->ReadTexture<float>(weight);
+  const std::vector<uint32_t> votes = tools.gpu->ReadTexture<uint32_t>(light);
+  size_t wrong = 0;
+  for (size_t pixel = 0; pixel < floor.size(); ++pixel) {
+    const uint32_t voted = votes[pixel] & 0x7FFFFFFFu;
+    const bool for_fire = weights[pixel] > 0.f && voted >= tools.frame->torches && voted < tools.frame->torches + 2;
+    if (for_fire != (got[pixel][1] > 0.f)) ++wrong;
+  }
+  return wrong;
+}
+
+void PartVotes(const Tools& tools) {
+  RayProbe voting(tools.gpu, *tools.paths, *tools.buffers, true);
+  const size_t wrong = VotesWrong(tools, &voting);
+  Report(wrong == 0, std::format("(v) a ray that meets a fire votes for its triangle: {} of 64 pixels wrong", wrong));
+  RayProbe silent(tools.gpu, *tools.paths, *tools.buffers, true, {{"rt_fire_hits.hlsli", "light_sampler.InsertFeedbackFromBSDF(triangle_light, NeeatNvidiaLuminance(ray.throughput * light), by_ray, NeeatRandom(rng));", ""}});
+  const size_t none = VotesWrong(tools, &silent);
+  Report(none > 0, std::format("planted fault caught by (v): no vote: {} pixels wrong", none));
+}
+
+// The frame after the last torch went out: FIRE_CLEAR alone takes last frame's patches back.
+void PartNoTorches(const Tools& tools) {
+  tools.frame->Load(SharedScene());
+  tools.frame->Burn(tools.good, {}, {});
+  const auto lit = [&] { return std::ranges::count_if(tools.gpu->Read<Entry>(tools.buffers->Get("fire_entries"), tools.frame->slots), [](const Entry& entry) { return entry[0] != NO_LIGHT; }); };
+  const auto before = lit();
+  tools.frame->torches = 0;
+  tools.frame->Burn(tools.good, {}, {}, nullptr, CLEAR + 1);
+  const auto after = lit();
+  Report(before == 4 && after == 0, std::format("(n) without torches: {} lit placements before, {} after FIRE_CLEAR alone", before, after));
+}
+
+// The list against the rays on the game's own walls: 120 triangles of each map, of three sizes in its UV.
+void PartMaterials(const Tools& tools) {
+  using Texel = Buffers::Texel;
+  const auto load = [&](const std::string& name, bool srgb) {
+    std::ifstream file(tools.paths->maps + "\\" + name, std::ios::binary);
+    std::array<uint32_t, 2> size = {};
+    file.read(reinterpret_cast<char*>(size.data()), sizeof(size));
+    std::vector<uint8_t> texels(size_t{size[0]} * size[1] * 4);
+    file.read(reinterpret_cast<char*>(texels.data()), static_cast<std::streamsize>(texels.size()));
+    if (!file) gpu::Fail("no " + name);
+    std::array<float, 256> linear;
+    for (size_t code = 0; code < linear.size(); ++code) {
+      const double value = static_cast<double>(code) / 255.;
+      const double decoded = (value <= 0.04045) ? (value / 12.92) : std::pow((value + 0.055) / 1.055, 2.4);
+      linear[code] = static_cast<float>(srgb ? decoded : value);
+    }
+    // Its top left square.
+    const uint32_t side = std::bit_floor(std::min({size[0], size[1], 1024u}));
+    return tools.buffers->Map(tools.gpu, side, [&](uint32_t x, uint32_t y) {
+      const uint8_t* texel = &texels[(size_t{y} * size[0] + x) * 4];
+      return Texel{linear[texel[0]], linear[texel[1]], linear[texel[2]], static_cast<float>(texel[3]) / 255.f};
+    });
+  };
+  std::vector<std::pair<std::string, FirePasses>> forms;
+  for (const auto& [name, faults] : READ_FORMS) forms.emplace_back(name, FirePasses(tools.gpu, *tools.paths, *tools.buffers, faults, {AREA}, tools.good));
+  const gpu::ComPtr<ID3D12Resource> board_fire = tools.buffers->maps.at("fire_maps[3]");
+  const gpu::ComPtr<ID3D12Resource> board_colour = tools.buffers->maps.at("fire_colour_maps[3]");
+  const auto bind = [&] {
+    tools.gpu->Finish();
+    tools.buffers->uploads.clear();
+    tools.rays->BindMaps();
+    tools.buffers->Bind(tools.gpu, tools.good->Get(AREA));
+    for (auto& [name, form] : forms) tools.buffers->Bind(tools.gpu, form.Get(AREA));
+  };
+  tools.gpu->Finish();
+  tools.buffers->maps["fire_maps[3]"] = load("fire.rgba", false);
+  constexpr std::array<double, 3> SIZES = {0.03, 0.12, 0.5};
+  constexpr uint32_t TRIANGLES = 120;
+  std::vector<std::array<std::vector<double>, 3>> ratios(forms.size() + 1);
+  std::vector<std::array<double, 3>> spread(forms.size() + 1);
+  std::mt19937 random(1);
+  const auto number = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
+  size_t materials = 0;
+  for (; std::filesystem::exists(tools.paths->maps + std::format("\\colour_{:02}.rgba", materials)); ++materials) {
+    tools.gpu->Finish();
+    tools.buffers->maps["fire_colour_maps[3]"] = load(std::format("colour_{:02}.rgba", materials), true);
+    bind();
+    for (size_t size = 0; size < SIZES.size(); ++size) {
+      std::vector<Triangle> triangles;
+      std::vector<double> areas;
+      for (uint32_t index = 0; index < TRIANGLES; ++index) {
+        const std::array<double, 2> middle = {number(0., 1.), number(0., 1.)};
+        Triangle triangle;
+        for (size_t corner = 0; corner < 3; ++corner) {
+          const std::array<double, 2> uv = {middle[0] + number(-0.75, 0.75) * SIZES[size], middle[1] + number(-0.75, 0.75) * SIZES[size]};
+          triangle.uvs[corner] = {static_cast<float>(uv[0]), static_cast<float>(uv[1])};
+          triangle.corners[corner] = {4. * uv[0], 1. + 0.01 * uv[0], 4. * uv[1]};
+        }
+        areas.push_back(Area(triangle));
+        triangles.push_back(triangle);
+      }
+      Scene scene;
+      Place(&scene, triangles, {}, 3);
+      const Vector& corner = triangles[0].corners[0];
+      scene.torches.push_back(TorchAt(corner, false));
+      // Whatever its box is.
+      scene.slots[0].box_low = {-1e6f, -1e6f, -1e6f};
+      scene.slots[0].box_high = {1e6f, 1e6f, 1e6f};
+      tools.frame->Load(scene);
+      const std::vector<std::array<float, 4>> truth = tools.rays->Glow(TRIANGLES, 16384);
+      for (size_t form = 0; form <= forms.size(); ++form) {
+        tools.frame->Burn((form == 0) ? tools.good : &forms[form - 1].second, {}, {});
+        const std::vector<float> weights = tools.gpu->Read<float>(tools.buffers->Get("fire_weights"), TRIANGLES);
+        double list = 0.;
+        double rays = 0.;
+        double square = 0.;
+        for (uint32_t index = 0; index < TRIANGLES; ++index) {
+          list += areas[index] * weights[index];
+          rays += areas[index] * truth[index][0];
+          square += std::pow(areas[index] * (weights[index] - truth[index][0]), 2.);
+        }
+        ratios[form][size].push_back(list / rays);
+        spread[form][size] += std::sqrt(square * TRIANGLES) / rays;
+      }
+    }
+  }
+  tools.gpu->Finish();
+  tools.buffers->maps["fire_maps[3]"] = board_fire;
+  tools.buffers->maps["fire_colour_maps[3]"] = board_colour;
+  bind();
+  if (materials == 0) gpu::Fail("no maps in " + tools.paths->maps);
+  for (size_t form = 0; form <= forms.size(); ++form) {
+    std::string detail;
+    double worst = 0.;
+    for (size_t size = 0; size < SIZES.size(); ++size) {
+      std::vector<double>& cells = ratios[form][size];
+      std::ranges::sort(cells);
+      worst = std::max({worst, std::abs(cells.front() - 1.), std::abs(cells.back() - 1.)});
+      detail += std::format(" UV size {}: {:.3f} to {:.3f}, median {:.3f}, a triangle's own error {:.0f} %;", SIZES[size], cells.front(), cells.back(), cells[cells.size() / 2], 100. * spread[form][size] / static_cast<double>(materials));
+    }
+    const std::string line = std::format("the list over the rays on {} of the game's wall maps, {}:", materials, (form == 0) ? "as built" : forms[form - 1].first) + detail;
+    if (form == 0) {
+      Report(worst <= 0.1, "(m) " + line + " bar 10 %");
+    } else {
+      std::printf("INFO %s\n", line.c_str());
+    }
+  }
 }
 
 // F0: the formula against the game's own shaders, one of each group with a glow.
@@ -1340,28 +1666,7 @@ Drawn DrawAll(const Tools& tools) {
 }
 
 std::vector<float> Weigh(const Tools& tools, const std::vector<WeighPoint>& points, const std::vector<Fault>& faults) {
-  std::filesystem::path folder = std::filesystem::path(tools.paths->repository) / "test/tw_rt_fire";
-  if (!faults.empty()) {
-    // The probe includes the helper's files by their place in the repository: the copy keeps it.
-    const std::filesystem::path copy = std::filesystem::path(tools.paths->scratch) / "fault_tree";
-    const std::filesystem::path helper = "src/games/twattila/dlaa_helper";
-    std::filesystem::create_directories(copy / helper);
-    std::filesystem::create_directories(copy / "test/tw_rt_fire");
-    for (const char* file : {"rt_neeat.hlsli", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli"}) {
-      std::ifstream input(std::filesystem::path(tools.paths->repository) / helper / file);
-      std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-      for (const Fault& fault : faults) {
-        if (fault.file != file) continue;
-        const size_t at = text.find(fault.from);
-        if (at == std::string::npos) gpu::Fail("the fault's line is not there: " + fault.from);
-        text.replace(at, fault.from.size(), fault.to);
-      }
-      std::ofstream(copy / helper / file) << text;
-    }
-    std::filesystem::copy_file(folder / "probe.hlsl", copy / "test/tw_rt_fire/probe.hlsl", std::filesystem::copy_options::overwrite_existing);
-    folder = copy / "test/tw_rt_fire";
-  }
-  gpu::Pass pass = tools.gpu->Compile((folder / "probe.hlsl").string(), "Weigh", {"-I", tools.paths->rtxpt + "\\Rtxpt\\Shaders", "-I", tools.paths->rtxdi, "-D", "TARGET_D3D12", "-D", PICKS[0], "-D", PICKS[1], "-D", "PROBE_FAULT=0"});
+  gpu::Pass pass = tools.gpu->Compile(ProbeFile(*tools.paths, faults), "Weigh", ProbeFlags(*tools.paths, 0));
   const gpu::ComPtr<ID3D12Resource> input = tools.gpu->Buffer(points.size() * sizeof(WeighPoint));
   const gpu::ComPtr<ID3D12Resource> output = tools.gpu->Buffer(points.size() * 4);
   Buffers& buffers = *tools.buffers;
@@ -1484,30 +1789,6 @@ void PartUnified(const Tools& tools) {
          std::format("the unified's records are NEE-AT's bytes, without clusters: {} runs, {} clusters wanted", unified.counts.runs, unified.counts.clusters_wanted));
 }
 
-// NVIDIA's footprint against the mean of the board over a long thin triangle; a report, no bar.
-void ReportFootprint(const Tools& tools) {
-  FirePasses median(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_lights.cs_6_5.hlsl", "(edges[(shortest + 1u) % 3u] + edges[(shortest + 2u) % 3u]) / 3.f;", "(edges[(shortest + 1u) % 3u] - edges[(shortest + 2u) % 3u]) / 3.f;"}}, {AREA}, tools.good);
-  std::mt19937 random(9);
-  Scene scene;
-  scene.torches.push_back(TorchAt({0., 1., 0.}, false));
-  std::vector<Triangle> triangles;
-  for (int index = 0; index < 1024; ++index) {
-    const auto number = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
-    const std::array<float, 2> at = {number(0.f, 1.f), number(0.f, 1.f)};
-    const float angle = number(0.f, 6.28f);
-    const std::array<float, 2> along = {std::cos(angle), std::sin(angle)};
-    triangles.push_back({{{{-2., 0., 2.}, {2., 0., 2.}, {0., 3., 2.}}}, {{at, {at[0] + 0.5f * along[0], at[1] + 0.5f * along[1]}, {at[0] - 0.05f * along[1], at[1] + 0.05f * along[0]}}}});
-  }
-  Place(&scene, triangles, {}, 1);
-  tools.frame->Load(scene);
-  std::array<double, 2> spread = {};
-  for (size_t form = 0; form < 2; ++form) {
-    tools.frame->Burn((form == 0) ? tools.good : &median, {}, {});
-    for (const float weight : tools.gpu->Read<float>(tools.buffers->Get("fire_weights"), 1024)) spread[form] += std::pow(weight / (0.5 * FULL_WEIGHT) - 1., 2.) / 1024.;
-  }
-  std::printf("INFO the mean over a triangle ten times as long as wide, a checkerboard of 1 / 32 in it: NVIDIA's footprint is off by %.0f %% (rms), the median its comment names by %.0f %%\n", 100. * std::sqrt(spread[0]), 100. * std::sqrt(spread[1]));
-}
-
 // The passes' time on the card; no bar.
 void ReportTime(const Tools& tools) {
   const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2 * MODES};
@@ -1569,10 +1850,10 @@ void ReportTime(const Tools& tools) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 11) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> <tables> <game shaders> <mod shaders> <plain|debug>\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> <tables> <game shaders> <mod shaders> <plain|debug> [<maps>]\n");
     return 2;
   }
-  const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8] + std::string("\\cso"), argv[9]};
+  const Paths paths = {argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8] + std::string("\\cso"), argv[9], (argc > 11) ? argv[11] : ""};
   const bool debug = std::string_view(argv[10]) == "debug";
   if (debug) {
     gpu::ComPtr<ID3D12Debug1> layer;
@@ -1587,14 +1868,20 @@ int main(int argc, char** argv) {
   FirePasses good(&gpu, paths, buffers);
   Frame frame(&gpu, paths, &buffers);
   std::array<Probe, 3> probes = {Probe(&gpu, paths, buffers, 0), Probe(&gpu, paths, buffers, 1), Probe(&gpu, paths, buffers, 2)};
-  const Tools tools = {.gpu = &gpu, .paths = &paths, .buffers = &buffers, .frame = &frame, .good = &good, .probes = {&probes[0], &probes[1], &probes[2]}};
+  RayProbe rays(&gpu, paths, buffers, false);
+  const Tools tools = {.gpu = &gpu, .paths = &paths, .buffers = &buffers, .frame = &frame, .good = &good, .probes = {&probes[0], &probes[1], &probes[2]}, .rays = &rays};
   std::printf("compiled\n");
   PartFormula(tools);
   PartMatch(tools);
   PartSums(tools);
   PartRoom(tools);
   PartHistory(tools);
-  if (!debug) PartGround(tools);
+  PartNoTorches(tools);
+  PartVotes(tools);
+  if (!debug) {
+    PartGround(tools);
+    PartRays(tools);
+  }
   PartCorner(tools);
   PartSides(tools);
   PartSmall(tools);
@@ -1602,7 +1889,7 @@ int main(int argc, char** argv) {
   PartUnified(tools);
   if (!debug) {
     PartFaults(tools);
-    ReportFootprint(tools);
+    if (!paths.maps.empty()) PartMaterials(tools);
     ReportTime(tools);
   }
   if (messages != nullptr) {

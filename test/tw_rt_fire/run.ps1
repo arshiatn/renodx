@@ -4,8 +4,9 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi, -Rtxpt, -Donut: as tw_rt_neeat's (the maintainer's local copies,
 # never in this repository). -Truth: the folder of R-2386's planted tables (s0\planted_ground_*.tsv, rev5\planted_corner_*.tsv).
 # -Shaders, -ModShaders: the game's own compiled shaders and its TDD mod's. -DebugLayer: with D3D12's debug layer.
+# -Maps: a folder with the game's fire map and burning materials' colour maps (fire.rgba, colour_*.rgba); without it part (m) is left out.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Rtxpt = '', [string]$Donut = '', [string]$Truth = '', [string]$Shaders = '', [string]$ModShaders = '',
-      [string]$Out = '', [switch]$DebugLayer)
+      [string]$Out = '', [string]$Maps = '', [switch]$DebugLayer)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
@@ -27,11 +28,12 @@ if ($LASTEXITCODE -ne 0) { throw 'fire lights test compile failed' }
 if ($env:RENODX_TW_TEST_COMPILE_ONLY -eq '1') { return }
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $env:RENODX_TW_TEST_WARP = $null
-$layer = if ($DebugLayer) { 'debug' } else { 'plain' }
+$layer = @(if ($DebugLayer) { 'debug' } else { 'plain' })
+if ($Maps -ne '') { $layer += $Maps }
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_fire (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {
-  & (Join-Path $Out 'rt_fire.exe') $repairRoot $Bin "$Rtxdi\Include" $Rtxpt "$Donut\include" $Out $Truth $Shaders $ModShaders $layer | Tee-Object -FilePath (Join-Path $Out 'last_run.txt')
+  & (Join-Path $Out 'rt_fire.exe') $repairRoot $Bin "$Rtxdi\Include" $Rtxpt "$Donut\include" $Out $Truth $Shaders $ModShaders @layer | Tee-Object -FilePath (Join-Path $Out 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'fire lights test failed' }
 } finally {
   Exit-GpuLock -Record $record

@@ -39,7 +39,7 @@ float2 FireUv(uint form, float2 uv) {
 }
 
 // The luminance of what the shader adds for its glow, (0.53, 0.07, -0.12) x the scrolling map x the rest; its negative blue
-// counts as none. 0 to 0.09 (most at a burn near a half: a burnt-out surface no longer glows).
+// counts as none. 0 to FIRE_BRIGHTEST (a burnt-out surface no longer glows).
 float FireWeight(uint form, FireInputs inputs) {
   static const float3 LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
   float3 colour = inputs.colour;
@@ -58,6 +58,15 @@ float FireWeight(uint form, FireInputs inputs) {
   const float glow = saturate(5.f * inputs.scroll) * dot(max(float3(0.53f, 0.07f, -0.12f), 0.f), LUMINANCE);
   return saturate((dark + embers) * glow * covered * (1.f - max(burn - 0.025f, 0.f)));
 }
+
+static const float FIRE_BRIGHTEST = 0.0855f;  // on a black material with full embers at a burn of 0.5125
+
+// The part of a torch's light that its fire's triangles give at path hits; the torch itself gives the rest there. `area`: m2 of
+// area x weight over all of them. [OURS: all of it from 0.2 m2 of the brightest glow on, the disk of 0.25 m radius that the
+// torch's own shadows already have (rt_lights.hlsli). On less, the whole light would be a smaller and brighter lamp than the
+// torch it replaces. RTXPT's emitters have no torch beside them. A share, no switch: the weight rises from 0 with the burn and
+// falls again towards its end, and the light at hits changes with who gives it.]
+float FireShare(float area) { return min(area / (0.2f * FIRE_BRIGHTEST), 1.f); }
 
 // A burning placement's radiance is FireWeight x this RGB scale: its point lights' own light, shared out. As three halves in
 // 1/64: a strong light over a small fire passes a half's largest number. The list uses the same rounded value as the hits.

@@ -11,8 +11,8 @@
 // [OURS: the radiance. Attila's materials have no emission value. The one measure of a fire's brightness is the point light the
 // game draws for it, its twin: a torch whose centre lies in the placement's box, in the mesh's own space. The triangles share
 // the twin's flux F = 4 pi^2 k colour reach^2 by area x FireWeight, with k = 1/30 (the smooth fall-off) or 1/12 (the linear
-// one): then the sum of pi x radiance x area over all of a twin's triangles is F, and at path hits the twin itself must give
-// nothing (fire_twin_bits).]
+// one). A fire large enough gives all of F (the sum of pi x radiance x area over the twin's triangles), a smaller one a share
+// of it, and at path hits the twin itself gives the rest (rt_fire_weight.hlsli FireShare): F in all, always.]
 // The order is fixed and every float sum runs in it, so the same frame gives the same bytes.
 //
 // One pass per FIRE_MODE, a UAV barrier between them; fire_args is read as indirect arguments after FIRE_FIT.
@@ -22,11 +22,12 @@
 //   3 FIRE_FIT    1               the runs of triangles, clusters and tasks; a slot that does not fit is left out whole
 //   4 FIRE_AREA   indirect 0      a task's weights, and its area x weight
 //   5 FIRE_SUM    indirect 1      a run's
-//   6 FIRE_TWIN   torches / 64    a torch's over all its runs, W: a twin from 0.2 m2 on
+//   6 FIRE_TWIN   torches / 64    a torch's over all its runs, W: a twin where it is not 0
 //   7 FIRE_SCALE  indirect 1      a run's radiance per weight, from its twins
 //   8 FIRE_WRITE  indirect 0      the triangles, the clusters, the two history maps
 //   9 FIRE_FILL   blocks / 64     the unused places: black, no history
 //  10 FIRE_PATCH  indirect 1      the slot's entry: its first light, the scale, the form, the burn
+// A frame without torches: FIRE_CLEAR alone, with no torches. Else the slots keep last frame's patches, whose lights are gone.
 // FIRE_PACK_RTXDI: for the unified's list, which has no clusters (fire_cluster_block 0).
 // Build: dxc -T cs_6_5 -enable-16bit-types -I <RTXPT>\Rtxpt\Shaders -D TARGET_D3D12 -D FIRE_MODE=<n>.
 #include "./rt_fire_pack.hlsli"
@@ -50,9 +51,8 @@ static const uint UNCLUSTERED_TRIANGLES = 4u;  // no cluster up to so many [NV: 
 static const uint MAX_TASKS = 65535u;          // [NV: LBS:37 LLB_MAX_PROC_TASKS]
 static const uint WANTED_CAP = 1u << 24u;      // the wanted counts stop here, far past NVIDIA's most lights (2^21)
 static const uint NO_LIGHT = NEEAT_INVALID_LIGHT_INDEX;
-// [OURS: m2 of area x weight. With less, the triangles would be a smaller and brighter lamp than the torch they replace,
-// whose shadow comes from a disk of 0.25 m radius (rt_lights.hlsli).]
-static const float LEAST_AREA = 0.2f;
+// The points a triangle's mean weight is taken from. test/tw_rt_fire measures what they leave to chance.
+static const uint FIRE_READS = 128u;
 
 struct FireRun {
   uint slot;
@@ -90,8 +90,8 @@ cbuffer Fire : register(b0, space3) {
 
 RWStructuredBuffer<uint> fire_slot_bits : register(u0, space3);   // holds a torch
 RWStructuredBuffer<uint> fire_torch_bits : register(u1, space3);  // held by a slot
-RWStructuredBuffer<uint> fire_twin_bits : register(u2, space3);   // is a twin: its triangles give its light at path hits
-RWStructuredBuffer<float> fire_torch_areas : register(u3, space3);
+RWStructuredBuffer<uint> fire_twin_bits : register(u2, space3);   // is a twin: triangles give some or all of its light at path hits
+RWStructuredBuffer<float> fire_torch_areas : register(u3, space3);  // W; path hits read it (FireShare)
 RWStructuredBuffer<FireRun> fire_runs : register(u4, space3);
 RWStructuredBuffer<uint2> fire_tasks : register(u5, space3);  // run, first triangle
 RWStructuredBuffer<float> fire_task_areas : register(u6, space3);
@@ -150,16 +150,24 @@ void TriangleCorners(FireSlot slot, uint triangle_index, out float3 places[3], o
   }
 }
 
-// The weight of a triangle: the formula on each map's mean over it, read with NVIDIA's footprint [NV: LBS:715-768]: two
-// thirds of the shortest edge, and a third of the other two edges' sum. (Its comment calls that sum the median to the shortest
-// edge; the three edges run round the triangle, so the sum lies along the shortest edge too.)
-float TriangleWeight(FireSlot slot, float2 uvs[3]) {
-  const float2 edges[3] = {uvs[1] - uvs[0], uvs[2] - uvs[1], uvs[0] - uvs[2]};
-  const float3 lengths = float3(length(edges[0]), length(edges[1]), length(edges[2]));
-  const uint shortest = (lengths.x < lengths.y && lengths.x < lengths.z) ? 0u : ((lengths.y < lengths.z) ? 1u : 2u);
-  const float2 along = (edges[(shortest + 1u) % 3u] + edges[(shortest + 2u) % 3u]) / 3.f;
-  const FireInputs inputs = FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, edges[shortest] * (2.f / 3.f), along, fire_time);
-  return FireWeight(slot.form, inputs);
+// The weight of a triangle: the mean of the glow over it. That is what RTXPT's one read of its emission map is [NV:
+// LBS:715-768], so that the list and the rays that meet the triangle carry the same light.
+// [OURS: many single points, not one wide read. Our glow is a formula with cut-offs over several maps, and the formula of the
+// maps' means is not the formula's mean: 0.4 to 1.4 times it on the game's walls, and still 0.5 to 1.3 times with 64 reads of a
+// 64th of the triangle each, where the points come within 3 % (test/tw_rt_fire). A wide read is such a mean too, so each point
+// reads the finest level, as the rays must (rt_fire_hits.hlsli).]
+// The points: the R2 sequence (Roberts 2018) folded into the triangle, going on from triangle to triangle, so that neighbours'
+// errors cancel. Its steps are fractions of 2^32: exact at any index.
+float TriangleWeight(FireSlot slot, float2 uvs[3], uint triangle_index) {
+  float sum = 0.f;
+  for (uint read = 0u; read < FIRE_READS; ++read) {
+    const uint index = triangle_index * FIRE_READS + read;
+    float2 at = float2(uint2(0xC13FA9A9u, 0x91E10DA6u) * index >> 8u) / 16777216.f;
+    if (at.x + at.y > 1.f) at = 1.f - at;
+    const float2 uv = uvs[0] + (uvs[1] - uvs[0]) * at.x + (uvs[2] - uvs[0]) * at.y;
+    sum += FireWeight(slot.form, FireRead(slot, uv, 0.f, 0.f, fire_time));
+  }
+  return sum / (float)FIRE_READS;
 }
 
 #if FIRE_MODE == FIRE_CLEAR
@@ -288,7 +296,7 @@ void main(uint group : SV_GroupID, uint lane : SV_GroupThreadID) {
     float3 places[3];
     float2 uvs[3];
     TriangleCorners(slot, task.y + index, places, uvs);
-    const float weight = TriangleWeight(slot, uvs);
+    const float weight = TriangleWeight(slot, uvs, task.y + index);
     fire_weights[run.first - fire_first + task.y + index] = weight;
     task_areas[index] = weight * FireStoredArea(places);
   }
@@ -321,8 +329,8 @@ void main(uint id : SV_DispatchThreadID) {
   for (uint run = 0u; run < runs; ++run) {
     if (HoldsTorch(FireSlotAt(fire_runs[run].slot), torch.place)) area += fire_runs[run].area;
   }
+  if (!(area > 0.f)) return;
   fire_torch_areas[id] = area;
-  if (!(area >= LEAST_AREA)) return;
   InterlockedOr(fire_twin_bits[id / 32u], 1u << (id % 32u));
   InterlockedAdd(fire_counts[COUNT_TWINS], 1u);
 }
@@ -341,7 +349,7 @@ void main(uint id : SV_DispatchThreadID) {
       const uint index = word * 32u + firstbitlow(bits);
       bits &= bits - 1u;
       const FireTorch torch = FireTorchAt(index);
-      if (HoldsTorch(slot, torch.place)) scale += TorchFlux(torch) / (3.14159265f * fire_torch_areas[index]);
+      if (HoldsTorch(slot, torch.place)) scale += TorchFlux(torch) * (FireShare(fire_torch_areas[index]) / (3.14159265f * fire_torch_areas[index]));
     }
   }
   fire_runs[id].scale = FireUnpackScale(FirePackScale(scale));

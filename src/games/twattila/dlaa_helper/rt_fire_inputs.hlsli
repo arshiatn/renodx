@@ -57,7 +57,7 @@ FireCorner FireCornerAt(FireSlot slot, uint triangle_index, uint corner) {
 }
 
 // The formula's inputs at `uv`, or their means over a footprint (`across`, `along`: SampleGrad's), one read a map and the
-// fire map's two.
+// fire map's two. The light list and the rays both read points (0, 0): the glow of the maps' means is not the mean glow.
 FireInputs FireRead(FireSlot slot, float2 uv, float2 across, float2 along, float time) {
   const uint maps = NonUniformResourceIndex(slot.maps);
   const float2 fire_uv = FireUv(slot.form, uv);
