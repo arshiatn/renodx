@@ -42,6 +42,24 @@
 - Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast
   shadows again with ray-traced sun shadows (the game's own shadow map stays empty then). A saved Off is cleared once.
 
+## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- New, off by default (its cost is not measured yet): **Keep Buildings and Trees Out of View (Experimental)**. Buildings and
+  trees you have seen keep their shadows and reflections after you look away. When off, they leave after 300 frames.
+- Things that move leave 300 frames after they go out of view, as before. A building that is gone when you look at its place
+  leaves at once: the whole building is checked against the view, not only its origin.
+- When there is too much to keep, what you have not seen for the longest goes first; with far too many copies, all you have
+  not seen for 300 frames. Far trees drawn as flat pictures are not kept.
+- Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again.
+  So does a siege tower, ram or ship that stood still when you last saw it and moved behind you. Models that moved once in
+  the battle (gates, siege engines) stay 300 frames only, with all their copies. More than a second outside the battle's
+  picture (a long alt-tab, ray tracing switched off for a moment) lets go of what is behind you.
+- When the game frees a destroyed model's memory and puts a new one there, the new one's own shape is taken and what was
+  kept of the old one goes.
+- Works with TAA or an upscaler only: they tell which things move. Without them things leave after 300 frames.
+- Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
+- Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
+
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra

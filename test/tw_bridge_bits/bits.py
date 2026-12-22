@@ -146,7 +146,7 @@ def sheets_pair(helper):
 # The 11 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits): name, edit (bridge, helper) -> (bridge, helper), expected reason.
 CONTROLS = [
   ("a: a second RT_SCENE_* on the last one's value (the merge case, hab's 8 and w1_hcp's 16 moved onto 8)",
-   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = \d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = (?:1u << )?\d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
                                 "constexpr uint32_t RT_SCENE_MERGED_CONTROL = "
                                 + str(max(v for _, v in check(br, he)[1]["rt_scene_flags"])) + ";"), he),
    r"rt_scene_flags: bit \d+ RT_SCENE_\w+ and RT_SCENE_MERGED_CONTROL"),
