@@ -459,12 +459,13 @@ int main(int argc, char** argv) {
       {"2048 x 1024 map, rows refilled", low_map.Get(), false, true, true},
       {"2048 x 1024 map, rows in a ring", low_map.Get(), true, true, true},
       {"a UI's small view", picture_depth.Get(), false, true, false},
-      {"no ray-traced sun shadows", square_map.Get(), false, false, false},
+      {"the rays' AO without their sun shadows", square_map.Get(), false, false, false},
   }};
   for (const Case& each : cases) {
     {
       const std::unique_lock lock(runtime.mutex);
       runtime.settings.sun_shadows = each.sun_shadows;
+      runtime.settings.ambient_occlusion = !each.sun_shadows;  // with no effect of the rays nothing is captured at all
       runtime.settings.casters_out_of_view = casters_with_sun && each.sun_shadows;
     }
     std::array<GameDraw, 5> poles;
