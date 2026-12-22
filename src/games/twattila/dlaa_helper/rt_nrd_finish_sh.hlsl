@@ -18,7 +18,7 @@ Texture2D<float4> positions : register(t1);  // the render pixels', w their dist
 Texture2D<float4> sh1 : register(t2);
 Texture2D<float4> guide_normals : register(t3);  // the render pixels' (x 0: none)
 RWTexture2D<float4> written : register(u0);
-cbuffer Resolve : register(b0) {
+cbuffer Resolve : register(b0, space1) {  // NRD's root signature (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX)
   uint2 grid;    // the denoised texels
   uint2 pixels;  // the render pixels
   uint scale;    // render pixels a texel, each way

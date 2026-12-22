@@ -292,6 +292,13 @@ int main(int argc, char** argv) {
       const D3D12_DESCRIPTOR_RANGE_TYPE type = (bind.Type == D3D_SIT_CBUFFER) ? D3D12_DESCRIPTOR_RANGE_TYPE_CBV
                                                : (bind.Type == D3D_SIT_UAV_RWTYPED) ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
                                                                                     : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+      // The SH finishing pass runs on NRD's own root signature (nrd_d3d12.hpp Create): textures in space 0, constants at b0,
+      // space 1 (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX). This test's follows the shader and would not notice.
+      if (path.find(L"rt_nrd_finish_sh") != std::wstring::npos
+          && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
+        std::printf("%s is not where NRD's root signature has it\n", bind.Name);
+        return out;
+      }
       ranges.push_back({.RangeType = type, .NumDescriptors = 1, .BaseShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space,
                         .OffsetInDescriptorsFromTableStart = index});
     }

@@ -139,7 +139,7 @@ class Nrd12 {
   }
 
   // The denoiser, its pools and pipelines at `width` x `height`, for `slots` requests at once; `finish_code`: a compute
-  // shader of the caller's on this root signature (t and u registers from 0, no constants). `error`: why not.
+  // shader of the caller's on this root signature (t and u registers from 0; FinishSh's constants b0, space1). `error`: why not.
   bool Create(ID3D12Device* device, nrd::Denoiser denoiser, UINT slots, uint32_t width, uint32_t height, const void* finish_code, size_t finish_bytes,
               std::string* error) {
     device_ = device;
