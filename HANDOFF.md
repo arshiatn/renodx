@@ -1358,6 +1358,7 @@
 - [x] 12-22 03:2x: R-2545: the test harness makes the whole lit picture through Ray Reconstruction now: on a recorded day frame at 4K lit pixels are 0.8 percent off the game's (bar 2); a fresh check explains single brighter pixels before any verdict; R-2536: the same harness picture runs live with 29 torches; recorded frames with torches need the new recordings of the final ride Owner: coord.
 - [x] 12-22 03:3x: R-1639: checked again: nothing left to build. Torch light carries no ambient occlusion (ATN 12-21, NVIDIA's form has none either), the low-detail lights can not be drawn by the 64-bit game on any graphics card, the packed surfaces are merged; ATN decides on closing it, then a small clean-up of comments and one test; R-2412: before its code: the unified plan's text still darkens torch light with ambient occlusion at five places, take that out Owner: coord.
 - [x] 12-22 03:3x: R-2378: built and tested (nrd_b_1222 faef5e5c3): 172 test rows pass on the card, every planted fault caught; used when Ray Reconstruction is off; its spherical harmonics mode had never run before, fixed; two blind reviews started; R-2380: the host half and step 2 are being coded; first one shared base with the bounce light, torch light and denoiser branches Owner: coord.
+- [x] 12-22 03:3x: R-1542: ReShade 6.9.1's first start needs ATN's go; the switch plan is being written Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
