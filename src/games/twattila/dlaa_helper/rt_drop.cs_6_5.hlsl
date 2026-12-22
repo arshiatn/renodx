@@ -8,14 +8,20 @@
 // [NV / DXR: DirectX-Specs Raytracing.md "Inactive primitives and instances"; rt_place's own clear does the same] and gone from
 // the tree; with mask 0 it would stay there and still cost every ray time. Into a list of its own: rt_place reads the last
 // dispatch's list for the instances it keeps, so the placed ones stay those of a run without the tool.
-// Modes: DROP_CLEAR (the counts, the table), DROP_TREES (with DROP_FAR: the places of the leaf meshes left out), DROP_WRITE.
+// Modes: DROP_CLEAR (the counts, the table), DROP_TREES (with DROP_FAR: the places of the leaf meshes left out), DROP_WRITE,
+// DROP_BOXES (with DROP_OUTSIDE, when the meshes changed: their boxes).
 // Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_drop.h -Vn RT_DROP.
 
+#include "./rt_kept_view.hlsli"
+
 ByteAddressBuffer instances_placed : register(t0);     // D3D12_RAYTRACING_INSTANCE_DESC, 64 bytes each
+ByteAddressBuffer record_triangles : register(t8);     // per record: its mesh's key (two words), its first triangle in position_pool, its triangles
+ByteAddressBuffer position_pool : register(t18);       // rt_scene.hlsli's: the BLASes' corners, 36 bytes a triangle
 RWByteAddressBuffer instances_written : register(u6);  // the TLAS's
 RWStructuredBuffer<float4> build_rows : register(u7);  // three per record (rt_place)
 // The counts (the instances with a BLAS before and after, then the left-out ones by kind: InstanceKind), then the table of the
-// left-out leaf meshes' places (a key each, 0 empty).
+// left-out leaf meshes' places (a key each, 0 empty), then the records' boxes in their BLAS's space (six floats each: the smallest
+// corner, the largest; the smallest above the largest: no triangle).
 RWByteAddressBuffer state : register(u8);
 
 cbuffer Boxed : register(b0) {
@@ -41,6 +47,7 @@ cbuffer Camera : register(b2) {
 static const uint DROP_CLEAR = 0u;
 static const uint DROP_TREES = 1u;
 static const uint DROP_WRITE = 2u;
+static const uint DROP_BOXES = 3u;
 static const uint DROP_MODE = 15u;
 static const uint DROP_BOX = 16u;
 static const uint DROP_OUTSIDE = 32u;
@@ -49,7 +56,8 @@ static const uint COUNT_BEFORE = 0u;
 static const uint COUNT_AFTER = 4u;
 static const uint COUNT_KINDS = 8u;
 static const uint TABLE = 64u;
-static const uint TABLE_ENTRIES = 1u << 20u;  // rt_d3d12.hpp SceneDrop::STATE_BYTES: twice MAX_INSTANCES
+static const uint TABLE_ENTRIES = 1u << 20u;  // rt_d3d12.hpp SceneDrop::CLEARED_BYTES: twice MAX_INSTANCES
+static const uint BOXES = TABLE + TABLE_ENTRIES * 4u;
 static const uint SOLID_INSTANCE = 0x01u;      // rt_place's instance masks
 static const uint LEAF_INSTANCE = 0x04u;
 static const uint GRASS_INSTANCES = 0x38u;     // shown, swaying, still copies
@@ -88,6 +96,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (index < (TABLE + TABLE_ENTRIES * 4u) / 16u) state.Store4(index * 16u, uint4(0u, 0u, 0u, 0u));
     return;
   }
+  if ((mode & DROP_MODE) == DROP_BOXES) {
+    const uint2 triangles = record_triangles.Load2(index * 16u + 8u);
+    float3 low = 3.402823466e+38f;
+    float3 high = -3.402823466e+38f;
+    [loop]
+    for (uint corner = 0u; corner < triangles.y * 3u; ++corner) {
+      const float3 position = asfloat(position_pool.Load3(triangles.x * 36u + corner * 12u));
+      if (!all(isfinite(position))) continue;
+      low = min(low, position);
+      high = max(high, position);
+    }
+    state.Store3(BOXES + index * 24u, asuint(low));
+    state.Store3(BOXES + index * 24u + 12u, asuint(high));
+    return;
+  }
   if (index >= instance_count) return;
   const uint4 row0 = instances_placed.Load4(index * 64u);
   const uint4 row1 = instances_placed.Load4(index * 64u + 16u);
@@ -105,8 +128,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const bool leaves = (mask & LEAF_INSTANCE) != 0u || (mask == 0u && ((tail.y >> 24) & INSTANCE_FORCE_OPAQUE) == 0u);
     if ((mode & DROP_BOX) != 0u) dropped = dropped || (all(place.xyz >= box_low.xyz) && all(place.xyz <= box_high.xyz));
     if ((mode & DROP_OUTSIDE) != 0u) {
-      const float3 clip = float3(dot(view_projection[0], place), dot(view_projection[1], place), dot(view_projection[3], place));
-      dropped = dropped || clip.z <= 0.f || any(abs(clip.xy) > outside_ndc * clip.z);
+      // By its box, not its place: a wall whose place lies beside the view may still be seen.
+      const float3 low = asfloat(state.Load3(BOXES + record * 24u));
+      const float3 high = asfloat(state.Load3(BOXES + record * 24u + 12u));
+      const float4 view[4] = {view_projection[0] / outside_ndc, view_projection[1] / outside_ndc, view_projection[2], view_projection[3]};
+      dropped = dropped || (all(low <= high) && !BoxInView(low, high, asfloat(row0), asfloat(row1), asfloat(row2), view));
     }
     if ((mode & DROP_FAR) != 0u) {
       const bool far_off = distance(place.xyz, camera.xyz) > far_metres;

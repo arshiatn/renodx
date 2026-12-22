@@ -2193,7 +2193,7 @@ class RtScene12 {
         if (kind == "box" && count == 6) {
           drop_.box = {numbers[0], numbers[1], numbers[2], 0.f, numbers[3], numbers[4], numbers[5], 0.f};
           drop_.modes |= SceneDrop::BOX;
-        } else if (kind == "outside" && count == 1 && numbers[0] >= 0.f) {
+        } else if (kind == "outside" && count == 1 && numbers[0] > 0.f) {
           drop_.outside = numbers[0];
           drop_.modes |= SceneDrop::OUTSIDE;
         } else if (kind == "far" && count == 1 && numbers[0] >= 0.f) {
@@ -2209,8 +2209,10 @@ class RtScene12 {
         drop_.state = Buffer(SceneDrop::STATE_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         drop_.instances = Buffer(uint64_t{MAX_INSTANCES} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_DEFAULT,
                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        drop_.meshes = Buffer(SLOTS * SceneDrop::MESHES_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         drop_.readback = Buffer(SLOTS * SceneDrop::COUNT_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-        drop_.on = drop_.state && drop_.instances && drop_.readback
+        drop_.on = drop_.state && drop_.instances && drop_.meshes && drop_.readback
+                   && SUCCEEDED(drop_.meshes->Map(0, nullptr, reinterpret_cast<void**>(&drop_.meshes_data)))
                    && SUCCEEDED(drop_.readback->Map(0, nullptr, reinterpret_cast<void**>(&drop_.readback_data)));
       }
       if (!drop_.on) drop_.refused = "not a list of mask:<hex>, box:<6 numbers>, outside:<c>, far:<metres> joined by +, or no room for it";
@@ -14682,8 +14684,24 @@ class RtScene12 {
         const std::array<float, 3> camera = CameraAt(shared.rt_view_projection);
         list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(drop_.box.size()), drop_.box.data(), 0);
         list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(camera.size()), camera.data(), 16);
-        // rt_drop's DROP_CLEAR, DROP_TREES, DROP_WRITE.
-        for (const auto& [mode, threads] : {std::pair{0u, SceneDrop::STATE_BYTES / 16}, std::pair{1u, drops_far ? place_end : 0u}, std::pair{2u, place_end}}) {
+        // The meshes' boxes anew where a mesh came, went or took another place.
+        bool boxes_old = false;
+        if ((drop_.modes & SceneDrop::OUTSIDE) != 0) {
+          std::vector<std::array<uint32_t, 4>> triangles(STATIC_RECORDS);
+          for (const auto& [key, mesh] : meshes_) {
+            if (mesh.record < STATIC_RECORDS) {
+              triangles[mesh.record] = {static_cast<uint32_t>(key), static_cast<uint32_t>(key >> 32), mesh.normal_offset, mesh.triangles};
+            }
+          }
+          boxes_old = triangles != drop_.triangles;
+          drop_.triangles = std::move(triangles);
+          std::memcpy(drop_.meshes_data + (slot_index * SceneDrop::MESHES_BYTES), drop_.triangles.data(), SceneDrop::MESHES_BYTES);
+        }
+        list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, drop_.meshes->GetGPUVirtualAddress() + (slot_index * SceneDrop::MESHES_BYTES));
+        list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+        // rt_drop's DROP_CLEAR, DROP_BOXES, DROP_TREES, DROP_WRITE.
+        for (const auto& [mode, threads] : {std::pair{0u, SceneDrop::CLEARED_BYTES / 16}, std::pair{3u, boxes_old ? STATIC_RECORDS : 0u},
+                                            std::pair{1u, drops_far ? place_end : 0u}, std::pair{2u, place_end}}) {
           if (threads == 0) continue;
           const std::array<uint32_t, 6> drop_dispatch = {mode | drop_.modes, place_end, instance_count, drop_.masks, std::bit_cast<uint32_t>(drop_.metres),
                                                          std::bit_cast<uint32_t>(drop_.outside)};
@@ -17654,7 +17672,8 @@ class RtScene12 {
   // The drop tool (RENODX_TW_REF_DROP; rt_drop.cs_6_5.hlsl; R-2509, R-893 (c)): chosen instances left out of the scene for every
   // pass, the reference's and the player's alike. A list joined by +:
   // - mask:<hex>: the instances with one of these mask bits (rt_scene.hlsli), the CPU's own too (0x10: the swaying grass, one instance);
-  // - box:<x0>,<y0>,<z0>,<x1>,<y1>,<z1> and outside:<c>: the placed meshes whose place is in that box, or outside |ndc| <= c;
+  // - box:<x0>,<y0>,<z0>,<x1>,<y1>,<z1>: the placed meshes whose place is in that box;
+  // - outside:<c>: the placed meshes whose own box lies wholly outside |ndc| <= c (rt_kept_view.hlsli, RTX Remix's test; 1: the view);
   // - far:<metres>: the placed leaves and grass that far from the camera (their place's distance, never the depth along the view), each
   //   tree's solids at its leaves' place, their swaying copies (rt_compact's SCENE_DROP; a cluster BLAS keeps its first cluster,
   //   rt_sway); 0: the sun-only cards (far trees, sprite soldiers) too.
@@ -17662,7 +17681,9 @@ class RtScene12 {
     static constexpr uint32_t BOX = 16;  // rt_drop's DROP_*
     static constexpr uint32_t OUTSIDE = 32;
     static constexpr uint32_t FAR_OFF = 64;
-    static constexpr uint32_t STATE_BYTES = 64 + ((1u << 20) * 4);  // the counts, then the table
+    static constexpr uint32_t CLEARED_BYTES = 64 + ((1u << 20) * 4);  // the counts, then the table
+    static constexpr uint32_t STATE_BYTES = CLEARED_BYTES + (STATIC_RECORDS * 24);  // then the records' boxes
+    static constexpr uint32_t MESHES_BYTES = STATIC_RECORDS * 16;  // a record's mesh: its key, its first triangle, its triangles
     static constexpr uint32_t COUNT_BYTES = 64;
     static constexpr uint32_t LINES = 16;
     // Its counts: the instances before, after, then the left-out ones by their mask's bit (a swaying copy goes with its still one,
@@ -17685,7 +17706,10 @@ class RtScene12 {
     ComPtr<ID3D12PipelineState> compact_pipeline;
     ComPtr<ID3D12Resource> state;
     ComPtr<ID3D12Resource> instances;  // the TLAS's list
+    ComPtr<ID3D12Resource> meshes;     // a slot each: `triangles`
     ComPtr<ID3D12Resource> readback;   // a slot each
+    std::vector<std::array<uint32_t, 4>> triangles;  // by record, those the boxes in `state` are of
+    uint8_t* meshes_data = nullptr;
     uint32_t* readback_data = nullptr;
 
     [[nodiscard]] bool FarOff() const { return on && (modes & FAR_OFF) != 0; }
