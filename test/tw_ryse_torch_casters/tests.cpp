@@ -7,7 +7,7 @@
 // (rysesonofrome/ray_tracing.hpp, torch_shadows.hpp), then rt_core's Capture and Trace; the helper is a stand-in that reads the
 // captured triangles. Three people of one mesh behind the camera, drawn into one lamp's square (and two of the sun's maps), every
 // matrix through one buffer written again before each draw, as the game does it.
-// Bars: with the row off all three are in the scene from the sun's maps; with it on a square the rays take over (Square::whole) has all three people in the scene, each triangle once; it goes back to the
+// Bars: with the row off all three are in the scene from the sun's maps, each triangle once; with it on a square the rays take over (Square::whole) has all three people in the scene, each triangle once; it goes back to the
 // game's map only where rt_core has no room; the game's caster pixel shaders of the lamps' atlas are taken (SceneCoverage).
 // Faults planted by the test itself (Planted), each must break a bar: the first copy of a mesh alone (no every_draw), rt_core not
 // asked whether it took a caster (no Settle), no view from a known still thing.
@@ -346,8 +346,8 @@ int main(int argc, char** argv) {
   // `known`: the lane's own count has them too. How many bars it breaks.
   const auto play = [&](const char* what, bool row, bool sun, uint32_t units, bool may_leave_to_the_map, bool soldier_in_view = true, bool known = true) {
     rays::Update(settings);
-    torch::SetLamps(row ? 8 : 0);
-    torch::SetLamps(row ? 8 : 0);
+    torch::SetLamps(row ? 8 : 0, true);
+    torch::SetLamps(row ? 8 : 0, true);
     state.last_atlases = {reinterpret_cast<uintptr_t>(atlas.Get())};
     state.last_middles = {{32.f / ATLAS, 32.f / ATLAS}};
     rysesonofrome::shadow_skip::internal::state.sun_maps = {reinterpret_cast<uintptr_t>(sun_maps[0].Get()), reinterpret_cast<uintptr_t>(sun_maps[1].Get())};
@@ -382,17 +382,10 @@ int main(int argc, char** argv) {
       }
     }
     const bool square_whole = !state.squares.empty() && std::ranges::all_of(state.squares, [](const auto& drawn) { return drawn.wanted && drawn.whole; });
-    const int missing = int(std::ranges::count_if(found, [](int triangles) { return triangles < int(TRIANGLES); }));
     std::printf("%-66s triangles of the three %2d %2d %2d, square %s\n", what, found[0], found[1], found[2], !row ? "-" : (square_whole ? "whole: the rays take it" : "left to the game's map"));
-    int broken = 0;
-    if (row) {
-      const bool once = std::ranges::all_of(found, [](int triangles) { return triangles == static_cast<int>(TRIANGLES); });
-      if (square_whole ? !once : !may_leave_to_the_map) ++broken;
-    } else if (missing != 0) {
-      ++broken;
-    }
     context->ClearState();
-    return broken;
+    const bool once = std::ranges::all_of(found, [](int triangles) { return triangles == static_cast<int>(TRIANGLES); });
+    return ((!row || square_whole) ? once : may_leave_to_the_map) ? 0 : 1;
   };
   // The game's caster pixel shaders: those of the lamps' atlas in the recordings (the first two) have to be taken.
   for (const char* name : {"1A6DEFEB", "7D0BFBDB", "78B445B5", "9112241F", "410F6112", "5EEBC7F6", "85219D96", "05B74DB5", "7460F0CF", "99EE7E65", "BDF0773D", "FF4EC1EB",

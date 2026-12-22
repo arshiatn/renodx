@@ -221,7 +221,12 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
 // 0x78B445B5), rt_outside_view_uv for the alpha-tested ones (ps 0x9112241F: the diffuse map's alpha at TEXCOORD0). With Torch
 // and Lamp Shadows the casters of the chosen lamps' squares in the lamps' atlas too, the same way (torch_shadows::TakeCaster).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
-  if (torch_shadows::Active()) {
+  static constexpr float ALWAYS = 1.f;  // SceneShader::dynamic_row's: every frame, but no character (Characters Ray Tracing Range)
+  std::array<ID3D11RenderTargetView*, 4> targets = {};
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_view.GetAddressOf());
+  const bool depth_only = targets[0] == nullptr;
+  if (torch_shadows::TakesCasters() && (depth_only || torch_shadows::CasterAsked())) {
     static_assert(torch_shadows::internal::MOST_CORNERS < twattila::rt_scene::internal::MAX_DYNAMIC_VERTICES / 4 * 3);
     uint32_t scene_corners = 0;
     {
@@ -230,11 +235,6 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     }
     torch_shadows::Settle(scene_corners);
   }
-  static constexpr float ALWAYS = 1.f;  // SceneShader::dynamic_row's: every frame, but no character (Characters Ray Tracing Range)
-  std::array<ID3D11RenderTargetView*, 4> targets = {};
-  ComPtr<ID3D11DepthStencilView> depth_view;
-  native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_view.GetAddressOf());
-  const bool depth_only = targets[0] == nullptr;
   const bool moves = targets[3] != nullptr;
   bool gbuffer = static_cast<bool>(depth_view);
   for (size_t index = 0; index < targets.size(); ++index) {
@@ -257,12 +257,12 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
     shader->dynamic = true;
-    shader->every_draw = true;  // as below; once a map, a caster in two of them twice
+    shader->every_draw = true;  // as below; a caster in two maps once (torch_shadows::TakeOnce)
     const bool covered = twattila::rt_scene::SceneCoverage(native, shader);
     const bool skinned = twattila::rt_scene::SkinnedVertexShader(shader->hash);
     bool camera_known = false;
     {
-      const auto& runtime = twattila::rt_scene::internal::runtime;
+      auto& runtime = twattila::rt_scene::internal::runtime;
       const std::shared_lock lock(runtime.mutex);
       camera_known = runtime.main_view_frame == runtime.frame;
     }

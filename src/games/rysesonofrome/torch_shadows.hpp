@@ -200,11 +200,14 @@ struct State {
     uint32_t scene_corners = 0;  // rt_core's count before it
   };
   std::optional<Asked> asked;
-  uint32_t scene_corners = 0;  // rt_core's count at this draw
+  uint32_t scene_corners = 0;  // rt_core's count as Settle last had it
 };
 static State state;
-// The row's lamps while everything it needs runs, else 0 (SetLamps): all of this returns at once at 0.
+// The row's lamps while everything it needs runs, else 0 (SetLamps): what is the lamps' returns at once at 0.
 static std::atomic_uint32_t wanted_lamps = 0;
+// The shadow maps' casters go into the ray scene (SetLamps): each once a frame, also the sun's alone with the row off.
+static std::atomic_bool takes_casters = false;
+static std::atomic_bool caster_asked = false;  // State::asked is set
 
 // The draw being captured (OnDraw notes it before rt_core's capture asks SceneDraw, on the same thread).
 struct DrawRange {
@@ -366,7 +369,7 @@ inline bool TakeOnce(ID3D11DeviceContext* native, const DrawRange& draw, bool sk
 // Every draw, before rt_core's capture (registered first): what it draws, for TakeCaster and TakeSunCaster.
 constexpr auto OnDraw = []<typename Context>(Context& context) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
-  if (wanted_lamps.load(std::memory_order_relaxed) == 0) return {};
+  if (!takes_casters.load(std::memory_order_relaxed)) return {};
   if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
     current_draw = {.corners = context.arguments.index_count, .instances = context.arguments.instance_count, .first = context.arguments.first_index,
                     .vertex_offset = context.arguments.vertex_offset, .first_instance = context.arguments.first_instance};
@@ -383,10 +386,20 @@ inline bool Active() {
   return internal::wanted_lamps.load(std::memory_order_relaxed) != 0;
 }
 
-// Every present: the next frame's most lamps, 0 while the row is off or something it needs does not run.
-inline void SetLamps(uint32_t lamps) {
+inline bool TakesCasters() {
+  return internal::takes_casters.load(std::memory_order_relaxed);
+}
+
+// Whether the last caster let in waits for Settle.
+inline bool CasterAsked() {
+  return internal::caster_asked.load(std::memory_order_relaxed);
+}
+
+// Every present: the next frame's most lamps, 0 while the row is off or something it needs does not run; whether the sun's
+// casters go into the ray scene (Shadow Casters Out of View).
+inline void SetLamps(uint32_t lamps, bool sun_casters) {
   auto& state = internal::state;
-  if (lamps == 0 && !Active()) return;
+  if (lamps == 0 && !sun_casters && !TakesCasters()) return;
   const std::unique_lock lock(state.mutex);
   state.last_middles.clear();
   state.last_chosen.clear();
@@ -412,6 +425,8 @@ inline void SetLamps(uint32_t lamps) {
   state.taken.clear();
   state.corners = 0;
   state.asked.reset();
+  internal::caster_asked.store(false, std::memory_order_relaxed);
+  internal::takes_casters.store(lamps != 0 || sun_casters, std::memory_order_relaxed);
   internal::wanted_lamps.store(std::min(lamps, internal::MAX_TRACED), std::memory_order_relaxed);
 }
 
@@ -531,18 +546,20 @@ inline bool IsAtlas(uint64_t map) {
 
 // A dynamic draw of the sun's maps or the G-buffer that goes into the ray scene: its corners, against the lamps' room.
 inline void CountCorners() {
-  if (!Active() || !internal::current_draw) return;
+  if (!TakesCasters() || !internal::current_draw) return;
   const std::unique_lock lock(internal::state.mutex);
   internal::state.corners += uint64_t{internal::current_draw->corners} * internal::current_draw->instances;
 }
 
-// Before each draw: whether the caster let in last is in the ray scene (`scene_corners`: rt_core's count of this frame's moving
-// corners). One rt_core left out (its lists or its room full) is not taken, and its square keeps the game's map.
+// Before each caster and before the draw after one: whether the caster let in last is in the ray scene (`scene_corners`:
+// rt_core's count of this frame's moving corners). One rt_core left out (its lists or its room full) is not taken, and its square
+// keeps the game's map.
 inline void Settle(uint32_t scene_corners) {
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
   state.scene_corners = scene_corners;
   const auto asked = std::exchange(state.asked, std::nullopt);
+  internal::caster_asked.store(false, std::memory_order_relaxed);
   if (!asked || asked->corners == 0 || scene_corners != asked->scene_corners) return;
   state.taken.erase(asked->key);
   state.corners -= asked->corners;
@@ -554,15 +571,16 @@ inline void Settle(uint32_t scene_corners) {
 }
 
 // A sun map's caster the ray scene takes: whether it is this frame's first copy (a cascade before it, or a lamp's square, may
-// hold the same mesh: one is enough). With the row off every copy goes in, as before it.
+// hold the same mesh: one is enough), with the row off too.
 inline bool TakeSunCaster(ID3D11DeviceContext* native, bool skinned) {
-  if (!Active() || !internal::current_draw) return true;
+  if (!TakesCasters() || !internal::current_draw) return true;
   uint64_t key = 0;
   if (!internal::TakeOnce(native, *internal::current_draw, skinned, &key)) return false;
   CountCorners();
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
   state.asked = {.key = key, .corners = uint64_t{internal::current_draw->corners} * internal::current_draw->instances, .scene_corners = state.scene_corners};
+  internal::caster_asked.store(true, std::memory_order_relaxed);
   return true;
 }
 
@@ -617,6 +635,7 @@ inline bool TakeCaster(ID3D11DeviceContext* native, ID3D11Resource* map, uint32_
   const std::unique_lock lock(state.mutex);
   state.corners += corners;
   state.asked = {.key = key, .corners = corners, .atlas = atlas, .rect = rect, .scene_corners = state.scene_corners};
+  internal::caster_asked.store(true, std::memory_order_relaxed);
   return true;
 }
 
@@ -806,7 +825,7 @@ inline void Install(renodx::mods::shader::CustomShaders* shaders) {
     };
   }
   renodx::utils::command_action::Register(internal::OnDraw, {.command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  renodx::utils::command_action::fast::SetGate(internal::OnDraw, {.active = [](reshade::api::command_list*) { return Active(); }});
+  renodx::utils::command_action::fast::SetGate(internal::OnDraw, {.active = [](reshade::api::command_list*) { return TakesCasters(); }});
 }
 
 inline void Uninstall() {

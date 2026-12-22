@@ -1907,7 +1907,7 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
         rays.light_size = rysesonofrome::torch_shadows::LampSize();
       }
     }
-    rysesonofrome::torch_shadows::SetLamps(torch_lamps);
+    rysesonofrome::torch_shadows::SetLamps(torch_lamps, rays.casters_out_of_view);
     // Rays a Pixel: Match Output, those of the output pixels a render pixel stands for (at most 8).
     const auto render = rysesonofrome::ray_tracing::HOST.render_size();
     const float scale = (render[0] != 0 && back_buffer.texture.width != 0)

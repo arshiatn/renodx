@@ -559,12 +559,12 @@ std::vector<Float4> NoteFrames(const std::vector<MadeLamp>& lamps, const LightLi
     }
     return sent;
   };
-  torch::SetLamps(0);
-  torch::SetLamps(row);
+  torch::SetLamps(0, false);
+  torch::SetLamps(row, false);
   std::vector<Float4> sent = note();
   for (int frame = 0; frame < 2; ++frame) {  // a face is the rays' once its map was drawn whole two frames in a row
     torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
-    torch::SetLamps(row);
+    torch::SetLamps(row, false);
     CHECK(torch::IsAtlas(reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())));
     for (const MadeLamp& lamp : lamps) {
       for (uint32_t face = 0; face < 6; ++face) {
@@ -824,8 +824,8 @@ void TestList(const Scene& scene) {
   const auto check = [&](const std::vector<MadeLamp>& lamps, uint32_t row, uint32_t most_entries = 0) {
     const LightList list = ListOf(lamps, scene).Padded(4096);
     const std::array<float, 3> camera = {float(scene.camera[0]), float(scene.camera[1]), float(scene.camera[2])};
-    torch::SetLamps(0);
-    torch::SetLamps(row);
+    torch::SetLamps(0, false);
+    torch::SetLamps(row, false);
     const auto sent = torch::NoteLights(list.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(list.shade.data()),
                                         (most_entries != 0 ? most_entries : 4096), camera);
     size_t wanted_lamps = 0;
@@ -890,14 +890,14 @@ void TestList(const Scene& scene) {
     }
     return chosen;
   };
-  torch::SetLamps(0);
-  torch::SetLamps(8);
+  torch::SetLamps(0, false);
+  torch::SetLamps(8, false);
   const std::set<int> brightest = {4, 5, 6, 7, 8, 9, 10, 11};
   CHECK(choose() == brightest);
-  torch::SetLamps(8);
+  torch::SetLamps(8, false);
   lamps[0].colour[0] = lamps[4].colour[0] * 1.19f;
   CHECK(choose() == brightest);
-  torch::SetLamps(8);
+  torch::SetLamps(8, false);
   lamps[0].colour[0] = lamps[4].colour[0] * 1.21f;
   CHECK((choose() == std::set<int>{0, 5, 6, 7, 8, 9, 10, 11}));
   // The size sent: the median bulb, in whole centimetres, at most 0.25 m.
@@ -966,7 +966,7 @@ void TestSameBits(const Scene& scene, const Atlas& atlas) {
   CHECK(!ApplyTo(mask, scene, helper.traced) && same());
   torch::internal::state.lamps_noted = true;
   CHECK(ApplyTo(mask, scene, helper.traced) && !same());  // CONTROL: it writes when all is there
-  torch::SetLamps(0);
+  torch::SetLamps(0, false);
   CHECK(!torch::Active() && !torch::IsAtlas(reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())));
   CHECK(!torch::Apply(nullptr, helper.traced));  // no context: any call would fault
   CHECK(torch::NoteLights(nullptr, 0, nullptr, 4096, {}).empty());
@@ -1032,7 +1032,7 @@ std::string TestTurns(const Scene& scene, const Atlas& atlas, const std::functio
       }
     }
     torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
-    torch::SetLamps(8);
+    torch::SetLamps(8, false);
     if (planted) planted();
     for (uint32_t index = 0; index < 2; ++index) {
       if (index == 1 && frame % 2 == 0) continue;
@@ -1398,11 +1398,11 @@ void TestSquares(const Scene& scene) {
       }
       const LightList padded = list.Padded(255);
       const auto note = [&] { torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, {}); };
-      torch::SetLamps(0);
-      torch::SetLamps(32);
+      torch::SetLamps(0, false);
+      torch::SetLamps(32, false);
       torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
       note();
-      torch::SetLamps(32);
+      torch::SetLamps(32, false);
       torch::internal::state.row_takes_all = false;  // as past the row: only the chosen lamps' squares
       const UINT all = std::min((size / square_size) * (size / square_size), 64u);
       for (uint32_t drawn = 0; drawn < all; ++drawn) {
@@ -1512,7 +1512,7 @@ void TestTaking(const Scene& scene, const Atlas& atlas) {
   CHECK(!take(5) && !whole(5) && whole(0));  // past the room
   torch::internal::current_draw.reset();
   CHECK(!take(0) && !whole(0));  // what it draws is not known
-  torch::SetLamps(8);
+  torch::SetLamps(8, false);
   CHECK(state.taken.empty() && state.corners == 0 && state.squares.empty());
   context->ClearState();
 }
