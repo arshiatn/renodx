@@ -248,7 +248,9 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   fetch4 build) take their shadow once on the sun's sum (slm 95A706E4 L430). `lobe_reads` (SunDraw::
 //   shadowless_lobe_reads, the skinlm builds' translucency lobe): its first reads of the sun colour from rC2 = rC x rT
 //   (one more temp, mul rC2.xyz, rC.xyzx, rT.xxxx), as the skin twins shadow the lobe twice (DF104626 L292 and L353:
-//   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty.
+//   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty. With `end_site` a shader with a
+//   shadow of its own too: that one stays as the game has it and the whole of the sun's light takes t49 once, as NVIDIA's
+//   visibility does (RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh).
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
@@ -515,7 +517,10 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     saturate_at = atlas_saturate_at;
   }
   if (end_site) {
-    saturate_at = atlas_saturate_at;
+    saturate_at = (shadowless ? 0 : atlas_saturate_at);
+    if (shadowless) {
+      comparisons.clear();
+    }
   }
   const std::vector<size_t>& scaled = (comparisons.empty() && !forward) ? mask_reads : comparisons;
   const bool on_colour = shadowless && coloured && saturate_at == 0 && scaled.empty();
@@ -989,6 +994,7 @@ struct Runtime {
   std::vector<uint32_t> forward_hashes;
   std::vector<uint32_t> position_hashes;  // forward_hashes patched with Patch's declare_position (PatchForwardShadows)
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
+  std::vector<uint32_t> whole_light_hashes;  // forward_hashes patched with Patch's shadowless (PatchForwardShadows)
   DeviceObjects objects;
   uint32_t off_presents = 0;
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
@@ -1711,14 +1717,16 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
                                     && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end();
       const bool end_site = forward
                             && std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end();
-      entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless,
+      const bool whole_light = forward
+                               && std::ranges::find(runtime.whole_light_hashes, hash) != runtime.whole_light_hashes.end();
+      entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
                             (shadowless ? lobe_reads->second : 0u));
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
         s << " has no shadow to patch.";
       } else {
-        s << (shadowless ? " patched on its sun colour (a shadows-off build)." : " patched.");
+        s << ((shadowless || whole_light) ? " patched on its sun colour" : " patched") << (shadowless ? " (a shadows-off build)." : ".");
       }
       // Its diffuse ambient for Path-Traced Ambient (on the shadow's patch, else on the game's code).
       bool foliage = false;
@@ -2304,7 +2312,10 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // bind it themselves (Attila: rt_scene::InstallShadowReaders, under Ray-Traced Shadows Only). After Install.
 // `declare_position`: Patch's (their SV_Position's xy declared first; Warhammer's forward-lit units). `end_site`: Patch's
 // (at the shadow's end, every shadow build, the fog in the sun's own colour; Attila's, with declare_position).
-inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_position = false, bool end_site = false) {
+// `whole_light`: Patch's `shadowless` (with end_site: the whole of the sun's light takes t49, a shader without a shadow of
+// its own too).
+inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_position = false, bool end_site = false,
+                                bool whole_light = false) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.forward_hashes.insert(internal::runtime.forward_hashes.end(), hashes.begin(), hashes.end());
   if (declare_position) {
@@ -2312,6 +2323,9 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
   }
   if (end_site) {
     internal::runtime.end_site_hashes.insert(internal::runtime.end_site_hashes.end(), hashes.begin(), hashes.end());
+  }
+  if (whole_light) {
+    internal::runtime.whole_light_hashes.insert(internal::runtime.whole_light_hashes.end(), hashes.begin(), hashes.end());
   }
 }
 
@@ -2331,6 +2345,7 @@ inline void Uninstall() {
   internal::runtime.forward_hashes.clear();
   internal::runtime.position_hashes.clear();
   internal::runtime.end_site_hashes.clear();
+  internal::runtime.whole_light_hashes.clear();
 }
 
 }  // namespace twattila::screen_space_shadows
