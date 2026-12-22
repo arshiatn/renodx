@@ -1043,23 +1043,30 @@ int main(int argc, char** argv) {
 
   // How far the spread on the surface is off when it is tilted, and the line for it. `reach`: the dot's.
   const float half = std::sqrt(0.5f);
-  const auto tilt = [&](const Passes& passes, float across, float down, int reach) {
-    const Scene facing = Dot(1280, 720, 0, FULL, distance, 0.f, 1.f, 0.f, reach);
-    const Scene tilted = Dot(1280, 720, 0, FULL, distance, 60.f, across, down, reach);
+  const auto tilt = [&](const Passes& passes, float across, float down, int reach, float nearer = 1.f) {
+    const Scene facing = Dot(1280, 720, 0, FULL, distance * nearer, 0.f, 1.f, 0.f, reach);
+    const Scene tilted = Dot(1280, 720, 0, FULL, distance * nearer, 60.f, across, down, reach);
     const Float3 reference = Spread(facing, Draw(facing, passes));
     const Float3 spread = Spread(tilted, Draw(tilted, passes));
     const float worst = WorstRatio(spread, reference);
-    return std::pair{worst, std::format("mean square spread {} mm2, facing {}, worst {:.2f} % (the game's {})", Text(spread, 1e6f), Text(reference, 1e6f),
+    return std::tuple{worst, (spread[0] / reference[0]) - 1.f, std::format("mean square spread {} mm2, facing {}, worst {:.2f} % (the game's {})", Text(spread, 1e6f), Text(reference, 1e6f),
                                         100.f * worst, Text(Spread(tilted, Draw(tilted, game)), 1e6f))};
   };
   for (const auto& [name, across, down] : {std::tuple{"across", 1.f, 0.f}, std::tuple{"down", 0.f, 1.f}, std::tuple{"diagonal", half, half}}) {
     for (const int reach : {0, 1}) {
-      const auto [worst, line] = tilt(ours, across, down, reach);
+      const auto [worst, red, line] = tilt(ours, across, down, reach);
       Judge(worst <= 0.05f, std::format("tilted {}, a dot of {} pixels: {}", name, (reach == 0) ? "1" : "3 x 3", line));
-      if (reach == 1) {
-        const auto wider = [&](int dot) { return 100.f * tilt(compile({"surface.metres = 0.001f *", "surface.metres = 0.001003f *"}), across, down, dot).first; };
-        std::printf("      information: every width x 1.003: 1 pixel %.2f %%, 3 x 3 pixels %.2f %%\n", wider(0), wider(1));
+      // The same surface at 17 distances within 2 %: how much of the line above is the pixel grid's.
+      float least = red;
+      float most = red;
+      float sum = 0.f;
+      for (int step = -8; step <= 8; ++step) {
+        const float error = std::get<1>(tilt(ours, across, down, reach, 1.f + (0.0025f * static_cast<float>(step))));
+        least = std::min(least, error);
+        most = std::max(most, error);
+        sum += error;
       }
+      std::printf("      information: red at 17 distances: %.2f to %.2f %%, mean %.2f %%\n", 100.f * least, 100.f * most, 100.f * sum / 17.f);
     }
   }
   for (const float strength : {0.3f, 0.6f}) {
@@ -1084,8 +1091,8 @@ int main(int argc, char** argv) {
     Judge(twice > 0.05f, std::format("fault, the unblurred share counted twice: {:.1f} %", 100.f * twice));
     const float cool = WarmEdge(compile({"  light = lerp(light, own_light, surface.unblurred);\n", ""}), 0.6f) / WarmEdge(game, 0.6f);
     Judge(cool < 0.85f, std::format("fault, the unblurred share not given back: the warm edge x {:.2f}", cool));
-    const float turned = tilt(compile({"-normal.y);\n", "normal.y);\n"}), half, half, 1).first;
-    Judge(turned > 0.05f, std::format("fault, the disc's second axis off the surface: {:.1f} % on the diagonal", 100.f * turned));
+    const float turned = std::get<0>(tilt(compile({"surface.bitangent = float3(-surface.tangent.y,", "surface.bitangent = float3(surface.tangent.y,"}), half, half, 1));
+    Judge(turned > 0.05f, std::format("fault, the disc's second axis with a wrong sign: {:.1f} % on the diagonal", 100.f * turned));
     const Passes no_limit = compile({"  taken.counts = taken.counts && abs(gap) < SKIN_SAME_SURFACE;\n", ""});
     for (const float mode : {FIXED_POINTS, RANDOM_POINTS}) {
       const float crossing = SilhouetteLeak(no_limit, mode);

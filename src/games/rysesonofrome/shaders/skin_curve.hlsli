@@ -32,7 +32,7 @@ float2 SkinDirection(float i) {
 }
 // skin00's bell: its standard deviation in the widest colour's scatter distances, its points and their mean square distance
 // (of the deviation's square).
-static const float SKIN_BELL_WIDTH = 0.8f;
+static const float SKIN_BELL_WIDTH = 0.6f;
 static const uint SKIN_BELL_POINTS = 16u;
 static const float SKIN_BELL_MEAN_SQUARE = 1.957f;
 

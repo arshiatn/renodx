@@ -15,8 +15,10 @@ static const uint RANDOM_POINT_COUNT = 1u;
 // outermost point alone carries 4 % of the light; here 1 %.]
 static const float FIXED_SPREAD = 1.5f;
 // The fixed set's points past this many of the widest scatter distances read skin00's bell, moved in by its own spread (the
-// light's mean square distance stays).
-static const float BELL_FROM = 1.25f;
+// light's mean square distance stays). [OURS: this and SKIN_BELL_WIDTH weigh two faults: a wider bell leaves too much
+// contrast (0.8: 13 to 22 % over the exact curve's in waves of 3 to 5 scatter distances, here at most 7 %), a narrower one
+// copies of a hard edge in the dark (0.5: 3.3 % of the light, here 2.9 %, 0.8: 2.5 %).]
+static const float BELL_FROM = 1.5f;
 
 // R(r) x 8 pi r (finite at 0) for each colour's scatter distance; exp(-r / d) is the cube of exp(-r / 3d).
 float3 Curve(float radius, float3 scatter) {
