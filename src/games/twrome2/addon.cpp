@@ -1659,6 +1659,19 @@ constexpr std::array<uint32_t, 89> UNIT_CUT_OUT_PIXEL_SHADERS = {
     0xAFCF3D01, 0xB168B30A, 0xB3455395, 0xB472B3AD, 0xB67F9CC8, 0xB682C0D6, 0xBD2B4EAA, 0xBDB29482, 0xC457FAB8,
     0xC4AE865C, 0xC655E116, 0xC6AC4399, 0xC745B3D0, 0xCB1560CE, 0xDCAFC814, 0xDDDFEBA6, 0xDE8841DF, 0xE2041D57,
     0xE6B857F9, 0xEBD4C46F, 0xEC8A8869, 0xF138735D, 0xF94DFB49, 0xF99FFC44, 0xFA1FD9E1, 0xFED3F26F};
+// The rigid objects' G-buffer pixel shaders that alpha-test their diffuse map (rigid* ps30_gbuffer_alpha_test* and
+// ps30_gbuffer_shroud*, the low-quality ones too: t0's alpha at TEXCOORD1 below 0.35, as 17CAF4B6's). Each notes its texture as
+// the shadow pass's draw does, so fences, nets and tents have their holes in the rays with the game's shadows off too
+// (test/tw_rome2_thrones_masks_blood). Sorted.
+constexpr std::array<uint32_t, 55> RIGID_CUT_OUT_PIXEL_SHADERS = {
+    0x016F9835, 0x05161731, 0x052741AE, 0x0D90CE8D, 0x11536276, 0x13736174, 0x16B712A2, 0x1B8E5FE7, 0x200E9608, 0x23710994,
+    0x29624061, 0x2979AC5E, 0x2FDE8C6E, 0x4E30DB17, 0x5028E9AC, 0x50CB9C34, 0x51ADC419, 0x552C4C98, 0x567C2F60, 0x58302E54,
+    0x5DF16770, 0x68D9D10A, 0x6DF7E926, 0x6E148F4D, 0x6F806CC5, 0x703FC027, 0x706D3090, 0x7302C7FD, 0x7D4FBD5B, 0x7E359166,
+    0x8425AE64, 0x8E39950A, 0x96483833, 0x99D3062C, 0xA289C840, 0xA33A6AA0, 0xA6E54AF1, 0xAC016832, 0xACEBADBE, 0xB02DCABC,
+    0xB203A609, 0xBD92EE26, 0xBF4EF757, 0xCAFB68D5, 0xCB994DF4, 0xD1EB8D38, 0xD46CF57B, 0xDB16C9D4, 0xDB41BC11, 0xE373FE62,
+    0xE8173F71, 0xEDD82C46, 0xFC8A6650, 0xFD2484BD, 0xFEAA5BBB,
+};
+
 // The units' and rigid objects' cut-out captures (cut_out_shader): the plain capture with the UV (RT_CAPTURE_UV, o2.xy =
 // TEXCOORD1). The units' at the helper's 0.5: the game's 128 / 255 cuts the same 8-bit alphas (the 88 before 7AD5D079,
 // WARP: test/tw_rays_captures L; 7AD5D079 the same 0.501961 cut). The rigid rows' at their alpha_cutoff (RT_OWN_CUTOFF), the game's own alpha test, 0.35
@@ -2884,6 +2897,11 @@ bool AttachAddon() {
   // The cut-outs: the units' clipping pixel shaders, the rigid objects' masks from the shadow pass's alpha test (rigidcommon
   // ps30_shadow_alpha_test 17CAF4B6: in 65 of ATN's 71 traces, 7607 draws; its t0 the diffuse the rigid draws bind at t0).
   twattila::rt_scene::InstallCutOuts(0x17CAF4B6, UNIT_CUT_OUT_PIXEL_SHADERS);
+  for (const uint32_t shader_hash : RIGID_CUT_OUT_PIXEL_SHADERS) {
+    renodx::utils::command_action::Register(
+        twattila::rt_scene::OnCutOutShadowDraw,
+        {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});

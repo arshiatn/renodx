@@ -21,6 +21,9 @@ Fixed:
 - Skin under Ray-Traced Global Illumination and Light Bounce was too dark.
 - VFX Brightness reaches 15 more kinds of fire, smoke, blood and arrows (shader model 3.0 / 4.1 and lower qualities); the
   Lens Flare slider reaches the ghosts of the game's HDR flare.
+- **Blood Splash brightness** moves every blood effect: stabs, slashes, punches, wounds and big hits stayed darker than arrow blood.
+- With the game's own shadows off, fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections
+  (they were solid boards).
 - Below 100 % render scale the bloom sits on its light and the vignette on the middle of the screen.
 - Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early in
   the main output pass (one rarer pass, 32F67EF7, still cuts it).

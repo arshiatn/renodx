@@ -12,6 +12,8 @@
 - Fixed: ray tracing: a black circle on the ground under the camera, and ground shadows that changed while the camera moved.
 - Fixed: skin under Ray-Traced Global Illumination and Light Bounce was too dark.
 - Fixed: below 100 % render scale the bloom sits on its light, and no thin wrong band at the right and bottom edge.
+- Fixed: fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections also where the game draws no
+  shadow of them (they were solid boards).
 - Fixed: PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
 - Fixed: the memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer
   computed.
