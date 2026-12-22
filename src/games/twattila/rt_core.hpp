@@ -2465,7 +2465,9 @@ void Capture(Context& command, const SceneShader& shader) {
     const UINT slots = (shader.rows_shader.empty() ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
     input.ReadVertexBuffers(slots);
     for (UINT slot = 0; slot < slots; ++slot) {
-      if (input.vertex_buffers[slot] == nullptr || (world_object.read && slot == world_object.number_slot)) continue;
+      if (input.vertex_buffers[slot] == nullptr) continue;
+      // Of an object's: those its input layout reads, but its number's.
+      if (world_object.read && (((world_object.vertex_slots >> slot) & 1) == 0 || slot == world_object.number_slot)) continue;
       D3D11_BUFFER_DESC buffer_desc = {};
       input.vertex_buffers[slot]->GetDesc(&buffer_desc);
       dynamic = dynamic || buffer_desc.Usage == D3D11_USAGE_DYNAMIC;
@@ -2473,6 +2475,7 @@ void Capture(Context& command, const SceneShader& shader) {
         Count(CENSUS_DESCRIBED);
       }
     }
+    world_object.read = world_object.read && !dynamic;
   }
   if (!thin && dynamic && !cascade_draw && shader.thin_sheets_row != nullptr && (*shader.thin_sheets_row != 0.f || runtime.settings.debug_log)) {
     ComPtr<ID3D11RasterizerState> rasterizer;

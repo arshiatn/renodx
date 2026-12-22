@@ -267,10 +267,11 @@ namespace internal {
 constexpr uint32_t OBJECT_ROWS = 35;
 constexpr uint32_t PLACE_ROWS = 4;
 constexpr uint32_t PLACE_BYTES = PLACE_ROWS * 16;
-// The constant buffers kept: those an object can have its own of (Unreal's Primitive is 560 bytes, CryEngine's 256 or 512), their
-// first rows; the ones written by UpdateSubresource (Unreal's loose constants, a few buffers) up to 32 rows.
+// The constant buffers kept: those an object can have its own of (Unreal's Primitive is 560 bytes, CryEngine's 256 or 512) and those
+// written by UpdateSubresource (Unreal's loose constants, a few buffers). Of each the matrix's rows, or with Engine::other_constants the
+// first 32, those Source::Other tells of.
 constexpr uint32_t MAX_OBJECT_BYTES = 1024;
-constexpr uint32_t LOOSE_BYTES = 512;
+constexpr uint32_t SHAPE_BYTES = 512;
 constexpr uint32_t MAX_NUMBER_BYTES = 64 * 1024;
 // The scatter's inputs are kept from the start on, twice what the last one used (half as much again a frame later when it used
 // less): after a new scene the game's buffers stay megabytes large, a frame's changes are a few objects.
@@ -284,7 +285,6 @@ struct Content {
   std::vector<std::byte> bytes;  // the buffer's first
   const std::byte* mapping = nullptr;
   bool valid = false;
-  bool loose = false;  // written by UpdateSubresource
 };
 struct ObjectRow {
   std::array<float, 16> rows = {};
@@ -342,7 +342,7 @@ inline void OnInitResource(reshade::api::device*, const reshade::api::resource_d
   if (desc.type != reshade::api::resource_type::buffer || (desc.usage & reshade::api::resource_usage::constant_buffer) == 0) return;
   const bool loose = desc.heap == reshade::api::memory_heap::gpu_only && (desc.flags & reshade::api::resource_flags::immutable) == 0;
   if (!loose && desc.buffer.size > MAX_OBJECT_BYTES) return;
-  Content content = {.bytes = std::vector<std::byte>(std::min<uint64_t>(desc.buffer.size, (loose ? LOOSE_BYTES : PLACE_BYTES))), .loose = loose};
+  Content content = {.bytes = std::vector<std::byte>(std::min<uint64_t>(desc.buffer.size, (engine->other_constants ? SHAPE_BYTES : PLACE_BYTES)))};
   if (initial != nullptr && initial->data != nullptr) {
     std::memcpy(content.bytes.data(), initial->data, content.bytes.size());
     content.valid = true;
