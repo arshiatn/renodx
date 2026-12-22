@@ -2024,6 +2024,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
             MOTION_CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
+    if (scaled) UploadSettings(native, settings);
     // Ray Reconstruction's guides where a solid thing lit itself in its own draw since they were written: its own surface
     // (surface_export.hpp), at the camera they were written with.
     if (const auto surface = object_motion::Surface(runtime.frame);
@@ -2038,7 +2039,6 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       bind(nullptr, {}, {});
       native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
     }
-    if (scaled) UploadSettings(native, settings);
     if (input.exposure) {
       const auto& points = FramePoints();
       native->CSSetConstantBuffers(0, 1, points.constants.GetAddressOf());

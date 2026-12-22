@@ -374,7 +374,7 @@ struct InDraw {
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
   ComPtr<ID3D11DepthStencilView> depth_stencil;
   D3D11_TEXTURE2D_DESC depth_desc = {};  // its texture's (checked at the targets' first draw)
-  bool surface = false;                  // the surface's targets bound with them
+  std::array<ID3D11RenderTargetView*, surface_export::TARGETS> surface_slots = {};  // bound at slots 1-4 (compared only)
 };
 
 // The last in-draw draw's look-up of its pixel shader (in PixelShaders, under its lock at its `generation`): the game's
@@ -2217,11 +2217,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> drawn_targets = game_targets;
     drawn_targets[dxbc::MOTION_TARGET] = objects.drawn_motion_rtv.Get();
     drawn_targets[dxbc::MOTION_DEPTH_TARGET] = objects.drawn_depth_rtv.Get();
+    const auto surface_slots = std::span(drawn_targets).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS});
     if (surface) {
       // Solid: no blending and the depth written, so the last fragment there is the surface; else, or without room, the
-      // shader's targets 1-4 stay unbound.
-      const auto surface_slots =
-          std::span(drawn_targets).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS});
+      // shader's targets 1-4 are unbound (the game's own there would get the surface).
       D3D11_BLEND_DESC blend = {};
       blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
       if (game_blend) {
@@ -2252,6 +2251,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         std::ranges::transform(own.rtvs, surface_slots.begin(), [](const auto& rtv) { return rtv.Get(); });
         own.cleared = false;
         own.frame = frame;
+      } else {
+        std::ranges::fill(surface_slots, nullptr);
       }
     }
     auto drawn_blend = std::ranges::find(objects.drawn_blend_states, game_blend,
@@ -2285,7 +2286,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       drawn_blend = objects.drawn_blend_states.insert(objects.drawn_blend_states.end(), {ComPtr<ID3D11BlendState>(game_blend), std::move(blend_state)});
     }
     // Still bound when kept (but after the captures, which unbind them).
-    if (!kept_targets || captures || surface != state.in_draw.surface) {
+    if (!kept_targets || captures || !std::ranges::equal(surface_slots, state.in_draw.surface_slots)) {
       native->OMSetRenderTargets(static_cast<UINT>(drawn_targets.size()), drawn_targets.data(), depth_stencil);
     }
     if (bound_blend != drawn_blend->second) {
@@ -2326,7 +2327,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     keep.depth_stencil = depth_stencil;
     keep.depth_desc = texture_desc;
-    keep.surface = surface;
+    std::ranges::copy(surface_slots, keep.surface_slots.begin());
     targets_kept.store(true, std::memory_order_relaxed);
     bindings_kept.store(true, std::memory_order_relaxed);
     // Known from here on (kept_views): the buffers as set or seen, the views as seen (set now: the next draw's Get sees them).

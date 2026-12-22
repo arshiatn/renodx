@@ -587,18 +587,19 @@ static void LogStall(uint64_t age_ms, bool dump) {
   using QueryThread = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
   const auto query_thread = reinterpret_cast<QueryThread>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
   // GetThreadContext returns once the stopped thread was scheduled: on a full processor one of idle priority (the driver
-  // has many) is not for seconds each, so those are left out.
+  // has many) is not for seconds each. One of them may hold the lock the frame thread waits for, so they come last.
+  std::stable_partition(thread_ids.begin() + 1, thread_ids.end(), [](DWORD id) {
+    const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, id);
+    if (thread == nullptr) return true;
+    const bool idle = GetThreadPriority(thread) == THREAD_PRIORITY_IDLE;
+    CloseHandle(thread);
+    return !idle;
+  });
   const uint64_t dump_start = GetTickCount64();
-  size_t idle_threads = 0;
   for (const DWORD id : thread_ids) {
     if (id != frame_thread && GetTickCount64() - dump_start > STALL_DUMP_MS) break;
     const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
     if (other == nullptr) continue;
-    if (id != frame_thread && GetThreadPriority(other) == THREAD_PRIORITY_IDLE) {
-      ++idle_threads;
-      CloseHandle(other);
-      continue;
-    }
     StoppedThread stopped_thread = {.id = id};
     if (ThreadBasics basics = {}; query_thread != nullptr && query_thread(other, 0, &basics, sizeof(basics), nullptr) >= 0) {
       stopped_thread.environment = reinterpret_cast<uintptr_t>(basics.environment);
@@ -724,8 +725,14 @@ static void LogStall(uint64_t age_ms, bool dump) {
           && SetFilePointer(output, sizeof(MINIDUMP_HEADER), nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER
           && WriteFile(output, directory.data(), sizeof(directory), &written, nullptr) != FALSE && written == sizeof(directory);
   if (saved) {
-    renodx::utils::log::w(std::format("[Total War] Every thread's place when the frames stopped ({} threads, {} KB; {} of {} threads left out, {} of idle priority) is in renodx-stall.dmp beside the game's exe.",
-                                      threads.size(), (file_end + streams.size()) / 1024, thread_ids.size() - threads.size(), thread_ids.size(), idle_threads));
+    std::string left_out;
+    for (const DWORD id : thread_ids) {
+      if (std::ranges::find(threads, id, &StoppedThread::id) == threads.end()) {
+        left_out += std::format("{}{}", (left_out.empty() ? ": " : ", "), id);
+      }
+    }
+    renodx::utils::log::w(std::format("[Total War] Every thread's place when the frames stopped ({} threads, {} KB; {} of {} threads left out{}) is in renodx-stall.dmp beside the game's exe.",
+                                      threads.size(), (file_end + streams.size()) / 1024, thread_ids.size() - threads.size(), thread_ids.size(), left_out));
   } else {
     renodx::utils::log::w("[Total War] The stalled threads' places could not be written to renodx-stall.dmp beside the game's exe.");
   }

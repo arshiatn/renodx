@@ -3198,7 +3198,7 @@ static void TestSurface() {
   Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_srv_desc, depth_srv.GetAddressOf())), "the final depth's view");
   for (const bool control : {false, true}) {
     std::vector<Change> changes;
-    if (control) changes.push_back({.from = " || abs(drawn_depth - t_depth[id.xy]) > SAME_DEPTH", .to = ""});
+    if (control) changes.push_back({.from = " || !MotionDepthMatches(drawn_depth, t_depth[id.xy])", .to = ""});
     const auto code = CompileFile("aa_rr_surface_guides.cs_5_0", &changes);
     Require(!control || changes[0].found == 1, "the control's text");
     ComPtr<ID3D11ComputeShader> shader;
@@ -3239,7 +3239,7 @@ static void TestSurface() {
       std::memcpy(&own, &own_depth[pixel * 4], 4);
       uint32_t word = 0;
       std::memcpy(&word, &final_depth[pixel * 4], 4);
-      const bool final_surface = own != se::NOT_DRAWN && std::abs(double{own} - ((word & 0xFFFFFFu) / 16777215.0)) <= 2.0 / 16777215.0;
+      const bool final_surface = own != se::NOT_DRAWN && std::abs(double{own} - ((word & 0xFFFFFFu) / 16777215.0)) <= 3.999358e-6;  // motion.hlsli MotionDepthMatches
       std::array<uint16_t, 4> halves = {};
       std::memcpy(halves.data(), &normals[pixel * 8], 8);
       if (!final_surface) {
@@ -3327,6 +3327,32 @@ static void TestSurface() {
   draw(1);
   EndFrame();
   Check(om::Surface(frame_number)[0] == nullptr, "T-SURFACE a draw that blends is no surface");
+  // A game target at slot 1: the patched shader writes nothing there; the run's next moving draw has it bound again.
+  D3D11_TEXTURE2D_DESC game_desc = {};
+  colors[0]->GetDesc(&game_desc);
+  ComPtr<ID3D11Texture2D> game_texture;
+  ComPtr<ID3D11RenderTargetView> game_view;
+  Require(SUCCEEDED(device->CreateTexture2D(&game_desc, nullptr, game_texture.GetAddressOf()))
+              && SUCCEEDED(device->CreateRenderTargetView(game_texture.Get(), nullptr, game_view.GetAddressOf())), "the game's second target");
+  constexpr std::array<float, 4> UNTOUCHED = {};
+  context->ClearRenderTargetView(game_view.Get(), UNTOUCHED.data());
+  begin(5);
+  bind();
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  const std::array<ID3D11RenderTargetView*, 2> two_targets = {color_views[0].Get(), game_view.Get()};
+  context->OMSetRenderTargets(2, two_targets.data(), depth_view.Get());
+  draw(1);
+  const auto untouched = ReadTexture(game_texture.Get(), 16);
+  Check(std::ranges::all_of(untouched, [](auto byte) { return byte == decltype(byte){}; }),
+        "T-SURFACE a rope with a game target at slot 1 leaves it alone");
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);
+  draw(2);
+  context->OMGetRenderTargets(8, after.data(), nullptr);
+  Check(after[1] == game_view.Get() && after[6] != nullptr, "T-SURFACE the next moving draw has the game's slot 1 again");
+  for (auto* view : after) {
+    if (view != nullptr) view->Release();
+  }
+  EndFrame();
   // L8 (R-2397): the depth's 16 x 16 tiles that kept the clear's value under a finished draw, 352 draws each way: cleared at
   // the present, as the add-on does, and once more right before the draw (what it did before; on some cards some are lost).
   if (control_header.empty()) {
