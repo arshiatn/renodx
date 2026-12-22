@@ -783,6 +783,7 @@ class Helper {
   uint32_t last_dispatch = 0;
   bool any_dispatch = false;
   Ran ran;
+  bool held = false;  // the frame is recorded and never handed to the card
   std::vector<double> times;
   std::function<void(uint32_t, RrgAsk*, RrgRequest*)> lie;  // the request as a faulty caller would send it (the request is null in Begin's turn)
 
@@ -965,6 +966,10 @@ class Helper {
     } else {
       any_dispatch = false;
     }
+    if (held) {
+      slot->list->Close();
+      return true;
+    }
     context->End();
     times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     if (!amd) {
@@ -1056,11 +1061,12 @@ RrgLibrary* NewLibrary(Card* card, const std::filesystem::path& dlls, std::files
   return library;
 }
 
+bool In(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 bool Has(const std::vector<std::string>& lines, const std::string& text) {
-  return std::ranges::any_of(lines, [&](const std::string& line) { return line.contains(text); });
+  return std::ranges::any_of(lines, [&](const std::string& line) { return In(line, text); });
 }
 size_t Count(const std::vector<std::string>& lines, const std::string& text) {
-  return static_cast<size_t>(std::ranges::count_if(lines, [&](const std::string& line) { return line.contains(text); }));
+  return static_cast<size_t>(std::ranges::count_if(lines, [&](const std::string& line) { return In(line, text); }));
 }
 
 Ran Run(Card* card, const Cell& cell, const MockPlan& plan = {}, const std::function<void(uint32_t, RrgAsk*, RrgRequest*)>& lie = {}) {
@@ -1077,7 +1083,7 @@ Ran Run(Card* card, const Cell& cell, const MockPlan& plan = {}, const std::func
   return helper.ran;
 }
 
-constexpr uint32_t SUN_AND_AMBIENT = RRG_SIGNAL_DOMINANT_LIGHT | RRG_SIGNAL_AMBIENT_OCCLUSION;
+
 constexpr uint32_t REFLECTIONS = RRG_SIGNAL_INDIRECT_SPECULAR | RRG_SIGNAL_SPECULAR_OCCLUSION;
 constexpr uint32_t TORCHES = RRG_SIGNAL_DIRECT_DIFFUSE | RRG_SIGNAL_DIRECT_SPECULAR;
 
@@ -1380,14 +1386,14 @@ void PictureCells(Card* card) {
 void LibraryCells(Card* card) {
   mock.Start({.versions = 0});
   RrgLibrary* library = NewLibrary(card, folder);
-  Line(!library->CanRun() && library->Bits() == 0 && library->Reason().contains("has none"), "no version in the query: " + library->Reason());
+  Line(!library->CanRun() && library->Bits() == 0 && In(library->Reason(), "has none"), "no version in the query: " + library->Reason());
   mock.Start({.query_code = 3});
   library = NewLibrary(card, folder);
-  Line(!library->CanRun() && library->Reason().contains("query failed"), "the query fails: " + library->Reason());
+  Line(!library->CanRun() && In(library->Reason(), "query failed"), "the query fails: " + library->Reason());
   library = NewLibrary(card, folder / L"nowhere");
-  Line(!library->CanRun() && library->Reason().contains("is not next to the helper"), "no DLLs: " + library->Reason());
+  Line(!library->CanRun() && In(library->Reason(), "is not next to the helper"), "no DLLs: " + library->Reason());
   library = NewLibrary(card, folder / L"without_dispatch");
-  Line(!library->CanRun() && library->Reason().contains("not the expected one"), "a missing function: " + library->Reason());
+  Line(!library->CanRun() && In(library->Reason(), "not the expected one"), "a missing function: " + library->Reason());
   mock.Start({});
   library = NewLibrary(card, folder);
   const std::vector<std::string> lines = library->TakeReport();
@@ -1479,6 +1485,24 @@ void LibraryCells(Card* card) {
     for (uint32_t index = 0; index < 20; ++index) helper.Step();
     helper.Close();
     Line(helper.ran.faults.empty() && sticky && helper.ran.last_shown == helper.frame, std::format("refused for 300 frames ({}), after the row was moved it runs ({})", sticky, Told(helper.ran.faults)));
+  }
+  // Given back while the card still has its last frame: nothing goes before the fence says so. (That frame is never handed over,
+  // so a fault here can't hurt the card.)
+  {
+    mock.Start({});
+    library = NewLibrary(card, folder);
+    Helper helper(card, library, Cell{.name = "in flight"});
+    helper.WaitMade();
+    for (uint32_t index = 0; index < 12; ++index) helper.Step();
+    helper.held = true;
+    helper.Step();
+    helper.context->Release();
+    std::this_thread::sleep_for(std::chrono::milliseconds{150});
+    const bool waits = mock.state->destroyed == 0;
+    ++card->value;
+    card->queue->Signal(card->fence.Get(), card->value);
+    helper.Close();
+    Line(waits && helper.ran.faults.empty(), std::format("a context the card still has: destroyed only after its fence value: {} ({})", waits, Told(helper.ran.faults)));
   }
   // The check of "destroyed before the card was done": told a later value than the library knows.
   {
@@ -1572,16 +1596,16 @@ void ChildCells() {
   };
   fresh();
   ChildRan ran = start("", 1);
-  Line(ran.code == 0 && ran.text.contains("can run 1") && ran.text.contains("no fault") && !ran.text.contains("shown 0,"), "child: an ordinary life: " + ran.text);
+  Line(ran.code == 0 && In(ran.text, "can run 1") && In(ran.text, "no fault") && !In(ran.text, "shown 0,"), "child: an ordinary life: " + ran.text);
   ran = start("", 1);
-  Line(ran.code == 0 && ran.text.contains("can run 1"), "child: and the next");
+  Line(ran.code == 0 && In(ran.text, "can run 1"), "child: and the next");
   for (const MockEnd where : {MockEnd::LOAD, MockEnd::QUERY}) {
     fresh();
     ran = start(std::format("end_in={}", static_cast<int>(where)).c_str(), 1);
     bool good = ran.code == 99;
     for (int again = 0; again < 3; ++again) {
       ran = start("", 1);
-      good = good && ran.code == 0 && ran.text.contains("loaded 0") && ran.text.contains("can run 0, bits 512");
+      good = good && ran.code == 0 && In(ran.text, "loaded 0") && In(ran.text, "can run 0, bits 512");
     }
     Line(good, std::format("child: it ends in {}: the next three starts don't load it: {}", (where == MockEnd::LOAD ? "the load" : "the query"), ran.text));
   }
@@ -1598,7 +1622,7 @@ void ChildCells() {
     ran = start(end.plan, 1, 80);
     const bool ended = ran.code == 99;
     ran = start("", end.next_session);
-    Line(ended && ran.code == 0 && ran.text.contains(end.stopped ? "can run 0, bits 528" : "can run 1, bits 16"), std::format("child: it ends in {}: {}", end.name, ran.text));
+    Line(ended && ran.code == 0 && In(ran.text, end.stopped ? "can run 0, bits 528" : "can run 1, bits 16"), std::format("child: it ends in {}: {}", end.name, ran.text));
   }
   ran = StartChild(std::format(L"removed \"{}\"", folder.wstring()), "");
   Line(ran.code == 0, "child: a device given back and made again: " + ran.text);

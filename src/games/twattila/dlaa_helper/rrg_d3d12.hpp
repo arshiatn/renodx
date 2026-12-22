@@ -802,7 +802,7 @@ class RrgContext {
       *error = "AMD FSR Ray Regeneration: our root signature failed";
       return false;
     }
-    for (const auto& [code, pipeline] : {std::pair{&shaders.pack, &pack_}, std::pair{&shaders.finish, &finish_}, std::pair{&shaders.check, &check_}}) {
+    for (const auto& [code, pipeline] : {std::pair{&shaders.pack, std::addressof(pack_)}, std::pair{&shaders.finish, std::addressof(finish_)}, std::pair{&shaders.check, std::addressof(check_)}}) {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_.Get(), .CS = *code};
       if (FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(pipeline->GetAddressOf())))) {
         *error = "AMD FSR Ray Regeneration: one of our passes failed";
@@ -1295,7 +1295,7 @@ class RrgContext {
 
   struct Reading {
     ComPtr<ID3D12Resource> buffer;
-    const RrgTile* tiles = nullptr;
+    RrgTile* tiles = nullptr;
     uint64_t value = 0;  // 0: none waits
     uint32_t frames = 0;
   };

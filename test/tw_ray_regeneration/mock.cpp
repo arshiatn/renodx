@@ -558,6 +558,10 @@ ffxReturnCode_t ffxQuery(ffxContext* context, ffxQueryDescHeader* desc) {
 #if !defined(MOCK_WITHOUT_DISPATCH)
 ffxReturnCode_t ffxDispatch(ffxContext* context, const ffxDispatchDescHeader* desc) {
   auto* mine = static_cast<Context*>(*context);
+  if (mine == nullptr) {
+    Fault("a dispatch without a context");
+    return FFX_API_RETURN_ERROR_PARAMETER;
+  }
   {
     const std::scoped_lock guard(lock);
     if (!contexts.contains(mine)) return RealLoader().Dispatch(context, desc);

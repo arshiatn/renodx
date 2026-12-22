@@ -20,7 +20,7 @@ $changes = @(
   @('not_sticky', 'errors', 'rrg_d3d12.hpp', '    if (refused_[static_cast<size_t>(place)]) return true;', ''),
   @('spoiled_set_kept', 'errors', 'rrg_d3d12.hpp', '      set_->spoiled = true;', ''),
   @('spoiled_between', 'errors', 'rrg_d3d12.hpp', '    if (set_->spoiled) {  // by another place''s error since Begin', '    if (false) {'),
-  @('early_destroy', 'words', 'rrg_d3d12.hpp', '    library_->Destroy(handle_, objects, device_, fence_, value);', '    library_->Destroy(handle_, objects, device_, fence_, 0);'),
+  @('early_destroy', 'library', 'rrg_d3d12.hpp', '    library_->Destroy(handle_, objects, device_, fence_, value);', '    library_->Destroy(handle_, objects, device_, fence_, 0);'),
   @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH, finish_.Get());', '      list->SetPipelineState(finish_.Get());'),
   @('shown_unchecked', 'pictures', 'rrg_place.hpp', '      decision.show = state_ == RrgState::SHOWN;', '      decision.show = true;'),
   @('no_probe', 'pictures', 'rrg_place.hpp', 'state_ == RrgState::SHOWN && since_reset_ % PROBE_EVERY == 0', 'false'),
@@ -29,7 +29,7 @@ $changes = @(
   @('null_context', 'errors', 'rrg_d3d12.hpp', '    if (code == FFX_API_RETURN_OK && handle->context != nullptr) {
       Say(', '    if (code == FFX_API_RETURN_OK) {
       Say('),
-  @('position_as_depth', 'words', 'rrg_place.hpp', '    camera->position[index] = -(', '    camera->position[index] = ('),
+  @('position_sign', 'words', 'rrg_place.hpp', '    camera->position[index] = -(', '    camera->position[index] = ('),
   @('load_forgiven', 'marker', 'rrg_marker.hpp', '    if (LoadStopped()) return;', ''),
   @('kill_counts', 'marker', 'rrg_marker.hpp', '(!perhaps_a_kill || file_->dispatch_ends >= 2)', 'true')
 )
