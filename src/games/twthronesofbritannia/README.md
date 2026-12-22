@@ -1,6 +1,17 @@
 # Total War Saga: THRONES OF BRITANNIA (RenoDX HDR, ATN)
 
-## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+
+## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
   ray-traced AO (RTXPT), one ray for every 2 x 2 pixels from the scene's own surface directions, cleaned over

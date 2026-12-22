@@ -1,5 +1,11 @@
 # Total War: ROME REMASTERED (RenoDX HDR, ATN)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Texture LOD Bias on All Textures and
+  NVIDIA Reflex on, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)

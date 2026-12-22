@@ -3,6 +3,26 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
+  Bounce Range 1000 m (was 50 m), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
+- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m, Resolution Full and Path Tracing
+  Bounces 1.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+- Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
+- 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
+  1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
+  smearing at the top of General.
+- 64-bit: **FrameBridge** (another author's upscaling and frame generation, Steam Workshop) and this mod's DLSS, FSR, XeSS and
+  Frame Generation do the same job and clash. With our helper installed the add-on switches FrameBridge off from the next
+  start.
+- Bug reports: turn **Log Details** on (Ray Tracing, More Options), close the game, start it again, play until it happens, then
+  send `ReShade.log` and `renodx-tw-dlaa64.log`. Switched on while the game runs, part of the log is missing.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
@@ -1132,7 +1152,7 @@ The startup audio-setting worker is now cancelled and waited for through its act
 
 Build: `cmake --build --preset clang-x86-release --target renodx-twattila.addon32` (32-bit game).
 
-Download: https://github.com/arshiatn/renodx/releases (Nexus blocks the zip; Steam Workshop takes only the game's .pack
+Download: https://github.com/arshiatn/renodx/releases?q=twattila&expanded=true (Nexus blocks the zip; Steam Workshop takes only the game's .pack
 mods, not ReShade add-ons or the helper). Ray and path tracing: an upscaler (DLSS, FSR or XeSS) and NVIDIA RTX; fastest on
 RTX 40 and 50 with a current driver (DXR 1.2: their hardware speeds up Opacity Micromaps and Shader Execution Reordering).
 Experimental on AMD RX 6000 and newer and Intel Arc (DXR 1.1, the built-in denoisers, slower; never run on their drivers yet).
@@ -1422,7 +1442,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
 - **Double work removed**: no depth pyramid when ray-traced reflections take every pixel; the Light Bounce's depth levels only for
   its screen-space trace. RT reflections, GT-VBAO, RT / PT AO and RT Shadows were already replacing the game's passes.
 - **Log Details** (Ray Tracing > More Options, off): the statistics written every 10 s, their clocks and GPU queries, and a slow
-  frame every 10 s under RT Shadows are off unless asked for. Turn it on for bug reports.
+  frame every 10 s under RT Shadows are off unless asked for. For a bug report turn it on, then start the game again.
 - Water Caustics is not ray traced: an animated pattern on the river bed.
 
 ## v116 (2026-10-30; renodx-tw-dlaa64.exe helper59: ship them together)

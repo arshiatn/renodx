@@ -1,5 +1,11 @@
 # RenoDX — Total War: SHOGUN 2 Complete Edition (DX11)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness. Set them again if you liked
+  yours better.
+
 ### AO under Ray Reconstruction removed (2026-12-18; built only, not run in game)
 
 - Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
