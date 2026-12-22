@@ -76,11 +76,16 @@ double Cutoff(const twattila::rt_scene::MaskLimit& limit) {
   return -number(limit.offset) / number(limit.factor);
 }
 
+// Pharaoh's siege cloth reads its mask at the UV x tex_1_tiling + tex_1_offset; the 14 materials with it (models.pack) all have 1, 1 and
+// 0, 0: the UV as it comes.
+constexpr uint32_t CLOTH = 0x5277CF9F;
+
 // What is wrong with a row for the shader it names ("": nothing).
 std::string Fault(const twattila::rt_scene::PixelMask& mask, const core::PixelCoverage& coverage, UINT uv_index, double limit) {
   if (coverage.coverage != core::Coverage::MASKED) return coverage.coverage == core::Coverage::SOLID ? "solid" : "left out";
   if (coverage.mask_slot != mask.slot || coverage.mask_channel != 3) return std::format("cut by t{}, channel {}", coverage.mask_slot, coverage.mask_channel);
-  if (coverage.uv_semantic != "TEXCOORD" || coverage.uv_index != uv_index || coverage.uv_component != 0 || !coverage.transform.steps.empty()) {
+  if (coverage.uv_semantic != "TEXCOORD" || coverage.uv_index != uv_index || coverage.uv_component != 0
+      || (!coverage.transform.steps.empty() && mask.pixel_shader != CLOTH)) {
     return std::format("its UV {}{} + {}{}", coverage.uv_semantic, coverage.uv_index, coverage.uv_component, coverage.transform.steps.empty() ? "" : ", moved");
   }
   const double own = coverage.limit.steps.empty() ? 0.5 : Cutoff(coverage.limit);
@@ -218,6 +223,12 @@ std::vector<float> Vertices(const Case& test, const std::vector<Input>& inputs, 
           }
           if (position && ((four_bones && input.index == 2) || (eight_bones && (input.index == 2 || input.index == 3)))) value = (*random)(0.f, four_bones ? 0.33f : 0.12f);
           if (input.semantic == "TEXCOORD" && input.index == 3 && component == 0) value = std::floor((*random)(0.f, 40.f));  // the base row
+        }
+        if (test.kind == Kind::BRANCH && input.semantic == "POSITION") {
+          // The branch's two parents: its place by each (w 1), their weights (POSITION6.xy) together 1.
+          if (input.index < 2 && component == 3) value = 1.f;
+          if (input.index == 6 && component == 0) value = (*random)(0.f, 1.f);
+          if (input.index == 6 && component == 1) value = 1.f - vertices.back();
         }
         vertices.push_back(value);
       }
