@@ -439,6 +439,10 @@ struct SceneShader {
   bool terrain = false;
   bool dynamic = false;
   bool foliage = false;
+  // A placed plant the wind bends that nothing cuts out (Attila's trunks and branches; with `plant_facts_shader`): swaying copies near the
+  // camera as leaves have, solid and without a slice of the atlas; none for a mesh whose facts say that no wind moves it. A mesh bent a
+  // vertex is NVIDIA's cluster templates filled each frame (its forest demo's terrain_tessellation_table_dx12.cpp:526-549), as leaves are.
+  bool sways = false;
   bool grass = false;  // within the grass's share (half the helper's alpha-tested corners)
   bool thin = false;   // cloth and sails (RT_THIN)
   const float* thin_row = nullptr;  // thin only with this row on (Warhammer III's banners among other unit parts)
@@ -645,6 +649,9 @@ constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
 constexpr UINT WORLD_TEXELS = 8u << 20;
 constexpr UINT WORLD_BASE = MAX_VERTICES - WORLD_TEXELS;
 constexpr UINT MAX_TREE_VERTICES = 3u << 20;
+// Swaying trunks and branches' texels (SceneShader::sways): a room of their own, so that none stills a leaf. [OURS] its size, 1.5 times the
+// 1.3M of the fullest recording: NVIDIA's forest demo has no such room, it builds only what its choice of levels picks.
+constexpr UINT MAX_TRUNK_VERTICES = 2u << 20;
 // Host::mask_uv_scales: a frame's scaled masks at most (past them, such draws stay out of that frame's scene).
 constexpr UINT MAX_UV_SCALES = 16384;
 // As the helper's: meshes unseen this long are released there, and forgotten here.
@@ -910,7 +917,7 @@ enum SceneAnswer : uint8_t {
   SCENE_NOT_ASKED,
 };
 constexpr std::array<const char*, SCENE_IN> MISSING_NAMES = {
-    "dynamic texels", "triangles", "clusters", "grass corners", "units' three quarters", "swaying leaves' share", "list of captures",
+    "dynamic texels", "triangles", "clusters", "grass corners", "units' three quarters", "swaying leaves' or trunks' share", "list of captures",
     "list of compact draws", "list of placements", "vertex texture", "no query for a tessellated draw", "too large or no triangle list",
     "no room for its opacity mask"};
 // The mesh of a draw: could be compact and has no cluster set yet, has one, or never gets one (sprite soldiers, far trees, index
@@ -1221,8 +1228,8 @@ struct Runtime {
     uint64_t used_frame = 0;
     bool read = false;    // or not to be had: it stays upright
     bool upright = true;  // the set it stands by (SceneShader::upright_rows_shader)
-    // Read by the test alone so far (test/tw_plant_rays), kept for the swaying trunks to come:
-    float sway = 0.f;               // its largest sway weight (0: no wind moves it)
+    float sway = 0.f;     // its largest sway weight (0: no wind moves it, or not read)
+    // Read by the test alone so far (test/tw_plant_rays):
     std::array<float, 3> low = {};  // its box before any rows (y up)
     std::array<float, 3> high = {};
   };
@@ -1238,6 +1245,7 @@ struct Runtime {
   uint32_t dynamic_clusters = 0;
   uint32_t tree_vertices = 0;  // swaying leaves' texels and corners (their UVs)
   uint32_t tree_corners = 0;
+  uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
   uint32_t set_builds = 0;
   uint32_t left_out_sets = 0;  // of the frame's left-out draws, those whose mesh began its set or got its corners (Capture)
   SceneCounts scene;  // this frame's draws, counted while `timed`
@@ -2680,10 +2688,10 @@ void Capture(Context& command, const SceneShader& shader) {
   mix(reinterpret_cast<uintptr_t>(index_buffer));
   mix((uint64_t{static_cast<uint32_t>(index_format)} << 32) | index_offset);
   // A dynamic indexed draw can be compact (v16; the terrain's too: a vertex a texel, not three a triangle), so can a placed
-  // draw of leaves (its trees sway: their leaves where drawn also captured every frame, in the wind): its mesh's key (its
-  // index buffer and range) and that buffer.
+  // draw of leaves (its trees sway: their leaves where drawn also captured every frame, in the wind) or trunks (a trunk whose facts are not
+  // read yet too: made later, its set would want its corners captured twice): its mesh's key (its index buffer and range) and that buffer.
   const bool compactable = INDEXED
-                           && (placed ? (shader.foliage && !shader.capture_shader.empty() && !shader.still && !(shader.grass && !runtime.settings.grass_sway))
+                           && (placed ? ((shader.foliage || shader.sways) && !shader.capture_shader.empty() && !shader.still && !(shader.grass && !runtime.settings.grass_sway))
                                       : dynamic)
                            && !strip && !shader.sun_facing && !shader.tessellated && !cascade_draw && index_buffer != nullptr
                            && dlaa_bridge::CompactState() != 0;
@@ -2892,11 +2900,12 @@ void Capture(Context& command, const SceneShader& shader) {
       // Its leaves sway within the trees' share, grass within its own (placed every frame then, hidden where drawn; past it
       // placed still: grass was left out, whole fields without shadows with Grass Always Drawn, ATN 2026-10-29); else not
       // its turn, its instances no more than last frame's (none came into sight), they did not change the frame before.
-      if (blocks && (!shader.grass || runtime.settings.grass_sway)) {
+      if (blocks && (!shader.grass || runtime.settings.grass_sway) && (!shader.sways || (plant != nullptr && plant->read && plant->sway > 0.f))) {
         if (shader.grass && runtime.grass_vertices + (block_triangles * 3) > runtime.alpha_corners / 2) {
           sway_answer = MISSING_GRASS_SHARE;
-        } else if (!shader.grass && (runtime.tree_vertices + block_texels > MAX_TREE_VERTICES
-                                     || runtime.tree_corners + (block_triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2))) {
+        } else if (shader.sways ? (runtime.trunk_vertices + block_texels > MAX_TRUNK_VERTICES)
+                                : (!shader.grass && (runtime.tree_vertices + block_texels > MAX_TREE_VERTICES
+                                                     || runtime.tree_corners + (block_triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)))) {
           sway_answer = MISSING_TREE_SHARE;
         } else if (runtime.dynamic_vertices + block_texels > MAX_DYNAMIC_VERTICES) {
           sway_answer = MISSING_TEXELS;
@@ -3247,7 +3256,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     return;
   }
-  if (sway && (!mask || !AtlasSlice(native, mask.Get(), &slice))) {
+  if (sway && foliage && (!mask || !AtlasSlice(native, mask.Get(), &slice))) {
     sway = false;
     sway_answer = MISSING_MASK;
   }
@@ -3813,6 +3822,8 @@ void Capture(Context& command, const SceneShader& shader) {
       next_vertex += block_texels;
       if (shader.grass) {
         runtime.grass_vertices += block_triangles * 3;
+      } else if (shader.sways) {
+        runtime.trunk_vertices += block_texels;
       } else {
         runtime.tree_vertices += block_texels;
         runtime.tree_corners += block_triangles * 3;
@@ -6139,6 +6150,7 @@ inline void Update(const Settings& settings) {
   runtime.dynamic_clusters = 0;
   runtime.tree_vertices = 0;
   runtime.tree_corners = 0;
+  runtime.trunk_vertices = 0;
   runtime.set_builds = 0;
   runtime.left_out_sets = 0;
   runtime.scene = {};
