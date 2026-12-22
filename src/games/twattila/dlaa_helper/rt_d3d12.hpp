@@ -3707,6 +3707,7 @@ class RtScene12 {
       if (why->empty()) *why = "the player's GPU work failed";
       return false;
     }
+    load_rooms_[LOAD_LIST][1] = {};  // the builds' scratch, done: its video memory goes before the inputs come
     *first_frame = header.frame;
     gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs are not recorded: its first frame starts without a history
     // F-T1K: the first ReSTIR GI history hop reads set 1 - reuse_parity_ of the kept ray starts; only set 0 is recorded
@@ -16632,9 +16633,10 @@ class RtScene12 {
   // Buffer for the player's load, placed in a heap it shares (a load makes ~7000 buffers; a committed one waits ~1.3 ms for
   // its memory). Its memory is not zeroed and may hold an earlier list's bytes: the load writes what the GPU reads.
   ComPtr<ID3D12Resource> LoadBuffer(uint64_t bytes, D3D12_HEAP_TYPE heap_type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, LoadLifetime lifetime) {
-    if (!load_rooms_on_) return Buffer(bytes, heap_type, flags, state);
-    const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     const uint64_t taken = Align(bytes, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+    // A large kept one alone: in a shared heap it would leave the rest of the one before unused for good.
+    if (!load_rooms_on_ || (lifetime == LOAD_KEPT && taken > LOAD_HEAP_BYTES / 4)) return Buffer(bytes, heap_type, flags, state);
+    const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     const std::unique_lock lock(load_rooms_mutex_);
     LoadRoom& room = load_rooms_[lifetime][(heap_type == D3D12_HEAP_TYPE_DEFAULT) ? 1 : 0];
     while (room.heap < room.heaps.size() && room.used + taken > room.heaps[room.heap]->GetDesc().SizeInBytes) {
