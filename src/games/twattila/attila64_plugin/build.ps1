@@ -304,7 +304,7 @@ foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatig
 }
 # The soldier runs row on the game's own two draw loops: random chunks once as the game runs them and once through the
 # hooks, on up to 13 threads; the same 77.
-$runs_arguments = if ($Elf) { @($Elf) } else { @() }
+$runs_arguments = @(if ($Elf) { $Elf })
 & "$TestOut\soldier_runs_test.exe" @runs_arguments
 $elf_results += if ($LASTEXITCODE -eq 77) { 'soldier_runs_test game file SKIPPED' } else { 'soldier_runs_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
@@ -314,10 +314,10 @@ if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 $elf_results += if ($LASTEXITCODE -eq 77) { 'particle_ahead_test SKIPPED' } else { 'particle_ahead_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 # The soldier pack against the game's own function on random soldiers (without the game file against a copy of its loop,
-# exit 77), then the DLL's start with the row's key, once per process: on without the node clears row, the check mode,
+# exit 77), then the DLL's start with the row's key, once per process: on without the node clears row and with it, the check mode,
 # without the game code row, a foreign byte in the game's record push, and the key at 0.
-foreach ($variant in @('', 'on', 'check', 'plain', 'foreign', 'key-0')) {
-  $pack_arguments = if ($Elf) { @($Elf) } else { @() }
+foreach ($variant in @('', 'on', 'both', 'check', 'plain', 'foreign', 'key-0')) {
+  $pack_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $pack_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
   if ($variant -and -not $Elf) { continue }
   & "$TestOut\pack_rows_test.exe" @pack_arguments
