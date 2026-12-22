@@ -17,6 +17,7 @@ namespace units = twwarhammer3::dead_units;
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 
+extern "C" __declspec(dllexport) const char* NAME = "test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 
 namespace {

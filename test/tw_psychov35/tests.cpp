@@ -1735,8 +1735,9 @@ static void ReportToe(const Chain& chain) {
     const char* name;
     std::function<std::vector<Float3>(float mode)> run;
     float v35_mode = 3.f;  // PsychoV35's Rendering Mode
+    float burn = 0.f;      // printed with the name; 0: named already
   };
-  const std::vector<Game> games = {
+  std::vector<Game> games = {
       {"Attila, identity S-curve", [&](float mode) {
          auto si = AttilaInjection(mode, 1.f);
          si.hue_clip = 0.4f;
@@ -1750,12 +1751,6 @@ static void ReportToe(const Chain& chain) {
       {"Thrones of Britannia, identity S-curve", [&](float mode) { return RunThrones(chain, scene, ThronesInjection(mode, 1.f)); }},
       // Rome II's Recommended: Hue Clip 0.8 (its HUE_CLIP_DEFAULT 80), the identity curve (RunRome2).
       {"Rome II, identity curve", [&](float mode) { return RunRome2(chain, scene, Rome2Injection(mode, (mode == 0.f) ? 0.f : 0.8f)); }},
-      {"Warhammer III, burn 0.3", [&](float mode) {
-         auto si = Wh3Injection(mode, 1.f);
-         si.hue_clip = 1.f;
-         return RunWh3(chain, Scene(columns, -10.f, 0.25f, Wh3White(0.3f)), si, 0.3f);
-       },
-       4.f},
       // Warhammer's Recommended: Hue Clip 0.4 (HUE_CLIP_DEFAULT 40); the battle traces' whiteout (0 to 10) and the
       // campaign's (0.144 to 10).
       {"Warhammer, identity S-curve, battle whiteout", [&](float mode) {
@@ -1782,6 +1777,17 @@ static void ReportToe(const Chain& chain) {
        },
        4.f},
   };
+  // Warhammer III's t00 at the burns its maps can have (Warhammer II's files: 0 - 0.83, most at 0.05 and 0.1).
+  for (const float burn : {0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.5f, 0.83f}) {
+    games.push_back({.name = "Warhammer III",
+                     .run = [&, burn](float mode) {
+                       auto si = Wh3Injection(mode, 1.f);
+                       si.hue_clip = 1.f;
+                       return RunWh3(chain, Scene(columns, -10.f, 0.25f, Wh3White(burn)), si, burn);
+                     },
+                     .v35_mode = 4.f,
+                     .burn = burn});
+  }
   constexpr float NITS = 203.f;
   for (const auto& game : games) {
     const auto sdr = game.run(0.f);
@@ -1833,6 +1839,9 @@ static void ReportToe(const Chain& chain) {
         log_sums[band] += column_sums[band];
         counts[band] += column_counts[band];
       }
+    }
+    if (game.burn > 0.f) {
+      std::printf("8. burn %.2f:\n", game.burn);
     }
     std::printf("8. %s: PsychoV35 (Recommended) over Rendering Mode SDR below white, 1000 / 203 nits\n"
                 "   grey where SDR is 0.05 - 1 nits x%.3f..x%.3f, 1 - 15 nits x%.3f..x%.3f, 15 - 100 nits x%.3f..x%.3f\n"

@@ -213,9 +213,17 @@ cbuffer shader_injection : register(b10) {
   ShaderInjectData shader_injection : packoffset(c0);
 }
 
+// PsychoV35's game response at the map's burn (t00 sets it right before PsychoV35): Contrast, Shadows, Saturation,
+// Highlight Contrast x the rows. 1 everywhere else.
+static float4 wh3_v35_response = 1.f;
+
 // SDR output (Output: SDR, displays without HDR): Peak, Paper White and UI white are all the display's white, so every
 // tone mapper and paper white scale lands in SDR; the proxy encodes gamma 2.2.
 ShaderInjectData OutputShaderInjection(ShaderInjectData data) {
+  data.v35_contrast *= wh3_v35_response.x;
+  data.v35_shadows *= wh3_v35_response.y;
+  data.v35_saturation *= wh3_v35_response.z;
+  data.v35_highlight_contrast *= wh3_v35_response.w;
   [flatten]
   if (data.swap_chain_encoding == 2.f) {
     data.peak_white_nits = 100.f;
