@@ -66,6 +66,7 @@
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
 #include "./forward_census.hpp"
+#include "./forward_shadows.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
@@ -4621,6 +4622,13 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  if constexpr (ATTILA64) {
+    // Every build of the sea: rt_positions lifts the pixels under it onto it only in frames marked as the campaign's.
+    for (const uint32_t shader_hash : twattila::forward_shadows::CAMPAIGN_SEA) {
+      renodx::utils::command_action::Register(
+          OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
+  }
   for (const uint32_t shader_hash : GRASS_VERTEX_SHADERS) {
     renodx::utils::command_action::Register(
         OnGrassDumpDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -4643,12 +4651,16 @@ bool AttachAddon() {
   } else {
     twattila::shadow_pass::Install();
   }
-  // The game's forward passes in Attila 64 (G1 S2; the 32-bit add-on is frozen) at the shadow's end in every shadow build,
-  // SV_Position's xy declared.
-  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64, ATTILA64);
+  if constexpr (ATTILA64) {
+    // The game's forward passes and their t49, in the main view alone (R-2041).
+    twattila::forward_shadows::Install();
+  } else {
+    // The 32-bit add-on is frozen: each comparison of the four.
+    twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS);
+    twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS);
+  }
+  // The particles' as before (their layer's own gate).
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
-  // Their t49 in the main view alone (G1 S4); the particles' as before (their layer's own gate).
-  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
   for (const auto& water : WATER_SHADERS) {
