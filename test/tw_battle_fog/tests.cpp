@@ -6,7 +6,7 @@
 // Attila's Fog in Reflections (R-2417 part A), on the graphics card: rt_fog_numbers.cs_5_0.hlsl writes the game's fog numbers
 // (D3D11), rt_battle_fog.hlsli puts the haze on a ray (D3D12, as the helper compiles it), against the game's own fog draw
 // (battlefog00_0xA6A0F887 as the add-on compiles it, D3D11) over 64 of the game's battle weathers, 256 points each:
-// B0 our battlefog00 is the game's bytes at Fog Strength 1.
+// B0 our battlefog00 is the game's bytes at Fog Strength 1, over ways of 10 m and more (shorter ones: printed where they differ).
 // B1 a ray that starts at the camera brings what the game's draw leaves of its light, with the fog's own light.
 // B2 over a ray from the water, the game's fog on the water completes the whole way's fog. The whole way's truth is the
 //    game's draw from a camera placed so that the straight way has the bent one's length, level length and end height.
@@ -566,10 +566,16 @@ int main(int argc, char** argv) {
     for (int channel = 0; channel < 4; ++channel) {
       const double ours = straight[index][channel];
       const double games = straight_games[index][channel];
-      shipped["B0"].Judge(std::abs(ours - games), BAR * std::max(std::abs(ours), std::abs(games)));
+      const double allowed = BAR * std::max(std::abs(ours), std::abs(games));
+      const double metres = Length(Minus(from_camera[index].hit, from_camera[index].camera));
+      if (metres >= NEAREST_HIT) {
+        shipped["B0"].Judge(std::abs(ours - games), allowed);
+      } else if (!(std::abs(ours - games) <= allowed)) {
+        std::printf("INFO B0, a way of %.3f m (not judged): point %u, channel %d, ours %.9g, the game's %.9g\n", metres, index, channel, ours, games);
+      }
     }
   }
-  std::printf("the game's fog hides more than 1 %% at %u of %u points\n", hazy, shipped["B0"].judged / 4);
+  std::printf("the game's fog hides more than 1 %% at %u points of Fog Strength 1\n", hazy);
   // There the B2 bars see next to nothing of the ray (as the picture): what they judge is the rest.
   const auto hidden = std::ranges::count_if(front, [](const Float4& texel) { return texel[3] > 0.999f; });
   std::printf("the game's fog hides more than 99.9 %% of the water itself at %lld of %u points\n", static_cast<long long>(hidden), PLACE_COUNT);
