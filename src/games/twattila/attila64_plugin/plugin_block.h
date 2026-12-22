@@ -663,8 +663,7 @@ inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
 // Soldier Runs for the next start, a whole number (ProfileInt): 0 leaves the soldier runs row's two hooks out, so the
 // game's loops run as they are (the row is still checked, and in when its checks pass), any other number, or no key, uses
-// the marks.
-// The add-on writes 0 or 1.
+// the marks. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_SOLDIER_RUNS[] = L"SoldierRuns";
 inline constexpr int SOLDIER_RUNS_DEFAULT = 1;
 // A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init and never written by the
