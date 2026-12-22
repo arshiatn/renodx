@@ -226,6 +226,9 @@ static std::atomic_bool camera_due = false;
 // The add-on's own state an earlier draw left bound, put back before a "draws" event looks at what the game bound
 // (object_motion.hpp RestoreBindings). Null: none is ever left.
 static void (*restore_game_state)(ID3D11DeviceContext* native) = nullptr;
+// A "draws" frame's calls by name: the game's own bound shaders as JSON members, whatever the add-on replaced them with
+// (the host sets it).
+static std::string (*game_shaders)(reshade::api::command_list* cmd_list) = nullptr;
 // The free bytes on `folder`'s disk (the self test puts its own number here).
 static uint64_t (*free_disk_bytes)(const std::filesystem::path& folder) = [](const std::filesystem::path& folder) -> uint64_t {
   std::error_code error;
@@ -909,8 +912,8 @@ inline void CloseEvent(ID3D11DeviceContext* native) {
 }
 
 // A game draw's or dispatch's own event in a "draws" frame, before the call: the state bound now and its arguments
-// (state.draw; `arguments`: an indirect call's buffer).
-inline void DrawEvent(ID3D11DeviceContext* native, const char* name, ID3D11Resource* arguments = nullptr) {
+// (state.draw; `arguments`: an indirect call's buffer; `values`: the event's values).
+inline void DrawEvent(ID3D11DeviceContext* native, const char* name, ID3D11Resource* arguments = nullptr, const std::string& values = "") {
   if (restore_game_state != nullptr && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
     restore_game_state(native);
   }
@@ -927,7 +930,7 @@ inline void DrawEvent(ID3D11DeviceContext* native, const char* name, ID3D11Resou
   EndStatistics(native);
   state.captured.clear();
   state.game_draw = true;
-  OpenEvent event = {.name = name, .host = HostState(native)};
+  OpenEvent event = {.name = name, .host = HostState(native), .values = values};
   if (arguments != nullptr) {
     event.before = std::format(R"("arguments":{})", Index(Snapshot(native, arguments)));
   }
@@ -1302,7 +1305,7 @@ inline void KeepDraw(reshade::api::command_list* cmd_list, std::string text, ID3
   if (!tracking.load(std::memory_order_relaxed)) return;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  DrawEvent(native, (dispatch ? "dispatch" : "draw"), arguments);
+  DrawEvent(native, (dispatch ? "dispatch" : "draw"), arguments, (game_shaders == nullptr ? "" : game_shaders(cmd_list)));
 }
 
 inline bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {

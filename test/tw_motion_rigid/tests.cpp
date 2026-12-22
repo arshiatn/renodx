@@ -2415,7 +2415,8 @@ static void TestDump() {
       shaders += count(R"("shader":-2)");
       for (size_t at = text.find(R"("rtv":[)"); at != std::string::npos; at = text.find(R"("rtv":[)", at + 1)) {
         const std::string slots = text.substr(at, text.find(R"("dsv")", at) - at);
-        targets += (slots.contains("[[0,") && !slots.contains("[6,") && !slots.contains("[7,") ? 0u : 1u);
+        const auto holds = [&](const char* slot) { return slots.find(slot) != std::string::npos; };
+        targets += (holds("[[0,") && !holds("[6,") && !holds("[7,") ? 0u : 1u);
       }
     }
     return std::array{events, shaders, targets};

@@ -4474,6 +4474,12 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     // A dump of every draw looks before the motion's own callback puts the game's bindings back.
     twattila::pass_dump::internal::restore_game_state = twattila::object_motion::internal::RestoreBindings;
+    twattila::pass_dump::internal::game_shaders = [](reshade::api::command_list* cmd_list) {
+      using enum reshade::api::pipeline_stage;
+      return std::format(R"("vs":"0x{:08X}","ps":"0x{:08X}","cs":"0x{:08X}")", renodx::utils::state::GetCurrentShaderHash(cmd_list, vertex_shader),
+                         renodx::utils::state::GetCurrentShaderHash(cmd_list, pixel_shader),
+                         renodx::utils::state::GetCurrentShaderHash(cmd_list, compute_shader));
+    };
     twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
   }
 
