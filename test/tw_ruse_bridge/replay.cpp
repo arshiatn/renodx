@@ -1,5 +1,6 @@
-// H3 (tools/nontw/ruse/plan.md 11b): R.U.S.E.'s Scene Replay (src/games/ruse/bridge_replay.hpp) on a D3D11 device,
-// argv[3] warp or gpu. The cases (argv[1], tools/nontw/ruse/scripts/ru_replay_check.py prepare: census vertex shaders
+// H3 (tools/nontw/ruse/plan.md 11b): R.U.S.E.'s Scene Replay (src/games/ruse/bridge_replay.hpp) on the graphics card
+// (tw_device.hpp), argv[3] debug (with the D3D11 debug layer: any warning or error of the replay's calls fails) or gpu
+// (as the add-on's own device). The cases (argv[1], tools/nontw/ruse/scripts/ru_replay_check.py prepare: census vertex shaders
 // with a B0 trace push of their constants, a D3D9 declaration, its streams' and indices' bytes, the draw's ranges) go
 // through the replay's own events (the declaration, the game's map / unmap of each buffer, the binds, the constants),
 // each recorded as Record records a scene draw, all replayed in one frame into the stream output. argv[2]: the replay's
@@ -7,7 +8,9 @@
 // interpreter on the same bytes.
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11sdklayers.h>
 #include <wrl/client.h>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -17,6 +20,7 @@
 #include <vector>
 
 #include "src/games/ruse/bridge_replay.hpp"
+#include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 static std::string replay_log;
@@ -39,9 +43,8 @@ struct GameDevice : mock::Device {
 };
 
 int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc < 4) {
-    std::printf("usage: ruse_replay.exe <cases.bin> <positions.bin> warp|gpu\n");
+    std::printf("usage: ruse_replay.exe <cases.bin> <positions.bin> debug|gpu\n");
     return 2;
   }
   std::ifstream input(argv[1], std::ios::binary);
@@ -59,11 +62,18 @@ int main(int argc, char** argv) {
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  const bool warp = std::string(argv[3]) == "warp";
-  if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-                               device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
+  const bool debug = std::string(argv[3]) == "debug";
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, debug ? D3D11_CREATE_DEVICE_DEBUG : 0, nullptr, 0,
+                               D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("no %s device\n", argv[3]);
     return 1;
+  }
+  ComPtr<ID3D11InfoQueue> messages;
+  if (debug) {
+    if (FAILED(device.As(&messages))) return 1;
+    std::array<D3D11_MESSAGE_SEVERITY, 2> quiet = {D3D11_MESSAGE_SEVERITY_INFO, D3D11_MESSAGE_SEVERITY_MESSAGE};
+    D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumSeverities = static_cast<UINT>(quiet.size()), .pSeverityList = quiet.data()}};
+    if (FAILED(messages->PushStorageFilter(&filter))) return 1;
   }
   mock::Device proxy;
   proxy.native = device;
@@ -201,5 +211,16 @@ int main(int argc, char** argv) {
   context->Unmap(staging.Get(), 0);
   std::printf("%s: %zu draws recorded, %zu triangles streamed out\n", argv[3], draws, triangles);
   renodx::utils::device_proxy::proxy_device_reshade = nullptr;
-  return 0;
+  if (!debug) return 0;
+  const UINT64 message_count = messages->GetNumStoredMessages();
+  for (UINT64 index = 0; index < message_count; ++index) {
+    SIZE_T size = 0;
+    messages->GetMessage(index, nullptr, &size);
+    std::vector<uint8_t> message_bytes(size);
+    auto* message = reinterpret_cast<D3D11_MESSAGE*>(message_bytes.data());
+    messages->GetMessage(index, message, &size);
+    std::printf("  debug layer: %s\n", message->pDescription);
+  }
+  std::printf("debug layer: %llu warnings and errors\n", message_count);
+  return (message_count == 0) ? 0 : 1;
 }

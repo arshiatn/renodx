@@ -8,6 +8,7 @@
 param([string]$GameShaders = '', [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '',
       [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($GameShaders -eq '') { $GameShaders = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse' }
 $testRoot = Join-Path $repairRoot 'test\tw_ryse_shadow_skip'
@@ -46,5 +47,5 @@ try {
   /I "$repairRoot\external\gtl\include" "$testRoot\events.cpp" /Fe:ryse_shadow_skip_events.exe /link /OPT:REF /OPT:ICF `
   user32.lib advapi32.lib d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Ryse shadow skip events test compile failed' }
-& (Join-Path $testBuild 'ryse_shadow_skip_events.exe') | Tee-Object -FilePath (Join-Path $testBuild 'last_run_events.txt')
+Invoke-OnCard (Join-Path $testBuild 'ryse_shadow_skip_events.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw 'Ryse shadow skip events test failed' }
