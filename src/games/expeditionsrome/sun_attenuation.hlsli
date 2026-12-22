@@ -58,10 +58,13 @@ SunShadowing ReadSunShadowing(int3 pixel) {
 // game's x `transmission` (surface <= transmission). x takes all it can: z darkens the transmission too, so what the
 // fade toward the baked shadows keeps from x goes into z, and only there the transmission darkens with it.
 float4 WriteSunShadowing(SunShadowing sun, float surface, float transmission) {
-  const float wanted = min(surface / max(transmission, 1e-4f), 1.f);
+  // Hair in full shadow has neither: 0, not 0 / 0.
+  const float wanted = (transmission > 0.f) ? min(surface / transmission, 1.f) : 0.f;
   const float whole_scene = saturate((wanted - sun.static_shadowing * sun.fade) / max(1.f - sun.fade, 1e-4f));
   const float reached = lerp(whole_scene, sun.static_shadowing, sun.fade);
-  return float4(sqrt(whole_scene), 1.f, sqrt(sun.light_function * transmission * saturate(wanted / max(reached, 1e-4f))), 1.f);
+  // Where x reaches it, a full shadow too (0), z keeps the transmission's light.
+  const float rest = (reached > wanted) ? wanted / reached : 1.f;
+  return float4(sqrt(whole_scene), 1.f, sqrt(sun.light_function * transmission * rest), 1.f);
 }
 
 #endif  // SRC_GAMES_EXPEDITIONSROME_SUN_ATTENUATION_HLSLI_
