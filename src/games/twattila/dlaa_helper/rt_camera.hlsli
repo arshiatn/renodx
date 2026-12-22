@@ -211,24 +211,32 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 // depth's `normal` too, on the sun's side (a surface turned away leaves on its far side [NV: Falcor MinimalPathTracer.rt.slang:277
 // flips the normal so]) [NV: NRD-Sample's other offset: its bounce rays, TraceOpaque.cs.hlsl:522, and its light through
 // surfaces, RaytracingShared.hlsli:706].
-// Exactly NVIDIA's start for a rasterised depth can not be used here: both published ones fail (R-2609: eight 4K views of day1,
-// night1, stress_1220, sea1 and the low cameras; mean distance of the sun's visibility from the traced surface's own ray:
-// today's start 0.106, RTXDI's 0.097, KickstartRT's 0.169, this 0.068).
-// - RTXDI's, the place itself with TMin 1 mm (FullSample RAB_VisibilityTest.hlsli:19-29, RAB_Surface.hlsli:132): the picture's
-//   jitter and the 24-bit depth put the drawn place 0.1 to 0.2 pixel under the traced triangle, so surfaces shade themselves:
-//   73 % of day1_low's lit solids at 20 to 60 m; worse than today's start in four views.
-// - KickstartRT's, (normal - view) x (c + l d + q d^2) (KickstartRT_inl.h:283-285): its step toward the camera leaves blades and
-//   leaves behind it and the sun comes through them: worse than today's start in seven views, with each of four sets of own
-//   numbers still in the two views near grass.
-// [OURS: both of NRD-Sample's quarters at once, and the 60 m: farther away the depth's error covers the gap, and the normal's
-// step passed grass again: stress_1220 0.207, without it 0.141, today 0.229.] Without the normal's step 11 % of day1_low's solids
-// at 20 to 60 m shaded themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the mean visibility moves by at most
-// 0.002 there.
-// Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXDI, TEST_SUN_START_KICKSTART.
+// Exactly NVIDIA's start for a place from a depth buffer can not be used here (R-2609, eight 4K views, the same pixels; mean
+// distance of the sun's visibility from the traced surface's own ray, and solids wrongly dark: today's start 0.106, 84 000
+// pixels; this 0.068, 46 000):
+// - RTXPT's for the sun, the place + normal x max(0.1 mm, 1e-4 x distance), TMin 0 (IntroSample DirectLightingPass.hlsl:94-98):
+//   0.075, 132 000. Its depth is 32-bit float; one step of the game's 24-bit depth is 6 cm at 1 km, its offset 10 cm: night1's
+//   lit solids shade themselves in stripes, 8 % at 500 to 1000 m, 15 % at 1 to 2 km (today 1.0 and 0.7 %, this 0.5 and 0.3 %).
+//   With twice the depth's error added along the sun 0.073, 55 000.
+// - RTXDI's for shadow rays, the place with TMin 1 mm (FullSample RAB_VisibilityTest.hlsli:19-29): 0.097; its BRDF rays' TMin
+//   0.001 x max(1, 0.1 x distance) (BrdfRayTracing.hlsl:66-69): 0.068, but 195 000. 73 and 68 % of day1_low's lit solids at 20
+//   to 60 m shade themselves: the drawn place lies about 0.1 pixel under the traced triangle there (30 depth steps: not the
+//   depth's rounding).
+// - KickstartRT's, (normal - view) x (c + l d + q d^2) (KickstartRT_inl.h:283-285): 0.169: its step toward the camera leaves
+//   blades and leaves behind it and the sun comes through them.
+// [OURS: both of NRD-Sample's quarters at once, and the 60 m: at every distance the normal's step passed leaves again
+// (stress_1220 0.207, without it 0.141, today 0.229).] Without the normal's step 11 % of day1_low's solids at 20 to 60 m shaded
+// themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the class means move by at most 0.009 there.
+// Known: past 60 m a solid whose drawn place lies more than 0.05 pixel under its triangle shades itself, 6 % at 130 to 250 m
+// (today 2 %), 1.0 % at 250 to 500 m (0.3 %); worst, a flat wall in grazing sun, 41 % (0.7 %).
+// Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXPT, TEST_SUN_START_RTXDI,
+// TEST_SUN_START_KICKSTART.
 float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
 #if defined(TEST_SUN_START_RTXDI)
   return position.xyz + toward * 0.001f;
+#elif defined(TEST_SUN_START_RTXPT)
+  return position.xyz + side * max(1e-4f, 1e-4f * position.w);
 #elif defined(TEST_SUN_START_KICKSTART)
   const float3 view = normalize(position.xyz - sun[uint2(1, 0)].xyz);
   return position.xyz + ((dot(normal, toward) >= 0.f) ? (normal - view) : (view - normal))
