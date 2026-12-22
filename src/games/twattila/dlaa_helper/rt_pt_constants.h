@@ -33,6 +33,8 @@ namespace twattila::dlaa_helper {
 RT_PT_BIT PT_HISTORY = 1u;
 // PT_SMOOTHED_SET: this frame's smoothed duplication map is pt_smoothed[1], the last frame's pt_smoothed[0] (else swapped).
 RT_PT_BIT PT_SMOOTHED_SET = 2u;
+// PT_GAME_MOTION: render_motion (t16) holds this frame's motion, its objects' too (dlaa_bridge.h RT_SCENE_TRACE_MOTION).
+RT_PT_BIT PT_GAME_MOTION = 4u;
 
 struct PtConstants {
   // The library's per-pass parameters. The name is NVIDIA's sample's: the library's neighbour choice reads

@@ -19,6 +19,7 @@
 // NVIDIA's sample's name: the library's neighbour choice reads its count through it (rt_pt_constants.h PtConstants).
 ConstantBuffer<PtConstants> g_Const : register(b6);
 
+Texture2D<float2> render_motion : register(t16);     // pixels to where each pixel was last frame, without the jitter
 Buffer<float2> pt_neighbour_offsets : register(t27);  // ReSTIR PT's own, rt_pt_host.hpp PT_NEIGHBOUR_OFFSETS
 // Three slices of the library's reservoirs: the reuse passes' two slots and the preserved initial samples
 // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/ReSTIRPT.h:22-24).
@@ -73,12 +74,17 @@ RWByteAddressBuffer pt_selection : register(u112);
 // frame's in pixels, without either frame's jitter, and its view depth's change (0 behind the last camera: the temporal
 // pass's fallback looks there).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GBufferHelpers.hlsli:33-58 GetMotionVector.
-// [OURS] 39, until R-2381's motion texture (the game's motion with its objects): the camera's motion only, since no motion
-// of the game's reaches the ray-tracing shaders yet. A moved unit's surface then fails the depth, normal and material tests
-// and starts fresh.
+// [OURS] 39, until R-2381's motion texture: the change of depth is the camera's alone, since the add-on's texture holds the
+// two pixel axes only (dlaa_bridge.h VERSION 38), so an object's own step toward the camera is missing in the depth the
+// temporal pass expects, one frame's against NVIDIA's 10 %. On a frame without that texture (no DLSS and no TAA, or the
+// frame after a camera cut) the pixel axes are the camera's too.
 float3 PtMotion(uint2 pixel, float3 position, float view_depth) {
   const float4 clip = ClipOf(position, previous_view_projection);
+#if defined(MUTANT_MOTION_0)
+  return 0.f;
+#endif
   if (!(clip.w > 0.f)) return 0.f;
+  if ((g_Const.flags & PT_GAME_MOTION) != 0u) return float3(render_motion[pixel], clip.w - view_depth);
   // A camera's jitter adds a multiple of its w row to its x and y rows, whose own directions are square to that row.
   const float3 forward = view_projection[3].xyz;
   const float3 previous_forward = previous_view_projection[3].xyz;

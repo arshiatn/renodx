@@ -61,6 +61,7 @@ struct PtFrame {
   bool balanced_raytraced = false;
   float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
   bool history = false;             // PT_HISTORY
+  bool game_motion = false;         // PT_GAME_MOTION
   uint32_t smoothed_set = 0;        // this frame's of the two smoothed duplication maps
   std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
@@ -175,7 +176,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .minimum_throughput = frame.minimum_throughput,
       .roulette_continue = frame.roulette_continue,
       .reach = frame.reach,
-      .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u),
+      .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u),
   };
 }
 
