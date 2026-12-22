@@ -9,7 +9,9 @@
 // subsurface materials, z light function x per-object, w per-object through subsurface. The light shader's
 //   surface shadow       lerp(x, static, fade) x z
 //   transmission shadow  min(lerp(y, static, fade), w) x z   (subsurface materials' light from behind)
-// (squares; fade: the squared distance fade toward the baked shadows). Its View and light constants are the draw's own.
+// (squares; fade: the squared distance fade toward the baked shadows). What is written holds the fade already: the draw gets
+// its light constants with a fade of 0 (0x7A1E0D43, contact_shadows.hpp), so each channel says one thing at every distance.
+// Its View and light constants here are the game's own.
 #ifndef SRC_GAMES_EXPEDITIONSROME_SUN_ATTENUATION_HLSLI_
 #define SRC_GAMES_EXPEDITIONSROME_SUN_ATTENUATION_HLSLI_
 
@@ -29,42 +31,39 @@ cbuffer DeferredLightUniforms : register(b1) {
 
 struct SunShadowing {
   uint shading_model;
-  float whole_scene;       // x squared
-  float light_function;    // z squared
-  float static_shadowing;  // the baked shadows
-  float fade;              // 0 the whole-scene shadows, 1 the baked ones
+  float surface;              // the whole-scene shadows, faded to the baked ones
+  float transmission;         // the same through subsurface materials
+  float light_function;       // x per-object
+  float object_transmission;  // per-object through subsurface materials
+  float baked;                // the baked shadows as far as the game fades to them (1: no fade)
 };
 
 SunShadowing ReadSunShadowing(int3 pixel) {
   SunShadowing sun;
   const float4 stored = attenuation.Load(pixel);
-  sun.whole_scene = stored.x * stored.x;
-  sun.light_function = stored.z * stored.z;
+  const float4 shadow = stored * stored;
   // The baked shadows: GBufferE unless the flags skip it (bit 1: none, bit 2 with it: zero).
   const uint flags = uint(round(gbuffer_b.Load(pixel).a * 255.f));
   sun.shading_model = flags & 15u;
   float4 precomputed = gbuffer_e.Load(pixel);
   if ((flags & 32u) != 0u) precomputed = ((flags & 64u) != 0u) ? 0.f : 1.f;
-  sun.static_shadowing = lerp(1.f, dot(precomputed, shadow_map_channel_mask), dot(shadow_map_channel_mask, 1.f));
+  const float static_shadowing = lerp(1.f, dot(precomputed, shadow_map_channel_mask), dot(shadow_map_channel_mask, 1.f));
   const float device_z = depth.Load(pixel);
   const float4 transform = view[61];
   const float scene_depth = device_z * transform.x + transform.y + 1.f / (device_z * transform.z - transform.w);
-  const float fade = saturate(scene_depth * distance_fade.x + distance_fade.y);
-  sun.fade = fade * fade;
+  const float fade_root = saturate(scene_depth * distance_fade.x + distance_fade.y);
+  const float fade = fade_root * fade_root;
+  sun.surface = lerp(shadow.x, static_shadowing, fade);
+  sun.transmission = lerp(shadow.y, static_shadowing, fade);
+  sun.light_function = shadow.z;
+  sun.object_transmission = shadow.w;
+  sun.baked = lerp(1.f, static_shadowing, fade);
   return sun;
 }
 
-// The attenuation (x and z; y and w stay) whose surface shadow is `surface` x z and whose transmission shadow is the
-// game's x `transmission` (surface <= transmission). x takes all it can: z darkens the transmission too, so what the
-// fade toward the baked shadows keeps from x goes into z, and only there the transmission darkens with it.
-float4 WriteSunShadowing(SunShadowing sun, float surface, float transmission) {
-  // Hair in full shadow has neither: 0, not 0 / 0.
-  const float wanted = (transmission > 0.f) ? min(surface / transmission, 1.f) : 0.f;
-  const float whole_scene = saturate((wanted - sun.static_shadowing * sun.fade) / max(1.f - sun.fade, 1e-4f));
-  const float reached = lerp(whole_scene, sun.static_shadowing, sun.fade);
-  // Where x reaches it, a full shadow too (0), z keeps the transmission's light.
-  const float rest = (reached > wanted) ? wanted / reached : 1.f;
-  return float4(sqrt(whole_scene), 1.f, sqrt(sun.light_function * transmission * rest), 1.f);
+// The attenuation's four channels, for the light's draw without a fade.
+float4 WriteSunShadowing(SunShadowing sun) {
+  return sqrt(saturate(float4(sun.surface, sun.transmission, sun.light_function, sun.object_transmission)));
 }
 
 #endif  // SRC_GAMES_EXPEDITIONSROME_SUN_ATTENUATION_HLSLI_

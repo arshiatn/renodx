@@ -436,6 +436,11 @@ void OnSunLit(Context& command, const void*) {
     return;
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
+  // This frame's bounce alone, without our average over frames, under Ray Reconstruction, which takes it raw [NV: DLSS-RR
+  // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally], and after NRD,
+  // which has averaged it already; at Full each pixel takes its own texel [NV: NRD-Sample Composition.cs.hlsl:75-76 reads
+  // NRD's output at the pixel, nothing after it].
+  const bool one_denoiser = bridge.reconstructing || bridge.nrd_bounce;
   const uint32_t previous = state.resolved_index;
   const uint32_t current = previous ^ 1u;
   {
@@ -444,12 +449,10 @@ void OnSunLit(Context& command, const void*) {
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
-    // Under Ray Reconstruction this frame's bounce alone (1 frame), as the GT-VBGI resolve's: RR takes it raw [NV: DLSS-RR
-    // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally].
     const ResolveConstants constants = {
         .previous_view_projection = state.previous_view_projection,
         .sizes = sizes,
-        .settings = {(bridge.reconstructing ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
+        .settings = {(one_denoiser ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
                      static_cast<float>(scale)},
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
@@ -477,7 +480,7 @@ void OnSunLit(Context& command, const void*) {
     for (size_t index = 0; index < pointers.size(); ++index) gbuffer[index].Attach(pointers[index]);
   }
   if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2]) return;
-  const ApplyConstants apply_constants = {.sizes = sizes, .settings = {strength, static_cast<float>(scale)}, .padding = {}};
+  const ApplyConstants apply_constants = {.sizes = sizes, .settings = {strength, static_cast<float>(scale), ((one_denoiser && scale == 1) ? 1.f : 0.f)}, .padding = {}};
   context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &apply_constants, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 6> views = {state.resolved[current].srv.Get(), state.resolved_positions[current].srv.Get(),
                                                           bridge.rt_positions.srv.Get(), gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()};
@@ -588,15 +591,16 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
 
   const auto [sun, ambient] = twattila::rt_scene::Visibilities();
   // The traced sun into the light attenuation (its shader reads a copy of the game's).
-  if (settings.sun_shadows && sun != nullptr && inputs[sun_light::GBUFFER_E]) {
+  if (settings.sun_shadows && sun != nullptr && inputs[sun_light::GBUFFER_E] && contact_shadows::Prepare(device.Get())) {
     if (auto* target = sun_light::OpenAttenuation(context, inputs[sun_light::ATTENUATION].Get(), render_size); target != nullptr) {
       const std::array<ID3D11ShaderResourceView*, 5> views = {sun_light::attenuation.copy_view.Get(), inputs[sun_light::DEPTH].Get(),
                                                               inputs[sun_light::GBUFFER_B].Get(), inputs[sun_light::GBUFFER_E].Get(), sun};
       const std::array<ID3D11Buffer*, 2> constant_buffers = {bindings[0].buffer.Get(), bindings[1].buffer.Get()};
       const std::array<UINT, 2> first_constants = {bindings[0].first, bindings[1].first};
       const std::array<UINT, 2> constant_counts = {bindings[0].count, bindings[1].count};
-      FullScreen(context1.Get(), target, sun_light::attenuation.red_and_blue.Get(), state.shadow.Get(), views, constant_buffers,
+      FullScreen(context1.Get(), target, sun_light::attenuation.replace.Get(), state.shadow.Get(), views, constant_buffers,
                  first_constants, constant_counts);
+      sun_light::attenuation.written = true;
       contact_shadows::ray_traced.store(true, std::memory_order_relaxed);
       const std::unique_lock lock(state.mutex);
       state.shadowed_frame = frame;

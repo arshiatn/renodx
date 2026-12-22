@@ -159,6 +159,7 @@ static struct State {
   uint64_t generation = 0;
   uint64_t frame = 0;
   uint64_t claimed_frame = UINT64_MAX;
+  uint64_t upscaled_frame = UINT64_MAX;  // the last one the upscaler gave
   uint64_t completed = 0;
   uint32_t render_width = 0;
   uint32_t render_height = 0;
@@ -527,8 +528,8 @@ static struct Graphics {
 // the game's pixel shaders sample with View.MaterialTextureMipBias) by max(log2(scale) + r.ViewTextureMipBias.Offset,
 // r.ViewTextureMipBias.Min), read every frame (PreVisibilityFrameSetup), at 100% too: its code tests the method (TAA with
 // r.TemporalAA.Upsampling), never the scale. The game's -0.3 and -1 leave textures blurrier than NVIDIA's log2(scale) - 1
-// at 100% (-1: src: DLSS programming guide 3.5) and below ~57%. While the upscaler runs: offset 0 / -1 / -2 (Matched /
-// Sharper / Sharpest; XeSS 0 / 0 / -1) and no minimum; otherwise the game's values. XeSS: src: XeSS SR developer guide 3.0.2
+// at 100% (-1: src: DLSS programming guide 3.5) and below ~57%. While the upscaler runs (it gave one of the last 30
+// frames): offset 0 / -1 / -2 (Matched / Sharper / Sharpest; XeSS 0 / 0 / -1) and no minimum; otherwise the game's values. XeSS: src: XeSS SR developer guide 3.0.2
 // (doc/xess_sr_developer_guide_english.md:90-94, :495-502), its bias is log2(scale) with no -1, so the default (Sharper)
 // gives Intel's and Sharpest one step past it.
 constexpr std::array<const wchar_t*, 2> TEXTURE_LOD_BIAS_CVARS = {L"r.ViewTextureMipBias.Offset", L"r.ViewTextureMipBias.Min"};
@@ -864,6 +865,15 @@ inline bool Evaluate(Frame* frame, bool replace) {
       world_to_view[12 + column] += frame->view[VIEW_PRE_VIEW_TRANSLATION][row] * translated_world_to_view[(row * 4) + column];
     }
   }
+  // In metres, as the helper's hit distance (dlaa_bridge.h rr_hit_distance; the same guide 3.4.9): both translations.
+  const float metres_per_unit = bridge.metres_per_unit;
+  std::array<float, 16> reconstruction_view_to_clip = view_to_clip;
+  for (size_t column = 0; column < 3; ++column) {
+    world_to_view[12 + column] *= metres_per_unit;
+  }
+  for (size_t column = 0; column < 4; ++column) {
+    reconstruction_view_to_clip[12 + column] *= metres_per_unit;
+  }
   const bool camera_cut = std::bit_cast<uint32_t>(frame->taa[0][2]) != 0;
   const bool restart = runtime.last_frame == UINT64_MAX;
   const bool skipped = !restart && frame->frame != runtime.last_frame + 1;
@@ -912,7 +922,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
     runtime.performance.Mark(context);
     const twattila::dlaa_bridge::RayReconstruction reconstruction = {.preset = (use.ray_reconstruction != 0) ? use.ray_reconstruction - 1 : 0u,
                                                                      .world_to_view = world_to_view,
-                                                                     .view_to_clip = view_to_clip};
+                                                                     .view_to_clip = reconstruction_view_to_clip};
     evaluated = twattila::dlaa_bridge::Evaluate(context, frame->render_width, frame->render_height, frame->taa[26][0], frame->taa[26][1],
                                                 reset, preset.load(), reconstruct ? &reconstruction : nullptr,
                                                 nvidia_model ? nullptr : &view_to_clip, {.fsr_sharpness = fsr_sharpness.load()});
@@ -989,6 +999,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
   runtime.last_frame = frame->frame;
   {
     const std::unique_lock lock(state.mutex);
+    state.upscaled_frame = frame->frame;
     if (frame->generation == state.generation) {
       ++state.completed;
       state.render_width = frame->render_width;
@@ -1646,7 +1657,14 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   expeditionsrome::dlss::ue_effects::Update(shadows, gi, render_scale);
 
   const bool found = std::ranges::all_of(texture_lod_bias.cvars, [](const auto& cvar) { return cvar.values[0] != nullptr; });
-  if (found && mode != AAMode::OFF && texture_lod_bias.choice != 0) {
+  // Not while the game's TAA stands in for the upscaler (no helper, a refused frame): its textures would shimmer.
+  constexpr uint64_t RECENT_FRAMES = 30;
+  bool upscaled_recently = false;
+  {
+    const std::shared_lock lock(state.mutex);
+    upscaled_recently = state.upscaled_frame != UINT64_MAX && state.upscaled_frame + RECENT_FRAMES >= state.frame;
+  }
+  if (found && mode != AAMode::OFF && upscaled_recently && texture_lod_bias.choice != 0) {
     if (!texture_lod_bias.controlling) {
       for (size_t index = 0; index < TEXTURE_LOD_BIAS_CVARS.size(); ++index) {
         texture_lod_bias.game_values[index] = texture_lod_bias.cvars[index].Get();
@@ -1786,8 +1804,8 @@ inline void Migrate() {
   renodx::utils::log::i("[Rome] Settings: ", values.size(), " values of [Rome AA] taken over by the page (SettingsRevision 1).");
 }
 
-// This game's page texts (graphics_page.hpp Texts): the game's TAA stays on for DLSS; the rays' sun shadows and AO with the
-// game's (the darker of both).
+// This game's page texts (graphics_page.hpp Texts): the game's TAA stays on for DLSS; the rays' sun shadows and AO in place of
+// the game's.
 constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .aa_labels = {"Game's TAA", "", "", "", "", "DLSS", "FSR", "XeSS"},
     .aa_tooltip = "Game's TAA: the game's own temporal anti-aliasing.\n"
@@ -1804,8 +1822,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "Reconstruction on. Restart the game after turning ray tracing on.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine sun shadows from what is on\n"
                       "screen (Bend Studio's; characters, grass, small details), in place of Contact Shadows.\n"
-                      "DXR: ray-traced sun shadows with the game's (the darker of both): also where its shadow maps miss things\n"
-                      "or end. Needs an upscaler. Restart the game after turning it on.",
+                      "DXR: ray-traced sun shadows in place of the game's shadow maps, also where those miss things or end.\n"
+                      "Light through skin stays the game's. Needs an upscaler. Restart the game after turning it on.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game ambient occlusion on.\n"
                   "Game's SSAO: the original. GT-VBAO: contact shading that lets light pass behind thin things (grass,\n"
                   "poles, characters) instead of dark halos.\n"
@@ -1919,7 +1937,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
                                             .has_foliage_light = false,
                                             .path_ambient_tested = false,
                                             .rays_replace_ao = false,
-                                            .rays_multiply_maps = false,
+                                            // Shadow Map Size stays under the rays: skin, hair and the fog still use the maps.
+                                            .rays_multiply_maps = true,
                                             .rays_tested = false,
                                             .has_fog_shadows = false,
                                             .every_row = false});
@@ -2193,14 +2212,15 @@ inline bool Install() {
                           && (rt_sliders.sun_shadows != 0.f || rt_sliders.ambient_occlusion != 0.f || rt_sliders.light_bounce != 0.f
                               || rt_sliders.reflections != 0.f);
   if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Install();
-  renodx::utils::command_action::Register(expeditionsrome::dlss::contact_shadows::OnLightRectangle, {
-                                                                                                        .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
-                                                                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
-                                                                                                    });
   renodx::utils::command_action::Register(expeditionsrome::dlss::ue_effects::OnLightRectangle, {
                                                                                                     .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
                                                                                                     .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
                                                                                                 });
+  // After the two that write the light attenuation (the rays' in ray_tracing's Install): it takes the draw's distance fade out.
+  renodx::utils::command_action::Register(expeditionsrome::dlss::contact_shadows::OnLightRectangle, {
+                                                                                                        .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
+                                                                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
+                                                                                                    });
   for (size_t index = 0; index < JITTER_POSITION_LOADS.size(); ++index) {
     auto& patch = jitter_position_patches[index];
     patch = {};

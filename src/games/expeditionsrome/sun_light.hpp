@@ -17,7 +17,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 
 // The sun's deferred light draw, which the ray-traced shadows (ray_tracing.hpp), Bend's shadows and GT-VBGI
-// (ue_effects.hpp) and Unreal's contact shadows (contact_shadows.hpp) hook: its bindings, and its light attenuation to
+// (ue_effects.hpp) and Unreal's contact shadows and distance fade (contact_shadows.hpp) hook: its bindings, and its light attenuation to
 // write. Render thread only.
 namespace expeditionsrome::dlss::sun_light {
 
@@ -92,14 +92,15 @@ struct Attenuation {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11Texture2D> copy;
   ComPtr<ID3D11ShaderResourceView> copy_view;
-  ComPtr<ID3D11BlendState> red_and_blue;  // no blending, those channels alone written
+  ComPtr<ID3D11BlendState> replace;  // no blending, all four channels
   KeptView<ID3D11RenderTargetView> target;
   bool refused = false;  // logged
+  bool written = false;  // for the draw to come: it needs a fade of 0 (contact_shadows.hpp)
 };
 static Attenuation attenuation;
 
 // The light attenuation (`view`: Unreal's B8G8R8A8 target, at least `render_size`; a light without shadows binds a 1 x 1
-// white texture) copied into attenuation.copy; its render target to write with attenuation.red_and_blue. Null: left alone.
+// white texture) copied into attenuation.copy; its render target to write with attenuation.replace. Null: left alone.
 inline ID3D11RenderTargetView* OpenAttenuation(ID3D11DeviceContext* context, ID3D11ShaderResourceView* view,
                                                const std::array<UINT, 2>& render_size) {
   if (view == nullptr) return nullptr;
@@ -111,12 +112,12 @@ inline ID3D11RenderTargetView* OpenAttenuation(ID3D11DeviceContext* context, ID3
     blend_desc.RenderTarget[0] = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO,
                                   .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO,
                                   .BlendOpAlpha = D3D11_BLEND_OP_ADD,
-                                  .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_BLUE};
-    if (FAILED(device->CreateBlendState(&blend_desc, attenuation.red_and_blue.GetAddressOf()))) {
+                                  .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (FAILED(device->CreateBlendState(&blend_desc, attenuation.replace.GetAddressOf()))) {
       renodx::utils::log::w("[Rome sun light] No blend state: no ray-traced or screen-space sun shadows.");
     }
   }
-  if (!attenuation.red_and_blue) return nullptr;
+  if (!attenuation.replace) return nullptr;
   ComPtr<ID3D11Resource> resource;
   view->GetResource(resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> texture;
@@ -146,7 +147,7 @@ inline ID3D11RenderTargetView* OpenAttenuation(ID3D11DeviceContext* context, ID3
     if (FAILED(device->CreateTexture2D(&desc, nullptr, attenuation.copy.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(attenuation.copy.Get(), &view_desc, attenuation.copy_view.GetAddressOf()))) {
       renodx::utils::log::w("[Rome sun light] No copy of the light attenuation: no ray-traced or screen-space sun shadows.");
-      attenuation.red_and_blue.Reset();  // not tried again on this device
+      attenuation.replace.Reset();  // not tried again on this device
     }
   }
   auto* target = TargetOf(device.Get(), resource.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, &attenuation.target);

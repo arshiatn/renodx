@@ -21,6 +21,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
 #include "../talesofarise_dlss/ue_screen_space_shadows.hpp"
+#include "./contact_shadows.hpp"
 #include "./sun_light.hpp"
 
 // Bend's screen-space shadows and GT-VBGI (on by default since ATN's 2026-11-16; Tales of Arise's Unreal port of the Total War games' passes:
@@ -134,7 +135,7 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
   }
 
   // Bend's occlusion into the attenuation (its shader reads a copy of the game's).
-  if (shadows && inputs[sun_light::GBUFFER_B] && inputs[sun_light::GBUFFER_E]) {
+  if (shadows && inputs[sun_light::GBUFFER_B] && inputs[sun_light::GBUFFER_E] && contact_shadows::Prepare(device.Get())) {
     auto* target = sun_light::OpenAttenuation(context, inputs[sun_light::ATTENUATION].Get(), render_size);
     ID3D11ShaderResourceView* occlusion =
         (target != nullptr) ? talesofarise::ue_screen_space_shadows::Compute(context, {.depth = inputs[sun_light::DEPTH].Get(),
@@ -149,7 +150,7 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
       const std::array<ID3D11ShaderResourceView*, 5> views = {sun_light::attenuation.copy_view.Get(), inputs[sun_light::DEPTH].Get(),
                                                               inputs[sun_light::GBUFFER_B].Get(), inputs[sun_light::GBUFFER_E].Get(), occlusion};
       context1->OMSetRenderTargets(1, &target, nullptr);
-      context1->OMSetBlendState(sun_light::attenuation.red_and_blue.Get(), nullptr, UINT_MAX);
+      context1->OMSetBlendState(sun_light::attenuation.replace.Get(), nullptr, UINT_MAX);
       context1->RSSetViewports(1, &render_viewport);
       context1->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context1->VSSetShader(state.full_screen.Get(), nullptr, 0);
@@ -160,6 +161,7 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
         context1->PSSetConstantBuffers1(slot, 1, &buffer, &constants[slot].first, &constants[slot].count);
       }
       context1->Draw(3, 0);
+      sun_light::attenuation.written = true;
     }
   }
   if (!bounce) return {};

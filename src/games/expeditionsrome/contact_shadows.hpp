@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <utility>
 
 #include <include/reshade.hpp>
 
@@ -22,11 +23,14 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "./sun_light.hpp"
 
-// Contact shadows (Experimental): Unreal's own. The game's sun light shader already has them (a short screen-space
-// march toward the light, 8 steps), but the game gives its sun a ContactShadowLength of 0. Before the sun's deferred
-// light draw (the light rectangle vs 0x7C21DA11 with a light's constants at ps b1, UE 4.23 FDeferredLightUniformStruct),
-// those constants are copied with the length set (cs 0x7A1E0D43) and the copy is bound for the draw; the game's binding
-// comes back after it. The copy runs in the addon's own context state.
+// The sun's light constants for its deferred light draw (the light rectangle vs 0x7C21DA11 with a light's constants at ps b1,
+// UE 4.23 FDeferredLightUniformStruct): copied with two changes (cs 0x7A1E0D43), the copy bound for the draw, the game's
+// binding back after it. The copy runs in the addon's own context state.
+// - Contact shadows (Experimental): Unreal's own. The game's sun light shader already has them (a short screen-space march
+//   toward the light, 8 steps), but the game gives its sun a ContactShadowLength of 0.
+// - The distance fade to the baked shadows 0 when the light attenuation was written for this draw (sun_attenuation.hlsli: it
+//   holds the fade already).
+// Registered after what writes the attenuation (dlss_graphics.hpp Install).
 namespace expeditionsrome::dlss::contact_shadows {
 
 using Microsoft::WRL::ComPtr;
@@ -37,6 +41,13 @@ inline std::atomic<float> length = 0.f;
 inline std::atomic<bool> ray_traced = false;
 
 namespace internal {
+// 0x7A1E0D43's.
+struct Settings {
+  float contact_shadow_length = -1.f;
+  uint32_t fade_written = 0;
+  std::array<uint32_t, 2> padding = {};
+  bool operator==(const Settings&) const = default;
+};
 struct Objects {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3DDeviceContextState> private_state;
@@ -45,7 +56,7 @@ struct Objects {
   ComPtr<ID3D11UnorderedAccessView> written_uav;
   ComPtr<ID3D11Buffer> light_copy;  // bound for the draw
   ComPtr<ID3D11Buffer> settings;
-  float uploaded_length = -1.f;
+  Settings uploaded;
   bool failed = false;
   talesofarise::dlss::ConstantBinding game_light;  // the game's binding, put back after the draw
 };
@@ -53,18 +64,11 @@ static Objects objects;
 
 }  // namespace internal
 
-constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+// The copy's shader and buffers; false: could not be made, so nothing may write the light attenuation (its fade would count
+// twice).
+inline bool Prepare(ID3D11Device* device) {
   using internal::objects;
-  const float contact_length = length.load(std::memory_order_relaxed);
-  if (contact_length <= 0.f || ray_traced.load(std::memory_order_relaxed)) return {};
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&context);
-  ComPtr<ID3D11DeviceContext1> context1;
-  if (context == nullptr || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return {};
-
-  ComPtr<ID3D11Device> device;
-  context->GetDevice(device.GetAddressOf());
-  if (objects.device != device) {
+  if (objects.device.Get() != device) {
     objects = {.device = device};
     const D3D11_BUFFER_DESC written_desc = {
         .ByteWidth = sun_light::MAX_LIGHT_BYTES,
@@ -79,25 +83,42 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
         .Usage = D3D11_USAGE_DEFAULT,
         .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
     };
-    const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = sizeof(internal::Settings), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     objects.failed =
-        !talesofarise::dlss::MakeContextState(device.Get(), &objects.private_state)
+        !talesofarise::dlss::MakeContextState(device, &objects.private_state)
         || FAILED(device->CreateComputeShader(__0x7A1E0D43.data(), __0x7A1E0D43.size(), nullptr, objects.copy_shader.GetAddressOf()))
         || FAILED(device->CreateBuffer(&written_desc, nullptr, objects.written.GetAddressOf()))
         || FAILED(device->CreateUnorderedAccessView(objects.written.Get(), &written_uav_desc, objects.written_uav.GetAddressOf()))
         || FAILED(device->CreateBuffer(&light_copy_desc, nullptr, objects.light_copy.GetAddressOf()))
         || FAILED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()));
-    if (objects.failed) renodx::utils::log::w("[Rome contact shadows] Could not create their shader or buffers: off.");
+    if (objects.failed) {
+      renodx::utils::log::w("[Rome sun light] Could not create the light constants' shader or buffers: no contact, ray-traced or screen-space sun shadows.");
+    }
   }
-  if (objects.failed) return {};
+  return !objects.failed;
+}
+
+constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  using internal::objects;
+  const bool fade_written = std::exchange(sun_light::attenuation.written, false);
+  const float contact_length = (ray_traced.load(std::memory_order_relaxed) ? 0.f : length.load(std::memory_order_relaxed));
+  if (!fade_written && contact_length <= 0.f) return {};
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+  ComPtr<ID3D11DeviceContext1> context1;
+  if (context == nullptr || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return {};
+
+  ComPtr<ID3D11Device> device;
+  context->GetDevice(device.GetAddressOf());
+  if (!Prepare(device.Get())) return {};
 
   sun_light::Constants constants;
   if (!sun_light::ReadConstants(context1.Get(), &constants)) return {};
   objects.game_light = constants[1];
-  if (contact_length != objects.uploaded_length) {
-    const std::array<float, 4> settings = {contact_length};
-    context->UpdateSubresource(objects.settings.Get(), 0, nullptr, settings.data(), 0, 0);
-    objects.uploaded_length = contact_length;
+  const internal::Settings now = {.contact_shadow_length = contact_length, .fade_written = (fade_written ? 1u : 0u)};
+  if (now != objects.uploaded) {
+    context->UpdateSubresource(objects.settings.Get(), 0, nullptr, &now, 0, 0);
+    objects.uploaded = now;
   }
   {
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), objects.private_state.Get());

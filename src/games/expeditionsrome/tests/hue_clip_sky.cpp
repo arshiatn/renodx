@@ -11,6 +11,9 @@
  * 2. Brightness 50 (InverseGamma.y 0.88): PsychoV35's grey still rises to 98 % of Peak 1000 (826 before), and is the gamma
  *    of Brightness 40's picture below Paper White (within 1 %); Brightness 0 (2.2): grey rises all the way, no flat top
  *    below 97 % of Peak.
+ * 3. Since the sky is turned to the game's hue after the curve (2026-12-22): its mean error at most 1.5 degrees at 50, 70 and
+ *    100 (the review's card run of that form: 0.9 / 0.5 / 1.1; the forms before 1.6 to 5.5). The bars above stay as they were.
+ * --fault <lut00.cso>: a lut00 with a planted fault, which must miss a bar.
  * --before <lut00.cso>: the shader before the fix: SDR and UE Extended bit-near equal (1e-4 of the encoded range), and that
  * shader must fail 1 and 2 (controls).
  * Built and run by test/tw_expeditions_unit/run.ps1 (after the expeditionsrome target); -Tests hue_clip_sky.
@@ -85,6 +88,7 @@ int Misses(const char* name) {
     std::printf("   %s, Hue Clip %3.0f: sky %.1f, red = green %.1f, fire %.1f degrees off the game's SDR hue (model %.1f / %.1f / %.1f)\n", name,
                 100.f * CLIPS[clip], errors[clip][0], errors[clip][1], errors[clip][2], MODEL[clip][0], MODEL[clip][1], MODEL[clip][2]);
     expect(errors[clip][0] <= MODEL[clip][0] + 1.5f, "the sky's hue");
+    expect(errors[clip][0] <= 1.5f, "the sky at the game's hue after the curve");
     expect(errors[clip][1] <= MODEL[clip][1] + 1.5f, "the red = green line's hue");
     expect(errors[clip][2] <= MODEL[clip][2] + 1.5f, "fire's hue");
   }
@@ -176,13 +180,19 @@ int wmain(int count, wchar_t** arguments) {
   const auto extended = DrawLut(Settings(1.f), 0.88f);
   CHECK(Misses("now") == 0, "a bar is missed (above)");
   for (int index = 1; index + 1 < count; ++index) {
-    if (std::wstring_view(arguments[index]) != L"--before") continue;
+    const bool fault = std::wstring_view(arguments[index]) == L"--fault";
+    if (!fault && std::wstring_view(arguments[index]) != L"--before") continue;
     std::ifstream file(arguments[index + 1], std::ios::binary);
     const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     lut00.Reset();
     if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, lut00.GetAddressOf()))) {
-      std::printf("--before: no shader\n");
+      std::printf("%ls: no shader\n", arguments[index]);
       return 2;
+    }
+    if (fault) {
+      std::printf("   %ls:\n", arguments[index + 1]);
+      CHECK(Misses("fault") >= 1, "a planted fault passes the bars");
+      continue;
     }
     const auto difference = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
       float worst = 0.f;

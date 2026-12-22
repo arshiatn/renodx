@@ -619,21 +619,44 @@ float4 GenerateHDRLut(float3 untonemapped_ap1, float3 scene_ap1)
     float3 mid_gray = UEExtendedPostGrade(ApplySDRLuts(ue_extended::ToneMap(ApplyExtendedGrading(0.18f.xxx), curve)));
     color = renodx::color::correct::GammaSafe(ue_extended::DisplayMap(graded, mid_gray, peak));
   } else if (HDR >= 3.f) {
-    // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue of the game's
-    // SDR picture, clipped (it replaces V31's highlight shifts): its gamut expansion included, about half of a bright
-    // sky's way from purple to cyan. Only the hue is taken: the HDR colour itself stays without the expansion.
+    // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue of the game's SDR
+    // picture, its gamut expansion included (only the hue: the HDR colour itself stays without the expansion).
     float3 untonemapped_bt709 = renodx::color::bt709::from::AP1(untonemapped_ap1);
+    const float3 sdr_reference = saturate(ToneCurve(GradeAP1(scene_ap1, true)));
+    const float3 magnitude = abs(untonemapped_bt709);
+    const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;
     [branch]
     if (SI.hue_clip > 0.f) {
-      // HueTransfer moves a sky colour (blue the largest, red the smallest magnitude) twice as far: half the strength at
-      // most, so the sky stops at the game's own.
-      const float3 magnitude = abs(untonemapped_bt709);
-      const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;
-      untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(
-          untonemapped_bt709, saturate(ToneCurve(GradeAP1(scene_ap1, true))), sky ? min(SI.hue_clip, 0.5f) : SI.hue_clip);
+      // One strength for every colour: HueTransfer doubles a sky colour's.
+      untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(untonemapped_bt709, sdr_reference, sky ? 0.5f * SI.hue_clip : SI.hue_clip);
     }
     color = renodx::color::correct::GammaSafe(
         PostGradeHDR(ApplySDRLuts(ApplyPsychoV35(untonemapped_bt709, peak, EXR_SDR_OUTPUT, GameMidGray())), peak));
+    [branch]
+    if (SI.hue_clip > 0.f) {
+      // HueTransfer works before the curve, which moves the hue again (a sky about 4 degrees past the game's, toward cyan):
+      // the sky, faded in from red = green and out at green = blue, is turned to the game's displayed hue after it, all the
+      // way from Hue Clip 50 on, its luminance kept.
+      // [OURS: NVIDIA has no form for this. The hue corrected after the curve is RenoDX's (shaders/colorcorrect.hlsl Hue);
+      // the angle is turned instead of its blend of OkLab's a and b, which stops half way on this game's bright sky, nearly
+      // white in SDR. Only the sky: fire follows the slider, as ATN chose.]
+      const float blue_over_red = max(magnitude.b - magnitude.r, 1e-6f);
+      const float sky_weight = sky ? smoothstep(0.f, 0.25f, (magnitude.g - magnitude.r) / blue_over_red)
+                                         * smoothstep(0.f, 0.25f, (magnitude.b - magnitude.g) / blue_over_red)
+                                   : 0.f;
+      const float2 game_ab = renodx::color::oklab::from::BT709(
+          renodx::color::correct::GammaSafe(PostGradeHDR(ApplySDRLuts(sdr_reference), 1.f))).yz;
+      float3 lab = renodx::color::oklab::from::BT709(color);
+      const float turn = atan2(lab.y * game_ab.y - lab.z * game_ab.x, dot(lab.yz, game_ab))
+                         * min(2.f * SI.hue_clip, 1.f) * sky_weight * smoothstep(0.f, 0.004f, length(game_ab));  // none toward white
+      float sine;
+      float cosine;
+      sincos(turn, sine, cosine);
+      lab.yz = float2(lab.y * cosine - lab.z * sine, lab.y * sine + lab.z * cosine);
+      const float3 turned = renodx::color::bt709::from::OkLab(lab);
+      const float turned_y = renodx::color::y::from::BT709(turned);
+      if (turned_y > 0.f) color = turned * (renodx::color::y::from::BT709(color) / turned_y);
+    }
   } else {
     // HDR (PsychoV31): the game's post grade after the complete tone curve (fades must not be undone by the HDR
     // shoulder).

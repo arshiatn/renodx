@@ -5,14 +5,16 @@
  * The shadows the add-on writes into Unreal's light attenuation (sun_attenuation.hlsli: 0x7A1E0D45 the rays', ue_sss_apply
  * Bend's), on the graphics card, judged by the game's own sun light pass (0xC38C91CD from the shader dump): the light it
  * draws with the written B8G8R8A8 attenuation against the light it draws with a float attenuation that holds the wanted
- * surface and transmission shadows plainly (x = z' = the surface's, y the transmission's, no fade, no baked shadows).
- * Wanted: the rays: min(the baked shadows where the game fades to them, the rays) x z on the surface, the game's own
- * transmission; Bend: the game's shadows x Unreal's contact shadow rule (surface s; transmission 0.5 + 0.5 s, hair s, eyes
- * 1). Pixels: default lit, subsurface, hair and eye, facing the sun and away from it, the fade 0, 0.25 (0.5 squared), 1.
- * Bars, set before the first run (the attenuation holds 8-bit square roots, two of them multiplied: at most 2 / 255 each):
- * 1. no fade: every pixel's light within 0.02 of the brightest; 2. with the fade: default lit within 0.02; the others never
- * brighter than wanted by more than 0.02 (z takes the rest and darkens the transmission too, as before this form).
- * Controls: the forms before (z x sqrt(min(1, rays / the game's)); z x sqrt(s)) must miss bar 1 by 0.1 each.
+ * surface and transmission shadows plainly (x = z' = the surface's, y the transmission's, no fade, no baked shadows). The
+ * game's light constants go through 0x7A1E0D43 for the written one, as contact_shadows.hpp does (the fade taken out).
+ * Wanted: the rays: min(the baked shadows where the game fades to them, the rays) x z on the surface and in the light
+ * through leaves, the game's own transmission through the other materials; Bend: the game's shadows x Unreal's contact
+ * shadow rule (surface s; transmission 0.5 + 0.5 s, hair s, eyes 1). Pixels: default lit, subsurface, two-sided foliage, hair
+ * and eye, facing the sun and away from it; the fade 0, 0.09, 0.25, 0.64, 1 (across the zone).
+ * Bar, set before the first run (the attenuation holds 8-bit square roots, two of them multiplied: at most 2 / 255 each):
+ * every pixel's light within 0.02 of its material's brightest at every fade.
+ * Controls, each must miss it by 0.1: the forms before (z x sqrt(min(1, rays / the game's)); z x sqrt(s)); inside the fade the
+ * light constants as the game made them (the fade counted twice) and red and blue alone written.
  * And the guides (0x7A1E0D44): sky and unlit 0.5 / 0 / 0 / 0; else the specular albedo is EnvBRDFApprox2 of F0 at N.V (the
  * DLSS-RR integration guide's appendix, written out here) within 2 / 255; control: the bare F0 misses it.
  * Built and run by test/tw_expeditions_unit/run.ps1 (after the expeditionsrome target); -Tests sun_attenuation.
@@ -32,7 +34,7 @@
 #include <string>
 #include <vector>
 
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -45,7 +47,7 @@ using Float4 = std::array<float, 4>;
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 48;
 constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
-constexpr std::array<uint32_t, 4> MODELS = {1, 2, 7, 9};  // default lit, subsurface, hair, eye
+constexpr std::array<uint32_t, 5> MODELS = {1, 2, 6, 7, 9};  // default lit, subsurface, two-sided foliage, hair, eye
 constexpr double BAR = 0.02;
 constexpr double CONTROL = 0.1;
 
@@ -278,11 +280,16 @@ int wmain(int argc, wchar_t** argv) {
     Check(device->CreatePixelShader(sun_light.data(), sun_light.size(), nullptr, game.GetAddressOf()));
     Check(device->CreatePixelShader(__0x7A1E0D45.data(), __0x7A1E0D45.size(), nullptr, rays.GetAddressOf()));
     Check(device->CreatePixelShader(__ue_sss_apply.data(), __ue_sss_apply.size(), nullptr, bend.GetAddressOf()));
-    // As sun_light.hpp OpenAttenuation makes it.
+    ComPtr<ID3D11ComputeShader> without_fade;
+    Check(device->CreateComputeShader(__0x7A1E0D43.data(), __0x7A1E0D43.size(), nullptr, without_fade.GetAddressOf()));
+    // As sun_light.hpp OpenAttenuation makes it; the control writes red and blue alone.
     D3D11_BLEND_DESC blend_desc = {};
     blend_desc.RenderTarget[0] = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO, .BlendOp = D3D11_BLEND_OP_ADD,
                                   .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
-                                  .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_BLUE};
+                                  .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+    ComPtr<ID3D11BlendState> replace;
+    Check(device->CreateBlendState(&blend_desc, replace.GetAddressOf()));
+    blend_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_BLUE;
     ComPtr<ID3D11BlendState> red_and_blue;
     Check(device->CreateBlendState(&blend_desc, red_and_blue.GetAddressOf()));
 
@@ -324,7 +331,7 @@ int wmain(int argc, wchar_t** argv) {
     view[3] = {0.f, 0.f, 0.f, 1.f};
     const auto view_buffer = Constants(view);
     const auto light_buffer = [](double fade_root, bool has_baked) {
-      std::array<Float4, 8> light = {};
+      std::array<Float4, 9> light = {};
       if (has_baked) light[0] = {1.f, 0.f, 0.f, 0.f};
       light[1] = {0.f, static_cast<float>(fade_root), 0.f, 0.f};
       const uint32_t shadowed_bits = 1;
@@ -333,6 +340,45 @@ int wmain(int argc, wchar_t** argv) {
       light[5] = {0.f, 0.f, 1.f, 0.f};  // toward the sun; SpecularScale 0
       return Constants(light);
     };
+    // The light's constants for the draw after a write: contact_shadows.hpp's copy, contact shadows off.
+    const auto fade_taken_out = [&](ID3D11Buffer* light) {
+      const D3D11_BUFFER_DESC written_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                              .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+      const D3D11_BUFFER_DESC copy_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      D3D11_UNORDERED_ACCESS_VIEW_DESC write_desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+      write_desc.Buffer = {.FirstElement = 0, .NumElements = 64, .Flags = D3D11_BUFFER_UAV_FLAG_RAW};
+      ComPtr<ID3D11Buffer> buffer;
+      ComPtr<ID3D11Buffer> copy;
+      ComPtr<ID3D11UnorderedAccessView> write;
+      Check(device->CreateBuffer(&written_desc, nullptr, buffer.GetAddressOf()));
+      Check(device->CreateBuffer(&copy_desc, nullptr, copy.GetAddressOf()));
+      Check(device->CreateUnorderedAccessView(buffer.Get(), &write_desc, write.GetAddressOf()));
+      std::array<Float4, 1> settings = {};
+      const uint32_t fade_written = 1;
+      std::memcpy(&settings[0][1], &fade_written, 4);
+      const auto settings_buffer = Constants(settings);
+      const std::array<ID3D11Buffer*, 2> constants = {light, settings_buffer.Get()};
+      context->CSSetShader(without_fade.Get(), nullptr, 0);
+      context->CSSetConstantBuffers(0, 2, constants.data());
+      context->CSSetUnorderedAccessViews(0, 1, write.GetAddressOf(), nullptr);
+      context->Dispatch(1, 1, 1);
+      context->ClearState();
+      context->CopyResource(copy.Get(), buffer.Get());
+      return copy;
+    };
+    // What GT-VBGI reads back after the draw (sun_light::ReadConstants): the copy, bound whole, still counts as a light's.
+    {
+      ComPtr<ID3D11DeviceContext1> context1;
+      Check(context.As(&context1));
+      const auto copy = fade_taken_out(light_buffer(0.5, true).Get());
+      context->PSSetConstantBuffers(1, 1, copy.GetAddressOf());
+      ComPtr<ID3D11Buffer> bound;
+      UINT first = 0;
+      UINT count = 0;
+      context1->PSGetConstantBuffers1(1, 1, bound.GetAddressOf(), &first, &count);
+      context->ClearState();
+      if (bound != copy || first != 0 || count < 9) throw std::runtime_error("the light's copy reads back as " + std::to_string(count) + " constants");
+    }
     // The game's light (red) with an attenuation.
     const auto lit = [&](ID3D11ShaderResourceView* attenuation, ID3D11Buffer* light) {
       const auto target = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 0, nullptr, D3D11_BIND_RENDER_TARGET);
@@ -348,16 +394,19 @@ int wmain(int argc, wchar_t** argv) {
     for (const bool is_rays : {true, false}) {
       for (size_t index = 0; index < PIXELS; ++index) shadow[index] = {is_rays ? pixels[index].shadow : 1.f - pixels[index].shadow, 0.f, 0.f, 0.f};
       const auto shadows = Floats(shadow);
-      for (const double fade_root : {0.0, 0.5, 1.0}) {
+      for (const double fade_root : {0.0, 0.3, 0.5, 0.8, 1.0}) {
         const double fade = Square(fade_root);
         const auto light = light_buffer(fade_root, true);
+        const auto light_without_fade = fade_taken_out(light.Get());
         const auto plain_light = light_buffer(0.0, false);
         const auto game_attenuation = Texture(DXGI_FORMAT_B8G8R8A8_UNORM, 4, stored.data(), 0);
         const auto written = Texture(DXGI_FORMAT_B8G8R8A8_UNORM, 4, stored.data(), D3D11_BIND_RENDER_TARGET);
         const std::array<ID3D11ShaderResourceView*, 5> views = {game_attenuation.source.Get(), depths.source.Get(), materials.source.Get(),
                                                                 baked_shadows.source.Get(), shadows.source.Get()};
         const std::array<ID3D11Buffer*, 2> constants = {view_buffer.Get(), light.Get()};
-        Draw(is_rays ? rays.Get() : bend.Get(), views, constants, written.texture.Get(), red_and_blue.Get());
+        Draw(is_rays ? rays.Get() : bend.Get(), views, constants, written.texture.Get(), replace.Get());
+        const auto half_written = Texture(DXGI_FORMAT_B8G8R8A8_UNORM, 4, stored.data(), D3D11_BIND_RENDER_TARGET);
+        Draw(is_rays ? rays.Get() : bend.Get(), views, constants, half_written.texture.Get(), red_and_blue.Get());
 
         std::vector<Float4> wanted(PIXELS);
         std::vector<Float4> before(PIXELS);
@@ -370,6 +419,7 @@ int wmain(int argc, wchar_t** argv) {
           std::array<double, 4> old = values;
           if (is_rays) {
             want.surface = std::min(std::lerp(1.0, static_cast<double>(pixel.baked), fade), s) * Square(values[2]);
+            if (pixel.model == 6) want.transmission = want.surface;
             old[2] *= std::sqrt(std::min(1.0, s / std::max(std::lerp(Square(values[0]), static_cast<double>(pixel.baked), fade), 1e-4)));
           } else {
             want.surface *= s;
@@ -380,12 +430,14 @@ int wmain(int argc, wchar_t** argv) {
           wanted[index] = {static_cast<float>(std::sqrt(want.surface)), static_cast<float>(std::sqrt(want.transmission)), 1.f, 1.f};
           before[index] = {static_cast<float>(std::sqrt(was.surface)), static_cast<float>(std::sqrt(was.transmission)), 1.f, 1.f};
         }
-        const auto actual_light = lit(written.source.Get(), light.Get());
+        const auto actual_light = lit(written.source.Get(), light_without_fade.Get());
+        const auto twice_light = lit(written.source.Get(), light.Get());
+        const auto half_light = lit(half_written.source.Get(), light_without_fade.Get());
         const auto wanted_light = lit(Floats(wanted).source.Get(), plain_light.Get());
         const auto before_light = lit(Floats(before).source.Get(), plain_light.Get());
-        double error = 0.0;
-        double brighter = 0.0;
         double control = 0.0;
+        double twice = 0.0;
+        double half = 0.0;
         std::array<double, MODELS.size()> worst = {};
         std::array<double, MODELS.size()> largest = {};  // each model's own brightest light: the bars are shares of it
         std::array<bool, MODELS.size()> away_lit = {};
@@ -395,21 +447,23 @@ int wmain(int argc, wchar_t** argv) {
           largest[model] = std::max<double>(largest[model], wanted_light[index][0]);
           away_lit[model] = away_lit[model] || (pixels[index].away && wanted_light[index][0] > 0.f);
         }
-        if (!(largest[0] > 0.0) || !(largest[1] > 0.0) || !away_lit[1]) throw std::runtime_error("the pattern needs surface and transmitted light");
+        if (!(largest[0] > 0.0) || !(largest[1] > 0.0) || !away_lit[1] || !away_lit[2]) throw std::runtime_error("the pattern needs surface and transmitted light");
         for (size_t index = 0; index < PIXELS; ++index) {
           const size_t model = index % MODELS.size();
           if (!(largest[model] > 0.0)) continue;
-          const double difference = (static_cast<double>(actual_light[index][0]) - wanted_light[index][0]) / largest[model];
-          worst[model] = std::max(worst[model], std::abs(difference));
-          if (fade == 0.0 || model == 0) error = std::max(error, std::abs(difference));
-          brighter = std::max(brighter, difference);
-          control = std::max(control, std::abs(static_cast<double>(before_light[index][0]) - wanted_light[index][0]) / largest[model]);
+          const auto off = [&](const std::vector<Float4>& light_drawn) {
+            return std::abs(static_cast<double>(light_drawn[index][0]) - wanted_light[index][0]) / largest[model];
+          };
+          worst[model] = std::max(worst[model], off(actual_light));
+          control = std::max(control, off(before_light));
+          twice = std::max(twice, off(twice_light));
+          half = std::max(half, off(half_light));
         }
-        const bool good = error <= BAR && brighter <= BAR && (fade != 0.0 || control > CONTROL);
+        const bool good = *std::ranges::max_element(worst) <= BAR && control > CONTROL && (fade == 0.0 || (twice > CONTROL && half > CONTROL));
         passed = passed && good;
-        std::cout << (is_rays ? "rays" : "Bend") << ", fade " << fade << ": error " << error << ", brighter by " << brighter << " (limit " << BAR
-                  << "); each model's largest " << worst[0] << " / " << worst[1] << " / " << worst[2] << " / " << worst[3]
-                  << " (lit, subsurface, hair, eye); the form before: " << control << (good ? "" : "  MISSED") << "\n";
+        std::cout << (is_rays ? "rays" : "Bend") << ", fade " << fade << ": error " << worst[0] << " / " << worst[1] << " / " << worst[2] << " / "
+                  << worst[3] << " / " << worst[4] << " (lit, subsurface, leaves, hair, eye; limit " << BAR << "); controls: the form before "
+                  << control << ", the fade twice " << twice << ", red and blue alone " << half << (good ? "" : "  MISSED") << "\n";
       }
     }
     CheckGuides();

@@ -16,19 +16,27 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 - Changed: **DLSS motion** (`0xB69D8215`): each pixel's own velocity and depth, NVIDIA's shader for Unreal 4 (DLSS programming
   guide 3.6.1.1); before, the nearest neighbour's velocity with the pixel's own depth, which DLSS widened a second time.
 - Changed: **Texture LOD Bias** also at 100% (Sharper: -1, the guide's 3.5): Unreal's code asks for temporal upscaling, not for
-  a scale below 100%.
+  a scale below 100%; only while the upscaler really runs (with the game's TAA standing in, the game's own bias).
 - Changed: **Ray Reconstruction's inputs**: the specular albedo through NVIDIA's EnvBRDFApprox2, the guide's own values for the
-  sky, a camera matrix with the camera's position.
-- Changed: **Ray-traced sun shadows** take the place of the game's shadow maps (before: the darker of the two). The baked shadows
-  far away, cloud shadows (the light function) and light through leaves, cloth and skin stay the game's. What the rays do not
-  have (masks read another way than the first texture, particles) casts no sun shadow under them.
+  sky, a camera matrix with the camera's position; both matrices in metres, as the reflections' hit distance (before,
+  centimetres: every reflection counted as 100 times too near, so it could smear while the camera moves).
+- Changed: **Ray-traced sun shadows** take the place of the game's shadow maps (before: the darker of the two). Light
+  through leaves comes from the rays too, as NVIDIA's RTXCR does it: a ray from the leaf's shaded side starts past the leaf
+  (all 971 of the game's leaf materials in the shader dump are cut out by a texture, none is solid). The baked shadows far
+  away, cloud shadows (the light function) and light through skin, wax, hair and eyes stay the game's: its shadow maps hold how
+  thick a body is, a ray does not. What the rays do not have (masks read another way than the first texture, particles) casts
+  no sun shadow under them. **Shadow Map Size** stays on the page under the rays for what still uses the maps.
+- Fixed: under both kinds of sun shadows, light through leaves, skin and hair no longer goes out in a line where the game's
+  shadow maps start to fade with the distance: the written shadows hold the fade, the sun's draw gets none.
+- Changed: **Ray-traced light bounce under NRD**: NRD's result as it is, without our average over 24 frames after it (less
+  trailing), and at Full without our 3 x 3 filter, under Ray Reconstruction too.
 - Changed: **Bend's screen-space shadows** darken by the rule Unreal's light has for its own contact shadows: skin and leaves lit
   from behind half as much, eyes not at all.
 - Fixed: jitter x and y in one store; a pre-exposed scene or an impossible jitter leaves the frame to the game's TAA with a status
   line; the add-on's views of the game's textures no longer pile up; an effect that can not start says so in ReShade.log.
 - To check in game: edges of moving soldiers with DLSS; wet stone and metal with Ray Reconstruction while the camera moves; the
   horizon with Ray Reconstruction; ray-traced sun shadows under trees (is anything without its shadow?); faces and foliage in
-  Bend's shadows; textures at DLAA (shimmer?).
+  Bend's shadows; leaves lit from behind under the rays; the light bounce's noise at Half and Quarter with NRD; textures at DLAA (shimmer?).
 - Tests on the graphics card: `tests/sun_attenuation.cpp` (the game's own sun light shader on what we write),
   `tests/utility_shaders.cpp`, `tests/hue_clip_sky.cpp`, `tests/sun_light_texel.cpp`, `tests/base_pass_ao.cpp`.
 
@@ -1008,7 +1016,7 @@ addon; restart the game after turning on the first effect (ray_tracing.hpp, twat
   alpha-tested in the rays against t0's alpha; masks read another way (tiled) stay out. Characters (bone indices, or
   the skin cache's vertex buffers) every frame. Checked offline on the game's dumped shaders (tools\expeditions\
   classify_test.cpp): masks found in TEXCOORD0, tiled masks left out, characters solid and skinned.
-- Ray-traced sun shadows: the darker of the game's (its whole-scene shadows faded to the static ones with distance, as
+- Ray-traced sun shadows (since 2026-12-22 in place of the game's, see the fix round above; then): the darker of the game's (its whole-scene shadows faded to the static ones with distance, as
   its light shader does) and the rays', put into the light attenuation before the sun's deferred light draw: also past
   the shadow maps' range. The Contact shadows step aside while it runs (no double work). Shadow softness 0-3 degrees.
 - Ray-traced ambient occlusion: the darker of the screen-space AO and the rays' (the sky and reflection pass reads it).
