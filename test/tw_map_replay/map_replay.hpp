@@ -1,5 +1,5 @@
 // P0.d's map replay (render_mt track A, step S3): the render thread's D3D11 stream of a map trace replayed on one
-// single-threaded FL 11_0 device (the GPU, or WARP with --warp), every replayed call timed with QPC.
+// single-threaded FL 11_0 device (the GPU), every replayed call timed with QPC.
 //
 // Input: map trace v3 (twattila/frame_trace.hpp: tw_map_trace_v3.txt, the call stream in order, with the resource
 // descriptions of tw_map_trace.txt beside it), or v2 (tw_map_trace.txt alone: the game's maps at their draw positions,
@@ -796,7 +796,6 @@ enum class Control : uint8_t {
 enum class Park : uint8_t { NONE, CB, VB, ALL };
 
 struct Options {
-  bool warp = false;  // else the GPU (tw_test::Adapter)
   uint32_t first_frame = 0;
   uint32_t last_frame = UINT32_MAX;
   uint32_t loops = 1;
@@ -884,7 +883,7 @@ inline Result Replay(const Stream& stream, const Options& options) {
 
   ComPtr<IDXGIFactory2> factory;
   check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
-  const auto adapter = tw_test::Adapter(options.warp);
+  const auto adapter = tw_test::Adapter();
   if (adapter == nullptr) throw std::runtime_error("no adapter");
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   ComPtr<ID3D11Device> device;

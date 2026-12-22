@@ -78,8 +78,8 @@ void main(int3 dispatch_thread_id : SV_DispatchThreadID)
   const float4 pos_in_view = mul(float4(clip_xy, center_depth, 1), inv_projection);
   const float linear_center_depth = pos_in_view.z / pos_in_view.w;
 
-  // compute_circle_of_confusion_tilt_shift
-  const float2 normalise_coords = (float2(pixel_index) - (image_size / 2.0f)) / image_size;
+  // compute_circle_of_confusion_tilt_shift, over the rendered part (g_viewport_dimensions; the texture's size at full scale)
+  const float2 normalise_coords = (float2(pixel_index) - (g_viewport_dimensions.xy / 2.0f)) / g_viewport_dimensions.xy;
   const float2 extra_depth = normalise_coords * sin(g_dof_tilt_shift_angles) * (image_size / 2.0);
   const float modified_linear_depth_far = linear_center_depth + extra_depth.x + extra_depth.y;
   const float modified_linear_depth_near = linear_center_depth - extra_depth.x - extra_depth.y;

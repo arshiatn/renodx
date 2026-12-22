@@ -202,7 +202,7 @@ void main(
   r0.z = saturate(0.899999976 * r0.z);
   r5.xyz = r0.zzz * -r1.xyz + r1.xyz;
   r0.z = cmp(g_black_border_x_min >= v4.x);
-  r6.xy = cmp(v4.xz >= g_black_border_x_max);
+  r6.xy = cmp(v4.xz >= float2(g_black_border_x_max, g_black_border_z_max));
   r0.z = (int)r0.z | (int)r6.x;
   r2.w = cmp(g_black_border_z_min >= v4.z);
   r0.z = (int)r0.z | (int)r2.w;

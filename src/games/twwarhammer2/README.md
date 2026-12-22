@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 25 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -10,6 +12,8 @@
   (ReSTIR GI): they need it.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -445,6 +449,38 @@ The startup audio-setting worker is now cancelled and waited for through its act
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.addon64`.
 
+## Parked fixes (2026-12-22; built only, not run in game)
+
+- The ground in the ray-traced scene lies where the drawn one does (it was up to 9 cm too high: a black circle under the
+  camera, ground shadows that changed while moving).
+- Below 100% render scale: unit markers and routing flags are hidden by hills and walls at the right places; Torch and Fire
+  Shadows light the right places.
+- New: **Dead Unit Detail Distance** (where dead soldiers turn into flat sprites; twwarhammer2/dead_units.hpp) and two presets,
+  **With my 4x / 8x unit sizes** and **With vanilla unit sizes** (Attila's values).
+- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's and water's.
+- Cut-outs in the rays are always on, for soldiers and props (the "Cut-outs on More Models" / "off" lines below are history): fur,
+  feathers, capes, hair and nets cast with their holes (125 pixel shaders, each checked against the game's: test part 38).
+- **Rarer Units and Props in the Rays** is on by default: in ATN's 43 recorded frames it adds no mesh, their shaders were in none.
+- **Far trees and far soldiers** keep their sun shadows when the rays replace the shadow maps (both rows on by default).
+- **Exposure Meter Fix** is on by default (a fault of the game's: its brightness meter changed at random between frames).
+- With the game's **Shadows Off**, ray-traced sun shadows and Bend's contact shadows work (part 39).
+- **Skip the Shadow Maps** keeps the sun's shadow on every water (seas, lakes, rivers).
+- **Fog Shadows** also at low fog quality, with PCF or software shadows and with Shadows Off (0x4E9E0C40, 0x16B7CF38; part 40).
+- Smoke Shadows cover the lit particles of every Shadows setting.
+- One metre on the campaign map is one metre for the rays' lengths (its models are a tenth of the battle's size).
+- **Torch and Fire Shadows** reach the campaign's torches (0x9DD90B27).
+- Motion vectors for weapons, shields, props, placed ropes, the units' floating banners and the campaign's vortex.
+- **PsychoV35 follows the game's own curve below mid grey** at every map's burn, and is never darker than the game's or its own above
+  it, before PsychoV35's own highlight roll-off (white at 200 of 203 nits on a 1000-nit display) (Warhammer III's way; test/tw_psychov35 part 3b). The per-map table and its copy at b4 (2026-11-22, below) are gone.
+- Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
+- PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
+- The Depth of Field slider also works on the four tone mappers with the game's own blur in them.
+- Under GT-VBAO the game's unused depth pass is left out (0xF1CE6943 runs the game's own bytes otherwise).
+- Proven offline: test/tw_dead_units (the hook run on the game's own code), test/tw_warhammer_shaders on the graphics card (parts
+  8, 13, 33, 36 - 39), test/tw_psychov35 (3b).
+- Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
+  patched").
+
 ## v37 (2026-11-12, PsychoV35 round; built only, not run in game)
 
 - **HDR (PsychoV35)** (Rendering Mode 4): Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`). Hue Clip Emulation (0 - 100, default 100) toward the stock Extended Reinhard on the luminance and its per-channel clip (WH3's form); default 100 (part 5's WH3 form, which gives WH3's own 1.00). Recommended in PsychoV35; Reset stays HDR (Extended).
@@ -700,7 +736,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.ad
 - Ambient occlusion black after loading / afterimage (ATN's AO and pixel traces): at ATN's settings the blur
   (0xC7B1F6F7) never runs and the lighting reads the collect's output, which the addon skipped. The Visibility Bitmask
   is the collect's now (twwarhammer3/line_sweep_bitmask.hlsli, 32 x 32 groups, inv_projection at c17 of the sweep's
-  camera still bound at b0) from this frame's depth: the depth downsample (0xF1CE6943, replaced with the game's code)
+  camera still bound at b0) from this frame's depth: the depth downsample (0xF1CE6943, the game's own bytes)
   has its input kept (line_sweep_ao KeepComputeDepth / KeepComputeCamera, bound at t2 / b0); the game's collect until
   then. The blur is the game's again (its replacement removed).
 - Watch graphics values (10 s) button: hardware data breakpoints on 4 engine values in every game thread

@@ -115,7 +115,6 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test compile failed' }
 if ($BuildOnly) { return }
 $record = $null
-$env:RENODX_TW_TEST_WARP = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di_host (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 3 -NeedRamGb 3

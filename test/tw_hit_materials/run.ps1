@@ -43,8 +43,6 @@ if ($names -contains 'V' -and -not (Test-Path -LiteralPath (Join-Path $OutDir 'r
 }
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = ''
 if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
@@ -81,5 +79,4 @@ try {
   if ($failed) { throw "Hit materials test failed: $($failed -join ', ')" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

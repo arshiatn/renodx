@@ -1,21 +1,90 @@
-# GT-VBGI's scalar Light Bounce against a CPU reference (tests.cpp, R-977): on WARP (CPU) at 3840 x 2160, no GPU lock.
+# GT-VBGI's scalar Light Bounce against exact references (tests.cpp, R-977 / R-1959's gate) at 3840 x 2160, on the graphics card
+# only, under a shared, declared GPU ticket. The shaders are compiled into a cache before the ticket. A run is stopped at
+# -LimitMinutes. The gate for the arms in question: -TestArgs '--trim'.
+# C0 and every arm compile from a snapshot of src\games\twattila at $TraceCommit (today's
+# trace, read from git, d_r1959_vbgi_1217 sec. 6.3 C0), so the gate does not move when the shipped trace changes.
+# -SkipBuild: run the built exe again; -BuildOnly: build, no run. -TestArgs: passed on (--frames N, --blocks letters,
+# --scene N, --first: a smoke run); gate.py joins the logs of a gate run in parts (--blocks A --scene 0, ...).
+# -TestBuild: the folder of the exe and the snapshot (default testbin\tw_bounce_reference). The run waits between draws
+# while tools\tw\quiet_run.lock exists (RENODX_TW_QUIET_LOCK).
+param(
+  [string]$TraceCommit = '91dc83c19',
+  [string]$Log = '',
+  [switch]$SkipBuild,
+  [switch]$BuildOnly,
+  [double]$LimitMinutes = 10,
+  [double]$LockTimeoutS = 7200,
+  [string]$TestBuild = '',
+  [string[]]$TestArgs = @()
+)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_reference'
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_reference'
-New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
-Set-Location -LiteralPath $testBuild
-$ErrorActionPreference = 'Continue'
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:bounce_reference.exe /link d3d11.lib d3dcompiler.lib dxguid.lib dxgi.lib 2>&1 | ForEach-Object { "$_" }
-if ($LASTEXITCODE -ne 0) { throw 'Light Bounce reference test compile failed' }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = '1'
-try {
-  & (Join-Path $testBuild 'bounce_reference.exe') $repairRoot 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
-  if ($LASTEXITCODE -ne 0) { throw "Light Bounce reference test failed (exit $LASTEXITCODE)" }
-} finally {
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+if ($TestBuild -eq '') { $TestBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_reference' }
+New-Item -ItemType Directory -Force -Path $TestBuild | Out-Null
+if ($Log -eq '') { $Log = Join-Path $TestBuild 'last_run.txt' }
+
+# The shader snapshot: src\games\twattila at $TraceCommit (git archive), its light_bounce.h the one the test compiles.
+$snapshot = Join-Path $TestBuild "trace_$TraceCommit"
+if (-not (Test-Path -LiteralPath (Join-Path $snapshot 'src\games\twattila\light_bounce_trace.hlsli'))) {
+  New-Item -ItemType Directory -Force -Path $snapshot | Out-Null
+  $archive = Join-Path $TestBuild "trace_$TraceCommit.tar"
+  & git -C $repairRoot archive --format=tar --output=$archive $TraceCommit 'src/games/twattila'
+  if ($LASTEXITCODE -ne 0) { throw "git archive $TraceCommit failed" }
+  # Windows' own tar: Git Bash's (first on its PATH) reads C: as a host's name.
+  & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $snapshot
+  if ($LASTEXITCODE -ne 0) { throw 'snapshot not extracted' }
+  Remove-Item -LiteralPath $archive
 }
+$shaders = Join-Path $snapshot 'src\games\twattila'
+$snapshotHeader = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $shaders 'light_bounce.h')).Hash
+$compiledHeader = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $repairRoot 'src\games\twattila\light_bounce.h')).Hash
+# Line ends (git's checkout) and comments may differ: compare the code alone.
+$normalize = { param($path) ((Get-Content -Raw -LiteralPath $path) -replace "`r`n", "`n") -replace '[ \t]*//[^\n]*', '' -replace '\n(\s*\n)+', "`n" }
+if ($snapshotHeader -ne $compiledHeader -and (& $normalize (Join-Path $shaders 'light_bounce.h')) -ne (& $normalize (Join-Path $repairRoot 'src\games\twattila\light_bounce.h'))) {
+  throw "light_bounce.h at $TraceCommit is not the one tests.cpp compiles: LightBounceConstants may differ"
+}
+foreach ($file in 'light_bounce_trace.hlsli', 'bitmask.hlsli') {
+  $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $shaders $file)).Hash.Substring(0, 8).ToLower()
+  "snapshot $TraceCommit $file sha8 $hash"
+}
+
+if (-not $SkipBuild) {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $TestBuild
+  $ErrorActionPreference = 'Continue'
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:bounce_reference.exe /link d3d11.lib d3dcompiler.lib dxguid.lib dxgi.lib 2>&1 | ForEach-Object { "$_" }
+  if ($LASTEXITCODE -ne 0) { throw 'Light Bounce reference test compile failed' }
+  $ErrorActionPreference = 'Stop'
+}
+if ($BuildOnly) { return }
+
+$env:RENODX_TW_QUIET_LOCK = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\quiet_run.lock'
+$env:RENODX_TW_SHADER_CACHE = Join-Path $TestBuild 'cso'
+New-Item -ItemType Directory -Force -Path $env:RENODX_TW_SHADER_CACHE | Out-Null
+$exe = Join-Path $TestBuild 'bounce_reference.exe'
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.Substring(0, 8).ToLower()
+$ErrorActionPreference = 'Continue'
+# The compiler's work, before the ticket: nothing is drawn.
+& $exe $shaders @TestArgs --compile | Select-Object -Last 1
+if ($LASTEXITCODE -ne 0) { throw "shaders not compiled: exit $LASTEXITCODE" }
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+$record = Enter-GpuLock -Script $PSCommandPath -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 2 -TimeoutS $LockTimeoutS -Note "tw_bounce_reference $($TestArgs -join ' '), untimed, limit $LimitMinutes min"
+try {
+  $started = Get-Date
+  $process = Start-Process -FilePath $exe -NoNewWindow -PassThru -RedirectStandardOutput "$Log.out" -RedirectStandardError "$Log.err" -ArgumentList (@("`"$shaders`"") + $TestArgs)
+  $null = $process.Handle
+  $code = 'stopped at the limit'
+  if ($process.WaitForExit([int]($LimitMinutes * 60000))) { $code = $process.ExitCode } else { $process.Kill(); $process.WaitForExit() }
+  $seconds = [int]((Get-Date) - $started).TotalSeconds
+} finally {
+  Exit-GpuLock -Record $record | Out-Null
+}
+$text = "exe $sha part $($TestArgs -join ' ') $($started.ToString('MM-dd HH:mm:ss'))`n" + [System.IO.File]::ReadAllText("$Log.out") + [System.IO.File]::ReadAllText("$Log.err")
+[System.IO.File]::WriteAllText($Log, ($text -replace "`r`n", "`n") + "== bounce_reference exit $code`n")
+Remove-Item -LiteralPath "$Log.out", "$Log.err"
+Get-Content -LiteralPath $Log -Tail 3
+"$seconds s on the card"
+if ($code -ne 0) { throw "Light Bounce reference test: exit $code (0 VALID, 1 NOT VALID, 2 smoke)" }

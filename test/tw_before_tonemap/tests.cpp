@@ -1,6 +1,6 @@
 // D4 (design d4_upscale, section 5's bars; ruling_d4): the upscaler before the tone mapper. The real anti_aliasing.hpp
 // (Update, OnSunDraw, OnSceneRead, OnPointsDraw, OnTonemapDrawn, OnBindViewports, OnPresent) and dlaa_bridge.hpp over a mock
-// command list and a fake helper in this process, at 3840 x 2160 on WARP (run.ps1 -Warp) or the GPU. The fake helper answers
+// command list and a fake helper in this process, at 3840 x 2160 on the GPU. The fake helper answers
 // each request while the game's thread waits for it, so it may use the same context: its evaluation writes the output (the
 // input itself, one value, or none) and records what it was asked. Bars set before any data (12-19):
 // B1  order and rebinding at 50 %, the luma pass 781681E4, the points pass 00016F65, the tone mapper t00: one evaluation, at the
@@ -26,6 +26,9 @@
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
 // B14 a Debug View at 50 %: over the whole display; the same evaluations as without.
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
+// B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
+//     back. B15d 120 answers without its sizes, then Ray Reconstruction refused in the same set: DLSS's are asked for all the same.
+// B15e (R-2647) what the menus tell the helper to make is what the settings' set opens, told once; B15f no object motion before a set.
 // The review pair's bars (ruling_s04 E2-E12, 12-19, set before their data):
 // B1b a pixel shader view_share patches is found by the game's hash: one draw callback on its pipeline.
 // B2  the engine draws into the scene after its first reader (SCENE_LATE_DRAWS) in frame n: from n + 1 one evaluation a frame,
@@ -46,8 +49,10 @@
 //     surfaces 3 to 30 m away and 30 m to 2 km away (with the far plane), each its own bars; a new jitter a frame. A still
 //     camera: exactly 0. Moving, turning, both fast: 99.9 % within 1e-2 pixels, none above 0.1 (design d_motion T-RIG0's).
 //     Never farther from the truth than the game's matrices give it, the origin's rows too: the mean by 1e-5 pixels, the
-//     worst by 1e-3. Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km. A cut and the
-//     first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
+//     worst by 1e-3.
+//     Control: the game's matrices (places from the map's origin), which miss the 99.9 % at 1 km: every path with the closer near
+//     plane, the turning ones with Attila's too.
+//     A cut and the first frame after a gap: one camera in both frames' rows, motion exactly 0. WriteMotion's cameras are Apply's, bit for bit.
 //     An eye that is not a number: the game's matrices as they are.
 // B8c (12-22) preset Default (0) gets the exposure as the preset the guide names for the mode: at 100 % and Quality (K), not at
 //     Performance (M).
@@ -57,6 +62,23 @@
 // B20 (R-2387, 12-22) DLSS after the tone mapper, at K, L, M, Default and with Ray Reconstruction, where t00 writes linear, HDR and SDR,
 //     gamma 2.2. DLSS Input at Linear: the upscaler's input is t00's light in BT.2020 within 2 R16F steps, the output that input's
 //     own light in BT.709 within 2 (3 from t00: the input's store cuts off, and the matrix grows that). At Square Root: t00 ^ 1 (HDR K), 0.5 (HDR L, M), 2.2 (SDR K), 1.1 (the rest) within 3.
+// The picture before what is see-through (R-203, 12-22; bars set before their data), a battle's lit scene drawn as the game draws it
+// (the order, blends and depth states of 469 frame traces), Ray Reconstruction on, the upscaler before the tone mapper:
+// W1  the row or Ray Reconstruction off: not asked for, not written, no hook runs, nothing made; every other input as with it.
+// W2  the picture before = the upscaler's colour, bit for bit, where no border, arc or particle was drawn (clouds, sun and
+//     overlay included), in both of the scene's formats. Mutants: those not drawn again, twice, a square root.
+// W3  under the border, the arcs and the particles: the colour of the same frame drawn without them.
+// W4  nothing see-through: equal everywhere and written, also after a frame that looked different.
+// W5  no fog, the fog into another texture or into a multisampled one: not written, said once.
+// W6  Particle Resolution Half and Quarter, with and without its edges: the same bytes as Full.
+// W7  at 50 and 67 %: right in the drawn corner, nothing written outside it.
+// W8  the game's picture, and what is bound after every hooked draw, are what they are without it.
+// W9  draws into an 8-bit picture, a portrait, another texture and a corner of the scene change nothing.
+// W10 preset D, DLSS Input at After, Linear and at After, Square Root: as W1. (Fog Shadows off: run.ps1's static bar.)
+// W11 the engine's 3D UI layer drawn after the first reader: from the next frame on not asked for.
+// W12 Ray Reconstruction refused by the helper: no copy, and the shared set is not made again.
+// W13 another display size and back, and another device: as W2.
+// `before_tonemap.exe W` runs these alone.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -69,6 +91,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -87,6 +110,7 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/anti_aliasing.hpp"
+#include "src/games/twattila/particle_layer.hpp"
 #include <embed/shaders.h>
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -233,6 +257,8 @@ struct Evaluation {
   bool ray_reconstruction = false;
   bool exposure_written = false;
   float exposure = 0.f;
+  bool before_asked = false;    // the set has the picture before what is see-through
+  bool before_written = false;  // and it is this frame's
   // The helper's feature: made again when any of these changes.
   auto Feature() const { return std::tuple(width, height, preset, ray_reconstruction, exposure_written); }
 };
@@ -242,6 +268,7 @@ Result answer = Result::VALUE;
 
 std::atomic<bool> opening = false;  // the helper does not answer yet
 bool sizes_given = true;
+bool refuses = false;  // Ray Reconstruction (W12)
 
 constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> NGX_SIZES = {{
     {W, H}, {2560, 1440}, {2226, 1252}, {1920, 1080}, {1280, 720}}};
@@ -265,13 +292,21 @@ void AnswerRequest(bridge_ns::Shared* shared) {
       for (size_t mode = 0; mode < std::size(modes); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
     }
     for (auto& size : shared->render_sizes_ultra_quality) size = ultra_quality;
+    if (shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height) {
+      shared->render_sizes_known = 0;
+    }
     shared->render_sizes_output_width = shared->output_width;
     shared->render_sizes_output_height = shared->output_height;
-    shared->render_sizes_known = (sizes_given ? shared->render_sizes_request : 0u);
+    shared->render_sizes_known |= (sizes_given ? shared->render_sizes_request : 0u);
   } else {
     auto& bridge = bridge_ns::bridge;
     Evaluation evaluation = {.width = shared->width, .height = shared->height, .preset = shared->preset, .reset = shared->reset != 0,
-                             .ray_reconstruction = shared->ray_reconstruction != 0, .exposure_written = shared->dlss_exposure_written != 0};
+                             .ray_reconstruction = shared->ray_reconstruction != 0, .exposure_written = shared->dlss_exposure_written != 0,
+                             .before_asked = shared->rr_extra[bridge_ns::RR_EXTRA_COLOR_BEFORE] != 0,
+                             .before_written = (shared->rr_extra_written & (1u << bridge_ns::RR_EXTRA_COLOR_BEFORE)) != 0};
+    shared->rr_refused = (refuses && evaluation.ray_reconstruction) ? 1u : 0u;
+    // DLSS's sizes come with the refusal (main.cpp answer_reconstruction_refused).
+    if (shared->rr_refused != 0) shared->render_sizes_known |= 1u << bridge_ns::RENDER_SIZES_DLSS;
     if (evaluation.exposure_written) {
       HALF value = 0;
       std::memcpy(&value, Read(bridge.dlss_exposure_texture.texture.Get(), 2).data(), 2);
@@ -371,7 +406,8 @@ struct Draw {
 
 }  // namespace
 
-int main() {
+int main(int count, char** arguments) {
+  const bool before_alone = count > 1 && std::string_view(arguments[1]) == "W";
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("FAIL setup: no D3D11 device\n");
@@ -412,6 +448,19 @@ int main() {
       SetEvent(bridge.done);
     }
   });
+
+  const auto finish = [&] {
+    stop.store(true);
+    helper.join();
+    for (const std::string& line : log_lines) {
+      if ((line.find("DLAA:") != std::string::npos) || (line.find("failed") != std::string::npos)) std::printf("  log: %s\n", line.c_str());
+    }
+    std::printf(failures == 0 ? "BEFORE TONE MAPPING: ALL PASSED\n" : "BEFORE TONE MAPPING: %d FAILED\n", failures);
+    std::fflush(stdout);
+    // The bridge's session is this process's own: nothing of it to end.
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(failures));
+    return failures;
+  };
 
   // The main view's camera and depth (a sun light draw's), as tw_trace_guides'.
   const std::array<float, 4 * 36> camera_values = {};
@@ -551,11 +600,563 @@ int main() {
   Clear(scene, SCENE);
   Clear(other, SCENE);
 
+  // W1-W13: the picture before what is see-through, drawn as the game draws a battle's lit scene.
+  {
+    namespace layer = twattila::particle_layer;
+    using DrawContext = renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments>;
+    using IndexedContext = renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawIndexedArguments>;
+    // A rectangle of the drawn picture (0-1, y down) at one depth; each pixel its own light, another one each `seed`.
+    constexpr std::string_view SHADERS = R"(
+cbuffer rect : register(b1) { float4 g_rect; float4 g_colour; float g_depth; uint g_seed; }
+void vs(uint id : SV_VertexID, out float4 position : SV_Position) {
+  const float2 uv = lerp(g_rect.xy, g_rect.zw, float2(id & 1, id >> 1));
+  position = float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), g_depth, 1.f);
+}
+float4 ps(float4 position : SV_Position) : SV_Target {
+  const uint2 pixel = uint2(position.xy);
+  const uint3 hash = (pixel.x * uint3(73856093u, 19349663u, 83492791u)) ^ (pixel.y * uint3(83492791u, 73856093u, 19349663u)) ^ (g_seed * 2654435761u);
+  return float4(g_colour.rgb * (0.25f + float3((hash >> 7) & 1023u) / 512.f), g_colour.a);
+})";
+    const auto compiled = [&](const char* entry, const char* target) {
+      ComPtr<ID3DBlob> code;
+      D3DCompile(SHADERS.data(), SHADERS.size(), nullptr, nullptr, nullptr, entry, target, 0, 0, code.GetAddressOf(), nullptr);
+      return code;
+    };
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
+    const ComPtr<ID3DBlob> vertex_code = compiled("vs", "vs_5_0");
+    const ComPtr<ID3DBlob> pixel_code = compiled("ps", "ps_5_0");
+    device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex.GetAddressOf());
+    device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel.GetAddressOf());
+    struct Quad {
+      std::array<float, 4> rect = {0.f, 0.f, 1.f, 1.f};
+      std::array<float, 4> colour = {};
+      float depth = 0.f;
+      uint32_t seed = 0;
+      std::array<float, 2> padding = {};
+    };
+    const D3D11_BUFFER_DESC quad_desc = {.ByteWidth = sizeof(Quad), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    ComPtr<ID3D11Buffer> quad_buffer;
+    device->CreateBuffer(&quad_desc, nullptr, quad_buffer.GetAddressOf());
+    constexpr std::array<uint16_t, 4> INDICES = {0, 1, 2, 3};
+    const D3D11_BUFFER_DESC index_desc = {.ByteWidth = sizeof(INDICES), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_INDEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA index_data = {.pSysMem = INDICES.data()};
+    ComPtr<ID3D11Buffer> indices;
+    device->CreateBuffer(&index_desc, &index_data, indices.GetAddressOf());
+    // The game's blends (over, added) and its depth states: written, tested alone (z4 of the traces), none.
+    const auto blend_state = [&](D3D11_BLEND destination) {
+      D3D11_BLEND_DESC desc = {};
+      desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_SRC_ALPHA, .DestBlend = destination, .BlendOp = D3D11_BLEND_OP_ADD,
+                              .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                              .RenderTargetWriteMask = 0x7};
+      ComPtr<ID3D11BlendState> state;
+      device->CreateBlendState(&desc, state.GetAddressOf());
+      return state;
+    };
+    const auto depth_state = [&](bool tested, bool written) {
+      const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = tested, .DepthWriteMask = (written ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO),
+                                             .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
+      ComPtr<ID3D11DepthStencilState> state;
+      device->CreateDepthStencilState(&desc, state.GetAddressOf());
+      return state;
+    };
+    const ComPtr<ID3D11BlendState> over = blend_state(D3D11_BLEND_INV_SRC_ALPHA);
+    const ComPtr<ID3D11BlendState> added = blend_state(D3D11_BLEND_ONE);
+    const ComPtr<ID3D11DepthStencilState> written_depth = depth_state(true, true);
+    const ComPtr<ID3D11DepthStencilState> tested_depth = depth_state(true, false);
+    const ComPtr<ID3D11DepthStencilState> no_depth = depth_state(false, false);
+    ComPtr<ID3D11RasterizerState> rasterizer;
+    const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+    device->CreateRasterizerState(&rasterizer_desc, rasterizer.GetAddressOf());
+
+    // The display the frames are drawn for, the scene's depth with its read-only view, the tone mapper's output.
+    struct Display {
+      std::array<UINT, 2> size = {};
+      ComPtr<ID3D11DepthStencilView> depth;
+      ComPtr<ID3D11DepthStencilView> read_only;
+      Target output;
+    };
+    const auto make_display = [&](UINT width, UINT height) {
+      Display display = {.size = {width, height}, .output = MakeTarget(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+      D3D11_TEXTURE2D_DESC desc = depth_desc;
+      desc.Width = width;
+      desc.Height = height;
+      ComPtr<ID3D11Texture2D> texture;
+      device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
+      D3D11_DEPTH_STENCIL_VIEW_DESC view = dsv_desc;
+      device->CreateDepthStencilView(texture.Get(), &view, display.depth.GetAddressOf());
+      view.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+      device->CreateDepthStencilView(texture.Get(), &view, display.read_only.GetAddressOf());
+      return display;
+    };
+    const Display full_display = make_display(W, H);
+    const Display half_display = make_display(SMALL_W, SMALL_H);
+    const Display* display = &full_display;
+    const Target eight_bit = MakeTarget(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
+    ComPtr<ID3D11RenderTargetView> multisampled;
+    {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R11G11B10_FLOAT,
+                                         .SampleDesc = {.Count = 4}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+      ComPtr<ID3D11Texture2D> texture;
+      device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
+      device->CreateRenderTargetView(texture.Get(), nullptr, multisampled.GetAddressOf());
+    }
+    CHECK("W0", vertex && pixel && quad_buffer && indices && over && added && tested_depth && rasterizer && full_display.read_only && half_display.read_only
+                    && eight_bit.rtv && multisampled);
+
+    // The context's state with the output merger's, the rasterizer's and the draw's own.
+    const auto draw_state = [&] {
+      std::vector<uint64_t> state = State();
+      const auto note = [&state](IUnknown* object) {
+        state.push_back(reinterpret_cast<uint64_t>(object));
+        if (object != nullptr) object->Release();
+      };
+      ComPtr<ID3D11BlendState> blend;
+      std::array<float, 4> factor = {};
+      UINT mask = 0;
+      context->OMGetBlendState(blend.GetAddressOf(), factor.data(), &mask);
+      note(blend.Detach());
+      ComPtr<ID3D11DepthStencilState> tested;
+      UINT reference = 0;
+      context->OMGetDepthStencilState(tested.GetAddressOf(), &reference);
+      note(tested.Detach());
+      ComPtr<ID3D11RasterizerState> raster;
+      context->RSGetState(raster.GetAddressOf());
+      note(raster.Detach());
+      ComPtr<ID3D11VertexShader> bound_vertex;
+      context->VSGetShader(bound_vertex.GetAddressOf(), nullptr, nullptr);
+      note(bound_vertex.Detach());
+      ComPtr<ID3D11PixelShader> bound_pixel;
+      context->PSGetShader(bound_pixel.GetAddressOf(), nullptr, nullptr);
+      note(bound_pixel.Detach());
+      std::array<ID3D11Buffer*, 2> constants = {};
+      context->VSGetConstantBuffers(0, 2, constants.data());
+      for (auto* buffer : constants) note(buffer);
+      const D3D11_VIEWPORT viewport = BoundViewport();
+      for (const float value : {viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height, factor[0]}) state.push_back(std::bit_cast<uint32_t>(value));
+      state.push_back(mask);
+      state.push_back(reference);
+      return state;
+    };
+
+    enum class Hook : uint8_t { NONE, FOG, AGAIN, PARTICLES };
+    bool hooks_quiet = true;  // no hook asked for a callback since it was set
+    const auto draw = [&](Hook hook, const Quad& quad, ID3D11RenderTargetView* target, ID3D11DepthStencilView* depth_view,
+                          ID3D11BlendState* blend, ID3D11DepthStencilState* tested, bool indexed = false) {
+      context->UpdateSubresource(quad_buffer.Get(), 0, nullptr, &quad, 0, 0);
+      context->IASetInputLayout(nullptr);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+      context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+      context->VSSetShader(vertex.Get(), nullptr, 0);
+      context->PSSetShader(pixel.Get(), nullptr, 0);
+      context->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
+      context->VSSetConstantBuffers(1, 1, quad_buffer.GetAddressOf());
+      context->PSSetConstantBuffers(1, 1, quad_buffer.GetAddressOf());
+      context->OMSetRenderTargets(1, &target, depth_view);
+      context->OMSetBlendState(blend, nullptr, 0xFFFFFFFF);
+      context->OMSetDepthStencilState(tested, 0);
+      context->RSSetState(rasterizer.Get());
+      const std::vector<uint64_t> before = draw_state();
+      // As command_action runs a hook: it, the draw, its callbacks after it.
+      const auto run = [&](auto command, const auto& callback, const auto& draw_it) {
+        const auto result = callback(command);
+        draw_it();
+        if (result.post_callback != nullptr || result.finalize_callback != nullptr) hooks_quiet = false;
+        if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
+        if (result.finalize_callback != nullptr) result.finalize_callback(command, result.post_data);
+      };
+      const auto run_kind = [&](const auto& callback) {
+        if (indexed) {
+          run(IndexedContext{.cmd_list = &commands, .arguments = {.index_count = 4, .instance_count = 1}}, callback, [&] { context->DrawIndexed(4, 0, 0); });
+        } else {
+          run(DrawContext{.cmd_list = &commands, .arguments = {.vertex_count = 4, .instance_count = 1}}, callback, [&] { context->Draw(4, 0); });
+        }
+      };
+      switch (hook) {
+        case Hook::NONE:      context->Draw(4, 0); break;
+        case Hook::FOG:       run_kind(aa::internal::OnFogDrawn); break;
+        case Hook::AGAIN:     run_kind(aa::internal::OnDrawnBeforeTransparency); break;
+        case Hook::PARTICLES: run_kind(layer::internal::OnParticleDraw); break;
+      }
+      CHECK("W8", draw_state() == before);
+    };
+
+    // One frame of a battle, in the order of the 469 traces; what is drawn of it.
+    enum class Fog : uint8_t { SCENE, NONE, OTHER, MULTISAMPLED };
+    struct Layers {
+      Fog fog = Fog::SCENE;
+      bool sky = true;           // the overlay, the clouds and the sun
+      bool see_through = true;   // the border, the arcs and the particles
+      bool other_targets = false;
+      bool late = false;
+      uint32_t seed = 0;
+    };
+    constexpr std::array<std::array<float, 4>, 3> SEE_THROUGH = {{{0.1f, 0.55f, 0.9f, 0.6f}, {0.2f, 0.2f, 0.3f, 0.8f}, {0.4f, 0.3f, 0.8f, 0.7f}}};
+    const auto draw_battle = [&](const aa::Settings& settings, const Target& lit, const Layers& layers) {
+      const D3D11_VIEWPORT whole = {.Width = float(display->size[0]), .Height = float(display->size[1]), .MaxDepth = 1.f};
+      present(settings);
+      layer::Update(&swapchain);
+      sun_draw();
+      if (settings.ray_reconstruction) runtime.objects.guides_frame = runtime.frame;  // its guides, of no matter here
+      game_viewport(whole);
+      context->ClearDepthStencilView(display->depth.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+      ID3D11RenderTargetView* const target = lit.rtv.Get();
+      ID3D11DepthStencilView* const read_only = display->read_only.Get();
+      const uint32_t seed = layers.seed * 16;
+      draw(Hook::NONE, {.colour = {3.f, 5.f, 9.f, 1.f}, .depth = 1.f, .seed = seed}, target, display->depth.Get(), nullptr, written_depth.Get());
+      draw(Hook::NONE, {.rect = {0.f, 0.5f, 1.f, 1.f}, .colour = {0.9f, 0.6f, 0.2f, 1.f}, .depth = 0.5f, .seed = seed + 1}, target,
+           display->depth.Get(), nullptr, written_depth.Get());
+      if (layers.other_targets) {
+        // B7F72E2D: the frame's first particle draw, into an 8-bit picture.
+        draw(Hook::PARTICLES, {.colour = {1.f, 1.f, 1.f, 0.5f}, .seed = seed + 2}, eight_bit.rtv.Get(), nullptr, over.Get(), no_depth.Get());
+      }
+      const Quad fog = {.colour = {0.8f, 0.9f, 1.f, 0.35f}, .seed = seed + 3};
+      switch (layers.fog) {
+        case Fog::SCENE:        draw(Hook::FOG, fog, target, nullptr, over.Get(), no_depth.Get()); break;
+        case Fog::NONE:         break;
+        case Fog::OTHER:        draw(Hook::FOG, fog, other.rtv.Get(), nullptr, over.Get(), no_depth.Get()); break;
+        case Fog::MULTISAMPLED: draw(Hook::FOG, fog, multisampled.Get(), nullptr, over.Get(), no_depth.Get()); break;
+      }
+      const Quad cloud = {.rect = {0.f, 0.f, 1.f, 0.7f}, .colour = {4.f, 4.f, 4.f, 0.4f}, .depth = 1.f, .seed = seed + 4};
+      if (layers.other_targets) {
+        // A unit's portrait with a fog of its own, and drawn-again shaders into other targets.
+        const D3D11_VIEWPORT small_view = {.Width = 512.f, .Height = 512.f, .MaxDepth = 1.f};
+        game_viewport(small_view);
+        draw(Hook::FOG, fog, portrait.rtv.Get(), nullptr, over.Get(), no_depth.Get());
+        draw(Hook::AGAIN, cloud, portrait.rtv.Get(), nullptr, over.Get(), no_depth.Get(), true);
+        draw(Hook::AGAIN, cloud, target, nullptr, over.Get(), no_depth.Get(), true);  // a corner of the scene alone: not the main view
+        game_viewport(whole);
+        draw(Hook::AGAIN, cloud, other.rtv.Get(), read_only, over.Get(), tested_depth.Get(), true);
+      }
+      if (layers.sky) {
+        draw(Hook::AGAIN, {.rect = {0.3f, 0.45f, 0.7f, 0.65f}, .colour = {0.3f, 0.2f, 0.1f, 0.8f}, .seed = seed + 5}, target, nullptr, over.Get(), no_depth.Get());
+      }
+      if (layers.see_through) {
+        draw(Hook::NONE, {.rect = SEE_THROUGH[0], .colour = {6.f, 0.5f, 0.2f, 0.6f}, .depth = 0.4f, .seed = seed + 6}, target, read_only, over.Get(), tested_depth.Get());
+        draw(Hook::NONE, {.rect = SEE_THROUGH[1], .colour = {2.f, 1.f, 0.1f, 0.5f}, .depth = 0.4f, .seed = seed + 7}, target, read_only, over.Get(), tested_depth.Get());
+      }
+      if (layers.sky) {
+        draw(Hook::AGAIN, cloud, target, read_only, over.Get(), tested_depth.Get(), true);
+        draw(Hook::AGAIN, {.rect = {0.2f, 0.1f, 0.9f, 0.6f}, .colour = {5.f, 4.f, 3.f, 0.3f}, .depth = 1.f, .seed = seed + 8}, target, read_only, over.Get(), tested_depth.Get(), true);
+        draw(Hook::AGAIN, {.rect = {0.6f, 0.2f, 0.7f, 0.55f}, .colour = {40.f, 30.f, 9.f, 1.f}, .depth = 1.f, .seed = seed + 9}, target, read_only, added.Get(), tested_depth.Get(), true);
+      }
+      if (layers.see_through) {
+        draw(Hook::PARTICLES, {.rect = SEE_THROUGH[2], .colour = {0.5f, 0.4f, 0.3f, 0.7f}, .depth = 0.3f, .seed = seed + 10}, target, read_only, over.Get(), tested_depth.Get());
+      }
+      if (layers.other_targets) {
+        // DAE0CBD9: a last draw against the scene's depth, into another target.
+        draw(Hook::NONE, cloud, other.rtv.Get(), read_only, over.Get(), tested_depth.Get());
+      }
+      // The first reader: the particles' layer goes in, then the upscaler runs.
+      context->OMSetRenderTargets(1, downsample.rtv.GetAddressOf(), nullptr);
+      DrawContext reader = {.cmd_list = &commands, .arguments = {.vertex_count = 4, .instance_count = 1}};
+      layer::internal::OnLayerReader(reader);
+      read(LUMA, lit.srv.Get(), downsample.rtv.Get());
+      if (layers.late) late_draw(lit);
+      const Draw tone = read(T00, lit.srv.Get(), display->output.rtv.Get());
+      aa::OnTonemapDrawn(&commands);
+      context->PSSetShaderResources(0, 2, std::array<ID3D11ShaderResourceView*, 2>{}.data());
+      return tone;
+    };
+
+    // The upscaler's colour, and the picture before (empty: the set has none).
+    const auto colour_plane = [&] { return Read(bridge.color.texture.Get(), 8); };
+    const auto before_plane = [&] {
+      const auto& texture = bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE].texture;
+      return texture ? Read(texture.Get(), 8) : std::vector<uint8_t>{};
+    };
+    // How many of the drawn corner's pixels differ in any bit, those in one of `left_out` (0-1) not counted.
+    const auto differing = [&](const std::vector<uint8_t>& first, const std::vector<uint8_t>& second, std::span<const std::array<float, 4>> left_out = {}) {
+      const size_t width = display->size[0];
+      if (first.size() != width * display->size[1] * 8 || second.size() != first.size()) return SIZE_MAX;
+      size_t count = 0;
+      for (UINT y = 0; y < runtime.render_height; ++y) {
+        for (UINT x = 0; x < runtime.render_width; ++x) {
+          const size_t at = ((y * width) + x) * 8;
+          if (std::memcmp(first.data() + at, second.data() + at, 8) == 0) continue;
+          const float u = (float(x) + 0.5f) / float(runtime.render_width);
+          const float v = (float(y) + 0.5f) / float(runtime.render_height);
+          count += std::ranges::none_of(left_out, [&](const auto& rect) { return u > rect[0] && u < rect[2] && v > rect[1] && v < rect[3]; }) ? 1 : 0;
+        }
+      }
+      return count;
+    };
+    // Every texel right of and below the drawn corner is `value`.
+    const auto outside_is = [&](ID3D11Texture2D* texture, float value) {
+      const DXGI_FORMAT format = [&] { D3D11_TEXTURE2D_DESC desc = {}; texture->GetDesc(&desc); return desc.Format; }();
+      const UINT bytes = (format == DXGI_FORMAT_R11G11B10_FLOAT ? 4 : 8);
+      const std::vector<uint8_t> texels = Read(texture, bytes);
+      const std::vector<uint8_t> expected(texels.end() - bytes, texels.end());  // the last texel is outside; its value below
+      if (bytes == 8) {
+        HALF last = 0;
+        std::memcpy(&last, expected.data(), 2);
+        if (XMConvertHalfToFloat(last) != value) return false;
+      }
+      for (UINT y = 0; y < display->size[1]; ++y) {
+        for (UINT x = (y < runtime.render_height ? runtime.render_width : 0); x < display->size[0]; ++x) {
+          if (std::memcmp(texels.data() + (((size_t{y} * display->size[0]) + x) * bytes), expected.data(), bytes) != 0) return false;
+        }
+      }
+      return true;
+    };
+    const auto written = [&] { return !evaluations.empty() && evaluations.back().before_written; };
+    const auto asked = [&] { return !evaluations.empty() && evaluations.back().before_asked; };
+
+    aa::Settings with_before = native;
+    with_before.ray_reconstruction = true;
+    with_before.color_before_transparency = true;
+    aa::Settings two_thirds = with_before;
+    two_thirds.render_scale = 0.667f;
+    two_thirds.dlss_mode = bridge_ns::RENDER_SIZES_QUALITY;
+    aa::Settings performance = with_before;
+    performance.render_scale = 0.5f;
+    performance.dlss_mode = bridge_ns::RENDER_SIZES_PERFORMANCE;
+    const auto settle = [&](const aa::Settings& settings, const Target& lit, const Layers& layers = {}) {
+      cold();
+      for (uint32_t index = 0; index < 6; ++index) draw_battle(settings, lit, layers);
+    };
+    layer::half_resolution_row = 0.f;
+
+    // W2, W3, W7 at the three scales, W4, both of the scene's formats; F as Default.
+    for (const auto& [name, settings, lit] : {std::tuple{"100 %", with_before, &scene}, std::tuple{"67 %", two_thirds, &scene},
+                                              std::tuple{"50 %", performance, &scene}, std::tuple{"50 %, RGBA16F, preset F", performance, &wide_scene}}) {
+      aa::Settings used = settings;
+      used.ray_reconstruction_preset = (lit == &wide_scene) ? 6u : 0u;
+      settle(used, *lit);
+      const bool scaled = runtime.render_width != W;
+      const auto& copy = runtime.objects.color_before;
+      constexpr std::array<float, 4> COPY_MARK = {3.5f, 3.5f, 3.5f, 3.5f};
+      constexpr std::array<float, 4> PLANE_MARK = {-7.f, -7.f, -7.f, -7.f};
+      CHECK("W7", scaled == (used.render_scale != 1.f) && copy.rtv);
+      if (copy.rtv) context->ClearRenderTargetView(copy.rtv.Get(), COPY_MARK.data());
+      const auto& plane = bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE];
+      CHECK("W2", plane.uav);
+      if (plane.uav) context->ClearUnorderedAccessViewFloat(plane.uav.Get(), PLANE_MARK.data());
+      draw_battle(used, *lit, {.seed = 7});
+      const std::vector<uint8_t> colour = colour_plane();
+      const std::vector<uint8_t> before = before_plane();
+      const size_t rest = differing(colour, before, SEE_THROUGH);
+      const size_t inside = differing(colour, before);
+      CHECK("W2", asked() && written() && rest == 0);
+      if (scaled && copy.texture && plane.texture) {
+        CHECK("W7", outside_is(copy.texture.Get(), 3.5f));
+        CHECK("W7", outside_is(plane.texture.Get(), -7.f));
+      }
+      draw_battle(used, *lit, {.see_through = false, .seed = 7});
+      const std::vector<uint8_t> without = colour_plane();
+      const size_t under = differing(before, without);
+      CHECK("W3", under == 0 && inside != 0 && inside != SIZE_MAX);
+      const size_t empty_1 = differing(without, before_plane());
+      CHECK("W4", written() && empty_1 == 0);
+      draw_battle(used, *lit, {.sky = false, .see_through = false, .seed = 8});
+      const std::vector<uint8_t> next = colour_plane();
+      const size_t empty_2 = differing(next, before_plane());
+      CHECK("W4", written() && empty_2 == 0 && differing(next, without) > size_t{runtime.render_width} * runtime.render_height / 2);
+      std::printf("  W2-W4, W7 %s, %u x %u: beside the see-through layers %zu pixels differ, under them %zu of %zu, nothing see-through %zu and %zu\n",
+                  name, runtime.render_width, runtime.render_height, rest, under, inside, empty_1, empty_2);
+    }
+
+    // W9: draws into other targets.
+    {
+      settle(performance, scene, {.other_targets = true});
+      draw_battle(performance, scene, {.other_targets = true, .seed = 3});
+      const std::vector<uint8_t> before = before_plane();
+      // The corner's cloud is in the colour and not in the copy: it was no draw of the whole view.
+      const std::array<std::array<float, 4>, 4> left_out = {SEE_THROUGH[0], SEE_THROUGH[1], SEE_THROUGH[2],
+                                                            {0.f, 0.f, 512.f / float(runtime.render_width), 512.f / float(runtime.render_height)}};
+      const size_t rest = differing(colour_plane(), before, left_out);
+      draw_battle(performance, scene, {.seed = 3});
+      const size_t same = differing(before, before_plane());
+      CHECK("W9", rest == 0 && same == 0);
+      std::printf("  W9: %zu pixels differ beside the see-through layers, %zu from the frame without the other targets\n", rest, same);
+    }
+
+    // W5: no fog over this scene.
+    for (const Fog fog : {Fog::NONE, Fog::OTHER, Fog::MULTISAMPLED}) {
+      settle(performance, scene);
+      CHECK("W5", written());
+      const size_t logged = log_lines.size();
+      for (uint32_t index = 0; index < 3; ++index) {
+        draw_battle(performance, scene, {.fog = fog, .seed = index});
+        CHECK("W5", asked() && !written());
+      }
+      CHECK("W5", logged_since(logged, "no picture before particles") == 1);
+      draw_battle(performance, scene, {});
+      CHECK("W5", written());
+    }
+
+    // W6: the particles in a layer of their own.
+    {
+      std::vector<uint8_t> full;
+      std::vector<uint8_t> full_colour;
+      for (const auto& [resolution, edges] : {std::pair{0.f, 0.f}, std::pair{1.f, 0.f}, std::pair{1.f, 1.f}, std::pair{2.f, 0.f}, std::pair{2.f, 1.f}}) {
+        layer::half_resolution_row = resolution;
+        layer::edges_row = edges;
+        settle(performance, scene);
+        draw_battle(performance, scene, {.seed = 5});
+        CHECK("W6", (layer::internal::runtime.closed_frame == layer::internal::runtime.frame) == (resolution != 0.f) && written());
+        const std::vector<uint8_t> before = before_plane();
+        const std::vector<uint8_t> colour = colour_plane();
+        if (resolution == 0.f) {
+          full = before;
+          full_colour = colour;
+          continue;
+        }
+        const size_t same = differing(before, full);
+        const size_t particles = differing(colour, full_colour);
+        // This camera makes every pixel an edge: there the particles are drawn again at full size, the colour is Full's.
+        CHECK("W6", same == 0 && (particles != 0) == (edges == 0.f));
+        std::printf("  W6: Particle Resolution %.0f, edges %.0f: %zu pixels of the picture before differ from Full's, %zu of the colour\n", resolution, edges, same, particles);
+      }
+      layer::half_resolution_row = 0.f;
+    }
+
+    // W1, W8, W10: where it is not asked for: nothing of it is made or sent, and the other inputs are what they are with it.
+    {
+      const auto inputs = [&] {
+        return std::array{colour_plane(), Read(bridge.depth.texture.Get(), 4), Read(bridge.motion.texture.Get(), 4), Read(scene.texture.Get(), 4)};
+      };
+      settle(performance, scene);
+      draw_battle(performance, scene, {.seed = 9});
+      const auto with = inputs();
+      aa::Settings row_off = performance;
+      row_off.color_before_transparency = false;
+      aa::Settings reconstruction_off = performance;
+      reconstruction_off.ray_reconstruction = false;
+      aa::Settings preset_d = performance;
+      preset_d.ray_reconstruction_preset = 4;
+      aa::Settings after_linear = performance;
+      after_linear.before_tone_map = false;
+      after_linear.tone_mapped_root = false;
+      aa::Settings after_root = after_linear;
+      after_root.tone_mapped_root = true;
+      for (const auto& [bar, name, settings] : {std::tuple{"W1", "row off", row_off}, std::tuple{"W1", "Ray Reconstruction off", reconstruction_off},
+                                                std::tuple{"W10", "preset D", preset_d}, std::tuple{"W10", "After, Linear", after_linear},
+                                                std::tuple{"W10", "After, Square Root", after_root}}) {
+        settle(settings, scene);
+        hooks_quiet = true;
+        draw_battle(settings, scene, {.seed = 9});
+        CHECK(bar, !evaluations.empty() && !asked() && !written() && hooks_quiet);
+        CHECK(bar, !bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE].texture && !runtime.objects.color_before.texture);
+        const auto now = inputs();
+        CHECK("W8", now[3] == with[3]);  // the game's own picture
+        if (settings.before_tone_map) CHECK(bar, now == with);
+        if (written()) CHECK("W2", differing(now[0], before_plane(), SEE_THROUGH) == 0);  // sent anyway: a copy of the light is not this input's
+        std::printf("  %s %s: asked %d, written %d, no hook %d\n", bar, name, asked(), written(), hooks_quiet);
+      }
+    }
+
+    // W12: Ray Reconstruction refused by the helper: no copy for nothing, and the set stays the one it is.
+    {
+      settle(performance, scene);
+      CHECK("W12", written());
+      const ComPtr<ID3D11Texture2D> set = bridge.color.texture;
+      refuses = true;
+      draw_battle(performance, scene, {});
+      for (uint32_t index = 0; index < 4; ++index) {
+        const size_t evaluated = evaluations.size();
+        hooks_quiet = true;
+        draw_battle(performance, scene, {.seed = index});
+        CHECK("W12", evaluations.size() == evaluated + 1 && asked() && !written() && hooks_quiet && !runtime.objects.color_before.texture
+                         && bridge.color.texture == set);
+      }
+      refuses = false;
+      for (uint32_t index = 0; index < 2; ++index) draw_battle(performance, scene, {});
+      CHECK("W12", written() && bridge.color.texture == set);
+    }
+
+    // W13: another display size, back, and another device.
+    {
+      const Target small_scene = MakeTarget(SMALL_W, SMALL_H, DXGI_FORMAT_R11G11B10_FLOAT);
+      const auto exact = [&](const Target& lit) {
+        settle(performance, lit);
+        draw_battle(performance, lit, {.seed = 2});
+        const size_t rest = differing(colour_plane(), before_plane(), SEE_THROUGH);
+        std::printf("  W13: %u x %u for %u x %u: %zu pixels differ\n", runtime.render_width, runtime.render_height, display->size[0], display->size[1], rest);
+        return written() && rest == 0;
+      };
+      ComPtr<ID3D11DepthStencilView> kept = dsv;
+      display = &half_display;
+      mock_device.back_buffer.texture.width = SMALL_W;
+      mock_device.back_buffer.texture.height = SMALL_H;
+      dsv = half_display.depth;
+      CHECK("W13", exact(small_scene) && runtime.render_width == 1280);
+      display = &full_display;
+      mock_device.back_buffer.texture.width = W;
+      mock_device.back_buffer.texture.height = H;
+      dsv = kept;
+      CHECK("W13", exact(scene) && runtime.render_width == 1920);
+      ComPtr<ID3D11Device> second;
+      D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, nullptr);
+      CHECK("W13", second && aa::internal::PrepareDevice(second.Get()) && !runtime.objects.color_before.texture);
+      CHECK("W13", exact(scene));
+    }
+
+    // W11: the engine's 3D UI layer after the first reader: from the next frame on none is sent (last: this device keeps it).
+    {
+      settle(performance, scene);
+      CHECK("W11", written());
+      const size_t logged = log_lines.size();
+      draw_battle(performance, scene, {.late = true});
+      CHECK("W11", written());
+      for (uint32_t index = 0; index < 3; ++index) {
+        hooks_quiet = true;
+        const size_t evaluated = evaluations.size();
+        draw_battle(performance, scene, {.late = true, .seed = index});
+        CHECK("W11", evaluations.size() == evaluated + 1 && !asked() && !written() && hooks_quiet && !runtime.objects.color_before.texture);
+      }
+      CHECK("W11", logged_since(logged, "would lack that draw") == 1);
+    }
+
+    // As the bars below find it.
+    context->ClearState();
+    runtime.objects = {};
+    layer::internal::runtime.objects = {};
+    game_viewport(FULL);
+    Clear(scene, SCENE);
+    Clear(other, SCENE);
+    cold();
+    if (before_alone) return finish();
+  }
+
   // B15.
   for (int index = 0; index < 6; ++index) frame(half, scene);
   CHECK("B15", evaluations.size() >= 3 && features() == 1 && size_requests == 1);
   CHECK("B15", !evaluations.empty() && evaluations[0].width == 1920 && evaluations[0].height == 1080);
   std::printf("  B15: %zu evaluations in 6 frames from a cold start, %zu feature(s), %u size request(s)\n", evaluations.size(), features(), size_requests);
+
+  // B15c.
+  aa::Settings reconstructed = half;
+  reconstructed.ray_reconstruction = true;
+  {
+    cold();
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+    CHECK("B15c", size_requests == 1 && shared.render_sizes_known == (1u << bridge_ns::RENDER_SIZES_DLSS));
+    for (int index = 0; index < 6; ++index) frame(reconstructed, scene);
+    CHECK("B15c", size_requests == 2 && shared.render_sizes_known == 3u);
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+    CHECK("B15c", size_requests == 2 && runtime.upscaled_frame == runtime.frame);
+    CHECK("B15c", std::ranges::all_of(evaluations, [](const Evaluation& evaluation) { return evaluation.width == 1920 && evaluation.height == 1080; }));
+  }
+
+  // B15d: a Balanced of 2226 x 1252, which the picked share does not give.
+  {
+    aa::Settings balanced = reconstructed;
+    balanced.render_scale = 0.58f;
+    balanced.dlss_mode = bridge_ns::RENDER_SIZES_BALANCED;
+    cold();
+    sizes_given = false;
+    for (int index = 0; index < 130; ++index) frame(balanced, scene);
+    CHECK("B15d", size_requests == 120);
+    sizes_given = true;
+    for (int index = 0; index < 6; ++index) {
+      bridge_ns::bridge.rr_refused = true;  // the helper's word; an evaluation without the G-buffer's guides (here) takes it back
+      frame(balanced, scene);
+    }
+    CHECK("B15d", size_requests == 121 && evaluations.back().width == 2226 && evaluations.back().height == 1252);
+    cold();
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+  }
 
   // B1, B1d.
   {
@@ -1608,7 +2209,9 @@ int main() {
             CHECK("B18", ours.Mean() <= game.Mean() + 1e-5 && ours.worst <= game.worst + 1e-3);
             if (path.metres == 0.f && path.radians == 0.f) {
               CHECK("B18", still);
-            } else if (metres == 1000.f && surface == 0) {
+            } else if (metres == 1000.f && surface == 0 && (path.radians != 0.f || near_far[0] < 1.f)) {
+              // Not straight on with Attila's near plane: the game's matrices sit on the bar there, 0 to 2.3 % by the jitter's phase, at
+              // or under it in 18 of its 32. Straight on has its control with the closer plane (58 % and more).
               CHECK("B18 CONTROL", game.Share() > 0.001);
             }
           }
@@ -1663,14 +2266,46 @@ int main() {
     reflex::state.device.Reset();
   }
 
-  stop.store(true);
-  helper.join();
-  for (const std::string& line : log_lines) {
-    if ((line.find("DLAA:") != std::string::npos) || (line.find("failed") != std::string::npos)) std::printf("  log: %s\n", line.c_str());
+  // B15e (R-2647, reviewer b): what the menus tell the helper is what the settings' set opens; B15f: no object motion before a set.
+  {
+    cold();
+    const uint32_t vendor = bridge_ns::gpu_vendor.exchange(0x10DE);
+    aa::Settings told = half;
+    told.warm_ahead = true;
+    told.object_motion = true;
+    present(told);
+    CHECK("B15f", !twattila::object_motion::Active());
+    told.object_motion = false;
+    struct Case { const char* name; uint32_t wanted; void (*change)(aa::Settings*); };
+    constexpr uint32_t D = bridge_ns::WARM_DLSS, R = bridge_ns::WARM_RECONSTRUCTION, T = bridge_ns::WARM_RAY_TRACING, G = bridge_ns::WARM_FRAME_GENERATION;
+    const Case cases[] = {
+        {"DLSS", D, [](aa::Settings*) {}},
+        {"DLAA", D, [](aa::Settings* s) { s->render_scale = 1.f; s->dlss_mode = bridge_ns::RENDER_SIZES_DLAA; }},
+        {"Ray Reconstruction", R, [](aa::Settings* s) { s->ray_reconstruction = true; }},
+        {"DLSS beside path tracing", D | R | T, [](aa::Settings* s) { s->ray_tracing = true; s->ray_traced_guides = true; }},
+        {"DLSS, the guides at the trace point", D | R | T, [](aa::Settings* s) { s->ray_tracing = true; s->trace_guides = true; }},
+        {"Ray Reconstruction with the rays", R | T, [](aa::Settings* s) { s->ray_reconstruction = true; s->ray_tracing = true; }},
+        {"FSR", 0u, [](aa::Settings* s) { s->method = aa::Method::FSR; }},
+        {"XeSS with the rays", T, [](aa::Settings* s) { s->method = aa::Method::XESS; s->ray_tracing = true; s->trace_guides = true; }},
+        {"DLSS and frame generation, Auto", D | G, [](aa::Settings* s) { s->frame_generation = 2; s->frame_backend = bridge_ns::FG_BACKEND_AUTO; }},
+        {"FSR and FSR's frame generation", 0u, [](aa::Settings* s) { s->method = aa::Method::FSR; s->frame_generation = 2; s->frame_backend = bridge_ns::FG_BACKEND_FSR; }},
+        {"TAA with the rays", 0u, [](aa::Settings* s) { s->method = aa::Method::TAA; s->ray_tracing = true; }},
+        {"Off", 0u, [](aa::Settings* s) { s->method = aa::Method::OFF; }},
+    };
+    for (const Case& one : cases) {
+      aa::Settings settings = told;
+      one.change(&settings);
+      present(settings);
+      const uint32_t serial = shared.warm_serial;
+      present(settings);
+      if (shared.warm_features != one.wanted) std::printf("  B15e %s: told %u, wanted %u\n", one.name, shared.warm_features, one.wanted);
+      CHECK("B15e", shared.warm_features == one.wanted && shared.warm_serial == serial);
+      CHECK("B15e", one.wanted == 0 || (shared.warm_output_width == W && shared.warm_output_height == H));
+    }
+    present(half);
+    bridge_ns::gpu_vendor.store(vendor);
+    cold();
   }
-  std::printf(failures == 0 ? "BEFORE TONE MAPPING: ALL PASSED\n" : "BEFORE TONE MAPPING: %d FAILED\n", failures);
-  std::fflush(stdout);
-  // The bridge's session is this process's own: nothing of it to end.
-  TerminateProcess(GetCurrentProcess(), static_cast<UINT>(failures));
-  return failures;
+
+  return finish();
 }

@@ -1,6 +1,6 @@
 // The trace motion bit (dlaa_bridge::RT_SCENE_TRACE_MOTION; the motion design's 3.10, R-1022, R-1814): the real
 // anti_aliasing Update / OnSunDraw / WriteTraceMotion and dlaa_bridge TraceScene / TraceBounce / TraceReflections / TraceDi
-// over a mock command list and a fake helper thread, at 3840 x 2160, on WARP (run.ps1 -Warp) or the GPU.
+// over a mock command list and a fake helper thread, at 3840 x 2160, on the GPU.
 // 60 frames, each with its own camera (a whole number of pixels in x and y from the last one's, never the same twice in a
 // row), so a motion of another frame is told from this frame's by its value. SEQUENCE has their kinds:
 //   P a frame with DLSS: the sun light draws (depth and camera), then its trace requests, then the upscaler runs

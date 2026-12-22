@@ -8,10 +8,10 @@
 #   -Replay: the replay's arguments, e.g. -Replay '<W3m>\tw_map_trace.txt','--waits','<join_W3m.txt>',
 #     '--frames','1-11','--runs','2','--gpu-ms','37.6'. -SkipTests: the replay only.
 # The run holds a shared ticket of tools/tw's GPU lock (-Replay, timed: the whole lock; -Lock: another lock file; '' =
-# the default gpu_job.lock ticket). -Warp (or RENODX_TW_TEST_WARP=1, or '--warp' in -Replay): on WARP (CPU), no lock.
+# the default gpu_job.lock ticket).
 # -NoLock: the caller already holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [string]$RingAdapter = '',
-  [string[]]$Replay = @(), [switch]$SkipTests, [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+  [string[]]$Replay = @(), [switch]$SkipTests, [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_map_replay'
@@ -41,11 +41,7 @@ if (-not $SkipTests) {
 $kind = if ($Replay.Count -gt 0) { 'exclusive' } else { 'shared' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1' -or $Replay -contains '--warp'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -65,5 +61,4 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

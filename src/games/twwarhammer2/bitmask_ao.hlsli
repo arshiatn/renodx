@@ -13,8 +13,8 @@
 // screen comes from where its plane crosses the pixel's depth, so the view space's handedness does not matter. Depth Levels
 // (twattila/depth_levels.hlsli, when the addon binds them for the pass): samples far from the pixel read the depth at a
 // lower resolution, so they stay in the texture cache.
-// The includer defines (after its shared.h, with SI.ssao_thickness, SI.ssao_quality, SI.ssao_directions,
-// SI.ssao_auto_thickness and SI.ssao_exact_depth):
+// The includer defines (after its shared.h, with SI.ssao_thickness, SI.units_per_metre, SI.ssao_quality,
+// SI.ssao_directions, SI.ssao_auto_thickness and SI.ssao_exact_depth):
 //   float AoDepth(float2 uv)                       the depth there (any kind AoViewPosition takes)
 //   float3 AoViewPosition(float2 uv, float depth)  the view-space position
 #ifndef AO_NOISE_FRAME
@@ -53,7 +53,7 @@ float3 AoSamplePosition(float2 uv, float2 depth_texel, DepthLevels levels, uint 
 }
 
 // The visibility (1 = open) at `uv`. `region_texel`: one AO pixel in uv; `depth_texel`: one depth pixel in uv;
-// `radius`: in view units (metres).
+// `radius`: in the world's units (metres x SI.units_per_metre).
 float BitmaskVisibility(float2 pixel_uv, uint2 pixel, float2 region_texel, float2 depth_texel, float radius) {
   const float2 uv = (floor(pixel_uv / depth_texel) + 0.5f) * depth_texel;
   const float depth = AoDepth(uv);
@@ -83,8 +83,8 @@ float BitmaskVisibility(float2 pixel_uv, uint2 pixel, float2 region_texel, float
   if (dot(normal, view) < 0.f) normal = -normal;
 
   // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
-  // occlusion fading far away).
-  const float thickness = SI.ssao_thickness * (1.f + 0.02f * distance);
+  // occlusion fading far away), in the world's units (twattila/bitmask_ssao.hlsli's, its sources there).
+  const float thickness = SI.ssao_thickness * (SI.units_per_metre + 0.02f * distance);
   // Interleaved gradient noise: the slices' rotation and the steps' offsets per pixel (the game's blur smooths it),
   // moved each frame with Temporal Smoothing (the includer's AO_NOISE_FRAME, 0-63: Jimenez's 5.588238 pixels a frame).
   const float2 noise_pixel = float2(pixel) + 5.588238f * AO_NOISE_FRAME;

@@ -17,8 +17,10 @@
 // Fog Strength on the fog's last pass, every permutation the game ships (dx11_battlefog's upsample, low spec, campaign fog
 // and new fog in their shadow-quality and 4.1 versions, the legacy fog): the game's pixel shader as it creates it, its
 // outputs at its one `ret` scaled by the strength above one at cb8[0].x (0: every output bit as the game's; the addon binds it
-// for the draw). No WARP-free part: tools\tw\warp_tests\pharaoh\fog_v54 (strength mode) runs every hash here.
-namespace fog_strength {
+// for the draw). test/tw_pharaoh part 10 draws every hash here.
+// [OURS] No official form: the opacity x the strength up to 1, the in-scattering by what the opacity took, so thicker fog
+// keeps the fog's own colour (x the strength alone it went brighter than that where the fog hides everything already).
+namespace twpharaohdynasties::fog_strength {
 
 enum class Kind : uint8_t {
   TRANSMITTANCE_TARGET,  // o0.xyz the in-scattering, o1.xyz the transmittance (the scene x o1 + o0)
@@ -64,25 +66,15 @@ constexpr std::array<Shader, 24> SHADERS = {{
 constexpr uint32_t SLOT = 8;
 
 // `code` (a shader model 4 / 5 pixel shader with one `ret`, last, and no cb8) with its outputs o0 / o1 written into three
-// temporaries more and, at the `ret`, with a = cb8[0].x and s = 1 + a: the in-scattering x s, the transmittance T x s - a
-// (at least 0 when a > 0), an opacity x s up to 1 (or its own when above); each output its own value when a is 0 (a select,
-// bit for bit). Empty: not patched.
+// temporaries more and, at the `ret`, with a = cb8[0].x and s = 1 + a: the transmittance T x s - a (at least 0 when a > 0),
+// the in-scattering x s, at most x 1 / (1 - T) (what that transmittance's opacity took, per channel), an opacity x s up to 1
+// (or its own when above); each output its own value when a is 0 (a select, bit for bit). Empty: not patched.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, Kind kind) {
   namespace dxbc = twattila::dxbc;
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t OUTPUT = 2;
   constexpr uint32_t CONSTANT_BUFFER = 8;
-  constexpr uint32_t OP_LT = 49;
-  constexpr uint32_t OP_MAD = 50;
-  constexpr uint32_t OP_MIN = 51;
-  constexpr uint32_t OP_MAX = 52;
-  constexpr uint32_t OP_MOV = 54;
-  constexpr uint32_t OP_MOVC = 55;
-  constexpr uint32_t OP_MUL = 56;
   constexpr uint32_t OP_NE = 57;
-  constexpr uint32_t OP_RET = 62;
-  constexpr uint32_t OP_RETC = 63;
-  constexpr uint32_t OP_DCL_CONSTANT_BUFFER = 89;
   dxbc::Program program = dxbc::Read(code);
   auto& tokens = program.tokens;
   if (tokens.empty() || (tokens[0] >> 16) != 0) return {};
@@ -90,7 +82,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, Kind kind) {
   const size_t first = dxbc::internal::FirstInstruction(tokens, &temps_at);
   if (first == 0 || temps_at == 0) return {};
   for (size_t at = 2; at < first; at += dxbc::Length(tokens, at)) {
-    if ((tokens[at] & 0x7FF) == OP_DCL_CONSTANT_BUFFER && tokens[at + 2] == SLOT) return {};
+    if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_CONSTANT_BUFFER && tokens[at + 2] == SLOT) return {};
   }
   const uint32_t game = tokens[temps_at];  // its outputs' copies, s and the select, a work register
   const uint32_t o0 = game, o1 = game + 1, s = game + 2, work = game + 3;
@@ -99,8 +91,8 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, Kind kind) {
     const size_t length = dxbc::Length(tokens, at);
     if (length == 0) return {};
     const uint32_t opcode = tokens[at] & 0x7FF;
-    if (opcode == OP_RETC || (opcode == OP_RET && at + length != tokens.size())) return {};
-    if (opcode == OP_RET) ret_at = at;
+    if (opcode == dxbc::OP_RETC || (opcode == dxbc::OP_RET && at + length != tokens.size())) return {};
+    if (opcode == dxbc::OP_RET) ret_at = at;
     if (opcode != dxbc::OP_CUSTOMDATA) {
       for (size_t operand_at = dxbc::internal::FirstOperand(tokens, at); operand_at < at + length;) {
         dxbc::Operand operand;
@@ -147,38 +139,42 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, Kind kind) {
   // s.x = 1 + a, s.y = (a != 0), s.z = (a > 0).
   instruction(dxbc::OP_ADD, {to(TEMP, s, X), above_one(false), value(1.f)});
   instruction(OP_NE, {to(TEMP, s, Y), above_one(false), value(0.f)});
-  instruction(OP_LT, {to(TEMP, s, Z), value(0.f), above_one(false)});
+  instruction(dxbc::OP_LT, {to(TEMP, s, Z), value(0.f), above_one(false)});
   if (kind == Kind::OPACITY_ALPHA) {
-    instruction(OP_MOV, {to(OUTPUT, 0, XYZ), from(o0, XYZW)});
-    instruction(OP_MUL, {to(TEMP, work, W), from(o0, WWWW), from(s, XXXX)});
-    instruction(OP_MAX, {to(TEMP, o1, W), from(o0, WWWW), value(1.f)});
-    instruction(OP_MIN, {to(TEMP, work, W), from(work, WWWW), from(o1, WWWW)});
-    instruction(OP_MOVC, {to(OUTPUT, 0, W), from(s, YYYY), from(work, WWWW), from(o0, WWWW)});
+    instruction(dxbc::OP_MOV, {to(OUTPUT, 0, XYZ), from(o0, XYZW)});
+    instruction(dxbc::OP_MUL, {to(TEMP, work, W), from(o0, WWWW), from(s, XXXX)});
+    instruction(dxbc::OP_MAX, {to(TEMP, o1, W), from(o0, WWWW), value(1.f)});
+    instruction(dxbc::OP_MIN, {to(TEMP, work, W), from(work, WWWW), from(o1, WWWW)});
+    instruction(dxbc::OP_MOVC, {to(OUTPUT, 0, W), from(s, YYYY), from(work, WWWW), from(o0, WWWW)});
   } else {
-    instruction(OP_MUL, {to(TEMP, work, XYZ), from(o0, XYZW), from(s, XXXX)});
-    instruction(OP_MOVC, {to(OUTPUT, 0, XYZ), from(s, YYYY), from(work, XYZW), from(o0, XYZW)});
     const bool target = kind == Kind::TRANSMITTANCE_TARGET;
     const uint32_t transmittance = target ? o1 : o0;
     const uint32_t mask = target ? XYZ : W;
     const uint32_t read = target ? XYZW : WWWW;
     const uint32_t spare = target ? o0 : o1;  // o0's copy is read already; o1's is unused without a second target
-    instruction(OP_MAD, {to(TEMP, work, mask), from(transmittance, read), from(s, XXXX), above_one(true)});
-    instruction(OP_MAX, {to(TEMP, spare, mask), from(work, read), value(0.f)});
-    instruction(OP_MOVC, {to(TEMP, work, mask), from(s, ZZZZ), from(spare, read), from(work, read)});
-    instruction(OP_MOVC, {to(OUTPUT, target ? 1 : 0, mask), from(s, YYYY), from(work, read), from(transmittance, read)});
+    // min(s, 1 / (1 - T)): s where the opacity (1 - T) x s stays under 1.
+    instruction(dxbc::OP_MAD, {to(TEMP, work, mask), from(transmittance, read), value(-1.f), value(1.f)});
+    instruction(dxbc::OP_MAX, {to(TEMP, work, mask), from(work, read), value(1e-9f)});
+    instruction(dxbc::OP_DIV, {to(TEMP, work, mask), value(1.f), from(work, read)});
+    instruction(dxbc::OP_MIN, {to(TEMP, work, mask), from(work, read), from(s, XXXX)});
+    instruction(dxbc::OP_MUL, {to(TEMP, work, XYZ), from(o0, XYZW), from(work, read)});
+    instruction(dxbc::OP_MOVC, {to(OUTPUT, 0, XYZ), from(s, YYYY), from(work, XYZW), from(o0, XYZW)});
+    instruction(dxbc::OP_MAD, {to(TEMP, work, mask), from(transmittance, read), from(s, XXXX), above_one(true)});
+    instruction(dxbc::OP_MAX, {to(TEMP, spare, mask), from(work, read), value(0.f)});
+    instruction(dxbc::OP_MOVC, {to(TEMP, work, mask), from(s, ZZZZ), from(spare, read), from(work, read)});
+    instruction(dxbc::OP_MOVC, {to(OUTPUT, target ? 1 : 0, mask), from(s, YYYY), from(work, read), from(transmittance, read)});
     if (target) {
-      instruction(OP_MOV, {to(OUTPUT, 0, W), from(o0, WWWW)});
-      instruction(OP_MOV, {to(OUTPUT, 1, W), from(o1, WWWW)});
+      instruction(dxbc::OP_MOV, {to(OUTPUT, 0, W), from(o0, WWWW)});
+      instruction(dxbc::OP_MOV, {to(OUTPUT, 1, W), from(o1, WWWW)});
     }
   }
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(ret_at), added.begin(), added.end());
   tokens[temps_at] = game + 4;
-  // dcl_constantbuffer cb8[1], immediateIndexed, before dcl_temps.
-  const std::array<uint32_t, 4> declaration = {OP_DCL_CONSTANT_BUFFER | (4u << 24),
-                                               2u | (1u << 2) | (XYZW << 4) | (CONSTANT_BUFFER << 12) | (2u << 20), SLOT, 1};
-  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at - 1), declaration.begin(), declaration.end());
+  // Before dcl_temps.
+  constexpr auto DECLARATION = dxbc::ConstantBufferDeclaration(SLOT, 1);
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at - 1), DECLARATION.begin(), DECLARATION.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dxbc::Write(code, program);
 }
 
-}  // namespace fog_strength
+}  // namespace twpharaohdynasties::fog_strength

@@ -256,7 +256,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID, uint group_index : SV_GroupInde
     float3 exposed_scene_bt709 = graded_bt709;
     if (use_aces_tweaked) {
       float3 tonemapped_ap1 = dos2_vanillaplus::ACES(
-          graded_bt709 * dos2_aces_gray_exposure, diffuse_white_nits, peak_white_nits);
+          graded_bt709 * dos2_aces_gray_exposure, diffuse_white_nits, max(peak_white_nits, diffuse_white_nits));
       final_bt2020 = renodx::color::bt2020::from::AP1(tonemapped_ap1);
     } else {
       float3 psycho_output_bt709 = ApplyPsychoV30(graded_bt709);
@@ -376,7 +376,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID, uint group_index : SV_GroupInde
   r3.x = r3.y ? r3.x : 0;
   r1.z = r1.z * r1.w + r3.x;
   r1.w = cmp(r0.z < -r0.z);
-  r1.w = r1.w ? -3.141593 : 0;
+  r1.w = r1.w ? -3.14159274 : 0;
   r1.z = r1.z + r1.w;
   r1.w = min(r0.y, r0.z);
   r0.y = max(r0.y, r0.z);

@@ -122,7 +122,7 @@ inline constexpr Texts ATTILA_TEXTS = {
                     "settings. The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
+                      "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, every shadow from rays, the sun's and the torches' and fires', in place of\n"
                       "both. Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
@@ -163,10 +163,11 @@ struct Bindings {
   float* rays_skip_cascade_trees = nullptr;  // Under rays_replace_maps (if any): trees left out of the shadow maps; null: no such row
   float* rays_skip_cascades = nullptr;  // Under rays_replace_maps (if any; the rays' sun shadows): nothing drawn into the shadow maps; null: no such row
   float* rays_one_at_a_place = nullptr;  // A kept caster goes where another mesh is placed (dlaa_bridge.h RT_ONE_AT_A_PLACE); null: no such row
-  float* rays_cascade_unit_cut_outs = nullptr;  // Units from the shadow maps' draws cut out by their mask; null: no such row
+  float* rays_cascade_unit_cut_outs = nullptr;  // Units from the shadow maps' draws cut out by their mask; null: no such row; on by default: test its masks on the game's bytes before giving it
   float* rays_banner_light = nullptr;  // Every banner lets light through; null: no such row
   float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row
   float* rays_unseen_cut_outs = nullptr;  // Cut-out masks no trace has shown drawn (rt_core.hpp PixelMask::row); null: no such row
+  bool unseen_cut_outs_tested = false;  // true: on by default, not Experimental (a test ran its masks on the game's bytes)
   float* rays_untraced_casters = nullptr;  // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row
   bool untraced_casters_on = false;  // that row's default: the shadow maps the rays replace held these casters
   float* rays_start_past = nullptr;  // Rays start past what hides a pixel from the camera; null: no such row
@@ -198,6 +199,8 @@ struct Bindings {
   bool unified = false;
   // The helper gives water at a ray's hit its own mirror (dlaa_bridge.h RT_WATER_HITS): River Mirror in Rays' row.
   bool river_mirror = false;
+  // The host keeps placed meshes (rt_core.hpp Host::keep_placed) and says which move: Keep Buildings and Trees Out of View's row.
+  bool keep_seen_casters = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
@@ -606,6 +609,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                              ImGui::TextWrapped("%s", (bridge.failed               ? bridge.status.c_str()
                                                        : dlaa_bridge::Opening()    ? "Opening (first start after an update or a new driver): "
                                                                                      "DLAA and ray tracing come on when it is done."
+                                                       : (bridge.shared != nullptr && !anti_aliasing::internal::HelperAnswers())
+                                                           ? "Getting ready (a few seconds, up to a minute after a new driver): it comes on when that is done."
                                                        : bridge.shared != nullptr  ? bridge.shared->status
                                                                                    : "Upscaling off"));
                            }
@@ -891,10 +896,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "ScaleFixGiShadowBlur",
           .binding = b.scale_fix_gi_shadow,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "GI and Shadow Blur at Scale (Experimental)",
+          .default_value = 1.f,
+          .label = "GI and Shadow Blur at Scale",
           .section = section,
-          .tooltip = "Below 100%, with Effects at Output on: the game's GI grid and shadow blur read the right depth.",
+          .tooltip = "Below 100% render scale: the game's GI and shadow blur use the right depth.",
           .is_visible = more(&more_aa, upscaling),
       });
     }
@@ -1195,6 +1200,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_rays,
       });
     }
+    if (b.keep_seen_casters) {
+      page.Add(new Setting{
+          .key = "RayTracedKeepSeenCasters",
+          .binding = &b.rt->keep_seen_casters,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Keep Buildings and Trees Out of View (Experimental)",
+          .section = section,
+          .tooltip = "Buildings and trees behind the camera keep their shadows and reflections.\n"
+                     "Needs TAA or an upscaler. Off: they leave a few seconds after you look away.",
+          .is_visible = more(&more_shadows, ray_traced),
+      });
+    }
     if (b.rays_skip_cascade_trees != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedSkipCascadeTrees",
@@ -1248,8 +1266,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedCascadeUnitCutOuts",
           .binding = b.rays_cascade_unit_cut_outs,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Cut-outs on Units Out of View (Experimental)",
+          .default_value = 1.f,
+          .label = "Cut-outs on Units Out of View",
           .section = section,
           .tooltip = "With Shadow Casters Out of View: units behind the camera cast with the holes the game cuts in them\n"
                      "(capes, feathers, manes), not as solid shapes.",
@@ -1299,8 +1317,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedUnseenCutOuts",
           .binding = b.rays_unseen_cut_outs,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Cut-outs on More Models (Experimental)",
+          .default_value = (b.unseen_cut_outs_tested ? 1.f : 0.f),
+          .label = (b.unseen_cut_outs_tested ? "Cut-outs on More Models" : "Cut-outs on More Models (Experimental)"),
           .section = section,
           .tooltip = "Rays see more unit parts and props with the holes the game cuts in them.",
           .is_visible = more_rays,
@@ -1658,7 +1676,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionFog", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLobe", .section = section, .shown = rays, .only_some_games = true});
-      page.Take({.match = "RayTracedReflectionFaster", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSpecularOcclusion", .section = section, .shown = always, .label = b.texts->specular_occlusion_label});
       page.Take({.match = "RayTracedSkipGameReflections", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSharpReflections", .section = section, .shown = rays, .only_some_games = true});

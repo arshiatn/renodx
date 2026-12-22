@@ -71,14 +71,15 @@ void BitmaskCollect(uint2 coords, uint2 group, uint2 thread, uint thread_index, 
     [branch]
     if (all(ao_pixel >= 0) && all(ao_pixel < int2(ao_size))) {
       depth = AoDepth((pixel + 0.5f) * texel);
-      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, depth_texel, SI.ssao_radius);
+      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, depth_texel, SI.ssao_radius * SI.units_per_metre);
     }
     tile_ao[cell] = visibility;
     tile_depth[cell] = depth;
   }
   GroupMemoryBarrierWithGroupSync();
   if (any(coords >= ao_size)) return;
-  // The noise's 4 slice rotations spread over neighbours: averaged, as the game's collect averages its directions.
+  // The noise's 4 slice rotations spread over neighbours: averaged, as the game's collect averages its directions
+  // (its depth weights 1 / (1 + 1000 abs(dz)), 0xEE5C29AE) [OURS: the game's own filter keeps its AO's look; the bitmask's paper gives none].
   const uint center = (thread.y + 1u) * TILE_SIZE + thread.x + 1u;
   float sum = 0.f;
   float sum_weight = 0.f;

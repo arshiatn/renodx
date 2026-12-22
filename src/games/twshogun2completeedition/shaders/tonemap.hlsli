@@ -9,15 +9,15 @@
 // The game's constants (data.pack *.lighting TONE_MAPPING): slope 0.88, toe 0.5, shoulder 0.13-0.14, black clip 0,
 // white clip 0.04. With the toe's comma operator (kept) mid gray 0.18 -> 0.087 (UE4: 0.18).
 // SDR: stock. HDR (Extended): marat569's UE Filmic Extended (as in Expeditions: Rome / Tales of Arise) on the game's
-// curve, then the grading, then a per-channel shoulder to Peak. HDR (PsychoV31): PsychoV31 instead of the curve,
+// curve, then the grading, then a per-channel roll-off above Paper White to Peak. HDR (PsychoV31): PsychoV31 instead of the curve,
 // anchored on its mid gray (its own contrast); then the grading. Both HDR modes show the game's gamma setting as SDR
-// does (gamma 1 / g_gamma_output on a 2.2 display). All modes: Brightness at 10 (x 1, ATN: the
-// menu's 5-20 is an exposure the mod's Exposure and Paper White replace).
+// does (gamma 1 / g_gamma_output on a 2.2 display). HDR and SDR on an HDR display: Brightness at 10 (x 1, ATN: the
+// menu's 5-20 is an exposure the mod's Exposure and Paper White replace); SDR mode on an SDR display: the menu's.
 // Out: gamma 2.2 x Paper White / UI (the proxy decodes it and scales by UI).
 // Output SDR (displays without HDR): white = the display's (no Paper White / UI); HDR (Extended) keeps the game's
 // curve (no room above white to extend into), PsychoV31 maps to that white within BT.709; clipped as the game.
 #include "../shared.h"
-#include "../psycho_test31.hlsli"
+#include "../../twattila/psycho_test31.hlsli"
 #include "../../twattila/psycho35.hlsli"
 
 cbuffer camera_VS_PS : register(b0)
@@ -27,6 +27,7 @@ cbuffer camera_VS_PS : register(b0)
 
 cbuffer colorimetry_VS_PS : register(b1)
 {
+  float g_brightness : packoffset(c0);
   float g_inv_gamma_output : packoffset(c0.z);
 }
 
@@ -260,14 +261,15 @@ float3 ExtendedFilm(float3 untonemapped, float mid_gray, float mid_slope)
   return (untonemapped < 0.18f) ? vanilla : lerp(tail, vanilla, 0.375f);
 }
 
-// Per channel: unchanged up to the tone mapped mid gray, then a C-infinity shoulder to peak (UE Extended's
-// ApplyAnchoredCInfinityShoulder, compression 1.5).
-float3 DisplayMap(float3 colour, float anchor, float peak)
+// Per channel: unchanged up to Paper White, above it each channel rolls off to peak on its own, as SDR clips each channel
+// (Neutwo; rysesonofrome tonemap00's and Divinity: Original Sin's). UE Extended's shoulder from mid gray took up to 16 % off
+// Paper White on a 400-nit display.
+float3 DisplayMap(float3 colour, float peak)
 {
-  const float range = peak - anchor;
-  const float3 distance = max(colour - anchor, 0.f);
-  const float3 flat_weight = exp2(-range / (1.5f * distance));
-  return range * (distance / (distance * flat_weight + range)) + (colour - distance);
+  const float shoulder = max(peak, 1.0001f) - 1.f;
+  const float3 over = max(colour - 1.f, 0.f);
+  return min(colour, 1.f) + float3(renodx::tonemap::Neutwo(over.r, shoulder), renodx::tonemap::Neutwo(over.g, shoulder),
+                                   renodx::tonemap::Neutwo(over.b, shoulder));
 }
 
 // BT.709 back to the game's AP1 (white at 6000 K): AP1ToBT709's inverse.
@@ -320,7 +322,7 @@ float3 ApplyPsychoV31(float3 untonemapped_ap1, float peak, float mid_gray, float
   }
   [branch]
   if (failed) {
-    return DisplayMap(ExtendedFilm(untonemapped_ap1, mid_gray, mid_slope), mid_gray, peak);
+    return DisplayMap(ExtendedFilm(untonemapped_ap1, mid_gray, mid_slope), peak);
   }
   return BT709ToAP1(result);
 }
@@ -366,7 +368,9 @@ float4 HdrToScreen(float3 hdr_linear_colour, float3 bloom, float tone_mapper_bri
   [branch]
   if (!hdr) {
     float3 colour = AP1ToBT709(GradeAP1(FilmToneMap(untonemapped, g_tone_mapping_film_white_clip)));
-    colour = pow(saturate(colour), g_inv_gamma_output);
+    colour = saturate(colour);
+    if (SHOGUN_SDR_OUTPUT) colour = saturate(g_brightness * colour);
+    colour = pow(colour, g_inv_gamma_output);
     colour = renodx::color::gamma::DecodeSafe(colour) * SHOGUN_PAPER_WHITE;
     return float4(renodx::color::gamma::EncodeSafe(colour), 1.f);
   }
@@ -400,7 +404,7 @@ float4 HdrToScreen(float3 hdr_linear_colour, float3 bloom, float tone_mapper_bri
     if (SHOGUN_SDR_OUTPUT) {
       colour = GradeAP1(FilmToneMap(graded, white_clip));
     } else {
-      colour = DisplayMap(GradeAP1(ExtendedFilm(graded, mid_gray, mid_slope)), mid_gray, peak);
+      colour = DisplayMap(GradeAP1(ExtendedFilm(graded, mid_gray, mid_slope)), peak);
     }
     scene = graded;
     hue_shift = (SHOGUN_SDR_OUTPUT ? 0.f : SI.ext_highlight_hue_shift);
@@ -449,12 +453,14 @@ float4 HdrToScreen(float3 hdr_linear_colour, float3 bloom, float tone_mapper_bri
   if (HDR >= 3.f) {
     [branch]
     if (SI.v35_gamut_compression > 0.f) {
-      colour = renodx::tonemap::psychov::FitToTargetGamut(
-          colour, (SHOGUN_SDR_OUTPUT ? renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT709
-                                     : renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT2020));
+      colour = lerp(colour,
+                    renodx::tonemap::psychov::FitToTargetGamut(
+                        colour, (SHOGUN_SDR_OUTPUT ? renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT709
+                                                   : renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT2020)),
+                    SI.v35_gamut_compression);
     }
   } else if (HDR >= 2.f && SI.gamut_compression > 0.f) {
-    colour = renodx::tonemap::psychov::FitToTargetGamut(colour, TargetGamut());
+    colour = lerp(colour, renodx::tonemap::psychov::FitToTargetGamut(colour, TargetGamut()), SI.gamut_compression);
   }
   [branch]
   if (SHOGUN_SDR_OUTPUT) {

@@ -747,7 +747,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
             r18.w = r21.x ? r18.w : 0;
             r18.x = r18.x * r18.z + r18.w;
             r18.z = cmp(r14.z < -r14.z);
-            r18.z = r18.z ? -3.141593 : 0;
+            r18.z = r18.z ? -3.14159274 : 0;  // the game's l(0xc0490fdb): -pi to the bit, here and at the five below (the decompile printed -3.141593, one ulp off)
             r18.x = r18.x + r18.z;
             r18.z = min(r17.w, r14.z);
             r14.z = max(r17.w, r14.z);
@@ -793,7 +793,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
             r10.w = r12.w ? r10.w : 0;
             r8.z = r8.z * r9.w + r10.w;
             r9.w = cmp(r0.w < -r0.w);
-            r9.w = r9.w ? -3.141593 : 0;
+            r9.w = r9.w ? -3.14159274 : 0;
             r8.z = r9.w + r8.z;
             r9.w = min(r7.w, r0.w);
             r0.w = max(r7.w, r0.w);
@@ -1306,7 +1306,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
             r21.x = r21.y ? r21.x : 0;
             r18.z = r18.z * r18.w + r21.x;
             r18.w = cmp(r13.w < -r13.w);
-            r18.w = r18.w ? -3.141593 : 0;
+            r18.w = r18.w ? -3.14159274 : 0;
             r18.z = r18.z + r18.w;
             r18.w = min(r18.x, r13.w);
             r13.w = max(r18.x, r13.w);
@@ -1352,7 +1352,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
             r9.w = r10.w ? r9.w : 0;
             r7.w = r7.w * r8.w + r9.w;
             r8.w = cmp(r0.z < -r0.z);
-            r8.w = r8.w ? -3.141593 : 0;
+            r8.w = r8.w ? -3.14159274 : 0;
             r7.w = r8.w + r7.w;
             r8.w = min(r5.z, r0.z);
             r0.z = max(r5.z, r0.z);
@@ -1672,7 +1672,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
             r13.w = r14.w ? r13.w : 0;
             r11.w = r11.w * r12.w + r13.w;
             r12.w = cmp(r7.w < -r7.w);
-            r12.w = r12.w ? -3.141593 : 0;
+            r12.w = r12.w ? -3.14159274 : 0;
             r11.w = r12.w + r11.w;
             r12.w = min(r10.w, r7.w);
             r7.w = max(r10.w, r7.w);
@@ -1718,7 +1718,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
             r5.z = r6.x ? r5.z : 0;
             r4.y = r4.y * r5.x + r5.z;
             r5.x = cmp(r1.w < -r1.w);
-            r5.x = r5.x ? -3.141593 : 0;
+            r5.x = r5.x ? -3.14159274 : 0;
             r4.y = r5.x + r4.y;
             r5.x = min(r4.w, r1.w);
             r1.w = max(r4.w, r1.w);

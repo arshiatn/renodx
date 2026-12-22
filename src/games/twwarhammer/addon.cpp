@@ -55,6 +55,7 @@
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twwarhammer2/particle_smoothing.hpp"
+#include "../twwarhammer2/dead_units.hpp"
 #include "../twwarhammer2/shadow_cascades.hpp"
 #include "../twwarhammer2/sun_ambient.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -108,7 +109,7 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f;
 }
 
-float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in 96BCFCBB's place
+float auto_exposure_meter_fix = 1.f;  // Exposure Meter Fix: 1 autoexposure00_meter_fix in 96BCFCBB's place
 
 void ApplyHDRPreset(
     float exposure,
@@ -155,7 +156,9 @@ void ApplyHDRPreset(
       {"some_indicators", some_indicators},
       {"auto_exposure_highlight_protection", auto_exposure_highlight_protection},
       {"auto_exposure_highlight_headroom_stops", auto_exposure_highlight_headroom_stops},
-      {"auto_exposure_meter_fix", 0.f},
+      {"video_dithering", 1.f},
+      {"VfxParticleSmoothing", 0.f},
+      {"auto_exposure_meter_fix", 1.f},
       {"vfx_fire_brightness", vfx_fire_brightness},
       {"vfx_blood_splash_brightness", vfx_blood_splash_brightness},
       {"vfx_fog_brightness", vfx_fog_brightness},
@@ -231,7 +234,7 @@ void ApplySdrPreset() {
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -315,10 +318,11 @@ constexpr std::array<uint32_t, 18> ATLAS_SAMPLED_SUN_SHADERS = {
     0xD0F4F425, 0xB1AFBCF1, 0xCAD9815A, 0x27AF3D62, 0xA359A234, 0x7BC58986, 0x8A72EA4D, 0x0EADBE7E, 0x110884BF};
 constexpr UINT ATLAS_SLOT = 1;
 // Skip the Shadow Maps (Experimental, off; under the rays' sun shadows): rt_scene's Ray-Traced Shadows Only skips the
-// atlas's casters. Its other readers in ATN's traces (tools/tw/wh1/atlas_readers_wh1.txt: battle and campaign water,
-// forward-lit units and props, particles, all gather4_c through their comparison sampler) take the rays' shadow instead
-// (screen_space_shadows::PatchForwardShadows with declare_position: 0BF2DB7F / BCB9B1D6 / 7865CDC9 leave SV_Position's xy
-// undeclared; rt_scene::InstallShadowReaders).
+// atlas's casters. Its other readers that light the scene, the waters in each of their four shadow builds, take the rays' shadow
+// instead at their shadow's end (screen_space_shadows::PatchForwardShadows with end_site; rt_scene::InstallShadowReaders, the
+// main view alone). Left with the emptied map (lit): the forward-lit units and props (0BF2DB7F, BCB9B1D6, 7865CDC9: in every
+// trace the user interface's pictures, 133 to 253 pixels high) and the lit particles (122F218C, drawn at half size), whose
+// pixels are not the rays'.
 float rays_skip_cascades_row = 0.f;
 // Light Through All Banners (Experimental, off; Warhammer III's row): the units' banners are rigidtextureblend meshes
 // (DBCC30FD, and E7F0D71A with 2 bones: ATN's battles draw 20 a frame), the same shaders as other unit parts, so only with
@@ -331,29 +335,118 @@ float rays_banner_light_row = 0.f;
 constexpr std::array<twattila::water_effects::WaterShader, 1> WATER_SHADERS = {{
     {.hash = 0x44B4A2F0, .lighting_slot = 3, .world_input = 3, .refraction_slot = 4, .normal_slot = 3},
 }};
-// Cut-outs on More Models (Experimental, off): the pixel shaders that clip at their base map's alpha 0.5 at TEXCOORD1
-// (tools/tw/wh1/cut_out_census_wh1.txt, by their asm), cut out in the rays through their vertex shaders' captures with that UV
-// (rt_capture_unit*_cut_out, rt_capture_rigid_*_cut_out; part 13). Units: fx__weighted's G-buffer 1ACA3E8C / F4333A3C,
-// alpha overlay F0BB1D3C, forward 0BF2DB7F. Props (51EDFD6E: rigidstandard and rigidambientmapmesh; 875BB987: the
-// buildings' emissive alpha), each discard read (rt-scene.md row 52): G-buffer alpha_test 62D6B112 / AC040709 (t0), shroud
-// 290E3252 (t1), alpha_test_shroud_fizzle 187DE6F6 (t1; its second discard, oblique triangles against a noise, is a
-// dissolve: level C, left), alpha overlay E4BDB3C0 (t4; its second discard is the screen's clip rectangle), emissive alpha
-// 7C0A909C (t0). Their alpha is the diffuse map's x the instance's fade (TEXCOORD5.w / 1000, 1 when shown), or a vertex
+// The pixel shaders that clip at their base map's alpha 0.5 at TEXCOORD1 (tools/tw/wh1/cut_out_census_wh1.txt and the pack's
+// G-buffer shaders, by their asm), cut out in the rays through their vertex shaders' captures with that UV
+// (rt_capture_*_cut_out; test/tw_warhammer_shaders parts 13 and 38), always, as Attila's and Warhammer II's. Units (20A9E5FD,
+// 3FC5424C, their dismembering twins, the wind units 86460214 / 2335CB90): fur, feathers, capes, hair. Props (51EDFD6E,
+// 875BB987): shields, fences, the shroud's (its second discard, oblique triangles against a noise, is a dissolve: left). Beside the
+// G-buffer's: the alpha overlays F0BB1D3C / E4BDB3C0 (t4; the latter's second discard is the screen's clip rectangle) and
+// forward 0BF2DB7F. Their alpha is the diffuse map's x the instance's fade (TEXCOORD5.w / 1000, 1 when shown), or a vertex
 // colour's with g_untextured (debug). Left solid: the screen clip rectangles (7865CDC9, 897EDF09, BCB9B1D6), the
 // two-layer and burning masks (rigidtextureblend D855CF5B, branches 4CF47121: level C); the leaves 744FDFF0, campaign
 // plants 73C9A8D6 and far cards C5875F67 are masked already (their mask slots).
-float rays_unit_cut_outs_row = 0.f;
-constexpr std::array<twattila::rt_scene::PixelMask, 10> CUT_OUT_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 101> CUT_OUT_MASKS = {{
+    {.pixel_shader = 0x00C84145, .slot = 0, .uv_semantic_index = 1},  // weighted2_default_alpha and 1 more
+    {.pixel_shader = 0x04B805CB, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0x05914802, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x097E4309, .slot = 0, .uv_semantic_index = 1},  // rigid_character_prop_emissive_alpha
     {.pixel_shader = 0x0BF2DB7F, .slot = 5, .uv_semantic_index = 1},
+    {.pixel_shader = 0x0F3BB2E1, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0x12B1EBA8, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapfiremesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x1599DDC8, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0x17F8A7AA, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_alpha_test
     {.pixel_shader = 0x187DE6F6, .slot = 1, .uv_semantic_index = 1},
+    {.pixel_shader = 0x192266AA, .slot = 0, .uv_semantic_index = 1},  // weighted
     {.pixel_shader = 0x1ACA3E8C, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0x1D98FD0A, .slot = 0, .uv_semantic_index = 1},  // rigidanisotropic ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x1F5A0237, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x235FF6BC, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x248ED4C5, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapmesh ps40_gbuffer_shroud
     {.pixel_shader = 0x290E3252, .slot = 1, .uv_semantic_index = 1},
+    {.pixel_shader = 0x2A6ABE8C, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtburnmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x2BD454A6, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapfiremesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x2C08C9AF, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x3215C2FC, .slot = 0, .uv_semantic_index = 1},  // rigidambientmapfiremesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x3310FD74, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x33E54BAF, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x34A05BBD, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirtburn
+    {.pixel_shader = 0x35A3732E, .slot = 0, .uv_semantic_index = 1},  // weighted2_tinted_metal_skin_alpha and 1 more
+    {.pixel_shader = 0x3622C556, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x39117F51, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecalburn
+    {.pixel_shader = 0x3C52434D, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0x3EE5C066, .slot = 1, .uv_semantic_index = 1},  // rigidanisotropic ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x3F2B61C5, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x443CFA59, .slot = 0, .uv_semantic_index = 1},  // rigid_faction_colours_alpha
+    {.pixel_shader = 0x45438E4B, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x46CD8277, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x4A866FB7, .slot = 1, .uv_semantic_index = 1},  // weighted2_ethereal_standard and 1 more
+    {.pixel_shader = 0x4BEC6B08, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0x4E5AEC90, .slot = 3, .uv_semantic_index = 1},  // weighted2_emissive_wind_alpha.xml ps_main_gbuffer
+    {.pixel_shader = 0x50E4EFA6, .slot = 0, .uv_semantic_index = 1},  // weighted2_tinted_metal_emissive_alpha
+    {.pixel_shader = 0x54D9FAED, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0x55A5DF52, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecalburn
+    {.pixel_shader = 0x57E593E7, .slot = 0, .uv_semantic_index = 1},  // weighted and 4 more
+    {.pixel_shader = 0x602386E3, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x629C15B3, .slot = 0, .uv_semantic_index = 1},  // rigidtileddirtmapmesh ps40_gbuffer_alpha_test
     {.pixel_shader = 0x62D6B112, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0x66FAED7A, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x6B221536, .slot = 1, .uv_semantic_index = 1},  // weighted2_ethereal_standard_optimized and 1 more
+    {.pixel_shader = 0x701DA54D, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecalmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x70578B38, .slot = 0, .uv_semantic_index = 1},  // rigidstandard ps_pixel_selection_alpha_test
+    {.pixel_shader = 0x7174422B, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecalmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x73233AE1, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirtburn
+    {.pixel_shader = 0x7384A1BE, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x73E9648B, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x7655A130, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x7A55AF0D, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
     {.pixel_shader = 0x7C0A909C, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0x7C4B0F77, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x82E1FC04, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x837FBC3E, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x878F755F, .slot = 0, .uv_semantic_index = 1},  // weighted4_tinted_metal_emissive_alpha
+    {.pixel_shader = 0x87B81B08, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x8D01372A, .slot = 0, .uv_semantic_index = 1},  // weighted2_faction_colours_alpha
+    {.pixel_shader = 0x92782099, .slot = 0, .uv_semantic_index = 1},  // weighted4_random_colours_alpha
+    {.pixel_shader = 0x93CD8B0A, .slot = 1, .uv_semantic_index = 1},  // rigidstandardfire ps40_gbuffer_shroud
+    {.pixel_shader = 0x95CA6C62, .slot = 1, .uv_semantic_index = 1},  // rigidanisotropic ps40_gbuffer_shroud
+    {.pixel_shader = 0x9BD9E140, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x9D28B024, .slot = 0, .uv_semantic_index = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xA69AD769, .slot = 0, .uv_semantic_index = 1},  // weighted2_tinted_skin_alpha and 1 more
+    {.pixel_shader = 0xA700E98C, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xAB9A9B2D, .slot = 1, .uv_semantic_index = 1},  // rigidstandardfire ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xABE9B60B, .slot = 0, .uv_semantic_index = 1},  // rigid_tinted_metal_emissive_alpha
     {.pixel_shader = 0xAC040709, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0xAD88F6F5, .slot = 0, .uv_semantic_index = 1},  // rigidwithdirtburnmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xAF859766, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0xB11C5F26, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecalmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xB5BC776F, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xB8E61797, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0xB96A98EA, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xBA0C1C66, .slot = 0, .uv_semantic_index = 1},  // rigid_tinted_metal_alpha
+    {.pixel_shader = 0xBD8453B9, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xBEBF5C7D, .slot = 1, .uv_semantic_index = 1},  // weighted2_ethereal_standard_overlay and 1 more
+    {.pixel_shader = 0xC0A698F9, .slot = 0, .uv_semantic_index = 1},  // rigid_random_decal
+    {.pixel_shader = 0xC0C96767, .slot = 0, .uv_semantic_index = 1},  // rigidwithdirtmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xC14B280E, .slot = 0, .uv_semantic_index = 1},  // weighted4_orion_wolves
+    {.pixel_shader = 0xCB04437C, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xCB3C5387, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0xCB96093D, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xCE7FA2FD, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0xCFA5D4E6, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0xD6C636D7, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xD81BCA10, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0xD939A3F2, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xD9A2BDE3, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xDDCC1A22, .slot = 0, .uv_semantic_index = 1},  // rigidstandardfire ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xE0483B98, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xE4BDB3C0, .slot = 4, .uv_semantic_index = 1},
+    {.pixel_shader = 0xE6104B81, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0xEBF76DA9, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0xEF98231F, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
     {.pixel_shader = 0xF0BB1D3C, .slot = 4, .uv_semantic_index = 1},
+    {.pixel_shader = 0xF2EE049B, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
     {.pixel_shader = 0xF4333A3C, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0xFA74B57F, .slot = 0, .uv_semantic_index = 1},  // weighted4_faction_colours_alpha
 }};
 // Smoke Shadows' particles (Experimental, off): of the particles' pixel shaders in ATN's 36 traces only ps_main_high_quality
 // 122F218C (34 traces) is lit and blended over the light buffer, drawn indexed indirect with vs50_main_instancing 9FD3EC63
@@ -365,7 +458,16 @@ constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHAD
     // cb3 for smoke_map's weather test.
     {.hash = 0x9FD3EC63, .quad_shader = __rt_particle_quads, .indirect = true},
 }};
-constexpr std::array<twattila::rt_scene::SmokePixelShader, 1> SMOKE_PIXEL_SHADERS = {{{.hash = 0x122F218C}}};
+constexpr std::array<twattila::rt_scene::SmokePixelShader, 7> SMOKE_PIXEL_SHADERS = {{
+    {.hash = 0x122F218C},  // ps_main_high_quality
+    // The other shadow settings' builds (in no trace), at the slots their bytes declare.
+    {.hash = 0xAF3A79AA},                                       // shader model 4.1
+    {.hash = 0xD6120DB1},                                       // hardware PCF
+    {.hash = 0xE7DBD180},                                       // software shadows
+    {.hash = 0x1AB1B250, .view_shift = 1, .sampler_shift = 1},  // no shadows
+    {.hash = 0x63D80213, .view_shift = 1, .sampler_shift = 1},  // ps_main
+    {.hash = 0x5B12950D, .view_shift = 1, .sampler_shift = 1},  // ps_main, shader model 4.1
+}};
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off; Warhammer II's): last frame's lit particles from the
 // same stream, splatted into a map seen from the sun, dimming the sun draws' t49 (Bend's, the rays' or none).
 twattila::smoke_map::Sliders smoke_map_sliders;
@@ -398,7 +500,11 @@ constexpr std::array<twattila::screen_space_shadows::ThinShader, 4> THIN_SHADERS
     {.hash = 0xDBCC30FD, .row = &rays_banner_light_row},
     {.hash = 0xE7F0D71A, .row = &rays_banner_light_row},
 }};
-constexpr std::array<uint32_t, 7> SHADOW_READER_SHADERS = {0x44B4A2F0, 0x0BF2DB7F, 0xBCB9B1D6, 0x7865CDC9, 0x122F218C, 0x1A3FE75F, 0x0FDF70BF};
+constexpr std::array<uint32_t, 12> SHADOW_READER_SHADERS = {
+    0x44B4A2F0, 0x5C9DF968, 0x0A239262, 0x58755B07,  // waterplane battle
+    0x1A3FE75F, 0x7E0790C6, 0x94FF8BC4, 0xFA8ED5D5,  // waterplane campaign_high
+    0x0FDF70BF, 0x39362879, 0x235DDA71, 0x391EA7FA,  // waterplane campaign_lake
+};
 // One occlusion a reflection (shaders/ssr00): the AO the sun draws read (twwarhammer2/sun_ambient.hpp) at the resolve's t45 /
 // s5, under Ray-Traced Specular Occlusion or the rays' reflections (test/tw_warhammer_shaders part 30).
 constexpr UINT SUN_AMBIENT_SLOT = 45;
@@ -649,13 +755,13 @@ void BuildRuntimeData() {
         .key = "tonemapper",
         .binding = &shader_injection.hdr,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 1.f,
+        .default_value = 3.f,
         .label = "Rendering Mode",
         .section = "General",
         .tooltip = "SDR: the game's SDR tone mapper.\n"
-                   "HDR (PsychoV30): the HDR pipeline with PsychoV30 (default).\n"
+                   "HDR (PsychoV30): the HDR pipeline with PsychoV30.\n"
                    "HDR (PsychoV31): the HDR pipeline with PsychoV31, more grading sliders.\n"
-                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (the Recommended presets).",
+                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (default).",
         .labels = {"SDR", "HDR (PsychoV30)", "HDR (PsychoV31)", "HDR (PsychoV35)"},
     },
     new renodx::utils::settings::Setting{
@@ -907,7 +1013,7 @@ void BuildRuntimeData() {
         .key = "hue_shift",
         .binding = &shader_injection.hue_shift,
         .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-        .default_value = 2.0f,
+        .default_value = 1.0f,
         .label = "Highlight Hue Shift",
         .section = "Psycho V30",
         .tooltip = "Hue shift of bright highlights, like SDR: fire and explosions turn orange/yellow instead of pink/red.\n0 = none, 1 = PsychoV30 default (like my old addons), 2 = full.",
@@ -1217,17 +1323,17 @@ void BuildRuntimeData() {
         .format = "%.0f",
         .is_enabled = IsModdedAutoExposureEnabled,
     },
-    // Exposure Meter Fix (Experimental, off; ATN 2026-12-01): compute_luma_stats with a barrier after its groupshared set
-    // (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes
-    // (R-642).
+    // Exposure Meter Fix (on by default, ATN's rule for the four games that have it): compute_luma_stats with a barrier after
+    // its groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the
+    // game's own bytes (R-642).
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_meter_fix",
         .binding = &auto_exposure_meter_fix,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 0.0f,
+        .default_value = 1.f,
         .label = "Exposure Meter Fix",
-        .section = "Extra (Experimental)",
-        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
+        .section = "Extra",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
         .labels = {"Off", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
@@ -1507,6 +1613,7 @@ void BuildRuntimeData() {
 
 // Graphics (Experimental): engine values x the sliders (their tweaks are filled in ConfigureAddon).
 tw::engine_tweaks::Option unit_detail[5];  // very small, small, medium, large, very large units
+tw::engine_tweaks::Option dead_units;  // twwarhammer2/dead_units.hpp
 tw::engine_tweaks::Option unit_animation;
 tw::engine_tweaks::Option unit_variety;
 tw::engine_tweaks::Option footstep_effects;
@@ -1538,8 +1645,9 @@ float lod_bias_trilinear_row = 0.f;
 // The shadow pass's casters in the rays' scene (SCENE_SHADERS' cascade_keep entries): Shadow Casters Out of View
 // (Experimental, off: no game run has shown them yet).
 float rays_units_out_of_view_row = 0.f;
-// The scene's families drawn in no trace (level B: SCENE_SHADERS' held_row): Rarer Objects in the Rays, Experimental, off.
-float rays_untraced_casters_row = 0.f;
+// The scene's families drawn in no trace (level B: SCENE_SHADERS' held_row): Rarer Objects in the Rays. On: the rays always
+// replace the shadow maps, so without it these objects have no sun shadow at all.
+float rays_untraced_casters_row = 1.f;
 
 void SyncEarlyLoad() { twattila::engine_tests::SyncEarlyLoad(addon_module_handle, engine_tests); }
 renodx::utils::settings::Setting* graphics_status = nullptr;
@@ -1582,16 +1690,25 @@ void OnInitDevice(reshade::api::device*) {
   twwarhammer2::shadow_cascades::Set(&shadow_cascades,
                                      shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f,
                                      1.f);
-  tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  // The at-start tests are their thread's until it is done (one writer at a time): the others alone, found again by OnPresent.
+  auto options = graphics_options;
+  bool found = graphics_found;
+  if (!at_start_done.load()) {
+    std::erase_if(options, [](const tw::engine_tweaks::Option* option) {
+      return std::ranges::any_of(engine_tests, [option](const auto& test) { return test.at_start && &test.option == option; });
+    });
+  }
+  tw::engine_tweaks::Update(nullptr, options, nullptr, &found, graphics_status);
 }
 
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 33> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 37> MOTION_SHADERS = {{
     {.hash = 0x0EA8B7F1, .motion_shader = __motion_unit_weighted_0ea8, .kind = MotionKind::UNIT},
     {.hash = 0x1857BB54, .motion_shader = __motion_ocean_shallow_ocean2_1857, .kind = MotionKind::HISTORY, .history_textures = 0b101},
     {.hash = 0x1A7891F6, .motion_shader = __motion_tree_campaignvegetation_1a78},
+    {.hash = 0x1CEFE3BB, .motion_shader = __motion_rigid_rope_1cef, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rope_1cef},
     {.hash = 0x1CF62070, .motion_shader = __motion_grass_grass_1cf6},
     {.hash = 0x20A9E5FD, .motion_shader = __motion_unit_weighted_20a9, .kind = MotionKind::UNIT},
     {.hash = 0x2335CB90, .motion_shader = __motion_unit_weighted4_wind_alpha_xml_2335, .kind = MotionKind::UNIT},
@@ -1610,15 +1727,18 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 33> MOTION_SHADERS =
     {.hash = 0x84797031, .motion_shader = __motion_tree_campaignvegetation_8479},
     {.hash = 0x851C6D2A, .motion_shader = __motion_grass_grass_851c},
     {.hash = 0x86460214, .motion_shader = __motion_unit_weighted2_emissive_wind_8646, .kind = MotionKind::UNIT},
+    {.hash = 0x875BB987, .motion_shader = __motion_rigid_rigid_default_875b, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigid_default_875b},
     {.hash = 0x8CC6A6C1, .motion_shader = __motion_ocean_coast_ocean2_8cc6, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
     {.hash = 0xA8612F21, .motion_shader = __motion_sail_sailsymbol_a861, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_a861},
     {.hash = 0xC1334DA8, .motion_shader = __motion_unit_weightedwithburn_c133, .kind = MotionKind::UNIT},
     {.hash = 0xC1E79772, .motion_shader = __motion_rigid_rigidtextureblendwind_c1e7, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_c1e7},
+    {.hash = 0xD1A96B76, .motion_shader = __motion_vertexpush_d1a9},
     {.hash = 0xD26C7B7A, .motion_shader = __motion_branch_branch_v3_d26c},
     {.hash = 0xD2CBAF72, .motion_shader = __motion_oldocean_ocean_d2cb},
     {.hash = 0xDA2B125C, .motion_shader = __motion_unit_weightedwithburn_da2b, .kind = MotionKind::UNIT},
     {.hash = 0xDBCC30FD, .motion_shader = __motion_rigid_rigidtextureblend_dbcc, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblend_dbcc},
     {.hash = 0xE4B46D0E, .motion_shader = __motion_sail_sail_e4b4, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sail_e4b4},
+    {.hash = 0xE7F0D71A, .motion_shader = __motion_unit_banner_e7f0, .kind = MotionKind::UNIT},  // the units' floating banners
     {.hash = 0xEDAC68AD, .motion_shader = __motion_leaf_leaf_v3_edac},
     {.hash = 0xF336AA76, .motion_shader = __motion_leaf_leaf_v3_f336},
     {.hash = 0xF6DBA4F4, .motion_shader = __motion_rigid_rigidambientmapfiremesh_f6db, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapfiremesh_f6db},
@@ -1641,16 +1761,16 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     {.hash = 0x7858BE0F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true},
     {.hash = 0xBDCF1803, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true},
     {.hash = 0x51EDFD6E, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidstandard_51ed, .cut_out_shader = __rt_capture_rigid_standard_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &rays_unit_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+     .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0xF6DBA4F4, .capture_shader = __rt_capture_rigid_standard_sm41, .rows_shader = __motion_record_rigid_rigidambientmapfiremesh_f6db},
     // Rigid objects with the game's Tessellation on (vs40_displacement E168387B, HS F04A8DF4, DS 7C266A97: 3-control-point patches; in no
     // trace, level B): F6DBA4F4's placement and world position (the same instructions and input signature), the patches without the
-    // domain shader's displacement, which fades out 5 to 20 m from the camera; Rarer Objects in the Rays (Experimental, off).
+    // domain shader's displacement, which fades out 5 to 20 m from the camera; Rarer Objects in the Rays.
     // WARP against the game's bytes: test/tw_rays_captures (T).
     {.hash = 0xE168387B, .capture_shader = __rt_capture_rigid_standard_sm41, .rows_shader = __motion_record_rigid_rigidambientmapfiremesh_f6db,
      .patch_triangles = true, .held_row = &rays_untraced_casters_row},
     {.hash = 0x875BB987, .capture_shader = __rt_capture_rigid_default, .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &rays_unit_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+     .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0xD1A96B76, .capture_shader = __rt_capture_rigid_vertexpush},
     {.hash = 0xDBCC30FD, .capture_shader = __rt_capture_rigid_blend, .rows_shader = __motion_record_rigid_rigidtextureblend_dbcc, .thin_row = &rays_banner_light_row},
     {.hash = 0xC1E79772, .capture_shader = __rt_capture_rigid_blend_wind, .rows_shader = __motion_record_rigid_rigidtextureblendwind_c1e7},
@@ -1660,16 +1780,16 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     {.hash = 0xF336AA76, .capture_shader = __rt_capture_leaf, .foliage = true},
     {.hash = 0x308BB4D5, .capture_shader = __rt_capture_leaf_sm40, .foliage = true},
     {.hash = 0xEDAC68AD, .capture_shader = __rt_capture_leaf_sm41, .foliage = true},
-    {.hash = 0x20A9E5FD, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true, .cut_out_row = &rays_unit_cut_outs_row, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
-    {.hash = 0x3FC5424C, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true, .cut_out_row = &rays_unit_cut_outs_row, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+    {.hash = 0x20A9E5FD, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+    {.hash = 0x3FC5424C, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0x0EA8B7F1, .capture_shader = __rt_capture_unit_sm41, .dynamic = true},
     {.hash = 0x2F6FFDA0, .capture_shader = __rt_capture_unit_4_bones_sm41, .dynamic = true},
-    {.hash = 0x3F139F3D, .capture_shader = __rt_capture_unit_4_bones_dismember, .dynamic = true},
+    {.hash = 0x3F139F3D, .capture_shader = __rt_capture_unit_4_bones_dismember, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0x306EDC60, .capture_shader = __rt_capture_unit_4_bones_dismember_sm41, .dynamic = true},
-    {.hash = 0xC1334DA8, .capture_shader = __rt_capture_unit_dismember, .dynamic = true},
+    {.hash = 0xC1334DA8, .capture_shader = __rt_capture_unit_dismember, .cut_out_shader = __rt_capture_unit_dismember_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0xDA2B125C, .capture_shader = __rt_capture_unit_dismember_sm41, .dynamic = true},
-    {.hash = 0x86460214, .capture_shader = __rt_capture_unit_emissive_wind, .dynamic = true},
-    {.hash = 0x2335CB90, .capture_shader = __rt_capture_unit_4_bones_wind, .dynamic = true},
+    {.hash = 0x86460214, .capture_shader = __rt_capture_unit_emissive_wind, .cut_out_shader = __rt_capture_unit_emissive_wind_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+    {.hash = 0x2335CB90, .capture_shader = __rt_capture_unit_4_bones_wind, .cut_out_shader = __rt_capture_unit_4_bones_wind_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0x1CF62070, .capture_shader = __rt_capture_grass_1cf6, .dynamic = true, .foliage = true, .grass = true},
     {.hash = 0x851C6D2A, .capture_shader = __rt_capture_grass_851c, .dynamic = true, .foliage = true, .grass = true},
     // The campaign's plants and forests (rigidcampaignvegetation vs40_main; ATN's trace 13: 116 draws), placed, standing and
@@ -1723,6 +1843,11 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     {.hash = 0x883D12E7, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .pixel_masks = IMPOSTER_MASKS},
 }};
 
+// The 3D sprites (unit markers, routing flags): they test against the scene's depth after the upscaler, stretched for them
+// below 100% (Attila's FULL_DEPTH_SHADERS): sprite.hlsl vertex_3d, vertex_3d_gamma, routing_flag_vertex_3d_gamma,
+// sprite_depth_out_gamma_correct.
+constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0xFA658C01, 0x6FF808D1, 0xB68904FA, 0x814F1360};
+
 // The game's passes that read render-size textures at the display's size (texture slots), below 100%.
 // The overlays' readers, as Attila's (twattila/addon.cpp RENDER_SCALE_READS): the overlays are drawn by the main camera into
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
@@ -1772,15 +1897,17 @@ constexpr std::array<twattila::view_share::RegionRead, 33> RENDER_SCALE_READS = 
 // The 31 sun light shaders. Their diffuse ambient is the spherical harmonics (t_world_spherical_harmonics, if on
 // lighting_VS_PS c11.z: on in every battle and campaign frame of ATN's 2026-11-14 traces) or the ambient cube; the
 // ambient patch sits after both (AMBIENT_AFTER_HARMONICS_Z) and rt_sun reads the harmonics (sky_harmonics_slot, the RDEFs).
+// `shadowless`: the builds without a sun shadow (the game's Shadows Off, its low sun and their MSAA ones): the rays' and Bend's
+// shadow on their sun colour, once on every read, the skins' too, as their shadowed twins take the game's (B8F4B964's last mad).
 using twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z;
 constexpr std::array<twattila::light_bounce::SunDraw, 31> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x230F2241, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0x27AF3D62, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
-    {.shader_hash = 0x2B3F8DC8, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},
+    {.shader_hash = 0x2B3F8DC8, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .shadowless = true, .sky_harmonics_slot = 2},
     {.shader_hash = 0xC601C862, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0xCF0C5118, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
-    {.shader_hash = 0x9547FB5E, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 1},
-    {.shader_hash = 0x1CE77E85, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},
+    {.shader_hash = 0x9547FB5E, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .shadowless = true, .sky_harmonics_slot = 1},
+    {.shader_hash = 0x1CE77E85, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .shadowless = true, .sky_harmonics_slot = 2},
     {.shader_hash = 0x4324BBE8, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0xA14D4C74, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0xA359A234, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
@@ -1791,25 +1918,37 @@ constexpr std::array<twattila::light_bounce::SunDraw, 31> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x7BC58986, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_edges
     {.shader_hash = 0x8A72EA4D, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_interior
     {.shader_hash = 0xA8D2616A, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_edges
-    {.shader_hash = 0xC65915B6, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // slm_interior
+    {.shader_hash = 0xC65915B6, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .shadowless = true, .sky_harmonics_slot = 2},  // slm_interior
     {.shader_hash = 0xD0F4F425, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_interior
     {.shader_hash = 0xD56D16EA, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_edges
     {.shader_hash = 0xD9DDB44A, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_interior
-    {.shader_hash = 0xDA9B8767, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // slm_edges
-    {.shader_hash = 0x0C2B2229, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // skinlm_interior
+    {.shader_hash = 0xDA9B8767, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .shadowless = true, .sky_harmonics_slot = 2},  // slm_edges
+    {.shader_hash = 0x0C2B2229, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .shadowless = true, .sky_harmonics_slot = 2},  // skinlm_interior
     {.shader_hash = 0x0EADBE7E, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
     {.shader_hash = 0x110884BF, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
     {.shader_hash = 0x34FEF0FF, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
     {.shader_hash = 0x7BA77953, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
-    {.shader_hash = 0x8647AA2A, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // skinlm_edges
+    {.shader_hash = 0x8647AA2A, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .shadowless = true, .sky_harmonics_slot = 2},  // skinlm_edges
     {.shader_hash = 0x9AA0E558, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
     {.shader_hash = 0xA1AF2AEC, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
     {.shader_hash = 0xB1AFBCF1, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
     {.shader_hash = 0xCAD9815A, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
 }};
 
+// What only the campaign map draws: its borders and the shroud (vertex shaders; in every campaign trace of ATN's, in no battle's).
+constexpr std::array<uint32_t, 2> CAMPAIGN_SHADERS = {0x7414407E, 0x42A7712F};
+constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  twattila::frame_history::campaign_frames.store(2, std::memory_order_relaxed);
+  return {};
+};
+
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
+    campaign_frames.fetch_sub(1, std::memory_order_relaxed);
+  }
+  // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   twwarhammer2::sun_ambient::OnPresent();
   // Before any setting is read this frame (as Attila's): DLSS never starts on another vendor's GPU, a saved DLSS or a
   // preset's is XeSS on Intel's, else FSR.
@@ -1819,6 +1958,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   }
   twwarhammer2::particle_smoothing::OnPresent();
   talesofarise::pixel_trace::OnPresent(queue);
+  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   reflection_passes_skipped = false;
   twattila::rt_scene::Settings rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength);
@@ -1861,12 +2001,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
+  aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
   twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rt_settings.shadows_only, 1.f);
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  twwarhammer2::dead_units::Update(twwarhammer2::dead_units::WARHAMMER, dead_units.scale, graphics_status);
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
@@ -1890,7 +2032,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
+                      "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's shadow maps and of Bend's.\n"
                       "Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
@@ -2067,6 +2209,7 @@ void ConfigureAddon() {
       {"GraphicsUnitDetailMedium", 1.f},
       {"GraphicsUnitDetailLarge", 1.f},
       {"GraphicsUnitDetailVeryLarge", 1.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsUnitAnimation", 1.f},
       {"GraphicsUnitVariety", 1.f},
       {"GraphicsFootstepEffects", 1.f},
@@ -2092,6 +2235,7 @@ void ConfigureAddon() {
       {"GraphicsUnitDetailMedium", 8.f},
       {"GraphicsUnitDetailLarge", 8.f},
       {"GraphicsUnitDetailVeryLarge", 8.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsUnitAnimation", 4.f},
       {"GraphicsUnitVariety", 4.f},
       {"GraphicsFootstepEffects", 4.f},
@@ -2104,6 +2248,27 @@ void ConfigureAddon() {
       {"GraphicsShadowDistance", 4.f},
       {"GraphicsSmallShadows", 8.f},
       {"GraphicsUnitShadows", 4.f},
+  };
+  // Attila's two (ATN's settings with the Unit Sizes mod's 4x / 8x units, and with the game's), as this game has the rows:
+  // Unit Animation also holds the faces and hands.
+  const auto with_units = [&graphics_defaults](float unit_detail_scale, float dead_scale, float animation) {
+    auto values = graphics_defaults;
+    for (const auto& [key, value] : std::vector<std::pair<std::string, float>>{
+             {"GraphicsUnitDetailVerySmall", unit_detail_scale},
+             {"GraphicsUnitDetailSmall", unit_detail_scale},
+             {"GraphicsUnitDetailMedium", unit_detail_scale},
+             {"GraphicsUnitDetailLarge", unit_detail_scale},
+             {"GraphicsUnitDetailVeryLarge", unit_detail_scale},
+             {"GraphicsDeadUnits", dead_scale},
+             {"GraphicsUnitAnimation", animation},
+             {"GraphicsUnitVariety", 3.f},
+             {"GraphicsFootstepEffects", 3.f},
+             {"GraphicsCampaignDetail", 4.f},
+             {"GraphicsShadowMapSize", 1.f},
+         }) {
+      std::ranges::find(values, key, &std::pair<std::string, float>::first)->second = value;
+    }
+    return values;
   };
   settings.insert(settings.end(), {
       tw::engine_tweaks::Note(),
@@ -2122,6 +2287,24 @@ void ConfigureAddon() {
           .group = "graphics-presets",
           .tooltip = "Every graphics setting at its maximum. Heavy.",
           .on_change = [graphics_max]() { renodx::utils::settings::UpdateSettings(graphics_max); },
+      },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+          .label = "With my 4x / 8x unit sizes",
+          .section = "Graphics (Experimental)",
+          .group = "graphics-presets",
+          .tooltip = "Unit Detail 0.69x, Dead Unit Detail 0.50x, Unit Animation 1.50x, Unit Variety and Footstep Effects\n"
+                     "3x, Campaign Tree Detail 4x, Shadow Map Size 8192. The rest at its default.",
+          .on_change = [values = with_units(0.69f, 0.5f, 1.5f)]() { renodx::utils::settings::UpdateSettings(values); },
+      },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+          .label = "With vanilla unit sizes",
+          .section = "Graphics (Experimental)",
+          .group = "graphics-presets",
+          .tooltip = "Unit Detail 1.20x, Dead Unit Detail 0.85x, Unit Animation, Unit Variety and Footstep Effects 3x,\n"
+                     "Campaign Tree Detail 4x, Shadow Map Size 8192. The rest at its default.",
+          .on_change = [values = with_units(1.2f, 0.85f, 3.f)]() { renodx::utils::settings::UpdateSettings(values); },
       },
       tw::engine_tweaks::Slider(&unit_detail[0], "GraphicsUnitDetailVerySmall", "Unit Detail (Very Small Units)",
                                 "How far very small units stay 3D before turning into flat sprites.\n"
@@ -2143,6 +2326,10 @@ void ConfigureAddon() {
                                 "How far very large units stay 3D before turning into flat sprites.\n"
                                 "Higher: heavier for the CPU and GPU.",
                                 8.f, 0.1f),
+      tw::engine_tweaks::Slider(&dead_units, "GraphicsDeadUnits", "Dead Unit Detail Distance",
+                                "Where dead soldiers turn into flat sprites, x the living ones' distance.\n"
+                                "Lower: cheaper battles with many dead.",
+                                1.f, 0.01f),
       tw::engine_tweaks::Slider(&unit_animation, "GraphicsUnitAnimation", "Unit Animation Distance",
                                 "How far soldiers move on their own, with faces and hands (beyond it they copy their\n"
                                 "neighbours' moves). Higher: heavier for the CPU.",
@@ -2396,14 +2583,13 @@ void ConfigureAddon() {
   twattila::feature_settings::SetTints({}, engine_sections);
 
   // Graphics 1 of 2's layout (as Warhammer II's and Pharaoh's), ATN's RT/PT preset as the defaults of what the methods leave,
-  // then Settings Mode's pages. Rays
-  // Replace and Skip the Shadow Maps, Far Tree Shadows, Shadow Casters Out of View and Light Through Foliage Experimental,
-  // off (the *_tested flags).
+  // then Settings Mode's pages. Skip the
+  // Shadow Maps, Shadow Casters Out of View and Light Through Foliage Experimental, off (the *_tested flags).
   // The paths' sky from the game's ambient (the spherical harmonics or the cube, rt_sun) and Path-Traced AO in the AO methods
   // (Experimental), as Warhammer II's: ATN's 2026-11-14 traces show g_hdr_on and g_use_spherical_harmonics on.
   twattila::graphics_page::SetRaysPresetDefaults(&settings);
   // Fog Shadows and the torches' light in it start off (Experimental: no game run has shown them here), Smoke Shadows too
-  // (Experimental and left out of RT/PT: smoke_shadows_tested), Specular Occlusion, Sprite Soldier and Far Tree Shadows, Water
+  // (Experimental and left out of RT/PT: smoke_shadows_tested), Specular Occlusion, Water
   // Caustics and Ray-Traced Water Reflections too (Experimental); RT/PT turns them on, as Attila's (rays_preset_as_attila).
   // Before Apply: No RT/PT and Reset read these defaults as the page is built.
   for (auto* setting : settings) {
@@ -2435,7 +2621,6 @@ void ConfigureAddon() {
                                              .units_out_of_view_tested = false,
                                              .rays_skip_cascades = &rays_skip_cascades_row,
                                              .rays_banner_light = &rays_banner_light_row,
-                                             .rays_unseen_cut_outs = &rays_unit_cut_outs_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
@@ -2443,15 +2628,18 @@ void ConfigureAddon() {
                                              .foliage_light_tested = false,
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
-                                             .far_cards_tested = false,
                                              .water_caustics_tested = false,
                                              .rays_preset_as_attila = true,
                                              .lights_own_row = true});
-  // Skip the Shadow Maps here: the water and the forward-lit units take the rays' shadow (SHADOW_READER_SHADERS).
+  // Skip the Shadow Maps here: the waters take the rays' shadow (SHADOW_READER_SHADERS).
   for (auto* setting : settings) {
+    if (setting->key == "RayTracedUntracedCasters") {
+      setting->default_value = 1.f;
+      setting->label = "Rarer Objects in the Rays";
+    }
     if (setting->key == "RayTracedSkipCascades") {
-      setting->tooltip = "Nothing is drawn into the game's shadow maps. Faster with many units and buildings. Water and the\n"
-                         "other forward-lit surfaces take the rays' shadow too.";
+      setting->tooltip = "Nothing is drawn into the game's shadow maps. Faster with many units and buildings.\n"
+                         "Water takes the rays' shadow too.";
     }
   }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());
@@ -2492,6 +2680,10 @@ bool AttachAddon() {
   // Rays Replace Shadow Maps was saved at its old Experimental 0; the row is gone since (the rays always replace) and nothing
   // reads the key.
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
+  // Rarer Objects in the Rays was saved at its old Experimental 0; now on by default (off, they cast no sun shadow).
+  twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
+  // Exposure Meter Fix was saved at its old Experimental 0; now on by default.
+  twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
@@ -2516,7 +2708,15 @@ bool AttachAddon() {
   // Ray-Traced Water Reflections (F2CCEF86): the guides again from the sun draw's G-buffer channels, the water drawn into
   // them since (TW_HOST's RewriteGuides reads PS slots 0-2: the reflection pass is compute).
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
+  // The campaign map's scale: 17 objects have a campaign and a battle model of one shape, and with the scale the map's file
+  // places each at they stand at 0.041 units a metre (5,463 placed, the median; 10 to 90 %: 0.027 to 0.064; the map has no
+  // one scale). Its trees, drawn at about a third of their model, agree.
+  rt_host.campaign_metre = 0.04f;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
+  for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   // Torch and Fire Shadows: the point lights (one instanced draw each, VS B5B5BFA4 with PS D0C67938 or 5D1695BC; its
   // instances POSITION1 the colour, POSITION2 the place and reach, as Warhammer II's), then ours over the game's shader
   // while their rays are bound (PointLightRays).
@@ -2542,8 +2742,8 @@ bool AttachAddon() {
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
   // Skip the Shadow Maps: the atlas's casters skipped (Ray-Traced Shadows Only); its forward readers patched as they are
   // created to take the rays' occlusion at t49, bound at their draws only then (test/tw_warhammer_shaders part 8).
-  twattila::screen_space_shadows::PatchForwardShadows(SHADOW_READER_SHADERS, true);
-  twattila::rt_scene::InstallShadowReaders(SHADOW_READER_SHADERS);
+  twattila::screen_space_shadows::PatchForwardShadows(SHADOW_READER_SHADERS, true, true);
+  twattila::rt_scene::InstallShadowReaders(SHADOW_READER_SHADERS, true);
   twattila::rt_scene::InstallShadowsOnly();
   twattila::rt_scene::InstallCutOutMasks(CUT_OUT_MASKS);
   // Light Through Foliage: the G-buffer's channel 3 alpha byte, bit 128 (Warhammer III's: the leaves' 744FDFF0 writes 128,
@@ -2570,7 +2770,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, {}, {},
+                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
                                    {
                                        .value_hashes = {0x230F2241, 0x27AF3D62, 0x2B3F8DC8, 0xC601C862, 0xCF0C5118, 0x9547FB5E, 0x1CE77E85,
                                                         0x4324BBE8, 0xA14D4C74, 0xA359A234, 0xB8F4B964, 0xD275C403, 0x9C8E40E6, 0x7759B956,
@@ -2622,6 +2822,7 @@ void DetachAddon() {
   twattila::pass_timing::Uninstall();
   twattila::device_loss::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
+  tw::line_sweep_ao::internal::ReleaseObjects();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
@@ -2640,12 +2841,15 @@ void DetachAddon() {
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twwarhammer::grass_height::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer::grass_height::OnDestroyDevice);
+  renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(PointLightRays::OnDraw);
   renodx::utils::command_action::Unregister(LinearPointLightRays::OnDraw);
   twwarhammer2::sun_ambient::Uninstall();
   twwarhammer2::atlas_far_plane::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   tw::modded_auto_exposure::OnDestroyDevice(nullptr);
+  PointLightRays::OnDestroyDevice(nullptr);
+  LinearPointLightRays::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
   twattila::engine_tests::StopAtStart(&at_start_stop);
@@ -2660,6 +2864,7 @@ void DetachAddon() {
   twattila::ao_filter::Uninstall();
   talesofarise::pixel_trace::Stop();
   tw::engine_tweaks::Uninstall(graphics_options);
+  twwarhammer2::dead_units::Uninstall();
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);

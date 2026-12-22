@@ -1,44 +1,6 @@
 // AA off
-
-// ---- Created with 3Dmigoto v1.3.16 on Sat Sep 19 22:44:32 2026
-//
-// TROY - ui01 - UI PANEL SCENE BACKDROP (advisor panel and friends)
-//
-// Samples g_hdr_rgb_texture - the raw scene HDR buffer, BEFORE t00 tone maps it -
-// gamma-encodes it with sqrt() (a gamma 2.0 encode), multiplies by the stencil and
-// by 0.5. The live scene showing through a UI panel, masked by t_alt_map and the
-// stencil. Because it reads the pre-tonemap buffer it behaves identically in HDR 1
-// and HDR 2 - the rendering mode never touches it.
-//
-// Draw order 618, well after t01 (466), so this blends into the finished frame.
-//
-// ===========================================================================
-// WHY A ROLLOFF IS POSSIBLE HERE
-// ===========================================================================
-// Everything past o0 = 1.0 used to be thrown away by the R8G8B8A8_UNORM target:
-//
-//   o0 = 0.5 * sqrt(scene)   ->   o0 reaches 1.0 at scene = 4.0
-//
-// Mid grey in that buffer is about 0.87, so scene 4.0 is only ~2.2 stops above it -
-// a bright sky or a sunlit wall clears it easily and used to land as flat white.
-// The detail was never destroyed by the shader, only by the write, so a shoulder
-// can genuinely show it instead of inventing it. That is the difference between
-// this pass and, say, the lens flares.
-//
-// TWO THINGS THAT HAVE TO BE RIGHT:
-//
-// 1. DOMAIN. Stock encodes with sqrt() (gamma 2.0); the swapchain decodes the frame's
-//    gamma (2.2 with Gamma Correction, as the display did in stock). So decode it,
-//    shoulder in linear light, encode it: an exact identity below the knee. 1.0 here
-//    is UI white.
-//
-// 2. CEILING. The recovered backdrop is allowed to use the actual HDR display peak.
-//    Because 1.0 in this compositing buffer corresponds to UI white, the shoulder
-//    ceiling is peak_white_nits / graphics_white_nits. This preserves the stock
-//    0.5 backdrop attenuation while no longer imposing an arbitrary Paper White + 1
-//    stop cap.
-//
-// SDR keeps the hard clamp, which is exactly the stock UNORM behaviour.
+// The scene behind a UI panel: the scene's HDR buffer before t00, gamma 2.0 encoded, x 0.5 and the stencil. Above UI white
+// (1 here) the game's 8-bit target clipped it; HDR rolls it off to the display's Peak (highlights.hlsli UiBackdrop).
 
 cbuffer camera : register(b0)
 {
@@ -106,7 +68,7 @@ Texture2D<float> g_stencil_texture : register(t2);
 
 // 3Dmigoto declarations
 #define cmp -
-#include "../shared.h"
+#include "../highlights.hlsli"
 
 
 void main(
@@ -159,32 +121,6 @@ void main(
   o0.xyz = float3(0.5,0.5,0.5) * r0.xyw;
   o0.w = r0.z;
 
-  if (HDR >= 0.5f)
-  {
-    // Stock's sqrt() is gamma 2.0, decoded with the frame's gamma (the swapchain's decode: 2.2 with Gamma Correction,
-    // as the display did in stock): the round trip stays exact below the knee.
-    float3 backdrop = DecodeFrame(max(o0.xyz, 0.f.xxx));
-
-    // Let the recovered backdrop use the actual display peak.
-    // 1.0 in this compositing buffer corresponds to UI white.
-    float ui_white = max(SI.graphics_white_nits, 0.0001f);
-    float ceiling =
-        max(SI.peak_white_nits / ui_white, 1.0001f);
-
-    // Max-channel shoulder so hue is preserved, and an exact identity at or below
-    // 1.0 - everything the panel already showed correctly is left untouched.
-    float max_channel = max(backdrop.r, max(backdrop.g, backdrop.b));
-    if (max_channel > 1.f)
-    {
-      float mapped = 1.f + renodx::tonemap::Neutwo(max_channel - 1.f, ceiling - 1.f);
-      backdrop *= mapped / max_channel;
-    }
-
-    o0.xyz = EncodeFrame(backdrop);
-    return;
-  }
-
-  // SDR: the stock UNORM write clamp, restored explicitly.
-  o0.xyz = saturate(o0.xyz);
+  o0.xyz = UiBackdrop(o0.xyz);
   return;
 }

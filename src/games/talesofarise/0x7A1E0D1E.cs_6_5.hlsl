@@ -2,6 +2,8 @@
 // filtered across the surface as far as the lobe is wide (none for mirrors, up to 5 x 5 for the roughest traced; plane
 // and normal weights as 0x7A1E0D14) into the shared textures the HDR addon's lighting pass reads: the reflection (rgb,
 // the share that met a surface) at t43, the specular occlusion at t44.
+// [OURS] This filter and its history. Official: NRD REBLUR / RELAX, or Ray Reconstruction.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #include "./rt_surface.hlsli"
 
 Texture2D<float4> normals : register(t6);    // G-buffer A: world normal x 0.5 + 0.5

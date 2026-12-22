@@ -73,8 +73,7 @@ void main(
   // HDR: tone_mapper.hlsli, with the constant points.
   if (HDR >= 1.f) {
     o0 = ToneMapperHdr(g_hdr_rgb_texture.SampleLevel(g_hdr_rgb_texture_sampler_s, g_screen_size.zw * (g_vpos_texel_offset + v0.xy), 0),
-                       g_hdr_rgb_bloom_texture.SampleLevel(g_hdr_rgb_bloom_texture_sampler_s,
-                           g_viewport_dimensions.zw * (g_vpos_texel_offset + v0.xy - g_viewport_origin.xy), 0),
+                       SampleBloomSmooth(g_hdr_rgb_bloom_texture, g_viewport_dimensions.zw * (g_vpos_texel_offset + v0.xy - g_viewport_origin.xy)),
                        float2(g_luma_black_point, g_luma_white_point));
     return;
   }

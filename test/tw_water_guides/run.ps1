@@ -50,7 +50,6 @@ if (-not $NoBuild) {
 
 $record = $null
 $failed = @()
-if ($env:RENODX_TW_TEST_WARP -eq '1') { throw 'not on WARP: this test runs on the graphics card' }
 if (-not $NoLock) {
   Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
   $record = $(if ($Time) { Enter-GpuLock -Script $PSCommandPath -Note 'tw_water_guides (GPU time)' }

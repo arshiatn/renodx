@@ -24,6 +24,7 @@
 #include <format>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <sstream>
 #include <string>
@@ -54,6 +55,7 @@
 #include "./ray_tracing.hpp"
 #include "./shadow_skip.hpp"
 #include "./specular_aa.hpp"
+#include "./torch_shadows.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
@@ -241,6 +243,7 @@ struct RtSliders {
   float replace_sun_maps = 0.f;  // the rays' sun shadow alone in the mask's sun channels (contact_shadows.hpp)
   float casters_out_of_view = 0.f;  // rt_core's cascade capture from the sun's maps (ray_tracing.hpp SceneDraw)
   float skip_sun_maps = 0.f;  // shadow_skip.hpp's Choice
+  float torch_shadows = 0.f;  // torch_shadows.hpp: 0 off, 1-5: 8, 16, 32, 64, 128 lamps
   float ambient_occlusion = 0.f;
   float ambient_range = 2.f;  // metres
   float ambient_quarter = 0.f;
@@ -285,6 +288,8 @@ std::atomic_bool rays_ambient_applied = false;
 // amount out (the AO method 2). The setting with the classic SSAO instead (ps 0x4FB1027A) keeps the darker of the two.
 bool ssdo_drawn = false;
 float specular_anti_aliasing = 0.f;  // specular_aa.hpp
+float natural_skin_light = 0.f;       // skin00, skin01
+bool skin_disc_to_camera = false;    // [Ryse AA] SkinDiscToCamera, a test key: skin_curve 3 for 2
 constexpr uint32_t RAYS_TINT = 0x6BE0D8;
 
 // Path-Traced Ambient: with path tracing on the Light Bounce (its paths bring the sky), in place of the ray-traced AO too.
@@ -306,6 +311,16 @@ bool RaysBesideSpecularOcclusion() {
          || (shader_injection.light_bounce > 0.f && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f));
 }
 
+// What keeps Torch and Lamp Shadows off (null: nothing): its row's own needs, and Ray Reconstruction chosen.
+const char* TorchShadowsBlocked() {
+  if (rt_sliders.sun_shadows == 0.f) return "Ray-Traced Sun Shadows is off";
+  if (rt_sliders.replace_sun_maps == 0.f) return "Rays Replace Shadow Maps is off";
+  if (rt_sliders.casters_out_of_view == 0.f) return "Shadow Casters Out of View is off";
+  if (!rysesonofrome::particle_counts::LightListHooked()) return "the game's light list was not found";
+  if (rysesonofrome::upscaling::CurrentUse().ray_reconstruction == 0) return "Ray Reconstruction is off";
+  return nullptr;
+}
+
 // The Ray Tracing presets: RT/PT writes RaysReset(), then the one list every game's RT/PT writes
 // (twattila/rays_preset.hpp; the keys this section lacks are skipped), then RAYS_OWN_KEYS; No RT/PT RAYS_OFF and the
 // screen-space methods; Reset RAYS_OFF and RaysReset().
@@ -313,6 +328,7 @@ using PresetValues = twattila::graphics_page::Values;
 const PresetValues RAYS_OFF = {
     {"RayTracedSunShadows", 0.f}, {"RayTracedAmbientOcclusion", 0.f}, {"RayTracedReflections", 0.f},
     {"RayTracedSpecularOcclusion", 0.f}, {"RayTracedLightBounce", 0.f}, {"PathTracing", 0.f}, {"RayTracedPathAmbient", 0.f},
+    {"RayTracedTorchShadows", 0.f},
 };
 // The list's methods in this section's keys: the Light Bounce on and traced (one row here, Attila's 2 the paths), path
 // tracing its own row, the Light Bounce's strength `light_bounce`; Path-Traced Ambient off (Experimental, until it is tested
@@ -328,6 +344,7 @@ const PresetValues& RaysReset() {
       {"RayTracedReplaceShadowMaps", 1.f},
       {"RayTracedUnitsOutOfView", 1.f},
       {"RayTracedSkipSunShadowMaps", 0.f},
+      {"RayTracedTorchShadows", 0.f},
       {"RayTracedAmbientRange", 2.f},
       {"RayTracedAOQuarter", 0.f},
       {"RayTracedReflectionSamples", 1.f},
@@ -373,6 +390,8 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xCC6DF78E),  // post03 (grain, lens flares)
       CustomShaderEntry(0xCD8548F6),  // upscale00 (native upscaling)
       CustomShaderEntry(0x799A5EB8),  // mb00 (motion blur velocity pack)
+      CustomShaderEntry(0xEDDDA22B),  // skin00 (skin blur across; Natural Skin Light)
+      CustomShaderEntry(0xAF8CB4F0),  // skin01 (skin blur down, onto the picture; Natural Skin Light)
       CustomShaderEntry(0x910E0E0C),  // dof00 (depth of field composite)
       CustomShaderEntry(0x4DFAE399),  // shafts00 (sun shafts mask)
       CustomShaderEntry(0xF1FCED4E),  // shafts01 (sun shafts radial blur)
@@ -408,6 +427,10 @@ void BuildRuntimeData() {
   // execution highlights on enemies: highlight_shaders.
   const auto keep_shader = [](reshade::api::command_list*) { return false; };
   const auto draw_hud = [](reshade::api::command_list*) { return !hud_hidden; };
+  // Natural Skin Light off: the game's own two passes. Set at each present, so both passes of a frame agree.
+  for (const uint32_t skin_blur : {0xEDDDA22Bu, 0xAF8CB4F0u}) {
+    custom_shaders[skin_blur].on_replace = [](reshade::api::command_list*) { return shader_injection.skin_curve != 0.f; };
+  }
   custom_shaders[0x96675B77] = {.crc32 = 0x96675B77, .on_replace = keep_shader, .on_draw = draw_hud};
   // The one-frame trace: its PER_BATCH (the PsychoV35 fit's constants).
   for (const uint32_t tonemap : {0xB9B672AAu, 0xC3970136u}) {
@@ -452,7 +475,10 @@ void BuildRuntimeData() {
     // Skip the Game's Sun Shadow Maps: the next frame's maps only with the rays' in this one's mask.
     if (applied.sun) rysesonofrome::shadow_skip::NoteRays();
     rays_ambient_applied.store(applied.ambient, std::memory_order_relaxed);
-    if (context != nullptr) rysesonofrome::ray_tracing::BindLightingInputs(context, game_reflections);
+    if (context != nullptr) {
+      rysesonofrome::torch_shadows::Apply(context, rysesonofrome::ray_tracing::TracedLamps());
+      rysesonofrome::ray_tracing::BindLightingInputs(context, game_reflections);
+    }
     // Last: ray tracing's guides above took the game's own gloss.
     if (specular_anti_aliasing != 0.f && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
       auto* lighting_context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
@@ -940,6 +966,18 @@ void BuildRuntimeData() {
              IsHDRMode, IsAdvancedSettings),
       slider("depth_of_field", &shader_injection.depth_of_field, "Depth of Field", "Extra",
              "Depth of field blur multiplier. 0 = off.", IsHDRMode, IsAdvancedSettings),
+      // skin00, skin01: a look of ours, off.
+      new renodx::utils::settings::Setting{
+          .key = "skin_curve",
+          .binding = &natural_skin_light,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Natural Skin Light (Experimental)",
+          .section = "Extra",
+          .tooltip = "Light sinks into skin: sharper pores, a soft warm edge where shadow begins.\n"
+                     "Off: the game's own blur.",
+          .labels = {"Off", "On"},
+      },
       new renodx::utils::settings::Setting{
           .key = "video_highlights",
           .binding = &shader_injection.video_highlights,
@@ -1304,6 +1342,7 @@ void BuildRuntimeData() {
           .label = "Rays Replace Shadow Maps",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "On: the sun's shadow from the rays, with the clouds' kept. Off: the darker of the rays' and the game's.\n"
+                     "Torch and Lamp Shadows needs it on.\n"
                      "On, what is out of view casts no sun shadow, unless Shadow Casters Out of View is on.",
           .labels = {"Off", "On"},
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
@@ -1339,6 +1378,11 @@ void BuildRuntimeData() {
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
+      ray_choice("RayTracedTorchShadows", &rt_sliders.torch_shadows, "Torch and Lamp Shadows (Experimental)", {"Off", "8", "16", "32", "64", "128"},
+                 "Torches, fires and lamps that cast a shadow in the game cast a ray-traced one,\n"
+                 "this many of the nearest and brightest. More: heavier. Needs Ray Reconstruction, Ray-Traced Sun Shadows,\n"
+                 "Rays Replace Shadow Maps and Shadow Casters Out of View.",
+                 [] { return TorchShadowsBlocked() == nullptr; }),
       new renodx::utils::settings::Setting{
           .key = "RayTracedAmbientOcclusion",
           .binding = &rt_sliders.ambient_occlusion,
@@ -1568,7 +1612,7 @@ void BuildRuntimeData() {
           .default_value = 0.f,
           .label = "Characters Ray Tracing Range (Experimental)",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "Characters farther than this are left out of the ray tracing (their shadows there are a few pixels):\n"
+          .tooltip = "Characters farther than this are left out of the ray tracing, also of the torches' shadows:\n"
                      "faster in big battles. 0 m: all characters.",
           .min = 0.f,
           .max = 500.f,
@@ -1802,6 +1846,15 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   }
   // The game's motion blur keeps its range while the upscaler's motion goes farther (graphics.hpp's renderer_pins).
   shader_injection.motion_blur_range = rysesonofrome::graphics::motion_blur_range.load(std::memory_order_relaxed);
+  // Natural Skin Light: random points only while Ray Reconstruction cleans their noise (what its last evaluation did, not the
+  // request).
+  if (natural_skin_light == 0.f) {
+    shader_injection.skin_curve = 0.f;
+  } else if (twattila::dlaa_bridge::bridge.reconstructing) {
+    shader_injection.skin_curve = (skin_disc_to_camera ? 3.f : 2.f);
+  } else {
+    shader_injection.skin_curve = 1.f;
+  }
   // The Light Bounce in place of the game's indirect light (graphics.hpp's r_SSII row) while it runs.
   rysesonofrome::graphics::own_light_bounce.store(shader_injection.light_bounce > 0.f, std::memory_order_relaxed);
   // What the helper serves this frame (graphics.hpp adds the upscaler and frame generation): the ray tracing, its guides
@@ -1864,6 +1917,28 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.debug_log = rt_sliders.debug_log != 0.f;
     rays.units_range = rt_sliders.units_range;
     rays.casters_out_of_view = rays.sun_shadows && rt_sliders.casters_out_of_view != 0.f;
+    // Torch and Lamp Shadows: only while Ray Reconstruction really runs (the raw bits have no other denoiser yet).
+    uint32_t torch_lamps = 0;
+    if (rt_sliders.torch_shadows != 0.f) {
+      static std::optional<const char*> logged_reason;
+      const char* reason = TorchShadowsBlocked();
+      if (reason == nullptr && !twattila::dlaa_bridge::bridge.reconstructing) {
+        reason = "Ray Reconstruction is not running";
+      }
+      if (reason != logged_reason) {
+        logged_reason = reason;
+        renodx::utils::log::i("[Ryse] Torch and Lamp Shadows: ", (reason != nullptr ? "not running, " : "on"), (reason != nullptr ? reason : ""), ".");
+      }
+      if (reason == nullptr) {
+        torch_lamps = 4u << static_cast<uint32_t>(std::clamp(rt_sliders.torch_shadows, 1.f, 5.f));
+        rays.local_lights = true;
+        rays.light_count = torch_lamps;
+        rays.light_size = rysesonofrome::torch_shadows::LampSize();
+      }
+    }
+    // With the row off each copy of a sun caster goes in once a map: telling the copies apart needs a look at every object's matrix the
+    // game writes, more than they cost, until rt_core does it itself (Host::object_engine).
+    rysesonofrome::torch_shadows::SetLamps(torch_lamps, false);
     // Rays a Pixel: Match Output, those of the output pixels a render pixel stands for (at most 8).
     const auto render = rysesonofrome::ray_tracing::HOST.render_size();
     const float scale = (render[0] != 0 && back_buffer.texture.width != 0)
@@ -2183,6 +2258,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   if (ray_tracing_installed) {
     rysesonofrome::ray_tracing::Release();
     rysesonofrome::shadow_skip::Release();
+    rysesonofrome::torch_shadows::Release();
   }
   const std::scoped_lock lock(mutex);
   DestroyView();
@@ -2474,6 +2550,7 @@ void ConfigureAddon() {
   // Simple / Advanced was Settings Mode's (renodx) and the DLSS add-on's own ([Ryse AA] SettingsMode) until the one
   // add-on: either one's Advanced becomes SettingsAdvanced, once, and Settings Mode starts on HDR & Effects.
   const char* global = renodx::utils::settings::global_name.c_str();
+  reshade::get_config_value(nullptr, "Ryse AA", "SkinDiscToCamera", skin_disc_to_camera);
   if (float saved = 0.f; !reshade::get_config_value(nullptr, global, "SettingsAdvanced", saved)) {
     float mode = 0.f;
     int overlay_mode = 0;
@@ -2517,6 +2594,8 @@ bool AttachAddon() {
   // helper nothing could be traced: the scene capture stays out (the game's own lighting, as with the rows off).
   ray_tracing_installed = AnyRays() && !HelperAbsent();
   if (ray_tracing_installed) {
+    rysesonofrome::torch_shadows::Install(&custom_shaders);  // its draw callback before the scene capture's
+    rysesonofrome::particle_counts::SetLightsCallback(rysesonofrome::ray_tracing::OnLights);
     rysesonofrome::ray_tracing::Install();
     rysesonofrome::shadow_skip::Install(&custom_shaders);
     rysesonofrome::light_bounce::ray_traced_trace = twattila::rt_scene::internal::TraceLightBounce;
@@ -2599,6 +2678,8 @@ void DetachAddon() {
     rysesonofrome::light_bounce::ray_traced_trace = nullptr;
     rysesonofrome::shadow_skip::Uninstall();
     rysesonofrome::ray_tracing::Uninstall();
+    rysesonofrome::particle_counts::SetLightsCallback(nullptr);
+    rysesonofrome::torch_shadows::Uninstall();
   }
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);

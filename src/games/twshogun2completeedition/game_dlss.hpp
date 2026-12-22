@@ -42,10 +42,13 @@
 // +0xe18 and a global flag), so with DLSS the camera never jitters and DLSS gets 0 (traces debug2: TAA jitters,
 // DLSS not). JITTER_CONDITION's first test is patched into a jump to the jitter while the game's DLSS runs.
 // Render scale (v4): the feature is recreated with the render size as input (the old one released by the game's own
-// release; its quality immediate set to match), evaluated with that render subrect, and the jitter is the addon's
-// Halton (2, 3) in render pixels with 8 / scale^2 phases (at least 16); render_scale.hpp makes the 3D image that size.
+// release; its quality immediate set to match), evaluated with that render subrect; render_scale.hpp makes the 3D image
+// that size. The jitter is NVIDIA's Halton (2, 3) in render pixels at every scale (twattila/frame_history.hpp).
 // The game passes FSR's reactive mask (its G-buffer's SV_Target4: grass writes its vertex alpha there, the leaves
 // nothing) to DLSS as pInIsParticleMask (pass +0x1ad16e9, render targets +0xe8; FSR's reactive at +0x1ad1a73).
+// The game's own FSR 3 takes the same way: the game offers DLSS on NVIDIA's GPUs alone (it asks NGX for DLSS only there and puts
+// FSR in place of a chosen DLSS elsewhere: +0x1abd61c, +0x19e9f1a), so AMD's and Intel's reach everything here through FSR. Its pass
+// (+0x1ad1820) is the DLSS pass's twin: the same colour, depth, motion and output, jitter and motion scale made by the same sums.
 namespace twshogun2::game_dlss {
 
 namespace internal {
@@ -86,12 +89,49 @@ constexpr size_t QUALITY_IMMEDIATE = 0x1aa;
 constexpr std::array<uint8_t, 3> QUALITY_OPCODE = {0x41, 0xB8, 0x05};
 // CreateFeature +0x143 / +0x15b: mov eax, 1 / mov ecx, 0x41, its DLSS.Feature.Create.Flags (IsHDR, | AutoExposure).
 // The game never sets MVLowRes: below the display size DLSS then read the motion vectors as display-sized (from the
-// wrong place, wrong length: flicker on grass below 100%, ATN debug5); added while the render scale is below 1.
+// wrong place, wrong length: flicker on grass below 100%, ATN debug5). Added at every scale: without it they count as
+// display-sized and dilated, which the game's are not at 100% either [NV: DLSS Programming Guide 310.9.16 3.6.2].
 constexpr std::array<size_t, 2> FLAGS_IMMEDIATES = {0x143, 0x15b};
 constexpr std::array<std::array<uint8_t, 2>, 2> FLAGS_OPCODES = {{{0xB8, 0x01}, {0xB9, 0x41}}};
 // CreateFeature +0xc5: call NVSDK_NGX_Parameter_SetUI(parameters, name, value) (+0x207fcc0), its first preset hint
 // (DLSS.Hint.Render.Preset.DLAA, then the other modes'; all 0: DLSS's default per mode).
 constexpr size_t SET_UI_CALL = 0xc5;
+
+// FfxErrorCode ffxFsr3UpscalerContextDispatch(context, const FfxFsr3UpscalerDispatchDescription*): the game's FSR 3, linked in, called
+// once a frame by its FSR pass. +0x1d7a860.
+constexpr std::string_view FSR_DISPATCH =
+    "4C 8B DC 55 41 55 41 57 49 8D AB 18 F8 FF FF 48 81 EC D0 08 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 B0 07 00 00 4C 8B FA "
+    "4C 8B E9 48 85 C9 0F 84";
+
+// FfxResource and FfxFsr3UpscalerDispatchDescription as the game's FSR pass fills them (the FidelityFX SDK's order).
+struct FsrResource {
+  ID3D11Resource* resource = nullptr;
+  std::array<uint8_t, 168> description = {};  // its size and format, state and name
+};
+struct FsrDispatch {
+  ID3D11DeviceContext* context = nullptr;
+  FsrResource color;
+  FsrResource depth;
+  FsrResource motion;
+  FsrResource exposure;
+  FsrResource reactive;
+  FsrResource composition;
+  FsrResource output;
+  std::array<float, 2> jitter = {};
+  std::array<float, 2> motion_scale = {};
+  std::array<uint32_t, 2> render_size = {};
+  std::array<uint32_t, 2> upscale_size = {};
+  bool sharpening = false;
+  float sharpness = 0.f;
+  float frame_time = 0.f;
+  float pre_exposure = 1.f;
+  bool reset = false;
+  std::array<float, 4> camera = {};  // near, far, the vertical field of view, metres a unit
+  uint32_t flags = 0;
+  uint64_t frame = 0;
+};
+static_assert(sizeof(FsrResource) == 0xb0 && offsetof(FsrDispatch, output) == 0x428 && offsetof(FsrDispatch, jitter) == 0x4d8
+              && offsetof(FsrDispatch, frame_time) == 0x500 && offsetof(FsrDispatch, reset) == 0x508 && offsetof(FsrDispatch, frame) == 0x520);
 
 using CreateFeature = bool (*)(void* holder, void* device, const uint32_t* input, const uint32_t* output);
 using Jitter = void (*)(uint8_t* camera, int32_t frame, int32_t width, int32_t height);
@@ -99,6 +139,7 @@ using Evaluate = NVSDK_NGX_Result (*)(ID3D11DeviceContext* context, NVSDK_NGX_Ha
                                       NVSDK_NGX_Parameter* parameters, NVSDK_NGX_D3D11_DLSS_Eval_Params* eval);
 using SetUI = void (*)(NVSDK_NGX_Parameter* parameters, const char* name, unsigned int value);
 using ReleaseFeature = void (*)();
+using DispatchFsr = uint32_t (*)(void* fsr, FsrDispatch* dispatch);
 
 struct State {
   std::shared_mutex mutex;
@@ -107,7 +148,7 @@ struct State {
   tw::native_hooks::Lifetime hook_lifetime;
   std::string status;
   uint32_t input[2] = {};  // the last created feature's
-  uint32_t output[2] = {};
+  uint32_t output[2] = {};  // the same (the game's FSR: the last dispatch's)
   uint32_t creations = 0;
   uint64_t evaluations = 0;
   NVSDK_NGX_D3D11_DLSS_Eval_Params last = {};  // resources only to describe them
@@ -124,13 +165,14 @@ static CreateFeature original_create = nullptr;
 static Evaluate original_evaluate = nullptr;
 static Jitter original_jitter = nullptr;
 static SetUI original_set_ui = nullptr;
+static DispatchFsr original_fsr = nullptr;
 // The render scale the game's feature was created with (1: DLAA, the game's) and the one asked for (overlay).
 static std::atomic<float> active_scale = 1.f;
 static std::atomic<float> requested_scale = 1.f;
 // The same for the DLSS preset hint of every mode (0: DLSS's default per mode).
 static std::atomic_uint32_t active_preset = 0;
 static std::atomic_uint32_t requested_preset = 0;
-// The game's DLSS ran in the last frame (present): the addon's jitter only then (TAA keeps the game's).
+// The game's DLSS or FSR ran in the last frame (present): the addon's jitter only then (TAA and XeSS keep the game's).
 static std::atomic_bool dlss_running = false;
 // Render thread, before each evaluation (the object motion merges its motion vectors, the frame trace marks it); true:
 // it evaluated instead (the HDR addon's helper upscaler), the game's DLSS skipped.
@@ -170,10 +212,9 @@ inline bool OnCreateFeature(void* holder, void* device, const uint32_t* input, c
       const uint8_t quality = QualityValue(scale);
       WriteCode(state.quality_value, &quality, 1);
     }
-    const uint8_t mv_low_res = (scale < 0.999f ? NVSDK_NGX_DLSS_Feature_Flags_MVLowRes : 0);
     for (size_t index = 0; index < FLAGS_IMMEDIATES.size(); ++index) {
       if (state.flags_values[index] == nullptr) continue;
-      const uint8_t flags = FLAGS_OPCODES[index][1] | mv_low_res;
+      const uint8_t flags = FLAGS_OPCODES[index][1] | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
       WriteCode(state.flags_values[index], &flags, 1);
     }
   }
@@ -191,43 +232,41 @@ inline void OnSetUI(NVSDK_NGX_Parameter* parameters, const char* name, unsigned 
   original_set_ui(parameters, name, value);
 }
 
-// Halton (2, 3) - 0.5 for index >= 1.
-inline float Halton(uint32_t index, uint32_t base) {
-  float fraction = 1.f;
-  float result = 0.f;
-  for (; index > 0; index /= base) {
-    fraction /= static_cast<float>(base);
-    result += fraction * static_cast<float>(index % base);
-  }
-  return result - 0.5f;
-}
-
-// The game's jitter at full size; below it the addon's: Halton in render pixels, 8 / scale^2 phases (at least 16, 32
-// under Ray Reconstruction).
+// While the game's DLSS or FSR runs the addon's jitter at every scale, NVIDIA's pattern: Halton (2, 3) in render pixels, its length
+// by frame_history::JitterPhases (the game's own 16-point table with any other anti-aliasing).
 inline void OnJitter(uint8_t* camera, int32_t frame, int32_t width, int32_t height) {
-  const float scale = active_scale.load(std::memory_order_relaxed);
-  if (scale >= 0.999f || !dlss_running.load(std::memory_order_relaxed) || width <= 0 || height <= 0) {
+  if (!dlss_running.load(std::memory_order_relaxed) || width <= 0 || height <= 0) {
     original_jitter(camera, frame, width, height);
     return;
   }
-  // src: NVIDIA's DLSS-RR integration guide 3.6 (at least 32 phases under Ray Reconstruction), as
-  // twattila/anti_aliasing.hpp:183 RR_PHASES.
-  const uint32_t least = (twshogun2::upscaling::Reconstructing() ? 32u : 16u);
-  const auto phases = std::max(least, static_cast<uint32_t>(std::ceil(8.f / (scale * scale))));
-  const auto render = twattila::frame_history::AspectSize(static_cast<uint32_t>(width), static_cast<uint32_t>(height), scale);
-  const auto render_width = static_cast<float>(render[0]);
-  const auto render_height = static_cast<float>(render[1]);
+  const std::array<uint32_t, 2> display = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+  const auto render = twattila::frame_history::AspectSize(display[0], display[1], active_scale.load(std::memory_order_relaxed));
+  const uint32_t phases = twattila::frame_history::JitterPhases(display, render, twshogun2::upscaling::Reconstructing());
+  const auto offset_of = [&](int32_t of_frame) {
+    const uint32_t phase = static_cast<uint32_t>(of_frame) % phases + 1;
+    return std::array<float, 2>{2.f * (twattila::frame_history::Halton(phase, 2) - 0.5f) / static_cast<float>(render[0]),
+                                2.f * (twattila::frame_history::Halton(phase, 3) - 0.5f) / static_cast<float>(render[1])};
+  };
+  // Frame setup's thread only. The last frame's offset as it was written (a new pattern length or size changes it), of a
+  // camera of the same size alone.
+  static int32_t written_frame = frame - 2;
+  static std::array<uint32_t, 2> written_display = {};
+  static std::array<float, 2> current = {};
+  static std::array<float, 2> previous = {};
+  if (frame != written_frame || display != written_display) {
+    previous = (frame == written_frame + 1 && display == written_display) ? current : offset_of(frame - 1);
+    written_frame = frame;
+    written_display = display;
+  }
+  current = offset_of(frame);
   auto* jitter = reinterpret_cast<float*>(camera + CAMERA_JITTER);
-  const uint32_t current = static_cast<uint32_t>(frame) % phases + 1;
-  const uint32_t previous = static_cast<uint32_t>(frame - 1) % phases + 1;
-  jitter[0] = 2.f * Halton(current, 2) / render_width;
-  jitter[1] = 2.f * Halton(current, 3) / render_height;
-  jitter[2] = 2.f * Halton(previous, 2) / render_width;
-  jitter[3] = 2.f * Halton(previous, 3) / render_height;
+  std::ranges::copy(current, jitter);
+  std::ranges::copy(previous, jitter + 2);
 }
 
-inline NVSDK_NGX_Result OnEvaluate(ID3D11DeviceContext* context, NVSDK_NGX_Handle* handle,
-                                   NVSDK_NGX_Parameter* parameters, NVSDK_NGX_D3D11_DLSS_Eval_Params* eval) {
+// The frame's evaluation (the game's DLSS's, or its FSR's as one) at the render scale, then the add-on's work before it; true: the
+// helper upscaled it.
+inline bool Evaluated(ID3D11DeviceContext* context, NVSDK_NGX_D3D11_DLSS_Eval_Params* eval) {
   // Render scale: the subrect the 3D image was drawn into; the game turns the clip-space jitter into pixels with the
   // display size: x render / display for render pixels.
   if (const float scale = active_scale.load(std::memory_order_relaxed); scale < 0.999f) {
@@ -247,8 +286,41 @@ inline NVSDK_NGX_Result OnEvaluate(ID3D11DeviceContext* context, NVSDK_NGX_Handl
     state.last = *eval;
     ++state.evaluations;
   }
-  if (on_evaluate && on_evaluate(context, eval)) return NVSDK_NGX_Result_Success;
+  return on_evaluate && on_evaluate(context, eval);
+}
+
+inline NVSDK_NGX_Result OnEvaluate(ID3D11DeviceContext* context, NVSDK_NGX_Handle* handle,
+                                   NVSDK_NGX_Parameter* parameters, NVSDK_NGX_D3D11_DLSS_Eval_Params* eval) {
+  if (Evaluated(context, eval)) return NVSDK_NGX_Result_Success;
   return original_evaluate(context, handle, parameters, eval);
+}
+
+// The game's FSR: what its DLSS pass would have given. Not in the helper's hands, FSR itself upscales from the render size (the game
+// makes it for any size up to the display's: FFX_FSR3UPSCALER_ENABLE_DYNAMIC_RESOLUTION, +0x1ae60a7).
+inline uint32_t OnDispatchFsr(void* fsr, FsrDispatch* dispatch) {
+  {
+    const std::unique_lock lock(state.mutex);
+    std::ranges::copy(dispatch->upscale_size, state.output);
+  }
+  NVSDK_NGX_D3D11_DLSS_Eval_Params eval = {};
+  eval.Feature.pInColor = dispatch->color.resource;
+  eval.Feature.pInOutput = dispatch->output.resource;
+  eval.pInDepth = dispatch->depth.resource;
+  eval.pInMotionVectors = dispatch->motion.resource;
+  eval.pInIsParticleMask = dispatch->reactive.resource;
+  eval.InJitterOffsetX = dispatch->jitter[0];
+  eval.InJitterOffsetY = dispatch->jitter[1];
+  eval.InRenderSubrectDimensions = {.Width = dispatch->render_size[0], .Height = dispatch->render_size[1]};
+  eval.InReset = dispatch->reset ? 1 : 0;
+  eval.InMVScaleX = dispatch->motion_scale[0];
+  eval.InMVScaleY = dispatch->motion_scale[1];
+  eval.InPreExposure = dispatch->pre_exposure;
+  eval.InFrameTimeDeltaInMsec = dispatch->frame_time;
+  if (Evaluated(dispatch->context, &eval)) return 0u;  // FFX_OK
+  dispatch->motion.resource = eval.pInMotionVectors;  // with the moving objects' own
+  dispatch->jitter = {eval.InJitterOffsetX, eval.InJitterOffsetY};
+  dispatch->render_size = {eval.InRenderSubrectDimensions.Width, eval.InRenderSubrectDimensions.Height};
+  return original_fsr(fsr, dispatch);
 }
 
 }  // namespace internal
@@ -308,6 +380,11 @@ inline void Install() {
       internal::original_set_ui = reinterpret_cast<internal::SetUI>(set_ui);
       state.hooks.push_back(renodx::utils::detour::Function(&internal::original_set_ui, &internal::OnSetUI, renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE));
     }
+    uint8_t* const fsr = engine::FindPattern(internal::FSR_DISPATCH);
+    if (fsr != nullptr) {
+      internal::original_fsr = reinterpret_cast<internal::DispatchFsr>(fsr);
+      state.hooks.push_back(renodx::utils::detour::Function(&internal::original_fsr, &internal::OnDispatchFsr, renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE));
+    }
     try {
       state.hook_lifetime.Install(state.hooks);
       const auto offset = [module](const void* address) {
@@ -316,10 +393,10 @@ inline void Install() {
       };
       state.status = std::format(
           "hooked (create {}, evaluate {}, jitter {}, jitter condition {}, holder {}, release {}, quality {}, flags {} / {}, "
-          "presets {})",
+          "presets {}, FSR {})",
           offset(create), offset(evaluate), offset(jitter), offset(state.jitter_site), offset(state.holder),
           offset(reinterpret_cast<const void*>(state.release)), offset(state.quality_value), offset(state.flags_values[0]),
-          offset(state.flags_values[1]), offset(set_ui));
+          offset(state.flags_values[1]), offset(set_ui), offset(fsr));
     } catch (const std::exception& error) {
       state.hooks.clear();
       state.status = std::format("hook failed: {}", error.what());
@@ -328,7 +405,7 @@ inline void Install() {
   renodx::utils::log::i("[Shogun 2] The game's DLSS: ", state.status);
 }
 
-// The camera jitter while the game's DLSS runs (JITTER_CONDITION); off restores the game's code.
+// The camera jitter while the game's DLSS or FSR runs (JITTER_CONDITION); off restores the game's code.
 inline void SetJitter(bool enabled) {
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
@@ -392,13 +469,13 @@ inline float UpdateFeature() {
   return scale;
 }
 
-// The display size the game's feature outputs (0 x 0 before it is created).
+// The display size the game's DLSS or FSR outputs (0 x 0 before the first).
 inline std::array<uint32_t, 2> DisplaySize() {
   const std::shared_lock lock(internal::state.mutex);
   return {internal::state.output[0], internal::state.output[1]};
 }
 
-// Evaluations so far (a present compares it with the last one: is the game's DLSS running).
+// Evaluations so far (a present compares it with the last one: is the game's DLSS or FSR running).
 inline uint64_t Evaluations() {
   const std::shared_lock lock(internal::state.mutex);
   return internal::state.evaluations;
@@ -426,7 +503,7 @@ inline void SetEvaluateCallback(std::function<bool(ID3D11DeviceContext*, NVSDK_N
 inline std::string Status() {
   auto& state = internal::state;
   const std::shared_lock lock(state.mutex);
-  if (state.evaluations == 0 && state.creations == 0) return state.status + "; not used yet (Anti-aliasing: DLSS)";
+  if (state.evaluations == 0 && state.creations == 0) return state.status + "; not used yet (Anti-aliasing: DLSS or FSR)";
   const auto& last = state.last;
   return std::format(
       "{}\ncreated {} time(s): {}x{} -> {}x{}\nevaluated {} times: render subrect {}x{}, jitter ({:.3f}, {:.3f}), "

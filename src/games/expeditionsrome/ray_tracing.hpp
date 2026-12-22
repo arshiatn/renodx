@@ -34,7 +34,6 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "./contact_shadows.hpp"
 #include "./sun_light.hpp"
-#include "./view_matrix.hpp"
 
 // Ray tracing (Experimental): Expeditions: Rome's scene through the Total War helper (twattila/rt_core.hpp;
 // renodx-tw-dlaa64.exe next to the addon, its own D3D12 device with DXR), in metres (Unreal's centimetres / 100).
@@ -68,6 +67,8 @@ using Microsoft::WRL::ComPtr;
 constexpr std::array<uint32_t, 4> REFLECTION_SHADERS = {0x4CCD02E0, 0xE36ED33E, 0x6C3D599C, 0xE2036976};
 
 namespace internal {
+
+constexpr double CENTIMETRES = 100.0;
 
 // Unreal 4.23's View: WorldToClip (rows 4-7), TranslatedWorldToView (12-14), ViewToClip without jitter (32-33),
 // WorldCameraOrigin (63), the scale the light pass's output takes (129.y: the
@@ -363,7 +364,7 @@ inline UINT ReadView(ID3D11Buffer* buffer, UINT first, UINT count, std::array<st
 // G-buffer A - C, the trace from the scene depth (`inputs`: the depth, then A - C); false: not traced.
 inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array<float, 4>> view, const Sun& sun,
                        const std::array<ID3D11ShaderResourceView*, 4>& inputs, const twattila::rt_scene::Settings& settings, uint64_t frame) {
-  const std::array<float, 16> view_projection = ViewProjectionInMetres(view.subspan<VIEW_WORLD_TO_CLIP, 4>());
+  const std::array<float, 16> view_projection = talesofarise::dlss::ViewProjectionInMetres(view.subspan<VIEW_WORLD_TO_CLIP, 4>());
   const auto& origin = view[VIEW_WORLD_CAMERA_ORIGIN];
   const twattila::rt_scene::Camera camera = {
       .view_projection = view_projection,

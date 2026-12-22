@@ -18,13 +18,13 @@
 # x86 in a worktree: build32\twattila.include may be a junction to build\twattila.include (d1_1129's: the embeds are the
 # same bytes); remove it as a link alone (cmd /c rmdir) before any recursive delete there.
 # -Lock: a shared ticket of tools/tw's GPU lock while replay.exe runs (another lock file; '' = the default gpu_job.lock
-# ticket; --time: an exclusive one, GPU timing runs alone); none with -Warp (or RENODX_TW_TEST_WARP=1) or --profile (no
+# ticket; --time: an exclusive one, GPU timing runs alone); none with --profile (no
 # device). -NoLock: the caller already holds the GPU lock.
 # -TracedGiForm: replay.cpp with Attila 64's RENODX_TW_TRACED_GI_FORM (R-2385: the module's composite, which --arms needs; the
 # recorded dumps' own checks are of the form without it).
 # -NotAfter 'HH:mm' (PC clock, today): replay.exe never starts past it (exit 3; checked before and after the lock).
 # -RamFloorGB: the lock is asked for only with that much physical RAM free (checked every 30 s until -NotAfter).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string[]]$Arguments, [switch]$BuildOnly,
       [string]$Lock = '', [switch]$NoLock, [string]$NotAfter = '', [double]$RamFloorGB = 0,
       [ValidateScript({ $_ -ge 2 -and $_ -le 20 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [switch]$TracedGiForm, [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
@@ -109,9 +109,6 @@ $exe = Join-Path $build 'replay.exe'
 if ($BuildOnly) { exit 0 }
 if ($Architecture -eq 'x86') { throw 'x86 is build-only (-BuildOnly): a 4K race map passes its 1 GiB' }
 if (-not $Arguments) { $Arguments = @('--self-test', (Join-Path $build 'self_test')) }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) { $Arguments += '--warp' }
 if ($Arguments[0] -ne '--profile') { $Arguments += @('--race-map', $csos) }
 # The RAM floor before the lock (a wait for RAM never holds a GPU ticket); -NotAfter checked again once the lock is in.
 $deadline = if ($NotAfter) { [datetime]::ParseExact($NotAfter, 'HH:mm', $null) } else { [datetime]::MaxValue }
@@ -124,10 +121,7 @@ while ($true) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-  'The WARP run: no lock.'
-} elseif ($Arguments[0] -eq '--profile') {
+if ($Arguments[0] -eq '--profile') {
   'The profile run (no device): no lock.'
 } elseif ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
@@ -148,6 +142,5 @@ try {
   $exitCode = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 exit $exitCode

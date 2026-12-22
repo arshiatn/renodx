@@ -13,10 +13,14 @@
 // (Neutwo by max channel, its exact inverse after), PsychoV30, V31 or V35, Paper White relative to UI, in the frame's
 // gamma. The copy's 1 is the tone mapper's Peak (C, TW_TONE_MAP_PEAK), not its top: brighter colours go on to at most
 // C / sqrt(C^2 - 1) (1.19 at Peak 400, Paper White 203, Gamma Correction on), and at C = 1 the copy is the colour
-// itself. So the matrix's effect on highlights moves with Peak.
+// itself. So the matrix's effect on highlights moves with Peak. Game's Own Mid Tones: shared.h's AttilaMidToneScale instead.
 float4 HdrToScreenOutput(float3 hdr_color, float alpha)
 {
-  const float matrix_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(hdr_color, 1.f, TW_TONE_MAP_PEAK);
+  float matrix_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(hdr_color, 1.f, TW_TONE_MAP_PEAK);
+  [branch]
+  if (SI.game_mid_tones > 0.f) {
+    matrix_scale = AttilaMidToneScale(hdr_color);
+  }
   const float4 matrix_input = float4(renodx::color::gamma::EncodeSafe(hdr_color * matrix_scale, 2.f), 1.f);
   const float3 matrix_output_gamma = float3(dot(matrix_input, colour_matrix._m00_m10_m20_m30),
                                             dot(matrix_input, colour_matrix._m01_m11_m21_m31),

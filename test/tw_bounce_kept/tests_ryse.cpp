@@ -1,6 +1,6 @@
 // Ryse's Light Bounce caller (rysesonofrome/light_bounce.hpp Apply) and rt_core TraceLightBounce's `held` (R-907:
 // d_r907_1209 10.4 P3): its `held` input (its history holds its traces since its targets were made) and the held frame's
-// apply of the last frame's history under that history's texel_centre. On the GPU at 4K (-Warp in run.ps1: WARP); a
+// apply of the last frame's history under that history's texel_centre. On the GPU at 4K; a
 // second exe beside tests.cpp because Ryse's embedded shaders share twattila's names (build\rysesonofrome.include).
 // Apply over a CS-bound G-buffer (t0 linear depth 0.5, t1 normals (0, 0, 1), t3 albedo 0.25), a 3840 x 2160 RGBA16F scene
 // at u1 (cleared to 0.25 before each Apply) and a camera at b0 (the far plane's corners: every pixel 1 m straight ahead,

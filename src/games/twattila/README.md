@@ -36,6 +36,32 @@
   send `ReShade.log` and `renodx-tw-dlaa64.log`. Switched on while the game runs, part of the log is missing.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+
+## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
+
+- Fixed: in large battles, swaying trees and grass that found no room in the ray tracing's memory cast no shadow at all.
+  They now stand still in the rays instead, soldiers get the room first, and plants do not switch back and forth between
+  the two. On cards with up to 12 GB the largest battles still have more soldiers than room: some are in no ray (R-2713).
+  Happens in big battles on cards with up to about 16 GB, and for a moment on any card while that room grows.
+
+## Dev, battles start sooner (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: **DLSS**, **Ray Reconstruction**, ray tracing and NVIDIA's frame generation get ready in the main menu instead of in the
+  first battle's first picture, so that battle no longer stands still for seconds. The helper runs in the menus for it: about 0.3 GB of
+  memory with DLSS, up to about 1.3 GB of video memory and 1.8 GB of memory with ray tracing. Without them nothing is started.
+- Changed: **Ray Reconstruction** stays loaded between battles while it is chosen, so later battles start it at once. Turned off, its
+  memory comes back after 10 s. Ray tracing is still made again for a battle after more than 10 s in the menus.
+- Changed: right after DLSS is turned on, and on the first start after a new driver, a battle shows the game's own picture until it is ready.
+
+## Dev, the game's own mid tones (2026-12-22; built only, not installed, not run in game)
+
+- New: **Game's Own Mid Tones (Experimental)** (HDR & Effects, Extra (Experimental); off by default, no restart; the HDR
+  Rendering Modes only). Mid tones up to about half of white get the game's contrast curve and colour matrix; without it
+  they are up to 18 % too dark or 13 % too bright in some weathers. White walls, snow and bright sky move by at most about
+  10 % in the game's normal weathers; sun and fire stay.
+  Reset and the presets turn it off. Uses Musa's C-infinity roll-off. Test: `test/tw_mid_tones`.
 
 ## Dev, rarer objects in the rays (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -50,11 +76,36 @@
 - New: **Fast Soldier Vertices** (on, NVIDIA cards): the soldiers' vertex shaders read their vertices themselves.
 - ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=vertex / primitive / nvidia / first (SV_PrimitiveID while NVIDIA's shader is checked).
 
-## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
+## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not installed, not run in game)
 
-- Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
-  quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
-  where Basic took 0.75 ms. Your saved choice stays: press RT/PT again, or pick it under Global Illumination's More Options.
+- New, off by default (its cost is not measured yet): **Keep Buildings and Trees Out of View (Experimental)**. Buildings and
+  trees you have seen keep their shadows and reflections after you look away. When off, they leave after 300 frames.
+- Things that move leave 300 frames after they go out of view, as before. A building that is gone when you look at its place
+  leaves at once: the whole building is checked against the view, not only its origin.
+- When there is too much to keep, what you have not seen for the longest goes first; with far too many copies, all you have
+  not seen for 300 frames. Far trees drawn as flat pictures are not kept.
+- Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again.
+  So does a siege tower, ram or ship that stood still when you last saw it and moved behind you. Models that moved once in
+  the battle (gates, siege engines) stay 300 frames only, with all their copies. More than a second outside the battle's
+  picture (a long alt-tab, ray tracing switched off for a moment) lets go of what is behind you.
+- When the game frees a destroyed model's memory and puts a new one there, the new one's own shape is taken and what was
+  kept of the old one goes.
+- Works with TAA or an upscaler only: they tell which things move. Without them things leave after 300 frames.
+- Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
+- Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
+
+## Dev, bounce light in big battles (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- Changed: with **Ray Reconstruction**, Path Tracing's bounce light no longer shares samples between pixels and frames, as in
+  NVIDIA's own path tracer (RTXPT): less noise, more of its light in big battles, less graphics memory. The ReSTIR rows
+  are greyed then. Rays and Rays a Pixel now count for path tracing with Ray Reconstruction: heavier where you raised them.
+  Everything below is for the other denoisers.
+- Fixed: Path Tracing's bounce light was too dark where most of it comes from a few bright places. Bright spots are now
+  held back only in the picture, as RTX Remix does it; before, their light was lost for good.
+- Changed: **Balanced ReSTIR Light** is Ray Traced by default, with Reset and with **RT/PT**, as RTX Remix at its High and
+  Ultra quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
+  where Basic took 0.75 ms. A preset saved at Basic, the old default, takes it once; pick Basic again under Global
+  Illumination's More Options if you want it. Off stays.
 
 ## Dev, Ray Reconstruction on water (2026-12-22; built only, not installed, not run in game)
 
@@ -92,6 +143,14 @@
 - New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
   Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
 
+## Dev, low graphics settings (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ambient Occlusion**'s GT-VBAO and Ray-Traced (RTAO) did nothing with in-game SSAO off, as every in-game graphics
+  preset but the highest sets it. Both work with it on or off now. With in-game MSAA, GT-VBAO still needs in-game SSAO on.
+- Fixed: with in-game shadows off, fences, nets and tents cast solid ray-traced shadows. Light goes through their holes now, in
+  The Dawnless Days too.
+- Fixed: with **Anti-Aliasing** off, a small 3D view (a portrait) could take the main picture's ambient occlusion.
+
 ## Dev, latency markers (2026-12-22; built only, not installed, not run in game)
 
 - Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
@@ -114,6 +173,12 @@
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
+
+## Dev, Ray Reconstruction behind smoke and fire (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- New: **Picture Before Particles (Experimental)**, on by default, in Ray Reconstruction's options: **Ray Reconstruction** also
+  gets the picture without smoke, fire and the other see-through things (NVIDIA's input for it), for less ghosting behind
+  them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes about 100 MB of video memory at 4K.
 
 ## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -486,7 +551,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   Off latched or not) and stays off until the row is turned off and on again (logged, with "Restart the game for full
   speed."). Our own constant buffers are made below ReShade (no
   init_resource): never in the ring. Rome II, Thrones and WH3 compile it without the row.
-- Checked in `test/tw_buffer_pool` (x86, amd64, on the GPU, -Warp for WARP: pixels, compute output and copies equal with
+- Checked in `test/tw_buffer_pool` (x86, amd64, on the GPU: pixels, compute output and copies equal with
   the ring, a full ring, another thread's call and the measure path beside it, seven CONTROLS that must differ; Get /
   Get1 / Map parity and the references over 3000 random steps; the device's end) and `test/tw_map_replay --plugin ring`
   (run.ps1 -RingAdapter `test\tw_map_replay\ring_adapter.hpp`: bit-for-bit parity on W3m's v3 trace and the synthetic
@@ -529,7 +594,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   when whole. Every TW add-on with the map trace gets it.
 - Checked in `test/tw_context_hooks` (the bodies, the refusals incl. a multithreaded device, every table state, the slot
   hook CONTROL, re-entry, records, other contexts and threads, removal) and `test/tw_map_trace` parts 1-10 (x86, amd64,
-  on the GPU, -Warp for WARP), plus `tools\tw\map_trace_test.py`. Test (bench, W3m, Attila): the log lines "Map trace
+  on the GPU), plus `tools\tw\map_trace_test.py`. Test (bench, W3m, Attila): the log lines "Map trace
   (RENODX_TW_MAP_TRACE=95,12)" and "Context hooks: 17 d3d11.dll bodies hooked", both files' `native_hook=on` / `hook=on`,
   `first_drop_seq=-`, no WARNING line in the summary; then once with `,hash` for the content ids (its `hash_ms`).
 

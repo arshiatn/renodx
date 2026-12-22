@@ -13,11 +13,57 @@
 // its w (the texel's distance from the camera, 0 the sky) kept. NRD_FINISH_REFLECT (REBLUR, on the light x the share that
 // met) back to the light of what met into the reflection's rgb (0 where nothing met), its a (the share, the helper's
 // filter's) kept. NRD_FINISH_REFLECT_OCCLUSION (REBLUR's specular occlusion) into the specular occlusion, 1 where its front
-// left the pixel out (the rays' own light stands there).
+// left the pixel out (the rays' own light stands there). NRD_FINISH_PAIR (REBLUR_DIFFUSE_SPECULAR, R-2412): the matte light
+// into the bounce, whose composite puts the pixel's colour and the Strength on, the shine with its colour back into the
+// addon's torch light; a frame without paths: both there, finished [NV: RTXDI FullSample CompositingPass.hlsl:98-106].
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FINISH_<signal> -Vn RT_NRD_FINISH_<signal>.
 #include "NRD.hlsli"
 
 Texture2D<float4> denoised : register(t0);
+#if defined(NRD_FINISH_PAIR)
+#define TW_POINT_LIGHT_PARTS
+#include "./rt_di_store.hlsli"
+#include "./rt_nrd_pair.h"
+Texture2D<float4> denoised_shine : register(t1);
+Texture2D<float> view_z : register(t2);
+Texture2D<uint4> light_surface : register(t3);  // this frame's: read with PAIR_TORCHES or PAIR_PATHS_SHINE
+Texture2D<float4> positions : register(t4);     // w the distance from the camera
+RWTexture2D<float4> bounce : register(u0);
+RWTexture2D<float4> torch_light : register(u1);  // the addon's rt_di_light[0]
+cbuffer Pair : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
+  uint2 pair_size;
+  float one_over_strength;
+  uint pair_flags;  // PAIR_*
+};
+static const float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl's
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (any(id.xy >= pair_size)) return;
+  const bool torch_light_written = (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u;
+  if (view_z[id.xy] >= SKY_VIEW_Z) {
+    if (torch_light_written) torch_light[id.xy] = 0.f;
+    return;
+  }
+  const float3 matte = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb;
+  if (torch_light_written) {
+    const TwPointLightSurface surface = DiLightSurface(light_surface[id.xy], positions[id.xy].xyz);
+    float3 light = 0.f;
+    // [OURS: 0 at a pixel of neither light model, which the game's torches skip: the blur leaves its neighbours' light there.]
+    if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {
+      light = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);
+      if ((pair_flags & PAIR_PATHS) == 0u) light += matte * TwPointLightMatteColour(surface);
+    }
+    torch_light[id.xy] = float4(DiRounded(DiKept(light), (pair_flags & PAIR_R11G11B10) != 0u), 0.f);
+  }
+  if ((pair_flags & PAIR_PATHS) != 0u) {
+    // [OURS] The w: the texel's distance from the camera, 0 where no path was traced or the pixel has no base colour; the
+    // composite leaves such a texel out, and the torches' matte light with it, so with torches it gets the pixel's.
+    const float before = bounce[id.xy].w;
+    bounce[id.xy] = float4(matte * one_over_strength, (before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before);
+  }
+}
+#else
 #if defined(NRD_FINISH_REFLECT_OCCLUSION)
 #define NRD_FINISH_VIEW_Z  // the pixels left out are the front's
 #endif
@@ -73,3 +119,4 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
 #endif
 }
+#endif

@@ -6,6 +6,44 @@
   Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness. Set them again if you liked
   yours better.
 
+### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
+
+What a player notices:
+
+- HDR: torches, fires and the sun's light keep their brightness above white at the game's low lighting quality too
+  (pointlight01, sunlight01, sunlight03 cut it to SDR white).
+- HDR (Extended): white and everything below it look the same whatever **Peak Brightness** is; only what is brighter rolls off
+  to Peak (before, a 400-nit display lost up to 16 % of white).
+- Rendering Mode SDR on an SDR display follows the game's **Brightness** setting again.
+- **Gamut Compression** works between 0 and 1 (it was nearly on or off).
+- **Ray-traced sun shadows** now stand in for the game's shadow maps (**Rays replace shadow maps** on by default), and the
+  soldiers, trees and objects they need cast them by default. Off: the darker of both, as before. On the campaign map it is always
+  the darker of both: its ground is not in the rays yet.
+- **Ray-traced water reflections** work on the sea (they never started there).
+- With ray-traced sun shadows, roads, blood and other marks on the ground take the traced shadow too (they kept the game's shadow
+  map, also where it had none).
+- In the rays: ropes keep their shadow and follow the ship, soldiers and horses count as moving, objects half in the shroud are whole,
+  leaves cast as full as they look, the campaign map's trees and flags cast from out of view and its flags' shadows wave with them, the
+  second set of far trees faces the sun.
+- **AMD and Intel**: render scale, the RenoDX helper's upscalers and frame generation work with the in-game Anti-Aliasing on FSR as
+  on DLSS (the game offers DLSS on NVIDIA only). A red line in Anti-Aliasing and Upscaling says so while neither runs. Not tried in game yet.
+- DLSS, FSR and XeSS: ships' hulls, banner plates and burning wrecks no longer smear when they move (they told no motion).
+- One missed ray-traced frame no longer flashes: the last frame's ambient occlusion is kept instead of none.
+- **DLSS preset** L by default, as in the other games; NVIDIA's own choice by render scale is in the list, the outdated E is gone.
+  A saved K or E is cleared once; the ray rows above too. A saved L or M stays.
+- **Ray Reconstruction**'s list is Off / NVIDIA's Default / F; a saved D or E becomes Default.
+- **Radiance Cache Detail** 50 by default, as NVIDIA's RTX Remix (was 35); a saved value stays.
+- **Texture LOD bias** also at 100 % (DLAA): sharper textures, as NVIDIA asks.
+- DLSS at 100 %: the motion vectors are marked as render-sized and the camera jitter is NVIDIA's pattern (8 positions at 100 %), so fine
+  detail settles better. Below 100 % DLSS and Ray Reconstruction get the light as it is, without a square root.
+- **DLSS Square Root (Experimental)**, off, with the RenoDX helper's DLSS: gives presets L and M the light's square root to compare:
+  steadier blacks, a little less fine detail. Off is NVIDIA's way. Reset turns it off.
+- Ray Reconstruction gets NVIDIA's specular guide and sky values: metal, water and the sky's edge denoise better.
+- **Sun shadow softness**: its grain stands still (DLSS smeared the moving one); it moves only under Ray Reconstruction.
+- Rivers and lakes in battles fade to black at the map's edge as in the game; tilt-shift blur is right below 100 %.
+
+Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game's own exit code (no add-on frame in it).
+
 ### AO under Ray Reconstruction removed (2026-12-18; built only, not run in game)
 
 - Removed: **AO under Ray Reconstruction** (`RayTracedAoReblur`): under Ray Reconstruction the AO always keeps Light
@@ -206,7 +244,7 @@ white), the proxy decodes and scales by UI.
 | Mode | Tonemap |
 |---|---|
 | SDR | Stock, at Paper White. |
-| HDR (Extended) | Default (v3). marat569's UE Filmic Extended as in Expeditions: Rome / Tales of Arise, on the game's curve (no RRT or blue correction: the game has none): the curve below mid gray, its tangent at mid gray above, 37.5% back to the curve, the game's grading, then a per-channel C-infinity shoulder from the curve's mid gray to Peak (AP1). Same as SDR up to about scene 0.5; scene 4 -> 504 nits (SDR 203) at Paper White 203, Peak 2500. v1-v2: the curve's shoulder asymptote raised to Peak (fire about 300 nits: too little). |
+| HDR (Extended) | Default (v3). marat569's UE Filmic Extended as in Expeditions: Rome / Tales of Arise, on the game's curve (no RRT or blue correction: the game has none): the curve below mid gray, its tangent at mid gray above, 37.5% back to the curve, the game's grading, then above Paper White a per-channel roll-off to Peak (AP1; until 2026-12-22 a shoulder from the curve's mid gray). Same as SDR up to about scene 0.5. v1-v2: the curve's shoulder asymptote raised to Peak (fire about 300 nits: too little). |
 | HDR (PsychoV31) | PsychoV31 on the white-balanced scene, anchored on the curve's mid gray (0.087), its contrast x the curve's log-log slope there (1.40: the game's darker shadows; v1-v2 used 1, gray), then the game's grading. Recommended (bloom 0.5). |
 | HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored as V31 on the curve's mid gray with each map's contrast; Hue Clip Emulation (default 70) toward the game's curve on each AP1 channel, clipped; the game's grading after it. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (UE's film curve). Built only, not run in game. |
 
@@ -255,9 +293,12 @@ without gamma or Brightness: mid gray about 26 nits. Paper White about 300 match
 
 ## Verification
 
-Build `renodx-twshogun2.addon64` (clang-x64-release). In game: ReShade.log shows the
-three replacements; SDR mode should match the game without the mod; check menus, semi-transparent UI panels and
-the campaign map. Untested: everything (first build).
+Build `renodx-twshogun2completeedition.addon64` (x64). Offline, on the graphics card: `test/tw_shogun2_shaders` (the replaced
+shaders against the game's own, the ray tracing's and DLSS's inputs), `test/tw_shogun2_scene` (what the rays' scene takes, the motion
+of ships and wrecks, the traced sun in the game's shadow mask), `test/tw_shogun2_fsr` (the game's FSR taking the way of its DLSS), `test/tw_shogun2_romer_toe` (the tone mapper),
+`test/tw_shogun2_tweaks` (the engine values). In game: ReShade.log names the replaced shaders; Rendering Mode SDR matches the
+game without the mod; then menus, see-through panels, a land battle, a sea battle and the campaign map. Each round's own list
+stands in its section.
 
 ## Render scale (with the DLSS addon, v5)
 
@@ -604,7 +645,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
 ## v35: SDR output
 
 - Output "SDR" for displays without HDR (or Windows HDR off): a 10-bit gamma 2.2 swap chain, white = the display's
-  (Peak, Paper White and UI hidden). Rendering Mode SDR: the game's image; HDR (Extended): the game's curve with the
+  (Peak, Paper White and UI hidden). Rendering Mode SDR: the game's image, its Brightness setting too (since 2026-12-22); HDR (Extended): the game's curve with the
   Extended sliders (no room above white to extend into); HDR (PsychoV31): mapped to SDR within BT.709. Video AutoHDR
   off. Clipped per channel as the game.
 - Output "Auto" (new default): scRGB when Windows HDR is on for the game's display, else SDR (checked at the first
@@ -766,8 +807,8 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
 - In the sun's shadow mask pass (sss.hlsli SampleShadowSplit, every cascade): in place of the game's 3x3 filter, the
   blockers' average depth within 24 texels (texels the game's comparison sampler finds in shadow: either depth
   direction), the penumbra the sun's size makes across the gap to the receiver (world units from the cascade's
-  orthographic matrix), then a 24-sample comparison filter that wide (1-24 texels). Vogel disks turned per pixel and
-  frame (shadow_noise_frame), settled by DLSS / TAA.
+  orthographic matrix), then a 24-sample comparison filter that wide (1-24 texels). Vogel disks turned per pixel (a
+  still pattern since 2026-12-22; by the frame too only under Ray Reconstruction, shadow_noise_frame).
 - DLSS addon: Shadows > "Sun shadow softness (PCSS, experimental)", 0-5 degrees (the real sun 0.5), 0 the game's filter
   (default; in no preset). ReShade.ini [Shogun 2 DLSS] SunShadowSoftness.
 - GPU test (tools\shogun2\pcss_test.cpp, run on the src\games\twattila folder): fully shadowed and fully lit away
@@ -882,7 +923,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
 
 - **Upscaler** (the DLSS addon's row, Experimental): the game's DLSS evaluation through renodx-tw-dlaa64.exe
   (upscaling.hpp): newer DLSS, **Ray Reconstruction** with the ray tracing, FSR or XeSS. The game's colour, depth and
-  motion into the helper (upscale_inputs: L, M and RR get the colour's square root), its result into the game's DLSS
+  motion into the helper (upscale_inputs; the light as it is, a square root only with DLSS Square Root), its result into the game's DLSS
   output (upscale_output). Any frame the helper can't, the game's DLSS runs.
 - **Frame generation** and **Reflex** (twattila/frame_generation.hpp, reflex.hpp; the helper presents, its HUD-less
   image after tonemap00 / 01), with either upscaler. Tales' in-process frame generation is gone from the DLSS addon.
@@ -1185,8 +1226,7 @@ Not done (what, why, smallest step):
   burning buildings, Particle Resolution Half: vfxoverlay00 3C9BC2F9 with input_view_scale under 1; all 20 traced composites
   had 1).
 - Sharpening, Extra Sharpness: won't get (Attila's TAA / SMAA T2x / CMAA2 rows; Shogun's AA is the game's and the helper's).
-- Two Shadow Cascades Under Rays: won't get (Attila's needs the rays' shadows alone; Shogun's sun keeps the cascades in every
-  ray-traced pixel, rt_sun.hlsli RtDarker). Skip the Game's Shadow Map Work: the CPU round's (needs a WH3 data run).
+- Two Shadow Cascades Under Rays: not built (Attila's needs the rays' shadows alone, Shogun's default since 2026-12-22). Skip the Game's Shadow Map Work: the CPU round's (needs a WH3 data run).
 
 Checks: both addons build (x64); test/tw_shogun2_shaders PASS x86 and amd64 with parts 18 (tessellated patches against the
 game's VS + HS + DS) and 19 (sss_soft_mask); test/tw_shogun2_tweaks PASS; static_checks, scan_register clean. Page dump against

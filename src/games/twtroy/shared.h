@@ -116,7 +116,7 @@ struct ShaderInjectData {
   float light_bounce_backface;  // Light Bounce: 1 back faces rejected (experiment)
   float light_bounce_auto_thickness;  // Light Bounce: 1 each occluder as thick as it is wide
   float light_bounce_denoise;  // Light Bounce: 1 the Denoiser
-  float sky_deband;               // the sky's debanding and dither (twattila/sky.hlsli): 0 off, 1-3 low / medium / high
+  float sky_deband;               // the sky's debanding and dither (twpharaohdynasties/sky_deband.hlsli): 0 off, 1-3 low / medium / high
   float ssao_temporal;  // visibility bitmask: 1 Temporal Smoothing (twattila/ao_filter.hpp), its noise moving each frame
   float ssao_frame;     // its noise's frame, 0-63 (0: off)
   float ssao_edge_fix;  // Temporal Smoothing's Edge Fix (ao_filter.hpp)
@@ -139,15 +139,15 @@ struct ShaderInjectData {
   float dof;                       // Depth of Field: x the DOF spiral's radius (t04, t05, t07, t08), 0 sharp, 1 the game's
   float fog_strength;              // Fog Strength: the battle fog's optical depth x this (battlefog00 / 01), 1 the game's
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+
+  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 #define SI shader_injection
 // Output SDR has no Paper White (as Attila).
 #define SDR_PAPER_WHITE ((SI.swap_chain_encoding == 2.f) ? 1.f : SI.diffuse_white_nits / SI.graphics_white_nits)
 #define AO_NOISE_FRAME SI.ssao_frame  // twwarhammer2/bitmask_ao.hlsli
-#define HDR_PEAK max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.00010000582f) //added guard
-#define HDR_INTSCALING SI.diffuse_white_nits / SI.graphics_white_nits
-#define HDR_STOPS log2(HDR_MAXEXPECTED / HDR_PEAK)
+#define HDR_PEAK (max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.00010000582f))
 
 // PsychoV30 keeps a fixed 1.0 exposure, 0.18 input/output anchors, full target
 // gamut projection, BT.2020 target volume (BT.709 on Output SDR), and automatic compression. The
@@ -169,8 +169,7 @@ struct ShaderInjectData {
 
 // PsychoV35's slider defaults here: the game's own response (its ACES fit's toe below mid gray at the traced burn 0.2,
 // its colour at equal lightness), Highlight Contrast keeping PsychoV35's highlights. Minimax-fitted on WARP against the
-// game's SDR (test/tw_troy_pharaoh_v35); the other PsychoV35 sliders keep Musa's defaults. Musa's own (1) until the fit's
-// run in the build window writes its result here.
+// game's SDR (test/tw_troy_pharaoh_v35); the other PsychoV35 sliders keep Musa's defaults.
 #define TROY_V35_CONTRAST           1.10f
 #define TROY_V35_SHADOWS            1.39f
 #define TROY_V35_SATURATION         0.97f

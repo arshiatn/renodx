@@ -1,23 +1,21 @@
-# Total War: WARHAMMER's sun light shaders (the game's bytes from a shader dump: its cso folder, only read), WH1's rt_sun,
-# the ambient patch and the SSR resolve replacement on WARP, parts 25, 34 (the resolves on the game's bytes) and 35
-# (WH2's legacy fog and DoF CoC on the game's bytes) on the GPU (tests.cpp). screen_space_shadows.hpp's
+# Warhammer's and Warhammer II's shaders against the games' bytes (from the shader dumps: their cso folders, only read) on the graphics
+# card (tests.cpp; only part 25's reference is WARP's). screen_space_shadows.hpp's
 # Patch and PatchAmbient are copied out of this tree into the build folder's ambient_patch.h (the add-on's header needs ReShade's;
 # water_effects.hpp's WaterShader and PatchWaterCaustics too, as water_patch; view_share.hpp's Reflect and Patch as
 # view_share_patch), and out of -Before (the commit before Warhammer's AMBIENT_AFTER_HARMONICS_Z) for the other games' bytes.
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket).
-# -Warp (or RENODX_TW_TEST_WARP=1): parts 25's, 34's and 35's GPU runs on WARP too, no lock (25's race CONTROL and
-# 34's bare-subtraction CONTROL are then not judged: WARP's race is the same every run, and WARP rounds that
-# subtraction as the game's). -NoLock: the caller already holds the GPU lock. -OutDir: where the test exe is built and
+# The run holds a shared ticket (tw_run_on_card.ps1; about 1.5 GB of video memory, 3 GB of RAM, parts 34 / 35 at 3840 x 2160).
+# -NoLock: the caller already holds the GPU lock. RENODX_TW_TEST_STEP=build: built, not run. -OutDir: where the test exe is built and
 # run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. -Parts: the parts to run, a comma list of
 # their numbers (tests.cpp's WARHAMMER_SHADERS_PARTS, e.g. '5'); '' = all.
-param([Parameter(Mandatory = $true)][string]$Dump, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '',
+param([Parameter(Mandatory = $true)][string]$Dump, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$PharaohDump = '', [string]$TroyDump = '', [string]$OutDir = '',
-      [switch]$Warp, [switch]$NoLock, [ValidatePattern('^(\d+(,\d+)*)?$')][string]$Parts = '')
+      [switch]$NoLock, [ValidatePattern('^(\d+(,\d+)*)?$')][string]$Parts = '')
 # Warhammer II's, Pharaoh's and Troy's dumps (part 25's A50883CE, BAF987B3, F9B80B32): by default the folders next to $Dump.
 if ($Wh2Dump -eq '') { $Wh2Dump = $Dump -replace 'twwarhammer_pack', 'twwarhammer2_pack' }
 if ($PharaohDump -eq '') { $PharaohDump = $Dump -replace 'twwarhammer_pack', 'twpharaohdynasties_pack' }
 if ($TroyDump -eq '') { $TroyDump = $Dump -replace 'twwarhammer_pack', 'twtroy_pack' }
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_warhammer_shaders'
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) "tw_warhammer_shaders_test_$Architecture"
@@ -76,28 +74,11 @@ Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$testBuild" "$testRoot\tests.cpp" /Fe:warhammer_shaders.exe /link /OPT:REF /OPT:ICF /LARGEADDRESSAWARE d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test compile failed' }
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $callerParts = $env:WARHAMMER_SHADERS_PARTS
 $env:WARHAMMER_SHADERS_PARTS = $Parts
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_warhammer_shaders (GPU)' -Kind 'shared' -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
 try {
-  & (Join-Path $testBuild 'warhammer_shaders.exe') $repairRoot $Dump $Wh2Dump $PharaohDump $TroyDump
+  Invoke-OnCard (Join-Path $testBuild 'warhammer_shaders.exe') @($repairRoot, $Dump, $Wh2Dump, $PharaohDump, $TroyDump) -Minutes 4 -VramGb 1.5 -RamGb 3 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test failed' }
 } finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:WARHAMMER_SHADERS_PARTS = $callerParts
 }

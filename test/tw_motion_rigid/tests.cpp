@@ -57,7 +57,7 @@
 //           tolerance deciding what stands. Eight equal things 12 mm apart sliding 5 mm a second, one frame of 2 s: T-RIG's bar.
 //           MUTANT: SETTLE's velocity 0 where the rows are within the tolerance (ruling V26).
 //   T-OVER  (ruling V18) 24 cloths, 16 sails and 24 ropes a frame in an order of their own each frame, two of each kind equal and
-//           0.3 m apart, through NVIDIA's UAV overlap as the game has it (on the GPU; 600 frames, WARP 120): each its own past
+//           0.3 m apart, through NVIDIA's UAV overlap as the game has it (on the GPU; 600 frames): each its own past
 //           within 1e-2 px, all known. CONTROL: the draw after each capture reads the anchors from before the frame. Printed: the
 //           overlap left open to the frame's end. (ruling V22) 24 equal cloths 0.3 m apart in two rows, four cloths, four and eight
 //           ropes from one pin, 12 cloths 0.3 m apart in one row, 24 0.6 m apart: none wrong, the known share printed. CONTROLS, today's
@@ -1883,7 +1883,7 @@ static void TestKinds() {
 
 // ---------------------------------------------------------------------------------------------------------------- T-OVER
 
-// What stands round the capture's draw in place of the overlap's two calls: NVIDIA's own (none on WARP), each answer looked at. The
+// What stands round the capture's draw in place of the overlap's two calls: NVIDIA's own, each answer looked at. The
 // control's: the draw that follows the capture reads the anchors as they were before the frame, as if the capture's write had not
 // landed (the buffer itself gets them back before the next capture).
 struct Overlap {
@@ -1965,7 +1965,7 @@ static void TestOverlap() {
     signatures = all;
     om::internal::state.shaders.shaders = rows;
     overlap = {.left_open = left_open};
-    om::internal::state.uav_overlap = {.loaded = tw_test::Warp()};  // the header's own loading, at the first draw
+    om::internal::state.uav_overlap = {};  // the header's own loading, at the first draw
     const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, nullptr, D3D11_USAGE_DEFAULT);
     const auto motions = MakeBuffer(static_cast<UINT>(sheets.size()) * MOST * 32, D3D11_BIND_STREAM_OUTPUT);
     std::vector<ComPtr<ID3D11Buffer>> buffers;
@@ -2101,10 +2101,10 @@ static void TestOverlap() {
     return std::format("{} points, {:.2f} % known, {} wrong by more than 1e-2 px ({} sheets), the largest error {:.2e} px", found.points,
                        100.0 * static_cast<double>(found.known) / static_cast<double>(found.points), found.wrong, found.sheets_wrong, found.largest);
   };
-  const int frames = (tw_test::Warp() ? 120 : 600);
+  const int frames = 600;
   const Found found = run(deck, frames, false, false);
   const bool real = overlap.begin != nullptr && overlap.calls >= static_cast<size_t>(frames - 1) * deck.size() && overlap.refused == 0;
-  Check(found.wrong == 0 && found.known == found.points && (real || tw_test::Warp()), "T-OVER 24 cloths, 16 sails and 24 ropes a frame, pairs of equals 0.3 m apart",
+  Check(found.wrong == 0 && found.known == found.points && real, "T-OVER 24 cloths, 16 sails and 24 ropes a frame, pairs of equals 0.3 m apart",
         std::format("{} frames, {}; NVIDIA's overlap {}: {} calls, {} refused", frames, tell(found), (overlap.begin != nullptr ? "there" : "not there"), overlap.calls, overlap.refused));
   const Found stale = run(deck, 200, true, false);
   Check(stale.wrong != 0 || stale.known != stale.points, "CONTROL T-OVER a draw that reads the anchors from before its capture must be wrong", tell(stale));

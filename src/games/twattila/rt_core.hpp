@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -55,6 +56,7 @@
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
+#include "./kept_casters.hpp"
 #include "./light_stacks.hpp"
 #include "./nvapi.hpp"
 #include "./rays_preset.hpp"
@@ -88,15 +90,15 @@ struct LocalLight {
   uint8_t falloff = dlaa_bridge::RT_LIGHT_SMOOTH;
 };
 
-// The Light Bounce Rays rows' tooltip and the Rays a Pixel Global Illumination rows' (rt_scene.hpp's and Shogun 2's): path
-// tracing's ReSTIR GI traces one path a texel whatever they ask (dlaa_helper rt_d3d12.hpp PathConstants' samples, RTXPT's
-// rule), so the rays only count for the ray-traced Light Bounce.
+// The Light Bounce Rays rows' tooltip and the Rays a Pixel Global Illumination rows' (rt_scene.hpp's and Shogun 2's): with its samples
+// shared (no Ray Reconstruction) path tracing takes one path a texel whatever they ask; under Ray Reconstruction nothing is shared and
+// they count (dlaa_helper rt_d3d12.hpp PathConstants' samples [NV: RTXPT Rtxpt\SampleUI.h:164 ActualSamplesPerPixel]).
 constexpr const char* LIGHT_BOUNCE_RAYS_TOOLTIP =
     "More rays: less noise. Heavier.\n"
-    "Only with path tracing off: path tracing's ReSTIR GI always traces one ray (NVIDIA's way).";
+    "With path tracing they count while Ray Reconstruction is on: else it traces one ray and shares it (NVIDIA's way).";
 constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
-    "Ray-traced Global Illumination takes the extra rays (up to 16 a pixel).\n"
-    "Path tracing keeps one ray (NVIDIA's way). The heaviest.";
+    "Global Illumination takes the extra rays (up to 16 a pixel). The heaviest.\n"
+    "Path tracing without Ray Reconstruction keeps one ray (NVIDIA's way).";
 
 struct Settings {
   bool sun_shadows = false;
@@ -314,6 +316,9 @@ struct Settings {
   // Casters out of the view from the shadow maps' draws (SceneShader::cascade_keep).
   bool casters_out_of_view = false;
   bool one_at_a_place = false;  // dlaa_bridge.h RT_ONE_AT_A_PLACE
+  // Keep Buildings and Trees Out of View (Host::keep_placed; R-2508): what was seen stays in the rays until the scene ends, with
+  // no cascade_keep of its own; the helper judges it by its box and its own motion (dlaa_bridge.h RT_SCENE_OWN_MOTION).
+  bool keep_seen_casters = false;
 
   bool operator==(const Settings&) const = default;
 };
@@ -431,7 +436,7 @@ struct SceneShader {
   std::span<const uint8_t> plant_facts_shader;
   // Captured every frame as drawn (as `dynamic`) while this row is on, placed otherwise.
   const float* dynamic_row = nullptr;
-  // A mesh the game's shadow pass alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
+  // A mesh the game alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
   // captured by this version, with the UV, cut out as leaves are but still. A unit (dynamic): its draws whose G-buffer pixel
   // shader clips (cut_out_pixel_shaders: beards, fur, leaves on a tree unit; solid cards in the scene shaded them black).
   std::span<const uint8_t> cut_out_shader;
@@ -502,6 +507,9 @@ struct SceneShader {
   uint32_t key_family = 0;
   // In the scene only while this row is on (null: always): a family drawn in no trace (level B) behind an Experimental row.
   const float* held_row = nullptr;
+  // A dynamic draw that is no character (a host that captures its houses and props anew each frame too: Divinity: Original Sin EE):
+  // not left out by Units Ray Tracing Range, not within the soldiers' share. False: as before.
+  bool rigid = false;
   // A dynamic draw captured even when one with its key was this frame: its own transform lies outside the key (Rome
   // Remastered: one object buffer at VS b7 written again for each draw). False: one capture a key a frame.
   bool every_draw = false;
@@ -569,12 +577,14 @@ struct Host {
   bool trace_masks = false;
   // Whether a vertex shader's code has bone inputs (null: BLENDINDICES in its input signature).
   bool (*skinned_code)(std::span<const uint8_t> code) = nullptr;
-  // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome): the helper's RT_UNIT draws, which
+  // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome), or the others rigid too: the helper's RT_UNIT draws, which
   // Units Ray Tracing Range leaves out by distance. False: no such row (Rome Remastered marks every draw dynamic).
   bool characters_dynamic = false;
   // Whether a rigid draw's mesh moves, by its bound index buffer and offset and its arguments.
   bool (*moving)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
   bool (*moving_indexed)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) = nullptr;
+  // Whether that is told now (null: always): the TW games' comes from the anti-aliasing's object motion.
+  bool (*moving_known)() = nullptr;
   // Whether a draw is the main view's (null: every draw into its depth is).
   bool (*main_view)(ID3D11DeviceContext* native) = nullptr;
   // The G-buffer guides again from the reflection pass's G-buffer (null: none; the water's reflections need it).
@@ -592,7 +602,8 @@ struct Host {
   std::span<const uint8_t> light_copy;
   // A row (0: off) for placed draws in a clip-space game; off, they are captured every frame. Null: always placed.
   const float* placed_row = nullptr;
-  // With placed_row on: what was placed stays until the scene ends, bounded by KEPT_TRIANGLES and KEPT_MESHES, not RECENT_FRAMES.
+  // With placed_row on (or none), and Settings::casters_out_of_view or keep_seen_casters: what was placed stays until the scene
+  // ends, within kept_casters.hpp's limits, not RECENT_FRAMES.
   bool keep_placed = false;
   // A light draw's colour to light in the rays (the paths): times the game's light shader's own scale of its diffuse.
   float local_light_scale = 1.f;
@@ -628,10 +639,18 @@ struct Host {
   // The main view's depth (and the tone mapper's output the Debug View draws on) at render_size, its own texture below 100%
   // (Rome Remastered, DLSS in its upscaler's place); false: at the bridge's (the display's) size, the render in its corner.
   bool depth_at_render_size = false;
+  // The sun draws read their AO texture (SunDraw::ao_slot) as the whole view, whatever its size (view_share.hpp WHOLE_TEXTURES'
+  // s_ssao: Attila, Rome II, Thrones of Britannia, whose AO blur draws its whole target): ours there has the render's size.
+  // False: as their G-buffer, the render in the corner of a display-size texture.
+  bool sun_ao_whole_view = false;
   // The game's rt_vertices built with RT_VERTICES_RELATIVE: clip-space captures go back to the world with the camera's
   // relative_inverse, no division by w (Rome Remastered: near 1 m, far 25 km; the inverse's w row cancels to metres of noise
   // at a kilometre in floats). False: the inverse view-projection.
   bool clip_relative = false;
+  // The pixels' places are made as offsets from the camera, in rows taken from `view_projection` and `jitter_clip`
+  // (frame_history::InverseFromEye), its place added last. For a host whose rows are, to the bit, those the depth was drawn
+  // with, and whose depth is 0 near. False: through inverse_view_projection.
+  bool places_from_eye = false;
   // Whether the host calls FlushUnitCaptures before the game writes the bones its unit draws read again (Attila's PackAnimations
   // hook): Batched Unit Capture makes their corners later than the draw. Null: never batched.
   bool (*flushes_unit_captures)() = nullptr;
@@ -674,11 +693,6 @@ constexpr UINT MAX_TREE_VERTICES = 3u << 20;
 constexpr UINT MAX_UV_SCALES = 16384;
 // As the helper's: meshes unseen this long are released there, and forgotten here.
 constexpr uint64_t RELEASE_FRAMES = 3600;
-// Host::keep_placed. The kept meshes' room, oldest out first: the helper's STATIC_TRIANGLES and STATIC_RECORDS less a quarter for
-// what the frame draws new.
-constexpr uint64_t KEPT_TRIANGLES = 6u << 20;
-constexpr size_t KEPT_MESHES = 12288;
-constexpr uint32_t KEPT_FOREVER = 0xFFFFFF;  // rt_place's frames wrap there
 // Presents without a scene draw: a loading screen (Host::scene_release: in front, and SCENE_GONE_MS since the last scene draw
 // too: 30 presents are 0.1 s at 300 fps, a 2D panel's moment). The scene it left is forgotten (its buffers' addresses come
 // back as other meshes).
@@ -713,6 +727,7 @@ constexpr size_t TERRAIN_CRUMBS = 256;
 constexpr uint64_t TESSELLATED_KEY = 0x54455353ull;
 // A placed mesh not seen moving is placed every this many frames, in turn (Capture; the helper keeps its instances).
 constexpr uint64_t PLACE_TURNS = 4;
+static_assert(kept_casters::UNSEEN_FRAMES == PLACE_TURNS * 2);
 // The local lights a frame keeps for the next trace to pick from: all a full POINT_LIGHT_BYTES ring holds (rt_scene.hpp). They
 // come sorted by x: a smaller limit drops every light east of a line over the map, those beside the camera too.
 constexpr size_t MAX_LOCAL_LIGHTS = 32768;
@@ -877,6 +892,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
   ComPtr<ID3D11UnorderedAccessView> combined_uav;
+  ComPtr<ID3D11ShaderResourceView> open_ao;  // 1 x 1, white: the AO of a sun draw with nothing at its ao_slot
   // The cost report's GPU timestamps: a disjoint query and stamps a frame (the trace's start, after each of TRACE_PARTS, the
   // last at its request, then the helper's answer), four frames in turn, read back when done.
   struct Timing {
@@ -1124,6 +1140,7 @@ struct PositionConstants {
   std::array<float, 4> camera;
   std::array<uint32_t, 4> size;
 };
+constexpr uint32_t POSITIONS_FROM_EYE = 2;  // size's w: the rows give the offset from the camera, for 1 - depth
 
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
 // of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
@@ -1301,7 +1318,15 @@ struct Runtime {
   uint64_t particles_frame = 0;
   ParticleStream particle_stream;
   struct Known {
-    uint64_t frame = 0;  // last drawn
+    uint64_t frame = 0;   // last drawn
+    uint64_t before = 0;  // last drawn before that
+    // Drawn in frame `now`: the first time in it?
+    bool Drawn(uint64_t now) {
+      if (frame == now) return false;
+      before = frame;
+      frame = now;
+      return true;
+    }
     // A placed mesh's instances over a frame's draws: this frame's so far, those placed, the last frame's; a frame after
     // they changed places all its draws.
     uint64_t counted_frame = 0;
@@ -1320,12 +1345,28 @@ struct Runtime {
     // is captured again, over this one in the helper; `captured_again`: it was, for the next trace (Trace knows it anew then).
     bool gone = false;
     bool captured_again = false;
+    uint32_t corners = 0;  // alpha-tested ones
+    uint32_t slice = kept_casters::NO_SLICE;
+    bool grass = false;
+    uint64_t set_key = 0;  // its swaying copy's cluster set (cluster_meshes; 0: none)
   };
   std::unordered_map<uint64_t, Known> known;
   // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
   std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
+  // The frames the longest undrawn known meshes were last drawn in, or earlier (Update's last walk): the placed ones', the others'.
+  uint64_t oldest_placed = 0;
+  uint64_t oldest_other = 0;
   bool scene_gone = false;   // the next trace's kept_frames is 1
+  bool keep_seen = false;    // Settings::keep_seen_casters with a host that keeps
+  kept_casters::Kept kept;   // the last walk over the known meshes (Update)
+  kept_casters::SceneReturn scene_return;
+  size_t kept_cut_most = 0;  // the most meshes a limit let go in one walk since the last report
+  // The atlas slices of placed meshes that stay: not reused however long nobody drew them.
+  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> kept_slices;
+  std::unordered_set<const ID3D11Resource*> slices_wanted;  // this frame's masks that found no slice (compared only)
+  // With slices_wanted: those of meshes placed once, as captured (the helper has them RECENT_FRAMES).
+  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> fixed_slices;
   // A static draw's short key (its shader, arguments, first vertex buffer and index buffer) and the full key it stood
   // for; ambiguous once it stood for two (instances told apart by their constants): Capture's fast path.
   struct ShortKey {
@@ -1456,7 +1497,7 @@ struct Runtime {
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
-  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
+  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from, null: none bound (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
   std::array<float, 2> traced_jitter = {};            // its camera's, pixels, x right, y down
@@ -1466,7 +1507,7 @@ struct Runtime {
   // The atlas's textures (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
   // slices and the frame each was last used.
   std::unordered_map<ID3D11Resource*, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
-  // The diffuse maps of the meshes the game's shadow pass alpha-tests: each carries this number (CUT_OUT_TEXTURE), so the
+  // The diffuse maps of the meshes the game alpha-tests (InstallCutOuts): each carries this number (CUT_OUT_TEXTURE), so the
   // note goes with its texture (kept by address here, another texture made there was cut out by mistake); how many do.
   uint32_t cut_out_scene = 1;
   size_t cut_out_textures = 0;
@@ -1493,6 +1534,7 @@ static bool resolved_bounce_shown = false;
 // The addon's (Install), kept while installed.
 static std::span<const SceneShader> scene_shaders;
 static std::span<const uint32_t> cut_out_pixel_shaders;  // sorted
+static uint32_t cut_out_shadow_shader = 0u;                // the shadow pass's that alpha-tests (InstallCutOuts)
 static std::span<const PixelMask> cut_out_masks;  // sorted by pixel shader (SceneShader::clip_cut_outs)
 static Host host;
 // Where the game's lighting buffer holds its sun colour, the paths' sun light with Path-Traced Ambient (rt_scene.hpp
@@ -1531,7 +1573,7 @@ struct PixelCoverage {
 static std::shared_mutex pixel_coverage_mutex;
 static std::unordered_map<uint64_t, PixelCoverage> pixel_coverage;
 static bool clip_captures = false;  // the scene shaders stream out their SV_Position
-static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world): those in world space (WORLD_BASE)
+static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world, or sun cards): those in world space (WORLD_BASE)
 static bool cascade_captures = false;  // some capture the cascades' draws, with the camera of the last main-view draw before them
 // The bridge's rt_leaf_cutoff: Host::leaf_cutoff or the scene shaders' largest SceneShader::alpha_cutoff (0: the helper's).
 static float leaf_cutoff = 0.f;
@@ -1682,19 +1724,32 @@ inline bool CheapFogAlone(const Settings& settings) {
               || settings.local_lights);
 }
 
-// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing. Until an evaluation since the set was
-// made (Release / Prepare) answers, the choice of it stands for it (as Configure: not with the fog's shadows alone): a
-// set's first traced frame under RR asks no NRD, the addon's own filters take that frame.
-inline bool NrdAsked(const Settings& settings) {
-  const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
-                                                                         : (settings.ray_reconstruction && !CheapFogAlone(settings)));
-  return settings.nrd && !reconstructs;
+// Ray Reconstruction denoises the frame. Until an evaluation since the set was made (Release / Prepare) answers, the choice
+// of it stands for it (as Configure: not with the fog's shadows alone).
+inline bool ReconstructionExpected(const Settings& settings) {
+  return (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
+                                                      : (settings.ray_reconstruction && !CheapFogAlone(settings)));
 }
+
+// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing: a set's first traced frame under RR
+// asks no NRD, the addon's own filters take that frame.
+inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
 
 // The frame asks the unified mode (ReSTIR PT): Ray Reconstruction denoises it and no NRD. [NV: RTXDI FullSample
 // SceneRenderer.cpp:890-898: without RR its REBLUR; ours not yet, R-2412.] Under the lock.
 inline bool UnifiedAsked() {
   return runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;
+}
+
+// The path-traced Light Bounce shares its samples over the frames and between pixels (ReSTIR GI, bridge RT_PATH_REUSE).
+// `reconstructed`: Ray Reconstruction denoises it; it then takes every pixel's own paths alone, as RTXPT [NV: RTXPT 1.9.0
+// Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
+// battles (R-2614). ReSTIR PT brings its own reuse, and the Experimental rows that read the shared samples keep them.
+// Not RTXPT whole yet: its firefly filter is missing (on there, threshold 0.10: SampleUI.h:272-273, PathTracerHelpers.hlsli:187-205;
+// R-2780), it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from low-discrepancy
+// numbers (SampleUI.h:241; ours are white, R-1819).
+inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
+  return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
 
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
@@ -1753,17 +1808,17 @@ inline void ForgetGoneBuffers() {
         known->second.captured_again = false;
       } else if (runtime.captured_keys.contains(key)) {
         // Captured for the next trace: known once that took it (Trace), and gone then.
-        runtime.known[key] = {.frame = runtime.frame, .gone = true};
+        runtime.known[key] = {.frame = runtime.frame, .before = runtime.frame, .gone = true};
       }
     }
     runtime.mesh_buffers.erase(buffer);
   }
 }
 
-// On a diffuse map the game's shadow pass alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
+// On a diffuse map the game alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
 constexpr GUID CUT_OUT_TEXTURE = {0x5C1D0E52, 0x8B7A, 0x4C36, {0x9E, 0x41, 0x3B, 0x6F, 0x72, 0x0A, 0xD8, 0x15}};
 
-// Whether the game's shadow pass alpha-tested `texture` since the last loading screen. Under the lock.
+// Whether the game alpha-tested `texture` (InstallCutOuts' shaders) since the last loading screen. Under the lock.
 inline bool CutOutTexture(ID3D11Resource* texture) {
   uint32_t scene = 0;
   UINT bytes = sizeof(scene);
@@ -2177,8 +2232,63 @@ inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, s
   native->Dispatch(groups_x, groups_y, 1);
 }
 
+// The slices the known placed meshes hold (Settings::keep_seen_casters). runtime.mutex held.
+inline void HoldKeptSlices() {
+  runtime.kept_slices.reset();
+  for (const auto& [key, seen] : runtime.known) {
+    if (seen.placed_mesh && seen.slice != kept_casters::NO_SLICE) {
+      runtime.kept_slices.set(seen.slice);
+    }
+  }
+}
+
+// The frames a placed mesh may be unseen in this frame's trace: Update's, or fewer where a leaf in view found no slice of the
+// atlas: the longest unseen ones give theirs, in this one request (FreeKeptSlices after it). runtime.mutex held.
+inline uint32_t KeptFramesForSlices() {
+  runtime.fixed_slices.reset();
+  if (!runtime.keep_seen || runtime.slices_wanted.empty()) return runtime.kept_frames;
+  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> in_use;
+  for (const auto& [texture, slice] : std::views::values(runtime.atlas_slices)) in_use.set(slice);
+  std::vector<kept_casters::Mesh> leaves;
+  for (const auto& [key, seen] : runtime.known) {
+    if (seen.slice == kept_casters::NO_SLICE) continue;
+    if (seen.placed_mesh) {
+      leaves.push_back({.frame = seen.frame, .slice = seen.slice});
+    } else {
+      runtime.fixed_slices.set(seen.slice);
+    }
+  }
+  return std::min(runtime.kept_frames, kept_casters::FramesForSlices(leaves, runtime.slice_used, in_use, runtime.fixed_slices, runtime.slices_wanted.size(),
+                                                                     runtime.frame));
+}
+
+// Traced with KeptFramesForSlices' `kept_frames`: the meshes the helper let go in that request (its age test is this one) forgotten
+// here too, and the slices nothing holds any more free for the next frame. runtime.mutex held.
+inline void FreeKeptSlices(uint32_t kept_frames) {
+  if (!runtime.keep_seen || runtime.slices_wanted.empty()) return;
+  std::erase_if(runtime.known, [&](const auto& entry) {
+    const auto& [key, seen] = entry;
+    return seen.placed_mesh && seen.frame + kept_frames < runtime.frame;
+  });
+  HoldKeptSlices();
+  // As many as were asked for, the longest unused first: the rest keep their textures' copies.
+  std::vector<std::pair<uint64_t, ID3D11Resource*>> idle;
+  for (const auto& [texture, entry] : runtime.atlas_slices) {
+    const uint32_t slice = entry.second;
+    if (!runtime.kept_slices.test(slice) && !runtime.fixed_slices.test(slice) && runtime.slice_used[slice] + kept_casters::UNSEEN_FRAMES < runtime.frame) {
+      idle.emplace_back(runtime.slice_used[slice], texture);
+    }
+  }
+  std::ranges::sort(idle);
+  for (const auto& [used, texture] : idle | std::views::take(runtime.slices_wanted.size())) {
+    const auto found = runtime.atlas_slices.find(texture);
+    runtime.free_slices.push_back(found->second.second);
+    runtime.atlas_slices.erase(found);
+  }
+}
+
 // The atlas slice holding the opacity mask `texture` (copied into a free slice when new; the least recently used one
-// unused for RELEASE_FRAMES reused); false: none free, or no atlas.
+// unused for RELEASE_FRAMES, and no kept mesh's, reused); false: none free, or no atlas.
 inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, uint32_t* slice) {
   auto& objects = runtime.objects;
   auto& atlas = dlaa_bridge::bridge.rt_atlas;
@@ -2198,8 +2308,17 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
     return true;
   }
   if (runtime.free_slices.empty()) {
-    const auto oldest = std::ranges::min_element(runtime.atlas_slices, {}, [](const auto& entry) { return runtime.slice_used[entry.second.second]; });
-    if (oldest == runtime.atlas_slices.end() || runtime.slice_used[oldest->second.second] + RELEASE_FRAMES >= runtime.frame) return false;
+    const auto last_used = [](const auto& entry) {
+      const uint32_t used_slice = entry.second.second;
+      return runtime.kept_slices.test(used_slice) ? runtime.frame : runtime.slice_used[used_slice];
+    };
+    const auto oldest = std::ranges::min_element(runtime.atlas_slices, {}, last_used);
+    if (oldest == runtime.atlas_slices.end() || last_used(*oldest) + RELEASE_FRAMES >= runtime.frame) {
+      if (runtime.keep_seen) {
+        runtime.slices_wanted.insert(resource.Get());
+      }
+      return false;
+    }
     runtime.free_slices.push_back(oldest->second.second);
     runtime.atlas_slices.erase(oldest);
   }
@@ -2454,7 +2573,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Objects and trees: the placed rows; a table without rows (WH3's clip-space captures) has no such mark.
   if (test == 2) {
     const bool has_rows = std::ranges::any_of(scene_shaders, [](const SceneShader& entry) { return !entry.rows_shader.empty(); });
-    if (has_rows ? shader.rows_shader.empty() : (shader.terrain || shader.dynamic)) return;
+    if (has_rows ? shader.rows_shader.empty() : (shader.terrain || (shader.dynamic && !shader.rigid))) return;
   }
   // Placed grass and leaves are drawn twice a frame by one vertex shader, depth prefill (no target 0) then G-buffer. The
   // G-buffer draw alone: with both, the share paid twice, and past it an instance hidden by one (its swaying copy traced)
@@ -2587,7 +2706,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Skinned soldiers and horses. Not the sprite soldiers and far trees: cards, drawn after the soldiers (about 0.5M texels), so
   // from the quarter kept for the others.
-  const bool unit = shader.dynamic && !shader.grass && !thin && !shader.tessellated && !shader.sun_facing;
+  const bool unit = shader.dynamic && !shader.rigid && !shader.grass && !thin && !shader.tessellated && !shader.sun_facing;
   size_t scene_kind = SCENE_REST;
   if (shader.terrain) {
     scene_kind = SCENE_TERRAIN;
@@ -2663,8 +2782,7 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
-        if (known->second.frame != runtime.frame) {
-          known->second.frame = runtime.frame;
+        if (known->second.Drawn(runtime.frame)) {
           AddDrawn(entry->second.key);
         }
         if (traced) {
@@ -2696,7 +2814,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return mask_resource;
   };
   bool cut_out = false;
-  // A static mesh's mask counts only where the game's shadow pass alpha-tests its texture (CutOutTexture):
+  // A static mesh's mask counts only where the game alpha-tests its texture (CutOutTexture):
   // looked up in the scene's lock below, not a lock of its own (its writer, OnCutOutShadowDraw, is a draw callback on this
   // thread's context too: the same answer); the key takes the mask there, the mask dropped after it when not a cut-out.
   bool cut_out_texture_asked = false;
@@ -2994,13 +3112,15 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       }
       if (!placed) {
-        if (known->second.frame != runtime.frame) {
-          known->second.frame = runtime.frame;
+        if (known->second.Drawn(runtime.frame)) {
           AddDrawn(key);
         }
         return;
       }
       Runtime::Known& seen = known->second;
+      if (mesh != runtime.cluster_meshes.end()) {
+        seen.set_key = set_key;
+      }
       if (seen.counted_frame != runtime.frame) {
         seen.drawn_before_trace = seen.traced_frame == seen.counted_frame && seen.traced_instances == seen.instances;
         seen.all_draws = seen.instances != seen.last_instances;
@@ -3036,10 +3156,9 @@ void Capture(Context& command, const SceneShader& shader) {
       if (!sway && !moving && !corners_wanted && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && (key + runtime.frame) % PLACE_TURNS != 0) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay).
-        if (seen.frame != runtime.frame) {
+        if (seen.Drawn(runtime.frame)) {
           AddDrawn(key);
         }
-        seen.frame = runtime.frame;
         if (traced) {
           Count(CENSUS_PLACED_RESTED);
         }
@@ -3228,10 +3347,10 @@ void Capture(Context& command, const SceneShader& shader) {
   uint32_t slice = 0;
   // A unit stays solid (left out, it would lose its shadow) without room for its mask, or with Leaf Micromaps off (rays that
   // skip alpha tests would pass through it for good), and leaves a quarter of the atlas to leaves and rigid cut-outs (a slice
-  // in use is never reused; without one they leave the scene).
+  // in use is never reused; without one they leave the scene). Slices only unseen things hold do not count: they give way.
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
     if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
-        || (!runtime.atlas_slices.contains(read_mask_resource()) && runtime.atlas_slices.size() >= dlaa_bridge::RT_ATLAS_SLICES / 4 * 3)
+        || (!runtime.atlas_slices.contains(read_mask_resource()) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
         || !AtlasSlice(native, mask.Get(), &slice)) {
       cut_out = false;
       foliage = false;
@@ -3285,8 +3404,11 @@ void Capture(Context& command, const SceneShader& shader) {
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through under Light Through Leaves.
                          | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u) | ((foliage && shader.alpha_cutoff != 0.f) ? dlaa_bridge::RT_OWN_CUTOFF : 0u);
-  // Placed meshes, and SceneShader::cascade_world's world positions, in a clip-space game: the world part.
-  const bool world_part = clip_captures && (placed || (cascade_draw && shader.cascade_world));
+  // A clip-space game's card with a capture version turned to the sun (Warhammer III's far trees): that version, in world space. The
+  // game's own shader turns the card to the camera: its shadow changed with the view, and its place shook with each frame's jitter.
+  const bool sun_card = clip_captures && !placed && !cascade_draw && host.scene_draw == nullptr && shader.sun_facing && !shader.capture_shader.empty();
+  // Placed meshes, sun cards, and SceneShader::cascade_world's world positions, in a clip-space game: the world part.
+  const bool world_part = clip_captures && (placed || sun_card || (cascade_draw && shader.cascade_world));
   uint32_t& next_vertex = (world_part ? runtime.world_vertices : runtime.captured_vertices);
   const UINT end_vertex = ((world_captures && !world_part) ? WORLD_BASE : MAX_VERTICES);
   dlaa_bridge::RtCapture* joined = (runtime.captures.empty() ? nullptr : &runtime.captures.back());
@@ -3339,7 +3461,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // it could not be).
   // A SceneShader::cascade_world cascade draw's capture version streams out through its cascade_keep in a world-space game too
   // (clip-space games take that path already).
-  const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed);
+  const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed && !sun_card);
   const bool clip_uv = clip_space && foliage && shader.uv_semantic != nullptr;
   // SceneShader::uv_scale_slot: its material register (16 bytes of the bound buffer) copied beside its vertices for rt_vertices.
   // Out of this frame's scene when that register isn't bound or the frame's room is full.
@@ -3950,7 +4072,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     next_vertex += row_texels;
     if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
-      known->second.frame = runtime.frame;
+      known->second.Drawn(runtime.frame);
       known->second.placed += instances;
     }
     return;
@@ -4637,6 +4759,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
         .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u), 0},
     };
+    if (auto inverse = (host.places_from_eye ? frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position)
+                                             : std::nullopt)) {
+      // For the depth turned round, 1 - z, which float32 holds exactly [NV: the reversed depth of Donut's and RTXPT's views]:
+      // clip z near 1 cancels the w row (1 / w = z x M + M'), and M's own rounding moves the whole frame by up to a depth step.
+      for (size_t row = 0; row < inverse->size(); row += 4) {
+        (*inverse)[row + 3] += (*inverse)[row + 2];
+        (*inverse)[row + 2] = -(*inverse)[row + 2];
+      }
+      runtime.positions.inverse_view_projection = frame_history::Stored(*inverse);
+      runtime.positions.size[3] = POSITIONS_FROM_EYE;
+    }
     if (depth != nullptr) {
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
                {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
@@ -4767,6 +4900,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
+  const uint32_t kept_frames = KeptFramesForSlices();
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   const dlaa_bridge::TraceRequest request = {
@@ -4795,7 +4929,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.profile.file.is_open() ? dlaa_bridge::RT_PROFILE : 0u)
                | (runtime.settings.debug_log ? dlaa_bridge::RT_DETAILS : 0u)
                | (std::array<uint32_t, 6>{0u, 1u, 2u, 2u, 3u, 3u}[std::min(runtime.settings.smoke_quality, 5u)] << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT),
-      .kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),
+      .kept_frames = (runtime.scene_gone ? 1u : kept_frames),
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The paths' first ray ends at the smaller of the bounce's reach and this one (rt_path.hlsli FirstRange): with no AO of its own the
       // request carries the bounce's, or a hidden AO Range would cut the bounce and let the sky in behind it.
@@ -4836,7 +4970,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
-                     | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u),
+                     | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
+                     | ((runtime.keep_seen && host.moving_indexed != nullptr) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u),
       .leaf_cutoff = leaf_cutoff,
       // At every camera cut the torch light's history, ReSTIR PT's and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
@@ -4916,8 +5051,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
     runtime.scene_gone = false;
-    for (const auto& capture : runtime.captures) {
+    for (size_t index = 0; index < runtime.captures.size(); ++index) {
+      const auto& capture = runtime.captures[index];
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
+        const bool alpha_tested = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         Runtime::Known& seen = runtime.known[capture.key];
         // Captured again over a gone one: known anew. Gone after its capture: its next draw is captured again.
         if (seen.gone && seen.captured_again) {
@@ -4926,10 +5063,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.frame = runtime.frame;
         seen.triangles = capture.vertex_count / 3;
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
+        seen.corners = (alpha_tested ? capture.vertex_count : 0u);
+        seen.slice = (alpha_tested ? runtime.slices[index] : kept_casters::NO_SLICE);
+        seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
       }
     }
     for (size_t copy = 0; copy < left_copies; ++copy) runtime.known.erase(runtime.leaving_copies[copy].key);
     runtime.leaving_copies.erase(runtime.leaving_copies.begin(), runtime.leaving_copies.begin() + static_cast<ptrdiff_t>(left_copies));
+    FreeKeptSlices(kept_frames);
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
     objects.traced_ambient = (runtime.settings.ambient_occlusion ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);
@@ -5054,6 +5195,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky
   // (HELD_AFTER_SKY_FRAMES resolves): this bounce goes on screen now, as the readers after it.
   const bool hold = shows_last && !replacing && runtime.path_ambient_on;
+  // RENODX_TW_RR_REUSE (tests): the samples shared under Ray Reconstruction too.
+  static const bool always_shares = GetEnvironmentVariableA("RENODX_TW_RR_REUSE", nullptr, 0) != 0;
+  // A set's first frame, before Ray Reconstruction answers, shares none either (nor makes ReSTIR GI's memory for it alone).
+  const bool shares = always_shares || dlaa_bridge::bridge.nrd_ask_bounce
+                      || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame);
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -5065,14 +5211,14 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .range = runtime.settings.light_bounce_range * RangeScale(),
       .view_projection = runtime.traced_view_projection,
       .jitter = runtime.traced_jitter,
-      .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | dlaa_bridge::RT_PATH_REUSE
+      .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | (shares ? dlaa_bridge::RT_PATH_REUSE : 0u)
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
                                                      // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
                                                      // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
                                                      // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
-                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli).
-                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || runtime.settings.reuse_balanced != 2))
+                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared: no merge to keep it from.
+                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || (shares && runtime.settings.reuse_balanced != 2)))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
@@ -5697,6 +5843,8 @@ inline void ForgetScene() {
   ++runtime.cut_out_scene;
   runtime.cut_out_textures = 0;
   runtime.objects.indirect_probe_source.Reset();
+  runtime.kept = {};
+  runtime.kept_slices.reset();
   runtime.first_set_frame = 0;
   runtime.all_small_frame = 0;
 }
@@ -6130,6 +6278,11 @@ inline void Update(const Settings& settings) {
   internal::index_maps_logging.store(settings.debug_log && (runtime.index_writes_logged & (1u << (2 * internal::INDEX_MAP))) == 0,
                                      std::memory_order_relaxed);
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
+  // Only while the host says what moves: else a ship or siege tower that left the view would stay where it left it.
+  const bool keep_seen = settings.keep_seen_casters && (internal::host.moving_known == nullptr || internal::host.moving_known());
+  const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
+                           && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
+  runtime.keep_seen = keep_placed && keep_seen;
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.
@@ -6547,6 +6700,14 @@ inline void Update(const Settings& settings) {
                                                                        : std::string("no frame yet with every draw small")));
       }
       renodx::utils::log::i("[Total War] Ray tracing: the game's memory: ", internal::GameMemory(), ".");
+      if (runtime.keep_seen) {
+        const kept_casters::Kept& kept = runtime.kept;
+        renodx::utils::log::i(std::format("[Total War] Ray tracing: kept out of view: {} meshes remembered (what is in the rays: \"placed instances with those kept\" on "
+                                          "the helper's line), {:.2f} M triangles, {:.2f} M leaf corners, {} leaf masks of their own; meshes cut by a limit: {}{}.",
+                                          kept.unseen, static_cast<double>(kept.unseen_triangles) / 1.0e6, static_cast<double>(kept.unseen_corners) / 1.0e6,
+                                          kept.unseen_slices, runtime.kept_cut_most,
+                                          kept.limit != kept_casters::LIMIT_COUNT ? std::format(" (now: {})", kept_casters::LIMIT_NAMES[kept.limit]) : std::string()));
+      }
       if (costs.particles != 0) {
         renodx::utils::log::i(std::format("[Total War] Ray tracing: Smoke Shadows, {:.0f} particles a frame, most quads {}, least {:.2f}.",
                                           static_cast<double>(costs.particles) / costs.frames, costs.most_smoke_quads, runtime.objects.smoke_least));
@@ -6560,11 +6721,14 @@ inline void Update(const Settings& settings) {
     runtime.profile.left_out = 0;
     runtime.profile.no_room = 0;
     runtime.new_static_time = now;
+    runtime.kept_cut_most = 0;
     // Meshes not drawn for RELEASE_FRAMES give their sets (and the game's index buffers) back.
     std::erase_if(runtime.cluster_meshes, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
+    // As long as a kept mesh may be (kept_frames; 0: none is kept): a kept tree seen again under the facts' defaults would be another
+    // mesh, in the rays twice.
     std::erase_if(runtime.plants, [&](const auto& entry) {
       const auto& [key, plant] = entry;
-      return plant.used_frame + internal::RELEASE_FRAMES < runtime.frame;
+      return plant.used_frame + std::max<uint64_t>(runtime.kept_frames, internal::RELEASE_FRAMES) < runtime.frame;
     });
     runtime.index_buffer_sets.clear();
     for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
@@ -6574,7 +6738,7 @@ inline void Update(const Settings& settings) {
     // Mask textures not used for as long give their atlas slices (and the textures themselves) back.
     std::erase_if(runtime.atlas_slices, [&](const auto& entry) {
       const uint32_t slice = entry.second.second;
-      if (runtime.slice_used[slice] + internal::RELEASE_FRAMES >= runtime.frame) return false;
+      if (runtime.kept_slices.test(slice) || runtime.slice_used[slice] + internal::RELEASE_FRAMES >= runtime.frame) return false;
       runtime.free_slices.push_back(slice);
       return true;
     });
@@ -6612,12 +6776,24 @@ inline void Update(const Settings& settings) {
   internal::batch_pending.store(false, std::memory_order_relaxed);
   std::swap(runtime.lights_last, runtime.lights_drawn);
   runtime.lights_drawn.clear();
-  const bool keep_placed = internal::host.keep_placed && runtime.settings.casters_out_of_view && internal::host.placed_row != nullptr
-                           && *internal::host.placed_row != 0.f;
+  runtime.slices_wanted.clear();
+  // A frame that drew the scene and was not traced (a resize, no camera, a refused request) told the helper nothing: its meshes keep the
+  // frame they were last drawn in before it (not the last traced one: one that came into view only now was unseen for longer), or a
+  // cut by age between the two would leave one known here that the helper let go. With the row off too: it may be switched on later
+  // (scene_release: Attila's; Warhammer III's meshes age as before).
+  if (internal::host.scene_release && runtime.scene_frame + 1 == runtime.frame && runtime.traced_frame + 1 != runtime.frame) {
+    for (auto& seen : std::views::values(runtime.known)) {
+      if (seen.frame == runtime.scene_frame) {
+        seen.frame = seen.before;
+      }
+    }
+  }
   // Presents since the last that drew the scene (0: this one did). Only those in front count towards a loading screen (out of
   // front the game draws no scene either, and after a short alt-tab the helper still has the scene), up to SCENE_GONE_FRAMES:
   // no foreground asked after.
   const uint64_t sceneless = runtime.frame - runtime.scene_frame - 1;
+  runtime.scene_return.Present(sceneless == 0, runtime.frame - 1, tick - runtime.scene_tick, internal::SCENE_GONE_MS,
+                               runtime.sceneless_presents > internal::SCENE_GONE_FRAMES);
   if (sceneless == 0) {
     runtime.sceneless_presents = 0;
     runtime.scene_tick = tick;
@@ -6626,8 +6802,9 @@ inline void Update(const Settings& settings) {
     ++runtime.sceneless_presents;
   }
   const bool loading_screen = runtime.sceneless_presents == internal::SCENE_GONE_FRAMES && tick >= runtime.scene_tick + internal::SCENE_GONE_MS;
-  // WH3's (Host::keep_placed, no scene_release) kept meshes forgotten when the scene is gone, in front or not.
-  const bool kept_forgotten = keep_placed && internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES;
+  // WH3's (Host::keep_placed, no scene_release) kept meshes forgotten when the scene is gone, in front or not. With scene_release
+  // the rule above does it: 30 presents are 0.1 s at 300 fps, or an alt-tab.
+  const bool kept_forgotten = keep_placed && !internal::host.scene_release && internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES;
   // A loading screen: the scene it left is forgotten (its buffers' addresses come back as other meshes) and what it holds
   // let go now, not RELEASE_FRAMES later inside the next battle's load (the 32-bit games' address space then): its cluster
   // sets with the game's index buffers, its masks' atlas slices with the game's textures (its meshes captured again take
@@ -6669,31 +6846,50 @@ inline void Update(const Settings& settings) {
   // Host::keep_placed: as long as there's room. Then the oldest meshes go, here and in the helper by the one number it's sent.
   if (keep_placed) {
     if (!loading_screen && !kept_forgotten && (runtime.kept_frames == 0 || (runtime.frame % 64) == 0)) {
-      std::vector<std::pair<uint64_t, uint32_t>> kept;
+      std::vector<kept_casters::Mesh> meshes;
       for (const auto& [key, seen] : runtime.known) {
-        if (seen.placed_mesh) kept.emplace_back(seen.frame, seen.triangles);
-      }
-      std::ranges::sort(kept, std::ranges::greater{});
-      uint64_t kept_triangles = 0;
-      runtime.kept_frames = internal::KEPT_FOREVER;
-      for (size_t mesh = 0; mesh < kept.size(); ++mesh) {
-        kept_triangles += kept[mesh].second;
-        if (kept_triangles > internal::KEPT_TRIANGLES || mesh >= internal::KEPT_MESHES) {
-          runtime.kept_frames = static_cast<uint32_t>(std::max<uint64_t>(runtime.frame - kept[mesh].first, internal::PLACE_TURNS * 2));
-          break;
+        if (!seen.placed_mesh) continue;
+        meshes.push_back({.frame = seen.frame, .triangles = seen.triangles, .corners = seen.corners,
+                          .slice = (runtime.keep_seen ? seen.slice : kept_casters::NO_SLICE), .grass = runtime.keep_seen && seen.grass});
+        // Its cluster set stays with it: made anew, the set's order asks for the mesh's corners once more, and the capture gives
+        // the mesh another place in the helper, away from its unseen instances.
+        if (!runtime.keep_seen || seen.set_key == 0) continue;
+        if (const auto set = runtime.cluster_meshes.find(seen.set_key); set != runtime.cluster_meshes.end()) {
+          set->second.used_frame = runtime.frame;
         }
       }
+      runtime.kept = kept_casters::Fit(&meshes, runtime.frame, runtime.keep_seen ? kept_casters::SEEN_LIMITS : kept_casters::OLD_LIMITS);
+      runtime.kept_cut_most = std::max(runtime.kept_cut_most, runtime.kept.cut);
     }
+    runtime.kept_frames = (runtime.keep_seen ? runtime.scene_return.Frames(runtime.kept.frames, runtime.frame) : runtime.kept.frames);
   } else {
     runtime.kept_frames = 0;
+    runtime.kept = {};
   }
   const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES);
-  if (std::erase_if(runtime.known, [&](const auto& entry) { return entry.second.frame + (entry.second.placed_mesh ? kept_release : internal::RELEASE_FRAMES) < runtime.frame; }) != 0) {
-    std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
-    std::erase_if(runtime.still_copies, [&](auto& entry) {
-      std::erase_if(entry.second, [&](uint64_t copy) { return !runtime.known.contains(copy); });
-      return entry.second.empty();
-    });
+  // Nothing ages out while the oldest of the last walk are within their time (a mesh's frame only grows, a new one's is later): no
+  // walk over every known mesh in between. Their frames, not the frame they go in: kept_release grows by one a frame after an alt-tab.
+  if (runtime.oldest_placed + kept_release < runtime.frame || runtime.oldest_other + internal::RELEASE_FRAMES < runtime.frame) {
+    runtime.oldest_placed = runtime.frame;
+    runtime.oldest_other = runtime.frame;
+    if (std::erase_if(runtime.known, [&](const auto& entry) {
+          const auto& [key, seen] = entry;
+          if (seen.frame + (seen.placed_mesh ? kept_release : internal::RELEASE_FRAMES) < runtime.frame) return true;
+          uint64_t* const oldest = (seen.placed_mesh ? &runtime.oldest_placed : &runtime.oldest_other);
+          *oldest = std::min(*oldest, seen.frame);
+          return false;
+        }) != 0) {
+      std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
+      std::erase_if(runtime.still_copies, [&](auto& entry) {
+        std::erase_if(entry.second, [&](uint64_t copy) { return !runtime.known.contains(copy); });
+        return entry.second.empty();
+      });
+    }
+  }
+  if (!runtime.keep_seen) {
+    runtime.kept_slices.reset();
+  } else if ((runtime.frame % 64) == 0) {
+    internal::HoldKeptSlices();
   }
 }
 
@@ -7034,8 +7230,7 @@ inline bool MarkDrawn(uint64_t key) {
   if (known == runtime.known.end()) return false;
   // The scene drawn (Update's loading-screen test): a replayed frame may mark every mesh without a capture.
   runtime.scene_frame = runtime.frame;
-  if (known->second.frame != runtime.frame) {
-    known->second.frame = runtime.frame;
+  if (known->second.Drawn(runtime.frame)) {
     internal::AddDrawn(key);
   }
   return true;
@@ -7059,7 +7254,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
                                      && !((host.cascade_world || shader.cascade_world) && !shader.cascade_keep.empty());
                             });
   internal::world_captures = internal::clip_captures && std::ranges::any_of(shaders, [](const SceneShader& shader) {
-                               return !shader.rows_shader.empty() || shader.cascade_world;
+                               return !shader.rows_shader.empty() || shader.cascade_world || (shader.sun_facing && !shader.capture_shader.empty());
                              });
   internal::cascade_captures =
       host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });

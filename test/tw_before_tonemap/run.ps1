@@ -1,13 +1,13 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B20).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B20; W1-W13: the picture before particles, R-203).
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap). On the GPU under a shared ticket of
-# tools\tw's GPU lock at 3840 x 2160; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the caller holds it.
+# tools\tw's GPU lock at 3840 x 2160; -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py); runs wait for 7 GB free RAM (each 60 s, 30 min at most).
-param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
+param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -29,6 +29,12 @@ $tableForms = @('{.shader_hash = 0x781681E4, .scene_slot = 0},', '{.shader_hash 
                 'SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 12>{', '0x0124E91B, ', '.late_draws = SCENE_LATE_DRAWS}')
 foreach ($form in $tableForms) { if (-not $addon.Contains($form)) { throw "the addon's table is not the test's: $form" } }
 'B1c static bar, the readers'' table: ok'
+# W10: the picture before particles is copied with fog shadows off too: its own hooks at the fog, after the fog shadows' (they
+# light the fog's draw first) and before the particles' layer.
+$fogShadows = $addon.IndexOf('twattila::rt_scene::InstallFogShadows(')
+$before = $addon.IndexOf('twattila::anti_aliasing::InstallColorBefore(')
+if ($fogShadows -lt 0 -or $before -lt $fogShadows -or $layer -lt $before) { throw 'W10 static bar: InstallColorBefore is not between InstallFogShadows and particle_layer::Install' }
+'W10 static bar: ok'
 
 function Wait-Floor([double]$Gb) {
   for ($minute = 0; $minute -le 30; ++$minute) {
@@ -58,10 +64,10 @@ function Build-Test([string]$Root, [string]$Exe) {
   return $LASTEXITCODE
 }
 
-# A program's run: its output lines (also shown) and exit code.
-function Invoke-Test([string]$Exe) {
+# A program's run (`W`: the picture before particles' bars alone): its output lines (also shown) and exit code.
+function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   Wait-Floor 7
-  $lines = @(& $Exe 2>&1 | ForEach-Object { "$_" })
+  $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
   $lines | Out-Host
   return @{ Lines = $lines; Code = $code }
@@ -85,6 +91,13 @@ $mutantList = @(
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
   @{ Name = 'M12'; Kills = 'B15 B8'; Old = '  if (seen && runtime.scene_waits) {'; New = '  if (false) {' },
+  # R-2647: both features' sizes asked for; one count of the answers without sizes for both.
+  @{ Name = 'M29'; Kills = 'B15c'; Old = 'dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));'; New = 'dlaa_bridge::AskRenderSizes(native, 3u);' },
+  @{ Name = 'M30'; Kills = 'B15d'; Old = '++runtime.size_asks[NgxSizesFeature(runtime.settings)] == NGX_SIZE_ASKS)'
+     New = '(++runtime.size_asks[0], ++runtime.size_asks[1]) == NGX_SIZE_ASKS)' },
+  # What the menus tell: DLSS and Ray Reconstruction swapped; object motion once the helper runs, before a set.
+  @{ Name = 'M31'; Kills = 'B15e'; Old = '(settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS)'; New = '(settings.ray_reconstruction ? dlaa_bridge::WARM_DLSS : 0u)' },
+  @{ Name = 'M32'; Kills = 'B15f'; Old = '(Upscales(settings.method) && dlaa_bridge::bridge.width != 0));'; New = '(Upscales(settings.method) && dlaa_bridge::bridge.started));' },
   @{ Name = 'M13'; Kills = 'B14'; Old = '        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '        ;' },
   # The scene path through BT.2020 (prepare's matrix, finish's inverse: the round trip alone hides it).
   @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },
@@ -104,18 +117,32 @@ $mutantList = @(
   @{ Name = 'M28'; Kills = 'B8c'; Old = '&& upscaler_feed::NamedPreset(settings.dlaa_preset, settings.render_scale) == upscaler_feed::PRESET_K));'; New = '&& settings.dlaa_preset == upscaler_feed::PRESET_K));' },
   # The inverse without the jitter the depth was drawn with; last frame's rows from its own eye.
   @{ Name = 'M21'; Kills = 'B18'; Old = '  const auto inverse = Inverse(std::span<const double, 16>(jittered));'; New = '  const auto inverse = Inverse(std::span<const double, 16>(rows));' },
-  @{ Name = 'M22'; Kills = 'B18'; Old = 'uploaded(frame_history::RowsFromEye(previous.view_projection, camera.position))'; New = 'uploaded(frame_history::RowsFromEye(previous.view_projection, previous.position))' },
-  @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' }
+  @{ Name = 'M22'; Kills = 'B18'; Old = "= frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, camera.position)),`n  };"; New = "= frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, previous.position)),`n  };" },
+  @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' },
+  # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is
+  # read; once for all frames; any frame's and any scene's; the display's rectangle; the game's target not put back; draws into
+  # other targets, or into a part of the view; every preset; after the tone mapper; after a late draw; Ray Reconstruction refused.
+  @{ Name = 'M45'; Arguments = 'W'; Kills = 'W1'; Old = '      (runtime.color_before_asked ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),'; New = '      (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE),' },
+  @{ Name = 'M46'; Arguments = 'W'; Kills = 'W2'; Old = '      frame_history::DrawAgain(native, drawn.arguments);'; New = '      ;' },
+  @{ Name = 'M47'; Arguments = 'W'; Kills = 'W2'; Old = '      frame_history::DrawAgain(native, drawn.arguments);'; New = '      frame_history::DrawAgain(native, drawn.arguments);frame_history::DrawAgain(native, drawn.arguments);' },
+  @{ Name = 'M33'; Arguments = 'W'; Kills = 'W3 W6'; Old = "    if (color_before) {`n      bind("; New = "    if (color_before) {`n      native->CopyResource(before.texture.Get(), target);`n      bind(" },
+  @{ Name = 'M34'; Arguments = 'W'; Kills = 'W4'; Old = '    native->CopySubresourceRegion(copy.texture.Get(), 0, 0, 0, 0, scene.Get(), 0, &box);'; New = '    static bool copied = false; if (!std::exchange(copied, true)) native->CopySubresourceRegion(copy.texture.Get(), 0, 0, 0, 0, scene.Get(), 0, &box);' },
+  @{ Name = 'M35'; Arguments = 'W'; Kills = 'W5'; Old = "&& before.frame == runtime.frame`n                              && before.source.Get() == target;"; New = "&& before.srv;`n" },
+  @{ Name = 'M36'; Arguments = 'W'; Kills = 'W7'; Old = "box = {.right = runtime.render_width, .bottom = runtime.render_height, .back = 1};`n    native->CopySubresourceRegion(copy."; New = "box = {.right = desc.Width, .bottom = desc.Height, .back = 1};`n    native->CopySubresourceRegion(copy." },
+  @{ Name = 'M37'; Arguments = 'W'; Kills = 'W8'; Old = "      native->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());`n    }};"; New = "    }};`n" },
+  @{ Name = 'M38'; Arguments = 'W'; Kills = 'W9'; Old = '      if (BoundLitScene(native, &target, &depth) != copy.source) return;'; New = '      BoundLitScene(native, &target, &depth);' },
+  @{ Name = 'M39'; Arguments = 'W'; Kills = 'W9'; Old = "  if (!alone || count == 0 || viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f`n      || viewport.Width != static_cast<float>(runtime.render_width) || viewport.Height != static_cast<float>(runtime.render_height)) {"; New = "  if (!alone) {`n" },
+  @{ Name = 'M40'; Arguments = 'W'; Kills = 'W10'; Old = "`n                               && std::ranges::find(COLOR_BEFORE_PRESETS, settings.ray_reconstruction_preset) != COLOR_BEFORE_PRESETS.end();"; New = ";`n" },
+  @{ Name = 'M41'; Arguments = 'W'; Kills = 'W10'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction`n                               && !runtime.objects.late_scene_draws`n" },
+  @{ Name = 'M42'; Arguments = 'W'; Kills = 'W11'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction && before_tone_map`n                               `n" },
+  @{ Name = 'M43'; Arguments = 'W'; Kills = 'W12'; Old = 'runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused;'; New = 'runtime.color_before_asked;' },
+  @{ Name = 'M44'; Arguments = 'W'; Kills = 'W12'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws && !dlaa_bridge::bridge.rr_refused`n" }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
@@ -140,7 +167,7 @@ try {
       [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
       $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
       if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
-      $mutantRun = Invoke-Test $mutantExe
+      $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
       $kills = @($mutant.Kills -split ' ')
       $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
       Remove-Item -LiteralPath $mutantExe -Force
@@ -149,7 +176,6 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }

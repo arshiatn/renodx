@@ -256,7 +256,7 @@ float2 BitmaskAmbientOcclusion(float4 v0, float2 v1)
   const float2 uv = v1 - 0.5f * (scale - 1.f) * texel;
   const float depth = AoDepth(uv);
   // GT-VBAO's own radius (metres) and strength, not the game's.
-  const float visibility = BitmaskVisibility(uv, uint2(v0.xy), texel, texel, SI.ssao_radius);
+  const float visibility = BitmaskVisibility(uv, uint2(v0.xy), texel, texel, SI.ssao_radius * SI.units_per_metre);
   return float2(exp2(log2(max(visibility, 1.0000598e-4f)) * SI.ssao_strength), depth);
 }
 

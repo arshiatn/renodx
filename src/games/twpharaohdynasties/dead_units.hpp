@@ -77,6 +77,7 @@ inline std::string Install(const tw::engine_tweaks::Sections& sections) {
   } catch (const std::exception& error) {
     stub = nullptr;
     scale = nullptr;
+    VirtualFree(memory, 0, MEM_RELEASE);  // Detours' region; nothing jumps there
     return std::string("dead units: the game's code could not be patched (") + error.what() + ")";
   }
   return "dead units patched";
@@ -105,6 +106,7 @@ inline void Uninstall() {
     return;
   }
   internal::stub = nullptr;
+  internal::scale = nullptr;
 }
 
 }  // namespace twpharaohdynasties::dead_units

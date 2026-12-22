@@ -3,5 +3,5 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Attila's, for the graphics page's modules (twattila/graphics_page.hpp's includes; not drawn in this game yet).
+// Attila's, for the graphics page's modules (twattila/graphics_page.hpp's includes).
 #include "../twattila/sss_blur.cs_5_0.hlsl"

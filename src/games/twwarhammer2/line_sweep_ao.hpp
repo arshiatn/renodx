@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -257,7 +258,11 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
     context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &internal::half_uav, nullptr);
   }
 
-  context->UpdateSubresource(internal::own_settings, 0, nullptr, settings, 0, 0);
+  // The buffer's own size (a constant buffer takes no box): `settings` ends before its last 16 bytes do.
+  static std::vector<uint8_t> padded_settings;
+  padded_settings.assign((settings_size + 15u) & ~15u, 0u);
+  std::memcpy(padded_settings.data(), settings, settings_size);
+  context->UpdateSubresource(internal::own_settings, 0, nullptr, padded_settings.data(), 0, 0);
   context->CSSetShader(own_shader, nullptr, 0);
   if (kept) {
     context->CSSetShaderResources(2, 1, &internal::depth);

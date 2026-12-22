@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 25 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -10,6 +12,8 @@
   (ReSTIR GI): they need it.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -473,6 +477,36 @@ The startup audio-setting worker is now cancelled and waited for through its act
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.addon64`.
 
+## Parked fixes (2026-12-22; built only, not run in game)
+
+- The ground in the ray-traced scene lies where the drawn one does (it was up to 9 cm too high: a black circle under the
+  camera, ground shadows that changed while moving).
+- Below 100% render scale: unit markers and routing flags are hidden by hills and walls at the right places; Torch and Fire
+  Shadows light the right places.
+- New: **Dead Unit Detail Distance** (where dead soldiers turn into flat sprites; twwarhammer2/dead_units.hpp) and two presets,
+  **With my 4x / 8x unit sizes** and **With vanilla unit sizes** (Attila's values).
+- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's and water's.
+- Cut-outs in the rays are always on, for soldiers and props (the "Cut-outs on More Models" / "off" lines below are history): fur,
+  feathers, capes, hair and nets cast with their holes (101 pixel shaders, each checked against the game's: test part 38).
+- **Rarer Objects in the Rays** is on by default: in ATN's 36 recorded frames it adds no mesh, their shaders were in none.
+- **Far trees and far soldiers** keep their sun shadows when the rays replace the shadow maps (both rows on by default).
+- **Exposure Meter Fix** is on by default (a fault of the game's: its brightness meter changed at random between frames).
+- With the game's **Shadows Off**, ray-traced sun shadows and Bend's contact shadows work (part 39).
+- **Skip the Shadow Maps** keeps the sun's shadow on every water (battle, campaign, lakes).
+- Smoke Shadows cover the lit particles of every Shadows setting.
+- One metre on the campaign map is one metre for the rays' lengths (its models are a tenth of the battle's size).
+- Motion vectors for weapons, shields, props, placed ropes and the units' floating banners.
+- The game's colour table is read where SDR reads it in HDR too (it was read darker below white; Warhammer II's way).
+- Ray Reconstruction's roughness is 1 - gloss, as Warhammer II's (it was the traced lobe's).
+- Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
+- PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
+- A new player starts in HDR (PsychoV35), as Reset; Highlight Hue Shift starts at 1.
+- One tone mapper read the bloom blocky in HDR (t09).
+- Proven offline: test/tw_dead_units (the hook run on the game's own code), test/tw_warhammer_shaders on the graphics card (parts
+  4, 7, 8, 9, 13, 19, 20, 33, 36 - 39).
+- Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
+  patched").
+
 ## v37 (2026-11-12, PsychoV35 round; built only, not run in game)
 
 - **HDR (PsychoV35)** (Rendering Mode 3): Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`). Hue Clip Emulation (0 - 100, default 40) Attila's engine (`AttilaEngineHueClip`, the bloom already in the scene, no highlight limit); default 40 = Attila's (part 4). Reset and Recommended in PsychoV35 (no Extended mode here).
@@ -673,7 +707,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.add
   their filtered average). The older pcf / gather 4.1 / software variants read a resolved shadow buffer: not
   patched.
 - Graphics 2 of 2: the executable is protected (its code cannot be read), so names and types come from Pharaoh's code, the ones its exe holds:
-  Attila's 16 and 421 More Tests (unsure; a name the game lacks shows as not found). At-start tests as
+  Attila's 16 and 107 More Tests (unsure; a name the game lacks shows as not found). At-start tests as
   Attila. Engine value lookup is one pass for all names (a search per name took minutes with 1000+). engine_values.txt lists them.
 - Bloom less blocky (Rome II's fix): the high passes average every source pixel a bloom texel covers (twattila/bloom_high_pass.hlsli; stock:
   one tap) and the bloom is read with a cubic B-spline over 4 x 4 texels (the tone mappers; stock: one bilinear tap).

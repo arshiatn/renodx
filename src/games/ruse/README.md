@@ -15,16 +15,19 @@ ReShade.log, and the game presents through its own D3D9 swap chain in SDR. Resta
 | SDR | The game's own picture (its map response, clipped highlights), scaled by Paper White. |
 | PsychoV31 - Native Tone | PsychoV31 after the map's gamma / brightness response. |
 | PsychoV31 - Full Replacement | PsychoV31 in place of that response (the earlier builds' last V31 mode). |
-| PsychoV35 | Recommended and the default for new players. Musa's PsychoV35 (`twattila/psycho_test35.hlsli`) with its own sliders (`v35_*`, `twattila/psycho35_settings.hpp`) and Hue Clip Emulation (default 100), in place of the game's clip at 1, after the map's Brightness / Gamma response (test/tw_psychov35 part 6: slope at grey = the map's Gamma, the 15 pre-inverted markers at their authored colour). |
-| Extended | The SDR picture up to Paper White, each channel above it rolled off to Peak (Ryse fix32's Neutwo shoulder). Reset selects it. |
+| PsychoV35 | Recommended (its preset button). Musa's PsychoV35 (`twattila/psycho_test35.hlsli`) with its own sliders (`v35_*`, `twattila/psycho35_settings.hpp`) and Hue Clip Emulation (default 100), in place of the game's clip at 1, after the map's Brightness / Gamma response (test/tw_psychov35 part 6: slope at grey = the map's Gamma, the 15 pre-inverted markers at their authored colour). |
+| Extended | The SDR picture up to Paper White, each channel above it rolled off to Peak (Ryse fix32's Neutwo shoulder). The default for new players; Reset selects it. |
 
 The `rendering_mode` key: 0 SDR, 1 Native Tone, 2 Full Replacement, 3 PsychoV35, 4 Extended. Output: HDR10, scRGB, SDR or
-Auto (default: scRGB with Windows HDR on, else SDR; `twattila/output_encoding.hpp`). SDR output keeps the game's picture
+Auto (default: HDR10 with Windows HDR on, else SDR; `twattila/output_encoding.hpp`). SDR output keeps the game's picture
 (Peak, Paper White and UI at the back buffer's 203-nit white). A first start without Windows HDR takes the SDR preset;
 Output Auto switches to Recommended and back as Windows HDR changes.
 
 Presets: Reset (Extended), SDR (Rendering Mode SDR and Output SDR), Recommended (PsychoV35, Motion Blur off, Video
 AutoHDR 0.2). They write the look rows only, never Peak, Paper White or UI.
+
+If the DirectX 11 output stops for good (its device lost), one log line says so and the game goes on in its own SDR look
+until a restart.
 
 ## Settings pages
 
@@ -36,9 +39,7 @@ Settings Mode: Simple, Advanced, Graphics 1 of 2, Graphics 2 of 2 (About on ever
 - **Graphics 2 of 2**: Shadow Map Size, Sprite Resolution, Sprite Anti-Aliasing and Detail Distance write the game's own
   `Option.ini` ([advanced_video]: ShadowRTSize, ImposteurTextureSize, ImposteurRTAA / ImposteurShadowRTAA,
   LevelBuild_*) above its menu, at each start (the game reads the file before its device and writes it only when its
-  options menu applies); Game's gives the game's value back (kept in ReShade.ini [RUSE Option.ini]). ShadowRTSize is 1024
-  whatever the row while Rays Replace Shadow Maps is on with both ray-traced shadow rows, the anti-aliasing and its
-  helper (`ShadowMapReplaced`; written when any of them changes and at each start, so from the next start).
+  options menu applies); Game's gives the game's value back (kept in ReShade.ini [RUSE Option.ini]).
 - **Output** (Advanced): Output, Wait for Each Frame Copy (the proxy's two GPU idle waits, on as shipped), Frame Trace
   and Trace One Frame (`renodx_trace_now` next to the exe works too).
 
@@ -49,9 +50,17 @@ full download) on the DX11 proxy's device. The game's D3D9Ex device makes the sh
 Each frame, before the bloom's first pass reads the resolved main target: a D3D9 pass writes the scene as light, the
 INTZ depth (Readable Scene Depth: the back-buffer-sized single-sample D24 surfaces made INTZ) and the camera's motion
 (the camera pass `0x88292FC6`'s matrices); the helper runs; a second pass writes the result back in the game's
-encoding. The scene draws get a Halton jitter in their camera registers c0-c3. GPU Sync waits on shared fences instead
+encoding. The scene draws get a Halton jitter in their camera registers: c0-c3, c4-c7 (5
+vertex shaders) or c192-c195 (the 48 skinned ones, after their bones: tanks, soldiers, planes), `replay_shaders.h`'s
+`clip`, each proved in the shader's own bytecode (`ru_vs_transpile.py`). GPU Sync waits on shared fences instead
 of the CPU, at the anti-aliasing and at the trace point's two hand-overs (bridge.hpp HandToProxy / HandToHost). The GPU's vendor comes from the proxy's device: off NVIDIA's GPUs the row lists Game's / FSR / XeSS, and a
 saved DLAA runs (and is saved) as XeSS Native AA on Intel's, else FSR Native AA (one log line).
+
+DLSS Preset (live): K, M, L (default) or NVIDIA's own choice (K for DLAA). The upscaler gets the scene as linear light, since
+it runs before the game's tone mapper (`twattila/upscaler_feed.hpp`, SCENE_LINEAR). Its history starts again on a camera cut
+(`twattila/camera_cut.hpp`) and after menus and loading, so no smear of the old view. The scene's textures are one level
+sharper under DLAA and FSR, over the bias the game sets by material (0 or -0.5; NVIDIA's guide 3.5), and as the game's with
+XeSS.
 
 The row sets the game's own MSAA to 1x (`Option.ini` MainRTAA 1: RUSE.exe pairs 1, 2, 4, 8, 8.5, 16, 16.5 with "1x"
 ... "16x MSAA"; ATN's 8.5 is "8x MSAA"), when it changes and at each start, for the game's next start; Game's gives the
@@ -80,20 +89,22 @@ the ground at 256 x 144, at 4K about a quarter of the rays' surface offset). Our
 | Screen-Space Ground Shadows | Bend Studio's march with the game's shadow maps (the darker of the two in the ground mask). Off under the ground rays. Its IgnoreEdgePixels on (Bend's advice for large flat surfaces): far ground's row-to-row depth steps pass its edge threshold, and such a row's sample shadowed the pixel beside it (single dark pixels on lit ground). |
 | Screen-space rows' depth | Bend, GT-VBAO and GT-VBGI march over O1's start depth: last frame's main depth (kept at the bloom) reprojected over the ground pre-pass's. The pre-pass draws the terrain alone; on its depth they found only its relief, which the shadow maps already shade (run_rn3: no visible change for +1.1 / +2.5 / +2.6 ms GPU). Without the anti-aliasing's bridge (GT-VBAO alone) there is no main depth: the terrain's. |
 | Ray-Traced Ground Ambient Occlusion / Screen-Space Ground Ambient Occlusion | The rays' AO, else GT-VBAO, into the 110 terrain shaders' ambient (s14; in the two that divide a pre-lit texture's light out, `0x4B1D1523` / `0xAFFF53E4`, the second ambient read alone). Both skipped once Path-Traced Light Bounce replaces the ambient. |
-| Exact Depth Samples (live, Experimental, off) | GT-VBAO's and GT-VBGI's ground samples take the depth at their own place between pixels where the four around it lie on one plane (options.y; twattila/bitmask.hlsli BitmaskPlaneDepth): open ground seen at a low angle no longer shades itself. `tw_gtvbao_flat -ExactDepth 1`: flat ground at 13.6 degrees 0.9638 -> 1.0000 (lowest 0.80 -> 0.99), the plateau's side still darker (0.8431); `tw_gtvbao_exact`: off the build before's bits, CONTROL on 9687 values. |
-| Ground Light Bounce | Screen-Space: GT-VBGI on the ground. Ray-Traced / Path-Traced: the helper's Light Bounce through guides the patched terrain and object shaders write (oC1 albedo, oC2 normal), into the same s14 texel; Path-Traced brings the sky in place of the game's flat ambient on the ground and the objects (Lean and Near ReSTIR Reuse on). |
+| Ray-Traced AO Range (live) | How far the ambient occlusion's rays look: 50 m, NVIDIA's (2 m before the row). |
+| Exact Depth Samples (live, Experimental, off; GT-VBGI always) | GT-VBAO's and GT-VBGI's ground samples take the depth at their own place between pixels where the four around it lie on one plane (options.y; twattila/bitmask.hlsli BitmaskPlaneDepth): open ground seen at a low angle no longer shades itself. `tw_gtvbao_flat -ExactDepth 1`: flat ground at 13.6 degrees 0.9638 -> 1.0000 (lowest 0.80 -> 0.99), the plateau's side still darker (0.8431); `tw_gtvbao_exact`: off the build before's bits, CONTROL on 9687 values. |
+| Ground Light Bounce | Screen-Space: GT-VBGI on the ground. Ray-Traced / Path-Traced: the helper's Light Bounce through guides the patched terrain and object shaders write (oC1 albedo, oC2 normal), into the same s14 texel (one path a pixel, NVIDIA's number). The light adds to the game's ambient as light, not as gamma values (`bounce_texel.hlsli`). Path-Traced brings the sky in place of the game's flat ambient on the ground and the objects (Lean and Near ReSTIR Reuse on). |
 | Water Reflections | Screen-Space: a march over the start depth, its hits in last frame's scene; Ray-Traced: the helper's reflections; the 120 water shaders blend it over their cube by its share (s13). |
-| Rays Replace Shadow Maps (live, Experimental, off) | On: the rays alone, in place of the game's shadow-map term (ground) and factor (objects), and the sun shadow map's draws skipped (`SkipsShadowMapDraw`: its 2048 x 2048 target learned from the first draw of its 8 "shadow map render" pixel shaders; 1,512 / 1,536 draws and 5.6 M indices a frame in the B0 trace) while last frame's rays were shown, this frame's trace will be (the replay's recording whole) and the eye is under Rays Off Above. The readers' census found no other pass reading the map (the pre-pass mask and the 642 patched object and water shaders; `0x1AD365A4`, the mask without motion vectors, never seen drawn). The game's clear and resolves stay. From the next start the game makes the map at 1024 (Option.ini ShadowRTSize, `ShadowMapReplaced`): its 8x MSAA R16G16 target, its 8x MSAA depth and two mip-mapped R16G16 copies (run_rn2_off's resource log at 2048) take about 75 MiB instead of 299 MiB at 2048 (1.17 GiB at 4096). Its fallback frames (a failed trace, Rays Off Above) sample it as at any size: the census's 644 readers map light-space UVs to it with one bilinear tap (`uv = clip x (0.5, -0.5) + (0.5, 0.5029297)`), no texel-size constant for it, one shipped shader set for every ShadowRTSize (tw_ruse_bridge 6d: the pre-pass mask's shader on a 1024 map against a 2048 one). Off: the rays keep the maps until a run proves they hold the maps' casters (ours replaces the game's where proven). |
+| Rays Replace Shadow Maps (live, Experimental, off) | On: the rays in place of the game's shadow maps, on the ground and on objects, and the sun shadow map's draws skipped but the forests' sprites (cards turned to the sun: no shape for the rays, which leave them out), so the rays' visibility x the map's term (`SkipsShadowMapDraw`: its 2048 x 2048 target learned from the first draw of its 8 "shadow map render" pixel shaders; 1,512 / 1,536 draws and 5.6 M indices a frame in the B0 trace) while last frame's rays were shown, this frame's trace will be (the replay's recording whole) and the eye is under Rays Off Above. The readers' census found no other pass reading the map (the pre-pass mask and the 642 patched object and water shaders; `0x1AD365A4`, the mask without motion vectors, never seen drawn). The game's clear and resolves stay. Its fallback frames (a failed trace, Rays Off Above) sample it as at any size: the census's 644 readers map light-space UVs to it with one bilinear tap (`uv = clip x (0.5, -0.5) + (0.5, 0.5029297)`), no texel-size constant for it, one shipped shader set for every ShadowRTSize (tw_ruse_bridge 6d: the pre-pass mask's shader on a 1024 map against a 2048 one). Off: the rays keep the maps until a run proves they hold the maps' casters (ours replaces the game's where proven). |
 | Rays Off Above (live) | The map table: over this eye height (metres) no trace, the game's shadows (and their maps); 0 m: any height. ReShade.log gets the eye's height when the row changes and when the rays go off or come back (`[R.U.S.E.] Rays Off Above`, 16 lines a start at most). |
+| Ray Tracing Denoiser (live, NRD) | NRD: NVIDIA's denoisers for the rays' shadows, ambient occlusion, light bounce and reflections, its default without Ray Reconstruction (by the camera's motion alone: the game's motion comes after the trace). Built-in: the helper's own filters. |
 | Units Ray Tracing Range (live) | Moving units (the replay's compact draws) farther than this out of the scene; 0 m: all. |
 | Time Each Pass (One Frame) | The next frame's D3D9 timestamps at its bounds (start, camera pass, trace point and its end, bloom, after the anti-aliasing, final post, present) into ReShade.log. The add-on's CPU waits for the D3D11 queue and the helper show as D3D9 time between the trace point and its end. With rt_core's Record Ray Tracing Profile (`RENODX_TW_PROFILE`) the CPU's steps (replay, ground passes: D3D9 wait, capture, trace request, D3D11 and helper wait; anti-aliasing) log one line at its end. |
 | Ground Debug View (live) | Over the scene at the bloom: the ground mask's red (the game's term with ours), our sun visibility (rays or Bend), the ground's occlusion (rays or GT-VBAO); black shadowed, magenta where that frame made none. |
 
 Not covered: 2 shaders whose shadow select writes an output (the ground mask's pre-passes `0x8588D239` / `0x1AD365A4`:
-the mask is covered by its target, whichever draws it), 60 lit object shaders the guides can't patch (52 without the
-sun's N.L, 6 without uniAmbientColor / uniSunDirection, 2 whose light goes into a `lrp`), 2 terrain shaders without
-uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading). The game's shadow-map pass still draws (its readers: water, sprites,
-the shaders above).
+the mask is covered by its target, whichever draws it), 6 lit object shaders the guides can't patch (no uniAmbientColor /
+uniSunDirection; 637 objects and water edges take the bounced light), 2 terrain shaders without
+uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading). The game's shadow-map pass still draws
+(its readers: water, sprites, the shaders above).
 
 The log says what runs: `[R.U.S.E.] Anti-aliasing: DLAA ready at WxH`, `... applied`, `[R.U.S.E.] Ray tracing:
 tracing (...)` or `... not tracing (why)`, `[R.U.S.E.] Patched game shaders installed: ...`, `[R.U.S.E.] Frame
@@ -104,10 +115,12 @@ passes draw into it), else at the main pass's first draw. A frame without rays (
 point: menus, the map table) asks again 60 frames on; the replay records only a try's frame and the one before, and a
 try whose last frame wasn't recorded whole shows the game's shadows that frame. Scene draws: a frame-sized target and
 viewport (not the sprite atlas or the bloom, which draw into the pre-pass's target); the replay leaves out vertex
-shaders that read fewer than c0-c3 (the camera pass's quad).
+shaders without a camera (the camera pass's quad) and see-through draws (blended, no depth test or write, no colour: water, forest
+sprites, smoke, the sky dome, map lines and text), whose shadows the game's shadow maps keep (Rays Replace
+Shadow Maps on: the forests' only).
 
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): path tracing's ReSTIR GI now uses
-RTXDI's Basic bias correction (no row here). About 0.2 ms heavier. The denoiser stays Built-in.
+RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
 
 ## Postprocess, effects, video and UI
 
@@ -122,8 +135,8 @@ bloom and packed scene-range restoration:
 | Single tap | — | `0x0106B253` |
 
 Advanced → Extra: Bloom and Vignette (HDR modes), Motion Blur (0 = the centre sample only; the multi-tap posts) and
-Depth of Field (the two DOF filters `0x6F08A739` / `0xDC8B14DB` bypassed, the masks `0x971790DF` / `0x7E5A7D9B` alpha
-scaled), Video AutoHDR (default 0) and Video Dithering on every video and loading-screen draw.
+Depth of Field (the two DOF filters `0x6F08A739` / `0xDC8B14DB` softened or bypassed; `0x971790DF` / `0x7E5A7D9B`, the map table's lines
+and their shadow, stay the game's), Video AutoHDR (default 0) and Video Dithering on every video and loading-screen draw.
 
 UI and video: 28 replacements (ScaleForm, interface, text effects, the cutscene videos `0x1D8E1FA8` / `0x66D7BE52`, the
 loading screens) keep the game's math and scale only their final back-buffer draw (UI by the UI row, video by Paper
@@ -163,3 +176,5 @@ In game: in-game AA becomes 1x after the first start with Anti-Aliasing on (chec
 1`), the next start logs `Anti-aliasing: DLAA ready` and `... applied`; with any ground row `Ground passes ready at
 WxH: ...`; with the rays, `Ray tracing: tracing (...)`.
 Compare each row off / on in one battle (F1 takes the HDR runtime's screenshot).
+UI copy shaders `0x412D2D43` / `0x9C69F169` (none drawn in the U1 trace): a frame trace where they draw shows them on
+UI into the back buffer only, never a scene copy (the UI row scales them).

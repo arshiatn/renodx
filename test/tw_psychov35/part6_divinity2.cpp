@@ -19,7 +19,8 @@
 //    stock). Control that must fail: the add-on fed the cb0 the test assumed before the trace (no luminance blend,
 //    highlight fix 1) differs from the game's LUT.
 // 6. Vanilla's Per-Channel Highlights (on by default): at Peak 600 (compressed) grey unchanged, within Peak, fire's core
-//    whiter above the knee; at Peak 2500 (expanded) the same bits as off. Part 1 runs Vanilla with it off: the
+//    whiter above the knee (Paper White); nothing at or below Paper White dimmed, on or off (CONTROL: the shoulder before,
+//    whose knee is 107 nits, dims there); at Peak 2500 (expanded) the same bits as off. Part 1 runs Vanilla with it off: the
 //    brightest-channel shoulder keeps its bits.
 // 7. Exact Colour LUT (Experimental, off): off = t01's pixels as before; on = a modded LUT read at its texel centres
 //    (grey 15 nits through the LUT, interpolation error only); Off's LUT read as before either way.
@@ -577,7 +578,8 @@ static void TestOffExact(ID3D11ComputeShader* game_t00, ID3D11ComputeShader* t00
 
 // Vanilla (Rendering Mode 1) through the chain, Per-Channel Highlights on and off. Peak 600 / Paper White 203 (the native
 // 1000 compressed): grey (below the knee) the same, every channel within Peak, the fire column's core whiter (smallest /
-// largest channel) with it on wherever the largest channel is above the knee inside the shaper domain. Peak 2500 (an
+// largest channel) with it on wherever the largest channel is above the knee (Paper White) inside the shaper domain; every
+// pixel at or below Paper White as at Peak 1000 (no compression) within 1.5 codes. Peak 2500 (an
 // expansion): the same bits on and off (no per-channel boost).
 static std::vector<Float4> VanillaChain(ID3D11ComputeShader* t00, ID3D11PixelShader* t01, ID3D11ShaderResourceView* base,
                                         float peak, float per_channel) {
@@ -589,7 +591,7 @@ static std::vector<Float4> VanillaChain(ID3D11ComputeShader* t00, ID3D11PixelSha
   return ApplyLut(t01, lut, base, game, injection);
 }
 
-static void TestVanillaShoulder(ID3D11ComputeShader* t00, ID3D11PixelShader* t01, ID3D11ShaderResourceView* base,
+static void TestVanillaShoulder(ID3D11ComputeShader* t00_before, ID3D11ComputeShader* t00, ID3D11PixelShader* t01, ID3D11ShaderResourceView* base,
                                 const std::vector<Float4>& ramp) {
   CHECK(VanillaChain(t00, t01, base, 2500.f, 0.f) == VanillaChain(t00, t01, base, 2500.f, 1.f));
   const std::array<std::vector<Float4>, 2> outputs = {VanillaChain(t00, t01, base, 600.f, 0.f),
@@ -605,12 +607,31 @@ static void TestVanillaShoulder(ID3D11ComputeShader* t00, ID3D11PixelShader* t01
     if (std::max({ramp[i][0], ramp[i][1], ramp[i][2]}) >= SHAPER_HIGH) continue;
     const Float3 off = {PQToNits(outputs[0][i][0]), PQToNits(outputs[0][i][1]), PQToNits(outputs[0][i][2])};
     const Float3 on = {PQToNits(outputs[1][i][0]), PQToNits(outputs[1][i][1]), PQToNits(outputs[1][i][2])};
-    if (std::max({off[0], off[1], off[2]}) < 120.f) continue;  // the knee: ToneMap(1) = 107 nits
+    if (std::max({on[0], on[1], on[2]}) < 220.f) continue;  // the knee: Paper White, 203 nits
     whiteness_off = std::min({off[0], off[1], off[2]}) / std::max({off[0], off[1], off[2]});
     whiteness_on = std::min({on[0], on[1], on[2]}) / std::max({on[0], on[1], on[2]});
     whiter += (whiteness_on >= whiteness_off);
     ++compared;
   }
+  // At or below Paper White against Peak 1000: [0] the brightest-channel shoulder, [1] per channel, [2] the control, the shoulder
+  // of the commit before (the brightest channel's from 107 nits).
+  const auto native = VanillaChain(t00, t01, base, 1000.f, 1.f);
+  const auto before = VanillaChain(t00_before, t01, base, 600.f, 0.f);
+  const std::array<const std::vector<Float4>*, 3> rows = {&outputs[0], &outputs[1], &before};
+  std::array<float, 3> dimmed = {};
+  int below_white = 0;
+  for (UINT i = 0; i < native.size(); ++i) {
+    if (std::max({PQToNits(native[i][0]), PQToNits(native[i][1]), PQToNits(native[i][2])}) > 200.f) continue;
+    ++below_white;
+    for (int c = 0; c < 3; ++c) {
+      for (size_t row = 0; row < rows.size(); ++row) dimmed[row] = std::max(dimmed[row], (native[i][c] - (*rows[row])[i][c]) * 1023.f);
+    }
+  }
+  std::printf("6. Vanilla, Peak 600, %d pixels at or below Paper White: at most %.2f 10-bit codes darker than uncompressed, %.2f with "
+              "Per-Channel Highlights off; CONTROL the shoulder before: %.2f\n",
+              below_white, dimmed[1], dimmed[0], dimmed[2]);
+  CHECK(below_white > 0 && dimmed[1] <= 1.5f && dimmed[0] <= 1.5f);
+  CHECK(dimmed[2] > 3.f);
   CHECK(within_peak == static_cast<int>(outputs[1].size()));
   CHECK(compared > 0 && whiter == compared);
   CHECK(std::memcmp(&outputs[0][GREY_ROW * COLOURS], &outputs[1][GREY_ROW * COLOURS], sizeof(Float4)) == 0);
@@ -967,7 +988,7 @@ int main(int argc, char** argv) {
   TestPsychoV35(t00_after.Get(), t01_after.Get(), direct_shader.Get(), base.Get(), ramp);
   ReportHue(direct_shader.Get(), ramp);
   TestOffExact(game_t00.Get(), t00_after.Get());
-  TestVanillaShoulder(t00_after.Get(), t01_after.Get(), base.Get(), ramp);
+  TestVanillaShoulder(t00_before.Get(), t00_after.Get(), t01_after.Get(), base.Get(), ramp);
   TestExactSampling(t00_after.Get(), t01_before.Get(), t01_after.Get(), direct_shader.Get(), base.Get(), ramp);
   TestSdrReference(game_t00.Get(), direct_shader.Get());
   TestT01Exact(game_t01.Get(), t01_after.Get(), game_t00.Get(), base.Get());
