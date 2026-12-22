@@ -34,7 +34,7 @@ static const bool GROUND_START_BELOW = true;
 static const bool GROUND_START_BELOW = false;
 #endif
 
-// Where the rays of the surface drawn at `position` start: on the ground the traced surface the camera's ray meets, left as
+// Where the rays of the surface drawn at `position`, seen from `camera`, start: on the ground the traced surface the camera's ray meets, left as
 // a path leaves a hit (LeavingOrigin; w: minus the distance to the camera, no offset of the depth buffer's is due),
 // everything else as drawn (w its distance). The captures (rt_capture_terrain_*.hlsl) write the ground without the lift
 // above height 0 and wholly lowered below it, so the traced ground does not move with the camera; the drawn one lies over it
@@ -47,12 +47,11 @@ static const bool GROUND_START_BELOW = false;
 // RTXPT GBufferHelpers.hlsli:191-194 (ComputeRayOrigin). Here the ray goes on from the drawn place, which the raster shows it
 // reaches. OURS: which pixel is ground, for NVIDIA draws what it traces and needs no such question; how far off its height a
 // pixel can lie: DepthPlaceError along the camera's way, half the gap at most, nearer the drawn ground than the traced one.]
-float4 StartPlace(float4 position) {
+float4 StartPlaceFrom(float4 position, float3 camera) {
 #if !defined(CONTROL_GROUND_START_DRAWN)
 #if !defined(LAB_GROUND_DRAWN_LIFTED)  // tests only: a recording's camera texel is older than the mark
   if (sun[uint2(1, 0)].w < GROUND_DRAWN_LIFTED) return position;
 #endif
-  const float3 camera = sun[uint2(1, 0)].xyz;
 #if defined(MUTANT_GROUND_START_ALL)
   return float4(position.x, position.y - GROUND_LIFT * saturate((distance(position.xz, camera.xz) - GROUND_LIFT_FROM) * GROUND_LIFT_RISE), position.zw);
 #else
@@ -119,6 +118,10 @@ float4 StartPlace(float4 position) {
 #else
   return position;
 #endif
+}
+
+float4 StartPlace(float4 position) {
+  return StartPlaceFrom(position, sun[uint2(1, 0)].xyz);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_START_PLACE_HLSLI_

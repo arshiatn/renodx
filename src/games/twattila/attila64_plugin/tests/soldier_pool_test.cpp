@@ -2345,7 +2345,7 @@ int wmain(int argc, wchar_t** argv) {
       // The loader has no code memory left for the pool's hook: the one of the init's hook calls that is the pool's.
       bool found = false;
       for (uint32_t call = 0; !found && call < 8; ++call) {
-        const auto [plugin, result] = load(group, true, -1, [call] { failing_hook_calls = 1u << call; });
+        const auto [plugin, result] = load(group, true, -1, [call] { failing_hook_calls = uint64_t{1} << call; });
         found = result == 0 && LinesWith(line_of(group, "not used (NO_MEMORY)")) == 1;
         if (found) {
           Check(pool_lines(group) == 1 && holds_game_bytes(group), "the loader's page full: not used (NO_MEMORY), one line");
@@ -2725,7 +2725,7 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<size_t> refused;
     for (uint32_t call = 0; call < 16; ++call) {
       const auto [plugin, result] = load(groups[0], true, -1, [call, &ini_path] {
-        failing_hook_calls = 1u << call;
+        failing_hook_calls = uint64_t{1} << call;
         WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"1", ini_path.c_str());
       }, true);
       size_t who = groups.size() + 1;

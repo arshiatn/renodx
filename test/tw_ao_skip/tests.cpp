@@ -22,7 +22,7 @@
 //    then had no AO at all for PATH_AMBIENT_FRAMES. The row turned off with path_ambient_on still the last bounce's: the
 //    game's (CONTROL: path_ambient_on alone left it out that frame). Both terms: the rays' AO with the paths on, and with
 //    the paths' warm-up, out in both rules.
-// No GPU work (WARP makes the two textures the bridge's AO stands for). tests.exe
+// No GPU work (the card makes the two textures the bridge's AO stands for). tests.exe
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -46,7 +46,7 @@ int main() {
   auto& runtime = rt::internal::runtime;
   auto& bridge = twattila::dlaa_bridge::bridge;
   Microsoft::WRL::ComPtr<ID3D11Device> device;
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
                                     nullptr)));
   // The bridge's AO texture, and the one made after it.
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> ambient;

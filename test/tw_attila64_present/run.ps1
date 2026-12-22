@@ -111,11 +111,14 @@ $table['plugin_scales'] = @{
 # 0x1b), the row and the rays' shadows on, a key 1 left: 0 written.
 $cascadesValue = '[Total War] 64-bit Attila: engine value ShadowCascades'
 $raysShadowsOn = @('RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'AntiAliasing=5')
+$raysSeen = @('[Attila]', 'RaysShadowTheSun=1')
 $cascadesCases = [ordered]@{
-  plugin_cascades_on = @{ plugin = '1 59 0 2 59'; ini = $raysShadowsOn; offered = '0x3b'; value = "${cascadesValue}: 0x1 at the next start" }
+  plugin_cascades_on = @{ plugin = '1 59 0 2 59'; ini = $raysShadowsOn + $raysSeen; offered = '0x3b'; value = "${cascadesValue}: 0x1 at the next start" }
+  plugin_cascades_rays_not_seen = @{ plugin = '1 59 0 2 59'; ini = $raysShadowsOn + @('[Attila64Plugin.Values]', 'ShadowCascades=1')
+                                     offered = '0x3b'; value = "${cascadesValue}: 0x0 at the next start" }
   plugin_cascades_rays_off = @{ plugin = '1 59 0 2 59'; ini = @('RayTracedShadowCascades=1', '[Attila64Plugin.Values]', 'ShadowCascades=1')
                                 offered = '0x3b'; value = "${cascadesValue}: 0x0 at the next start" }
-  plugin_cascades_not_offered = @{ plugin = '1 27 0 2 59'; ini = $raysShadowsOn + @('[Attila64Plugin.Values]', 'ShadowCascades=1')
+  plugin_cascades_not_offered = @{ plugin = '1 27 0 2 59'; ini = $raysShadowsOn + $raysSeen + @('[Attila64Plugin.Values]', 'ShadowCascades=1')
                                    offered = '0x1b'; value = "${cascadesValue}: 0x0 at the next start" }
 }
 foreach ($name in $cascadesCases.Keys) {

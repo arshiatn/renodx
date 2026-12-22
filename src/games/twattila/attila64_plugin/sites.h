@@ -189,6 +189,8 @@ enum SiteLabel : uint8_t {
   LABEL_SKINNED_ADD_ENTRY,
   LABEL_RIGID_PART_ADD_1,
   LABEL_RIGID_PART_ADD_2,
+  LABEL_SOLDIER_COLOUR_LOOP,
+  LABEL_SOLDIER_DEPTH_LOOP,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -231,7 +233,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "STLF_DCD83E", "HAS_ITEMS_3418C2C", "HAS_ITEMS_3418CF9", "HAS_ITEMS_3418DBB",
     "HAS_ITEMS_3418E62", "FLAG_AHEAD_32A9B90", "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY",
     "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY",
-    "RIGID_PART_ADD_1", "RIGID_PART_ADD_2",
+    "RIGID_PART_ADD_1", "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -274,7 +276,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 158> SITES = {{
+inline constexpr std::array<Site, 160> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2329,6 +2331,32 @@ inline constexpr std::array<Site, 158> SITES = {{
             0x48, 0x8b, 0x8c, 0x24, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0x354ba30,
+        .length = 5,
+        .row = ROW_SOLDIER_RUNS,
+        .label = LABEL_SOLDIER_COLOUR_LOOP,
+        .kind = SITE_HOOK,
+        .group = LABEL_SOLDIER_COLOUR_LOOP,
+        .window = {
+            0x5e, 0x41, 0x5f, 0x5d, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x38, 0x01, 0x00,
+            0x00, 0x45, 0x89, 0xcf, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x354b670,
+        .length = 5,
+        .row = ROW_SOLDIER_RUNS,
+        .label = LABEL_SOLDIER_DEPTH_LOOP,
+        .kind = SITE_HOOK,
+        .group = LABEL_SOLDIER_COLOUR_LOOP,
+        .window = {
+            0x67, 0xb1, 0x54, 0x03, 0x00, 0x00, 0x00, 0x00, 0x72, 0xb1, 0x54, 0x03, 0x00, 0x00, 0x00, 0x00,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x78, 0x45, 0x89,
+            0xc7, 0x89, 0xcd, 0x48, 0x89, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
 enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_PB_U16, FORM_PB_PTR, FORM_STLF_DCD0EB, FORM_STLF_DCD785, FORM_STLF_DCD83E, FORM_COUNT };
@@ -2688,6 +2716,7 @@ struct Foreign {
 
 // Ranges no run-time window shows: the loader's checks and writes after our init (game start, test mode, exit),
 // its init write with a shorter check, the hooks no row may take, and any foreign range or target near a site.
+// Not here: a hook the loader puts at a site's entry with one of its settings only (the site's own bytes show it).
 inline constexpr std::array<Foreign, 27> FOREIGN = {{
     {.address = 0x573320, .length = 5, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa0, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},

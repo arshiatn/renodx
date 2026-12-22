@@ -586,19 +586,11 @@ static void LogStall(uint64_t age_ms, bool dump) {
   };
   using QueryThread = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
   const auto query_thread = reinterpret_cast<QueryThread>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
-  // GetThreadContext returns once the stopped thread was scheduled: on a full processor one of idle priority (the driver
-  // has many) is not for seconds each, so those are left out.
   const uint64_t dump_start = GetTickCount64();
-  size_t idle_threads = 0;
   for (const DWORD id : thread_ids) {
     if (id != frame_thread && GetTickCount64() - dump_start > STALL_DUMP_MS) break;
-    const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
+    const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, FALSE, id);
     if (other == nullptr) continue;
-    if (id != frame_thread && GetThreadPriority(other) == THREAD_PRIORITY_IDLE) {
-      ++idle_threads;
-      CloseHandle(other);
-      continue;
-    }
     StoppedThread stopped_thread = {.id = id};
     if (ThreadBasics basics = {}; query_thread != nullptr && query_thread(other, 0, &basics, sizeof(basics), nullptr) >= 0) {
       stopped_thread.environment = reinterpret_cast<uintptr_t>(basics.environment);
@@ -606,9 +598,14 @@ static void LogStall(uint64_t age_ms, bool dump) {
     stopped_thread.context.ContextFlags = CONTEXT_FULL;
     SIZE_T copied = 0;
     bool known = false;
+    // GetThreadContext returns once the stopped thread was scheduled: on a full processor one of idle priority (the driver
+    // has many) is not for 4 to 5 s. So it stops at the highest priority; its own is back before it runs on.
+    const int priority = GetThreadPriority(other);
+    const bool raised = priority != THREAD_PRIORITY_ERROR_RETURN && SetThreadPriority(other, THREAD_PRIORITY_TIME_CRITICAL) != FALSE;
     if (SuspendThread(other) != static_cast<DWORD>(-1)) {
       // Until the resume: system calls only (the stopped thread may hold the heap's or the loader's lock).
       known = GetThreadContext(other, &stopped_thread.context) != FALSE;
+      if (raised) SetThreadPriority(other, priority);
       if (known && file_end - STACKS_START < STALL_DUMP_BYTES) {
 #if defined(_WIN64)
         stopped_thread.stack_start = stopped_thread.context.Rsp;
@@ -629,6 +626,8 @@ static void LogStall(uint64_t age_ms, bool dump) {
                           std::min<size_t>(end - stopped_thread.stack_start, one_stack.size()), &copied);
       }
       ResumeThread(other);
+    } else if (raised) {
+      SetThreadPriority(other, priority);
     }
     CloseHandle(other);
     if (!known) continue;
@@ -724,8 +723,14 @@ static void LogStall(uint64_t age_ms, bool dump) {
           && SetFilePointer(output, sizeof(MINIDUMP_HEADER), nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER
           && WriteFile(output, directory.data(), sizeof(directory), &written, nullptr) != FALSE && written == sizeof(directory);
   if (saved) {
-    renodx::utils::log::w(std::format("[Total War] Every thread's place when the frames stopped ({} threads, {} KB; {} of {} threads left out, {} of idle priority) is in renodx-stall.dmp beside the game's exe.",
-                                      threads.size(), (file_end + streams.size()) / 1024, thread_ids.size() - threads.size(), thread_ids.size(), idle_threads));
+    std::string left_out;
+    for (const DWORD id : thread_ids) {
+      if (std::ranges::find(threads, id, &StoppedThread::id) == threads.end()) {
+        left_out += std::format("{}{}", (left_out.empty() ? ": " : ", "), id);
+      }
+    }
+    renodx::utils::log::w(std::format("[Total War] Every thread's place when the frames stopped ({} threads, {} KB; {} of {} threads left out{}) is in renodx-stall.dmp beside the game's exe.",
+                                      threads.size(), (file_end + streams.size()) / 1024, thread_ids.size() - threads.size(), thread_ids.size(), left_out));
   } else {
     renodx::utils::log::w("[Total War] The stalled threads' places could not be written to renodx-stall.dmp beside the game's exe.");
   }

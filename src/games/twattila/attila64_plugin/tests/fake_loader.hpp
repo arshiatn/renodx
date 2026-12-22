@@ -57,17 +57,17 @@ static bool (*refused_patch)(uintptr_t at) = nullptr;
 // The calls FakePatch answers "written" to and writes nothing, by the same bits.
 static uint32_t lying_patch_calls = 0;
 // The same for FakeHook: a refused call finds no memory near the game.
-static uint32_t failing_hook_calls = 0;
+static uint64_t failing_hook_calls = 0;
 // The calls FakeHook answers with its 32 filled bytes and leaves the site as it was, by the same bits.
-static uint32_t lying_hook_calls = 0;
+static uint64_t lying_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
-static uint32_t failing_code_calls = 0;
+static uint64_t failing_code_calls = 0;
 // Set by a case that picks the refused requests by their size instead (an init whose earlier rows ask too): nullptr
 // = none.
 static bool (*refused_code)(size_t n) = nullptr;
 // The calls of FakeCodeNearGame's for more than no bytes, by the same bits, that first pass over code_skip_bytes:
 // memory the loader took for itself in between.
-static uint32_t skipping_code_calls = 0;
+static uint64_t skipping_code_calls = 0;
 static size_t code_skip_bytes = 0;
 // Every address FakePatch or FakeHook was asked for, refused or not; cleared with the log at a test's init.
 static std::vector<uintptr_t> loader_sites;
@@ -106,7 +106,7 @@ inline constexpr size_t LOADER_NEAR_CODE_BYTES = 0x2000;
 // loader's pages, since one test process stands for many game runs (near_code_used: all bytes handed out so far, for a
 // test of one run's use; game_code_test, the largest user, prints its total and fails past three quarters). A request
 // past them gets nullptr, as from a full page, and one line naming the cause (near_code_overruns counts them).
-inline constexpr size_t FAKE_NEAR_CODE_BYTES = 80 * LOADER_NEAR_CODE_BYTES;
+inline constexpr size_t FAKE_NEAR_CODE_BYTES = 240 * LOADER_NEAR_CODE_BYTES;
 static size_t near_code_used = 0;
 static size_t near_code_overruns = 0;
 static void* FakeCodeNearGame(size_t n) noexcept {
@@ -541,6 +541,10 @@ static Plugin LoadUnpinnedPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// The init of each copy whose thread could not be parked at its case's end (a full processor): that thread still runs the
+// copy's code, so the copy stays loaded.
+static std::vector<uintptr_t> kept_copies;
+
 // A case's copy of the plugin DLL (LoadUnpinnedPlugin) and its init's result (-1: not loaded), freed when the case's
 // scope ends. It has one owner: a helper that returns what its case saw moves the copy out with it, so that the copy
 // stays loaded while the caller still calls it. A copy whose battle core is active stays loaded: its watchdog timer,
@@ -550,12 +554,17 @@ struct CaseCopy {
   Plugin plugin;
   int result;
 
-  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {}
+  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {
+    if (Logged("the failed-check ender is not parked")) {
+      kept_copies.push_back(reinterpret_cast<uintptr_t>(plugin.init));
+    }
+  }
   CaseCopy(CaseCopy&& other) noexcept : plugin(std::exchange(other.plugin, Plugin{})), result(other.result) {}
 
   ~CaseCopy() {
     if (plugin.init == nullptr
-        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE) {
+        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE
+        || std::ranges::find(kept_copies, reinterpret_cast<uintptr_t>(plugin.init)) != kept_copies.end()) {
       return;
     }
     constexpr DWORD BY_ADDRESS = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;

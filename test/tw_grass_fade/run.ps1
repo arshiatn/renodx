@@ -1,4 +1,4 @@
-# twattila/grass_fade.hpp's draw callback and its patched fade on WARP (tests.cpp). No game, no GPU, no build needed.
+# twattila/grass_fade.hpp's draw callback and its patched fade on the graphics card (tests.cpp). No game, no build needed.
 # -Step build: the exe alone (the build queue); -Step run: the exe made before. -OutDir: where it goes (default
 # testbin\tw_grass_fade_<arch>, the maintainer's excluded folder). -Root: another tree's src (an older grass_fade.hpp: it must
 # fail).
@@ -19,6 +19,7 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'Grass fade test compile failed' }
 }
 if ($Step -ne 'build') {
-  & (Join-Path $OutDir 'grass_fade.exe')
+  . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+  Invoke-OnCard (Join-Path $OutDir 'grass_fade.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Grass fade test failed' }
 }

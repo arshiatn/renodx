@@ -10,9 +10,11 @@
 //   reflectance (channel 2 w) rising toward saturate(60 x reflectance), times channel 3's rgb (the specular colour); F0 =
 //   reflectance x specular colour, its F90 RrSpecularAlbedo's (RRG 4.2.1). deviation: from the game's rise (to
 //   saturate(60 x reflectance) along (-l.v)^10, a light-and-view term, not a view Fresnel), because the guide is
-//   pre-integrated at the view alone (RRG 4.2.1's EnvBRDFApprox2 takes F0 and its own F90 rule). deviation: skin pixels
-//   (stencil & 3 = 3: channel 2 w a Phong scale, channel 3 y the wrap light's share) take the same form, because the
-//   guide has no stencil (none bound at the sun draw's slots); fa9 B3 asks their own model: open.
+//   pre-integrated at the view alone (RRG 4.2.1's EnvBRDFApprox2 takes F0 and its own F90 rule).
+// - Skin (TW_RR_MODELS: aa_rr_guides_models, Attila's; stencil & 3 = 3): channel 3 is its mask there, alpha too, neither a
+//   specular colour nor flags, so no skin pixel is water. As its sun shaders have it (592DA747): diffuse albedo the colour as
+//   it is; F0 grey, channel 2's w, its highlight's scale (2 x w x the lobe x the sun's colour). Without TW_RR_MODELS: as every
+//   other surface.
 // - Roughness: the traced lobe's linear roughness, sqrt(ReflectAlphaOf(1 - gloss)) (rr_specular.hlsli, the helper's
 //   ReflectAlpha: the game's highlight and our rays have that width; src: RRG 3.4.4 linear roughness; NRD's guide the same
 //   since a8c251a14), 0 below MIRROR_ROUGHNESS (traced as mirrors), Squared Lobe by g_reflection_squared_lobe.
@@ -56,6 +58,10 @@ RWTexture2D<unorm float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a traced frame's nine counts (WriteGuides)
+#if defined(TW_RR_MODELS)
+// The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
+Texture2D<uint2> game_stencil : register(t11);
+#endif
 cbuffer guides_camera : register(b0) {
   float4x4 g_inverse_view_projection;  // as the depth was drawn (anti_aliasing.hpp GuidesCamera)
   float3 g_camera_position;
@@ -78,8 +84,14 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 material = gbuffer_material[id.xy];
   const float3 albedo = colour.rgb * colour.rgb;
   const bool sky = all(normal.xyz == 0.f);
-  const bool water = !sky && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;
-  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : (water ? (float3)0.f : albedo * (1.f - colour.a)), 1.f);
+#if defined(TW_RR_MODELS)
+  const bool skin = (game_stencil[id.xy].g & 3u) == 3u;
+#else
+  const bool skin = false;
+#endif
+  const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;
+  const float3 diffuse = skin ? colour.rgb : (water ? (float3)0.f : albedo * (1.f - colour.a));
+  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : diffuse, 1.f);
   const float3 world = normal.xyz * 2.f - 1.f;
   const float3 world_normal = (sky || dot(world, world) == 0.f) ? (float3)0.f : normalize(world);
   const float gbuffer_roughness = saturate(1.f - normal.a);
@@ -109,7 +121,8 @@ void main(uint3 id : SV_DispatchThreadID)
       water_motion_census.InterlockedAdd(bin * 4u, 1u);
     }
   }
-  specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(colour.a * material.rgb, linear_roughness, n_dot_v)), 1.f);
+  const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
+  specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = sky ? 0.f : (water ? water_roughness : linear_roughness);
 }

@@ -36,6 +36,7 @@ static HRESULT TestCreateUnorderedAccessView(ID3D11Device* device, ID3D11Resourc
   return device->CreateUnorderedAccessView(resource, desc, out);
 }
 #include "depth_levels_under_test.hpp"
+#include "test/tw_device.hpp"
 static int log_lines = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) { ++log_lines; }
 
@@ -52,8 +53,7 @@ int main(int argc, char** argv) {
   CHECK(argc == 2);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                     D3D11_SDK_VERSION, &device, nullptr, &context)));
   ComPtr<ID3DBlob> shader, errors;
   const std::wstring shader_path(argv[1], argv[1] + std::strlen(argv[1]));

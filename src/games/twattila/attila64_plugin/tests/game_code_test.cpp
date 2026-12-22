@@ -85,6 +85,7 @@
 #include "../loader_api.h"
 #include "../patcher.hpp"
 #include "../perffix_module.hpp"
+#include "../soldier_runs.hpp"
 #include "../sound_guard.hpp"
 #include "../trampoline.hpp"
 #include "fake_loader.hpp"
@@ -7696,9 +7697,12 @@ int wmain(int argc, wchar_t** argv) {
     const Site& tick_site = SITES[LABEL_TICK_ENTRY];
     constexpr uint32_t UNIT_LOD = RowBit(ROW_UNIT_LOD);
     constexpr uint32_t SPRITES = RowBit(ROW_SPRITES);
-    // Every row with a site but the sprite shadows row (which asks after the game code row). The sound guard row is
-    // among them: its relay is the last request of an init, behind the stubs and the maths slots.
+    // Every row with a site but the sprite shadows row (which asks after the game code row). The sound guard row and
+    // the soldier runs row are among them: the relay, then the block for the loops' copies are the last two requests of
+    // an init, behind the stubs and the maths slots.
     constexpr size_t SOUND_RELAY_BYTES = sound_guard::RELAY.size();
+    constexpr size_t BEHIND_STUBS_BYTES =
+        MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES + (soldier_runs::COPY_ALIGNMENT - 1) + soldier_runs::COPY_BYTES;
     constexpr uint32_t EVERY_ROW = [] {
       uint32_t rows = 0;
       for (const Site& site : SITES) {
@@ -7882,10 +7886,10 @@ int wmain(int argc, wchar_t** argv) {
                  && logged_line(stubs_line(stubs)),
              "near code: every row but the sprite shadows row in, the game code row behind them");
       Expect(rows_stub_is_in(stubs)
-                 && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES
+                 && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes + BEHIND_STUBS_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: with more than the gap in front no lead is taken, the stubs right behind the other rows' "
-             "code, the sound guard's relay last");
+             "code, the sound guard's relay and the soldier loops' block last");
       // The first battle tick compares the code in front of the stubs with what init left, once.
       Expect(watch_lines("unchanged since init") == 0 && tick_once() && watch_lines("unchanged since init") == 1
                  && tick_once() && watch_lines("unchanged since init") == 1 && watch_lines("CHANGED since init") == 0,
@@ -7895,17 +7899,17 @@ int wmain(int argc, wchar_t** argv) {
       // The same start on a page with nothing left for the row's stubs (the request after every hook's and stub's).
       // With no lead there is no smaller request, so the sprite group is out; a second request of the same size would
       // find this stand-in's next answer, a yes, and put the group in. The row's other groups stay in.
-      static_assert(EVERY_ROW_REQUESTS < 32);
+      static_assert(EVERY_ROW_REQUESTS < 64);
       const size_t used_before = near_code_used;
-      failing_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      failing_code_calls = uint64_t{1} << EVERY_ROW_REQUESTS;
       const auto [plugin, result] = rows_case(L"near_code_full_page", EVERY_ROW);
       Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
                  && logged_line(site_line(HALF_SITE, "skipped (NO_MEMORY)"))
                  && logged_line(site_line(ROWS_SITE, "skipped (GROUP)")) && !Logged("game code stubs")
                  && holds_game_bytes(ROWS_SITE)
-                 && near_code_used - used_before == EVERY_ROW_BYTES + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES,
+                 && near_code_used - used_before == EVERY_ROW_BYTES + BEHIND_STUBS_BYTES,
              "near code: no code memory for the stubs behind every row takes the sprite group out, with one request "
-             "(the maths slots and the sound guard's relay still get their own)");
+             "(the maths slots, the sound guard's relay and the soldier loops' block still get their own)");
       Expect(tick_once() && !Logged("near code before the game code row"),
              "near code: without the stubs the battle tick compares nothing");
     }
@@ -7951,14 +7955,14 @@ int wmain(int argc, wchar_t** argv) {
       // run in front of the stubs in the loader's page. Said at init, and the tick reads nothing.
       const uintptr_t memory = next_code();
       const size_t used_before = near_code_used;
-      skipping_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      skipping_code_calls = uint64_t{1} << EVERY_ROW_REQUESTS;
       code_skip_bytes = LOADER_NEAR_CODE_BYTES;
       const auto [plugin, result] = rows_case(L"near_code_far", EVERY_ROW);
       code_skip_bytes = 0;
       Expect(result == 0 && skipping_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
                  && logged_line(stubs_line(stubs_at(memory + EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES, 0)))
                  && near_code_used - used_before
-                        == EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES + stubs_bytes + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES
+                        == EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES + stubs_bytes + BEHIND_STUBS_BYTES
                  && Logged("near code before the game code row: not one run in front of its stubs (from ")
                  && Logged("), not compared"),
              "near code: stubs more than the loader's page past the plugin's first block: the row in, the code in "
@@ -7994,7 +7998,7 @@ int wmain(int argc, wchar_t** argv) {
       } else {
         closed = VirtualProtect(page, PAGE_BYTES, unreadable.protect, &before) != FALSE;
       }
-      skipping_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      skipping_code_calls = uint64_t{1} << EVERY_ROW_REQUESTS;
       code_skip_bytes = PAGE_BYTES;
       const auto [plugin, result] = rows_case(unreadable.folder, EVERY_ROW);
       code_skip_bytes = 0;
