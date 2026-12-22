@@ -2113,10 +2113,7 @@ inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, s
 inline uint64_t AtlasKey(ID3D11Resource* texture, UINT channel, const MaskLimit* limit = nullptr) {
   uint64_t key = reinterpret_cast<uintptr_t>(texture) | channel;
   if (limit != nullptr) {
-    const PackedSteps steps = PackSteps(*limit);
-    uint32_t hash = renodx::utils::hash::ComputeCRC32(reinterpret_cast<const uint8_t*>(steps.data()), sizeof(steps));
-    for (const MaskSteps::Register& constant : limit->registers) hash = (hash * 31) + (constant.slot << 16) + constant.index;
-    key ^= uint64_t{(hash ^ (hash >> 16)) & 0xFFFF} << 48;
+    key ^= uint64_t{limit->key} << 48;
   }
   return key;
 }

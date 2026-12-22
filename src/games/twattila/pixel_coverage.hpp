@@ -29,8 +29,11 @@
 // NVIDIA's form: a surface is opaque unless its material is alpha tested; an alpha-tested one is cut by its first texture's alpha at
 // the vertices' texture coordinates times the texture transform (dxvk-remix src/dxvk/rtx_render/rtx_instance_manager.cpp:838-869 and
 // :1032, src/d3d9/d3d9_rtx.cpp:1202-1244, rtx/pass/opacity_micromap/bake_opacity_micromap.comp.slang:84-90; RTXPT
-// Rtxpt/Materials/MaterialsBaker.cpp:718), before any parallax shift (rtx/algorithm/visibility.slangh:161). A fade between opaque and
-// gone does not cut it (rtx_options.h:952: enableAlphaBlendDissolve, off by default).
+// Rtxpt/Materials/MaterialsBaker.cpp:718), before any parallax shift (rtx/algorithm/visibility.slangh:161).
+// [OURS: a fade between opaque and gone (a dither or a dissolve tested at a pixel) does not cut: a ray's hit has no pixel. RTX Remix never
+// sees a pixel shader's discard and takes such a draw as opaque (rtx_instance_manager.cpp:1032); a fade its material tells it of it
+// blends, 1 - opacity passes (rtx/algorithm/visibility.slangh). RTXPT has no fade: its test is the texture's alpha alone
+// (DonutBridgeCommon.hlsli:79).]
 // [OURS: where the alpha test, its texture and the transform come from. NVIDIA reads them from the material or from D3D9's alpha test
 // state and texture stages; D3D11 has neither, the test is code in the pixel shader. So each discard is followed back through the code.]
 namespace twattila::rt_scene {
@@ -86,13 +89,26 @@ struct MaskTransform : MaskSteps {
 struct MaskLimit : MaskSteps {
   uint8_t factor = 0;  // the steps that give them
   uint8_t offset = 0;
+  uint16_t key = 0;  // rt_core AtlasKey's part of it, worked out once
   bool operator==(const MaskLimit&) const = default;
 };
+inline uint16_t LimitKey(const MaskLimit& limit) {
+  uint32_t hash = 2166136261u;  // FNV-1a
+  const auto add = [&](uint32_t value) { hash = (hash ^ value) * 16777619u; };
+  for (const MaskSteps::Step& step : limit.steps) {
+    add(static_cast<uint32_t>(step.operation) | (uint32_t{step.left} << 8) | (uint32_t{step.right} << 16));
+    add(step.number);
+  }
+  for (const MaskSteps::Register& constant : limit.registers) add((constant.slot << 16) | constant.index);
+  add(limit.factor | (uint32_t{limit.offset} << 8));
+  return static_cast<uint16_t>(hash ^ (hash >> 16));
+}
 // The limit of a mask kept from `cutoff` on (a game's table, or a constant it knows on the CPU).
 inline MaskLimit LimitAt(float cutoff) {
   MaskLimit limit;
   limit.steps = {{.number = std::bit_cast<uint32_t>(1.f)}, {.number = std::bit_cast<uint32_t>(-cutoff)}};
   limit.offset = 1;
+  limit.key = LimitKey(limit);
   return limit;
 }
 
@@ -369,7 +385,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       if (mask->level.Moving() && !mask->truth && number(mask->level.offset).value_or(0.f) != 0.f && factor->masks.none() && (factor->inputs & ~place_registers) != 0) {
         value.switched |= mask->masks;
       }
-      // An opacity, a dissolve with its noise, another mask on a mask: its cut-off at their whole (NVIDIA's: a fade does not cut). Of
+      // An opacity, a dissolve with its noise, another mask on a mask: its cut-off at their whole ([OURS], see above; RTX Remix
+      // multiplies the vertices' and the factor's alpha in: opaque_surface_material_interaction.slangh:831). Of
       // two masks the one that is taken below.
       if (value.level.known || !mask->level.Moving() || (mask->masks & factor->masks).any()) continue;
       const bool fade = (factor->masks & ~factor->fades).none() && (mask->masks & ~mask->fades).any();
@@ -406,7 +423,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     }
     for (const auto& [mask, other] : {std::pair{&left, &right}, std::pair{&right, &left}}) {
       // `1 - mask + mask x value`: the mask as it stands outweighs its share of a value from 0 to 1.
-      if (mask->level.Moving() && mask->level.inputs[1] < 0 && number(mask->level.factors[0]).has_value() && other->masks[mask->level.inputs[0]] && !value.level.known) {
+      if (mask->level.Moving() && mask->level.inputs[1] < 0 && number(mask->level.factors[0]).has_value() && other->masks[mask->level.inputs[0]] && (!value.level.known || value.whole)) {
         const bool rises = *number(mask->level.factors[0]) > 0.f;
         value.rises.set(mask->level.inputs[0], rises);
         value.falls.set(mask->level.inputs[0], !rises);
@@ -423,7 +440,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     // A texture's value against something else that changes over the surface or by a constant buffer (a dissolve's or a
     // see-through hole's threshold), not against a number, nor in a blend (`a x (1 - b) + b`).
     for (const auto& [texture, threshold] : {std::pair{&left, &right}, std::pair{&right, &left}}) {
-      if (texture->masks.any() && threshold->masks.none() && (!threshold->dither || (texture->scaled_by & ~place_registers) != 0)
+      if (texture->masks.any() && threshold->masks.none() && (!threshold->dither || texture->scaled_by != 0)
           && (threshold->constants || (threshold->inputs & ~texture->scaled_by) != 0)) {
         value.fades |= texture->masks;
         if ((threshold->inputs & ~texture->inputs & ~place_registers) != 0) {
@@ -845,13 +862,22 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
            && axes[0]->inputs[0] / 4 == axes[1]->inputs[0] / 4 && axes[1]->inputs[0] - axes[0]->inputs[0] == 2 && axes[0]->inputs[0] % 4 == 0;
   };
   std::vector<const Read*> masks;
+  bool upside_down = false;
   for (size_t index = 0; index < reads.size(); ++index) {
     if (!cut_by[index] || cut_by_switched[index] || (reads[index].channel != ALPHA && cut_by_fades[index]) || over_world(reads[index])) continue;
     // One that drops what is above a value no line gives (`1 - mask` against a burn, a colour's sum with constants): no hole of a mask's.
     const bool line_known = std::ranges::any_of(limits, [&](const Affine& level) { return level.inputs[0] == static_cast<int>(index); });
     if (line_known || kept_high[index] || !kept_low[index]) {
       masks.push_back(&reads[index]);
+    } else {
+      upside_down = true;
     }
+  }
+  // What fills such a blend is none either, unless it has a line of its own.
+  if (upside_down) {
+    std::erase_if(masks, [&](const Read* mask) {
+      return std::ranges::none_of(limits, [&](const Affine& level) { return level.inputs[0] == mask - reads.data(); });
+    });
   }
   // [OURS: with nothing but noise against what the vertices carry, a particle's or a glow's opacity, it is no surface: out of the scene.
   // NVIDIA's games mark those as blended.]
@@ -922,6 +948,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     const auto& [uv_register, components] = *std::ranges::find_if(used, [&](const auto& found) { return one_register || std::popcount(found.second) == 2; });
     const int first_component = (std::popcount(components) == 1) ? (std::countr_zero(components) & ~1) : std::countr_zero(components);
     if (((components >> first_component) & ~3u) != 0) continue;
+    if (((place_registers >> (uv_register & 63)) & 1) != 0) continue;  // the pixel's place: a copy of the screen
     const int lowest = (uv_register * 4) + first_component;
     dxbc::SignatureElement element;
     if (!dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& candidate, uint32_t at) {
@@ -948,20 +975,39 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       matrix[(axis * 3) + 2] = affine.offset;
     }
     if (matrix != std::array<uint32_t, 6>{ONE, ZERO, ZERO, ZERO, ONE, ZERO} && !write_steps(matrix, &found.transform, found.transform.matrix)) continue;
+    // [OURS: an object's opacity, a constant times the mask that its limit does not hold, at its whole: the slice would keep the first draw's
+    // value. Above 1 it is a material's strength. RTX Remix's micromap follows the value: its hash holds it (rtx_opacity_micromap_manager.cpp:300).]
+    const auto holds = [&](const auto& self, uint32_t index, uint32_t constant) -> bool {
+      const Expression& expression = expressions[index];
+      if (expression.operation == Operation::NUMBER) return false;
+      if (expression.operation == Operation::CONSTANT) return expression.left == constant;
+      return self(self, expression.left, constant) || self(self, expression.right, constant);
+    };
+    const auto whole = [&](const auto& self, uint32_t index, uint32_t offset) -> uint32_t {
+      const Expression expression = expressions[index];
+      if (expression.operation == Operation::CONSTANT) {
+        return holds(holds, offset, expression.left) ? index : express(Operation::MAXIMUM, index, ONE);
+      }
+      if (expression.operation != Operation::MULTIPLY) return index;
+      const uint32_t left = self(self, expression.left, offset);
+      return express(Operation::MULTIPLY, left, self(self, expression.right, offset));
+    };
     // Its cut-off: of several tests the one that drops most, where they are numbers.
     float highest = -1.f;
     for (const Affine& level : limits) {
       const Read& tested = reads[level.inputs[0]];
       if (tested.slot != mask->slot || tested.channel != mask->channel) continue;
-      const std::array<uint32_t, 2> line = {level.factors[0], level.offset};
+      std::array<uint32_t, 2> line = {level.factors[0], level.offset};
       const float cutoff = (number(line[0]).value_or(0.f) > 0.f && number(line[1]).has_value()) ? (-*number(line[1]) / *number(line[0])) : 0.f;
       if (cutoff <= highest) continue;
       highest = cutoff;
+      line[0] = whole(whole, line[0], line[1]);
       MaskLimit limit;
       std::array<uint8_t, 2> steps = {};
       if (write_steps(line, &limit, steps)) {
         limit.factor = steps[0];
         limit.offset = steps[1];
+        limit.key = LimitKey(limit);
         found.limit = std::move(limit);
       }
     }
