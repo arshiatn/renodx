@@ -13,10 +13,8 @@ RWTexture2D<float4> vertices : register(u0);
 // rt_core Host::mask_uv_scales: the frame's masks read at a moved UV, by first vertex (Runtime::UvScale), and each one's constants
 // as its draw had them.
 Buffer<uint4> uv_scale_ranges : register(t2);
-Buffer<float4> uv_scales : register(t3);
-// MaskTransform's.
-static const uint MAX_REGISTERS = 6u;
-static const uint MAX_STEPS = 40u;
+Buffer<uint4> uv_scales : register(t3);
+#include "./rt_steps.hlsli"
 static const uint RANGE_TEXELS = 1u + MAX_STEPS / 2u;
 #endif
 
@@ -51,31 +49,7 @@ float2 CapturedUv(uint id)
     const uint4 range = uv_scale_ranges[first];  // first vertex, vertices, the matrix (from bit 24 on: the steps)
     if (id - range.x < range.y) {
       float values[MAX_STEPS];
-      const uint steps = min(range.z >> 24u, MAX_STEPS);
-      [loop]
-      for (uint index = 0u; index < steps; ++index) {
-        const uint4 pair = uv_scale_ranges[first + 1u + index / 2u];
-        const uint2 step = (index & 1u) != 0u ? pair.zw : pair.xy;
-        const uint2 from = (step.xx >> uint2(8u, 16u)) & 0xFFu;
-        const float left = values[min(from.x, MAX_STEPS - 1u)];
-        const float right = values[min(from.y, MAX_STEPS - 1u)];
-        float value = asfloat(step.y);
-        switch (step.x & 0xFFu) {
-          case 1u: value = uv_scales[(low - 1u) * MAX_REGISTERS + from.x / 4u][from.x & 3u]; break;
-          case 2u: value = left + right; break;
-          case 3u: value = left * right; break;
-          case 4u: value = left / right; break;
-          case 5u: value = min(left, right); break;
-          case 6u: value = max(left, right); break;
-          case 7u: value = frac(left); break;
-          case 8u: value = round(left); break;
-          case 9u: value = floor(left); break;
-          case 10u: value = sin(left); break;
-          case 11u: value = cos(left); break;
-          default: break;
-        }
-        values[index] = value;
-      }
+      TakeSteps(uv_scale_ranges, first + 1u, range.z >> 24u, uv_scales, (low - 1u) * MAX_REGISTERS, values);
       const uint3 u = (range.zzz >> uint3(0u, 8u, 16u)) & 0xFFu;
       const uint3 v = (range.www >> uint3(0u, 8u, 16u)) & 0xFFu;
       uv = float2(values[u.x] * uv.x + values[u.y] * uv.y + values[u.z], values[v.x] * uv.x + values[v.y] * uv.y + values[v.z]);

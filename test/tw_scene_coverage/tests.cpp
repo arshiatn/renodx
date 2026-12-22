@@ -22,6 +22,7 @@
 //    comes in for a scaled or moved one: other holes. The shader's other tests (dithers, opacities, a switch between two channels) are
 //    settled first: the first of a few values for its other inputs and constants at which the whole card shows with a white mask and
 //    none of it with one whose channel is black.
+// 8. rt_atlas on the GPU with a shader's own cut-off (MaskLimit; part 2 checks what is found): it lies at the helper's 0.5.
 // tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv>]
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
@@ -86,6 +87,8 @@ ComPtr<ID3D11PixelShader> Bind(const char* source, core::PixelCoverage* coverage
 
 bool NoDraw(ID3D11DeviceContext*, SceneShader*) { return false; }
 
+using twattila::rt_scene::MaskLimit;
+using twattila::rt_scene::MaskSteps;
 using twattila::rt_scene::MaskTransform;
 
 // The value the tests give a constant: another one for each.
@@ -93,44 +96,17 @@ float Constant(UINT slot, UINT index, UINT component) {
   return 1.3125f + (0.0625f * static_cast<float>(((slot * 5) + (index * 3) + component) % 11));
 }
 
-// A transform's constants as Capture copies them.
-std::array<std::array<float, 4>, MaskTransform::MAX_REGISTERS> Registers(const MaskTransform& transform) {
-  std::array<std::array<float, 4>, MaskTransform::MAX_REGISTERS> registers = {};
-  for (size_t at = 0; at < transform.registers.size(); ++at) {
-    for (UINT component = 0; component < 4; ++component) registers[at][component] = Constant(transform.registers[at].slot, transform.registers[at].index, component);
+// Their constants as Capture and AtlasSlice copy them.
+std::array<std::array<float, 4>, MaskSteps::MAX_REGISTERS> Registers(const MaskSteps& steps) {
+  std::array<std::array<float, 4>, MaskSteps::MAX_REGISTERS> registers = {};
+  for (size_t at = 0; at < steps.registers.size(); ++at) {
+    for (UINT component = 0; component < 4; ++component) registers[at][component] = Constant(steps.registers[at].slot, steps.registers[at].index, component);
   }
   return registers;
 }
 
-// Its matrix, worked out on the CPU.
-std::array<float, 6> Matrix(const MaskTransform& transform) {
-  if (transform.steps.empty()) return {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
-  const auto registers = Registers(transform);
-  std::vector<float> values;
-  for (const MaskTransform::Step& step : transform.steps) {
-    const auto left = [&] { return values.at(step.left); };
-    const auto right = [&] { return values.at(step.right); };
-    switch (step.operation) {
-      case MaskTransform::Operation::NUMBER: values.push_back(std::bit_cast<float>(step.number)); break;
-      case MaskTransform::Operation::CONSTANT: values.push_back(registers.at(step.left / 4)[step.left % 4]); break;
-      case MaskTransform::Operation::ADD: values.push_back(left() + right()); break;
-      case MaskTransform::Operation::MULTIPLY: values.push_back(left() * right()); break;
-      case MaskTransform::Operation::DIVIDE: values.push_back(left() / right()); break;
-      case MaskTransform::Operation::MINIMUM: values.push_back(std::min(left(), right())); break;
-      case MaskTransform::Operation::MAXIMUM: values.push_back(std::max(left(), right())); break;
-      case MaskTransform::Operation::FRACTION: values.push_back(left() - std::floor(left())); break;
-      case MaskTransform::Operation::ROUND_EVEN: values.push_back(std::nearbyint(left())); break;
-      case MaskTransform::Operation::ROUND_DOWN: values.push_back(std::floor(left())); break;
-      case MaskTransform::Operation::SINE: values.push_back(std::sin(left())); break;
-      case MaskTransform::Operation::COSINE: values.push_back(std::cos(left())); break;
-    }
-  }
-  std::array<float, 6> matrix = {};
-  for (size_t entry = 0; entry < matrix.size(); ++entry) matrix[entry] = values.at(transform.matrix[entry]);
-  return matrix;
-}
-
-bool Near(const std::array<float, 6>& left, const std::array<float, 6>& right) {
+template <size_t N>
+bool Near(const std::array<float, N>& left, const std::array<float, N>& right) {
   return std::ranges::equal(left, right, [](float a, float b) { return std::abs(a - b) <= 2e-6f * std::max(1.f, std::abs(b)); });
 }
 
@@ -303,6 +279,26 @@ SamplerState s0 : register(s0);
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float4 particle : COLOR0) {
   if (saturate((t0.Sample(s0, uv).x - 1.f + particle.w) * 4.f) - 0.3333f < 0.f) discard;
 })";
+// The cut-off in a register; a mask kept below it; against what a vertex carries: not known.
+constexpr const char* REGISTER_LIMIT = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb2 : register(b2) { float4 material[4]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  if (t0.Sample(s0, uv).w * 2.f < material[3].x) discard;
+})";
+constexpr const char* KEPT_BELOW = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  if (!(t0.Sample(s0, uv).w <= 0.7f)) discard;
+})";
+constexpr const char* VERTEX_LIMIT = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float4 colour : COLOR0) {
+  if (t0.Sample(s0, uv).w - colour.w < 0.f) discard;
+})";
 // CONTROL: a UV scaled by a computed value.
 constexpr const char* COMPUTED = R"(
 Texture2D<float4> t0 : register(t0);
@@ -311,6 +307,106 @@ cbuffer cb1 : register(b1) { float4 material[10]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if (t0.SampleBias(s0, uv * frac(material[1].xy * position.xy), -1.f).w - 0.3333f < 0.f) discard;
 })";
+
+// A compute pass over a new target, read back.
+ComPtr<ID3D11Texture2D> Dispatch(std::span<const uint8_t> shader_code, std::span<ID3D11ShaderResourceView* const> views, ID3D11SamplerState* wrap,
+                                 const void* values, UINT bytes, const D3D11_TEXTURE2D_DESC& out_desc, UINT groups) {
+  ComPtr<ID3D11ComputeShader> shader;
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11Texture2D> out;
+  ComPtr<ID3D11Texture2D> out_read;
+  ComPtr<ID3D11UnorderedAccessView> out_view;
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = values};
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC array_view = {.Format = out_desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {0, 0, 1}};
+  D3D11_TEXTURE2D_DESC read_desc = out_desc;
+  read_desc.Usage = D3D11_USAGE_STAGING, read_desc.BindFlags = 0, read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateComputeShader(shader_code.data(), shader_code.size(), nullptr, &shader);
+  device->CreateBuffer(&desc, &init, &buffer);
+  device->CreateTexture2D(&out_desc, nullptr, &out);
+  device->CreateTexture2D(&read_desc, nullptr, &out_read);
+  device->CreateUnorderedAccessView(out.Get(), wrap != nullptr ? &array_view : nullptr, &out_view);
+  context->CSSetShader(shader.Get(), nullptr, 0);
+  context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  context->CSSetSamplers(0, 1, &wrap);
+  context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, out_view.GetAddressOf(), nullptr);
+  context->Dispatch(groups, groups, 1);
+  context->ClearState();
+  context->CopyResource(out_read.Get(), out.Get());
+  return out_read;
+}
+
+ComPtr<ID3D11ShaderResourceView> BufferView(const void* data, UINT bytes, DXGI_FORMAT format, UINT count) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data};
+  D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+  view_desc.Buffer.NumElements = count;
+  ComPtr<ID3D11Buffer> made_buffer;
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateBuffer(&desc, &init, &made_buffer);
+  device->CreateShaderResourceView(made_buffer.Get(), &view_desc, &view);
+  return view;
+}
+
+// The steps' values, worked out on the CPU.
+std::vector<float> Values(const MaskSteps& steps) {
+  const auto registers = Registers(steps);
+  std::vector<float> values;
+  for (const MaskTransform::Step& step : steps.steps) {
+    const auto left = [&] { return values.at(step.left); };
+    const auto right = [&] { return values.at(step.right); };
+    switch (step.operation) {
+      case MaskTransform::Operation::NUMBER: values.push_back(std::bit_cast<float>(step.number)); break;
+      case MaskTransform::Operation::CONSTANT: values.push_back(registers.at(step.left / 4)[step.left % 4]); break;
+      case MaskTransform::Operation::ADD: values.push_back(left() + right()); break;
+      case MaskTransform::Operation::MULTIPLY: values.push_back(left() * right()); break;
+      case MaskTransform::Operation::DIVIDE: values.push_back(left() / right()); break;
+      case MaskTransform::Operation::MINIMUM: values.push_back(std::min(left(), right())); break;
+      case MaskTransform::Operation::MAXIMUM: values.push_back(std::max(left(), right())); break;
+      case MaskTransform::Operation::FRACTION: values.push_back(left() - std::floor(left())); break;
+      case MaskTransform::Operation::ROUND_EVEN: values.push_back(std::nearbyint(left())); break;
+      case MaskTransform::Operation::ROUND_DOWN: values.push_back(std::floor(left())); break;
+      case MaskTransform::Operation::SINE: values.push_back(std::sin(left())); break;
+      case MaskTransform::Operation::COSINE: values.push_back(std::cos(left())); break;
+    }
+  }
+  return values;
+}
+
+std::array<float, 6> Matrix(const MaskTransform& transform) {
+  if (transform.steps.empty()) return {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+  const auto values = Values(transform);
+  std::array<float, 6> matrix = {};
+  for (size_t entry = 0; entry < matrix.size(); ++entry) matrix[entry] = values.at(transform.matrix[entry]);
+  return matrix;
+}
+
+// Its factor and offset: dropped where factor x mask + offset is below 0. None: 0, 0.
+std::array<float, 2> Line(const MaskLimit& limit) {
+  if (limit.steps.empty()) return {};
+  const auto values = Values(limit);
+  return {values.at(limit.factor), values.at(limit.offset)};
+}
+
+// A mask's channel as the atlas holds it (rt_atlas), `limit` as AtlasSlice hands it on.
+ComPtr<ID3D11Texture2D> Atlas(ID3D11ShaderResourceView* mask, ID3D11SamplerState* wrap, UINT channel, const MaskLimit* limit) {
+  constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
+  struct {
+    core::AtlasLimit limit;
+    std::array<std::array<float, 4>, MaskSteps::MAX_REGISTERS> registers;
+  } limits = {};
+  const bool limited = limit != nullptr && !limit->steps.empty();
+  if (limited) {
+    limits = {.limit = {.counts = {static_cast<uint32_t>(limit->steps.size()), limit->factor, limit->offset, 0u}, .steps = core::PackSteps(*limit)},
+              .registers = Registers(*limit)};
+  }
+  const auto limit_view = BufferView(&limits, sizeof(limits), DXGI_FORMAT_R32G32B32A32_UINT, sizeof(limits) / 16);
+  const std::array<uint32_t, 4> constants = {0, 0, ATLAS, channel | (limited ? 4u : 0u)};
+  const D3D11_TEXTURE2D_DESC desc = {ATLAS, ATLAS, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+  const std::array<ID3D11ShaderResourceView*, 2> views = {mask, limit_view.Get()};
+  return Dispatch(__rt_atlas, views, wrap, constants.data(), sizeof(constants), desc, ATLAS / 8);
+}
 
 std::vector<uint8_t> ReadFile(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -379,7 +475,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     return false;
   }
 
-  // The UV's constants are Constant(). What a fade by a dither is switched on by ("0.001 < |constant|").
+  // The UV's and the cut-off's constants are Constant(). What a fade by a dither is switched on by ("0.001 < |constant|").
   std::array<std::vector<std::array<float, 4>>, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> constants;
   const auto& transform = coverage.transform;
   const auto registers = Registers(transform);
@@ -418,7 +514,8 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
   for (UINT y = 0; y < MASK_SIZE; ++y) {
     for (UINT x = 0; x < MASK_SIZE; ++x) {
       const auto outside = [&](float centre_x, float centre_y) -> uint8_t {
-        return std::hypot((static_cast<float>(x) / MASK_SIZE) - centre_x, (static_cast<float>(y) / MASK_SIZE) - centre_y) > 0.2f ? 255 : 0;
+        // From 0 in the middle to 1 a third of the texture away.
+        return static_cast<uint8_t>(std::min(std::hypot((static_cast<float>(x) / MASK_SIZE) - centre_x, (static_cast<float>(y) / MASK_SIZE) - centre_y) * 3.f, 1.f) * 255.f);
       };
       for (UINT channel = 0; channel < 4; ++channel) {
         texels[(size_t{y} * MASK_SIZE) + x][channel] = (channel == coverage.mask_channel) ? outside(0.3f, 0.4f) : outside(0.7f, 0.65f);
@@ -458,7 +555,10 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     context->ClearState();
     constants.fill(std::vector<std::array<float, 4>>(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT, {others, others, others, others}));
     for (const auto& [slot, index, component] : dithers) constants[slot][index][component] = 0.f;
-    for (size_t at = 0; at < transform.registers.size(); ++at) constants[transform.registers[at].slot][transform.registers[at].index] = registers[at];
+    for (const MaskSteps* steps : {static_cast<const MaskSteps*>(&transform), static_cast<const MaskSteps*>(&coverage.limit)}) {
+      const auto values = Registers(*steps);
+      for (size_t at = 0; at < steps->registers.size(); ++at) constants[steps->registers[at].slot][steps->registers[at].index] = values[at];
+    }
     const auto constant_buffer = [](const void* data, size_t bytes) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data};
@@ -528,57 +628,16 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
 
   // The same card in the rays: the mask's channel in the atlas, the triangle's UVs from rt_vertices.
   constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
-  const auto dispatch = [](std::span<const uint8_t> shader_code, std::span<ID3D11ShaderResourceView* const> views, ID3D11SamplerState* wrap, const void* values,
-                           UINT bytes, const D3D11_TEXTURE2D_DESC& out_desc, UINT groups) {
-    ComPtr<ID3D11ComputeShader> shader;
-    ComPtr<ID3D11Buffer> buffer;
-    ComPtr<ID3D11Texture2D> out;
-    ComPtr<ID3D11Texture2D> out_read;
-    ComPtr<ID3D11UnorderedAccessView> out_view;
-    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = values};
-    const D3D11_UNORDERED_ACCESS_VIEW_DESC array_view = {.Format = out_desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {0, 0, 1}};
-    D3D11_TEXTURE2D_DESC read_desc = out_desc;
-    read_desc.Usage = D3D11_USAGE_STAGING, read_desc.BindFlags = 0, read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    device->CreateComputeShader(shader_code.data(), shader_code.size(), nullptr, &shader);
-    device->CreateBuffer(&desc, &init, &buffer);
-    device->CreateTexture2D(&out_desc, nullptr, &out);
-    device->CreateTexture2D(&read_desc, nullptr, &out_read);
-    device->CreateUnorderedAccessView(out.Get(), wrap != nullptr ? &array_view : nullptr, &out_view);
-    context->CSSetShader(shader.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-    context->CSSetSamplers(0, 1, &wrap);
-    context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
-    context->CSSetUnorderedAccessViews(0, 1, out_view.GetAddressOf(), nullptr);
-    context->Dispatch(groups, groups, 1);
-    context->ClearState();
-    context->CopyResource(out_read.Get(), out.Get());
-    return out_read;
-  };
-  const auto buffer_view = [](const void* data, UINT bytes, DXGI_FORMAT format, UINT count) {
-    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data};
-    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-    view_desc.Buffer.NumElements = count;
-    ComPtr<ID3D11Buffer> made_buffer;
-    ComPtr<ID3D11ShaderResourceView> view;
-    device->CreateBuffer(&desc, &init, &made_buffer);
-    device->CreateShaderResourceView(made_buffer.Get(), &view_desc, &view);
-    return view;
-  };
   // The share of pixels where the rays' card and the game's agree.
-  const auto agreement = [&](UINT channel, bool transformed) {
-    const std::array<uint32_t, 4> atlas_constants = {0, 0, ATLAS, channel};
-    const D3D11_TEXTURE2D_DESC atlas_desc = {ATLAS, ATLAS, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
-    const std::array<ID3D11ShaderResourceView*, 1> mask_view = {mask.Get()};
-    const auto atlas = dispatch(__rt_atlas, mask_view, sampler.Get(), atlas_constants.data(), sizeof(atlas_constants), atlas_desc, ATLAS / 8);
+  const auto agreement = [&](UINT channel, bool transformed, bool limited) {
+    const auto atlas = Atlas(mask.Get(), sampler.Get(), channel, limited ? &coverage.limit : nullptr);
     const std::array<std::array<float, 4>, 3> positions = {{{-1.f, 1.f, 0.5f, 1.f}, {3.f, 1.f, 0.5f, 1.f}, {-1.f, -3.f, 0.5f, 1.f}}};
     const std::array<std::array<float, 2>, 3> uvs = {{{0.f, 0.f}, {2.f, 0.f}, {0.f, 2.f}}};
     const core::Runtime::UvScale range(transform, 0, 3);
-    const auto position_view = buffer_view(positions.data(), sizeof(positions), DXGI_FORMAT_R32G32B32A32_FLOAT, 3);
-    const auto uv_view = buffer_view(uvs.data(), sizeof(uvs), DXGI_FORMAT_R32G32_FLOAT, 3);
-    const auto range_view = buffer_view(&range, sizeof(range), DXGI_FORMAT_R32G32B32A32_UINT, sizeof(range) / 16);
-    const auto register_view = buffer_view(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(registers.size()));
+    const auto position_view = BufferView(positions.data(), sizeof(positions), DXGI_FORMAT_R32G32B32A32_FLOAT, 3);
+    const auto uv_view = BufferView(uvs.data(), sizeof(uvs), DXGI_FORMAT_R32G32_FLOAT, 3);
+    const auto range_view = BufferView(&range, sizeof(range), DXGI_FORMAT_R32G32B32A32_UINT, sizeof(range) / 16);
+    const auto register_view = BufferView(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_UINT, static_cast<UINT>(registers.size()));
     const std::array<ID3D11ShaderResourceView*, 4> views = {position_view.Get(), uv_view.Get(), range_view.Get(), register_view.Get()};
     struct VertexConstants {
       std::array<uint32_t, 4> counts;
@@ -589,7 +648,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
                                               .inverse_view_projection = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                                               .world_part = {0u, (transformed && !transform.steps.empty()) ? 1u : 0u, 0u, 0u}};
     const D3D11_TEXTURE2D_DESC vertices_desc = {4, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
-    const auto vertices = dispatch(__rt_vertices, views, nullptr, &vertex_constants, sizeof(vertex_constants), vertices_desc, 1);
+    const auto vertices = Dispatch(__rt_vertices, views, nullptr, &vertex_constants, sizeof(vertex_constants), vertices_desc, 1);
 
     std::array<DirectX::XMFLOAT2, 3> corners = {};
     D3D11_MAPPED_SUBRESOURCE read = {};
@@ -616,14 +675,17 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     context->Unmap(atlas.Get(), 0);
     return static_cast<double>(same) / (SIZE * SIZE);
   };
-  const double agree = agreement(coverage.mask_channel, true);
-  const double other_channel = agreement((coverage.mask_channel == 3) ? 0 : 3, true);
-  const double as_it_comes = transform.steps.empty() ? 0. : agreement(coverage.mask_channel, false);
+  const double agree = agreement(coverage.mask_channel, true, true);
+  const double other_channel = agreement((coverage.mask_channel == 3) ? 0 : 3, true, true);
+  const double as_it_comes = transform.steps.empty() ? 0. : agreement(coverage.mask_channel, false, true);
+  const auto [factor, offset] = Line(coverage.limit);
+  const double at_half = agreement(coverage.mask_channel, true, false);
   const double holes = 100. - (100. * static_cast<double>(shown) / (SIZE * SIZE));
   const bool good = holes > 1. && holes < 99. && agree > 0.97 && other_channel < agree - 0.01 && as_it_comes < agree - 0.01;
-  std::printf(" t%u.%c: %.1f %% holes, the rays' card agrees at %.2f %% (CONTROLS: another channel %.1f %%, the UV as it comes %s)%s\n", coverage.mask_slot,
+  std::printf(" t%u.%c: %.1f %% holes, the rays' card agrees at %.2f %% (CONTROLS: another channel %.1f %%, the UV as it comes %s), cut at %s, at 0.5 %.2f %%%s\n", coverage.mask_slot,
               "xyzw"[coverage.mask_channel], holes, 100. * agree, 100. * other_channel,
-              as_it_comes == 0. ? "is the UV" : std::format("{:.1f} %", 100. * as_it_comes).c_str(), good ? "" : " FAIL");
+              as_it_comes == 0. ? "is the UV" : std::format("{:.1f} %", 100. * as_it_comes).c_str(),
+              coverage.limit.steps.empty() ? "no limit known" : std::format("{:.4f}", -offset / factor).c_str(), 100. * at_half, good ? "" : " FAIL");
   return good;
 }
 
@@ -654,7 +716,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   core::PixelCoverage coverage;
-  const auto masked = Bind(MASKED, &coverage);
+  const auto masked = Bind(VERTEX_LIMIT, &coverage);
   CHECK(masked && coverage.coverage == core::Coverage::MASKED && coverage.uv_semantic == "TEXCOORD" && coverage.uv_index == 0);
 
   // 1. Host::leaf_cutoff.
@@ -670,7 +732,7 @@ int main(int argc, char** argv) {
     install(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f}, {});
     SceneShader shader;
     CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &shader));
-    CHECK(shader.foliage && shader.alpha_cutoff == 0.333f && core::leaf_cutoff == 0.333f);
+    CHECK(shader.foliage && shader.mask_limit == nullptr && shader.alpha_cutoff == 0.333f && core::leaf_cutoff == 0.333f);
     // CONTROL: the rule before for this host (no listed shaders: 0).
     const float before = 0.f;
     CHECK(before != core::leaf_cutoff);
@@ -701,6 +763,7 @@ int main(int argc, char** argv) {
     UINT uv_index = 0;
     UINT uv_component = 0;
     std::array<float, 6> matrix = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+    std::array<float, 2> line = {1.f, -0.3333f};  // its cut-off, Line's; 0, 0: not known
   };
   constexpr auto SOLID = core::Coverage::SOLID, LEFT_OUT = core::Coverage::LEFT_OUT;
   const auto place = [](UINT component, UINT step_slot, UINT step) {
@@ -710,27 +773,30 @@ int main(int argc, char** argv) {
     return (std::nearbyint((share - std::floor(share)) * 10.f) * size) + size;
   };
   const float sine = std::sin(Constant(0, 0, 2)), cosine = std::cos(Constant(0, 0, 2));
-  const std::array<Shape, 21> shapes = {{
-      {"unscaled", MASKED, core::Coverage::MASKED},
-      {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}},
-      {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}},
+  const std::array<Shape, 24> shapes = {{
+      {"unscaled", MASKED, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {Constant(1, 9, 1), -0.3333f}},
+      {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}, {Constant(1, 9, 1), -0.3333f}},
+      {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}, {Constant(1, 14, 0), -0.3333f}},
       {"x cb1[1].xy + cb1[2].zw", MOVED, core::Coverage::MASKED, 0, 3, 0, 0,
        {Constant(1, 1, 0), 0.f, Constant(1, 2, 2), 0.f, Constant(1, 1, 1), Constant(1, 2, 3)}},
-      {"t2's red at zw x 3", OTHER_CHANNEL, core::Coverage::MASKED, 2, 0, 1, 2, {3.f, 0.f, 0.f, 0.f, 3.f, 0.f}},
-      {"parallax", PARALLAX, core::Coverage::MASKED},
+      {"t2's red at zw x 3", OTHER_CHANNEL, core::Coverage::MASKED, 2, 0, 1, 2, {3.f, 0.f, 0.f, 0.f, 3.f, 0.f}, {1.f, -0.5f}},
+      {"parallax", PARALLAX, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {1.f, -0.5f}},
       {"moved, then scaled", MOVED_THEN_SCALED, core::Coverage::MASKED, 0, 3, 0, 0,
-       {Constant(0, 2, 0), 0.f, Constant(0, 1, 0) * Constant(0, 2, 0), 0.f, Constant(0, 2, 1), Constant(0, 1, 1) * Constant(0, 2, 1)}},
+       {Constant(0, 2, 0), 0.f, Constant(0, 1, 0) * Constant(0, 2, 0), 0.f, Constant(0, 2, 1), Constant(0, 1, 1) * Constant(0, 2, 1)}, {}},
       {"at wz", OTHER_WAY_ROUND, core::Coverage::MASKED, 0, 3, 0, 2, {0.f, 1.f, 0.f, 1.f, 0.f, 0.f}},
       {"turned", TURNED, core::Coverage::MASKED, 0, 3, 0, 0,
        {Constant(1, 3, 0) * Constant(1, 1, 0), Constant(1, 3, 0) * Constant(1, 1, 1),
         Constant(1, 3, 0) * (0.5f - (0.5f * (Constant(1, 1, 0) + Constant(1, 1, 1)))), Constant(1, 3, 1) * Constant(1, 2, 0),
-        Constant(1, 3, 1) * Constant(1, 2, 1), Constant(1, 3, 1) * (0.5f - (0.5f * (Constant(1, 2, 0) + Constant(1, 2, 1))))}},
+        Constant(1, 3, 1) * Constant(1, 2, 1), Constant(1, 3, 1) * (0.5f - (0.5f * (Constant(1, 2, 0) + Constant(1, 2, 1))))}, {}},
       {"turned by an angle", TURNED_BY_ANGLE, core::Coverage::MASKED, 0, 3, 0, 0,
        {Constant(0, 0, 0) * cosine, Constant(0, 0, 1) * sine, 0.5f - (0.5f * (cosine + sine)), -Constant(0, 0, 0) * sine, Constant(0, 0, 1) * cosine,
         0.5f - (0.5f * (cosine - sine))}},
       {"one of ten places", OBJECTS_PLACE, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(3, 1, 0), 0.f, place(0, 8, 3), 0.f, Constant(3, 1, 1), place(1, 9, 2)}},
-      {"blended by a vertex", BLENDED, core::Coverage::MASKED, 0, 0},
-      {"a sail", SAIL, core::Coverage::MASKED, 1, 0, 1, 0, {Constant(0, 0, 0), 0.f, 0.f, 0.f, 1.f, 0.f}},
+      {"blended by a vertex", BLENDED, core::Coverage::MASKED, 0, 0, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {}},
+      {"a sail", SAIL, core::Coverage::MASKED, 1, 0, 1, 0, {Constant(0, 0, 0), 0.f, 0.f, 0.f, 1.f, 0.f}, {1.f, -0.5f}},
+      {"cut at a register", REGISTER_LIMIT, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {2.f, -Constant(2, 3, 0)}},
+      {"kept below 0.7", KEPT_BELOW, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {-1.f, 0.7f}},
+      {"cut at a vertex' value", VERTEX_LIMIT, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {}},
       {"a shroud over the map", SHROUD, SOLID},
       {"at the screen's place", SCREEN_PLACE, SOLID},
       {"a dissolve", DISSOLVE, SOLID},
@@ -751,11 +817,13 @@ int main(int argc, char** argv) {
     const bool same = found.coverage == expected.coverage
                       && (found.coverage != core::Coverage::MASKED
                           || (found.mask_slot == expected.slot && found.mask_channel == expected.channel && found.uv_semantic == "TEXCOORD"
-                              && found.uv_index == expected.uv_index && found.uv_component == expected.uv_component && Near(Matrix(found.transform), expected.matrix)));
+                              && found.uv_index == expected.uv_index && found.uv_component == expected.uv_component && Near(Matrix(found.transform), expected.matrix)
+                              && Near(Line(found.limit), expected.line)));
     all_as_expected = all_as_expected && same;
-    std::printf("part 2: %-26s %s, %zu registers, %zu steps %s\n", expected.name,
+    const auto [factor, offset] = Line(found.limit);
+    std::printf("part 2: %-26s %s, %zu registers, %zu steps, dropped where %g x mask + %g < 0 %s\n", expected.name,
                 found.coverage == core::Coverage::MASKED ? "masked" : (found.coverage == LEFT_OUT ? "left out" : "solid"), found.transform.registers.size(),
-                found.transform.steps.size(), same ? "" : "NOT AS EXPECTED");
+                found.transform.steps.size(), factor, offset, same ? "" : "NOT AS EXPECTED");
   }
   CHECK(all_as_expected);
 
@@ -767,7 +835,9 @@ int main(int argc, char** argv) {
   twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f, .mask_uv_scales = true});
   SceneShader in;
   CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &in));
-  CHECK(in.foliage && in.mask_transform != nullptr && *in.mask_transform == coverages[3].transform && in.alpha_cutoff == 0.333f);
+  CHECK(in.foliage && in.mask_transform != nullptr && *in.mask_transform == coverages[3].transform);
+  // Its own cut-off, not the host's.
+  CHECK(in.mask_limit != nullptr && *in.mask_limit == coverages[3].limit && in.alpha_cutoff == 0.f);
   context->PSSetShader(bound[4].Get(), nullptr, 0);
   SceneShader other;
   CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &other) && other.mask_slot == 2 && other.mask_channel == 0 && other.uv_component == 2);
@@ -805,23 +875,12 @@ int main(int argc, char** argv) {
         scaled_uvs[i] = {(matrix[0] * u) + (matrix[1] * v) + matrix[2], (matrix[3] * u) + (matrix[4] * v) + matrix[5]};
       }
     }
-    const auto buffer = [&](const void* data, UINT bytes, DXGI_FORMAT format, UINT elements) {
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-      const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data};
-      ComPtr<ID3D11Buffer> made;
-      ComPtr<ID3D11ShaderResourceView> view;
-      D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-      view_desc.Buffer.NumElements = elements;
-      device->CreateBuffer(&desc, &init, &made);
-      device->CreateShaderResourceView(made.Get(), &view_desc, &view);
-      return view;
-    };
-    const auto captured = buffer(positions.data(), VERTICES * 16, DXGI_FORMAT_R32G32B32A32_FLOAT, VERTICES);
-    const auto captured_uv = buffer(uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
-    const auto scaled_uv = buffer(scaled_uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
-    const auto range_view = buffer(ranges.data(), static_cast<UINT>(ranges.size() * sizeof(ranges[0])), DXGI_FORMAT_R32G32B32A32_UINT,
+    const auto captured = BufferView(positions.data(), VERTICES * 16, DXGI_FORMAT_R32G32B32A32_FLOAT, VERTICES);
+    const auto captured_uv = BufferView(uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
+    const auto scaled_uv = BufferView(scaled_uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
+    const auto range_view = BufferView(ranges.data(), static_cast<UINT>(ranges.size() * sizeof(ranges[0])), DXGI_FORMAT_R32G32B32A32_UINT,
                                    static_cast<UINT>(ranges.size() * sizeof(ranges[0]) / 16));
-    const auto register_view = buffer(registers.data(), static_cast<UINT>(registers.size() * 16), DXGI_FORMAT_R32G32B32A32_FLOAT,
+    const auto register_view = BufferView(registers.data(), static_cast<UINT>(registers.size() * 16), DXGI_FORMAT_R32G32B32A32_UINT,
                                       static_cast<UINT>(registers.size()));
     const D3D11_TEXTURE2D_DESC out_desc = {WIDTH, VERTICES / WIDTH, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                            D3D11_BIND_UNORDERED_ACCESS, 0, 0};
@@ -940,6 +999,61 @@ int main(int argc, char** argv) {
     std::printf("part 5: register %u copied from a dynamic constant buffer: (%.1f %.1f %.1f %.1f) %s; CONTROL register %u %s\n", REGISTER,
                 copied[8], copied[9], copied[10], copied[11], same ? "as written" : "OTHER", REGISTER + 1, next ? "the same (FAIL)" : "differs");
     CHECK(same && !next);
+  }
+
+  // 8. rt_atlas with a shader's own cut-off (AtlasLimit): a ramp from 0 to 1, kept at the helper's 0.5 where the shader keeps it, for
+  //    every part 2 mask with one and for a few numbers (LimitAt: a table's). CONTROLS: the ramp without the cut-off is cut at 0.5; a
+  //    cut-off that would drop everything (a constant not set yet) leaves the ramp as it is.
+  {
+    constexpr UINT SIZE = 256;
+    constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
+    std::vector<uint16_t> ramp(size_t{SIZE} * SIZE);
+    for (size_t i = 0; i < ramp.size(); ++i) ramp[i] = static_cast<uint16_t>(i % SIZE * 257);
+    const D3D11_TEXTURE2D_DESC desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_R16_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = ramp.data(), .SysMemPitch = SIZE * 2};
+    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                             .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11SamplerState> sampler;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view))
+          && SUCCEEDED(device->CreateSamplerState(&sampler_desc, &sampler)));
+    // The first and the last kept texel of a row (between the ramp's ends, whose filter wraps).
+    const auto kept = [&](const MaskLimit* limit) {
+      const auto atlas = Atlas(view.Get(), sampler.Get(), 0, limit);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      context->Map(atlas.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+      const std::span row(static_cast<const uint8_t*>(mapped.pData), ATLAS);
+      std::array<float, 2> ends = {1.f, 0.f};
+      for (UINT x = ATLAS / 128; x < ATLAS - (ATLAS / 128); ++x) {
+        if (row[x] < 128) continue;
+        const float at = (((static_cast<float>(x) + 0.5f) / ATLAS * SIZE) - 0.5f) / (SIZE - 1);
+        ends = {std::min(ends[0], at), std::max(ends[1], at)};
+      }
+      context->Unmap(atlas.Get(), 0);
+      return ends;
+    };
+    std::vector<MaskLimit> limits;
+    for (const core::PixelCoverage& found : coverages) {
+      if (!found.limit.steps.empty()) limits.push_back(found.limit);
+    }
+    for (const float at : {0.0039f, 0.05f, 0.18f, 0.7f, 0.95f}) limits.push_back(twattila::rt_scene::LimitAt(at));
+    const auto plain = kept(nullptr);
+    const auto unset = kept(std::array{twattila::rt_scene::LimitAt(1.5f)}.data());
+    float worst = 0.f;
+    float worst_plain = 0.f;
+    for (const MaskLimit& limit : limits) {
+      const auto [factor, offset] = Line(limit);
+      const float at = -offset / factor;
+      const auto [first, last] = kept(&limit);
+      const float apart = std::abs(((factor > 0.f) ? first : last) - std::clamp(at, 1.f / 128, 1.f - (1.f / 128)));
+      worst = std::max(worst, apart);
+      worst_plain = std::max(worst_plain, std::abs(plain[0] - at));
+      std::printf("part 8: %g x mask + %g: kept from %.4f to %.4f, its cut-off %.4f\n", factor, offset, first, last, at);
+    }
+    std::printf("part 8: %zu cut-offs, the atlas' at most %.4f away (CONTROLS: without one kept from %.4f on, up to %.4f away; one of 1.5: from %.4f on)\n",
+                limits.size(), worst, plain[0], worst_plain, unset[0]);
+    CHECK(worst < 0.01f && std::abs(plain[0] - 0.5f) < 0.01f && worst_plain > 0.4f && unset == plain);
   }
 
   // 6. Tales' dumped masks against the scanner's table (its scale: (slot, register, 'uv components') or None).

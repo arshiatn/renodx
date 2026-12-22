@@ -467,6 +467,9 @@ struct SceneShader {
   const MaskTransform* mask_transform = nullptr;
   UINT uv_component = 0;
   UINT mask_channel = 3;
+  // Its material's own cut-off (SceneCoverage; a table or a constant known on the CPU: LimitAt): the atlas holds the mask moved so that
+  // it lies at the helper's 0.5. With it no alpha_cutoff. Null: alpha_cutoff, or 0.5. It must live as long as the draw.
+  const MaskLimit* mask_limit = nullptr;
   UINT mask_slot = 0;
   std::span<const PixelMask> pixel_masks;
   std::span<const uint8_t> tessellated_keep;
@@ -535,8 +538,8 @@ struct Host {
   UINT camera_slot = 0;
   bool (*capture_camera)(ID3D11DeviceContext* native, Camera* camera) = nullptr;
   bool (*scene_draw)(ID3D11DeviceContext* native, SceneShader* shader) = nullptr;
-  // The alpha test's cut-off of the masked draws SceneCoverage finds (their SceneShader::alpha_cutoff, the bridge's
-  // rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
+  // The alpha test's cut-off of the masked draws SceneCoverage finds whose own it can't tell (no SceneShader::mask_limit: their
+  // SceneShader::alpha_cutoff, the bridge's rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
   float leaf_cutoff = 0.f;
   // SceneCoverage also takes masks read at the UV scaled, turned or moved (MaskTransform; Tales' masked prepass): its constants
   // copied at each draw, the UVs made in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such
@@ -805,6 +808,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> sun_shader;
   ComPtr<ID3D11ComputeShader> occlusion_shader;
   ComPtr<ID3D11ComputeShader> atlas_shader;
+  ComPtr<ID3D11Buffer> atlas_limit;  // a mask's cut-off for rt_atlas (AtlasLimit, then its constants)
+  ComPtr<ID3D11ShaderResourceView> atlas_limit_srv;
   ComPtr<ID3D11SamplerState> linear_wrap;
   ComPtr<ID3D11VertexShader> fullscreen_shader;
   ComPtr<ID3D11PixelShader> ambient_shader;
@@ -1094,6 +1099,23 @@ struct PositionConstants {
 // of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
 constexpr uint64_t UNIFIED_READY_MS = 120000;
 
+// MaskSteps as rt_steps.hlsli reads them: each its operation, left step << 8, right step << 16, then a number's bits.
+using PackedSteps = std::array<std::array<uint32_t, 2>, MaskSteps::MAX_STEPS>;
+inline PackedSteps PackSteps(const MaskSteps& from) {
+  PackedSteps packed = {};
+  for (size_t index = 0; index < from.steps.size(); ++index) {
+    const MaskSteps::Step& step = from.steps[index];
+    packed[index] = {static_cast<uint32_t>(step.operation) | (uint32_t{step.left} << 8) | (uint32_t{step.right} << 16), step.number};
+  }
+  return packed;
+}
+
+// rt_atlas' `limit`: a MaskLimit's steps, factor and offset; its constants behind.
+struct AtlasLimit {
+  std::array<uint32_t, 4> counts = {};
+  PackedSteps steps = {};
+};
+
 struct Runtime {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
@@ -1125,22 +1147,15 @@ struct Runtime {
   // Host::mask_uv_scales: this frame's masks at a moved UV by first captured vertex, as rt_vertices reads them (their constants in
   // DeviceObjects::uv_scales in this order).
   struct UvScale {
-    struct Step {
-      uint32_t operation = 0;  // and its left step << 8, its right << 16
-      uint32_t number = 0;
-    };
     uint32_t first_vertex = 0;
     uint32_t vertices = 0;
     std::array<uint32_t, 2> matrix = {};  // MaskTransform::matrix, 8 bits each: u' and v'
-    std::array<Step, MaskTransform::MAX_STEPS> steps = {};
+    PackedSteps steps = {};
     UvScale() = default;
-    UvScale(const MaskTransform& transform, uint32_t first_vertex, uint32_t vertices) : first_vertex(first_vertex), vertices(vertices) {
+    UvScale(const MaskTransform& transform, uint32_t first_vertex, uint32_t vertices)
+        : first_vertex(first_vertex), vertices(vertices), steps(PackSteps(transform)) {
       for (size_t entry = 0; entry < transform.matrix.size(); ++entry) matrix[entry / 3] |= uint32_t{transform.matrix[entry]} << (8 * (entry % 3));
       matrix[0] |= static_cast<uint32_t>(transform.steps.size()) << 24;
-      for (size_t index = 0; index < transform.steps.size(); ++index) {
-        const MaskTransform::Step& step = transform.steps[index];
-        steps[index] = {.operation = static_cast<uint32_t>(step.operation) | (uint32_t{step.left} << 8) | (uint32_t{step.right} << 16), .number = step.number};
-      }
     }
   };
   std::vector<UvScale> uv_scales;
@@ -1988,12 +2003,21 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && created(device->CreateDepthStencilState(&depth_desc, objects.no_depth.GetAddressOf()), "the depth state")
          && created(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()), "the passes' constants")
          && created(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()), "the sun's constants");
+  if (made) {
+    // Without it masks keep the game's one cut-off.
+    const D3D11_BUFFER_DESC limit_desc = {.ByteWidth = sizeof(AtlasLimit) + (MaskSteps::MAX_REGISTERS * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    D3D11_SHADER_RESOURCE_VIEW_DESC limit_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    limit_view.Buffer.NumElements = limit_desc.ByteWidth / 16;
+    if (SUCCEEDED(device->CreateBuffer(&limit_desc, nullptr, objects.atlas_limit.GetAddressOf()))) {
+      device->CreateShaderResourceView(objects.atlas_limit.Get(), &limit_view, objects.atlas_limit_srv.GetAddressOf());
+    }
+  }
   if (made && host.mask_uv_scales) {
     const D3D11_BUFFER_DESC ranges_desc = {.ByteWidth = MAX_UV_SCALES * sizeof(Runtime::UvScale), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     D3D11_SHADER_RESOURCE_VIEW_DESC ranges_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
     ranges_view.Buffer.NumElements = MAX_UV_SCALES * (sizeof(Runtime::UvScale) / 16);
-    D3D11_SHADER_RESOURCE_VIEW_DESC registers_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    D3D11_SHADER_RESOURCE_VIEW_DESC registers_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
     registers_view.Buffer.NumElements = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS;
     if (FAILED(device->CreateBuffer(&ranges_desc, nullptr, objects.uv_scale_ranges.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(objects.uv_scale_ranges.Get(), &ranges_view, objects.uv_scale_ranges_srv.GetAddressOf()))
@@ -2083,12 +2107,40 @@ inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, s
   native->Dispatch(groups_x, groups_y, 1);
 }
 
-// Runtime::atlas_slices' key: the texture's address, the mask's channel in the bits its alignment leaves free.
-inline uint64_t AtlasKey(ID3D11Resource* texture, UINT channel) { return reinterpret_cast<uintptr_t>(texture) | channel; }
+// Runtime::atlas_slices' key: the texture's address, the mask's channel in the bits its alignment leaves free, its cut-off in an
+// address' free upper bits: a texture two materials cut elsewhere has two slices.
+// [OURS: by the test's code, not by its constants' values, which only the GPU knows: a texture and a shader make a material.]
+inline uint64_t AtlasKey(ID3D11Resource* texture, UINT channel, const MaskLimit* limit = nullptr) {
+  uint64_t key = reinterpret_cast<uintptr_t>(texture) | channel;
+  if (limit != nullptr) {
+    const PackedSteps steps = PackSteps(*limit);
+    uint32_t hash = renodx::utils::hash::ComputeCRC32(reinterpret_cast<const uint8_t*>(steps.data()), sizeof(steps));
+    for (const MaskSteps::Register& constant : limit->registers) hash = (hash * 31) + (constant.slot << 16) + constant.index;
+    key ^= uint64_t{(hash ^ (hash >> 16)) & 0xFFFF} << 48;
+  }
+  return key;
+}
+
+// A constant buffer register the game's pixel shader has bound (16 bytes of `buffer`); false: none there.
+inline bool BoundConstant(ID3D11DeviceContext* native, uint32_t hash, const MaskSteps::Register& constant, ComPtr<ID3D11Buffer>* buffer, D3D11_BOX* bytes) {
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  if (auto* context1 = Context1(native, hash); context1 != nullptr) {
+    context1->PSGetConstantBuffers1(constant.slot, 1, buffer->ReleaseAndGetAddressOf(), &first_constant, &constant_count);
+  } else {
+    native->PSGetConstantBuffers(constant.slot, 1, buffer->ReleaseAndGetAddressOf());
+  }
+  if (!*buffer) return false;
+  D3D11_BUFFER_DESC desc = {};
+  (*buffer)->GetDesc(&desc);
+  const UINT at = (first_constant + constant.index) * 16;
+  *bytes = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
+  return at + 16 <= desc.ByteWidth;
+}
 
 // The atlas slice holding the opacity mask, `channel` of `texture` (copied into a free slice when new; the least recently used
 // one unused for RELEASE_FRAMES reused); false: none free, or no atlas.
-inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, UINT channel, uint32_t* slice) {
+inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, const SceneShader& shader, uint32_t* slice) {
   auto& objects = runtime.objects;
   auto& atlas = dlaa_bridge::bridge.rt_atlas;
   if (!atlas.uav) return false;
@@ -2101,7 +2153,8 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   }
   ComPtr<ID3D11Resource> resource;
   texture->GetResource(resource.GetAddressOf());
-  if (const auto found = runtime.atlas_slices.find(AtlasKey(resource.Get(), channel)); found != runtime.atlas_slices.end()) {
+  const uint64_t key = AtlasKey(resource.Get(), shader.mask_channel, shader.mask_limit);
+  if (const auto found = runtime.atlas_slices.find(key); found != runtime.atlas_slices.end()) {
     *slice = found->second.second;
     runtime.slice_used[*slice] = runtime.frame;
     return true;
@@ -2114,7 +2167,7 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   }
   *slice = runtime.free_slices.back();
   runtime.free_slices.pop_back();
-  runtime.atlas_slices.emplace(AtlasKey(resource.Get(), channel), std::pair{resource, *slice});
+  runtime.atlas_slices.emplace(key, std::pair{resource, *slice});
   runtime.slice_used[*slice] = runtime.frame;
   float mip = 0.f;
   if (ComPtr<ID3D11Texture2D> texture2d; SUCCEEDED(resource.As(&texture2d))) {
@@ -2126,8 +2179,26 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   ComPtr<ID3D11SamplerState> game_sampler;
   native->CSGetSamplers(0, 1, game_sampler.GetAddressOf());
   native->CSSetSamplers(0, 1, objects.linear_wrap.GetAddressOf());
-  const std::array<uint32_t, 4> copy = {*slice, std::bit_cast<uint32_t>(mip), dlaa_bridge::RT_ATLAS_SIZE, channel};
-  Dispatch(native, objects.atlas_shader.Get(), {texture, nullptr}, {atlas.uav.Get(), nullptr}, copy.data(), sizeof(copy),
+  bool limited = shader.mask_limit != nullptr && objects.atlas_limit_srv;
+  if (limited) {
+    const AtlasLimit limit = {
+        .counts = {static_cast<uint32_t>(shader.mask_limit->steps.size()), shader.mask_limit->factor, shader.mask_limit->offset, 0u},
+        .steps = PackSteps(*shader.mask_limit),
+    };
+    const D3D11_BOX steps = {.left = 0, .top = 0, .front = 0, .right = sizeof(limit), .bottom = 1, .back = 1};
+    native->UpdateSubresource(objects.atlas_limit.Get(), 0, &steps, &limit, 0, 0);
+    for (size_t index = 0; index < shader.mask_limit->registers.size() && limited; ++index) {
+      ComPtr<ID3D11Buffer> buffer;
+      D3D11_BOX bytes = {};
+      limited = BoundConstant(native, shader.hash, shader.mask_limit->registers[index], &buffer, &bytes);
+      if (limited) {
+        native->CopySubresourceRegion(objects.atlas_limit.Get(), 0, static_cast<UINT>(sizeof(limit) + (index * 16)), 0, 0, buffer.Get(), 0, &bytes);
+      }
+    }
+  }
+  constexpr uint32_t HAS_LIMIT = 4;  // rt_atlas' `channel`
+  const std::array<uint32_t, 4> copy = {*slice, std::bit_cast<uint32_t>(mip), dlaa_bridge::RT_ATLAS_SIZE, shader.mask_channel | (limited ? HAS_LIMIT : 0u)};
+  Dispatch(native, objects.atlas_shader.Get(), {texture, limited ? objects.atlas_limit_srv.Get() : nullptr}, {atlas.uav.Get(), nullptr}, copy.data(), sizeof(copy),
            dlaa_bridge::RT_ATLAS_SIZE / 8, dlaa_bridge::RT_ATLAS_SIZE / 8);
   native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
   return true;
@@ -2870,7 +2941,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       // A leaf's slice stays in use while it is drawn.
       if (kept_mask != nullptr) {
-        if (const auto found = runtime.atlas_slices.find(AtlasKey(read_mask_resource(), shader.mask_channel)); found != runtime.atlas_slices.end()) {
+        if (const auto found = runtime.atlas_slices.find(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)); found != runtime.atlas_slices.end()) {
           runtime.slice_used[found->second.second] = runtime.frame;
         }
       }
@@ -3112,8 +3183,8 @@ void Capture(Context& command, const SceneShader& shader) {
   // in use is never reused; without one they leave the scene).
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
     if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
-        || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel)) && runtime.atlas_slices.size() >= dlaa_bridge::RT_ATLAS_SLICES / 4 * 3)
-        || !AtlasSlice(native, mask.Get(), shader.mask_channel, &slice)) {
+        || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)) && runtime.atlas_slices.size() >= dlaa_bridge::RT_ATLAS_SLICES / 4 * 3)
+        || !AtlasSlice(native, mask.Get(), shader, &slice)) {
       cut_out = false;
       foliage = false;
       mask.Reset();
@@ -3234,32 +3305,19 @@ void Capture(Context& command, const SceneShader& shader) {
     if (!objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
     const std::vector<MaskTransform::Register>& asked = shader.mask_transform->registers;
     for (size_t index = 0; index < asked.size(); ++index) {
-      auto& [buffer, bytes] = material_registers[index];
-      UINT first_constant = 0;
-      UINT constant_count = 0;
-      if (auto* context1 = Context1(native, shader.hash); context1 != nullptr) {
-        context1->PSGetConstantBuffers1(asked[index].slot, 1, buffer.GetAddressOf(), &first_constant, &constant_count);
-      } else {
-        native->PSGetConstantBuffers(asked[index].slot, 1, buffer.GetAddressOf());
-      }
-      if (!buffer) return;
-      D3D11_BUFFER_DESC desc = {};
-      buffer->GetDesc(&desc);
-      const UINT at = (first_constant + asked[index].index) * 16;
-      if (at + 16 > desc.ByteWidth) return;
-      bytes = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
+      if (!BoundConstant(native, shader.hash, asked[index], &material_registers[index].buffer, &material_registers[index].bytes)) return;
     }
   }
   const size_t index = ((placed || !clip_space) ? listed_index : 0u);
   if ((placed && index >= objects.rows_shaders.size()) || (!clip_space && index >= objects.capture_shaders.size())) return;
   // Leaves wait for a slice of the atlas (none: not in the scene this frame).
-  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader.mask_channel, &slice))) {
+  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     if (dynamic) {
       count_scene(MISSING_MASK);
     }
     return;
   }
-  if (sway && (!mask || !AtlasSlice(native, mask.Get(), shader.mask_channel, &slice))) {
+  if (sway && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     sway = false;
     sway_answer = MISSING_MASK;
   }
@@ -6386,7 +6444,7 @@ bool TorchDiLightDraw(reshade::api::command_list* cmd_list, const LightDraw& lig
 }
 
 // A scene draw's pixel shader (the one bound; host.scene_draw's): its alpha test into `shader` (foliage: the UV's
-// input, Host::leaf_cutoff's cut-off); false: left out of the scene (a mask read some other way).
+// input, its own cut-off or Host::leaf_cutoff's); false: left out of the scene (a mask read some other way).
 inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
@@ -6404,7 +6462,12 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
     shader->mask_slot = found->second.mask_slot;
     shader->mask_channel = found->second.mask_channel;
     shader->mask_transform = found->second.transform.steps.empty() ? nullptr : &found->second.transform;
-    if (internal::host.leaf_cutoff != 0.f) shader->alpha_cutoff = internal::host.leaf_cutoff;
+    if (!found->second.limit.steps.empty()) {
+      shader->mask_limit = &found->second.limit;
+      shader->alpha_cutoff = 0.f;
+    } else if (internal::host.leaf_cutoff != 0.f) {
+      shader->alpha_cutoff = internal::host.leaf_cutoff;
+    }
   }
   return true;
 }
