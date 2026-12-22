@@ -1,0 +1,295 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+#include "./rt_material_writers.hpp"
+
+// What a ray hit needs of the game's vertex shaders (R-2386): each output that a pixel shader of the family reads
+// (rt_material_writers.hpp), where it comes from and, for the ones the captures keep, its words: 8 a vertex
+// (rt_capture_values.hlsli, the *_values capture versions) and 16 an instance (the *_values rows versions). The one table
+// that the capture's tests, the hits' decode and the shader coverage check read. The classes are proven from the shaders'
+// listings (test/tw_hit_materials).
+namespace twattila::rt_material {
+
+constexpr size_t VERTEX_WORDS = 8;
+constexpr size_t INSTANCE_WORDS = 16;
+
+enum class Source : uint8_t {
+  VERTEX,     // kept a vertex
+  INSTANCE,   // kept an instance (constant over its triangles)
+  POSITION,   // of the world position: from the hit point
+  DERIVED,    // of the vertex's words and the draw's constants: (UV - offset) / scale, at the hit
+  CONSTANT,   // the same for every vertex (a literal, the frame's wind)
+  SCREEN,     // of the clip position: none at a hit (the dissolve's pattern)
+  OBJECT_ID,  // the game's picking id: no material
+};
+
+enum class Encoding : uint8_t {
+  FLOAT,
+  UNORM8,     // four 8-bit codes a word, `byte` the first component's
+  DIRECTION,  // a unit vector: an octahedral pair of signed 16-bit numbers a word, in the space of the kept positions
+  // A vector the game's vertex shader hands out with its length (its pixel shader normalizes after the interpolation, so
+  // three corners' lengths weigh their directions): its direction as above, its length one of LENGTHS_WORD's three.
+  VECTOR,
+};
+
+// How an instance's rows turn a kept direction or vector.
+enum class Turn : uint8_t {
+  BY_ROWS,       // kept as the first instance's rows turned it: a placed copy's rows turn it on, as its positions
+  NONE,          // kept as the mesh has it, and the game hands it out so
+  BACK_BY_ROWS,  // kept as the mesh has it: the game sums the instance's rows (its INSTANCE words 0-11) by its components
+};
+
+// Encoding::VECTOR's lengths, 21 bits each from the lowest bit up: a float's bits without its sign and lowest 10 (rounded).
+constexpr uint8_t LENGTHS_WORD = 2;
+
+struct Input {
+  std::string_view semantic;
+  uint8_t index = 0;
+  uint8_t first = 0;  // component
+  uint8_t count = 0;  // components
+  Source source = Source::VERTEX;
+  uint8_t word = 0;  // VERTEX: of VERTEX_WORDS; INSTANCE: of INSTANCE_WORDS
+  Encoding encoding = Encoding::FLOAT;
+  uint8_t byte = 0;             // UNORM8
+  uint8_t length = 0;           // VECTOR: 0 to 2
+  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR
+};
+
+// The families that share a vertex shader's outputs.
+enum class Layout : uint8_t {
+  NONE,  // water, sky, terrain (its bake), projected decals, particles, sails with an emblem, the editor's
+  RIGID,
+  BLEND,
+  BRANCH,
+  LEAF,
+  UNIT,
+  GRASS,
+  CLOTH,
+  SAIL,
+  ROPE,
+  IMPOSTER,
+  BILLBOARD,
+  CAMPAIGN_VEGETATION,
+  CAMPAIGN_TREE,
+};
+constexpr size_t LAYOUT_COUNT = 14;
+
+constexpr auto RIGID_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 4, .word = 0},
+    {.semantic = "COLOR", .index = 2, .count = 4, .word = 4, .encoding = Encoding::UNORM8},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 5, .count = 4, .source = Source::INSTANCE, .word = 0},
+    {.semantic = "TEXCOORD", .index = 6, .count = 4, .source = Source::INSTANCE, .word = 4},
+    {.semantic = "TEXCOORD", .index = 7, .count = 4, .source = Source::INSTANCE, .word = 8},
+    {.semantic = "NORMAL", .index = 0, .count = 4, .source = Source::INSTANCE, .word = 12},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+    {.semantic = "COLOR", .index = 1, .count = 3, .source = Source::SCREEN},
+    {.semantic = "POSITION", .index = 1, .count = 1, .source = Source::OBJECT_ID},
+});
+
+// rigidtextureblend, rigidtextureblendwind: COLOR0-3 are the UV in eight textures' own frames.
+constexpr auto BLEND_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 4, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 5, .count = 1, .word = 4, .encoding = Encoding::UNORM8, .byte = 3},
+    {.semantic = "TEXCOORD", .index = 5, .first = 1, .count = 1, .word = 4, .encoding = Encoding::UNORM8, .byte = 0},
+    {.semantic = "TEXCOORD", .index = 1, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 6, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 7, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 5, .first = 2, .count = 2, .source = Source::INSTANCE, .word = 0},
+    {.semantic = "COLOR", .index = 0, .count = 4, .source = Source::DERIVED},
+    {.semantic = "COLOR", .index = 1, .count = 4, .source = Source::DERIVED},
+    {.semantic = "COLOR", .index = 2, .count = 4, .source = Source::DERIVED},
+    {.semantic = "COLOR", .index = 3, .count = 4, .source = Source::DERIVED},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+});
+
+constexpr auto BRANCH_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::VECTOR, .length = 1},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::VECTOR, .length = 2},
+    {.semantic = "TEXCOORD", .index = 5, .first = 2, .count = 1, .source = Source::INSTANCE, .word = 2},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+    {.semantic = "POSITION", .index = 1, .count = 1, .source = Source::OBJECT_ID},
+});
+
+constexpr auto LEAF_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 3, .first = 3, .count = 1, .word = 4},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::VECTOR, .length = 1},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::VECTOR, .length = 2},
+    {.semantic = "TEXCOORD", .index = 1, .first = 2, .count = 1, .source = Source::INSTANCE, .word = 0},
+    {.semantic = "TEXCOORD", .index = 2, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 1},
+    {.semantic = "TEXCOORD", .index = 5, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 2},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+    {.semantic = "POSITION", .index = 1, .count = 1, .source = Source::OBJECT_ID},
+});
+
+// Skinned: TEXCOORD8.x (how much of a cut limb is left) is the dismemberment builds', 1 in the others. One UV set, handed
+// out three times.
+constexpr auto UNIT_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 1, .first = 2, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 4, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 8, .count = 1, .word = 4},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::VECTOR, .length = 1},
+    {.semantic = "TEXCOORD", .index = 5, .count = 3, .word = 7, .encoding = Encoding::VECTOR, .length = 2},
+    {.semantic = "TEXCOORD", .index = 6, .count = 3, .source = Source::INSTANCE, .word = 0},
+    {.semantic = "TEXCOORD", .index = 7, .count = 3, .source = Source::INSTANCE, .word = 4},
+    {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .source = Source::INSTANCE, .word = 7},
+    {.semantic = "TEXCOORD", .index = 8, .first = 2, .count = 1, .source = Source::INSTANCE, .word = 8},
+    {.semantic = "TEXCOORD", .index = 9, .count = 2, .source = Source::INSTANCE, .word = 9},
+    {.semantic = "POSITION", .index = 1, .count = 4, .source = Source::INSTANCE, .word = 12},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+    {.semantic = "POSITION", .index = 2, .first = 2, .count = 1, .source = Source::OBJECT_ID},
+});
+
+constexpr auto GRASS_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
+    {.semantic = "COLOR", .index = 0, .first = 3, .count = 1, .word = 4},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 6, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 0},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+});
+
+constexpr auto CLOTH_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 3, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 1, .count = 3, .source = Source::POSITION},
+});
+
+// Its one length needs LENGTHS_WORD alone, not the word after it.
+constexpr auto SAIL_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 3, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .word = 3},
+    {.semantic = "COLOR", .index = 0, .count = 1, .word = 4},
+    {.semantic = "COLOR", .index = 0, .first = 1, .count = 2, .word = 6},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 1, .count = 3, .source = Source::POSITION},
+});
+
+// A ribbon as the game turned it to the camera. TEXCOORD6.w: 0 for the ropes the CPU moves (no instances).
+constexpr auto ROPE_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 3, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 1, .count = 3, .word = 6, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 7, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 6, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 0},
+    {.semantic = "TEXCOORD", .index = 5, .count = 3, .source = Source::POSITION},
+});
+
+constexpr auto IMPOSTER_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 6, .count = 4, .word = 2},
+    {.semantic = "TEXCOORD", .index = 7, .count = 2, .word = 6},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .source = Source::POSITION},
+});
+
+// The captured card faces the sun, the game's the camera: TEXCOORD0 (the card's right and front, x and z of each) and
+// TEXCOORD1.zw (which of the atlas's four views, and how far toward the next) are the captured card's own.
+constexpr auto BILLBOARD_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 4, .word = 0},
+    {.semantic = "TEXCOORD", .index = 0, .count = 4, .word = 4},
+    {.semantic = "TEXCOORD", .index = 2, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 0},
+    {.semantic = "TEXCOORD", .index = 3, .count = 2, .source = Source::INSTANCE, .word = 1},
+    {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .source = Source::INSTANCE, .word = 3},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .source = Source::POSITION},
+});
+
+// Captured standing (the game leans each plant by the camera's height), its normal too.
+constexpr auto CAMPAIGN_VEGETATION_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 0, .first = 3, .count = 1, .word = 0},
+    {.semantic = "TEXCOORD", .index = 1, .first = 3, .count = 1, .word = 1},
+    {.semantic = "TEXCOORD", .index = 1, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+});
+
+constexpr auto CAMPAIGN_TREE_INPUTS = std::to_array<Input>({
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0, .turn = Turn::NONE},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::DIRECTION, .turn = Turn::BACK_BY_ROWS},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::DIRECTION, .turn = Turn::BACK_BY_ROWS},
+    {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
+    // The view direction and the distance to the camera: the ray's own at a hit.
+    {.semantic = "TEXCOORD", .index = 6, .count = 4, .source = Source::POSITION},
+});
+
+// Each layout's inputs, by Layout.
+constexpr std::array<std::span<const Input>, LAYOUT_COUNT> LAYOUT_INPUTS = {{
+    {},
+    RIGID_INPUTS,
+    BLEND_INPUTS,
+    BRANCH_INPUTS,
+    LEAF_INPUTS,
+    UNIT_INPUTS,
+    GRASS_INPUTS,
+    CLOTH_INPUTS,
+    SAIL_INPUTS,
+    ROPE_INPUTS,
+    IMPOSTER_INPUTS,
+    BILLBOARD_INPUTS,
+    CAMPAIGN_VEGETATION_INPUTS,
+    CAMPAIGN_TREE_INPUTS,
+}};
+
+constexpr Layout LayoutOf(Family family) {
+  switch (family) {
+    case Family::OCEAN:
+    case Family::OCEAN2:
+    case Family::WATERPLANE:
+    case Family::RIGIDRIVER:
+    case Family::SKYDOME:
+    case Family::RIGIDTERRAIN:
+    case Family::RIGIDPROJECTEDDECAL:
+    case Family::PARTICLE_VFX_SIMULATION:
+    case Family::PARTICLE_VFX_SPAWN:
+    case Family::EDITORDYNAMICGEOMETRY:
+    // A sail with an emblem: a draw and vertex shaders (0xE9C34FAB, 0xB2CCA764) of its own, which the rays do not capture.
+    case Family::SAILSYMBOL:              return Layout::NONE;
+    case Family::RIGIDTEXTUREBLEND:
+    case Family::RIGIDTEXTUREBLENDWIND:   return Layout::BLEND;
+    case Family::RIGIDBRANCH_V3:
+    case Family::RIGIDBRANCHCOMMON_V3:    return Layout::BRANCH;
+    case Family::RIGIDLEAF_V3:
+    case Family::RIGIDLEAFCOMMON_V3:      return Layout::LEAF;
+    case Family::WEIGHTED:
+    case Family::WEIGHTEDCLOTH:
+    case Family::WEIGHTEDCOMMON:
+    case Family::WEIGHTEDWITHBLOOD:
+    case Family::WEIGHTEDWITHBURN:
+    case Family::WEIGHTEDWITHDECAL:
+    case Family::WEIGHTEDWITHDECALBLOOD:
+    case Family::WEIGHTEDWITHDECALBURN:
+    case Family::WEIGHTEDWITHDECALDIRT:
+    case Family::WEIGHTEDWITHDECALDIRTBLOOD:
+    case Family::WEIGHTEDWITHDECALDIRTBURN:
+    case Family::WEIGHTEDWITHDIRT:
+    case Family::WEIGHTEDWITHDIRTBLOOD:
+    case Family::WEIGHTEDWITHDIRTBURN:    return Layout::UNIT;
+    case Family::RIGIDGRASS:              return Layout::GRASS;
+    case Family::CLOTH:                   return Layout::CLOTH;
+    case Family::SAIL:                    return Layout::SAIL;
+    case Family::ROPE:                    return Layout::ROPE;
+    case Family::IMPOSTER:                return Layout::IMPOSTER;
+    case Family::RIGIDTREEBILLBOARD:      return Layout::BILLBOARD;
+    case Family::RIGIDCAMPAIGNVEGETATION: return Layout::CAMPAIGN_VEGETATION;
+    case Family::RIGIDCAMPAIGNTREES:      return Layout::CAMPAIGN_TREE;
+    default:                              return Layout::RIGID;  // rigidcommon's outputs: the rigid objects' and the rocks'
+  }
+}
+
+}  // namespace twattila::rt_material
