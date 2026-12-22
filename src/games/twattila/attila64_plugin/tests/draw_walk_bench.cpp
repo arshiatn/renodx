@@ -431,7 +431,7 @@ int wmain(int argc, wchar_t** argv) {
   if (what == L"walk") {
     constexpr std::array<std::pair<std::wstring_view, Case>, 4> CASES = {
         {{L"cold", Case::COLD}, {L"cached", Case::CACHED}, {L"sprites", Case::SPRITES}, {L"touched", Case::TOUCHED}}};
-    const auto* const found = std::ranges::find(CASES, std::wstring_view(argv[6]), &std::pair<std::wstring_view, Case>::first);
+    const auto found = std::ranges::find(CASES, std::wstring_view(argv[6]), &std::pair<std::wstring_view, Case>::first);
     if (found == CASES.end()) return EXIT_SKIPPED;
     walk_filler = _wtoi(argv[5]);
     AddArm(LOOP, "the game's", {});
