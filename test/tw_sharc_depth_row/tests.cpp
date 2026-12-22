@@ -34,6 +34,8 @@ std::string Replaced(std::string text, std::string_view from, std::string_view t
   return text;
 }
 
+// With SHaRC greyed (SHARC_READY false) a saved "On" of it must not leave its rows clickable: each asks it first.
+constexpr std::string_view READY = ".is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa)";
 constexpr std::string_view SLIDER = "float sharc_depth = 0.f;";
 constexpr std::string_view INTO_SETTINGS = ".sharc_depth_3 = sliders.sharc_depth != 0.f,";
 constexpr std::string_view SETTING_DEFAULT = "bool sharc_depth_3 = false;";
@@ -47,7 +49,8 @@ bool SceneRules(const std::string& scene) {
   const size_t next = scene.find("new renodx::utils::settings::Setting{", key);
   const std::string_view row = std::string_view(scene).substr(key, next - key);
   return row.find(".default_value = 0.f,") != std::string_view::npos && row.find(".labels = {\"2\", \"3\"},") != std::string_view::npos
-         && row.find("sliders->sharc != 0.f") != std::string_view::npos && Count(scene, SLIDER) == 1 && Count(scene, INTO_SETTINGS) == 1;
+         && row.find("sliders->sharc != 0.f") != std::string_view::npos && Count(scene, SLIDER) == 1 && Count(scene, INTO_SETTINGS) == 1
+         && Count(scene, READY) == 3;
 }
 
 bool CoreRules(const std::string& core) {
@@ -82,7 +85,9 @@ int main(int argc, char** argv) {
   const bool control_default = !SceneRules(row_on) && !SceneRules(Replaced(scene, SLIDER, "float sharc_depth = 1.f;"));
   const bool control_setting = !CoreRules(Replaced(core, SETTING_DEFAULT, "bool sharc_depth_3 = true;"));
   const bool control_bit = !CoreRules(Replaced(core, BIT_TERM, "(runtime.settings.sharc_depth_3 ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)"));
-  const bool controls_ok = control_default && control_setting && control_bit;
+  const bool control_ready = !SceneRules(Replaced(scene, READY, ".is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa)"));
+  std::printf("%s CONTROL: a row clickable while SHaRC is greyed %s (must fail)\n", control_ready ? "PASS" : "FAIL", control_ready ? "fails" : "PASSES");
+  const bool controls_ok = control_default && control_setting && control_bit && control_ready;
   std::printf("%s CONTROL: slider on by default %s, RtSettings on by default %s, bit without SHaRC %s (each must fail)\n", controls_ok ? "PASS" : "FAIL",
               control_default ? "fails" : "PASSES", control_setting ? "fails" : "PASSES", control_bit ? "fails" : "PASSES");
   return (bit_ok && scene_ok && core_ok && controls_ok) ? 0 : 1;
