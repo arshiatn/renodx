@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
     const auto light = std::ranges::find_if(lights, [&](uint32_t hash) { return name.find(std::format("{:08X}", hash)) != std::string::npos; });
     if (light == lights.end() || entry.path().extension() != ".cso") continue;
     const AoReads reads = ReadsOf(shader_bytes(entry.path()));
-    if (std::ranges::contains(WITH_AO, *light)) {
+    if (std::ranges::find(WITH_AO, *light) != WITH_AO.end()) {
       ++found;
       if (reads.samples != 1 || reads.others != 0) bad.push_back(*light);
     } else {
