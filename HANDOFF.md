@@ -1391,6 +1391,7 @@
 - [x] 12-22 06:3x: R-2386: surface materials at ray hits: the first two steps passed all tests and reviews and go into the joint build; ground, textures and fires follow Owner: coord.
 - [x] 12-22 06:3x: R-2401: the two stored sun pictures were made again and are right on leaves now; two new bounce light pictures around the drawn surface Owner: coord.
 - [x] 12-22 06:4x: R-2397: soldier motion: exact with the soldier's own number; without it the past is found by place, right for 96 to 99.98 percent and never wrong at normal speeds; one review running Owner: coord.
+- [x] 12-22 06:4x: R-2520: design ready: last frame's scene costs about 0.5 to 1.5 GB in normal battles and up to 3 GB with four full armies; with it the torches can use 20 frames of history without trails; a fresh check runs Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
