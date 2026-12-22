@@ -40,6 +40,10 @@
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
 - New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. In a test program it took about
   1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
+- New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
+  picture. Not measured in the game yet. Needs a restart.
+- Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
+  thread, so it no longer needs the game's Distortion option to help. Needs a restart.
 - New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
 - New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
   Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.

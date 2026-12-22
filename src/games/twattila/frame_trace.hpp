@@ -502,7 +502,9 @@ inline void TraceDraw(reshade::api::command_list* cmd_list, std::string_view kin
       context->OMGetBlendState(bound.GetAddressOf(), nullptr, nullptr);
       const std::pair<uint32_t, const ID3D11BlendState*> written = {pixel_hash, bound.Get()};
       blend = std::ranges::find(state.blends_written, written) == state.blends_written.end();
-      if (blend) state.blends_written.push_back(written);
+      if (blend) {
+        state.blends_written.push_back(written);
+      }
     }
     vertex_inputs = std::ranges::find(state.options.vertex_input_hashes, vertex_hash) != state.options.vertex_input_hashes.end();
   }
