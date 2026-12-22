@@ -507,6 +507,7 @@ struct Runtime {
   // The depth the frame's reflection pass read (KeepReflectionDepth): the game's copy of the G-buffer's, last made right
   // before that pass (Attila's), so the final depth differs from it where something was drawn since.
   ComPtr<ID3D11ShaderResourceView> pass_depth;
+  uint64_t late_draw_frame = UINT64_MAX;  // the last frame with a draw the late guides are for (KeepWaterBed, OnLateDepthDraw)
   // The refraction's texture of the frame's water draws (KeepWaterBed): the game draws it once a frame, before its water.
   ComPtr<ID3D11ShaderResourceView> water_refraction;
   // The G-buffer channels 1-4 (normal, colour, constants, depth) of the frame's first main-view sun light draw, kept under
@@ -2104,8 +2105,10 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     if (scaled) UploadSettings(native, settings);
     // The guides are the sun light draws' G-buffer's (on water RewriteGuides', the water's alone, as its rays need them); the
     // depth and motion above have what was drawn since, or Ray Reconstruction gets two surfaces in one pixel.
-    // Before the solid things' own surfaces: this one knows only that something was drawn there.
-    if (reconstruct && runtime.settings.late_guides && objects.rr_late_guides && runtime.gbuffer_frame == runtime.frame) {
+    // Before the solid things' own surfaces: this one knows only that something was drawn there. A frame without such a
+    // draw has nothing for it to write.
+    if (reconstruct && runtime.settings.late_guides && objects.rr_late_guides && runtime.gbuffer_frame == runtime.frame
+        && runtime.late_draw_frame == runtime.frame) {
       WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()},
                   (runtime.settings.water_guide == WATER_GUIDE_FADED ? dlaa_bridge::bridge.motion.srv.Get() : nullptr), nullptr, depth_view);
     }
@@ -3295,6 +3298,13 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
   }
 }
 
+// A draw of a host's shaders that write depth after its reflection pass (Settings::late_guides).
+constexpr auto OnLateDepthDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::runtime.late_draw_frame = internal::runtime.frame;
+  return {};
+};
+
 // Before a water draw of the game (water_effects.hpp OnWaterBed), under Ray Reconstruction with Settings::late_guides: what
 // the guides need of the bed under the water, once a frame. The game's copy of the depth before its water (the draw's
 // t`depth_slot`) is made anew right after its last water draw, its guides may be the water's by then (RewriteGuides), and its
@@ -3303,6 +3313,7 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
 inline void KeepWaterBed(ID3D11DeviceContext* native, UINT depth_slot, UINT refraction_slot, UINT lighting_slot, UINT sea_slot) {
   const std::unique_lock lock(internal::runtime.mutex);
   auto& runtime = internal::runtime;
+  runtime.late_draw_frame = runtime.frame;
   auto& bed = runtime.objects.water_bed;
   const bool first = bed.frame != runtime.frame;
   const bool first_sea = sea_slot != 0 && bed.sea_frame != runtime.frame;

@@ -45,6 +45,8 @@
 // B19 (12-22) PatchWaveNormal on all 15 water shaders, with and without the caustics' patch: made by the device; the lines
 //    added before the bend, the temps and o1's last write apart, the disassembly is the game's line for line; the four that
 //    bend nothing are refused.
+// B20 a frame without a water draw and without a rope draw: the late pass does not run, and its run would change no byte; a
+//    water draw (under Water Only too, which keeps no bed) or a rope draw alone brings it.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -2090,6 +2092,35 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     frame(since);
     report("M11 what was drawn since left out (B10)", judge(read_guides(), expected), true, "", true);
     runtime.objects.rr_late_guides = late_shader;
+  }
+
+  // B20
+  {
+    enum class Drawn { NOTHING, NOTHING_BUT_MARKED, WATER, ROPES };
+    const auto same_as_sun = [&](Drawn what) {
+      Options options = {.settings = settings, .water = [&] {
+                           if (what == Drawn::WATER) on_water_bed(RIVER);
+                         }, .after = [&] {
+                           if (what == Drawn::NOTHING_BUT_MARKED) runtime.late_draw_frame = runtime.frame;
+                           if (what != Drawn::ROPES) return;
+                           renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+                               .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .matched_shader_hash = 0xDF98CBDF};
+                           aa::OnLateDepthDraw(command);
+                         }};
+      options.settings.water_guide = aa::WATER_GUIDE_WATER_ONLY;
+      frame(options);
+      return read_guides() == sun_guides;
+    };
+    const bool as_before = same_as_sun(Drawn::NOTHING) && same_as_sun(Drawn::NOTHING_BUT_MARKED);
+    late_mutant("if (!water && !drawn_since) return;", "if (!water && !drawn_since) { diffuse_albedo[id.xy] = float4(1.f, 0.f, 1.f, 1.f); return; }");
+    const bool left_out = same_as_sun(Drawn::NOTHING);
+    const bool runs_marked = !same_as_sun(Drawn::NOTHING_BUT_MARKED);
+    const bool runs_water = !same_as_sun(Drawn::WATER);
+    const bool runs_ropes = !same_as_sun(Drawn::ROPES);
+    runtime.objects.rr_late_guides = late_shader;
+    Bar(as_before && left_out && runs_marked && runs_water && runs_ropes, false,
+        std::format("B20 no water and no rope drawn: the late pass left out {}, its run changes nothing {}; it runs with a water draw {}, with a rope draw {}",
+                    left_out, as_before, runs_water, runs_ropes));
   }
 
   // K1: bare skin whose third channel has the water flag's bit (stencil 3), dry and under water. K2: ropes with their own surface.

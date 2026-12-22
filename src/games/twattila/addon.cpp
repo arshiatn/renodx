@@ -4770,6 +4770,11 @@ bool AttachAddon() {
           twattila::water_effects::OnWaterBed, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
     }
   }
+  if constexpr (ATTILA64) {
+    // Ropes, nets and sail edges: the one shader that writes depth after the reflection pass (the sky writes the clear's 1).
+    renodx::utils::command_action::Register(
+        twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = 0xDF98CBDF, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
 #endif
@@ -4853,6 +4858,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   if constexpr (ATTILA64) {
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
+    renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
