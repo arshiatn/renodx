@@ -89,6 +89,43 @@ int Misses(const char* name) {
     expect(errors[clip][2] <= MODEL[clip][2] + 1.5f, "fire's hue");
   }
   expect(std::abs(errors[2][0] - errors[0][0]) <= 1.f, "the sky stops at the game's");
+  // Whether the shader itself moves a sky texel past Hue Clip 50 (the bar above also holds the LUT's blend with texels
+  // across the red = green line): the blue-most texels whose red is well below green (two texels: 0.45 of a stop each).
+  {
+    Injection half = Settings(3.f);
+    half.hue_clip = 0.5f;
+    Injection full = half;
+    full.hue_clip = 1.f;
+    const auto at_half = DrawLut(half);
+    const auto at_full = DrawLut(full);
+    float moved = 0.f;
+    float across = 0.f;
+    for (UINT blue = 12; blue < LUT_SIZE; ++blue) {
+      for (UINT green = 8; green <= blue; ++green) {
+        for (UINT red = 0; red < LUT_SIZE; ++red) {
+          const size_t texel = (((blue * LUT_SIZE) + green) * LUT_SIZE) + red;
+          float difference = 0.f;
+          for (size_t channel = 0; channel < 3; ++channel) difference = std::max(difference, std::abs(at_half[texel][channel] - at_full[texel][channel]));
+          if (red + 2 <= green) moved = std::max(moved, difference);
+          if (red > green && red <= green + 1 && red < blue) across = std::max(across, difference);
+        }
+      }
+    }
+    std::printf("   %s, Hue Clip 50 -> 100 on the LUT's texels: sky %.2g, one texel across the red = green line %.2g (encoded)\n", name, moved, across);
+    const std::array<std::vector<Float3>, 2> pictures = {Picture(at_half, true, scene), Picture(at_full, true, scene)};
+    for (size_t patch = 0; patch < 4; ++patch) {
+      std::array<float, 2> patch_error = {};
+      for (size_t clip = 0; clip < 2; ++clip) {
+        for (size_t stop = 0; stop < 3; ++stop) {
+          const Float3 game = OkLab(sdr[(patch * 3) + stop]);
+          const Float3 ours = OkLab(pictures[clip][(patch * 3) + stop]);
+          patch_error[clip] += std::abs(std::remainder((std::atan2(ours[2], ours[1]) - std::atan2(game[2], game[1])) * DEGREES, 360.f)) / 3.f;
+        }
+      }
+      std::printf("   %s, sky patch %zu (red / green %.2f): %.1f at 50, %.1f at 100 degrees\n", name, patch, PATCHES[patch][0] / PATCHES[patch][1],
+                  patch_error[0], patch_error[1]);
+    }
+  }
 
   std::vector<Float3> ramp;
   for (int step = 0; step <= 160; ++step) {

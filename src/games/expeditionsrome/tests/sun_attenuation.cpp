@@ -291,7 +291,7 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<Float4> normal(PIXELS);
     std::vector<Float4> material(PIXELS);
     std::vector<Float4> base(PIXELS, Float4{0.6f, 0.6f, 0.6f, 1.f});
-    std::vector<Float4> custom(PIXELS, Float4{0.7f, 0.7f, 0.7f, 0.7f});  // G-buffer D: the subsurface colour (a square root)
+    std::vector<Float4> custom(PIXELS, Float4{0.7f, 0.7f, 0.7f, 0.2f});  // G-buffer D: the subsurface colour, thin (light passes from behind)
     std::vector<Float4> baked(PIXELS);
     std::vector<Float4> shadow(PIXELS);
     std::vector<std::array<uint8_t, 4>> stored(PIXELS);
