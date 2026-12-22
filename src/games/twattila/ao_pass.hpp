@@ -988,6 +988,14 @@ inline float ResolutionScale(float resolution) {
                   1.f);
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Whether this frame's AO pass has ours in its target (GT-VBAO's, or the rays' multiplied in after it).
+inline bool OursThisFrame() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.ours_frame == internal::runtime.frame;
+}
+
+#endif
 // Every present: the visibility bitmask ambient occlusion on or off, its Temporal Smoothing, its resolution (`scale`: the
 // game's size over its own, 1 full), Denoiser (the shaders read them from the settings too) and Sky Light Through
 // Openings; returns the noise's coded frame for the shader (bitmask_ssao.hlsli AmbientNoise), d_ao_noise.md 3.1:

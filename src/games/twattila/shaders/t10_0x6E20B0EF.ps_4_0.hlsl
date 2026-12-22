@@ -41,6 +41,12 @@ Texture2D<float4> g_scurve_texture_sampler : register(t1);
 
 // 3Dmigoto declarations
 #define cmp -
+#ifdef TW_LIGHT_TWIN
+// The light buffer's RGBA16F twin (light_bounce.hpp SwitchTwin): read as the game's R11G11B10F, no light below 0, alpha 1.
+#define SceneLight(texel) float4(max((texel).xyz, 0.f), 1.f)
+#else
+#define SceneLight(texel) texel
+#endif
 #include "../tone_mapper.hlsli"
 
 
@@ -56,14 +62,14 @@ void main(
   // HDR: tone_mapper.hlsli, with the constant points.
   if (HDR >= 1.f) {
     const float2 texcoord = g_screen_size.zw * (g_vpos_texel_offset + v0.xy);
-    o0 = ToneMapperHdr(g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0), 0.f.xxxx,
+    o0 = ToneMapperHdr(SceneLight(g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0)), 0.f.xxxx,
                        float2(g_luma_black_point, g_luma_white_point), false);
     return;
   }
 
   r0.xy = g_vpos_texel_offset + v0.xy;
   r0.xy = g_screen_size.zw * r0.xy;
-  r0.xyzw = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, r0.xy, 0).xyzw;
+  r0.xyzw = SceneLight(g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, r0.xy, 0)).xyzw;
   r1.x = max(r0.x, r0.y);
   r1.x = max(r1.x, r0.z);
   r1.xyz = r1.xxx + -r0.xyz;
