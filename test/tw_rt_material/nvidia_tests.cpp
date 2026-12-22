@@ -264,6 +264,12 @@ void CheckMeshNormals(Runner* runner) {
   Check(columns[1].largest > 1e-4, std::format("N2 control, the side by the winding alone: {:.2f} off", columns[1].largest));
 }
 
+void CheckPlantNormals(Runner* runner) {
+  const auto columns = Columns(runner->Run("PlantNormals", ITEMS, ITEMS / 64, 2), 2);
+  Check(columns[0].mean == 0, std::format("N3 leaves, grass and far trees hit from above: {:.1f} % of the shading normals point down", columns[0].mean * 100));
+  Check(columns[1].mean > 0.1, std::format("N3 control, turned whole: {:.1f} %", columns[1].mean * 100));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -279,6 +285,7 @@ int main(int argc, char** argv) {
   CheckShine(&runner);
   CheckNormals(&runner);
   CheckMeshNormals(&runner);
+  CheckPlantNormals(&runner);
   std::printf("%s: %d failed; %.1f s, peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, double(GetTickCount64() - start) / 1000.0, tw_test::PrivateGb(true));
   return failures == 0 ? 0 : 1;
 }

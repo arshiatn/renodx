@@ -829,11 +829,19 @@ struct MaterialNormals {
 // triangle's side, then all of them to the ray, DonutGeometryHelpers.hlsli:207-212, PathTracerSurfaceBridgeDonut.hlsli:360-365;
 // Remix the same, surface_interaction.slangh:281-282]. A shading normal that faces away from the view is pulled back towards it
 // [NV: ShadingData.hlsli:225-229].
-MaterialNormals MaterialTurnNormals(float3 face, float3 mesh, float3 shading, float3 ray) {
+// [OURS, the maintainer's yes: after that step leaves, grass and far trees keep the height of their normal, the rest of it turns.
+// The game's grass has normals straight up on upright blades, its leaves are bent 65 % up after the mesh's own: turned whole, half
+// of all hits look at the ground, and the sun on them is 0.29 to 0.42 where the game's picture has 0.58 to 0.79. NVIDIA's forest
+// sample has two-sided leaves too and takes the world's up for theirs, for the sky's light only (dx12_forest_ray_tracing,
+// raytrace_beauty_gi.rgen.hlsl:657-660).]
+MaterialNormals MaterialTurnNormals(uint form, float3 face, float3 mesh, float3 shading, float3 ray) {
   static const float EARLIER = 0.05f;
   MaterialNormals normals;
   normals.face = dot(face, ray) <= 0.f ? face : -face;
-  normals.shading = all(shading == 0.f) ? normals.face : dot(mesh, normals.face) < 0.f ? -shading : shading;
+  const uint kind = form & MATERIAL_KIND;
+  const bool plant = kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD;
+  const float3 turned = float3(-shading.x, plant ? shading.y : -shading.y, -shading.z);
+  normals.shading = all(shading == 0.f) ? normals.face : dot(mesh, normals.face) < 0.f ? turned : shading;
   const float away = (max(-EARLIER, dot(ray, normals.shading) + 1e-4f) + EARLIER) / (1.f + EARLIER);
   normals.shading = normalize(normals.shading - away * ray);
   return normals;
