@@ -81,6 +81,7 @@ foreach ($mutant in $shaderMutants) {
 # The light mask's mutants (twins): rt_local_lights.hlsli with one line edited, pointlight00 on that copy; the code before (the
 # place alone) is an edit of the shader's own line.
 $include = [IO.File]::ReadAllText((Join-Path $twattila 'rt_local_lights.hlsli'))
+$include = $include.Replace('#include "./rt_light_match.h"', '#include "' + ($twattila -replace '\\', '/') + '/rt_light_match.h"')
 $light = [IO.File]::ReadAllText((Join-Path $twattila 'shaders\pointlight00_0x6426B042.ps_4_0.hlsl'))
 $light = $light.Replace('#include "../render_scale.hlsli"', '#include "' + ($twattila -replace '\\', '/') + '/render_scale.hlsli"')
 $lightMutants = @(
@@ -92,7 +93,7 @@ $lightMutants = @(
   @{ Name = 'reach'; What = 'M52 the reach not compared'
      Anchor = ' && abs(listed.w - light.w) <= RT_LIGHT_MATCH_REACH * max(listed.w, light.w)'; Edit = '' },
   @{ Name = 'steady'; What = 'M53 no tolerance for a flickering reach'
-     Anchor = 'static const float RT_LIGHT_MATCH_REACH = 0.3f;'; Edit = 'static const float RT_LIGHT_MATCH_REACH = 0.f;' },
+     Anchor = '<= RT_LIGHT_MATCH_REACH * max('; Edit = '<= 0.f * max(' },
   @{ Name = 'strict'; What = 'M54 no shadow for the unlisted one outside DI pixels'
      Anchor = 'own = placed;'; Edit = 'return false;' },
   @{ Name = 'ratio'; What = 'M55 the word 0 of a shadow ratio taken for a DI pixel'
@@ -197,6 +198,11 @@ foreach ($mutant in $coreMutants) {
   $mutantIncludes += "#include `"torch_di_m$($mutant.N).hpp`"`n"
   $mutantList += " X(M$($mutant.N), torch_di_m$($mutant.N))"
 }
+# The pick's (light_stacks.hpp), as the core's.
+$stacks = Edit-Once ([IO.File]::ReadAllText((Join-Path $twattila 'light_stacks.hpp'))) 'corner < 8;' 'corner < 1;' 'M62'
+$stacks = $stacks.Replace('namespace twattila::light_stacks ', 'namespace twattila::light_stacks_m62 ').Replace('"./', '"src/games/twattila/')
+[IO.File]::WriteAllText((Join-Path $mutants 'light_stacks_m62.hpp'), $stacks, $utf8)
+$mutantIncludes += "#include `"light_stacks_m62.hpp`"`n"
 [IO.File]::WriteAllText((Join-Path $mutants 'core_mutants.hpp'), "$mutantIncludes$mutantList`n$stateList`n#define LIGHT_MUTANTS(X)$lightList`n", $utf8)
 
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 `
