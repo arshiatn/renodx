@@ -1586,6 +1586,7 @@
 - [x] 12-22 22:1x: R-2757: the last text round is read: go with fixes (alpha as a mark must not double the light in three readers; the settings block needs the next free number; mirror and ray-hit test cells added); two own parts wait for the maintainer's word. Owner: coord.
 - [x] 12-22 22:1x: R-2752: design 2 ready: the helper keeps or drops things out of view by RTX Remix's rule (no time limit; in view and not drawn = gone; a camera jump over 3 m drops the undrawn), six own numbers and three own rules fall away; two readers next. Owner: coord.
 - [x] 12-22 22:1x: R-2759: second reader: fault and fix confirmed (NVIDIA's PCL guide, exactly one frame time); so far proven for Attila alone, not for all nine; the check in the game must record both programs (with DLSS frame generation the helper sends the marks) and run with V-Sync off and on. Owner: coord.
+- [x] 12-22 22:1x: R-2735: last reader: yes, with four text changes now in the brief; one test limit split before any data exists (bodies that vanish are judged apart); starts after the merge and the path reuse fixes. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
