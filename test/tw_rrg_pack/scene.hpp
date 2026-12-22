@@ -156,6 +156,7 @@ struct View {
   std::vector<float> depth_before;   // last frame's view z, metres, 0 the sky
   std::vector<Float4> motion;        // the game's: render pixels to where the pixel was; empty: none
   std::vector<uint8_t> moving;       // empty: nothing
+  std::vector<uint8_t> moving_before;  // the same of last frame's picture: what it hid is new now
 };
 
 // A tilted ground, three balls (the last one moves 0.6 m a frame) and the sky, in metres.
@@ -189,9 +190,10 @@ inline std::optional<std::pair<Vec3, Vec3>> CastRay(const Vec3& origin, const Ve
 
 inline View MakeView(const std::string& name, uint32_t width, uint32_t height, const Eye& now, const Eye& before, const std::array<double, 2>& jitter, double metres = 1.0) {
   View view = {.name = name, .width = width, .height = height, .metres = metres, .jitter = jitter};
-  constexpr double NEAR_PLANE = 0.5;
-  constexpr double FAR_PLANE = 13000.0;
-  const double tan_y = std::tan(30.0 * 3.14159265358979 / 180.0);
+  // Attila's own (recordings: 1.0000, 13004, 65.0 degrees).
+  constexpr double NEAR_PLANE = 1.0;
+  constexpr double FAR_PLANE = 13004.0;
+  const double tan_y = std::tan(32.5 * 3.14159265358979 / 180.0);
   const double tan_x = tan_y * width / height;
   struct Axes {
     Vec3 right;
@@ -226,6 +228,7 @@ inline View MakeView(const std::string& name, uint32_t width, uint32_t height, c
   view.depth_before.assign(count, 0.f);
   view.motion.assign(count, {});
   view.moving.assign(count, 0);
+  view.moving_before.assign(count, 0);
   const Axes now_axes = axes_of(now);
   const Axes before_axes = axes_of(before);
   const auto ray = [&](const Axes& axes, double ndc_x, double ndc_y) { return Unit(axes.forward + axes.right * (ndc_x * tan_x) + axes.up * (ndc_y * tan_y)); };
@@ -258,6 +261,7 @@ inline View MakeView(const std::string& name, uint32_t width, uint32_t height, c
       const double last_y = 1.0 - ((y + 0.5) / height * 2.0);
       if (const auto hit = CastRay(before.place, ray(before_axes, last_x, last_y), true, &ball)) {
         view.depth_before[index] = static_cast<float>(Dot(hit->first - before.place, before_axes.forward));
+        view.moving_before[index] = ball ? 1 : 0;
       }
     }
   }
