@@ -6,6 +6,11 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, trees in the wind (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New: trunks and branches sway in ray-traced shadows, light and reflections as their leaves do (before, the rays met them
+  standing still). In a battle in a forest this takes about 100 MB more video memory (175 MB at most), on the campaign map none.
+
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra

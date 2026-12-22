@@ -649,8 +649,10 @@ constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
 constexpr UINT WORLD_TEXELS = 8u << 20;
 constexpr UINT WORLD_BASE = MAX_VERTICES - WORLD_TEXELS;
 constexpr UINT MAX_TREE_VERTICES = 3u << 20;
-// Swaying trunks and branches' texels (SceneShader::sways): a room of their own, so that none stills a leaf. [OURS] its size, 1.5 times the
-// 1.3M of the fullest recording: NVIDIA's forest demo has no such room, it builds only what its choice of levels picks.
+// Swaying trunks and branches' texels (SceneShader::sways): a room of their own, so that none stills a leaf or takes a soldier's place (the
+// game draws trunks first); a draw past it stands still as a whole. [OURS] NVIDIA's forest demo has fixed rooms too and answers a full one with
+// coarser levels (IMPLEMENTATION_NOTES.md:651-656, :964-973); here the game picks the level. The size: about 1.9 times the 1.1M texels that sway
+// in the fullest recordings (1.7M with the trunks no wind moves).
 constexpr UINT MAX_TRUNK_VERTICES = 2u << 20;
 // Host::mask_uv_scales: a frame's scaled masks at most (past them, such draws stay out of that frame's scene).
 constexpr UINT MAX_UV_SCALES = 16384;
