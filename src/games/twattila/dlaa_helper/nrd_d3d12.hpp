@@ -406,6 +406,11 @@ class Nrd12 {
       list->SetPipelineState(pipelines_[dispatch.pipelineIndex].Get());
       list->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1);
     }
+    // REBLUR's last pass binds the motion as an output: back to the state the caller hands it over in.
+    if (screen_space && screen_motion_texture.state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+      const D3D12_RESOURCE_BARRIER back = Transitioned(&screen_motion_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &back);
+    }
 #if defined(CONTROL_NRD_TWICE)
     // CONTROL (tests only, hn_proof.ps1): every request calls again for its frame, as a second request in one frame
     // would (its tables and constants after these, on the same list).
