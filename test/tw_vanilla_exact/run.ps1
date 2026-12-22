@@ -15,6 +15,7 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$Games = '', [string]$Fxc = '', [string]$OutDir = '', [switch]$NoMutants, [string]$Dump = '',
       [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_vanilla_exact'
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) "tw_vanilla_exact_$Architecture"
@@ -294,9 +295,10 @@ function Compile-Shader([string]$Source, [string]$ShaderProfile, [string]$Output
   return $LASTEXITCODE -eq 0
 }
 
+$wanted = if ($Games) { Get-PartNames $Games $table.Keys } else { $table.Keys }
 $manifest = @()
 foreach ($game in $table.Keys) {
-  if ($Games -and ($Games -split ',') -notcontains $game) { continue }
+  if ($wanted -notcontains $game) { continue }
   $entry = $table[$game]
   $folder = if ([IO.Path]::IsPathRooted($entry.Dump)) { $entry.Dump } else { Join-Path $Dumps $entry.Dump }
   # Its csos by file name, in the folder or below (in-game dumps keep later ones in subfolders; the first found).
@@ -306,6 +308,10 @@ foreach ($game in $table.Keys) {
   New-Item -ItemType Directory -Force -Path $out | Out-Null
   $sources = Get-ChildItem -LiteralPath (Join-Path $repairRoot "src\games\$($entry.Folder)\shaders") -Filter '*.hlsl' |
              Where-Object { $_.Name -match $entry.Shaders -and $_.Name -match '(^|_)(0x[0-9A-F]{8})\.(\w+_\d_\d)\.hlsl$' } | Sort-Object Name
+  if (-not $sources) {
+    $nothing = "NOTHING RAN for ${game}: no shader file $($entry.Shaders) in $($entry.Folder)"
+    if ($Games) { throw $nothing } else { $nothing }
+  }
   foreach ($file in $sources) {
     $null = $file.Name -match '(^|_)(0x[0-9A-F]{8})\.(\w+_\d_\d)\.hlsl$'
     $hash = $Matches[2]

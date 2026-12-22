@@ -12,12 +12,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <string>
 #include <vector>
+
+#include "rt_nrd_pair.h"
 
 // NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 5a28bc7, its DXIL shaders in a static library;
 // build.ps1 adds it when build\downloads\nrd holds it, built by its comment there; without it, the built-in denoisers).
@@ -108,6 +111,21 @@ inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since
   settings.minBlurRadius = 5.f;
   settings.lobeAngleFraction = 0.5f;
   return settings;
+}
+
+// REBLUR's for light a resampler gave (the torches' RTXDI, ReSTIR PT's paths), the pair's alone (R-2412): RTXDI FullSample's
+// own [NV: fdbd9b3 UserInterface.h:237 (its 0.334 s), UserInterface.cpp:462-464, :1730-1743], the rest the library's. Not held
+// back after a reset: that is NRD-Sample's, NRD restarts by itself.
+inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre) {
+  const uint32_t history = std::min(static_cast<uint32_t>((0.334f * fps) + 0.5f), 40u);
+  return {
+      .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
+      .maxAccumulatedFrameNum = history,
+      .maxFastAccumulatedFrameNum = std::max(history / 6, 2u),
+      .maxStabilizedFrameNum = history,
+      .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,
+      .enableAntiFirefly = true,
+  };
 }
 
 // SIGMA's (:2215-2217, :4204-4206); its history is not held back after a reset. `toward_sun`: world space.
@@ -408,6 +426,11 @@ class Nrd12 {
       list->SetPipelineState(pipelines_[dispatch.pipelineIndex].Get());
       list->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1);
     }
+    // REBLUR's last pass binds the motion as an output: back to the state the caller hands it over in.
+    if (screen_space && screen_motion_texture.state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+      const D3D12_RESOURCE_BARRIER back = Transitioned(&screen_motion_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &back);
+    }
 #if defined(CONTROL_NRD_TWICE)
     // CONTROL (tests only, hn_proof.ps1): every request calls again for its frame, as a second request in one frame
     // would (its tables and constants after these, on the same list).
@@ -493,6 +516,55 @@ class Nrd12 {
     }
     const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
     std::memcpy(constants_data_ + offset, &resolve, sizeof(resolve));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
+    list->SetComputeRootDescriptorTable(1, Gpu(table));
+    list->SetPipelineState(finish_.Get());
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &uav_barrier);
+  }
+
+  // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR), width x height: t0 / t1 this
+  // object's two outputs (`denoised` off, or a Run that refused: its packed inputs), t2 its IN_VIEWZ, t3 `light_surface`
+  // (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce` (R16G16B16A16_FLOAT) and u1
+  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true; if
+  // not, this pass sets the heap, the root signature and `slot`'s first table, which Run sets only when it goes through. `flags`:
+  // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
+  // caller leaves PAIR_PATHS out and the torches come finished in `light`).
+  void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
+                  const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
+                  uint32_t width, uint32_t height, float strength, uint32_t flags) {
+    assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f));
+    if (!ran) {
+      slot_ = slot;
+      next_table_ = 0;
+      ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+      list->SetDescriptorHeaps(1, heaps);
+      list->SetComputeRootSignature(root_.Get());
+    }
+    const UINT table = TableStart();
+    std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST], table, 0, &barriers);
+    Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST], table, 1, &barriers);
+    Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 2, &barriers);
+    const D3D12_SHADER_RESOURCE_VIEW_DESC surface_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT,
+                                                          .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                          .Texture2D = {.MipLevels = 1}};
+    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));
+    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));
+    if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC bounce_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(bounce, nullptr, &bounce_view, Cpu(table + srv_count_));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC light_view = {.Format = light_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(light, nullptr, &light_view, Cpu(table + srv_count_ + 1));
+    const struct {  // rt_nrd_finish.hlsl Pair
+      std::array<uint32_t, 2> size;
+      float one_over_strength;
+      uint32_t flags;
+    } pair = {.size = {width, height}, .one_over_strength = (strength > 0.f) ? 1.f / strength : 0.f, .flags = flags};
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, &pair, sizeof(pair));
     list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());

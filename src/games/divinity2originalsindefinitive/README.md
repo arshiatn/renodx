@@ -1,9 +1,8 @@
 # Divinity: Original Sin 2 DE — calibrated rendering modes
 
-Rebuild the complete folder in your existing RenoDX checkout. This archive
-contains source, not a compiled addon. The shared shader-data layout changed,
-and t00/t01 now communicate through LUT metadata: rebuild and install them
-together. Do not combine these shaders with the previous addon binary.
+One add-on, `renodx-divinity2originalsindefinitive.addon64` (target
+`divinity2originalsindefinitive`). t00 and t01 talk through the LUT's metadata:
+never mix its shaders with another build's.
 
 ## Modes
 
@@ -16,11 +15,24 @@ together. Do not combine these shaders with the previous addon binary.
 | Vanilla+ (PsychoV35) | Musa's PsychoV35 (`twattila/psycho35.hlsli`) after the same game grading, Hue Clip Emulation before it | About 15 nits |
 
 Presets: **Recommended** = PsychoV35 with Bloom 0.44; **Reset** = every image
-control at its default (Vanilla); **SDR (monitors without HDR)** = Off (turn the
-game's HDR off too). The PsychoV30 / Tweaked ACES presets (Recommended
+control at its default (Vanilla); **SDR (monitors without HDR)** = the same with
+Rendering Mode Off. The PsychoV30 / Tweaked ACES presets (Recommended
 (PsychoV30), Recommended (Tweaked ACES), Closer to Native (PsychoV30)) stay until
-ATN decides. No preset writes Peak, Paper White, UI, Settings Mode or Output, and
-each tooltip says so.
+ATN decides; they start from Reset too. No preset writes Peak, Paper White, UI or
+Settings Mode, and each tooltip says so.
+
+**Output:** the game follows Windows HDR by itself (its exe asks the display for
+its colour space and sets the swap chain's): HDR10 with Windows HDR on, its own SDR
+picture with it off. The add-on leaves that alone, so the page has no Output choice.
+Before, it set HDR10 again after every resize, over the SDR picture too.
+
+**Peak:** a first start with HDR on takes the display's own peak. Where Windows names
+none (HDR off, or a display that does not say) Peak starts at 400, and Reset gives
+1000. The row goes down to 100.
+
+**Bloom:** multiplies the glow once, where it goes onto the scene. Before, each of
+the chain's five passes took it, so 0.44 left almost nothing of the widest glow:
+the same number now glows more.
 
 Page 1 starts with: the modded modes ignore the game's Brightness, Contrast and
 HDR sliders; keep the game's Gamma Correction at 1 (PPGammaCorrection is not
@@ -31,6 +43,25 @@ shadows (CascadedPCSS, every cascade / size variant and the orthographic camera'
 take the sun's angle from `LightProperties.x`; the row scales its tangent, the
 light size that sets the blocker search and the penumbra, as Divinity 1's row
 does. 1 is the game's bytes.
+
+**Fog (Experimental, Extra, default 1):** the game's distance and height fog, the
+same amount for everything that has it: the ground and objects (DeferredFog), water,
+effects, particles and see-through surfaces. All 1,721 shaders with fog read it from
+one buffer (PerFrame, b13), so the row changes the numbers there and no shader
+(`fog.hpp`): 0.5 lets the fog build up over twice the distance, 2 over half, 0 is no
+fog. At 1 the game's upload is left alone. The inventory's portrait has fog too and
+follows the row.
+
+**Vignette (Extra, default 1):** PPVignette(_HDR)'s mask (vignette00 / vignette01)
+times the row; 1 is the game's. The inventory's portrait draws it, with HDR on too.
+
+**Modded Auto Exposure (Experimental, Extra, off):** the meter's first
+downsample (PPDownSampleLog2, autoexposure00) counts each sample at most
+2^Sensitivity (default 4) times the exposed scene's steady average (1 / 4.8:
+the scene is exposed by the last frame's exposure, PPLuminanceAccum settles it
+there), its colour kept, so the sun, fires and spells darken the picture less;
+the picture itself is untouched. Off: the game's own meter (it already takes
+log2 above 2). The Total War games' rows and keys.
 
 PsychoV35 replaces everything after the game's white balance and regional
 grading (the untonemapped scene-linear point, `t00` before the former V30 call),
@@ -83,8 +114,10 @@ brightness intentionally.
 scaled native peak (1000 x Paper White / 203), each channel gets its own
 shoulder and ceiling, so bright fire's red rolls off before its green and the
 core turns orange / white as the SDR clip does. Expansions (Peak above it) keep
-the channel ratios either way: no per-channel boost. Off = the earlier
-brightest-channel shoulder, bit for bit.
+the channel ratios either way: no per-channel boost. Its shoulder starts at Paper
+White (at half of Peak where Peak is under twice Paper White): nothing at or below
+Paper White is dimmed. Off = one shoulder by the brightest channel, from the same
+place.
 
 The captured spline, luminance/per-channel blend, native colour processing,
 black normalization and output matrix are retained. The baseline curve comes
@@ -109,9 +142,8 @@ RGCAndRRTAndODT implementation in the build. A 20-step bisection in exposure
 stops targets 15 / 203 output luminance while keeping the selected ACES peak.
 The solve runs once per 1024-thread compute group and is shared by that group,
 not repeated for every LUT voxel. It assumes the linked ACES neutral response
-is monotonic and reaches the target within +/-16 exposure stops. The exact
-RenoDX dependency was not included in the supplied archive, so its integration
-and GPU cost still need checking in the user's build.
+is monotonic and reaches the target within +/-16 exposure stops. Peak counts as at
+least Paper White, as in the other modes.
 
 Both outputs receive final BT.2020 gamut/peak handling. Out-of-gamut colours are
 moved toward neutral at the same luminance, as far as the selected peak permits.
@@ -130,7 +162,7 @@ controls are shown, and switching modes retains all three sets of values.
 - Intermediate values blend the correction.
 
 When enabled, **Fire Hue: Red to Yellow** selects the target hue. Its default
-0.65 is a warm yellow-orange direction; 0 is red and 1 is yellow. The adjustment
+(0.65; Vanilla 0.75) is a warm yellow-orange direction; 0 is red and 1 is yellow. The adjustment
 preserves output luminance and keeps channels within the selected peak. It
 does not colour neutral white highlights.
 
@@ -141,9 +173,8 @@ before the ACES gray-calibration exposure. Dim colours are left alone. The
 old Red Correction Scale and native matrix sliders have been removed.
 
 Existing saved fire values are retained for PsychoV30 and Tweaked ACES. Vanilla's
-new correction starts with strength 0 and target hue 0.65. Each mode's
-Neutral/personal preset resets only its own fire controls; Default everything
-resets all three sets.
+correction starts with strength 0 and target hue 0.75. Reset puts all three sets
+back.
 
 Vanilla uses the same correction after its native tone curve, colour matrices
 and peak calibration, directly in absolute BT.2020 nits. Its highlight mask
@@ -215,21 +246,42 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   orthographic camera are left alone), the camera's motion from the depth, the
   helper on PPApplyLUT's input (the linear scene) with the result bound in its
   place. The game's SMAA weights are not drawn (its blend then copies) and
-  FXAA is copied. Frame generation's HUD-less image is CombineUI_HDR's input.
+  FXAA is copied. Every upscaler and Ray Reconstruction get the scene's light as
+  it is, NVIDIA's form before a tone mapper; DLSS Square Root (Experimental, off)
+  gives presets L and M its square root instead: steadier blacks, a little less
+  fine detail. Frame generation's HUD-less image is CombineUI_HDR's input.
+  A camera that jumps (a portrait click, a fast travel) starts the upscaler's,
+  frame generation's and the bounce's history again: no ghost of the old view.
+- **Texture LOD Bias** (Sharper by default, with an upscaler on): the materials'
+  textures one level sharper, NVIDIA's advice at DLAA (DLSS Programming Guide 3.5:
+  log2(render / display) - 1); XeSS as sharp as the game's, Intel's advice. Only
+  while the main view's depth is bound. Not run in game yet.
 - **Ray-traced sun shadows / AO** (`ray_tracing.hpp`, Experimental, off,
   restart after turning on; needs one of the upscalers): the G-buffer draws
-  (decals, the ground's surfaces and water left out by their shaders) streamed
+  (decals, the ground's surfaces and water left out by their shaders; walls that
+  open around a hidden character stay whole for the rays for now: the character
+  behind them stands in their shade, the game's shadow map has the same hole and
+  lights them there) streamed
   out into the helper's scene; the trace right after LinearizeDepth. Sun
   shadows: the traced visibility in the full-screen mask's place (every filter
   and cascade count). AO: the SAO chain not drawn, its two blurs write the
   traced visibility into the texture PPApplyAO and ClusteredLightingWithSSAO
-  read. Skip the Game's Shadow Maps (Experimental, off): under the rays' sun
+  read. With in-game Shadows or SSAO off both still work
+  (`divinityoriginalsinenhanced/game_switches.hpp`): the lighting pass gets the
+  rays' textures and a copy of its constants with the switches on for its draw,
+  the AO also on the sky's light (PPApplyAO's work where it isn't drawn); lit
+  surfaces drawn later stay without them. In-game Shadows off is read from
+  graphicSettings.lsx, so a level without sun shadows or AO of its own keeps its
+  look while the in-game setting is on; with it off the rays give it both.
+  Bend's shadows and GT-VBAO still need the in-game ones on.
+  Skip the Game's Shadow Maps (Experimental, off): under the rays' sun
   nothing is drawn into the cascades' atlas (learned at the mask's draw).
 - **Global Illumination** (rays or paths, Experimental, Strength 0 = off):
   the lit scene right after ClusteredLightingWithSSAO prepared, traced by the
   helper, resolved over frames and added to it, times each pixel's diffuse
   colour as the game's IBL takes it (base colour x (1 - metal); not the sky,
-  not unlit materials). **Path-Traced Ambient** (Experimental, not in RT/PT):
+  not unlit materials). Under Ray Reconstruction or NRD that denoiser alone cleans
+  it: one frame, each pixel its own texel. **Path-Traced Ambient** (Experimental, not in RT/PT):
   DeferredSky's distant diffuse cube becomes the paths' sky (6 axis values);
   once the paths have learned the game's light, the sky's and the light
   probes' diffuse cubes are black and the SAO chain open: the paths bring the
@@ -237,7 +289,8 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
 - **Ray Reconstruction** (DLSS, Experimental, off; with a ray tracing row on):
   the G-buffer guides written at ClusteredLightingWithSSAO's draw as
   DeferredSky lights the pixel (`rt_guides`: diffuse colour, specular colour
-  through its LUT, world normal, roughness); the paths read them too.
+  through its LUT, world normal, roughness; the sky NVIDIA's values, diffuse 0.5
+  and the rest 0); the paths read them too.
 - **Ray-traced reflections / specular occlusion** (Experimental, off): traced
   once a frame at ClusteredLightingWithSSAO's draw, after the guides, and
   blended into the IBL specular it reads (`rt_reflect_apply`, one / inverse
@@ -273,6 +326,14 @@ Without the helper (`screen_space.hpp`, Experimental, off until a game run):
   (Experimental, off; shs2_ 2026-11-17): each sample's depth at its own place
   between pixels where the four around it lie on one plane (twattila/bitmask.hlsli
   BitmaskPlaneDepth), so open ground seen at a low angle no longer shades itself.
+  On WARP over open flat ground as the game's linear depth holds it (view z / far,
+  1280 x 720, camera 12 m up, Radius 1 m; the right answer is 1): off, mean 0.975 /
+  0.979 / 0.986 / 0.992 at 13.6 / 30 / 45 / 60 degrees down, 36-41 % of pixels
+  below 0.99, the lowest 0.56; on, 0.99996 - 0.99999, under 0.2 % below 0.99 (the
+  lowest 0.73 - 0.92, single pixels). Auto Thickness changes neither on flat ground.
+  Auto Thickness (GT-VBAO's and GT-VBGI's) is on by default (ATN 2026-11-22, every
+  game); presets saved at the old default take it once. The inventory's portrait
+  keeps the noise still (no upscaler settles it there).
 - **GT-VBGI** (Global Illumination's method, Strength above 0 with the rays'
   bounce off): the Total War games' passes (`talesofarise_dlss/ue_light_bounce.hpp`;
   `bounce_gbuffer.hlsli` reads GBuffer1-3 and LinearizeDepth's depth through
@@ -280,8 +341,8 @@ Without the helper (`screen_space.hpp`, Experimental, off until a game run):
   ClusteredLightingWithSSAO, from the scene it lit, added to it times each
   pixel's diffuse colour: where the rays' bounce goes.
 - **Bend's screen-space shadows** (Shadows' method): Bend Studio's passes
-  (`talesofarise_dlss/ue_screen_space_shadows.hpp`; `ue_sss_depth` on the
-  G-buffer pass's D24S8 depth, `ue_sss_setup` on PerView and PerFrame's sun)
+  (`talesofarise_dlss/ue_screen_space_shadows.hpp`; `host_sss_depth` on the
+  G-buffer pass's D24S8 depth, `host_sss_setup` on PerView and PerFrame's sun)
   after the game's sun mask is drawn, the occlusion multiplied into it: fine
   contact shadows over the game's maps. Under the rays' sun shadows the mask
   is theirs.
@@ -306,7 +367,7 @@ range).
 ## Data runs and installing
 
 - **Trace One Frame** (Advanced, Debug), `renodx_trace_now` next to the exe or
-  `RENODX_TW_SET`'s `trace` key: `tales_frame_trace.txt` next to `EoCApp.exe`
+  `RENODX_TW_SET`'s `trace` key: `divinity2_frame_trace.txt` next to `EoCApp.exe`
   with every draw / dispatch, their formats, PPComputeLUT's cb0 (each LUT, HDR
   and the inventory's SDR) and PerView b12 at the sight pass.
 - **Time Each Pass (One Frame)** (Advanced, Debug): every pass's GPU time of the
@@ -314,7 +375,7 @@ range).
 - A removed device (GPU reset): `twattila/device_loss.hpp` lets the old chain go,
   logs the reason and closes the game when no frame comes for 90 s with its window
   in front; the
-  output stays HDR10 (no Output choice to decide).
+  output stays the game's (no Output choice to decide).
 - `RENODX_TW_SET` / `RENODX_TW_SHOT` (or `renodx_test_hooks.txt` next to the exe)
   set rows and take screenshots in scripted runs.
 - ReShade: `dxgi.dll` in `DefEd\bin` today. Norbyte's Script Extender installs

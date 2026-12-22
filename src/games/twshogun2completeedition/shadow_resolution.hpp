@@ -76,7 +76,12 @@ inline void Set(uint32_t size) {
     std::memset(&patched[internal::HEIGHT_SHIFT], 0x90, 3);
   }
   DWORD protection;
-  if (VirtualProtect(internal::code, internal::CODE_SIZE, PAGE_EXECUTE_READWRITE, &protection) == FALSE) return;
+  if (VirtualProtect(internal::code, internal::CODE_SIZE, PAGE_EXECUTE_READWRITE, &protection) == FALSE) {
+    internal::status = std::format("the game's shadow map code could not be changed (error {})", GetLastError());
+    renodx::utils::log::e("[Shogun 2] Shadow map resolution: ", internal::status);
+    internal::written = size;  // Tried once a size.
+    return;
+  }
   std::memcpy(internal::code, patched.data(), internal::CODE_SIZE);
   VirtualProtect(internal::code, internal::CODE_SIZE, protection, &protection);
   FlushInstructionCache(GetCurrentProcess(), internal::code, internal::CODE_SIZE);

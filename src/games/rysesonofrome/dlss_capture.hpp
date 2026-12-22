@@ -80,6 +80,7 @@ inline void OnEvaluate(ID3D11DeviceContext* context, ID3D11Resource* color, ID3D
     uint32_t texel_size = 0;
     switch (desc.Format) {
       case DXGI_FORMAT_R16G16B16A16_FLOAT:
+      case DXGI_FORMAT_R32G32_FLOAT:
         texel_size = 8;
         break;
       case DXGI_FORMAT_R16G16_FLOAT:

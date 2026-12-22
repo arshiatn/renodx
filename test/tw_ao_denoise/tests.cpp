@@ -54,6 +54,7 @@
 #include <string>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 #include "src/games/twattila/shared.h"
 
@@ -1816,7 +1817,7 @@ void TestFromEye(const std::string& repository) {
   ComPtr<ID3D11PixelShader> ao_motion;
   Require(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &ao_motion), "the AO's motion");
   std::string ssr_text = text_of("ssr_resolve.cs_5_0.hlsl");
-  const std::string place_line = "  const float2 history_uv = before.xy / before.w * float2(0.5f, -0.5f) + 0.5f;";
+  const std::string place_line = "  float2 history_uv = before.xy / before.w * float2(0.5f, -0.5f) + 0.5f;";
   const size_t place_at = ssr_text.find(place_line);
   if (place_at == std::string::npos) {
     std::printf("FAIL setup: the reflections' history place not found in ssr_resolve.cs\n");
@@ -2134,8 +2135,11 @@ Output main(uint id : SV_VertexID) {
       {"motion", TestMotion}, {"still", TestStillTexel}, {"moving", TestMovingCamera}, {"body", TestOneBody}, {"raw", TestRaw}, {"bias", TestBias},
       {"eye", [&] { TestFromEye(repository); }},
   };
+  std::vector<std::string> names;
+  for (const auto& [name, test] : tests) names.emplace_back(name);
+  if (!only.empty()) names = renodx_test::PartNames(only, names);
   for (const auto& [name, test] : tests) {
-    if (!only.empty() && only != name) continue;
+    if (std::ranges::find(names, name) == names.end()) continue;
     const ULONGLONG start = GetTickCount64();
     test();
     context->ClearState();

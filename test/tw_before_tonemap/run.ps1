@@ -9,6 +9,7 @@
 # Each build goes through tools\tw's build queue (lab\build_lock.py); runs wait for 7 GB free RAM (each 60 s, 30 min at most).
 param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -106,6 +107,7 @@ $mutantList = @(
   @{ Name = 'M22'; Kills = 'B18'; Old = 'uploaded(frame_history::RowsFromEye(previous.view_projection, camera.position))'; New = 'uploaded(frame_history::RowsFromEye(previous.view_projection, previous.position))' },
   @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' }
 )
+if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -127,7 +129,7 @@ try {
   if ($Mutants) {
     $mirror = Join-Path $OutDir 'mutant_src'
     foreach ($mutant in $mutantList) {
-      if ($Only.Count -and ($Only -split ',') -notcontains $mutant.Name) { continue }
+      if ($Only -and $Only -notcontains $mutant.Name) { continue }
       foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
         & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }

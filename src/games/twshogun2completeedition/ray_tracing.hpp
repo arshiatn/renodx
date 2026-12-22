@@ -13,9 +13,13 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -26,6 +30,8 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/hash.hpp"
+#include "../../utils/log.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
@@ -40,13 +46,14 @@
 // Ray tracing (Experimental): Shogun 2's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe
 // next to the addon, its own D3D12 device with DXR). The scene: every G-buffer draw (rt0-2 RGBA16F, depth written,
 // unblended; leaves alpha-tested against their diffuse alpha: rt_core's SceneCoverage), streamed out through the game's
-// own vertex shaders (those with bone inputs every frame). The camera: camera_VS_PS (view_projection c10-c13 as
+// own vertex shaders (soldiers and horses every frame: HOST.skinned_code). The camera: camera_VS_PS (view_projection c10-c13 as
 // uploaded, jittered as the scene was drawn; the position c0; the render size g_viewport_dimensions c38) from the
 // game's uploads (talesofarise_dlss/constant_mirror.hpp). At the frame's first sun light draw (sunlight00-03, the
-// addon's): rt_sun from its lighting_VS_PS (the sun from c0, its colour c1, the ambient cube c3-c8: the trace's sun, the
+// addon's; one draw a frame in all 37 frame traces, at every quality and on the campaign map): rt_sun from its lighting_VS_PS (the sun from c0, its colour c1, the ambient cube c3-c8: the trace's sun, the
 // paths' sun and sky), the G-buffer guides when the reflections or paths want them (rt_guides) and the trace (its
 // readable depth); the traced sun and ambient visibility at t40 / t41 for those draws (shaders/rt_sun.hlsli: the darker
-// of them and the game's shadow mask and AO). The traced reflections replace the screen-space march's hit in its resolve
+// of them and the game's shadow mask and AO), then written into the game's shadow mask and SSAO target for the lit decals and
+// others drawn after them (WriteIntoGame). The traced reflections replace the screen-space march's hit in its resolve
 // (ssrresolve00, twattila/rt_reflection.hlsli; the march and its blurs left out), whose lit scene is the helper's last
 // frame's colour for the next frame (KeepColor). The local lights' shadows: the point lights the frame draws
 // (pointlight00 / 01: point_light_PS b2) for the next frame's trace (rt_core picks the nearest and brightest), its lit
@@ -78,11 +85,28 @@ constexpr UINT CAMPAIGN_LIGHTING_SLOT = 3;
 // face the camera as drawn; with Sprite Soldier Shadows on they face the sun (rt_capture_imposter). The far trees
 // (rigidtreebillboard, FAAE535B: 98; its pixel shader reads its mask by a UV it works out, so the scene left them out)
 // only with Far Tree Shadows on, facing the sun (rt_capture_tree_billboard: its mask the diffuse map's alpha at t1, the
-// UV at TEXCOORD1). rigidtreebillboard_3k (4B0E8CE6) drew in none of the traces.
+// UV at TEXCOORD1), as the other card set (rigidtreebillboard_3k, 4B0E8CE6: rt_capture_tree_billboard_3k), which drew in none of
+// the traces. Ropes (rope, AAEF741B: vertices the CPU moves).
 constexpr uint32_t CLOTH_VERTEX_SHADER = 0xBDFF60D4;
 constexpr uint32_t GRASS_VERTEX_SHADER = 0xB7A0270E;
 constexpr uint32_t IMPOSTER_VERTEX_SHADER = 0x03FB2979;
 constexpr uint32_t TREE_BILLBOARD_VERTEX_SHADER = 0xFAAE535B;
+constexpr uint32_t TREE_BILLBOARD_3K_VERTEX_SHADER = 0x4B0E8CE6;
+constexpr uint32_t ROPE_VERTEX_SHADER = 0xAAEF741B;
+constexpr uint32_t LEAF_VERTEX_SHADER = 0xF04F45BE;
+constexpr uint32_t CAMPAIGN_TREE_VERTEX_SHADER = 0xBBB96766;
+// The campaign map's waving flags (rigidtextureblendwind): one vertex shader for the G-buffer and the shadow maps (SceneDraw tells the
+// two apart), 36 shadow draws and 52K corners in the campaign trace.
+constexpr uint32_t BANNER_VERTEX_SHADER = 0x40E181C2;
+// The leaves' own alpha cut-off (rigidleaf_v3 ps30_gbuffer / ps30_shadow 09117812, A97EF2E0: 50 / 255), the scene's for leaves and
+// the campaign's trees (7E28C38F: 64 / 255) [NV: RTXPT's material alphaCutoff; OURS: one value for the two, the bridge carries one a
+// game]. The others (cloth, soldiers, sprites, cards: 96 to 128 / 255) keep the helper's 0.5, and so does grass: it is dithered
+// (8A716BD4, 4DAAA691: alpha x dither >= 0.25), half of it shown at alpha 0.5.
+constexpr float LEAF_CUTOFF = 50.f / 255.f;
+// G-buffer pixel shaders whose own discard is no opacity mask: ropes (rope B1EA6CC7: worked-out coordinates; the game's own shadow
+// pass draws them whole, 02314798), models in the campaign's shroud (rigidstandard DA00B8BA: discarded where the shroud covers them)
+// and variantrigid's without a clip (71813898: its symbol map). Whole in the scene.
+constexpr std::array<uint32_t, 3> SOLID_PIXEL_SHADERS = {0xB1EA6CC7, 0xDA00B8BA, 0x71813898};
 // Rarer Objects in the Rays (Experimental, Attila's RayTracedUntracedCasters; the HDR addon's, live): what the game tessellates
 // with its Tessellation on (3-control-point patches, drawn in none of the data run's traces, else left out: rt_core's topology
 // 35), its patches as the triangles they are (SceneShader::patch_triangles), without the domain shaders' displacement (rigid
@@ -91,10 +115,11 @@ constexpr uint32_t TREE_BILLBOARD_VERTEX_SHADER = 0xFAAE535B;
 constexpr uint32_t DISPLACEMENT_VERTEX_SHADER = 0x5074655A;
 constexpr uint32_t TERRAIN_PATCHES_VERTEX_SHADER = 0xC24D8705;
 inline std::atomic_bool untraced_casters = false;
-// Rays Replace Shadow Maps (Experimental, Attila's key RayTracedReplaceShadowMaps; live): the sun light draws take this
+// Rays Replace Shadow Maps (on by default: ATN 12-18; Attila's key RayTracedReplaceShadowMaps; live): the sun light draws take this
 // frame's traced sun visibility alone (t51, shaders/rt_sun.hlsli RtSunVisibility) in place of the darker of it and the
-// game's mask (t11 / t13: its cascades and screen-space shadows, sss00-02): one sun-shadow method.
-inline std::atomic_bool sun_replaces_maps = false;
+// game's mask (t11 / t13: its cascades and screen-space shadows, sss00-02): one sun-shadow method; on
+// the campaign map the darker of the two all the same (SunAlone).
+inline std::atomic_bool sun_replaces_maps = true;
 // Shadow Casters Out of View (Experimental): the shadow pass's rigid casters (rigidterrainblend vs30_shadow, AC25DAB8; 488 draws in
 // the 2026-11-14 battle trace, all instanced: 38M, 53M and 326M indices x instances in cascades 1-3, far too many to stream out) as
 // listed scene shaders besides SceneDraw's (twattila/rt_core.hpp, as Warhammer III's): placed by their instances' rows, those whose
@@ -116,8 +141,12 @@ inline std::atomic_bool sun_replaces_maps = false;
 // inputs and rows, placed as it), wind-swayed rigid meshes (rigidvertexwind EDCD8445) and soldiers drawn without the animation
 // map (variantweighted 1E0425DE: bones from its matrix stack at b1) world alone, and grass with the in-game grass shadows on
 // (rigidgrass F6CBD06E: its shrink and sway from the pass's camera) masked as its pixel shader's test, and the other far tree
-// cards (rigidtreebillboard_3k 63E273F4: g_num_billboard_faces views in its atlas) as 30C453EE's.
-inline const std::array<twattila::rt_scene::SceneShader, 17> SCENE_SHADERS = {{
+// cards (rigidtreebillboard_3k 63E273F4: g_num_billboard_faces views in its atlas) as 30C453EE's. The campaign map's trees (BBB96766:
+// 573 shadow draws in the one trace that has them) placed as AC25DAB8's, masked as their shadow pixel shader C50046F7's first test; its
+// shroud and its fade with the distance left out, as in view. Their G-buffer draws have the same vertex shader and stay SceneDraw's: only
+// the shadow pass's pixel shader is listed here.
+constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_SHADOW_MASKS = {{{.pixel_shader = 0xC50046F7, .slot = 0}}};
+inline const std::array<twattila::rt_scene::SceneShader, 18> SCENE_SHADERS = {{
     {.hash = 0xAC25DAB8, .capture_shader = __rt_capture_cascade_rigid, .rows_shader = __rt_rows_cascade_rigid, .cascade_keep = __rt_outside_view},
     {.hash = 0x7B067623, .capture_shader = __rt_capture_cascade_rigid, .rows_shader = __rt_rows_cascade_rigid, .cascade_keep = __rt_outside_view},
     {.hash = 0xB0E006EE, .capture_shader = __rt_capture_cascade_variant, .rows_shader = __rt_rows_cascade_variant, .moving = true,
@@ -126,7 +155,7 @@ inline const std::array<twattila::rt_scene::SceneShader, 17> SCENE_SHADERS = {{
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0xE3DA20D4, .capture_shader = __rt_capture_cascade_imposter, .dynamic = true, .foliage = true, .sun_facing = true,
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
-    {.hash = 0x5851CA62, .capture_shader = __rt_capture_cascade_tree_leaves, .dynamic = true, .foliage = true, .mask_slot = 1,
+    {.hash = 0x5851CA62, .capture_shader = __rt_capture_cascade_tree_leaves, .dynamic = true, .foliage = true, .alpha_cutoff = LEAF_CUTOFF, .mask_slot = 1,
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0x6F20485E, .capture_shader = __rt_capture_cascade_tree, .dynamic = true, .cascade_keep = __rt_outside_view_leaf,
      .cascade_world = true},
@@ -149,6 +178,8 @@ inline const std::array<twattila::rt_scene::SceneShader, 17> SCENE_SHADERS = {{
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0x63E273F4, .capture_shader = __rt_capture_cascade_far_tree_3k, .dynamic = true, .foliage = true, .sun_facing = true,
      .far_tree = true, .mask_slot = 1, .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+    {.hash = CAMPAIGN_TREE_VERTEX_SHADER, .capture_shader = __rt_capture_cascade_campaign_tree, .rows_shader = __rt_rows_cascade_campaign_tree,
+     .foliage = true, .still = true, .alpha_cutoff = LEAF_CUTOFF, .pixel_masks = CAMPAIGN_TREE_SHADOW_MASKS, .cascade_keep = __rt_outside_view},
 }};
 // Smoke Shadows (Experimental): the particles' vertex shader (particle.hlsl particle_vertex_30, BEA3F2D4: a quad an instance)
 // through rt_particle_quads (one record an instance), the lit draws those with volumetric_particle_alpha 3D0BC5F1 (texture
@@ -166,6 +197,24 @@ constexpr uint32_t FOG_LIGHT_SHADER = 0x4355E897;
 constexpr std::array<uint32_t, 2> WATER_PLANE_SHADERS = {0x9B9EC116, 0x892D56F9};
 
 namespace internal {
+
+// A new pixel shader of SOLID_PIXEL_SHADERS: whole in the scene, whatever its discard looks like (rt_core's OnInitPipeline, registered
+// before this, classified it).
+inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
+                           const reshade::api::pipeline_subobject* subobjects, reshade::api::pipeline pipeline) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  for (const auto& subobject : std::span(subobjects, subobject_count)) {
+    if (subobject.type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
+    const auto* desc = static_cast<const reshade::api::shader_desc*>(subobject.data);
+    if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
+    if (std::ranges::find(SOLID_PIXEL_SHADERS, renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size))
+        == SOLID_PIXEL_SHADERS.end()) {
+      continue;
+    }
+    const std::unique_lock lock(twattila::rt_scene::internal::pixel_coverage_mutex);
+    twattila::rt_scene::internal::pixel_coverage[pipeline.handle] = {};
+  }
+}
 
 // camera_VS_PS through g_render_target_dimensions (c40): view_projection c10-c13, g_viewport_dimensions c38.
 constexpr uint32_t CAMERA_ROWS = 41;
@@ -239,9 +288,17 @@ struct State {
   // t41, and 29 drawn after them, decals, terrain tiles, rivers, which read the game's target): its collect's target
   // (ssao01's u0), cleared open where the game's line sweep and collect were left out (OnGameAmbientCollect), then the
   // rays' AO copied in after the frame's first sun light draw (rt_ambient_into_game).
-  ComPtr<ID3D11ComputeShader> ambient_into_game;
+  ComPtr<ID3D11ComputeShader> into_game;
   ComPtr<ID3D11UnorderedAccessView> game_ambient;
   uint64_t game_ambient_frame = UINT64_MAX;  // the frame its collect was left out in, until the copy
+  // The traced sun for the game's other readers of its shadow mask, all drawn after the sun light draw (19 lit decals: roads, tracks,
+  // blood; BC3CB71D, the reflections' copy): written into the mask too, once a frame. Its texture (gbuffer_slot + 4 of the sun light
+  // draw) with a view to write it, and a copy the darker of the two is taken from (R8_UNORM: no typed UAV load in D3D11).
+  ComPtr<ID3D11Texture2D> sun_mask;
+  ComPtr<ID3D11UnorderedAccessView> sun_mask_uav;
+  ComPtr<ID3D11Texture2D> sun_mask_copy;
+  ComPtr<ID3D11ShaderResourceView> sun_mask_copy_view;
+  uint64_t sun_mask_frame = UINT64_MAX;  // the frame it was written in
   bool failed = false;
   bool campaign = false;  // the last sun draw the campaign map's (no Path-Traced AO there: its overlay takes the ambient)
   // Path-Traced AO: the sun draws' lighting_VS_PS copied without the game's ambient (the cube and the harmonics' flag
@@ -257,6 +314,10 @@ struct State {
   // left from it (its mask valid).
   std::array<float, 4> sea_plane = {};
   uint64_t sea_frame = UINT64_MAX;
+  // Where the game filled the sea's buffer before its uploads were watched: a copy on the way from the GPU, the plane of the
+  // last one that came.
+  ComPtr<ID3D11Buffer> sea_copy;
+  std::optional<std::array<float, 4>> sea_copied;
   uint64_t water_frame = UINT64_MAX;
   Water water;
   // The battle water planes' draws of `water_draws_frame` (the first `water_draw_count`; their buffers kept for reuse).
@@ -284,7 +345,9 @@ inline bool Camera(ID3D11Buffer* buffer, twattila::rt_scene::Camera* camera) {
 }
 
 // A G-buffer draw (rt0-2 RGBA16F and the depth, depth written, unblended) of the main view (its depth the sun draws'
-// size): the bridge prepared at that size, the pixel shader's alpha test, its vertex shader skinned or not.
+// size): the bridge prepared at that size, the pixel shader's alpha test, its vertex shader skinned or not. The campaign's flags
+// in its shadow maps (their depth alone, not the main view's): out of view through their capture version, as SCENE_SHADERS' (which tell
+// a shadow draw by its pixel shader at most, and the flags' is the same in both).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   std::array<ID3D11RenderTargetView*, 3> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -296,7 +359,28 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     gbuffer = gbuffer && target != nullptr && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
     if (target != nullptr) target->Release();
   }
-  if (!gbuffer) return false;
+  if (!gbuffer) {
+    if (shader->hash != BANNER_VERTEX_SHADER || !depth_view || targets[0] != nullptr || !twattila::dlaa_bridge::bridge.ray_tracing
+        || !twattila::rt_scene::internal::world_captures) {
+      return false;
+    }
+    ComPtr<ID3D11Resource> shadow_resource;
+    depth_view->GetResource(shadow_resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> shadow_texture;
+    if (FAILED(shadow_resource.As(&shadow_texture))) return false;
+    D3D11_TEXTURE2D_DESC shadow_desc = {};
+    shadow_texture->GetDesc(&shadow_desc);
+    {
+      const std::unique_lock lock(state.mutex);
+      if (state.depth_size == std::array<UINT, 2>{shadow_desc.Width, shadow_desc.Height}) return false;
+    }
+    shader->capture_shader = __rt_capture_cascade_banner;
+    shader->dynamic = true;
+    shader->foliage = true;
+    shader->cascade_keep = __rt_outside_view_leaf;
+    shader->cascade_world = true;
+    return true;
+  }
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT stencil_reference = 0;
   native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
@@ -323,7 +407,8 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (state.depth_size != std::array<UINT, 2>{depth_texture_desc.Width, depth_texture_desc.Height}) return false;
     sprite_shadows = state.settings.sprite_shadows;
   }
-  const bool far_tree = shader->hash == TREE_BILLBOARD_VERTEX_SHADER;
+  const bool far_tree_3k = shader->hash == TREE_BILLBOARD_3K_VERTEX_SHADER;
+  const bool far_tree = far_tree_3k || shader->hash == TREE_BILLBOARD_VERTEX_SHADER;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (!upscaling::PrepareBridge(device.Get(), depth_texture_desc.Width, depth_texture_desc.Height)
@@ -332,9 +417,13 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   }
   shader->thin = shader->hash == CLOTH_VERTEX_SHADER;
   shader->grass = shader->hash == GRASS_VERTEX_SHADER;
+  // HOST.leaf_cutoff only where the game's own is near it.
+  if (shader->hash != LEAF_VERTEX_SHADER && shader->hash != CAMPAIGN_TREE_VERTEX_SHADER) {
+    shader->alpha_cutoff = 0.f;
+  }
   // Sun-facing cards (rt_core skips the far trees with Far Tree Shadows off): drawn from rebuilt buffers, captured every frame.
   if (far_tree) {
-    shader->capture_shader = __rt_capture_tree_billboard;
+    shader->capture_shader = far_tree_3k ? __rt_capture_tree_billboard_3k : __rt_capture_tree_billboard;
     shader->far_tree = true;
     shader->foliage = true;
     shader->uv_semantic = "TEXCOORD";
@@ -344,7 +433,9 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->capture_shader = __rt_capture_imposter;
   }
   shader->sun_facing = !shader->capture_shader.empty();
-  shader->dynamic = shader->sun_facing || twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  // The campaign's flags wave (their time and wind are the vertex shader's), out of view too: at most 0.2 M corners a frame in the traces.
+  shader->dynamic = shader->sun_facing || shader->hash == ROPE_VERTEX_SHADER || shader->hash == BANNER_VERTEX_SHADER
+                    || twattila::rt_scene::SkinnedVertexShader(shader->hash);
   if (untraced_casters.load(std::memory_order_relaxed)) {
     if (shader->hash == DISPLACEMENT_VERTEX_SHADER) {
       shader->capture_shader = __rt_capture_displacement;
@@ -378,12 +469,18 @@ inline bool PrepareObjects(ID3D11DeviceContext* native) {
   state.guides.Reset();
   state.sun.Reset();
   state.sun_offsets.Reset();
-  state.ambient_into_game.Reset();
+  state.into_game.Reset();
   state.game_ambient.Reset();
   state.game_ambient_frame = UINT64_MAX;
+  state.sun_mask.Reset();
+  state.sun_mask_uav.Reset();
+  state.sun_mask_copy.Reset();
+  state.sun_mask_copy_view.Reset();
   state.no_ambient.Reset();
   state.ambient_lighting.Reset();
   state.ambient_lighting_bytes = 0;
+  state.sea_copy.Reset();
+  state.sea_copied.reset();
   state.water = {};
   state.water_draws.clear();
   state.water_draw_count = 0;
@@ -395,8 +492,9 @@ inline bool PrepareObjects(ID3D11DeviceContext* native) {
                  || FAILED(device->CreateComputeShader(__rt_guides.data(), __rt_guides.size(), nullptr, state.guides.GetAddressOf()))
                  || FAILED(device->CreateComputeShader(__rt_sun.data(), __rt_sun.size(), nullptr, state.sun.GetAddressOf()))
                  || FAILED(device->CreateComputeShader(__rt_ambient_into_game.data(), __rt_ambient_into_game.size(), nullptr,
-                                                       state.ambient_into_game.GetAddressOf()))
+                                                       state.into_game.GetAddressOf()))
                  || FAILED(device->CreateBuffer(&offsets_desc, &offsets_data, state.sun_offsets.GetAddressOf()));
+  if (state.failed) renodx::utils::log::e("[Shogun 2] Ray tracing is off: its shaders could not be created.");
   return !state.failed;
 }
 
@@ -431,8 +529,8 @@ inline void WriteSun(ID3D11DeviceContext* native, const twattila::light_bounce::
 }
 
 // The G-buffer guides for the reflections and paths from a sun draw's G-buffer (its first three slots: normal, colour,
-// constants), once a frame, in the addon's own context state.
-inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot) {
+// constants), `depth` and `camera` (camera_VS_PS), once a frame, in the addon's own context state.
+inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, ID3D11ShaderResourceView* depth, ID3D11Buffer* camera) {
   auto& bridge = twattila::dlaa_bridge::bridge;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
   for (UINT index = 0; index < gbuffer.size(); ++index) native->PSGetShaderResources(gbuffer_slot + index, 1, gbuffer[index].GetAddressOf());
@@ -446,11 +544,12 @@ inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot) {
     state.guides_frame = state.frame;
   }
   const talesofarise::dlss::ContextStateScope scope(native1.Get(), state.private_state.Get());
-  ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()};
+  const std::array<ID3D11ShaderResourceView*, 4> views = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), depth};
   ID3D11UnorderedAccessView* written[] = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(),
                                           bridge.roughness.uav.Get()};
   native->CSSetShader(state.guides.Get(), nullptr, 0);
-  native->CSSetShaderResources(0, 3, views);
+  native->CSSetConstantBuffers(0, 1, &camera);
+  native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   native->CSSetUnorderedAccessViews(0, 4, written, nullptr);
   native->Dispatch((bridge.width + 7) / 8, (bridge.height + 7) / 8, 1);
 }
@@ -462,8 +561,32 @@ inline bool PathAmbientNow() {
   return twattila::rt_scene::internal::PathsReplaceAmbientNow();
 }
 
-// After the frame's first sun light draw: its traced AO (`ambient`, t41) into the game's SSAO target the collect left
-// (rt_ambient_into_game over the render pixels), in the addon's own context state, for the readers after it.
+// The rays' AO for this frame's draws (rt_core TracedAmbient: this frame's trace's, or the last's where this frame's failed);
+// null: neither, or the row off.
+inline ID3D11ShaderResourceView* AmbientNow() {
+  const std::shared_lock lock(twattila::rt_scene::internal::runtime.mutex);
+  return twattila::rt_scene::internal::TracedAmbient();
+}
+
+// A traced visibility into one of the game's textures (rt_ambient_into_game over the render pixels), in the addon's own context state;
+// `game`: a copy of that texture, the darker of the two then (null: the traced value alone).
+inline void WriteIntoGame(ID3D11DeviceContext* native, ID3D11DeviceContext1* native1, ID3D11ShaderResourceView* traced,
+                          ID3D11ShaderResourceView* game, ID3D11UnorderedAccessView* target, const std::array<UINT, 2>& render) {
+  const talesofarise::dlss::ContextStateScope scope(native1, state.private_state.Get());
+  const std::array<ID3D11ShaderResourceView*, 2> views = {traced, game};
+  native->CSSetShader(state.into_game.Get(), nullptr, 0);
+  native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  native->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
+  native->Dispatch((render[0] + 7) / 8, (render[1] + 7) / 8, 1);
+  // The game's textures are not kept bound in the addon's state (its next pass, or the copy's next CopyResource, may use them).
+  constexpr std::array<ID3D11ShaderResourceView*, 2> NO_VIEWS = {};
+  ID3D11UnorderedAccessView* no_target = nullptr;
+  native->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+  native->CSSetUnorderedAccessViews(0, 1, &no_target, nullptr);
+}
+
+// After the frame's first sun light draw: its traced AO (`ambient`, t41) into the game's SSAO target the collect left, for the
+// readers after it.
 inline void CopyAmbient(ID3D11DeviceContext* native, ID3D11ShaderResourceView* ambient) {
   ComPtr<ID3D11DeviceContext1> native1;
   if (ambient == nullptr || FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return;
@@ -477,11 +600,64 @@ inline void CopyAmbient(ID3D11DeviceContext* native, ID3D11ShaderResourceView* a
     render = state.render_size;
   }
   if (render[0] == 0 || render[1] == 0) return;
-  const talesofarise::dlss::ContextStateScope scope(native1.Get(), state.private_state.Get());
-  native->CSSetShader(state.ambient_into_game.Get(), nullptr, 0);
-  native->CSSetShaderResources(0, 1, &ambient);
-  native->CSSetUnorderedAccessViews(0, 1, target.GetAddressOf(), nullptr);
-  native->Dispatch((render[0] + 7) / 8, (render[1] + 7) / 8, 1);
+  WriteIntoGame(native, native1.Get(), ambient, nullptr, target.Get(), render);
+}
+
+// After the frame's first sun light draw: its traced sun (`sun`) into the game's shadow mask, which that draw read at `slot` (still
+// bound), for its other readers: one sun shadow for the ground and what lies on it. `alone`: in place of the mask (SunAlone),
+// else the darker of the two, as that draw took them.
+inline void CopySun(ID3D11DeviceContext* native, UINT slot, ID3D11ShaderResourceView* sun, bool alone) {
+  ComPtr<ID3D11ShaderResourceView> mask_view;
+  native->PSGetShaderResources(slot, 1, mask_view.GetAddressOf());
+  ComPtr<ID3D11DeviceContext1> native1;
+  if (!mask_view || FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return;
+  ComPtr<ID3D11Resource> resource;
+  mask_view->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> mask;
+  if (FAILED(resource.As(&mask))) return;
+  D3D11_TEXTURE2D_DESC desc = {};
+  mask->GetDesc(&desc);
+  D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
+  mask_view->GetDesc(&view_desc);
+  ComPtr<ID3D11UnorderedAccessView> target;
+  ComPtr<ID3D11Texture2D> copy;
+  ComPtr<ID3D11ShaderResourceView> copy_view;
+  std::array<UINT, 2> render = {};
+  {
+    const std::unique_lock lock(state.mutex);
+    if (state.sun_mask_frame == state.frame || (desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) == 0 || !PrepareObjects(native)) return;
+    if (state.sun_mask != mask) {
+      state.sun_mask = mask;
+      state.sun_mask_uav.Reset();
+      state.sun_mask_copy.Reset();
+      state.sun_mask_copy_view.Reset();
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC target_desc = {.Format = view_desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
+      state.device->CreateUnorderedAccessView(mask.Get(), &target_desc, state.sun_mask_uav.GetAddressOf());
+    }
+    if (!state.sun_mask_uav) return;
+    if (!alone && !state.sun_mask_copy_view) {
+      desc.Usage = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      desc.CPUAccessFlags = 0;
+      desc.MiscFlags = 0;
+      if (FAILED(state.device->CreateTexture2D(&desc, nullptr, state.sun_mask_copy.ReleaseAndGetAddressOf()))
+          || FAILED(state.device->CreateShaderResourceView(state.sun_mask_copy.Get(), &view_desc, state.sun_mask_copy_view.GetAddressOf()))) {
+        return;
+      }
+    }
+    state.sun_mask_frame = state.frame;
+    target = state.sun_mask_uav;
+    if (!alone) {
+      copy = state.sun_mask_copy;
+      copy_view = state.sun_mask_copy_view;
+    }
+    render = state.render_size;
+  }
+  if (render[0] == 0 || render[1] == 0) return;
+  if (copy) {
+    native->CopyResource(copy.Get(), mask.Get());
+  }
+  WriteIntoGame(native, native1.Get(), sun, copy_view.Get(), target.Get(), render);
 }
 
 // The draw's lighting_VS_PS replaced by its copy without the game's ambient (the cube c3-c8 and the harmonics' flag c10.w
@@ -526,6 +702,12 @@ inline bool LightingWithoutAmbient(ID3D11DeviceContext* native, UINT slot) {
   return true;
 }
 
+// Rays Replace Shadow Maps for this sun light draw. Not on the campaign map: its ground isn't in the rays (C151CB0A), and the game's mask
+// holds that ground's screen-space shadows.
+inline bool SunAlone(const twattila::light_bounce::SunDraw& draw) {
+  return draw.lighting_slot != CAMPAIGN_LIGHTING_SLOT && sun_replaces_maps.load(std::memory_order_relaxed);
+}
+
 // The frame's first sun light draw: the sun, the guides and the trace; every one: the traced visibilities bound and, with
 // Path-Traced AO, the lighting without the game's ambient (the paths bring the sky's light instead; put back after).
 constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -555,13 +737,15 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
   }
   WriteSun(native, draw);
   // Coloured Shadows: the helper colours the sun's filter by the albedo guide where the screen shows the cloth.
-  if (settings.reflections || settings.path_tracing || settings.coloured_shadows || upscaling::Reconstructing()) WriteGuides(native, draw.gbuffer_slot);
+  if (settings.reflections || settings.path_tracing || settings.coloured_shadows || upscaling::Reconstructing()) {
+    WriteGuides(native, draw.gbuffer_slot, depth.Get(), camera_buffer.Get());
+  }
   if (twattila::rt_scene::Camera camera; Camera(camera_buffer.Get(), &camera)) twattila::rt_scene::Trace(native, depth.Get(), camera);
-  const auto [sun, ambient] = twattila::rt_scene::Visibilities();
-  // t40 the darker with the game's mask, t51 in place of it (Rays Replace Shadow Maps); t41 the AO in place of the game's.
-  const bool sun_alone = sun_replaces_maps.load(std::memory_order_relaxed);
+  auto* const sun = twattila::rt_scene::Visibilities()[0];
+  // t51 in place of the game's mask, t40 the darker with it (SunAlone false); t41 the AO in place of the game's.
+  const bool sun_alone = SunAlone(draw);
   ID3D11ShaderResourceView* traced_sun = settings.sun_shadows ? sun : nullptr;
-  const std::array<ID3D11ShaderResourceView*, 2> visibilities = {sun_alone ? nullptr : traced_sun, settings.ambient_occlusion ? ambient : nullptr};
+  const std::array<ID3D11ShaderResourceView*, 2> visibilities = {sun_alone ? nullptr : traced_sun, AmbientNow()};
   const bool no_ambient = draw.lighting_slot != CAMPAIGN_LIGHTING_SLOT && PathAmbientNow() && LightingWithoutAmbient(native, draw.lighting_slot);
   if (traced_sun == nullptr && visibilities[1] == nullptr && !no_ambient) return {};
   native->PSSetShaderResources(VISIBILITY_SLOT, static_cast<UINT>(visibilities.size()), visibilities.data());
@@ -577,8 +761,18 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
     constexpr std::array<ID3D11ShaderResourceView*, 2> NONE = {};
     native->PSSetShaderResources(VISIBILITY_SLOT, static_cast<UINT>(NONE.size()), NONE.data());
     native->PSSetShaderResources(TINT_SLOT, static_cast<UINT>(NONE.size()), NONE.data());
-    // The game's SSAO readers after this draw take the rays' AO too (the collect left out this frame; once a frame).
-    CopyAmbient(native, twattila::rt_scene::Visibilities()[1]);
+    // The draws after this one take the rays' AO and sun too: the readers of the game's SSAO (its collect left out this frame) and
+    // of its shadow mask (its passes all before this draw). Once a frame.
+    CopyAmbient(native, AmbientNow());
+    bool sun_shadows = false;
+    {
+      const std::unique_lock lock(state.mutex);
+      sun_shadows = state.settings.sun_shadows;
+    }
+    if (auto* const sun = twattila::rt_scene::Visibilities()[0]; sun_shadows && sun != nullptr) {
+      const auto& draw = command.template GetCallbackData<twattila::light_bounce::SunDraw>();
+      CopySun(native, draw.gbuffer_slot + 4, sun, SunAlone(draw));
+    }
     const std::unique_lock lock(state.mutex);
     if (state.game_lighting) native->PSSetConstantBuffers(state.game_lighting_slot, 1, state.game_lighting.GetAddressOf());
     state.game_lighting.Reset();
@@ -644,6 +838,13 @@ inline const twattila::rt_scene::Host HOST = {
           return true;
         },
     .scene_draw = internal::SceneDraw,
+    .leaf_cutoff = LEAF_CUTOFF,
+    // Soldiers and horses: their vertices named bones by no input semantic (every frame's instances and bones come as POSITION /
+    // TEXCOORD rows with the animation map, or a matrix stack), so by the names of those two in the shader's own description.
+    .skinned_code = [](std::span<const uint8_t> code) {
+      const std::string_view bytes(reinterpret_cast<const char*>(code.data()), code.size());
+      return bytes.find("t_animation_map") != std::string_view::npos || bytes.find("animation_matrix_stack") != std::string_view::npos;
+    },
     // The water's guides are rt_water_plane's (WaterSurface), written with its depth.
     .rewrite_guides = [](ID3D11DeviceContext*) {},
     .cascade_last_view = true,
@@ -842,18 +1043,12 @@ inline void WaterSurface(reshade::api::command_list* cmd_list) {
   state.water_frame = traced ? state.frame : UINT64_MAX;
 }
 
-// The rays' AO stands in for the game's SSAO this frame: Ray-Traced AO on and the rays traced last frame (this frame's
-// trace comes at the first sun light draw, after the game's SSAO passes). The game's line sweep (ssao00) and collect
+// The rays stand in for the game's SSAO this frame, the answer every game shares (rt_core AmbientReplacedNow, as it was last
+// published): the rays' AO, or Path-Traced AO taking the game's ambient out. The game's line sweep (ssao00) and collect
 // (ssao01, OnGameAmbientCollect) are left out then: every reader takes the rays' AO (the sun light draws at t41, the
-// others from the game's target, CopyAmbient).
+// others from the game's target, CopyAmbient), under Path-Traced AO none.
 inline bool GameAmbientReplaced() {
-  {
-    const std::unique_lock lock(internal::state.mutex);
-    if (!internal::state.settings.ambient_occlusion) return false;
-  }
-  auto& runtime = twattila::rt_scene::internal::runtime;
-  const std::unique_lock lock(runtime.mutex);
-  return runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame;
+  return twattila::rt_scene::internal::ambient_replaced.load(std::memory_order_acquire);
 }
 
 // The game's SSAO collect (ssao01, 98BB1159) while GameAmbientReplaced: its target cleared open (1: no occlusion where
@@ -879,12 +1074,7 @@ inline void BindResolveAmbient(reshade::api::command_list* cmd_list, bool bind) 
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return;
-  bool ambient_occlusion = false;
-  if (bind) {
-    const std::unique_lock lock(internal::state.mutex);
-    ambient_occlusion = internal::state.settings.ambient_occlusion;
-  }
-  ID3D11ShaderResourceView* ambient = ambient_occlusion ? twattila::rt_scene::Visibilities()[1] : nullptr;
+  ID3D11ShaderResourceView* ambient = (bind ? internal::AmbientNow() : nullptr);
   native->CSSetShaderResources(internal::VISIBILITY_SLOT + 1, 1, &ambient);
 }
 
@@ -916,11 +1106,48 @@ inline void OnSeaDraw(reshade::api::command_list* cmd_list, bool bind) {
   ComPtr<ID3D11Buffer> ocean;
   if (bind) native->VSGetConstantBuffers(1, 1, ocean.GetAddressOf());
   std::array<float, 4> plane = {};
-  if (ocean && talesofarise::dlss::constants::Read(ocean.Get(), 16, std::as_writable_bytes(std::span(plane)))) {
+  bool read = false;
+  if (ocean) {
+    talesofarise::dlss::constants::Watch(ocean.Get(), 32);
+    read = talesofarise::dlss::constants::Read(ocean.Get(), 16, std::as_writable_bytes(std::span(plane)));
+  }
+  // The buffer holds only values that never change: filled once before Watch, no upload ever comes. Then the GPU's copy of it,
+  // read when it is there (no wait) and asked for again; the last plane until then.
+  if (ocean && !read && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    D3D11_BUFFER_DESC desc = {};
+    ocean->GetDesc(&desc);
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    auto& state = internal::state;
+    const std::unique_lock lock(state.mutex);
+    if (state.device == device && state.settings.reflections && state.settings.water_reflections) {
+      D3D11_BUFFER_DESC kept_desc = {};
+      if (state.sea_copy) state.sea_copy->GetDesc(&kept_desc);
+      if (kept_desc.ByteWidth != desc.ByteWidth) {
+        const D3D11_BUFFER_DESC copy_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+        state.sea_copied.reset();
+        if (SUCCEEDED(device->CreateBuffer(&copy_desc, nullptr, state.sea_copy.ReleaseAndGetAddressOf()))) {
+          native->CopyResource(state.sea_copy.Get(), ocean.Get());
+        }
+      } else if (D3D11_MAPPED_SUBRESOURCE mapped = {};
+                 SUCCEEDED(native->Map(state.sea_copy.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+        std::memcpy(state.sea_copied.emplace().data(), static_cast<const std::byte*>(mapped.pData) + 16, sizeof(plane));
+        native->Unmap(state.sea_copy.Get(), 0);
+        native->CopyResource(state.sea_copy.Get(), ocean.Get());
+      }
+      read = state.sea_copied.has_value();
+      if (read) plane = *state.sea_copied;
+    }
+  }
+  if (read) {
     const float length = std::sqrt((plane[0] * plane[0]) + (plane[1] * plane[1]) + (plane[2] * plane[2]));
     const float up = (plane[1] < 0.f) ? -length : length;
     if (length > 0.f && std::abs(plane[1]) > 0.90003914f * length) {
       const std::unique_lock lock(internal::state.mutex);
+      if (internal::state.sea_frame == UINT64_MAX) {
+        renodx::utils::log::i("[Shogun 2] Ray-traced water reflections: the sea's plane found (",
+                              (internal::state.sea_copied ? "the GPU's copy" : "the game's upload"), ").");
+      }
       internal::state.sea_plane = {plane[0] / up, plane[1] / up, plane[2] / up, plane[3] / up};
       internal::state.sea_frame = internal::state.frame;
     }
@@ -1024,6 +1251,7 @@ inline void Install(bool casters_out_of_view, bool smoke_shadows) {
   twattila::rt_scene::InstallScene(casters_out_of_view ? std::span<const twattila::rt_scene::SceneShader>(SCENE_SHADERS)
                                                        : std::span<const twattila::rt_scene::SceneShader>(),
                                    HOST);
+  reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   // The paths' sun light with Path-Traced AO (rt_core's RT_PATH_SUN_LIGHT, as rt_scene.hpp's InstallSunDraws sets it).
   twattila::rt_scene::internal::sun_colour = internal::SUN_OFFSETS[4];
   twattila::light_bounce::SetRayTracedTrace(&twattila::rt_scene::internal::TraceLightBounce);
@@ -1066,6 +1294,7 @@ inline void Uninstall() {
   }
   twattila::light_bounce::SetRayTracedTrace(nullptr);
   twattila::rt_scene::internal::sun_colour = 0;
+  reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   twattila::rt_scene::UninstallScene();
   talesofarise::dlss::constants::Use(DLL_PROCESS_DETACH);
 }
@@ -1092,10 +1321,19 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     internal::state.guides.Reset();
     internal::state.sun.Reset();
     internal::state.sun_offsets.Reset();
+    internal::state.into_game.Reset();
+    internal::state.game_ambient.Reset();
+    internal::state.game_ambient_frame = UINT64_MAX;
+    internal::state.sun_mask.Reset();
+    internal::state.sun_mask_uav.Reset();
+    internal::state.sun_mask_copy.Reset();
+    internal::state.sun_mask_copy_view.Reset();
     internal::state.no_ambient.Reset();
     internal::state.ambient_lighting.Reset();
     internal::state.ambient_lighting_bytes = 0;
     internal::state.game_lighting.Reset();
+    internal::state.sea_copy.Reset();
+    internal::state.sea_copied.reset();
     internal::state.water = {};
     internal::state.water_draws.clear();
     internal::state.water_draw_count = 0;

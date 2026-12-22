@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -22,17 +23,22 @@
 
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
+#include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../../utils/settings.hpp"
+#include "../talesofarise_dlss/ue_light_bounce.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../talesofarise/hdr_only.hpp"
 #include "../talesofarise/test_hooks.hpp"
 #include "../twattila/device_loss.hpp"
+#include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/output_encoding.hpp"
+#include "../twattila/pass_timing.hpp"
 #include "../twattila/reflex.hpp"
 #include "./dlss_graphics.hpp"
 #include "./shared.h"
@@ -96,7 +102,6 @@ void ApplyResetPreset() {
       {"saturation", 1.f},
       {"highlight_saturation", 1.f},
       {"roll_off", 1.f},
-      // {"game_shadows", 0.f},
       {"bloom", 1.f},
       {"vignette", 1.f},
       {"sharpening", 0.f},
@@ -213,6 +218,7 @@ void BuildRuntimeData() {
       CustomShaderEntry(0x1E796BD3),         // godrays01
       CustomShaderEntry(0xCDCA640F),         // fog07 (height + volumetric fog)
       CustomShaderEntry(0xBCD37CAF),         // fog08 (height + volumetric fog, directional)
+      CustomShaderEntry(0x6F6AF864),         // fog09 (height + volumetric fog, the fog's colour from a cube map)
       CustomShaderEntry(0x31A1C68C),         // ao00 (ambient occlusion, last level: GT-VBAO)
       CustomShaderEntry(0xBD381E21),         // ao01
       CustomShaderEntry(0x6C9A1DD0),         // skylight00 (sky light, distance field AO: Path-Traced Ambient's switch)
@@ -262,8 +268,7 @@ void BuildRuntimeData() {
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = "Use this in-game setting: Brightness 40.",
           .section = "General",
-          .tooltip = "40 leaves the picture's gamma as made. The game's default 50 brightens dark tones and, in HDR, dims\n"
-                     "highlights.",
+          .tooltip = "40 leaves the picture's gamma as made. The game's default 50 brightens dark tones.",
           .tint = 0xFFD23C,
       },
       new renodx::utils::settings::Setting{
@@ -310,7 +315,7 @@ void BuildRuntimeData() {
           .tooltip = "SDR: the game's native SDR tonemapper.\n"
                      "HDR (UE Extended): the game's Filmic tonemapper extended into HDR with UE Filmic Extended\n"
                      "from RenoDX's UE Extended addon (by marat569), at that addon's defaults (default).\n"
-                     "HDR (PsychoV31): replaces ACES tonemapper with PsychoV31, keeping the artist's\n"
+                     "HDR (PsychoV31): replaces the game's film curve with PsychoV31, keeping the artist's\n"
                      "grading (white balance, color grading, fades).\n"
                      "HDR (PsychoV35): the same with Musa's PsychoV35 and Hue Clip Emulation. Recommended.",
           .labels = {"SDR", "HDR (UE Extended)", "HDR (PsychoV31)", "HDR (PsychoV35)"},
@@ -323,9 +328,8 @@ void BuildRuntimeData() {
           .tooltip = "Recommended look: HDR (PsychoV35). Deeper shadows.\n"
                      "Peak, Paper White, UI brightness, Settings Mode and output are kept.",
           .on_change = []() {
-            ApplyResetPreset();
-            renodx::utils::settings::UpdateSettings(
-                {{"tonemapper", 3.f}, {"volumetric_fog", 0.5f}, {"sharpening", 0.0f}, {"shadows", 0.0f}, {"v35_shadows", 0.0f}});
+            ApplyRecommendedPreset();
+            renodx::utils::settings::UpdateSettings({{"v35_shadows", 0.f}});
           },
       },
       new renodx::utils::settings::Setting{
@@ -387,21 +391,6 @@ void BuildRuntimeData() {
       slider("roll_off", &shader_injection.roll_off, "Highlight Roll-off", "PsychoV31",
              "How soon highlights start to compress toward Peak.\n0 = latest, 1 = default, 2 = soonest.",
              IsPsychoMode, IsPsychoMode),
-      // Game Shadows (ATN, 2026-10-09: shadows look like SDR / Extended, colors desaturated). Off (0) without it.
-      // new renodx::utils::settings::Setting{
-      //     .key = "game_shadows",
-      //     .binding = &shader_injection.game_shadows,
-      //     .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-      //     .default_value = 0.f,
-      //     .label = "Game Shadows (experimental)",
-      //     .section = "PsychoV31",
-      //     .tooltip = "Off: PsychoV31's own shadows.\n"
-      //                "On: the game's darker shadows (Filmic toe of ACES) below mid gray, faded in over the stop\n"
-      //                "below it. Not recommended",
-      //     .labels = {"Off", "On"},
-      //     .is_enabled = IsPsychoMode,
-      //     .is_visible = IsPsychoMode,
-      // },
 
       // Extra (HDR only) /////////////////////////////////////////////////////////////////////////
       slider("bloom", &shader_injection.bloom, "Bloom", "Extra", "Bloom multiplier (incl. lens dirt). Probably needs in-game Post Processing on.",
@@ -536,6 +525,9 @@ void ConfigureAddon() {
 
   // Post-tonemap frame (UE4: B8G8R8A8 typeless, maybe R10G10B10A2 / R8G8B8A8). Clones are only
   // used once a shader above writes to them (hot swap), so the G-buffer and others stay stock.
+  // Unreal pads its buffers to 4 pixels, so their shape is not exactly the output's (2194 x 1234: 2196 x 1236; 1366 x 768:
+  // 1368 x 768); as rysesonofrome/addon.cpp's.
+  constexpr float PADDED_ASPECT_RATIO_TOLERANCE = 0.030002723f;
   for (auto format : {
            reshade::api::format::b8g8r8a8_typeless,
            reshade::api::format::b8g8r8a8_unorm,
@@ -550,6 +542,7 @@ void ConfigureAddon() {
         .use_resource_view_cloning = true,
         .use_resource_view_hot_swap = true,
         .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+        .aspect_ratio_tolerance = PADDED_ASPECT_RATIO_TOLERANCE,
         .usage_include = reshade::api::resource_usage::render_target,
     });
   }
@@ -635,6 +628,14 @@ void OnDestroyHelperDevice(reshade::api::device* device) {
 
 bool AttachAddon() {
   if (attached) return true;
+  // Unreal's launch options for its other renderers: every shader and hook here is for Direct3D 11.
+  std::string command_line = GetCommandLineA();
+  std::ranges::transform(command_line, command_line.begin(), [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+  for (const char* option : {"-d3d12", "-dx12", "-vulkan", "-opengl"}) {
+    if (command_line.find(option) == std::string::npos) continue;
+    renodx::utils::log::w("[Rome] Off: the game was started with ", option, ", this add-on is for Direct3D 11. Remove it from the launch options.");
+    return true;
+  }
   // Time Each Pass: before every other draw hook (a skipped draw still gets its stamp).
   twattila::pass_timing::Install("expeditionsrome");
 
@@ -656,8 +657,6 @@ bool AttachAddon() {
   // DLSS, graphics and ray tracing (the former DLSS add-on): after the shader mod, so its callbacks run after this part's
   // on the same shaders, as when it loaded second.
   expeditionsrome::dlss_graphics::Install();
-  // Unreal's unit is a centimetre (FAR_PLANE's note, ray_tracing.hpp CENTIMETRES): FSR's depth thresholds are metres.
-  twattila::dlaa_bridge::bridge.metres_per_unit = 0.01f;
   // Frame generation (the helper presents; HUD-less images through the swap chain shader, its constants at b13) and
   // Reflex for the game's own presents.
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,

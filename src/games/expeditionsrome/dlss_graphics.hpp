@@ -49,6 +49,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/frame_trace.hpp"
 #include "../talesofarise_dlss/graphics_table.hpp"
+#include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/performance.hpp"
 #include "./ray_tracing.hpp"
 #include "./temporal_capture.hpp"
@@ -159,6 +160,7 @@ static struct State {
   uint64_t generation = 0;
   uint64_t frame = 0;
   uint64_t claimed_frame = UINT64_MAX;
+  uint64_t upscaled_frame = UINT64_MAX;  // the last one the upscaler gave
   uint64_t completed = 0;
   uint32_t render_width = 0;
   uint32_t render_height = 0;
@@ -228,7 +230,7 @@ constexpr size_t JUMP_SIZE = 5;          // jmp rel32
 constexpr uint32_t RR_JITTER_POSITIONS = 32;
 static struct HaltonJitter {
   talesofarise::code_patch::CodePatch patch;  // the jump into the block
-  float* sample = nullptr;                       // x, y in input pixels
+  uint64_t* sample = nullptr;                    // x (low half), y in input pixels
   uint32_t positions = 0;
   uint32_t index = 0;
 } halton_jitter;
@@ -416,14 +418,17 @@ constexpr size_t VOLUMETRIC_FOG = SettingIndex(L"r.VolumetricFog");
 // Unreal's own screen-space GI: 0 while ours replaces it (one GI method, ATN 2026-11-16).
 constexpr size_t SSGI_QUALITY = SettingIndex(L"r.SSGI.Quality");
 // Unreal's AO levels: 1 under GT-VBAO (the lower levels, 0.57 ms at 4K, feed only the levels' result GT-VBAO
-// replaces; the one-level pass ao01 has the same GT-VBAO as ao00).
+// replaces; the one-level pass ao01 has the same GT-VBAO as ao00). The game's -1 lets the quality choose, up to 3; 0 is off.
 constexpr size_t AO_LEVELS = SettingIndex(L"r.AmbientOcclusionLevels");
+// Unreal's AO quality: its highest (-100) under GT-VBAO, which stands in for that quality's final pass alone (ao00, ao01):
+// where a level asks for less, Unreal draws another shader. Costs nothing: GT-VBAO is drawn in its place.
+constexpr size_t AO_MAX_QUALITY = SettingIndex(L"r.AmbientOcclusionMaxQuality");
 // Unreal's distance field AO (the sky light's large-scale occlusion, 0.30 ms at 4K): 0 while ours runs (one AO method,
 // ATN 2026-11-16: never the game's on top of ours).
 constexpr size_t AO_QUALITY = SettingIndex(L"r.AOQuality");
 static_assert(SUN_SHADOW_CASCADES < SUN_SHADOW_RESOLUTION && SUN_SHADOW_RESOLUTION < GRAPHICS_SETTINGS.size());
 static_assert(VOLUMETRIC_FOG < GRAPHICS_SETTINGS.size() && SSGI_QUALITY < GRAPHICS_SETTINGS.size() && AO_LEVELS < GRAPHICS_SETTINGS.size()
-              && AO_QUALITY < GRAPHICS_SETTINGS.size());
+              && AO_QUALITY < GRAPHICS_SETTINGS.size() && AO_MAX_QUALITY < GRAPHICS_SETTINGS.size());
 // "Effects at output resolution" (on by default, as Tales): while DLSS renders below 100%, settings sized in render
 // pixels follow the render scale s (render / output), so these effects keep the detail they have at 100%: cell sizes
 // and resolution divisors x s (nearest, at least 1), shadow texels per pixel / s (Unreal sizes object, spot, point and
@@ -486,8 +491,8 @@ constexpr uint32_t VIEW_UP = 57;
 constexpr uint32_t VIEW_RIGHT = 58;
 constexpr uint32_t VIEW_TRANSLATED_CAMERA_ORIGIN = 64;
 constexpr uint32_t VIEW_PRE_VIEW_TRANSLATION = 66;
-// UE's world size (centimetres): frame generation's far plane (the projection's is at infinity).
-constexpr float FAR_PLANE = 2097152.f;
+// UE's world size (metres): frame generation's far plane (the projection's is at infinity).
+constexpr float FAR_PLANE = 2097152.f * talesofarise::dlss::METRES_PER_UNIT;
 // The tonemapper's permutations (the HDR addon's t00-t09): frame generation's hudless colour after them.
 constexpr std::array<uint32_t, 10> TONEMAPPER_SHADERS = {0x316D5B96u, 0x70CBF75Eu, 0x3BAE1754u, 0xC4ABB3CCu, 0x3D18E77Bu,
                                                          0xA77C9003u, 0xB176941Cu, 0xAAAEB4F0u, 0x2501C25Fu, 0x37FDFDF2u};
@@ -523,11 +528,12 @@ static struct Graphics {
   std::array<talesofarise::graphics_table::Entry, GRAPHICS_SETTINGS.size()> entries;
 } graphics;
 
-// Texture LOD bias below 100% (DLSS section). With temporal upscaling UE 4.23 biases material textures (599 of the
-// game's pixel shaders sample with View.MaterialTextureMipBias) by max(log2(scale) + r.ViewTextureMipBias.Offset,
-// r.ViewTextureMipBias.Min), read every frame (PreVisibilityFrameSetup); the game's -0.3 and -1 leave textures blurrier
-// than NVIDIA's log2(scale) - 1 below ~57%. While DLSS renders below 100%: offset 0 / -1 / -2 (Matched / Sharper /
-// Sharpest; XeSS 0 / 0 / -1) and no minimum; otherwise the game's values. XeSS: src: XeSS SR developer guide 3.0.2
+// Texture LOD bias at every render scale (DLSS section). With temporal upscaling UE 4.23 biases material textures (599 of
+// the game's pixel shaders sample with View.MaterialTextureMipBias) by max(log2(scale) + r.ViewTextureMipBias.Offset,
+// r.ViewTextureMipBias.Min), read every frame (PreVisibilityFrameSetup), at 100% too: its code tests the method (TAA with
+// r.TemporalAA.Upsampling), never the scale. The game's -0.3 and -1 leave textures blurrier than NVIDIA's log2(scale) - 1
+// at 100% (-1: src: DLSS programming guide 3.5) and below ~57%. While the upscaler runs (it gave one of the last 30
+// frames): offset 0 / -1 / -2 (Matched / Sharper / Sharpest; XeSS 0 / 0 / -1) and no minimum; otherwise the game's values. XeSS: src: XeSS SR developer guide 3.0.2
 // (doc/xess_sr_developer_guide_english.md:90-94, :495-502), its bias is log2(scale) with no -1, so the default (Sharper)
 // gives Intel's and Sharpest one step past it.
 constexpr std::array<const wchar_t*, 2> TEXTURE_LOD_BIAS_CVARS = {L"r.ViewTextureMipBias.Offset", L"r.ViewTextureMipBias.Min"};
@@ -666,6 +672,8 @@ inline bool Evaluate(Frame* frame, bool replace) {
   const auto height = static_cast<float>(frame->height);
   const auto& taa = frame->taa;
   const auto& view = frame->view;
+  // src: DLSS programming guide 3.7.3: a jitter lies between -0.5 and 0.5 pixels (and its rounding in the constants).
+  constexpr float MAX_JITTER = 0.501f;
   const float render_width = taa[25][0];
   const float render_height = taa[25][1];
   if (std::isfinite(render_width) && std::isfinite(render_height) && render_width >= 1 && render_height >= 1
@@ -685,13 +693,19 @@ inline bool Evaluate(Frame* frame, bool replace) {
       || std::abs(taa[26][2] - render_width / width) > 0.0010002436f
       || std::abs(taa[26][3] - width / render_width) > .001f
       || !std::isfinite(taa[26][0]) || !std::isfinite(taa[26][1])
-      || std::abs(taa[26][0]) > 1 || std::abs(taa[26][1]) > 1
+      || std::abs(taa[26][0]) > MAX_JITTER || std::abs(taa[26][1]) > MAX_JITTER
       || !std::isfinite(view[129][1]) || view[129][1] <= 0
       || !std::isfinite(view[129][2]) || !std::isfinite(view[122][0]) || !std::isfinite(view[122][1])
       || std::abs(view[129][1] * view[129][2] - 1.f) > 0.0010000403f
       || std::abs(view[122][0] * render_width / 2 - taa[26][0]) > .001f
       || std::abs(-view[122][1] * render_height / 2 - taa[26][1]) > 0.0010002838f) {
     SetStatus("Stock TAA: unsupported temporal view layout", frame->generation);
+    return false;
+  }
+  // src: DLSS programming guide 3.9.2: "If there is a pre-exposure value, you must pass it". The helper's bridge has none:
+  // refused (this game's is 1, measured: README_DLSS.md).
+  if (std::abs(view[129][1] - 1.f) > 0.001f) {
+    SetStatus("Stock TAA: the scene is pre-exposed, which the upscaler is not told", frame->generation);
     return false;
   }
   frame->render_width = static_cast<uint32_t>(render_width);
@@ -838,14 +852,29 @@ inline bool Evaluate(Frame* frame, bool replace) {
   }
   const auto use = talesofarise::upscaling::Use();
   const bool nvidia_model = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1;
-  // UE's camera (row vectors, centimetres around the camera: the translated world): the view, and the projection without
-  // its jitter with the depth turned forward as the bridge's is (1 - the device depth: z' = w - z; near 0, infinity 1).
-  std::array<float, 16> world_to_view = {};
+  // UE's camera (row vectors, around the camera: the translated world) in metres, as everything the helper gets (the rays'
+  // camera and hit distances too: it takes one unit for all, dlaa_bridge.h metres_per_unit): the view, and the projection
+  // without its jitter with the depth turned forward as the bridge's is (1 - the device depth: z' = w - z; near 0, infinity 1).
+  std::array<float, 16> translated_world_to_view = {};
   std::array<float, 16> view_to_clip = {};
   for (size_t row = 0; row < 4; ++row) {
-    std::memcpy(&world_to_view[row * 4], frame->view[VIEW_TRANSLATED_WORLD_TO_VIEW + row].data(), 16);
+    std::memcpy(&translated_world_to_view[row * 4], frame->view[VIEW_TRANSLATED_WORLD_TO_VIEW + row].data(), 16);
     std::memcpy(&view_to_clip[row * 4], frame->view[VIEW_VIEW_TO_CLIP_NO_AA + row].data(), 16);
     view_to_clip[(row * 4) + 2] = view_to_clip[(row * 4) + 3] - view_to_clip[(row * 4) + 2];
+  }
+  translated_world_to_view = talesofarise::dlss::InMetres(translated_world_to_view);
+  view_to_clip = talesofarise::dlss::InMetres(view_to_clip);
+  std::array<float, 3> pre_view_translation = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    pre_view_translation[axis] = frame->view[VIEW_PRE_VIEW_TRANSLATION][axis] * talesofarise::dlss::METRES_PER_UNIT;
+  }
+  // Ray Reconstruction's is the world's own, with the camera's position (src: DLSS-RR integration guide 3.4.9 "World To View
+  // Matrix"): UE's PreViewTranslation first.
+  std::array<float, 16> world_to_view = translated_world_to_view;
+  for (size_t column = 0; column < 4; ++column) {
+    for (size_t row = 0; row < 3; ++row) {
+      world_to_view[12 + column] += pre_view_translation[row] * translated_world_to_view[(row * 4) + column];
+    }
   }
   const bool camera_cut = std::bit_cast<uint32_t>(frame->taa[0][2]) != 0;
   const bool restart = runtime.last_frame == UINT64_MAX;
@@ -872,9 +901,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
     } constants = {
         .width = frame->render_width,
         .height = frame->render_height,
-        .pixel_jitter = (frame->temporal_upscaling
-                             ? std::array<float, 2>{frame->taa[26][0], frame->taa[26][1]}
-                             : std::array<float, 2>{}),
+        .pixel_jitter = {frame->taa[26][0], frame->taa[26][1]},
         .copy_color = 1u,
         .debug_view = upscaling_debug_view.load() ? 1u : 0u,
     };
@@ -931,12 +958,13 @@ inline bool Evaluate(Frame* frame, bool replace) {
     std::array<float, 16> view_projection = {};
     for (size_t row = 0; row < 4; ++row) {
       for (size_t column = 0; column < 4; ++column) {
-        for (size_t k = 0; k < 4; ++k) view_projection[(row * 4) + column] += world_to_view[(row * 4) + k] * view_to_clip[(k * 4) + column];
+        for (size_t k = 0; k < 4; ++k) view_projection[(row * 4) + column] += translated_world_to_view[(row * 4) + k] * view_to_clip[(k * 4) + column];
       }
     }
     const auto& translation = frame->view[VIEW_PRE_VIEW_TRANSLATION];
     const auto vector = [&](uint32_t row) { return std::array<float, 3>{frame->view[row][0], frame->view[row][1], frame->view[row][2]}; };
-    const auto position = vector(VIEW_TRANSLATED_CAMERA_ORIGIN);
+    auto position = vector(VIEW_TRANSLATED_CAMERA_ORIGIN);
+    for (float& coordinate : position) coordinate *= talesofarise::dlss::METRES_PER_UNIT;
     const auto right = vector(VIEW_RIGHT);
     const auto up = vector(VIEW_UP);
     const auto forward = vector(VIEW_FORWARD);
@@ -945,8 +973,10 @@ inline bool Evaluate(Frame* frame, bool replace) {
     std::array<float, 16> previous = view_projection;
     if (!reset && kept.previous_kept) {
       previous = kept.previous_view_projection;
-      const std::array<float, 3> step = {kept.previous_translation[0] - translation[0], kept.previous_translation[1] - translation[1],
-                                         kept.previous_translation[2] - translation[2]};
+      // The difference in the game's own floats, then in metres: no second rounding of the two large numbers.
+      std::array<float, 3> step = {kept.previous_translation[0] - translation[0], kept.previous_translation[1] - translation[1],
+                                   kept.previous_translation[2] - translation[2]};
+      for (float& coordinate : step) coordinate *= talesofarise::dlss::METRES_PER_UNIT;
       for (size_t column = 0; column < 4; ++column) {
         previous[12 + column] += (step[0] * previous[column]) + (step[1] * previous[4 + column]) + (step[2] * previous[8 + column]);
       }
@@ -962,7 +992,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
         .previous_view_projection = previous,
         .camera = {position[0], position[1], position[2], right[0], right[1], right[2], up[0], up[1], up[2], forward[0], forward[1], forward[2]},
         // UE's reversed infinite projection: its near plane at [14].
-        .near_plane = frame->view[VIEW_VIEW_TO_CLIP_NO_AA + 3][2],
+        .near_plane = frame->view[VIEW_VIEW_TO_CLIP_NO_AA + 3][2] * talesofarise::dlss::METRES_PER_UNIT,
         .far_plane = FAR_PLANE,
     };
     kept.frame = frame->frame;
@@ -974,6 +1004,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
   runtime.last_frame = frame->frame;
   {
     const std::unique_lock lock(state.mutex);
+    state.upscaled_frame = frame->frame;
     if (frame->generation == state.generation) {
       ++state.completed;
       state.render_width = frame->render_width;
@@ -1234,6 +1265,7 @@ inline void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool) {
 inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() == reshade::api::device_api::d3d11) {
     expeditionsrome::dlss::contact_shadows::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
+    expeditionsrome::dlss::sun_light::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     expeditionsrome::dlss::ue_effects::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Release(device);
   }
@@ -1504,9 +1536,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       }
       return result;
     };
-    // Read by the render thread at any time: each value on its own (both stay inside the pixel).
-    std::atomic_ref(halton_jitter.sample[0]).store(radical_inverse(halton_jitter.index + 1, 2) - .5f, std::memory_order_relaxed);
-    std::atomic_ref(halton_jitter.sample[1]).store(radical_inverse(halton_jitter.index + 1, 3) - .5f, std::memory_order_relaxed);
+    // Read by the render thread at any time: x and y in one store, as the block loads them.
+    const std::array<float, 2> sample = {radical_inverse(halton_jitter.index + 1, 2) - .5f, radical_inverse(halton_jitter.index + 1, 3) - .5f};
+    std::atomic_ref(*halton_jitter.sample).store(std::bit_cast<uint64_t>(sample), std::memory_order_relaxed);
   }
   if (halton_jitter.patch.address != nullptr && halton_jitter.patch.applied != halton) {
     if (talesofarise::code_patch::ApplyCodePatch(&halton_jitter.patch, halton)) {
@@ -1572,7 +1604,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     const OutputScaling scaling = ((effects_at_output && upscaling) ? OUTPUT_SCALING[index] : OutputScaling::NONE);
     const float current = entry.cvar.Get();
     const bool replaced = (index == SSGI_QUALITY && our_gi) || (index == SUN_SHADOW_CASCADES && two_cascades)
-                          || (index == AO_LEVELS && gtvbao) || (index == AO_QUALITY && our_ao);
+                          || ((index == AO_LEVELS || index == AO_MAX_QUALITY) && gtvbao) || (index == AO_QUALITY && our_ao);
     if (std::isnan(preset_value) && scaling == OutputScaling::NONE && !replaced) {
       if (entry.controlling) {
         entry.cvar.Set(entry.game_value);
@@ -1589,7 +1621,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     if (index == SUN_SHADOW_CASCADES && replaced) {
       desired = std::min(desired, 2.f);
     } else if (index == AO_LEVELS && replaced) {
-      desired = std::min(desired, 1.f);
+      desired = (desired == 0.f ? 0.f : 1.f);
+    } else if (index == AO_MAX_QUALITY && replaced) {
+      desired = -100.f;
     } else if (replaced) {
       desired = 0.f;
     }
@@ -1629,10 +1663,15 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   shadows.enabled = shadows.enabled && !(ray_tracing_installed && ray_tracing_settings.sun_shadows);
   expeditionsrome::dlss::ue_effects::Update(shadows, gi, render_scale);
 
-  const bool below_native = (mode == AAMode::DLSS_CUSTOM ? (live.custom < 100.f)
-                                                          : (mode != AAMode::OFF && AA_MODES[static_cast<size_t>(mode)].maximum_scale < 1.f));
   const bool found = std::ranges::all_of(texture_lod_bias.cvars, [](const auto& cvar) { return cvar.values[0] != nullptr; });
-  if (found && below_native && texture_lod_bias.choice != 0) {
+  // Not while the game's TAA stands in for the upscaler (no helper, a refused frame): its textures would shimmer.
+  constexpr uint64_t RECENT_FRAMES = 30;
+  bool upscaled_recently = false;
+  {
+    const std::shared_lock lock(state.mutex);
+    upscaled_recently = state.upscaled_frame != UINT64_MAX && state.upscaled_frame + RECENT_FRAMES >= state.frame;
+  }
+  if (found && mode != AAMode::OFF && upscaled_recently && texture_lod_bias.choice != 0) {
     if (!texture_lod_bias.controlling) {
       for (size_t index = 0; index < TEXTURE_LOD_BIAS_CVARS.size(); ++index) {
         texture_lod_bias.game_values[index] = texture_lod_bias.cvars[index].Get();
@@ -1772,8 +1811,8 @@ inline void Migrate() {
   renodx::utils::log::i("[Rome] Settings: ", values.size(), " values of [Rome AA] taken over by the page (SettingsRevision 1).");
 }
 
-// This game's page texts (graphics_page.hpp Texts): the game's TAA stays on for DLSS; the rays' sun shadows and AO with the
-// game's (the darker of both).
+// This game's page texts (graphics_page.hpp Texts): the game's TAA stays on for DLSS; the rays' sun shadows and AO in place of
+// the game's.
 constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .aa_labels = {"Game's TAA", "", "", "", "", "DLSS", "FSR", "XeSS"},
     .aa_tooltip = "Game's TAA: the game's own temporal anti-aliasing.\n"
@@ -1790,8 +1829,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "Reconstruction on. Restart the game after turning ray tracing on.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine sun shadows from what is on\n"
                       "screen (Bend Studio's; characters, grass, small details), in place of Contact Shadows.\n"
-                      "DXR: ray-traced sun shadows with the game's (the darker of both): also where its shadow maps miss things\n"
-                      "or end. Needs an upscaler. Restart the game after turning it on.",
+                      "DXR: ray-traced sun shadows in place of the game's shadow maps, also where those miss things or end.\n"
+                      "Light through skin stays the game's. Needs an upscaler. Restart the game after turning it on.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game ambient occlusion on.\n"
                   "Game's SSAO: the original. GT-VBAO: contact shading that lets light pass behind thin things (grass,\n"
                   "poles, characters) instead of dark halos.\n"
@@ -1864,8 +1903,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
       .default_value = 0.f,
       .label = "Two Shadow Cascades Under Rays (Experimental)",
       .section = "Graphics (Experimental)",
-      .tooltip = "With ray-traced sun shadows: the game draws 2 sun shadow cascades instead of up to 4, and the rays shadow\n"
-                 "the rest. Fewer shadow draws; shadows of things off screen reach less far.",
+      .tooltip = "With ray-traced sun shadows: the game draws 2 sun shadow cascades instead of up to 4. Faster; light through\n"
+                 "leaves and the fog take coarser shadows.",
       .labels = {"Off", "On"},
   });
   // One frame's GPU time of every pass (twattila/pass_timing.hpp, the add-on's first draw hooks).
@@ -1905,6 +1944,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
                                             .has_foliage_light = false,
                                             .path_ambient_tested = false,
                                             .rays_replace_ao = false,
+                                            // Shadow Map Size stays under the rays: skin, hair and the fog still use the maps.
                                             .rays_multiply_maps = true,
                                             .rays_tested = false,
                                             .has_fog_shadows = false,
@@ -2179,14 +2219,15 @@ inline bool Install() {
                           && (rt_sliders.sun_shadows != 0.f || rt_sliders.ambient_occlusion != 0.f || rt_sliders.light_bounce != 0.f
                               || rt_sliders.reflections != 0.f);
   if (ray_tracing_installed) expeditionsrome::dlss::ray_tracing::Install();
-  renodx::utils::command_action::Register(expeditionsrome::dlss::contact_shadows::OnLightRectangle, {
-                                                                                                        .shader_hash = expeditionsrome::dlss::contact_shadows::LIGHT_RECTANGLE_SHADER,
-                                                                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
-                                                                                                    });
   renodx::utils::command_action::Register(expeditionsrome::dlss::ue_effects::OnLightRectangle, {
-                                                                                                    .shader_hash = expeditionsrome::dlss::contact_shadows::LIGHT_RECTANGLE_SHADER,
+                                                                                                    .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
                                                                                                     .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
                                                                                                 });
+  // After the two that write the light attenuation (the rays' in ray_tracing's Install): it takes the draw's distance fade out.
+  renodx::utils::command_action::Register(expeditionsrome::dlss::contact_shadows::OnLightRectangle, {
+                                                                                                        .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
+                                                                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
+                                                                                                    });
   for (size_t index = 0; index < JITTER_POSITION_LOADS.size(); ++index) {
     auto& patch = jitter_position_patches[index];
     patch = {};
@@ -2207,17 +2248,17 @@ inline bool Install() {
     auto* region = static_cast<uint8_t*>(DetourAllocateRegionWithinJumpBounds(site, &region_size));
     DWORD protection = 0;
     if (region != nullptr && region_size >= 64 && VirtualProtect(region, 64, PAGE_EXECUTE_READWRITE, &protection)) {
-      // The sample at +0, the block at +16: movss xmm7, [x]; movss xmm8, [y]; the game's store; jmp back.
+      // The sample at +0, the block at +16: movsd xmm7, [x, y]; insertps xmm8, xmm7, y alone; insertps xmm7, xmm7, x alone
+      // (the rest 0, as the game's movss leaves it); the game's store; jmp back.
       auto* sample = region;
       uint8_t* block = region + 16;
-      std::vector<uint8_t> code = {0xF3, 0x0F, 0x10, 0x3D, 0, 0, 0, 0, 0xF3, 0x44, 0x0F, 0x10, 0x05, 0, 0, 0, 0};
+      std::vector<uint8_t> code = {0xF2, 0x0F, 0x10, 0x3D, 0, 0, 0, 0, 0x66, 0x44, 0x0F, 0x3A, 0x21, 0xC7, 0x4E,
+                                   0x66, 0x0F, 0x3A, 0x21, 0xFF, 0x0E};
       code.insert(code.end(), site, site + JITTER_STORE_SIZE);
       code.insert(code.end(), {0xE9, 0, 0, 0, 0});
-      const auto x = static_cast<int32_t>(sample - (block + 8));
-      const auto y = static_cast<int32_t>(sample + 4 - (block + 17));
+      const auto to_sample = static_cast<int32_t>(sample - (block + 8));
       const auto back = static_cast<int32_t>(site + JITTER_STORE_SIZE - (block + code.size()));
-      std::memcpy(code.data() + 4, &x, sizeof(x));
-      std::memcpy(code.data() + 13, &y, sizeof(y));
+      std::memcpy(code.data() + 4, &to_sample, sizeof(to_sample));
       std::memcpy(code.data() + code.size() - 4, &back, sizeof(back));
       std::memset(sample, 0, 8);
       std::memcpy(block, code.data(), code.size());
@@ -2225,7 +2266,7 @@ inline bool Install() {
       std::vector<uint8_t> jump = {0xE9, 0, 0, 0, 0};
       const auto to_block = static_cast<int32_t>(block - (site + JUMP_SIZE));
       std::memcpy(jump.data() + 1, &to_block, sizeof(to_block));
-      halton_jitter.sample = reinterpret_cast<float*>(sample);
+      halton_jitter.sample = reinterpret_cast<uint64_t*>(sample);
       halton_jitter.patch.address = site;
       halton_jitter.patch.original = std::vector<uint8_t>(site, site + JUMP_SIZE);
       halton_jitter.patch.replacement = std::move(jump);

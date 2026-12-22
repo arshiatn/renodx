@@ -43,6 +43,19 @@ $Controls = @(
   @{ Name = 'game_constants_lost'; Part = 'kept'; From = 'ID3D11Buffer* game_vs_constants = kept.vs_constants.Get();'; To = 'ID3D11Buffer* game_vs_constants = nullptr;' },
   @{ Name = 'game_camera_lost'; Part = 'kept'; From = '(CameraOurs(objects, bound_vs_camera) ? kept.vs_camera.Get() : bound_vs_camera)'; To = '(CameraOurs(objects, bound_vs_camera) ? nullptr : bound_vs_camera)' },
   @{ Name = 'game_views_lost'; Part = 'kept'; From = 'GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);'; To = 'GameBinding(bound_views[slot], kept.our_views[slot], ComPtr<ID3D11ShaderResourceView>());' },
+  @{ Name = 'geometry_left'; Part = 'soldier'; From = "  } else {`n    RestoreSoldierBindings(native);`n  }"; To = '  }' },
+  @{ Name = 'geometry_not_restored'; Part = 'soldier'; From = "  RestoreSoldierBindings(native);`n  ComPtr<ID3D11PixelShader> pixel_shader;"; To = '  ComPtr<ID3D11PixelShader> pixel_shader;' },
+  @{ Name = 'numbers_wrong_block'; Part = 'numbers'; From = 'soldiers.draws.back().first_record * soldier_motion::RECORD_BYTES'; To = '0 * soldier_motion::RECORD_BYTES' },
+  @{ Name = 'numbers_half'; Part = 'numbers'; From = 'soldiers.shaders ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format'; To = 'false ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format' },
+  @{ Name = 'numbers_page_kept'; Part = 'numbers'; From = 'soldier_motion::NotePageWritten(texture, &objects.soldiers.pages);'; To = '' },
+  @{ Name = 'numbers_of_the_vertex'; Part = 'numbers'; From = '(state.soldier.geometry_shader ? version.with_record : version.with_vertex_number).Get();'; To = 'version.with_vertex_number.Get();' },
+  @{ Name = 'numbers_ring_map'; Part = 'numbers'; From = '(numbered ? 0u : mesh_key), ((has_word'; To = '(numbered ? soldiers.records.grown + static_cast<uint32_t>(soldiers.draws.size()) : mesh_key), ((has_word' },
+  @{ Name = 'numbers_draws_kept'; Part = 'numbers'; From = "  soldiers.draws.clear();`n  soldiers.mesh_copies = {};`n"; To = '' },
+  @{ Name = 'numbers_last_page_kept'; Part = 'numbers'; From = 'objects.soldiers.last_page = soldier_motion::NO_SLOT;'; To = '' },
+  @{ Name = 'numbers_last_page_old_way'; Part = 'numbers'; From = 'objects.soldiers.last_page = soldier_motion::NO_SLOT;'; To = 'if (numbered) objects.soldiers.last_page = soldier_motion::NO_SLOT;' },
+  @{ Name = 'numbers_pages_held'; Part = 'numbers'; From = 'soldiers.pages.pages.clear();'; To = '' },
+  @{ Name = 'numbers_one_material'; Part = 'numbers'; From = '.material = fold(material)};'; To = '.material = 0};' },
+  @{ Name = 'numbers_front_unread'; Part = 'numbers'; From = 'rasterizer_desc.FrontCounterClockwise == FALSE || '; To = 'true || ' },
   @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = '' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '' },
@@ -62,6 +75,7 @@ if ($Step -ne 'run') {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:motion_rigid.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'motion rigid test compile failed' }
   foreach ($control in $Controls) {
+    if ($Parts -ne 'all' -and $Parts.Split(',') -notcontains $control.Part) { continue }
     $file = $(if ($control.File) { $control.File } else { 'object_motion.hpp' })
     $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
     if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "$file has no single '$($control.From)'" }
@@ -106,4 +120,4 @@ try {
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if (($exits | Where-Object { $_ -ne 0 }).Count -ne 0) { throw "motion rigid test failed (exits $($exits -join ', '))" }
-'MOTION RIGID: every row PASS'
+"MOTION RIGID: every row of parts '$Parts' PASS"

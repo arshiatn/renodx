@@ -134,9 +134,11 @@ float3 GiLobe(RAB_Surface surface, float3 direction) {
   return surface.albedo * (saturate(dot(surface.normal, direction)) / RTXDI_PI);
 }
 
-// A sample of the sky, not of a surface: placed kMaxSceneDistance along its ray (rt_path.hlsli GI_SKY_DISTANCE).
+// A sample of the sky, not of a surface: placed kMaxSceneDistance along its ray (rt_path.hlsli GI_SKY_DISTANCE). [OURS: a tenth
+// of it for the way from the pixel that found it; a surface may stand 45 km off: what was seen stays in the rays (R-2508), so the
+// scene reaches farther than one view does.]
 bool GiSampleIsSky(float sample_distance) {
-  return sample_distance > 0.5f * GI_SKY_DISTANCE;
+  return sample_distance > 0.9f * GI_SKY_DISTANCE;
 }
 
 // A sample's light as it arrives at `surface`. The sky's, stored by its direction alone [REF RTXPT PathTracer.hlsli:256-275], by the

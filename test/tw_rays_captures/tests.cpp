@@ -89,6 +89,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 
 #include "../../src/games/twattila/rt_capture_imposter_gs.h"
@@ -1298,6 +1299,7 @@ int main(int argc, char** argv) {
     }
   }
   const char* parts = std::getenv("RAYS_CAPTURES_PARTS");
+  if (parts != nullptr) renodx_test::PartNames(parts, {"A", "B", "G", "K", "L", "T"});
   const auto runs = [&](char part) { return parts == nullptr || std::strchr(parts, part) != nullptr; };
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("no device\n");

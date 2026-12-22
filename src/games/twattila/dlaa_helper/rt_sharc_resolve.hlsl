@@ -4,15 +4,12 @@
  */
 
 // SHaRC Radiance Cache's resolve (rt_sharc.hlsli: compiled with NVIDIA's SHaRC 1.8.3 headers, not part of this file): a
-// thread per entry merges this frame's update with the frames before it (at most SHARC_FRAMES), entries left without
-// samples for SHARC_STALE_FRAMES go. Last frame's camera (SHaRC blends a voxel's adjacent level after a move) from last
-// frame's view-projection: where its x, y and w are 0.
+// thread per entry merges this frame's update with the frames before it (at most sharc_frames), entries left without
+// samples for sharc_stale_frames go. The last camera (SHaRC blends a voxel's adjacent level after a move) is the
+// last update's, the host's sharc_last_camera [NV: SHARC AGENTS.md:297-303; RTXPT Rtxpt\Sharc\SharcIntegration.cpp:242-253].
 // Build (build.ps1, with SHaRC): dxc -T cs_6_9 -D OPACITY_MICROMAPS -D SHARC -enable-16bit-types -Fh rt_sharc_resolve.h
 // -Vn RT_SHARC_RESOLVE.
 #include "./rt_path.hlsli"
-
-static const uint SHARC_FRAMES = 32u;        // [NV: SHARC AGENTS.md:310, its initial value]
-static const uint SHARC_STALE_FRAMES = 64u;  // [NV: SHARC AGENTS.md:311, its initial value]
 
 // 256 threads a group, RTXPT's [NV: RTXPT Rtxpt\Shaders\Libraries\SHaRC\SharcResolve.hlsl:17-19]: 2^22 / 64 would be
 // 65,536 groups, past D3D12's 65,535 a dimension. The 2^21 control keeps 64. rt_d3d12.hpp SHARC_RESOLVE_THREADS.
@@ -22,27 +19,17 @@ static const uint SHARC_STALE_FRAMES = 64u;  // [NV: SHARC AGENTS.md:311, its in
 [numthreads(256, 1, 1)]
 #endif
 void main(uint3 id : SV_DispatchThreadID) {
-  float3 previous_camera = Camera();
-  if ((path_flags & PATH_HISTORY_VALID) != 0u) {
-    // The 3 x 3 of rows 0, 1 and 3 inverted (its cofactors' columns over its determinant).
-    const float3 row0 = previous_view_projection[0].xyz;
-    const float3 row1 = previous_view_projection[1].xyz;
-    const float3 row3 = previous_view_projection[3].xyz;
-    const float3 cofactor0 = cross(row1, row3);
-    const float3 cofactor1 = cross(row3, row0);
-    const float3 cofactor2 = cross(row0, row1);
-    const float determinant = dot(row0, cofactor0);
-    if (abs(determinant) > 1e-12f) {
-      previous_camera = mul(transpose(float3x3(cofactor0, cofactor1, cofactor2)),
-                            -float3(previous_view_projection[0].w, previous_view_projection[1].w, previous_view_projection[3].w))
-                        / determinant;
-    }
-  }
   SharcResolveParameters resolve;
-  resolve.cameraPositionPrev = previous_camera;
-  resolve.accumulationFrameNum = SHARC_FRAMES;
-  resolve.responsiveFrameNum = SHARC_FRAMES;  // read with responsive lighting only (off)
-  resolve.staleFrameNumMax = SHARC_STALE_FRAMES;
+  resolve.cameraPositionPrev = sharc_last_camera;
+  resolve.accumulationFrameNum = sharc_frames;
+  resolve.responsiveFrameNum = sharc_frames;  // read with responsive lighting only (off)
+  resolve.staleFrameNumMax = sharc_stale_frames;
   resolve.frameIndex = frame;
+#if defined(CONTROL_SHARC_COUNTS)
+  if (id.x >= SHARC_COUNTS && id.x < SHARC_COUNTS + 4u) return;
+  const uint4 sums = sharc_accumulated[id.x].data;
+  InterlockedMax(sharc_keys[SHARC_COUNTS + 2u], uint64_t(max(sums.x, max(sums.y, sums.z))));
+  InterlockedMax(sharc_keys[SHARC_COUNTS + 3u], uint64_t(sums.w));
+#endif
   SharcResolveEntry(id.x, Sharc(), resolve);
 }
