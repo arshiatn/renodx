@@ -7,7 +7,8 @@
 // 1. On = before, bit for bit: every Rendering Mode, HDR10 and SDR output. CONTROL: Off differs from it in each.
 // 2. Off = the picture On shows as gamma 2.0 shows it: linear x^(2 / 2.2) below paper white, x above it, within 0.1 %.
 //    CONTROL: against x itself more than 5 % off somewhere.
-// 3. PsychoV31's Gamut Compression between 0 and 1 lies between both ends; CONTROL: before, 0.5 was 1.
+// 3. PsychoV31's Gamut Compression moves smoothly: 0.01 changes the picture by less than 5 % of what 1 does; CONTROL:
+//    before, by more than half (the fit after PsychoV31's own compression was on or off).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -345,7 +346,7 @@ int main(int argc, char** argv) {
     CHECK(worst < 1e-3 * 9.0, "the proxy's Off is not gamma 2.0");
   }
 
-  // 3. Gamut Compression (PsychoV31).
+  // 3. Gamut Compression (PsychoV31), in light (paper white 1).
   {
     const auto& tone_mapper = shaders.front();
     ShaderInjectData data = defaults;
@@ -355,31 +356,30 @@ int main(int argc, char** argv) {
       data.v31_gamut_compression = amount;
       return draw(tone_mapper, before, data, true, slot);
     };
-    const auto full = at(1.f, false, 0);
-    const auto [before_half, most_before] = compare(full, at(0.5f, true, 1));
-    const auto none = at(0.f, false, 1);
-    const auto [fitted, most_fitted] = compare(full, none);
-    const auto half = at(0.5f, false, 2);
-    size_t outside = 0;
-    size_t moved = 0;
-    for (UINT y = 0; y < HEIGHT; ++y) {
-      const auto row = [&](const D3D11_MAPPED_SUBRESOURCE& map) { return reinterpret_cast<const Texel*>(static_cast<const char*>(map.pData) + (size_t{y} * map.RowPitch)); };
-      for (UINT x = 0; x < WIDTH; ++x) {
-        for (int c = 0; c < 3; ++c) {
-          const float a = row(full)[x][c];
-          const float b = row(none)[x][c];
-          const float h = row(half)[x][c];
-          const float slack = 1e-5f * std::max({1.f, std::abs(a), std::abs(b)});
-          outside += (h < std::min(a, b) - slack || h > std::max(a, b) + slack) ? 1 : 0;
-          moved += (std::abs(h - a) > slack && std::abs(h - b) > slack) ? 1 : 0;
+    const auto light = [&](const D3D11_MAPPED_SUBRESOURCE& map, UINT x, UINT y, int c) {
+      const double value = reinterpret_cast<const Texel*>(static_cast<const char*>(map.pData) + (size_t{y} * map.RowPitch))[x][c];
+      return std::copysign(std::pow(std::abs(value), 2.2), value) * data.graphics_white_nits / data.diffuse_white_nits;
+    };
+    // The largest change of a value between two pictures.
+    const auto most_change = [&](const D3D11_MAPPED_SUBRESOURCE& a, const D3D11_MAPPED_SUBRESOURCE& b) {
+      double most = 0.0;
+      for (UINT y = 0; y < HEIGHT; y += 3) {
+        for (UINT x = 0; x < WIDTH; x += 2) {
+          for (int c = 0; c < 3; ++c) most = std::max(most, std::abs(light(a, x, y, c) - light(b, x, y, c)));
         }
       }
-    }
-    std::printf("Gamut Compression: 1 changes %zu pixels (most %.3g); 0.5: %zu values between, %zu outside; CONTROL before: 0.5 differs from 1 in %zu\n", fitted,
-                most_fitted, moved, outside, before_half);
-    CHECK(fitted > 1000 && moved > 1000, "the fit does nothing here");
-    CHECK(outside == 0, "0.5 is not between 0 and 1");
-    CHECK(before_half == 0, "before, 0.5 was not 1");
+      return most;
+    };
+    const auto none = at(0.f, false, 0);
+    const double whole = most_change(none, at(1.f, false, 1));
+    const double half = most_change(none, at(0.5f, false, 1));
+    const double step = most_change(none, at(0.01f, false, 1));
+    const double before_step = most_change(at(0.f, true, 0), at(0.01f, true, 1));
+    std::printf("Gamut Compression, the most a value moves from 0: to 1 %.4f, to 0.5 %.4f, to 0.01 %.4f; CONTROL before, to 0.01 %.4f\n", whole, half, step,
+                before_step);
+    CHECK(half > 0.25 * whole && half < whole, "0.5 is not part of the way");
+    CHECK(step < 0.05 * whole, "a jump just above 0");
+    CHECK(before_step > 0.5 * whole, "before, there was no jump just above 0");
   }
 
   std::printf("%s (%d failures), private %.2f GB at most\n", (failures == 0) ? "PASS" : "FAIL", failures, tw_test::PrivateGb(true));
