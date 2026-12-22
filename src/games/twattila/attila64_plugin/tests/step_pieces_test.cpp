@@ -1186,9 +1186,8 @@ void Bench(const LoaderApi& api) {
       std::printf("  bench: %s\n", scene.name);
       for (const size_t arm : {size_t{0}, size_t{1}}) {
         std::printf(
-            "  bench:   %s: the step's loop %.3f ms (best tenth %.3f, mean %.3f, 95 %% %.3f), all tasks done after "
-            "%.3f ms "
-            "(best tenth %.3f)\n",
+            "  bench:   %s: the step's loop %.3f ms (best tenth %.3f, mean %.3f, 95 %% %.3f), "
+            "all tasks done after %.3f ms (best tenth %.3f)\n",
             ((arm == 0) ? "the game" : "ours"), quantile(own[arm], 0.5), quantile(own[arm], 0.1),
             std::reduce(own[arm].begin(), own[arm].end()) / ROUNDS, quantile(own[arm], 0.95), quantile(whole[arm], 0.5),
             quantile(whole[arm], 0.1));
@@ -1240,9 +1239,8 @@ void Bench(const LoaderApi& api) {
     searches.push_back(ms(longest_hold) * 1000.0);
   }
   std::printf(
-      "  bench: lock held with 300 cold tasks: the move %.2f us (99 %% %.2f), the search that finds none %.2f us (99 "
-      "%% "
-      "%.2f); the clock's own %.2f us\n",
+      "  bench: lock held with 300 cold tasks: the move %.2f us (99 %% %.2f), "
+      "the search that finds none %.2f us (99 %% %.2f); the clock's own %.2f us\n",
       quantile(moves, 0.5), quantile(moves, 0.99), quantile(searches, 0.5), quantile(searches, 0.99), empty_hold);
   // One piece runs for 50 ms on another thread: what the wait takes of the lock.
   held = 0;
