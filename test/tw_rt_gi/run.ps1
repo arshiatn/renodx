@@ -4,11 +4,10 @@
 # -Part <number>: that part and its wrong terms alone, seconds on the card.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_gi).
-#
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
+# ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$All, [string]$Part = '')
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Lock = '', [switch]$NoLock, [switch]$All, [string]$Part = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_gi'
@@ -24,11 +23,7 @@ Set-Location -LiteralPath $Out
 if ($LASTEXITCODE -ne 0) { throw 'GI test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -42,5 +37,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'GI test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

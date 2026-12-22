@@ -4,9 +4,9 @@
 # renodx-ruse.addon64 first), which also holds R.U.S.E.'s replay shaders for case 8 (ruse/bridge_replay.hpp, with MinHook).
 # Run as x86 and amd64.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock
+# ticket). -NoLock: the caller already holds the GPU lock
 # (gpu_lock.py has no re-entry: it would wait on itself).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_cluster_rewrite'
@@ -27,11 +27,7 @@ $libs = if ($Architecture -eq 'x86') { @() } else { @("$repairRoot\build\externa
 if ($LASTEXITCODE -ne 0) { throw 'Cluster rewrite test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -45,5 +41,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Cluster rewrite test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

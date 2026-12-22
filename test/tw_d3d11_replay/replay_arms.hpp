@@ -940,7 +940,7 @@ static bool Run(Frame* loaded, int n, const fs::path& out, const fs::path& compo
       suns.push_back(&event);
     }
   }
-  json result = {{"frame", frame.folder.string()}, {"sun_draws", suns.size()}, {"n", n}, {"warp", warp_device}, {"settle", settle}, {"additive_draws", ADDITIVE_DRAWS},
+  json result = {{"frame", frame.folder.string()}, {"sun_draws", suns.size()}, {"n", n}, {"warp", false}, {"settle", settle}, {"additive_draws", ADDITIVE_DRAWS},
                  {"read_draws", READ_DRAWS}, {"module", MODULE}};
   std::string why;
   if (suns.empty() || Value(*suns[0], "bounce.standard") == 0.0) {

@@ -1,7 +1,7 @@
 # twattila/rt_core.hpp's kept Light Bounce (tests.cpp: R-052, d_r052_1207 and its fix round r052c_1207) and its held one
 # (R-907, d_r907_1209 section 10; tests_ryse.cpp: Ryse's caller): the static bars (B7, R-907's pins, the helper's
 # PATH_KEEP_LIGHT pinned to dlaa_bridge.h's PATH_KEEP_LIGHT_FRAMES), then the tests on the GPU at 4K under a SHARED ticket
-# of tools\tw's GPU lock (-Warp: WARP, no ticket): bounce_kept.exe once without RENODX_TW_BOUNCE_STEP (parts 1-2 on the
+# of tools\tw's GPU lock: bounce_kept.exe once without RENODX_TW_BOUNCE_STEP (parts 1-2 on the
 # player's path, P4 skipped) and once with it (P4, the readout), the rest with it. -Mutants: each mutant
 # applied to a copy of src in the test folder (the worktree is never written), its static bars and its exe's run; each
 # must fail with a FAIL line naming one of its Kills bars (the tests' CHECKs and the static bars name theirs), else NOT
@@ -14,7 +14,7 @@
 # by default build\rysesonofrome.include. Test programs only in the maintainer's excluded folder.
 # -DebugLayer: the D3D11 debug layer (its corruptions, errors and warnings fail the run). Every run fails on a display
 # driver event in the System log (nvlddmkm, Display 4101) while its test program ran, which the program cannot see.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '', [switch]$Warp,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '',
       [switch]$Mutants, [string[]]$Only = @(), [switch]$DebugLayer, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -260,12 +260,8 @@ if ($Mutants) {
   }
 }
 
-if (-not $Warp) {
-  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_bounce_kept tests ($Architecture)" -Kind shared -NeedVramGb 3 -NeedRamGb 3
-} else {
-  $env:RENODX_TW_TEST_WARP = '1'
-}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+$record = Enter-GpuLock -Script $PSCommandPath -Note "tw_bounce_kept tests ($Architecture)" -Kind shared -NeedVramGb 3 -NeedRamGb 3
 if ($DebugLayer) { $env:RENODX_TW_TEST_DEBUG = '1' }
 $failed = $false
 try {
@@ -308,7 +304,7 @@ try {
   }
 } finally {
   Remove-Item Env:\RENODX_TW_TEST_DEBUG, Env:\RENODX_TW_BOUNCE_STEP -ErrorAction SilentlyContinue
-  if ($Warp) { Remove-Item Env:\RENODX_TW_TEST_WARP -ErrorAction SilentlyContinue } else { Exit-GpuLock -Record $record }
+  Exit-GpuLock -Record $record
 }
 if ($failed) { throw 'Bounce kept tests failed' }
 $tests = @($runs | Where-Object { $_.Name -eq 'test' }).Count

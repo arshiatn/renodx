@@ -312,10 +312,6 @@ int main(int argc, char** argv) {
     std::printf("%s %s\n", good ? "PASS" : "FAIL", text.c_str());
     failures += (good ? 0 : 1);
   };
-  if (tw_test::Warp()) {
-    std::printf("FAIL the processor is not allowed here\n");
-    return 3;
-  }
 
   const Shaders shaders = Load(argv[1]);
   std::printf("%zu vertex shaders, %zu pixel shaders, %zu patterns, %zu pairs\n", shaders.vertex.size(), shaders.pixel.size(), shaders.patterns.size(), shaders.pairs.size());

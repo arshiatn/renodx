@@ -722,7 +722,7 @@ size_t ClonesLeft(const Scene& scene) {
 
 int Run(const std::string& folder) {
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  Require(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(tw_test::Warp()).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
+  Require(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
           "device");
   game_device.native = device;
   cmd_list.owner = &game_device;

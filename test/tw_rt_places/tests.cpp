@@ -305,10 +305,6 @@ struct Mutant {
 }  // namespace
 
 int main() {
-  if (tw_test::Warp()) {
-    std::printf("SKIP: on the graphics card only\n");
-    return 1;
-  }
   Scene scene;
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &scene.device, nullptr, &scene.context)));
   auto* device = scene.device.Get();

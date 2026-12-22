@@ -1,6 +1,6 @@
 // The one pass with GT-VBAO (R-745, d_gtvb_unified_build_1204.md sec. 4), Step 1a: Attila's AO pass built with
 // GTVB_UNIFIED (ao_bitmask_gtvb.ps_5_0.hlsl: the AO's march also records for the Light Bounce, gtvb_unified.hlsli) at
-// 3840 x 2160 on the GPU (or WARP: RENODX_TW_TEST_WARP=1, a quick subset), each frame compared as it is drawn.
+// 3840 x 2160 on the GPU, each frame compared as it is drawn.
 // 0. G-0 (the shaders): every twattila shader the base also has compiles to the same bytes from the tree as from the
 //    base's bitmask.hlsli / bitmask_ssao.hlsli / shared.h (run.ps1 -Base: git copies); CONTROL ao_bitmask_gtvb's bytes
 //    differ from ao_bitmask's. (run.ps1 -Embeds compares the built add-ons' embedded .cso besides.)
@@ -474,8 +474,6 @@ int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::filesystem::path tree = argv[1], base = argv[2], embed = (argc > 3) ? argv[3] : "";
   const auto folder = tree / "src/games/twattila";
-  char warp_switch[2] = {};
-  const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_switch, sizeof(warp_switch)) == 1 && warp_switch[0] == '1';
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
                                &context))) {
     return 1;
@@ -509,7 +507,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // 1. WARP: a quick subset (hours at 4K otherwise); the GPU: every case.
+  // 1. Every case.
   std::vector<Case> cases = {
       {.name = "walls, auto, r 3, parity 0", .ratio = 3.f, .parity = 0.f, .frames = 32},
       {.name = "walls, auto, r 3, parity 1", .ratio = 3.f, .parity = 1.f},
@@ -521,12 +519,6 @@ int main(int argc, char** argv) {
   };
   for (const float pitch : {5.f, 13.6f, 20.f, 30.f, 45.f, 60.f}) {
     cases.push_back({.name = "flat ground, auto, r 3, parity 0", .pitch = pitch, .ratio = 3.f, .parity = 0.f, .frames = 4});
-  }
-  if (warp) {
-    cases = {{.name = "walls, auto, r 3, parity 0", .ratio = 3.f, .parity = 0.f, .frames = 2},
-             {.name = "walls, no auto, exact, r 1.5, every block", .auto_thickness = false, .exact_depth = true, .ratio = 1.5f, .parity = -1.f,
-              .frames = 1},
-             {.name = "flat ground, auto, r 3, parity 1", .pitch = 13.6f, .ratio = 3.f, .parity = 1.f, .frames = 1}};
   }
   std::vector<float> base_values, values, again;
   float last_pitch = -1.f;
@@ -662,7 +654,6 @@ int main(int argc, char** argv) {
       {.name = "flat ground 30, exact, 20 yaw", .pitch = 30.f, .exact_depth = true, .ratio = 3.f, .frames = 2, .view_pitch = 30.f,
        .view_yaw = 20.f},
   };
-  if (warp) sky_cases = {{.name = "walls, view 30 down, -40 yaw", .ratio = 3.f, .frames = 1, .view_pitch = 30.f, .view_yaw = -40.f}};
   std::vector<float> sky_values, other;
   for (const auto& test : sky_cases) {
     if (!pass || test.pitch != last_pitch) {
@@ -699,8 +690,7 @@ int main(int argc, char** argv) {
                   test.name, frame, uniform_apart, static_cast<unsigned long long>(distance_apart), static_cast<unsigned long long>(black_apart),
                   static_cast<unsigned long long>(open), static_cast<unsigned long long>(open_apart), static_cast<unsigned long long>(gtvb_apart));
       Check(uniform_apart <= 1e-6 && distance_apart == 0 && black_apart == 0 && open > 0 && open_apart == 0 && gtvb_apart == 0, "  SK-1");
-      if (warp) continue;
-      // SK-2, SK-3, SK-4 (the GPU: the reference's 32 x 20 shares a slice are hours on WARP at 4K).
+      // SK-2, SK-3, SK-4.
       pass->Draw(reference.Get(), test, frame, false, &other, game_cube.Get());
       const auto error = ValueError(sky_values, other);
       const auto weighted = ValueError(base_values, other);
@@ -734,7 +724,6 @@ int main(int argc, char** argv) {
     }
   }
   for (const auto& mutant : mutants) {
-    if (warp) break;
     std::printf("3 SK-3 must-FAIL %s: %s\n", mutant.name, mutant.failed ? "fails (ok)" : "PASSES");
     Check(mutant.failed, "  SK-3");
   }

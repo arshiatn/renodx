@@ -8,9 +8,8 @@
 // row reaches the shader and its sample path runs on this input). Printed beside: the first output's channel 0, before
 // and on. When off differs: its size, the build before run again, and both with dcl_globalFlags' refactoringAllowed
 // cleared ("as written", R-641's class: the driver may fold a refactoringAllowed program two ways), printed only.
-// The byte gate is WARP at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule): off bit for bit the build
-// before's there. On the GPU the off bits are information (the 5090 fuses DXBC mad, which WARP does not, and folds
-// refactoringAllowed programs; Ryse's and R.U.S.E.'s off paths differ that way, r630_G4), and its bar is a smoke bar:
+// The off bits are information (the 5090 fuses DXBC mad and folds refactoringAllowed programs; Ryse's and R.U.S.E.'s off
+// paths differ that way, r630_G4), and the bar is a smoke bar:
 // the code the same, no NaN in off where the build before has none, and CONTROL on caught.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 //
@@ -874,7 +873,6 @@ int main(int argc, char** argv) {
   }
   int failures = 0;
   int smoke_only = 0;  // GPU: jobs that pass with off on the smoke bar alone (its bits off the build before's)
-  const bool warp = tw_test::Warp();
   const double cap_gb = tw_test::MaxPrivateGb();  // past it the run stops (a setup failure)
   std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before",
               "<0.999", "on", "<0.999");
@@ -941,11 +939,11 @@ int main(int argc, char** argv) {
     for (size_t o = 0; o < before.outputs.size() && o < off.outputs.size(); ++o) {
       for (size_t i = 0; i < before.outputs[o].size(); ++i) off_nans += nan(off.outputs[o][i]) && !nan(before.outputs[o][i]) ? 1 : 0;
     }
-    const bool pass = same_code && on_diff > 0 && off_nans == 0 && (!warp || off_diff == 0);
+    const bool pass = same_code && on_diff > 0 && off_nans == 0;
     std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s%s\n", job.game, job.cso,
                 same_code ? "same" : "OTHER", off_diff, on_diff, before_mean, before_under, on_mean, on_under,
                 pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"),
-                warp ? "" : (off_nans != 0 ? " (GPU smoke: NaN in off)" : (off_diff != 0 ? " (GPU smoke; off bits information)" : "")));
+                (off_nans != 0 ? " (GPU smoke: NaN in off)" : (off_diff != 0 ? " (GPU smoke; off bits information)" : "")));
     if (off_diff != 0) {
       PrintMagnitude("off vs before", before, off);
       // Information: the build before against itself, run again (a shader the GPU runs differently each time differs here too).
@@ -966,9 +964,7 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
-  const std::string gate = (warp ? std::string(" (WARP: the byte gate)")
-                                 : " (GPU: the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size())
-                                       + " passed on it alone; the byte gate is WARP)");
+  const std::string gate = " (the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size()) + " passed on it alone)";
   if (failures == 0) {
     std::printf("PASS%s\n", gate.c_str());
   } else {

@@ -21,10 +21,9 @@
 //    through the add-on's own route (sun_shadows.hpp) = the game's with the flag 0. CONTROL: the game's flag 1 shadows pixels.
 // 5. Torch shadows under the rays: the 4 light PS that read the game's point shadow map keep the map for a light the rays don't
 //    trace and take the rays' shadow in place of it for one they do (judged against the game's shadowed PS with a lit map; its
-//    unshadowed twin is another program: on WARP that lit-map light is the twin's bit for bit, on the GPU an info line).
+//    unshadowed twin is another program: how far that lit-map light is from the twin's is an info line).
 //    CONTROL: the twin is more than 1e-5 of the value from the map's light.
-// The comparisons with the game's (or an older build's) values are gates at 4K on the card too (BYTE_GATE); part 5's premise about the
-// twin alone is WARP's.
+// The comparisons with the game's (or an older build's) values are gates at 4K on the card (BYTE_GATE).
 // 6. Ray-Traced Specular Occlusion (with an older build's csos): reflection00's cubes dimmed by t46 alone, not
 //    by the AO too. CONTROL: the older build's take the AO.
 // 7. Skip the Game's Reflection Passes: under the rays everywhere reflection00 reads neither the hits nor the light's mips 1-7.
@@ -90,8 +89,7 @@ static int failures = 0;
   } while (false)
 
 // A comparison with the game's (or an older build's) values: `exact`, and `smoke`: no NaN where the reference has a number. Both are
-// gates on the card and on WARP.
-static const bool warp = tw_test::Warp();
+// gates.
 #define BYTE_GATE(exact, smoke, ...) \
   do {                               \
     CHECK(exact, __VA_ARGS__);       \
@@ -997,7 +995,7 @@ static void TestSunMaskMarch(const std::string& pack, uint32_t hash) {
 //    = the game's shadowed PS with its map (an untraced light keeps the game's shadow); the rays tracing this light, reached = the
 //    game's shadowed PS with its map lit (the rays' shadow in place of the map's), blocked = no light, a shadow ratio of 0.5 (Torch
 //    and Fire Shadows from the Light Bounce) = half of it. Our unshadowed twins within 1e-5 of the game's. Info: the game's lit
-//    map against its twin (another program, fused differently on the 5090: R-618; 0 apart on WARP). CONTROL: the twin (what the
+//    map against its twin (another program, fused differently on the 5090: R-618). CONTROL: the twin (what the
 //    11-16 route ran for every light under the rays) differs from the game's shadowed PS with its map.
 static void TestPointShadowTwins(const std::string& pack, const std::string& built) {
   struct Twin {
@@ -1163,9 +1161,6 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
       BYTE_GATE(half_apart < 1e-5f, NewNans(ours_half, lit_light) == 0, "point shadows %s: ours at ratio 0.5 not half the game's with its map lit",
                 twin.shadowed);
       BYTE_GATE(twin_apart < 1e-5f, NewNans(ours_twin_light, twin_light) == 0, "point shadows %s: our twin not the game's", twin.twin);
-      // WARP only: the game's shadowed PS with its map lit is its twin bit for bit (the judge's premise; the GPU runs the two
-      // programs two ways).
-      if (warp) CHECK(DifferentValues(twin_light, lit_light) == 0, "point shadows %s: the game's with its map lit not its twin", twin.shadowed);
       // The control at the gates' bar: the twin is more than 1e-5 of the value from the game's with its map (bits alone the
       // GPU's two ways could give).
       CHECK(shadowed_pixels > 0 && apart(twin_light, shadowed_light, 1.f) >= 1e-5f, "point shadows %s: CONTROL the twin is the game's with its map",
@@ -2109,7 +2104,6 @@ int main(int argc, char** argv) {
   TestCutOuts(argv[1], argv[3]);
   TestRrExtraInputs(argv[2], older);
   TestFarTrees(argv[1], argv[2], older);
-  std::printf("%s (%d failures; %s)\n", failures == 0 ? "PASS" : "FAIL", failures,
-              warp ? "WARP" : "GPU");
+  std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }

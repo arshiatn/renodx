@@ -13,6 +13,7 @@ $testRoot = Join-Path $repairRoot 'test\tw_romer_auto_exposure'
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_romer_auto_exposure_test' }
 $addonCso = Join-Path $repairRoot 'build\twromeremastered.include\embed\0x6A1D2178.cso'
 if (-not (Test-Path -LiteralPath $addonCso)) { throw "Build renodx-twromeremastered.addon64 first: $addonCso missing" }
+if ((Get-Item -LiteralPath $addonCso).LastWriteTime -lt (Get-Item -LiteralPath (Join-Path $repairRoot 'src\games\twromeremastered\shared.h')).LastWriteTime) { throw "Build renodx-twromeremastered.addon64 again: $addonCso is older than shared.h" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

@@ -4,9 +4,9 @@
 # test fails), Attila against its addon's (build32\twattila.include\embed; amd64: build\).
 # Build both addons first. Run as x86 and amd64; -Time also times the passes at 4K on the device the run uses.
 # The exe run holds a shared ticket of tools/tw's GPU lock, -Time the exclusive lock (-Lock: another lock file; '' =
-# the default gpu_job.lock ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
+# the default gpu_job.lock ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_particle_history'
@@ -28,11 +28,7 @@ foreach ($game in $games) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -56,5 +52,4 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

@@ -8,7 +8,7 @@
 # the default gpu_job.lock ticket); -NoLock: the caller already holds the GPU lock (an exclusive ticket for the bridge
 # run: a shared one lets a second GPU job run beside its frame-generation pacing). -Census: the census cso folder (the
 # ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2, -AntiAliasing H2 alone; -CompileOnly builds the exes alone. -V35: the V35 fit
-# (v35_fit.cpp) alone; -Warp (or RENODX_TW_TEST_WARP=1): the fit on WARP (CPU), no lock. The game is 64-bit: amd64 only.
+# (v35_fit.cpp) alone. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -20,9 +20,8 @@ param(
   [switch]$CompileOnly,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
   [switch]$V35,
-  # The GPU lock: -Lock another lock file, -NoLock under the caller's; -Warp (-V35 only) on WARP, no lock.
+  # The GPU lock: -Lock another lock file, -NoLock under the caller's.
   [string]$Lock = '',
-  [switch]$Warp,
   [switch]$NoLock,
   # The bridge run under a shared ticket: only without the helper (nothing paced or timed then).
   [switch]$Shared,
@@ -81,17 +80,7 @@ if ($V35) {
     & (Join-Path $testBuild 'ruse_v35_fit.exe') $testBuild
     if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. V35 fit failed' }
   }
-  $callerWarp = $env:RENODX_TW_TEST_WARP
-  try {
-    if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
-      $env:RENODX_TW_TEST_WARP = '1'
-      & $fit
-    } else {
-      Invoke-GpuJob 'tw_ruse_bridge V35 (GPU)' shared $fit
-    }
-  } finally {
-    $env:RENODX_TW_TEST_WARP = $callerWarp
-  }
+  Invoke-GpuJob 'tw_ruse_bridge V35 (GPU)' shared $fit
   return
 }
 foreach ($test in @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))) {

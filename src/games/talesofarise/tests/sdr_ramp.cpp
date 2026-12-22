@@ -9,8 +9,8 @@
  * limit, and within half an 8-bit step plus that limit of the game's own 8-bit output. CONTROL: the same ramp through the
  * HDR10 branch (PQ of UI white) is caught.
  * The 10-bit limit (R-368): a GPU may convert float to UNORM within D3D's tolerance, 0.6 ULP on the integer side (D3D11.3
- * functional spec 3.2.3.6 FLOAT -> UNORM): 0.6 step; WARP (only where it is asked for: tw_test::Warp) rounds to nearest:
- * 0.5 step. Both plus 1e-3 step for the shader's saturate path (it is exact). Run on the graphics card by
+ * functional spec 3.2.3.6 FLOAT -> UNORM): 0.6 step,
+ * plus 1e-3 step for the shader's saturate path (it is exact). Run on the graphics card by
  * test/tw_tales_unit (after the talesofarise target), which holds the GPU ticket, with the add-on's source folder; --gpu
  * (its second argument; any other is refused) asks for what is the default now.
  */
@@ -178,11 +178,7 @@ int wmain(int argc, wchar_t** argv) {
       if (!(sdr.eight_bit <= eight_bit_bound)) throw std::runtime_error(std::string(arm) + ": the SDR output is off the game's 8-bit output");
       if (!(hdr10.ten_bit > 0.05f)) throw std::runtime_error(std::string(arm) + ": the control was not caught");
     };
-    if (tw_test::Warp()) {
-      run_arm("WARP", 0.5f);
-    } else {
-      run_arm("GPU", 0.6f);
-    }
+    run_arm("GPU", 0.6f);
     std::cout << "PASS sdr_ramp\n";
     return 0;
   } catch (const std::exception& error) {

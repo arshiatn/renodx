@@ -10,12 +10,12 @@
 # -TroySources, -TroyBuilt: Troy's sources (src\games\twtroy) and compiled shaders, for Troy's shaders of parts 14 and 17 (default: this
 # tree's and its build's; part 17 not run without that build).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -BuildOnly: the exe alone.
-# -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# -NoLock: the caller already holds the GPU lock.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twpharaohdynasties_pack\cso', [string]$Built = '',
       [string]$Exe = 'C:\Program Files (x86)\Steam\steamapps\common\Total War PHARAOH DYNASTIES\Pharaoh.exe', [string]$OutDir = '',
       [string]$TroySources = '', [string]$TroyBuilt = '',
-      [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly)
+      [string]$Lock = '', [switch]$NoLock, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twpharaohdynasties.include\embed' }
@@ -40,11 +40,7 @@ if (Test-Path -LiteralPath $TroyBuilt) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -59,5 +55,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Pharaoh test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

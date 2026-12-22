@@ -3,9 +3,9 @@
 # 02dc7fff2 (the shader without R-872's fixes; R-1969 12-17: 'atn-mods' holds them since R-872's merge). The exe in
 # tools\tw\testbin\tw_trace_motion (the maintainer's excluded folder); the base's three shader files beside it.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
-# -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -DryRun: build,
+# -NoLock: the caller already holds the GPU lock. -DryRun: build,
 # compile and reflect both shaders (no device, no lock), print the rows, GPU minutes and GB, exit 0.
-param([string]$Base = '02dc7fff2', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$DryRun)
+param([string]$Base = '02dc7fff2', [string]$Lock = '', [switch]$NoLock, [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_trace_motion'
@@ -30,16 +30,12 @@ if ($DryRun) {
     & $exe $folder dry
     if ($LASTEXITCODE -ne 0) { throw "dry run failed ($folder)" }
   }
-  'DRY RUN: 2 runs (new: rows 1-4, base CONTROL: rows 2-3, row 4 a device check), ~0.1 GPU min (WARP: ~0.5 CPU min), 0.01 GB written; exit 0'
+  'DRY RUN: 2 runs (new: rows 1-4, base CONTROL: rows 2-3, row 4 a device check), ~0.1 GPU min, 0.01 GB written; exit 0'
   return
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -56,5 +52,4 @@ try {
   'TRACE MOTION: new and base control as required'
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

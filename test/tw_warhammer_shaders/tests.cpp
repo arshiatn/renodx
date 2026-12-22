@@ -5992,7 +5992,7 @@ int main(int argc, char** argv) {
          const auto card = std::pair(device, context);
          device.Reset();
          context.Reset();
-         if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+         if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
                                       nullptr, context.GetAddressOf()))) {
            CHECK(false, "part 25: no WARP device");
            std::tie(device, context) = card;

@@ -40,8 +40,6 @@ if ($Step -ne 'run') {
   }
   if ($Step -eq 'build') { exit 0 }
 }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = ''
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_material (GPU)' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
 function Invoke-Part([string]$Exe, [string[]]$Arguments, [string]$Output) {
@@ -67,5 +65,4 @@ try {
   if ($failed) { throw "Hit material test failed: $($failed -join ', ')" }
 } finally {
   Exit-GpuLock -Record $record
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

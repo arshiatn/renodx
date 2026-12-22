@@ -1,6 +1,6 @@
 // D4 (design d4_upscale, section 5's bars; ruling_d4): the upscaler before the tone mapper. The real anti_aliasing.hpp
 // (Update, OnSunDraw, OnSceneRead, OnPointsDraw, OnTonemapDrawn, OnBindViewports, OnPresent) and dlaa_bridge.hpp over a mock
-// command list and a fake helper in this process, at 3840 x 2160 on WARP (run.ps1 -Warp) or the GPU. The fake helper answers
+// command list and a fake helper in this process, at 3840 x 2160 on the GPU. The fake helper answers
 // each request while the game's thread waits for it, so it may use the same context: its evaluation writes the output (the
 // input itself, one value, or none) and records what it was asked. Bars set before any data (12-19):
 // B1  order and rebinding at 50 %, the luma pass 781681E4, the points pass 00016F65, the tone mapper t00: one evaluation, at the

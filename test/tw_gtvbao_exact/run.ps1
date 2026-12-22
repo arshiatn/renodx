@@ -1,12 +1,12 @@
 # GT-VBAO's Exact Depth Samples (tests.cpp): every shader with it, built against the builds before. The GPU, amd64.
 # -Before: a folder of copies of the add-ons' embed folders before the change (<Before>\<game>\*.cso, the x86 ones from
 # build32). Reads build\ and build32\ of this repository.
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
+# -NoLock: the caller already holds the GPU lock.
 # -UnitsBase <commit before the campaign map's scale>: tests.cpp's --units part alone (the 15 Total War passes, compiled here by
 # units.py from that commit and from this tree; no add-on build), on the card. -OutDir: another folder than testbin's.
 # -Fxc: the compiler (a cached one). RENODX_TW_TEST_STEP=build: compiled, not run.
-param([string]$Before, [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$UnitsBase = '', [string]$OutDir = '', [string]$Fxc = '')
+param([string]$Before, [string]$Lock = '', [switch]$NoLock, [string]$UnitsBase = '', [string]$OutDir = '', [string]$Fxc = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_exact'
@@ -29,11 +29,7 @@ if ($UnitsBase) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -47,5 +43,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO exact depth test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

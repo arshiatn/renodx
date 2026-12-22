@@ -4,9 +4,9 @@
 # amd64 (the shaders are the same bytes as the add-on's). -Before's default e1fb9b98c^: the build before Rome II parity 2-1's
 # water reflections, whose older code part 2's CONTROLS need (837d9f06b's proof ran with it; at HEAD before = after and
 # they cannot catch).
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$Before = 'e1fb9b98c^', [string]$BuildDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
+# -NoLock: the caller already holds the GPU lock.
+param([string]$Before = 'e1fb9b98c^', [string]$BuildDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($BuildDir -eq '') { $BuildDir = Join-Path $repairRoot 'build\tw_rome2_shaders_test_amd64' }
@@ -39,11 +39,7 @@ foreach ($shader in $shaders) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -59,5 +55,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Rome II shader test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

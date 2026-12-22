@@ -387,20 +387,15 @@ void CheckClosed() {
   }
 }
 
-// Every device's adapter: the fastest hardware one (ATN 2026-12-01, 12-22: what is the graphics card's runs there), the
-// software one only with RENODX_TW_TEST_WARP set (a PC without a GPU).
+// Every device's adapter: the fastest hardware one (ATN 2026-12-01, 12-22: what is the graphics card's runs there).
 ComPtr<IDXGIAdapter1> TestAdapter() {
   ComPtr<IDXGIFactory6> factory;
   ComPtr<IDXGIAdapter1> adapter;
   Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "DXGI factory");
-  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_WARP", nullptr, 0) != 0) {
-    Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "WARP adapter");
-    return adapter;
-  }
   DXGI_ADAPTER_DESC1 description = {};
   Check(SUCCEEDED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)))
             && SUCCEEDED(adapter->GetDesc1(&description)) && (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0,
-        "a hardware adapter (RENODX_TW_TEST_WARP=1 for the software one)");
+        "a hardware adapter");
   return adapter;
 }
 
