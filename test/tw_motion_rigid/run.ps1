@@ -1,7 +1,7 @@
 # Rigid objects' motion by place and the word "known / not known" (tests.cpp: the bars), through object_motion.hpp and this
 # tree's shader files, 3840 x 2160. Needs the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso,
-# not in the repository). The exes in tools\tw\testbin\tw_motion_rigid (the maintainer's excluded folder): this tree's
-# header, and a copy of it for each of $Controls with that one line changed, which runs its one part as a CONTROL.
+# not in the repository; $Rope: 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl, a shader the dump has not). The exes in tools\tw\testbin\tw_motion_rigid (the maintainer's excluded folder): this tree's
+# header, and a copy of it (or of the control's File) for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
 # Below 3 GB of free RAM it stops (peak: 2.0 GB, WARP, 12-22).
@@ -13,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+$Rope = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\rope_net_shader'
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $Controls = @(
   @{ Name = 'eight_rings'; Part = 'rings'; From = 'constexpr size_t MOTION_RINGS = 64;'; To = 'constexpr size_t MOTION_RINGS = 8;' },
@@ -41,23 +42,30 @@ $Controls = @(
   @{ Name = 'camera_made_anew'; Part = 'kept'; From = 'std::addressof(objects.cameras[frame & 1])'; To = '&objects.cameras[frame & 1]' },
   @{ Name = 'game_constants_lost'; Part = 'kept'; From = 'ID3D11Buffer* game_vs_constants = kept.vs_constants.Get();'; To = 'ID3D11Buffer* game_vs_constants = nullptr;' },
   @{ Name = 'game_camera_lost'; Part = 'kept'; From = '(CameraOurs(objects, bound_vs_camera) ? kept.vs_camera.Get() : bound_vs_camera)'; To = '(CameraOurs(objects, bound_vs_camera) ? nullptr : bound_vs_camera)' },
-  @{ Name = 'game_views_lost'; Part = 'kept'; From = 'GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);'; To = 'GameBinding(bound_views[slot], kept.our_views[slot], ComPtr<ID3D11ShaderResourceView>());' }
+  @{ Name = 'game_views_lost'; Part = 'kept'; From = 'GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);'; To = 'GameBinding(bound_views[slot], kept.our_views[slot], ComPtr<ID3D11ShaderResourceView>());' },
+  @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
+  @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(own.rtvs[surface_export::DEPTH].Get(), NOT_DRAWN.data());'; To = '' },
+  @{ Name = 'surface_always'; Part = 'surface'; From = 'surface = surface_targets.load(std::memory_order_relaxed) && '; To = 'surface = ' },
+  @{ Name = 'surface_stays_bound'; Part = 'surface'; From = ' || surface != state.in_draw.surface'; To = '' },
+  @{ Name = 'surface_blended'; Part = 'surface'; From = 'return !target.BlendEnable && target.RenderTargetWriteMask'; To = 'return target.RenderTargetWriteMask' }
 )
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $testBuild
-  $header = [IO.File]::ReadAllText((Join-Path $twattila 'object_motion.hpp')).Replace("`r`n", "`n")
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
   $includes = @('/I', $repairRoot, '/I', $twattila, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include")
   $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'advapi32.lib')
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:motion_rigid.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'motion rigid test compile failed' }
   foreach ($control in $Controls) {
-    if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "object_motion.hpp has no single '$($control.From)'" }
+    $file = $(if ($control.File) { $control.File } else { 'object_motion.hpp' })
+    $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
+    if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "$file has no single '$($control.From)'" }
     $changed = Join-Path $testBuild "$($control.Name)\src\games\twattila"
     New-Item -ItemType Directory -Force -Path $changed | Out-Null
-    [IO.File]::WriteAllText((Join-Path $changed 'object_motion.hpp'), $header.Replace($control.From, $control.To))
+    Copy-Item -LiteralPath (Join-Path $twattila 'object_motion.hpp') -Destination $changed -Force  # it includes a changed file beside it
+    [IO.File]::WriteAllText((Join-Path $changed $file), $header.Replace($control.From, $control.To))
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags /I (Join-Path $testBuild $control.Name) @includes "$PSScriptRoot\tests.cpp" "/Fe:motion_rigid_$($control.Name).exe" @libraries
     if ($LASTEXITCODE -ne 0) { throw "motion rigid control compile failed ($($control.Name))" }
   }
@@ -72,21 +80,21 @@ if ($Warp) {
   $env:RENODX_TW_TEST_WARP = '1'
 } elseif (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_rigid (GPU)' -Kind $(if ($Cost) { 'exclusive' } else { 'shared' }) -SettleS 0
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_rigid (GPU)' -Kind $(if ($Cost) { 'exclusive' } else { 'shared' }) -SettleS 0 -NeedVramGb 3 -NeedRamGb 3
 }
 try {
   $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
   if ($Cost) {
     & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cost
     $exits = @($LASTEXITCODE)
-    & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost half_motion
+    & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion
     $exits += $LASTEXITCODE
   } else {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts
+    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts $Rope
     $exits = @($LASTEXITCODE)
     foreach ($control in $Controls) {
       if ($Parts -ne 'all' -and $Parts.Split(',') -notcontains $control.Part) { continue }
-      & (Join-Path $testBuild "motion_rigid_$($control.Name).exe") $twattila $dump $control.Part $control.Name
+      & (Join-Path $testBuild "motion_rigid_$($control.Name).exe") $twattila $dump $control.Part $Rope $control.Name
       $exits += $LASTEXITCODE
     }
   }

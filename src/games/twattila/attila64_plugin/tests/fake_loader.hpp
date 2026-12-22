@@ -691,7 +691,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
-    // not 1, or (the game code row) no stub of its own, or its stub's own key 0 (the default). A list sort window is
+    // not 1, or (the game code row) no stub of its own, or its stub's own key 0. A list sort window is
     // written: no ReShade.ini here is no key, and without a key the sort is on (OBJECT_LIST_SORT_DEFAULT), so a window
     // that is not has no words here.
     // A row off by default (ROWS_OFF_BY_DEFAULT) has no install key here: its sites stay out, like a held row's.

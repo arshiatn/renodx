@@ -40,6 +40,9 @@ struct Pass {
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
+#if !defined(_WIN64)
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> input;  // a copy of a frame no shader can read
+#endif
   Microsoft::WRL::ComPtr<ID3D11Texture2D> output;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output_uav;
 };
@@ -108,7 +111,22 @@ inline bool Sharpen(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float s
   constexpr D3D11_SHADER_RESOURCE_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
   ComPtr<ID3D11ShaderResourceView> frame_view;
   NISConfig config = {};
-  if (FAILED(device->CreateShaderResourceView(frame, &VIEW, frame_view.GetAddressOf())) || !internal::Prepare(device.Get(), desc, shaders, encoded, pass)
+  ID3D11Texture2D* read = frame;
+#if !defined(_WIN64)
+  // The 32-bit add-on's scRGB output: hdr_to_screen draws into the swap chain's own back buffer (the 64-bit one's frame is
+  // the add-on's own, readable).
+  if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0) {
+    const D3D11_TEXTURE2D_DESC input = {.Width = desc.Width, .Height = desc.Height, .MipLevels = 1, .ArraySize = 1, .Format = desc.Format,
+                                        .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    if (!internal::Prepare(device.Get(), desc, shaders, encoded, pass)
+        || (!pass->input && FAILED(device->CreateTexture2D(&input, nullptr, pass->input.GetAddressOf())))) {
+      return false;
+    }
+    native->CopySubresourceRegion(pass->input.Get(), 0, 0, 0, 0, frame, 0, nullptr);
+    read = pass->input.Get();
+  }
+#endif
+  if (FAILED(device->CreateShaderResourceView(read, &VIEW, frame_view.GetAddressOf())) || !internal::Prepare(device.Get(), desc, shaders, encoded, pass)
       || !NVSharpenUpdateConfig(config, sharpness, 0, 0, desc.Width, desc.Height, desc.Width, desc.Height, 0, 0,
                                 (encoded ? NISHDRMode::None : NISHDRMode::Linear))) {
     return false;
