@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <type_traits>
 
 #include "battle_step.hpp"
@@ -271,18 +272,24 @@ static void MarkRuns(const void* list, const uint8_t* const* parts, uint32_t fir
     return false;
   }
 
-  // A chunk whose parts are mostly heads is not worth the detour: its words are still set back.
-  const uint32_t head_limit = std::min(RUN_HEAD_LIMIT, parts / 2);
+  // A chunk whose parts are mostly heads is not worth the detour: counted first, its words are only set back.
+  const std::span<std::atomic<uint64_t>> words(marks.heads.data(), (parts + 63) / 64);
+  uint32_t marked = 0;
+  for (const std::atomic<uint64_t>& word : words) {
+    marked += std::popcount(word.load(std::memory_order_relaxed));
+  }
+  if (marked > std::min(RUN_HEAD_LIMIT, parts / 2)) {
+    for (std::atomic<uint64_t>& word : words) {
+      word.store(0, std::memory_order_relaxed);
+    }
+    return false;
+  }
   const auto* const* chunk = Read<const uint8_t* const*>(list, LIST_PARTS) + begin;
   uint32_t head_count = 0;
-  for (uint32_t word = 0; word < (parts + 63) / 64; ++word) {
-    uint64_t bits = marks.heads[word].load(std::memory_order_relaxed);
+  for (uint32_t word = 0; word < words.size(); ++word) {
+    uint64_t bits = words[word].load(std::memory_order_relaxed);
     if (bits == 0) continue;
-    marks.heads[word].store(0, std::memory_order_relaxed);
-    if (head_count + std::popcount(bits) > head_limit) {
-      head_count = head_limit + 1;
-      continue;
-    }
+    words[word].store(0, std::memory_order_relaxed);
     for (; bits != 0; bits &= bits - 1) {
       const uint32_t place = (word * 64) + std::countr_zero(bits);
       heads[head_count] = chunk[place];
@@ -290,7 +297,6 @@ static void MarkRuns(const void* list, const uint8_t* const* parts, uint32_t fir
       ++head_count;
     }
   }
-  if (head_count > head_limit) return false;
   positions[head_count] = parts;
   std::fill_n(heads.begin() + head_count, RUN_HEAD_PAD, heads[head_count - 1]);
   state.short_list = {.capacity = head_count, .count = head_count, .parts = heads.data()};

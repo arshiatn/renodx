@@ -176,12 +176,15 @@ ATTILA64_GAME_CALL void FakeColours(void* slot, const uint64_t* colours) {
   Record({CALL_COLOURS, Word(slot), colours[0], colours[1], colours[2], colours[3], colours[4], colours[5]});
 }
 std::array<float, 64> added_colours = {};
-ATTILA64_GAME_CALL void FakeAddColour(uint8_t* list, const float* colour) {
-  Record({CALL_ADD_COLOUR, Word(colour)});
+ATTILA64_GAME_CALL void PlainAddColour(uint8_t* list, const float* colour) {
   const auto count = Get<uint32_t>(list, 4);
   std::copy_n(colour, 3, added_colours.data() + (size_t{count} * 3));
   Put(list, 4, count + 1);
   Put(list, 8, added_colours.data());
+}
+ATTILA64_GAME_CALL void FakeAddColour(uint8_t* list, const float* colour) {
+  Record({CALL_ADD_COLOUR, Word(colour)});
+  PlainAddColour(list, colour);
 }
 ATTILA64_GAME_CALL void FakeFree(void* memory) { Record({CALL_FREE, Word(memory)}); }
 ATTILA64_GAME_CALL void FakePalette(void* node, uint32_t bank, void** list) {
@@ -1082,9 +1085,12 @@ ATTILA64_GAME_CALL void* BenchWrite(void* task) {
   return nullptr;
 }
 
-enum Arm : uint32_t { ARM_TODAY, ARM_TODAY_NO_SWEEP, ARM_RUNS, ARM_RUNS_OWN_PREFETCH, ARM_TODAY_AGAIN, ARM_COUNT };
+enum Arm : uint32_t {
+  ARM_TODAY, ARM_TODAY_NO_SWEEP, ARM_RUNS, ARM_RUNS_OWN_PREFETCH, ARM_TODAY_AGAIN, ARM_SUBMIT_HOOK_ALONE, ARM_COUNT
+};
 constexpr std::array<const char*, ARM_COUNT> ARM_WORDS = {"today", "today, no List Warm", "Soldier Runs + List Warm",
-                                                          "Soldier Runs, own prefetch", "today again"};
+                                                          "Soldier Runs, own prefetch", "today again",
+                                                          "today + our submit hook"};
 
 [[nodiscard]] int64_t Now() {
   LARGE_INTEGER now = {};
@@ -1205,6 +1211,8 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
   WriteJump(0x3114c40, reinterpret_cast<void*>(&SameTexture));
   WriteJump(0x32b1a90, reinterpret_cast<void*>(&EmptyCall));
   WriteJump(0x3392970, reinterpret_cast<void*>(&EmptyCall));
+  WriteJump(0xabb640, reinterpret_cast<void*>(&PlainAddColour));
+  WriteJump(0x525fd0, reinterpret_cast<void*>(&EmptyCall));
   originals[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&BenchWrite);
   originals[LABEL_MESH_SUBMIT] = reinterpret_cast<void*>(&EmptySubmit);
   state.checks_left = 0;
@@ -1274,13 +1282,13 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
       std::array<std::vector<double>, ARM_COUNT> worker_sums;
       const uint64_t played_before = state.played;
       for (uint32_t start = 0; start < starts; ++start) {
-        std::array<uint32_t, ARM_COUNT> order = {0, 1, 2, 3, 4};
+        std::array<uint32_t, ARM_COUNT> order = {0, 1, 2, 3, 4, 5};
         for (uint32_t place = ARM_COUNT - 1; place > 0; --place) {
           std::swap(order[place], order[random.Below(place + 1)]);
         }
         for (const uint32_t arm : order) {
-          const bool runs = arm == ARM_RUNS || arm == ARM_RUNS_OWN_PREFETCH;
-          WriteJump(0x311c230, runs ? reinterpret_cast<void*>(&MeshSubmitEntry) : reinterpret_cast<void*>(&EmptySubmit));
+          const bool hooked = arm == ARM_RUNS || arm == ARM_RUNS_OWN_PREFETCH || arm == ARM_SUBMIT_HOOK_ALONE;
+          WriteJump(0x311c230, hooked ? reinterpret_cast<void*>(&MeshSubmitEntry) : reinterpret_cast<void*>(&EmptySubmit));
           FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
           std::vector<double> loop;
           std::vector<double> write;
@@ -1297,8 +1305,8 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
           worker_sums[arm].push_back(Median(sum));
         }
       }
-      std::printf("  %s, %u threads (%llu chunks played, live %d)\n", (worst ? "every part a head" : "the traced list"), threads,
-                  state.played - played_before, state.live.load() ? 1 : 0);
+      std::printf("  %s, %u threads (%llu chunks played)\n", (worst ? "every part a head" : "the traced list"), threads,
+                  state.played - played_before);
       std::printf("    arm                          main loop ms (min..max of the starts)  ns a part  write phase ms  threads ms\n");
       for (uint32_t arm = 0; arm < ARM_COUNT; ++arm) {
         const auto [low, high] = std::ranges::minmax(loops[arm]);
