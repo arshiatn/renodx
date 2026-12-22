@@ -533,10 +533,10 @@ static void TestShadowsOff(const std::string& game_folder) {
     if (game.empty()) continue;
     const std::span<const uint8_t> code(reinterpret_cast<const uint8_t*>(game.data()), game.size());
     // CONTROL, the add-ons before: without the mark no patch, so no shadow of ours.
-    CHECK(twattila::screen_space_shadows::Patch(code, false, 3).empty(), "Shadows Off %s: CONTROL patched without the mark", build.hash);
-    const auto patched = twattila::screen_space_shadows::Patch(code, false, 3, false, false, true);
+    CHECK(twattila::screen_space_shadows::internal::Patch(code, false, 3).empty(), "Shadows Off %s: CONTROL patched without the mark", build.hash);
+    const auto patched = twattila::screen_space_shadows::internal::Patch(code, false, 3, false, false, true);
     // The reads' rules: Patch takes them with `end_site` (the same patch here: no shadow map, no fog in these) until the shared change.
-    const auto ruled = (build.reads == nullptr) ? patched : twattila::screen_space_shadows::Patch(code, false, 3, false, true, true, 0, *build.reads);
+    const auto ruled = (build.reads == nullptr) ? patched : twattila::screen_space_shadows::internal::Patch(code, false, 3, false, true, true, 0, *build.reads);
     ComPtr<ID3D11PixelShader> shader;
     ComPtr<ID3D11PixelShader> patched_shader;
     ComPtr<ID3D11PixelShader> ruled_shader;
@@ -588,7 +588,7 @@ static void TestBakedOnly(const std::string& game_folder) {
     CHECK(!game.empty(), "Shadows 1 %s: the game's cso", hash);
     if (game.empty()) continue;
     const std::span<const uint8_t> code(reinterpret_cast<const uint8_t*>(game.data()), game.size());
-    const auto patched = twattila::screen_space_shadows::Patch(code, false, 3);
+    const auto patched = twattila::screen_space_shadows::internal::Patch(code, false, 3);
     ComPtr<ID3D11PixelShader> shader;
     if (!patched.empty()) device->CreatePixelShader(patched.data(), patched.size(), nullptr, &shader);
     RandomDraw draw;
