@@ -13,6 +13,9 @@
 
 #include <include/reshade.hpp>
 
+// The add-on's settings read while its parts install: none saved.
+extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+
 // ReShade's interfaces over a real D3D11 device for the tests that call the add-on's callbacks: typed mocks, every call a test
 // does not expect throws.
 namespace mock {

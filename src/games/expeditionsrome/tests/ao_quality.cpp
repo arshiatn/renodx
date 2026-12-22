@@ -53,7 +53,7 @@ int main() {
     float constant = 0.f;
     ao_method_row = &row;
     ao_method_constant = &constant;
-    const auto present = [&] { OnPresent(nullptr, &swapchain, nullptr, nullptr, 0, nullptr); };
+    const auto present = [&] { expeditionsrome::dlss_graphics::OnPresent(nullptr, &swapchain, nullptr, nullptr, 0, nullptr); };
 
     bool passed = true;
     uint32_t caught = 0;

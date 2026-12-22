@@ -22,7 +22,7 @@
  *    Planted fault: the rule before gives it always.
  * 6. Volumetric Fog in the third fog shader (6F6AF864): SDR and slider 1 the game's picture (1e-4), slider 0 the game's picture
  *    without its volume (1e-4). Control: the game's shader itself does not go there (0.05 off).
- * Built and run by test/tw_expeditions_unit/run.ps1; -Tests rays_scene.
+ * Built and run by test/tw_expeditions_unit/run.ps1; -Tests rays_scene (-Extra N: part N alone).
  */
 
 #include <algorithm>
@@ -225,7 +225,6 @@ bool MovingEquipment() {
   const auto velocity_view = Target(velocity.Get());
   const auto scene_view = Target(scene_colour.Get());
   rays::internal::state.scene_depth = depth.Get();
-  rays::internal::state.frame = 100;
   const auto draw = [&](size_t mesh, ID3D11RenderTargetView* target, twattila::rt_scene::SceneShader* shader) {
     constexpr UINT STRIDE = 16;
     constexpr UINT OFFSET = 0;
@@ -613,18 +612,22 @@ int wmain(int argc, wchar_t** argv) {
   try {
     if (argc < 2) throw std::runtime_error("the add-on's source folder as the first argument");
     dump = std::filesystem::path(argv[1]) / "../../../bin/cmd_Decompiler-1.3.16/dump_shaders_Expeditions_rome/all_shaders_";
+    const int part = (argc > 2 ? _wtoi(argv[2]) : 0);
+    std::cout << std::unitbuf;
     command_list.owner = &device;
     Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr,
                             command_list.native.GetAddressOf()));
     action::internal::shared.RegisterModule();
     rays::Install();
+    rays::internal::state.frame = 100;
     const auto vertex = VertexShader(VERTEX_SHADER);
-    bool passed = MovingEquipment();
-    passed = TiledCutOuts(vertex.Get()) && passed;
-    passed = Reflections() && passed;
-    passed = CapsuleShadows() && passed;
-    passed = PathsSky() && passed;
-    passed = Fog() && passed;
+    bool passed = true;
+    if (part == 0 || part == 1) passed = MovingEquipment() && passed;
+    if (part == 0 || part == 2) passed = TiledCutOuts(vertex.Get()) && passed;
+    if (part == 0 || part == 3) passed = Reflections() && passed;
+    if (part == 0 || part == 4) passed = CapsuleShadows() && passed;
+    if (part == 0 || part == 5) passed = PathsSky() && passed;
+    if (part == 0 || part == 6) passed = Fog() && passed;
     if (!passed) throw std::runtime_error("a bar is missed (above)");
     std::cout << "PASS rays_scene\n";
     return 0;
