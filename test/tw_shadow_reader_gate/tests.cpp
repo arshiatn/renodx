@@ -13,17 +13,34 @@
 //    Must fail: the same draw on a reader registered without the flag (the form before S4) gets the occlusion view.
 // 3. A particle reader under Particle Resolution Half (registered without the flag) keeps t49.
 //    Must fail: a reader registered with the flag (the gate on a particle) gets t49 null.
-// 4. Without the anti-aliasing module (no render size) a G1 draw binds: every draw is the main view's.
+// 4. With Ray-Traced Shadows Only off, and with last frame's shadow, a G1 draw and a particle's get t49 and t50 null (b9
+//    stays); with last frame's lights b9 null too. Must fail: rt_scene.hpp without either condition (run.ps1 -Fault).
+// 5. Without the anti-aliasing module (no render size) a G1 draw binds: every draw is the main view's.
+// 6. Which patch each row gets (R-2041 step 6b): every row of the census created as the game would, through view_share's and
+//    screen_space_shadows' OnCreatePipeline after forward_shadows::Install, for each RENODX_TW_FORWARD_SHADOWS with and
+//    without RENODX_TW_FORWARD_SHADOW_FORM=game: an unbound row keeps its bytes, a bound one gets Patch's own output at the
+//    place and under the rule the row's kind and family ask for, written out here and not taken from Install. Each patched
+//    row's other place, and its other rules, give other bytes (so the test can tell them). Must fail: the other form's rules,
+//    a unit's reader on the whole light, no rule handed over, and the seas not on the whole light (run.ps1 -Fault). The add-on's
+//    log names the rule of each row that has one.
 // Each draw runs exactly one registration, and none skips the game's draw.
-// tests.exe
+// tests.exe <dumps folder> <census packs folder>
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/forward_shadows.hpp"
@@ -37,7 +54,11 @@ namespace action = renodx::utils::command_action;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 
 extern "C" __declspec(dllexport) const char* const NAME = "Shadow reader gate test";
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+static std::string last_log;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { last_log = message; }
+// ReShade's module is the one with these (reshade.hpp get_reshade_module_handle): the add-on's log goes to the one above.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
@@ -65,7 +86,8 @@ static ComPtr<ID3D11ShaderResourceView> View(ID3D11Device* device) {
   return view;
 }
 
-int main() {
+int main(int argc, char** argv) {
+  CHECK(argc >= 3);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
@@ -147,12 +169,15 @@ int main() {
     return bound;
   };
   const auto ran_once = [](const Bound& bound) { return bound.registrations == 1 && !bound.bypass; };
+  const auto variable = [](const char* name) {
+    std::array<char, 8> value = {};
+    GetEnvironmentVariableA(name, value.data(), static_cast<DWORD>(value.size()));
+    return std::string(value.data());
+  };
+  const std::string arm = variable("RENODX_TW_FORWARD_SHADOWS");
 
   // 0. The rows with a registration, by the switch.
   {
-    std::array<char, 8> value = {};
-    GetEnvironmentVariableA("RENODX_TW_FORWARD_SHADOWS", value.data(), static_cast<DWORD>(value.size()));
-    const std::string_view arm(value.data());
     const auto taken = [&](uint32_t hash) {
       const Bound main_view = draw(hash, WIDTH, HEIGHT);
       const Bound half = draw(hash, WIDTH / 2, HEIGHT / 2);
@@ -183,7 +208,7 @@ int main() {
     uint32_t bound_rows = 0;
     for (const auto& row : twattila::forward_census::FORWARD_ROWS) bound_rows += untouched(row.hash) ? 0 : 1;
     CHECK(bound_rows == (arm == "all" ? 2039u : arm == "0" ? 4u : 11u));
-    std::printf("0 switch '%s': %u rows of the census take t49, in the main view alone\n", value.data(), bound_rows);
+    std::printf("0 switch '%s': %u rows of the census take t49, in the main view alone\n", arm.c_str(), bound_rows);
   }
 
   // 1. The main viewport.
@@ -210,11 +235,115 @@ int main() {
   CHECK(ran_once(particle_gated) && particle_gated.occlusion == nullptr);
   std::printf("3 particle reader at half the render size: t49 kept; CONTROL registered with the flag: t49 null\n");
 
-  // 4. No render size (the anti-aliasing module off): every draw is the main view's.
+  // 4. Ray-Traced Shadows Only off, then on again with last frame's shadow, then with last frame's lights too.
+  for (const uint32_t reader : {G1_READER, PARTICLE_READER}) {
+    const auto draw_with = [&](bool shadows_only, uint32_t occlusion_frame, uint32_t traced_frame) {
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.settings.shadows_only = shadows_only;
+        runtime.occlusion_frame = occlusion_frame;
+        runtime.traced_frame = traced_frame;
+      }
+      return draw(reader, WIDTH, HEIGHT);
+    };
+    const Bound off = draw_with(false, 7, 7);
+    CHECK(ran_once(off) && off.occlusion == nullptr && off.tint == nullptr && off.lights == lights.Get());
+    const Bound last_shadow = draw_with(true, 6, 7);
+    CHECK(ran_once(last_shadow) && last_shadow.occlusion == nullptr && last_shadow.tint == nullptr && last_shadow.lights == lights.Get());
+    const Bound last_frame = draw_with(true, 6, 6);
+    CHECK(ran_once(last_frame) && last_frame.occlusion == nullptr && last_frame.tint == nullptr && last_frame.lights == nullptr);
+    const Bound this_frame = draw_with(true, 7, 7);
+    CHECK(ran_once(this_frame) && this_frame.occlusion == occlusion.Get() && this_frame.tint == tint.Get() && this_frame.lights == lights.Get());
+  }
+  std::printf("4 G1 and particle draws with Ray-Traced Shadows Only off and with last frame's shadow: t49 and t50 null; with last frame's lights b9 null; this frame's bound again\n");
+
+  // 5. No render size (the anti-aliasing module off): every draw is the main view's.
   twattila::frame_history::render_width.store(0);
   const Bound no_module = draw(G1_READER, WIDTH / 2, HEIGHT / 2);
   CHECK(ran_once(no_module) && no_module.occlusion == occlusion.Get());
-  std::printf("4 G1 draw without the anti-aliasing module: t49 the occlusion\n");
+  std::printf("5 G1 draw without the anti-aliasing module: t49 the occlusion\n");
+
+  // 6. Each row's patch.
+  {
+    namespace shadows = twattila::screen_space_shadows;
+    namespace census = twattila::forward_census;
+    const bool game_form = arm != "0" && variable("RENODX_TW_FORWARD_SHADOW_FORM") == "game";
+    twattila::view_share::internal::runtime.whole_textures.assign(twattila::view_share::WHOLE_TEXTURES.begin(), twattila::view_share::WHOLE_TEXTURES.end());
+    std::map<uint32_t, std::filesystem::path> files;
+    const std::filesystem::path dumps = argv[1], packs = argv[2];
+    for (const auto& folder : {dumps / "dump_shader_twattila_pack" / "cso", packs / "twattila" / "cso", packs / "twattila_tdd" / "cso"}) {
+      for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        const std::string name = entry.path().filename().string();
+        if (name.starts_with("0x") && name.find(".ps_") != std::string::npos) files.try_emplace(std::stoul(name.substr(2, 8), nullptr, 16), entry.path());
+      }
+    }
+    uint32_t patched_rows = 0, whole_rows = 0, ruled_rows = 0, scaled_rows = 0;
+    int failures = 0;
+    const auto fail = [&failures](uint32_t hash, const char* what) {
+      if (++failures <= 20) std::printf("FAIL: %08X %s\n", hash, what);
+    };
+    for (const auto& row : census::FORWARD_ROWS) {
+      if (!files.contains(row.hash)) {
+        fail(row.hash, "has no bytes");
+        continue;
+      }
+      std::ifstream file(files.at(row.hash), std::ios::binary);
+      const std::vector<uint8_t> code{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+      if (renodx::utils::hash::ComputeCRC32(code.data(), code.size()) != row.hash) {
+        fail(row.hash, "is not its file's hash");
+        continue;
+      }
+      reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+      const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = &desc};
+      scaled_rows += twattila::view_share::internal::OnCreatePipeline(&game_device, {}, 1, &subobject) ? 1 : 0;
+      const std::span<const uint8_t> before(static_cast<const uint8_t*>(desc.code), desc.code_size);
+      const bool patched = shadows::internal::OnCreatePipeline(&game_device, {}, 1, &subobject);
+      const std::span<const uint8_t> after(static_cast<const uint8_t*>(desc.code), desc.code_size);
+
+      const bool battle = std::ranges::count(BATTLE_READERS, row.hash) != 0;
+      const bool sea = std::ranges::count(SEA_READERS, row.hash) != 0;
+      const bool reader = row.kind == census::ForwardKind::READER;
+      const bool bound = (arm == "0") ? battle || row.hash == 0x05A111E1 || row.hash == 0x450F6992
+                                      : battle || sea || (arm == "all" && row.kind != census::ForwardKind::NOT_SUN_LIT);
+      if (!bound) {
+        if (patched || after.data() != before.data()) fail(row.hash, "is patched, no draw binds it");
+        continue;
+      }
+      // The game's form: a shader with a shadow map at that shadow's end. NVIDIA's: the battle's plane and river there (t49 is
+      // their bed's), and a unit, a building or a leaf (t49 is the surface behind it); every other row on the whole light.
+      const bool whole_light = arm != "0" && (game_form ? !reader : (sea || (!battle && (!reader || row.family == census::ForwardFamily::WATER))));
+      std::array<std::span<const shadows::SunRead>, 3> rules = {};  // none, NVIDIA's form, the game's
+      for (const auto& rule : twattila::forward_shadows::READ_RULES) {
+        if (std::ranges::count(rule.hashes, row.hash) != 0) rules = {{{}, rule.nvidia, rule.game}};
+      }
+      const auto rule = whole_light ? rules[game_form ? 2 : 1] : rules[0];
+      const auto patch = [&before](bool whole, std::span<const shadows::SunRead> reads) -> std::vector<uint8_t> { return shadows::internal::Patch(before, true, 1, true, true, whole, 0, reads); };
+      const auto wanted = patch(whole_light, rule);
+      // The campaign's low sea reads no shadow map: as before R-2041 step 5 its patch at the shadow's end has none to take
+      // (tw_forward_shadows/golden.tsv: empty), its draws bind t49 for nothing.
+      if (arm == "0" && row.hash == 0x450F6992) {
+        if (patched || !wanted.empty()) fail(row.hash, "is patched without a shadow map");
+        continue;
+      }
+      if (!patched || wanted.empty() || !std::ranges::equal(after, wanted)) fail(row.hash, whole_light ? "does not get the whole light under its rule" : "is not patched at its shadow's end");
+      if (last_log.find("Its rule, each read's power and floor:") != std::string::npos != !rule.empty()) fail(row.hash, "has its rule not in the log, or one it does not have");
+      if (std::ranges::equal(patch(!whole_light, {}), wanted)) fail(row.hash, "has the same bytes at the other place: the test is blind");
+      for (const auto& other : rules) {
+        if (whole_light && !std::ranges::equal(other, rule) && std::ranges::equal(patch(true, other), wanted)) fail(row.hash, "has the same bytes under another rule: the test is blind");
+      }
+      ++patched_rows;
+      whole_rows += whole_light ? 1 : 0;
+      ruled_rows += rule.empty() ? 0 : 1;
+    }
+    // By the census: 1275 readers (23 waters), 764 rows without a map; the rules' rows: 11 in NVIDIA's form, 97 in the game's, of
+    // which 4 are the campaign sea's.
+    const std::array<uint32_t, 3> want = (arm == "0")     ? std::array<uint32_t, 3>{3, 0, 0}
+                                         : (arm == "all") ? (game_form ? std::array<uint32_t, 3>{2039, 764, 97} : std::array<uint32_t, 3>{2039, 764 + 23 - 2, 11})
+                                                          : (game_form ? std::array<uint32_t, 3>{11, 4, 4} : std::array<uint32_t, 3>{11, 9, 0});
+    std::printf("6 switch '%s'%s: %u rows patched (want %u), %u of them on the whole light (want %u), %u under a rule for each read (want %u); view_share patched %u of the census before\n",
+                arm.c_str(), game_form ? ", the game's form" : "", patched_rows, want[0], whole_rows, want[1], ruled_rows, want[2], scaled_rows);
+    CHECK(failures == 0 && scaled_rows != 0 && want == (std::array{patched_rows, whole_rows, ruled_rows}));
+  }
 
   {
     const std::unique_lock lock(runtime.mutex);
