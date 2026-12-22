@@ -1,0 +1,433 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The path reuse arms' tests on the ReSTIR PT module's small picture, on the graphics card (R-2560, R-2562, R-2564, R-2565).
+// tests.exe <repository> <dxc folder> <RTXDI Include folder> <part>; the pictures go to planes\, their list to planes\<part>.txt
+// for reuse_judge.py. Parts: truth (rt_pt_truth.hlsl's sum against the processor's), price (what a frame costs), still, edge,
+// walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form).
+
+#include <bit>
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "../tw_rt_pt/check.hpp"
+#include "./views.hpp"
+
+namespace tw_rt_pt {
+
+constexpr double PI = 3.14159265358979;
+constexpr uint32_t TRUTH_FRAMES = 4096;
+
+inline PictureCamera FirstCamera() { return PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12); }
+
+// The room with nothing moving.
+inline View Still() {
+  return {.name = "still", .at = [](uint32_t) { return Moment{.camera = FirstCamera()}; }};
+}
+// The box walks `step` metres a frame away to the left, one face leading and one trailing in the picture, while the camera goes
+// 3 cm a frame to the right and the first lamp swings by 30 % over 20 frames.
+inline View Walk(const std::string& name, double step) {
+  return {.name = name, .at = [step](uint32_t number) {
+            const double along = step * number * std::sqrt(0.5);
+            return Moment{.camera = PictureCameraAt({-2. + (0.03 * number), 3.1, -9.}, 0.15, -0.12),
+                          .box = {static_cast<float>(-along), static_cast<float>(along)},
+                          .lamps = {static_cast<float>(1. + (0.3 * std::sin(2. * PI * number / 20.))), 1.f, 1.f}};
+          }};
+}
+// The box stands 40 frames, then lies 6 m aside: ground and wall that no frame has seen.
+constexpr uint32_t STEP_ASIDE = 40;
+inline View Uncovered() {
+  return {.name = "uncovered", .at = [](uint32_t number) { return Moment{.camera = FirstCamera(), .box = {number < STEP_ASIDE ? 0.f : 6.f, 0.f}}; }};
+}
+// CreateSoftEdge's floor from straight above, with its slab or (`open`) without.
+inline View Edge(bool open) {
+  return {.name = open ? "edge_open" : "edge", .at = [open](uint32_t) { return Moment{.camera = PictureCameraAt({0., 1.3, 2.78}, 0., -PI / 2.), .box = {open ? 1000.f : 0.f, 0.f}, .lamps = {}}; }, .bounces = 0, .shade = false};
+}
+// CreateSoftEdge(overhead)'s: the board stands 40 frames, then walks 1.4 m/s at 60 frames a second for 60.
+constexpr uint32_t BOARD_STANDS = 40;
+constexpr uint32_t BOARD_END = 99;
+constexpr double BOARD_STEP = 1.4 / 60.;
+inline View Board(double aside, bool open) {
+  return {.name = open ? "board_open" : "board", .at = [aside, open](uint32_t number) {
+            const double walked = BOARD_STEP * (static_cast<double>(std::clamp(number, BOARD_STANDS - 1, BOARD_END)) - BOARD_END);
+            return Moment{.camera = PictureCameraAt({0., 3.9, 3.5}, 0., -PI / 2.), .box = {open ? 1000.f : static_cast<float>(0.9 + walked + aside), 0.f}, .lamps = {}};
+          },
+          .bounces = 0, .shade = false};
+}
+
+inline const Form SHIPPED = {.name = "near1", .setting = Setting::SHIPPED};
+
+class ReuseTest {
+ public:
+  ReuseTest(Gpu* gpu, Picture* picture, std::string part) : gpu_(gpu), picture_(picture), part_(std::move(part)), stage_(gpu, picture) {}
+
+  void Run() {
+    const bool edge = part_ == "edge" || part_ == "board";
+    if (!(edge ? picture_->CreateSoftEdge(part_ == "board") : picture_->Create())) return Check(false, "the scene");
+    if (part_ == "truth") SumsAlike();
+    if (part_ == "price") Price();
+    if (part_ == "still") StillPlays();
+    if (part_ == "edge") EdgePlays();
+    if (part_ == "walk") WalkPlays(Walk("walk", 0.023));
+    if (part_ == "horse") WalkPlays(Walk("horse", 0.1));
+    if (part_ == "boost") Boost();
+    if (part_ == "lag") Lag();
+    if (part_ == "board") BoardTrails();
+  }
+
+ private:
+  // The card's sum of 64 frames against the same 64 read back and added here.
+  void SumsAlike() {
+    constexpr uint32_t FRAMES = 64;
+    std::vector<Row4> here(size_t{PICTURE_PIXELS} * 2);
+    std::vector<Row4> without(here.size());
+    const std::vector<Row4> card = stage_.Truth(Still(), 0, FRAMES, [&](uint32_t frame) {
+      const std::vector<Row4> shown = picture_->Bounce();
+      for (size_t pixel = 0; pixel < shown.size(); ++pixel) {
+        const size_t at = (pixel * 2) + ((frame >> 2) & 1u);
+        const float luminance = (shown[pixel][0] * 0.2126f) + (shown[pixel][1] * 0.7152f) + (shown[pixel][2] * 0.0722f);
+        const Row4 light = {shown[pixel][0], shown[pixel][1], shown[pixel][2], luminance * luminance};
+        for (size_t channel = 0; channel < 4; ++channel) {
+          here[at][channel] += light[channel];
+          if (frame != 17) without[at][channel] += light[channel];
+        }
+      }
+      return true;
+    });
+    if (card.size() != here.size()) return Check(false, "T3: the frames");
+    const auto off = [&](const std::vector<Row4>& sum) {
+      double worst = 0.;
+      for (size_t entry = 0; entry < sum.size(); ++entry) {
+        for (size_t channel = 0; channel < 4; ++channel) worst = std::max(worst, std::abs(double{card[entry][channel]} - sum[entry][channel]) / std::max(std::abs(double{sum[entry][channel]}), 1e-6));
+      }
+      return worst;
+    };
+    double light = 0.;
+    for (const Row4& entry : here) light += Luminance(entry);
+    Check(light > 0. && off(here) <= 1e-6, std::format("T3: {} frames' light summed on the card is the processor's sum, at most {:.2g} of it off (mean {:.4f})", FRAMES, off(here), light / FRAMES / PICTURE_PIXELS));
+    Check(off(without) > 1e-3, std::format("T3 control: one frame left out is told apart ({:.2g})", off(without)));
+  }
+
+  void Price() {
+    const auto clock = [&](const std::string& what, uint32_t frames, const std::function<bool()>& run) {
+      const auto begin = std::chrono::steady_clock::now();
+      const bool ran = run();
+      const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+      Check(ran, std::format("price: {}: {:.2f} ms a frame", what, 1000. * seconds / frames));
+    };
+    const auto look = [](uint32_t, Chain*) { return true; };
+    // Each twice: the first run compiles.
+    for (int turn = 0; turn < 2; ++turn) {
+      clock("a truth's frame", 64, [&] { return !stage_.Truth(Still(), 0, 64).empty(); });
+      for (const uint32_t neighbours : {1u, 8u}) {
+        const Form form = {.name = std::format("near{}", neighbours), .neighbours = neighbours};
+        clock(form.name, 64, [&] { return stage_.Play(Still(), form, 0, 64, look); });
+      }
+      clock("near1, walking", 64, [&] { return stage_.Play(Walk("walk", 0.1), {.name = "near1"}, 0, 64, look); });
+    }
+  }
+
+  static Form NearForm(Setting setting, uint32_t neighbours) { return {.name = std::format("near{}", neighbours), .setting = setting, .neighbours = neighbours}; }
+  static Form Unshadowed() { return {.name = "unshadowed", .defines = {"MUTANT_BRIDGE_VIS_1"}}; }
+
+  // Still picture: the base curve in both settings (16 samples = 2 starts x 8 frames), the light's A / A and its control.
+  void StillPlays() {
+    Plays plays(&stage_, part_);
+    plays.Line("view name=still clock=moves");
+    if (!plays.SaveTruth("still_truth", stage_.Truth(Still(), 0, TRUTH_FRAMES))) return Check(false, "still: the truth");
+    plays.Line(std::format("truth view=still file=still_truth.npy paths={},{}", TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
+    bool ran = true;
+    for (const Setting setting : {Setting::SHIPPED, Setting::UNBIASED}) {
+      for (const uint32_t neighbours : {1u, 2u, 3u, 4u, 6u, 8u}) ran = ran && plays.Frames(Still(), NearForm(setting, neighbours), 0, StartsFrom(0, 2), 40, 40, 8);
+      ran = ran && plays.Frames(Still(), NearForm(setting, 1), 1, StartsFrom(2, 2), 40, 40, 8);
+    }
+    ran = ran && plays.Frames(Still(), Unshadowed(), 0, StartsFrom(0, 2), 40, 40, 8);
+    for (const char* line : {"judge bar=A view=still setting=u arm=near1", "judge bar=A view=still setting=u arm=near4", "judge bar=A view=still setting=u arm=unshadowed", "judge bar=C view=still setting=s arm=near4", "judge bar=C view=still setting=u arm=near4"}) plays.Line(line);
+    Check(ran, "still: the plays");
+  }
+
+  // The soft edge: 16 starts, each the mean of frames 40 to 103.
+  void EdgePlays() {
+    Plays plays(&stage_, part_);
+    plays.Line("view name=edge edge=rows");
+    if (!plays.SaveTruth("edge_truth", stage_.Truth(Edge(false), 0, TRUTH_FRAMES)) || !plays.SaveTruth("edge_open", stage_.Truth(Edge(true), 0, TRUTH_FRAMES))) return Check(false, "edge: the truths");
+    plays.Line(std::format("truth view=edge file=edge_truth.npy without=edge_open.npy paths={},{}", TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
+    const bool ran = plays.Mean(Edge(false), NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, 16), 40, 103) && plays.Mean(Edge(false), NearForm(Setting::SHIPPED, 1), 0, StartsFrom(0, 16), 40, 103)
+                     && plays.Mean(Edge(false), Unshadowed(), 0, StartsFrom(0, 16), 40, 103);
+    for (const char* line : {"judge bar=B view=edge setting=u arm=near1", "judge bar=B view=edge setting=s arm=near1", "judge bar=B view=edge setting=u arm=unshadowed"}) plays.Line(line);
+    Check(ran, "edge: the plays");
+  }
+
+  // The walking body: frames 24, 36 and 48 of 64 starts, each against its own truth.
+  void WalkPlays(const View& view) {
+    Plays plays(&stage_, part_);
+    constexpr std::array<uint32_t, 3> JUDGED = {24, 36, 48};
+    for (const uint32_t frame : JUDGED) {
+      const std::string name = std::format("{}_{}", view.name, frame);
+      if (!plays.SaveTruth(name + "_truth", stage_.Truth(view, frame, TRUTH_FRAMES))) return Check(false, view.name + ": the truth");
+      const std::vector<uint8_t> regions = stage_.Regions(view.at(frame).box);
+      Stack labels("planes\\" + name + "_regions.npy", std::format("{}, {}", PICTURE_HEIGHT, PICTURE_WIDTH), "|u1");
+      labels.Add(regions.data(), regions.size());
+      plays.Line(std::format("view name={} regions={}_regions.npy names=front,back,ground,rest", name, name));
+      plays.Line(std::format("truth view={} file={}_truth.npy paths={},{}", name, name, TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
+    }
+    const bool ran = plays.Frames(view, NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, 64), JUDGED[0], 12, 3, true) && plays.Frames(view, NearForm(Setting::UNBIASED, 1), 1, StartsFrom(64, 64), JUDGED[0], 12, 3, true)
+                     && plays.Frames(view, Unshadowed(), 0, StartsFrom(0, 64), JUDGED[0], 12, 3, true);
+    for (const uint32_t frame : JUDGED) {
+      for (const char* arm : {"near1", "unshadowed"}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, arm));
+    }
+    Check(ran, view.name + ": the plays");
+  }
+
+  // R-2564 step 0a: NVIDIA's shipped form with 4 and with 8 neighbours where the history was lost: the noise of freshly
+  // uncovered pixels, 1 to 8 frames after. The variance over the starts, over (truth + a tenth of its mean) squared.
+  void Boost() {
+    struct Place {
+      View view;
+      uint32_t starts;
+      uint32_t last;  // the play's last frame
+    };
+    for (const Place& at : {Place{Uncovered(), 16, STEP_ASIDE + 7}, Place{Walk("horse", 0.1), 64, 48}}) {
+      const bool stands = at.view.name == "uncovered";
+      const std::vector<Row4> sum = stage_.Truth(at.view, at.last, TRUTH_FRAMES);
+      if (sum.empty()) return Check(false, "boost: the truth");
+      std::vector<double> truth(PICTURE_PIXELS);
+      for (size_t pixel = 0; pixel < truth.size(); ++pixel) truth[pixel] = (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
+      // The frames since each pixel was last the box's, 1 to 8; 0: the others. Still: every uncovered pixel at every age.
+      std::vector<uint32_t> covered(PICTURE_PIXELS, 0);
+      std::vector<uint32_t> age(PICTURE_PIXELS, 0);
+      std::array<double, 9> picked = {};
+      if (!stage_.Play(at.view, SHIPPED, 0, at.last + 1, [&](uint32_t number, Chain* chain) {
+            const std::vector<Row4> positions = picture_->Positions();
+            const std::array<float, 2> box = at.view.at(number).box;
+            for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+              if (Stage::OnBox(positions[pixel], box)) covered[pixel] = number + 1;
+            }
+            const uint32_t since = stands ? number + 1 - std::min(STEP_ASIDE, number + 1) : 8;
+            if (since == 0 || since > 8 || (!stands && number != at.last)) return true;
+            const std::vector<Stored> kept = picture_->Reservoirs(chain->Slot());
+            for (uint32_t number_of_age = stands ? since : 1; number_of_age <= since; ++number_of_age) {
+              double fresh = 0.;
+              double boosted = 0.;
+              for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+                age[pixel] = (covered[pixel] == 0 || covered[pixel] > number || !(truth[pixel] > 0.)) ? 0 : (stands ? 1 : number + 1 - covered[pixel]);
+                if (age[pixel] != (stands ? 1 : number_of_age)) continue;
+                fresh += 1.;
+                boosted += kept[pixel].Flag() ? 1. : 0.;
+              }
+              picked[number_of_age] = boosted / std::max(fresh, 1.);
+            }
+            return true;
+          })) {
+        return Check(false, "boost: the pixels");
+      }
+      double mean = 0.;
+      double lit = 0.;
+      for (const double value : truth) {
+        mean += value;
+        lit += (value > 0.) ? 1. : 0.;
+      }
+      mean /= lit;
+      // Noise by age: [4 or 8 neighbours][the first or the other starts].
+      std::array<std::array<std::array<double, 9>, 2>, 2> noise = {};
+      std::array<size_t, 9> pixels = {};
+      for (size_t arm = 0; arm < 2; ++arm) {
+        for (size_t set = 0; set < 2; ++set) {
+          std::vector<std::array<double, 2>> sums(size_t{PICTURE_PIXELS} * 9);
+          const Form form = {.name = "near1", .setting = Setting::SHIPPED, .uncovered_neighbours = arm == 0 ? 4u : 8u};
+          for (const uint32_t start : StartsFrom(static_cast<uint32_t>(set) * at.starts, at.starts)) {
+            if (!stage_.Play(at.view, form, start, at.last + 1, [&](uint32_t number, Chain*) {
+                  if (number < (stands ? STEP_ASIDE : at.last)) return true;
+                  const std::vector<Row4> shown = picture_->Bounce();
+                  for (size_t pixel = 0; pixel < shown.size(); ++pixel) {
+                    if (age[pixel] == 0 || age[pixel] > 8) continue;
+                    std::array<double, 2>& entry = sums[(pixel * 9) + (stands ? number + 1 - STEP_ASIDE : age[pixel])];
+                    const double light = Luminance(shown[pixel]) / (truth[pixel] + (0.1 * mean));
+                    entry[0] += light;
+                    entry[1] += light * light;
+                  }
+                  return true;
+                })) {
+              return Check(false, "boost: the plays");
+            }
+          }
+          pixels.fill(0);
+          for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+            for (size_t of_age = 1; of_age <= 8; ++of_age) {
+              if (age[pixel] == 0 || age[pixel] > 8 || (!stands && age[pixel] != of_age)) continue;
+              const std::array<double, 2>& entry = sums[(pixel * 9) + of_age];
+              ++pixels[of_age];
+              noise[arm][set][of_age] += ((entry[1] / at.starts) - (entry[0] / at.starts * entry[0] / at.starts)) * at.starts / (at.starts - 1);
+            }
+          }
+          for (size_t of_age = 1; of_age <= 8; ++of_age) noise[arm][set][of_age] /= static_cast<double>(std::max<size_t>(pixels[of_age], 1));
+        }
+      }
+      size_t lower = 0;
+      for (size_t of_age = 1; of_age <= 8; ++of_age) {
+        const double four = (noise[0][0][of_age] + noise[0][1][of_age]) / 2.;
+        const double eight = (noise[1][0][of_age] + noise[1][1][of_age]) / 2.;
+        const double floor = std::max(std::abs(noise[0][0][of_age] - noise[0][1][of_age]), std::abs(noise[1][0][of_age] - noise[1][1][of_age]));
+        lower += (four - eight > floor) ? 1 : 0;
+        std::printf("     %s, frame %zu after: %zu pixels, %.1f %% picked by the rule, noise with 4 neighbours %.4f, with 8 %.4f (x %.3f), A / A %.4f: %s\n", at.view.name.c_str(), of_age, pixels[of_age], 100. * picked[of_age], four, eight, eight / four, floor, (four - eight > floor) ? "lower" : "not lower");
+      }
+      Check(pixels[1] > 0 && picked[1] > 0., std::format("R-2564 step 0a, raw, {}: with 8 neighbours lower in {} of 8 frames (the bar asks 2)", at.view.name, lower));
+    }
+  }
+
+  // R-2565 step 0: the light of a source that goes off at frame 60, above what stays without it, by frame. NVIDIA's shipped form.
+  void Lag() {
+    constexpr uint32_t OFF = 60;
+    constexpr uint32_t FRAMES = OFF + 91;
+    constexpr uint32_t STARTS = 8;
+    const auto room = [](const std::string& name, bool sun, uint32_t off) {
+      return View{.name = name, .at = [sun, off](uint32_t number) {
+                    const bool on = number < off;
+                    return Moment{.camera = FirstCamera(), .lamps = {(sun || on) ? 1.f : 0.f, 1.f, 1.f}, .sun = !sun || on};
+                  }};
+    };
+    for (const bool sun : {true, false}) {
+      const std::string source = sun ? "the sun" : "a lamp";
+      // The light a frame: with the source to frame 60, and without it from the first.
+      std::array<std::vector<double>, 2> light;
+      for (size_t off = 0; off < 2; ++off) {
+        light[off].resize(FRAMES);
+        for (const uint32_t start : StartsFrom(0, STARTS)) {
+          if (!stage_.Play(room("lag", sun, off == 0 ? OFF : 0), SHIPPED, start, FRAMES, [&](uint32_t number, Chain*) {
+                for (const Row4& pixel : picture_->Bounce()) light[off][number] += Luminance(pixel) / PICTURE_PIXELS / STARTS;
+                return true;
+              })) {
+            return Check(false, "lag: the plays");
+          }
+        }
+      }
+      const auto mean = [](const std::vector<double>& values, uint32_t first, uint32_t last) {
+        double sum = 0.;
+        for (uint32_t number = first; number <= last; ++number) sum += values[number];
+        return sum / (last - first + 1);
+      };
+      const double lit = mean(light[0], 40, OFF - 1);
+      const double dark = mean(light[1], 40, FRAMES - 1);
+      std::string left;
+      double after_eight = 0.;
+      for (const uint32_t after : {1u, 4u, 8u, 20u, 40u, 60u, 90u}) {
+        const double share = (light[0][OFF - 1 + after] - dark) / (lit - dark);
+        if (after == 8) after_eight = share;
+        left += std::format(" {} frames {:.1f} %", after, 100. * share);
+      }
+      Check(lit > dark * 1.02, std::format("R-2565 step 0: {} off ({:.1f} % of the light): left after{}: {}", source, 100. * (lit - dark) / lit, left, after_eight <= 0.05 ? "at most 5 % after 8 frames" : "MORE than 5 % after 8 frames"));
+    }
+  }
+
+  // R-2565 step 0: how far a walking board's shadow in the bounce light trails behind the truth of the same frame.
+  void BoardTrails() {
+    constexpr uint32_t STARTS = 64;
+    const auto columns = [](const std::vector<double>& light) {
+      std::vector<double> sums(PICTURE_WIDTH);
+      for (size_t pixel = 0; pixel < light.size(); ++pixel) sums[pixel % PICTURE_WIDTH] += light[pixel];
+      return sums;
+    };
+    const auto truth = [&](const View& view) {
+      std::vector<double> light(PICTURE_PIXELS);
+      const std::vector<Row4> sum = stage_.Truth(view, BOARD_END, TRUTH_FRAMES);
+      for (size_t pixel = 0; pixel * 2 < sum.size(); ++pixel) light[pixel] = (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
+      return columns(light);
+    };
+    const std::vector<double> open = truth(Board(0., true));
+    const std::vector<double> here = truth(Board(0., false));
+    const std::vector<double> back = truth(Board(-10. * BOARD_STEP, false));
+    const std::vector<Row4> positions = picture_->Positions();
+    const double column = (positions[PICTURE_WIDTH - 1][0] - positions[0][0]) / (PICTURE_WIDTH - 1);
+    std::vector<double> light(PICTURE_PIXELS);
+    for (const uint32_t start : StartsFrom(0, STARTS)) {
+      if (!stage_.Play(Board(0., false), SHIPPED, start, BOARD_END + 1, [&](uint32_t number, Chain*) {
+            if (number != BOARD_END) return true;
+            const std::vector<Row4> shown = picture_->Bounce();
+            for (size_t pixel = 0; pixel < shown.size(); ++pixel) light[pixel] += Luminance(shown[pixel]) / STARTS;
+            return true;
+          })) {
+        return Check(false, "board: the plays");
+      }
+    }
+    const std::vector<double> shown = columns(light);
+    // The share of the open floor's light a column has, over nine columns; the shipped form's own loss of light goes with `scale`.
+    const auto share = [&](const std::vector<double>& sums) {
+      std::vector<double> shares(PICTURE_WIDTH);
+      for (int at = 0; at < static_cast<int>(PICTURE_WIDTH); ++at) {
+        double lit = 0.;
+        double all = 0.;
+        for (int near = std::max(at - 4, 0); near <= std::min(at + 4, static_cast<int>(PICTURE_WIDTH) - 1); ++near) {
+          lit += sums[near];
+          all += open[near];
+        }
+        shares[at] = lit / all;
+      }
+      return shares;
+    };
+    // `seen`'s shadow as `right`'s moved back by a distance and made `depth` as deep, plus a `base`: the best of 2.5 m in centimetres.
+    const auto trail = [&](const std::vector<double>& seen, const std::vector<double>& right) {
+      double best = 1e30;
+      double distance = 0.;
+      for (int step = -50; step <= 250; ++step) {
+        const double moved = step * 0.01 / std::abs(column);
+        double n = 0., sx = 0., sy = 0., sxx = 0., sxy = 0., syy = 0.;
+        for (int at = 60; at < static_cast<int>(PICTURE_WIDTH) - 80; ++at) {
+          const double from = at + (column > 0. ? moved : -moved);
+          const int whole = static_cast<int>(std::floor(from));
+          if (whole < 0 || whole + 1 >= static_cast<int>(PICTURE_WIDTH)) continue;
+          const double x = right[whole] + ((right[whole + 1] - right[whole]) * (from - whole));
+          const double y = seen[at];
+          n += 1.;
+          sx += x;
+          sy += y;
+          sxx += x * x;
+          sxy += x * y;
+          syy += y * y;
+        }
+        const double slope = ((n * sxy) - (sx * sy)) / ((n * sxx) - (sx * sx));
+        const double offset = (sy - (slope * sx)) / n;
+        const double error = (syy - (slope * sxy) - (offset * sy)) / n;
+        if (error < best) {
+          best = error;
+          distance = step * 0.01;
+        }
+      }
+      return distance;
+    };
+    const std::vector<double> right = share(here);
+    const double planted = trail(share(back), right);
+    Check(std::abs(planted - (10. * BOARD_STEP)) <= 0.03, std::format("R-2565 step 0 control: the truth of ten frames before trails by {:.2f} m (planted {:.3f} m)", planted, 10. * BOARD_STEP));
+    const double trailing = trail(share(shown), right);
+    Check(true, std::format("R-2565 step 0: the walking board's shadow trails by {:.2f} m (shadow's darkest column {:.3f} of the open floor's light, the truth's {:.3f}): {}", trailing, std::ranges::min(share(shown)), std::ranges::min(right), trailing < 0.25 ? "less than 0.25 m" : "NOT less than 0.25 m"));
+  }
+
+  Gpu* gpu_;
+  Picture* picture_;
+  std::string part_;
+  Stage stage_;
+};
+
+}  // namespace tw_rt_pt
+
+int main(int argc, char** argv) {
+  using namespace tw_rt_pt;
+  if (argc < 5) {
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | boost | lag | board\n");
+    return 2;
+  }
+  Gpu gpu;
+  if (gpu.Create(argv[2])) {
+    CreateDirectoryA("planes", nullptr);
+    Picture picture(&gpu, argv[1], argv[3]);
+    ReuseTest(&gpu, &picture, argv[4]).Run();
+    gpu.PrintMessages();
+  } else {
+    Check(false, "the graphics card and DXC");
+  }
+  std::printf("%d FAIL\n", failures);
+  return (failures == 0) ? 0 : 1;
+}

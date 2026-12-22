@@ -10,7 +10,8 @@ The file, a line each, key=value; paths from its own folder:
   truth view= file=<h x w x 8 floats: two halves of (sum of rgb, sum of squared luminance)> paths=<a half's>,<the other's>
         [without=<the same, without the board>]
   play  view= form= setting=s|u start= [set=1: other random numbers, for A / A] [word=<reuse word, else the form's name>]
-        path=<n x h x w x 3+ .npy | name with {frame} | play folder> [frames=40,80,..] [t4k=ms town=ms spread=ms]
+        path=<n x h x w x 3+ .npy | name with {frame} | play folder> [frames=40,80,..] [only=<one of them>]
+        [t4k=ms town=ms spread=ms]
         rr=<R11G11B10 pictures> [size=3840x2160]    for bar D instead of path=
   judge bar=A|B|C|D|M|COLOUR view=<one, or for C several with commas> setting= arm= [base=near1]
 Exit: 0 PASS, 1 FAIL, 2 UNJUDGED, 3 INVALID; the worst line decides, in the order INVALID, FAIL, UNJUDGED, PASS.
@@ -65,7 +66,7 @@ def samples_of(play, folder):
     else:
         planes = list(np.load(path, mmap_mode="r"))
         frames = frames or list(range(len(planes)))
-    return [((int(play.get("start", 0)), f), p) for f, p in zip(frames, planes, strict=True)]
+    return [((int(play.get("start", 0)), f), p) for f, p in zip(frames, planes, strict=True) if f == int(play.get("only", f))]
 
 
 class Truth:
@@ -145,6 +146,8 @@ def light(truth, labels, base, again, arm, moving=False, names=None):
     share = (a - t) / np.maximum(t, 1e-12)
     text = (f"{int(over.sum())} of {int(judged.sum())} judged over, all {(a * counts)[:tiles].sum() / (t * counts)[:tiles].sum() - 1:+.2%}, tiles "
             f"{share[judged].min(initial=0):+.2%} to {share[judged].max(initial=0):+.2%}, margin {np.median((margin / np.maximum(t, 1e-12))[judged]) if judged.any() else 0:.2%}, base misses {wrong}")
+    factor = .03 if moving else .02
+    text += f", a picture x {1 + factor:.2f} told apart in {int((judged & (factor * a > margin)).sum())}"
     if moving:
         text += f", over the bar without the error's floor {int(written.sum())}"
     if names:
@@ -182,7 +185,10 @@ def light_regions(truth, regions, names, base, again, arm, moving=True):
 # ---- bar B -------------------------------------------------------------------------------------------------------------------
 def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,)):
     """Bars B1 and B2 on a soft shadow edge: `truth` with the board, `without` without it; `along`: the edge's place changes with it."""
-    share = truth.y / np.maximum(without.y, 1e-12)
+    # A line of the picture along the edge has one share: a pixel's own would sort the truth's noise into the bands.
+    cut = 1 if along == "rows" else 0
+    line = (truth.y * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12)
+    share = np.broadcast_to(line[:, None] if cut else line, truth.y.shape)
     inside = (share >= .05) & (share <= .95) & without.lit
     bands = np.where(inside, np.clip(((share - .05) / .225).astype(int), 0, 3), 4)
     counts, texts, verdict = np.bincount(bands.ravel(), minlength=5)[:4], [], PASS
@@ -200,7 +206,6 @@ def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,)):
     mean = np.zeros(truth.y.shape)
     for _, plane in arm:
         mean += np.asarray(plane[..., :3], "f8") @ LUMA / len(arm)
-    cut = 1 if along == "rows" else 0
     marks = [crossings((p * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12)) for p in (truth.y, mean)]
     if None in marks:
         return UNJUDGED if verdict == PASS else verdict, "; ".join(texts) + "; B2: no whole edge in the picture"

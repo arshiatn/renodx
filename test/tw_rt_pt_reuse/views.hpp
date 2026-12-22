@@ -1,0 +1,298 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The views the path reuse arms are judged on (R-2560 and its neighbours), over the ReSTIR PT module's test picture: where the
+// camera, the box and the lamps are in each frame of a play, the plays themselves by form and random start, their truths
+// (NVIDIA's arm without reuse, summed on the card by rt_pt_truth.hlsl), and the pictures and the list of plays that
+// reuse_judge.py reads.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <format>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "../tw_rt_pt/temporal.hpp"
+
+namespace tw_rt_pt {
+
+inline double Luminance(const Row4& colour) { return (colour[0] * 0.2126) + (colour[1] * 0.7152) + (colour[2] * 0.0722); }
+
+// A picture stack as NumPy reads it: 32-bit floats of `shape`, added in its order.
+class Stack {
+ public:
+  Stack(const std::string& path, const std::string& shape, const char* type = "<f4") : file_(std::fopen(path.c_str(), "wb")) {
+    std::string header = std::format("{{'descr': '{}', 'fortran_order': False, 'shape': ({}), }}", type, shape);
+    header.resize(((header.size() + 10) / 64 * 64) + 53, ' ');
+    header += '\n';
+    const std::array<uint8_t, 2> size = {static_cast<uint8_t>(header.size() & 255u), static_cast<uint8_t>(header.size() >> 8)};
+    if (file_ == nullptr) return;
+    std::fwrite("\x93NUMPY\x01\x00", 1, 8, file_);
+    std::fwrite(size.data(), 1, 2, file_);
+    std::fwrite(header.data(), 1, header.size(), file_);
+  }
+  Stack(const Stack&) = delete;
+  Stack& operator=(const Stack&) = delete;
+  Stack(Stack&&) = delete;
+  Stack& operator=(Stack&&) = delete;
+  ~Stack() {
+    if (file_ != nullptr) std::fclose(file_);
+  }
+
+  bool Add(const void* values, size_t bytes) { return file_ != nullptr && std::fwrite(values, 1, bytes, file_) == bytes; }
+  bool AddLight(const std::vector<Row4>& picture) {
+    std::vector<float> light;
+    light.reserve(picture.size() * 3);
+    for (const Row4& pixel : picture) light.insert(light.end(), pixel.begin(), pixel.begin() + 3);
+    return Add(light.data(), light.size() * 4);
+  }
+
+ private:
+  FILE* file_;
+};
+inline std::string PictureShape(uint32_t channels) { return std::format("{}, {}, {}", PICTURE_HEIGHT, PICTURE_WIDTH, channels); }
+
+// Where a view's things are in one of its frames.
+struct Moment {
+  PictureCamera camera;
+  std::array<float, 2> box = {};
+  std::array<float, 3> lamps = {1.f, 1.f, 1.f};
+  bool sun = true;
+};
+struct View {
+  std::string name;
+  std::function<Moment(uint32_t)> at;  // by the frame's number in its play
+  uint32_t bounces = 1;                // PtFrame::bounces
+  bool shade = true;                   // the light in shade at a path's hits
+};
+
+// NVIDIA's form as it ships with Ray Reconstruction, or without what trades a little light for calm.
+enum class Setting : char { SHIPPED = 's',
+                            UNBIASED = 'u' };
+struct Form {
+  std::string name;
+  Setting setting = Setting::UNBIASED;
+  uint32_t neighbours = 1;
+  uint32_t uncovered_neighbours = 0;  // 0: as shipped (setting s), as `neighbours` (setting u)
+  std::vector<std::string> defines;   // the spatial pass's
+};
+
+class Stage {
+ public:
+  Stage(Gpu* gpu, Picture* picture) : gpu_(gpu), picture_(picture), kept_light_(gpu->Writable(64)) {
+    picture_->added["light_kept"] = {.resource = kept_light_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 4};
+  }
+
+  // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame.
+  bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen) {
+    Chain chain(picture_);
+    const bool shipped = form.setting == Setting::SHIPPED;
+    chain.frame.arm = shipped ? PtArm::SHIPPED : PtArm::UNBIASED;
+    chain.frame.minimum_throughput = shipped ? 0.05f : 0.f;
+    chain.frame.lean = false;
+    chain.frame.bounces = view.bounces;
+    chain.even_hits = true;
+    chain.object_normals = true;
+    chain.change = [&form, shipped](PtConstants* constants) {
+      RTXDI_PTSpatialResamplingParameters& spatial = constants->restirPT.spatialResampling;
+      spatial.numSpatialSamples = form.neighbours;
+      if (form.uncovered_neighbours != 0) {
+        spatial.numDisocclusionBoostSamples = form.uncovered_neighbours;
+      } else if (!shipped) {
+        spatial.numDisocclusionBoostSamples = form.neighbours;
+      }
+    };
+    chain.Restart(100'000 + (start * 1000));
+    Moment last;
+    for (uint32_t number = 0; number < frames; ++number) {
+      const Moment now = view.at(number);
+      if (!Place(now, view) || !chain.Paths(now.camera)) return false;
+      chain.frame.game_motion = number > 0 && now.box != last.box;
+      if (chain.frame.game_motion && !TellMotion(chain, now.box, last.box)) return false;
+      if (!chain.AllPasses(form.defines) || !chain.Show() || !seen(number, &chain)) return false;
+      last = now;
+    }
+    return true;
+  }
+
+  // The light of `frames` frames of new paths without reuse (NVIDIA's arm `i`), the view held at its frame `number`: two
+  // halves of a pixel's sum and of its luminance's squares. `seen` after each frame.
+  std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames, const std::function<bool(uint32_t)>& seen = nullptr) {
+    Chain chain(picture_);
+    chain.frame.arm = PtArm::INITIAL_ONLY;
+    chain.frame.minimum_throughput = 0.f;
+    chain.frame.lean = false;
+    chain.frame.bounces = view.bounces;
+    chain.even_hits = true;
+    chain.object_normals = true;
+    chain.Restart(FIRST_TRUTH_FRAME);
+    ClearSum();
+    const Moment moment = view.at(number);
+    if (!Place(moment, view)) return {};
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+      if (!chain.Paths(moment.camera) || !chain.Show() || !AddToSum(chain) || (seen != nullptr && !seen(frame))) return {};
+    }
+    return Sum();
+  }
+  // The frames' numbers start on a multiple of 8, so that any whole 8 frames fill both halves alike.
+  static constexpr uint32_t FIRST_TRUTH_FRAME = 999'999;
+
+  void ClearSum() {
+    sum_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 32);
+    picture_->added["pt_truth"] = {.resource = sum_.Get(), .elements = PICTURE_PIXELS * 2, .stride = 16};
+  }
+  bool AddToSum(const Chain& chain) { return picture_->Run("rt_pt_truth.hlsl", {}, chain.Constants(), chain.Now(), chain.Before()); }
+  std::vector<Row4> Sum() {
+    const std::vector<uint8_t> bytes = gpu_->ReadBuffer(sum_.Get(), uint64_t{PICTURE_PIXELS} * 32);
+    std::vector<Row4> sum(bytes.size() / sizeof(Row4));
+    std::memcpy(sum.data(), bytes.data(), sum.size() * sizeof(Row4));
+    return sum;
+  }
+
+  // Which part of a view with the walking box a pixel shows: 1 the box's face that leads (-x), 2 the one that trails (-z), 3 the
+  // ground within 1 m of it, 4 the rest.
+  std::vector<uint8_t> Regions(const std::array<float, 2>& box) {
+    std::vector<uint8_t> regions;
+    for (const Row4& at : picture_->Positions()) {
+      const float x = at[0] - box[0];
+      const float z = at[2] - box[1];
+      if (at[3] > 0.f && at[1] < 0.01f && x > 1.f && x < 6.f && z > 1.f && z < 6.f) {
+        regions.push_back(3);
+      } else if (OnBox(at, box) && at[1] < 2.49f) {
+        regions.push_back(std::abs(x - 2.f) < 1e-3f ? 1 : 2);
+      } else {
+        regions.push_back(4);
+      }
+    }
+    return regions;
+  }
+  static bool OnBox(const Row4& at, const std::array<float, 2>& box) {
+    const float x = at[0] - box[0];
+    const float z = at[2] - box[1];
+    return at[3] > 0.f && at[1] > 0.01f && at[1] < 2.51f && x > 1.99f && x < 5.01f && z > 1.99f && z < 5.01f;
+  }
+
+  Picture* Shown() const { return picture_; }
+
+ private:
+  bool Place(const Moment& moment, const View& view) {
+    picture_->lamp_power = moment.lamps;
+    if ((moment.box != box_ || !placed_) && !picture_->MoveBox(moment.box[0], moment.box[1])) return false;
+    // Picture::Fill's light in shade, its sun's and its mean base colour.
+    const Row4 shade = view.shade ? Row4{0.10f, 0.12f, 0.16f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
+    const Row4 sun = moment.sun ? Row4{3.f, 2.8f, 2.4f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
+    const std::array<Row4, 4> kept = {{shade, sun, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
+    if (kept != kept_ || !placed_) {
+      const ComPtr<ID3D12Resource> upload = gpu_->Upload(kept.data(), sizeof(kept));
+      gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, upload.Get(), 0, sizeof(kept));
+      if (!gpu_->Execute()) return false;
+    }
+    box_ = moment.box;
+    kept_ = kept;
+    placed_ = true;
+    return true;
+  }
+
+  // This frame's motion as the game tells it: a pixel of the box comes from where the box was.
+  bool TellMotion(const Chain& chain, const std::array<float, 2>& box, const std::array<float, 2>& last) {
+    const std::vector<Row4> positions = picture_->Positions();
+    std::vector<std::array<float, 2>> texels(PICTURE_PIXELS);
+    for (size_t pixel = 0; pixel < texels.size(); ++pixel) {
+      const Row4& at = positions[pixel];
+      if (!(at[3] > 0.f)) continue;
+      const bool moved = OnBox(at, box);
+      const std::array<double, 3> here = PixelOf(chain.Now(), {at[0], at[1], at[2]});
+      const std::array<double, 3> before = PixelOf(chain.Before(), {at[0] - (moved ? box[0] - last[0] : 0.f), at[1], at[2] - (moved ? box[1] - last[1] : 0.f)});
+      texels[pixel] = {static_cast<float>(before[0] - here[0]), static_cast<float>(before[1] - here[1])};
+    }
+    return picture_->SetMotion(texels);
+  }
+
+  Gpu* gpu_;
+  Picture* picture_;
+  ComPtr<ID3D12Resource> kept_light_, sum_;
+  std::array<Row4, 4> kept_ = {};
+  std::array<float, 2> box_ = {};
+  bool placed_ = false;
+};
+
+// The list of plays reuse_judge.py reads, and the pictures beside it (folder planes).
+class Plays {
+ public:
+  Plays(Stage* stage, const std::string& part) : stage_(stage), file_(std::fopen(std::format("planes\\{}.txt", part).c_str(), "wb")) {}
+  Plays(const Plays&) = delete;
+  Plays& operator=(const Plays&) = delete;
+  Plays(Plays&&) = delete;
+  Plays& operator=(Plays&&) = delete;
+  ~Plays() {
+    if (file_ != nullptr) std::fclose(file_);
+  }
+
+  void Line(const std::string& line) {
+    std::fprintf(file_, "%s\n", line.c_str());
+    std::fflush(file_);
+  }
+  bool SaveTruth(const std::string& name, const std::vector<Row4>& sum) {
+    Stack stack("planes\\" + name + ".npy", PictureShape(8));
+    return !sum.empty() && stack.Add(sum.data(), sum.size() * sizeof(Row4));
+  }
+  // Every start's picture at frames `first`, `first` + `step`, ... : `samples` of them; `apart`: each frame a view of its own to
+  // the judge (<view>_<frame>).
+  bool Frames(const View& view, const Form& form, uint32_t set, const std::vector<uint32_t>& starts, uint32_t first, uint32_t step, uint32_t samples, bool apart = false) {
+    for (const uint32_t start : starts) {
+      const std::string name = std::format("{}_{}_{}_{}", view.name, form.name, static_cast<char>(form.setting), start);
+      Stack stack("planes\\" + name + ".npy", std::format("{}, {}", samples, PictureShape(3)));
+      std::string frames;
+      if (!stage_->Play(view, form, start, first + ((samples - 1) * step) + 1, [&](uint32_t number, Chain*) {
+            if (number < first || (number - first) % step != 0) return true;
+            frames += std::format("{}{}", frames.empty() ? "" : ",", number);
+            return stack.AddLight(stage_->Shown()->Bounce());
+          })) {
+        return false;
+      }
+      for (uint32_t sample = 0; sample < (apart ? samples : 1); ++sample) {
+        const uint32_t frame = first + (sample * step);
+        Line(std::format("play view={}{} form={} word={} setting={} set={} start={} path={}.npy frames={} town={}{}", view.name, apart ? std::format("_{}", frame) : "", form.name, form.defines.empty() ? form.name : "none",
+                         static_cast<char>(form.setting), set, start, name, frames, 2 * form.neighbours, apart ? std::format(" only={}", frame) : ""));
+      }
+    }
+    return true;
+  }
+  // Every start's mean of frames `first` to `last`, summed on the card, as one sample.
+  bool Mean(const View& view, const Form& form, uint32_t set, const std::vector<uint32_t>& starts, uint32_t first, uint32_t last) {
+    for (const uint32_t start : starts) {
+      stage_->ClearSum();
+      if (!stage_->Play(view, form, start, last + 1, [&](uint32_t number, Chain* chain) { return number < first || stage_->AddToSum(*chain); })) return false;
+      std::vector<Row4> sum = stage_->Sum();
+      std::vector<Row4> mean(PICTURE_PIXELS);
+      for (size_t pixel = 0; pixel < mean.size(); ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) mean[pixel][channel] = (sum[pixel * 2][channel] + sum[(pixel * 2) + 1][channel]) / static_cast<float>(last - first + 1);
+      }
+      const std::string name = std::format("{}_{}_{}_{}", view.name, form.name, static_cast<char>(form.setting), start);
+      Stack stack("planes\\" + name + ".npy", std::format("1, {}", PictureShape(3)));
+      if (!stack.AddLight(mean)) return false;
+      Line(std::format("play view={} form={} word={} setting={} set={} start={} path={}.npy frames={}", view.name, form.name, form.defines.empty() ? form.name : "none", static_cast<char>(form.setting), set, start, name, last));
+    }
+    return true;
+  }
+
+ private:
+  Stage* stage_;
+  FILE* file_;
+};
+
+inline std::vector<uint32_t> StartsFrom(uint32_t first, uint32_t count) {
+  std::vector<uint32_t> starts(count);
+  for (uint32_t number = 0; number < count; ++number) starts[number] = first + number;
+  return starts;
+}
+
+}  // namespace tw_rt_pt
