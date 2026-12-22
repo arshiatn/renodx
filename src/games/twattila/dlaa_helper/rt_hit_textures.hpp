@@ -279,11 +279,12 @@ class HitTextures {
       std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
       list->ResourceBarrier(1, &barrier);
     }
-    if (input.session != session_ || input.serial == taken_ || !OpenPages(input)) return;
-    taken_ = input.serial;
+    if (input.session != session_ || input.serial == taken_) return;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
-    value_ = value;  // VALUE_OF_THE_LIST_THAT_TOOK's place for it
+    value_ = value;  // VALUE_OF_THE_LIST_THAT_TOOK's place for it: before the pages, which the test's guard does not know
 #endif
+    if (!OpenPages(input)) return;
+    taken_ = input.serial;
     copies_.clear();
     moves_.clear();
     rows_.clear();
