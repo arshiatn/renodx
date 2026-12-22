@@ -72,7 +72,7 @@ A new game is "port our features from the reference add-on to this game with the
 - The shipped set decides, never the drawn set. `ReShade.log`, DevKit dumps and traces show what one scene at one setting loads: "not in the log" is never a reason to skip a fix, and no game run is planned to find shaders. A hash list that came from a log is a gap list (Attila's forward sun-map readers: 6 in the log's list, 696 more in the packs).
 - Every pack is in the set, DLC and effect packs too; mod packs are counted apart. Count from the full census as named sets (the game's, the mod's, both together), never as one loose number.
 - Prove the classifier first: its port of each patch rule reproduces the add-on's own logged patch lines on every logged hash.
-- Each build of a family (shadow filter, shader model, quality level, MSAA twin) gets its own site and check. Every tone-mapper permutation is a run point for the upscaler.
+- Each build of a family (shadow filter, shader model, quality level, MSAA twin) gets its own site and check. Every tone-mapper permutation and every other reader of the lit scene belongs to the upscaler's run point (NVIDIA's place is before the tone mapper).
 - A rule that takes the first match in code order is checked on every row, with controls of both kinds read by hand.
 - Code that replaces a shader runs before the structural patches see it: a replacement carries the patch's work itself.
 - A patch that finds no site says so per hash, or a sentinel turns its feature off. Never an empty patch in silence.

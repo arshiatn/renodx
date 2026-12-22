@@ -24,7 +24,7 @@ The tool is the maintainer's (`tools/tw/testbin/scratch/coord_1218/night_1221/sh
 5. **The planted misses**: rows taken out of a copy of the add-on's tables must come back as missing, all of them.
 6. One reader per game then goes through `port_list.md` by hand before anything is coded.
 
-Attila, Tales of Arise and Ryse were mapped this way on 2026-12-22. An older "went through the census" for any other game doesn't count: that tool was wrong or silent on 17 of 41 hand-read shaders in Attila and 28 of 39 in Tales.
+Every game is mapped this way since 2026-12-22 (the state of each: the tool folder's `result.md` and the game's `report.md`). Run step 3 again before you read a map: the tables move. An older "went through the census" doesn't count: that tool was wrong or silent on 17 of 41 hand-read shaders in Attila and 28 of 39 in Tales.
 
 ### The needs
 

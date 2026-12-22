@@ -38,7 +38,7 @@ Tone-map and LUT math belongs to `handle-sdr-tonemap-lut`; these are the TW-spec
 | Mistake | Rule | Check |
 |---|---|---|
 | The hand-off from WH2 and WH3's per-map Reinhard broke at mid grey | Match its value and its log-log slope at mid grey | Curve plot |
-| Per-channel input to the game's SDR curve made white bloom spots | Keep the game's curve as a grade on a max-channel (Neutwo) compressed copy, then undo the scalar (`twattila/tone_mapper.hlsli`) | Ramps drawn on the card |
+| Per-channel input to the game's SDR curve made white bloom spots | Keep the game's curve as a grade on a max-channel compressed copy, then undo the scalar (`twattila/tone_mapper.hlsli`). The compression is the identity below its start (the LUT bridge in [hdr-review-rules.md](../../game-port-method/references/hdr-review-rules.md); `src/shaders/tonemap/c_infinity_rolloff.hlsl`). Don't copy the Neutwo in that file into a new game: it bends every value, and mid tones came out up to 18.5% (S-curve) and 23% (colour matrix) off the game's luminance | Ramps drawn on the card; below the start 0 difference from the game's curve |
 | Attila's bloom high pass caps luminance at 25: a flat halo in HDR | Extend it logarithmically; WH3 has no cap | Read the bloom PS |
 | Extended's fire came out flat salmon | Its shoulder rolls off per channel above paper white | Fire in a ramp test |
 | A Hue Clip default copied from another game | Default from the OkLab hue error of PsychoV35 against that game's SDR clip (Attila 40, WH3 100); sky blue bends twice as far | `test/tw_psychov35`: ramps never above peak or NaN, other modes 0 pixels different, other shaders the same bytes |

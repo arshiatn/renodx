@@ -10,7 +10,7 @@ Both are NVIDIA's; always say which one a design, a row or a measurement is abou
 |---|---|---|
 | What it is | Each effect has its own rays and estimator: sun, torches, AO, bounce light, reflections. The game's shading adds them up | One path a pixel from the first surface carries direct, bounced and reflected light |
 | Reuse | ReSTIR DI for the lights, ReSTIR GI for the bounce | ReSTIR PT for the whole path, ReSTIR DI for the lights at the first surface |
-| How to tell in our code | `rt_di_*`, `rt_gi_*`, `rt_reuse*`, one row per effect | `rt_pt_*`, the row Path-Traced (ReSTIR PT) (`PathTracedUnified`), shown only with a helper that has the module |
+| How to tell in our code | `rt_di_*`, `rt_gi_*`, `rt_reuse*`, one row per effect | `rt_pt_*`, the row Path-Traced (ReSTIR PT) (`PathTracedUnified`), Attila 64 only today, with Path Tracing Quality (NVIDIA's three presets) and Range. It needs Ray Reconstruction; without it ReSTIR GI runs and a status line says so |
 | What the game needs | The input each effect replaces (the sun's shadow, the AO slot, the ambient) | The same, plus every surface's full material at the first hit, and an answer for forward and blended layers |
 
 A game gets the hybrid first: each part is useful alone and is proven alone. Lower-quality rows stay for weaker cards in both.
@@ -21,7 +21,7 @@ A game gets the hybrid first: each part is useful alone and is proven alone. Low
 |---|---|---|---|
 | Ray scene | RTX Remix's order for a game's draw stream; Mega Geometry clusters for skinned meshes; opacity micromaps for cut-outs (OMM SDK, default subdivision) | Every caster family, main and shadow pass; each cut-out shader's mask slot and cut; skinning, instance rows, wind; what is culled off screen | `rt_scene.hpp`, `rt_core.hpp`, `rt_d3d12.hpp` |
 | Sun and sky shadow | One visibility on the whole of the sun's light, forward surfaces too (RTXPT `PathTracerNEE.hlsli`, Remix `integrator_direct.slangh`) | Every sun draw and every forward reader of the sun map, in every shadow build; the sun's colour at the scale the shader uses it | `screen_space_shadows.hpp`, `forward_shadows.hpp` |
-| Torches and other local lights | ReSTIR DI (RTXDI), light picking by NEE-AT (RTXPT) | Each light shader's falloff, its diffuse scale, a key that says which light it was last frame | `rt_di_*`, `rt_neeat*`, `rt_light_list.hpp` |
+| Torches and other local lights | ReSTIR DI (RTXDI), light picking by NEE-AT (RTXPT) | Each light shader's falloff, its diffuse scale, a key that says which light it was last frame; without one, its place, as RTX Remix does | `rt_di_*`, `rt_neeat*`, `rt_light_list.hpp` |
 | Fires as lights | Emissive triangles in the light list (RTXPT `LightsBaker`); a torch that stood there keeps its own light | The burning meshes and their fire texture; the game's own point light for the same fire, so that one of the two counts | `rt_fire_*` |
 | Bounce light | ReSTIR GI in RTXDI's form. Basic bias correction is its default and is dark right beside objects; the ray-traced one keeps that light | The place where the game's diffuse ambient enters; last frame's light without view-dependent terms | `rt_gi_*`, `rt_path*` |
 | Path reuse (unified) | ReSTIR PT (RTXDI 3.2), Medium preset | A full material at the first hit | `rt_pt_*` |
@@ -37,12 +37,13 @@ A game gets the hybrid first: each part is useful alone and is proven alone. Low
 ## Rules that hold in every game
 
 - **A hit is lit by what doesn't depend on the view**: base colour, the game's sun at its own scale, N.L, a traced shadow, the paths' own occluded sky. Never the tone-mapped picture or a screen pixel's highlights. A light term goes into the seen and the unseen route together or into neither.
-- **Rays meet cut-outs**: bounce and reflection rays test leaves too, not only the sun's. Ours once passed through them for weeks: trees and the ground below came out too bright, and crowns were missing in reflections.
+- **AO darkens ambient light only**, never the sun's or a torch's direct light (NVIDIA's form; the maintainer, 2026-12-21).
+- **Rays meet cut-outs**: bounce and reflection rays test leaves too, not only the sun's. Ours once passed through them for weeks: trees and the ground below came out too bright, and crowns were missing in reflections. Grass blocks torch light too, by default (the maintainer, 2026-12-21).
 - **A skinned mesh the game rewrites within a frame** is read before the rewrite. Find last frame's instance by the engine's own number where there is one. By place, a match counts only when it is clearly nearer than the next one; otherwise the instance has no past that frame. A wrong neighbour is worse than none.
 - **Placing by rows**: a rigid mesh is placed once only when its position is rows x vertex. Upright trees, blends of two row sets and wind need their own form, and swaying blends divide by w too.
 - **Left out for lack of room**: a soldier becomes a small simple mesh, a triangle dropped in an update becomes a point (a DXR update may not switch a triangle off), and one log line says how many. Never silently missing.
-- **Reuse keeps history or says why**: freshly uncovered places need spatial neighbours. A short history without last frame's scene is noisy, a long one leaves dark trails behind moving shadows; Remix's form (last frame's scene kept, a short history) has neither.
-- **A firefly filter costs light**: use NVIDIA's strength per DLSS mode and measure what it removes.
+- **Reuse keeps history or says why**: freshly uncovered places need spatial neighbours (ReSTIR PT: four; the maintainer, 2026-12-22). A short history without last frame's scene is noisy, a long one leaves dark trails behind moving shadows; Remix's form (last frame's scene kept, a short history) has neither.
+- **A firefly filter costs light**: use NVIDIA's strength per DLSS mode and measure what it removes. In path reuse the default is RTX Remix's gentle filter with a test ray for a neighbour's sample; taking the pixel's own fresh path instead is the test arm (the maintainer, 2026-12-22).
 - **Memory**: size by need and remember it. When a small scene follows a big one (the campaign map after a battle), the unused memory goes back; test big, small, big, small, since the second visit has its own path. Release a DLSS feature that is no longer used. No memory is freed while the card may still read it: count the fences in a test, don't plant the fault on the card. Textures that stream in during play come out of ready heaps.
 - **First start**: a cold driver cache makes ray tracing pipelines take tens of seconds. Build them on a low-priority thread pool as RTXPT and Remix do, and give a test's first request more time than that.
 - **Safety on the card**: new kernels run first at 720p on the smallest scene, then in strips. Never ask the cluster size query for clusters without real buffers.
