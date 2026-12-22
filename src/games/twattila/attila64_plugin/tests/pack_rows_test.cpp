@@ -785,8 +785,13 @@ ATTILA64_GAME_CALL bool HandedPack(void* /*self*/, void* /*context*/, bool /*fla
                                    uint32_t* cursor, uint32_t end, uint32_t* /*written*/) noexcept {
   handed_cursor = *cursor;
   handed_end = end;
-  handed_shut = !pack_rows::job.open.load()
-                && std::ranges::none_of(pack_rows::helpers, [](const auto& helper) { return helper.inside.load(); });
+  handed_shut = !pack_rows::job.open.load();
+  // A helper that wakes only now shows itself for a moment and leaves at the shut job. One that main did not wait for is
+  // still in its piece (`slow`) and ends the test here.
+  DWORD old = 0;
+  VirtualProtect(arena, heap_at, PAGE_NOACCESS, &old);
+  while (std::ranges::any_of(pack_rows::helpers, [](const auto& helper) { return helper.inside.load(); })) _mm_pause();
+  VirtualProtect(arena, heap_at, PAGE_READWRITE, &old);
   return true;
 }
 void TestBadPart() {
