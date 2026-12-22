@@ -426,7 +426,7 @@ struct SceneShader {
   std::span<const uint8_t> plant_facts_shader;
   // Captured every frame as drawn (as `dynamic`) while this row is on, placed otherwise.
   const float* dynamic_row = nullptr;
-  // A mesh the game's shadow pass alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
+  // A mesh the game alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
   // captured by this version, with the UV, cut out as leaves are but still. A unit (dynamic): its draws whose G-buffer pixel
   // shader clips (cut_out_pixel_shaders: beards, fur, leaves on a tree unit; solid cards in the scene shaded them black).
   std::span<const uint8_t> cut_out_shader;
@@ -1426,7 +1426,7 @@ struct Runtime {
   // The atlas's textures (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
   // slices and the frame each was last used.
   std::unordered_map<ID3D11Resource*, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
-  // The diffuse maps of the meshes the game's shadow pass alpha-tests: each carries this number (CUT_OUT_TEXTURE), so the
+  // The diffuse maps of the meshes the game alpha-tests (InstallCutOuts): each carries this number (CUT_OUT_TEXTURE), so the
   // note goes with its texture (kept by address here, another texture made there was cut out by mistake); how many do.
   uint32_t cut_out_scene = 1;
   size_t cut_out_textures = 0;
@@ -1453,6 +1453,7 @@ static bool resolved_bounce_shown = false;
 // The addon's (Install), kept while installed.
 static std::span<const SceneShader> scene_shaders;
 static std::span<const uint32_t> cut_out_pixel_shaders;  // sorted
+static uint32_t cut_out_shadow_shader = 0u;                // the shadow pass's that alpha-tests (InstallCutOuts)
 static std::span<const PixelMask> cut_out_masks;  // sorted by pixel shader (SceneShader::clip_cut_outs)
 static Host host;
 // Where the game's lighting buffer holds its sun colour, the paths' sun light with Path-Traced Ambient (rt_scene.hpp
@@ -1680,10 +1681,10 @@ inline void AddDrawn(uint64_t key) {
   }
 }
 
-// On a diffuse map the game's shadow pass alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
+// On a diffuse map the game alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
 constexpr GUID CUT_OUT_TEXTURE = {0x5C1D0E52, 0x8B7A, 0x4C36, {0x9E, 0x41, 0x3B, 0x6F, 0x72, 0x0A, 0xD8, 0x15}};
 
-// Whether the game's shadow pass alpha-tested `texture` since the last loading screen. Under the lock.
+// Whether the game alpha-tested `texture` (InstallCutOuts' shaders) since the last loading screen. Under the lock.
 inline bool CutOutTexture(ID3D11Resource* texture) {
   uint32_t scene = 0;
   UINT bytes = sizeof(scene);
@@ -2604,7 +2605,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return mask_resource;
   };
   bool cut_out = false;
-  // A static mesh's mask counts only where the game's shadow pass alpha-tests its texture (CutOutTexture):
+  // A static mesh's mask counts only where the game alpha-tests its texture (CutOutTexture):
   // looked up in the scene's lock below, not a lock of its own (its writer, OnCutOutShadowDraw, is a draw callback on this
   // thread's context too: the same answer); the key takes the mask there, the mask dropped after it when not a cut-out.
   bool cut_out_texture_asked = false;

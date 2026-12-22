@@ -2156,10 +2156,12 @@ inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes, bool m
 
 // A shadow pass draw that alpha-tests its mesh: its diffuse map (t0) noted, the scene's meshes with it cut out as well (ATN's
 // debug37: campaign palms and pines were solid cards, blocks of black shadow). Runs before OnCasterDraw: skipped casters too.
+// A G-buffer draw that does the same (InstallCutOuts' third list): the shadows-off preset has no shadow pass, and fences, nets
+// and tents were solid there. Noted before the draw, so its own capture (after it) is cut out already.
 constexpr auto OnCutOutShadowDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !internal::active.load(std::memory_order_relaxed)) return {};
-  if (frame_trace::Tracing()) {
+  if (frame_trace::Tracing() && command.matched_shader_hash == internal::cut_out_shadow_shader) {
     internal::Count(internal::CENSUS_SUN_CUT_OUT);
   }
   ComPtr<ID3D11ShaderResourceView> view;
@@ -2172,11 +2174,19 @@ constexpr auto OnCutOutShadowDraw = []<typename Context>(Context& command) -> re
   return {};
 };
 
-// The game's shadow pass pixel shader that alpha-tests its meshes, and the units' G-buffer pixel shaders that clip (sorted).
-inline void InstallCutOuts(uint32_t shadow_shader_hash, std::span<const uint32_t> unit_pixel_shaders) {
+// The game's shadow pass pixel shader that alpha-tests its meshes, the units' G-buffer pixel shaders that clip (sorted), and the
+// rigid meshes' G-buffer pixel shaders that clip at t0's alpha as the shadow pass's does (they stand in for it with the in-game
+// shadows off).
+inline void InstallCutOuts(uint32_t shadow_shader_hash, std::span<const uint32_t> unit_pixel_shaders,
+                           std::span<const uint32_t> rigid_pixel_shaders = {}) {
   internal::cut_out_pixel_shaders = unit_pixel_shaders;
+  internal::cut_out_shadow_shader = shadow_shader_hash;
   renodx::utils::command_action::Register(
       OnCutOutShadowDraw, {.shader_hash = shadow_shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t shader_hash : rigid_pixel_shaders) {
+    renodx::utils::command_action::Register(
+        OnCutOutShadowDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
 }
 
 // The G-buffer pixel shaders whose opacity is known (SceneShader::clip_cut_outs; sorted by pixel shader).
