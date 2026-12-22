@@ -165,17 +165,18 @@ inline bool TowardSun(std::span<const std::array<float, 4>, 3> screen_to_shadow,
 }
 
 // The camera from the View's TranslatedWorldToClip (rows c0-c3, row vectors on centimetres) and PreViewTranslation
-// (c62): rows acting on metres.
+// (c62): rows acting on metres. Clip w is the view depth, so in metres too (row 3's xyz of unit length): NRD refuses
+// another one (twattila/dlaa_helper/nrd_d3d12.hpp RigidView).
 inline twattila::rt_scene::Camera ViewCamera(std::span<const std::array<float, 4>> view) {
   const auto& translation = view[VIEW_PRE_VIEW_TRANSLATION];
   std::array<float, 16> view_projection = {};
   for (size_t row = 0; row < 4; ++row) {
     double offset = view[3][row];
     for (size_t column = 0; column < 3; ++column) {
-      view_projection[(row * 4) + column] = static_cast<float>(view[column][row] * CENTIMETRES);
+      view_projection[(row * 4) + column] = view[column][row];
       offset += static_cast<double>(translation[column]) * view[column][row];
     }
-    view_projection[(row * 4) + 3] = static_cast<float>(offset);
+    view_projection[(row * 4) + 3] = static_cast<float>(offset / CENTIMETRES);
   }
   return {
       .view_projection = view_projection,

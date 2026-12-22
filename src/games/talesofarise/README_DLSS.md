@@ -23,6 +23,10 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
   ray-traced effect off and on brings the rays back; the skit resolution option can no longer patch code the game is running.
 - Fixed: with Ray Tracing in the Helper and the NRD denoiser, the bounce light was smoothed twice (soft, slow to follow
   changes); it is NVIDIA's denoised result alone now.
+- Fixed: NVIDIA's NRD denoiser never ran with Ray Tracing in the Helper (its camera was in centimetres where NRD wants
+  metres), so without Ray Reconstruction the older filters stood in for it. It runs now, on the sun shadows, the ambient
+  occlusion, the bounce light and the reflections. This changes the ray-traced picture: look at it with Ray
+  Reconstruction off (shadow edges, corners, bounce light and reflections, still and while the camera moves).
 - New: **Landscape Texture LOD Bias (Experimental)**, off: the texture LOD bias on the ground textures too, which the game
   samples without it. To check in game: sharper ground at DLSS Performance, no shimmer.
 - Removed: the test row "Sun shadow layers".
