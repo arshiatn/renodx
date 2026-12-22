@@ -30,7 +30,7 @@ struct ShaderInjectData {
   float saturation;
   float cone_response_exponent;
 
-  //TODO: ONLY FOR DEBUG DELETE LATER:
+  // Not read by any shader; kept for the layout.
   float current_adaptive_state_bt709;
   float current_background_state_bt709;
 
@@ -152,9 +152,8 @@ struct ShaderInjectData {
 #define SI shader_injection
 // Output SDR has no Paper White (as Attila).
 #define SDR_PAPER_WHITE ((SI.swap_chain_encoding == 2.f) ? 1.f : SI.diffuse_white_nits / SI.graphics_white_nits)
-#define HDR_PEAK max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.00009999604f) //added guard
-#define HDR_INTSCALING SI.diffuse_white_nits / SI.graphics_white_nits
-#define HDR_STOPS log2(HDR_MAXEXPECTED / HDR_PEAK)
+#define HDR_PEAK (max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.00009999604f))
+#define HDR_INTSCALING (SI.diffuse_white_nits / SI.graphics_white_nits)
 
 // PsychoV30 keeps a fixed 1.0 exposure, 0.18 input/output anchors, full target
 // gamut projection, BT.2020 target volume (BT.709 on Output SDR), and automatic compression. The

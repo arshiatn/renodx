@@ -235,7 +235,7 @@ void ApplySdrPreset() {
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -303,6 +303,7 @@ struct LightShadows {
   std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, POINT_LIGHT_SHADERS.size()> ours;  // RAY_TRACED_LIGHT_SHADERS'
   Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;          // bound again after the draw
   bool logged = false;
+  bool failed = false;  // this device made none of `ours`: not tried again
 };
 LightShadows light_shadows;
 constexpr auto OnLightShadowsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -322,16 +323,19 @@ constexpr auto OnLightShadowsDraw = []<typename Context>(Context& command) -> re
   auto& state = light_shadows;
   const std::unique_lock lock(state.mutex);
   if (state.device != device.Get()) {
-    state.device = nullptr;
-    for (size_t index = 0; index < state.ours.size(); ++index) {
-      state.ours[index].Reset();
-      if (FAILED(device->CreatePixelShader(RAY_TRACED_LIGHT_SHADERS[index].data(), RAY_TRACED_LIGHT_SHADERS[index].size(), nullptr,
-                                           state.ours[index].GetAddressOf()))) {
-        return {};
+    state.device = device.Get();
+    state.failed = false;
+    for (size_t index = 0; index < state.ours.size() && !state.failed; ++index) {
+      const HRESULT result = device->CreatePixelShader(RAY_TRACED_LIGHT_SHADERS[index].data(), RAY_TRACED_LIGHT_SHADERS[index].size(), nullptr,
+                                                       state.ours[index].ReleaseAndGetAddressOf());
+      if (FAILED(result)) {
+        state.failed = true;
+        renodx::utils::log::e(std::format("[Total War] Torch and Fire Shadows: a light shader could not be made (0x{:08X}); off.",
+                                          static_cast<uint32_t>(result)));
       }
     }
-    state.device = device.Get();
   }
+  if (state.failed) return {};
   native->PSGetShader(state.game_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
   native->PSSetShader(state.ours[light - POINT_LIGHT_SHADERS.begin()].Get(), nullptr, 0);
   if (!std::exchange(state.logged, true)) {
@@ -367,7 +371,7 @@ void OnDestroyLightShadowsDevice(reshade::api::device* device) {
 // again; rt_host's rewrite_guides has nothing left to do) and ours (shaders/waterreflection00) returns the rays' reflection
 // where they are bound and left from the water (b10). This frame's water, as the game's own reflections take it.
 struct WaterRays {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   ID3D11Device* device = nullptr;  // the objects' (compared only)
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> surface;
   Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
@@ -635,7 +639,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
@@ -683,13 +687,14 @@ void BuildRuntimeData() {
         .key = "tonemapper",
         .binding = &shader_injection.hdr,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 1.f,
+        .default_value = 3.f,
         .label = "Rendering Mode",
         .section = "General",
         .tooltip = "SDR: the game's SDR.\n"
-                   "HDR (PsychoV30): the HDR pipeline with PsychoV30 (default).\n"
+                   "HDR (PsychoV30): the HDR pipeline with PsychoV30.\n"
                    "HDR (PsychoV31): the HDR pipeline with PsychoV31, more grading sliders.\n"
-                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (the Recommended presets).",
+                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (default; the Recommended presets).\n"
+                   "In-game Brightness has no effect in the HDR modes: use Exposure and Paper White.",
         .labels = {"SDR", "HDR (PsychoV30)", "HDR (PsychoV31)", "HDR (PsychoV35)"},
     },
     new renodx::utils::settings::Setting{
@@ -1519,7 +1524,12 @@ void SetShadowCascades(bool two) {
   }
   if (shadow_cascades_code == nullptr) return;
   DWORD protection;
-  if (VirtualProtect(shadow_cascades_code, twrome2::shadow_cascades::CODE_SIZE, PAGE_EXECUTE_READWRITE, &protection) == FALSE) return;
+  if (VirtualProtect(shadow_cascades_code, twrome2::shadow_cascades::CODE_SIZE, PAGE_EXECUTE_READWRITE, &protection) == FALSE) {
+    renodx::utils::log::w(std::format("[Total War] Graphics: shadow cascades: the game's code could not be made writable (error {}); not applied.",
+                                      GetLastError()));
+    shadow_cascades_code = nullptr;  // not tried again
+    return;
+  }
   twrome2::shadow_cascades::Write(shadow_cascades_code, two);
   VirtualProtect(shadow_cascades_code, twrome2::shadow_cascades::CODE_SIZE, protection, &protection);
   FlushInstructionCache(GetCurrentProcess(), shadow_cascades_code, twrome2::shadow_cascades::CODE_SIZE);
@@ -1549,6 +1559,7 @@ float lod_bias_trilinear_row = 0.f;
 void SyncEarlyLoad() { twattila::engine_tests::SyncEarlyLoad(addon_module_handle, engine_tests); }
 renodx::utils::settings::Setting* graphics_status = nullptr;
 bool graphics_found = false;
+bool graphics_sliders_found = false;  // OnInitDevice's
 bool graphics_hooks_installed = false;
 
 
@@ -1905,8 +1916,7 @@ constexpr std::array<uint32_t, 15> SHADOW_READER_SHADERS = {
 };
 
 // The rays replace the per-frame atlas's sun shadow (one method, as Warhammer II's / Troy's / Pharaoh's; ATN 2026-11-22:
-// Replace by default once the WARP proof and a trace pass are in; the proof is, the trace pass is not: 0 until then, the
-// rays multiply the maps as before): the sun draws reading the atlas (g_tShadowBuffer_SM50 / g_tHardShadowBuffer_SM41 /
+// Replace by default; 2026-12-18: now, without waiting for the trace pass): the sun draws reading the atlas (g_tShadowBuffer_SM50 / g_tHardShadowBuffer_SM41 /
 // sHardShadowBuffer; 8192 square R32) through s1 (slm) or s0 (skinlm), that sampler's only reads, read it as lit where the
 // rays' shadow is bound at t49 (twattila/sun_replace_maps.hpp): the 5.0 builds compare by the sampler (gather4_c: an
 // ALWAYS sampler); the 4.1 / 3.0 gather, fetch4 and software builds by hand (`lt depth, map`: an empty map), the
@@ -1914,7 +1924,7 @@ constexpr std::array<uint32_t, 15> SHADOW_READER_SHADERS = {
 // sBakedShadowBuffer_30, its own sampler) stays the game's, and so do the atlas's other readers (SHADOW_READER_SHADERS).
 // Census: tools\tw\rome2\sun_test\scan_atlas_reads.py (atlas_reads.tsv); WARP: sun_rome2_test P. The game's MSAA builds
 // (*_ms) never have the rays bound (MSAA keeps them off) and are listed for the day it doesn't.
-constexpr float RAYS_REPLACE_MAPS = 0.f;  // sun_replace_maps' row: 1 always on after the Rome II trace pass
+constexpr float RAYS_REPLACE_MAPS = 1.f;  // sun_replace_maps' row, always on
 using twattila::sun_replace_maps::AtlasRead;
 constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 40> ATLAS_SUN_SHADERS = {{
     {.hash = 0x0AF04E16, .sampler_slot = 1, .read = AtlasRead::DEPTH, .texture_slot = 9},  // hardware_gather_4_1_sm_4_1_ps30_slm_highdef
@@ -1965,6 +1975,7 @@ constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 40> ATLAS_SUN_S
 // B2616A57, 5167CB92, 6B9FD3CD, 6260ABCD, AFDB7895; data.pack's own are overridden) have no shadow of their own: the
 // rays' and screen-space shadows go on their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the
 // skins' translucency lobe twice).
+// diffuse_rule 1: the skin model's 24 (skinlm), which light the G-buffer's colour as it is, no square (light_bounce.hlsli).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x0AF04E16, .standard = true, .sun_direction = 0},
@@ -1981,18 +1992,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x820C7A2D, .standard = true, .lighting_slot = 1, .sun_direction = 0},
     {.shader_hash = 0x9DECD766, .standard = true, .lighting_slot = 1, .sun_direction = 0, .shadowless = true},
     {.shader_hash = 0xBA46D003, .standard = true, .sun_direction = 0},
-    {.shader_hash = 0x091A8FCC, .sun_direction = 0},
-    {.shader_hash = 0x1A0532C0, .sun_direction = 0},
-    {.shader_hash = 0x1B6DC4CE, .sun_direction = 0},
-    {.shader_hash = 0x498A0B2F, .sun_direction = 0},
-    {.shader_hash = 0x55568999, .sun_direction = 0},
-    {.shader_hash = 0x56DCF011, .sun_direction = 0},
-    {.shader_hash = 0x62AC2F63, .sun_direction = 0},
-    {.shader_hash = 0x6DD888D9, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
-    {.shader_hash = 0x86DAA88A, .sun_direction = 0},
-    {.shader_hash = 0xB2616A57, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
-    {.shader_hash = 0xFB3FC293, .sun_direction = 0},
-    {.shader_hash = 0xFC564308, .sun_direction = 0},
+    {.shader_hash = 0x091A8FCC, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x1A0532C0, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x1B6DC4CE, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x498A0B2F, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x55568999, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x56DCF011, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x62AC2F63, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x6DD888D9, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0x86DAA88A, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0xB2616A57, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0xFB3FC293, .sun_direction = 0, .diffuse_rule = 1.f},
+    {.shader_hash = 0xFC564308, .sun_direction = 0, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x006F587A, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_highdef
     {.shader_hash = 0x362108F9, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_highdef
@@ -2006,18 +2017,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x99DEEE40, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_lowdef
     {.shader_hash = 0xA250EBA2, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_lowdef
     {.shader_hash = 0xFA91A41F, .standard = true, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0},  // slm_highdef
-    {.shader_hash = 0x172ACDE3, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
-    {.shader_hash = 0x25DD62CD, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
-    {.shader_hash = 0x6260ABCD, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_highdef
-    {.shader_hash = 0x6CCDF7BA, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
-    {.shader_hash = 0x89F739AF, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
-    {.shader_hash = 0x8B0E5CAA, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
-    {.shader_hash = 0x95C02182, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
-    {.shader_hash = 0xAFDB7895, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_lowdef
-    {.shader_hash = 0xE3F77F6A, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
-    {.shader_hash = 0xF6383D19, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
-    {.shader_hash = 0xFADD954D, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_lowdef
-    {.shader_hash = 0xFCD6C263, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0},  // skinlm_highdef
+    {.shader_hash = 0x172ACDE3, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x25DD62CD, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x6260ABCD, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x6CCDF7BA, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x89F739AF, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x8B0E5CAA, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x95C02182, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0xAFDB7895, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .sun_direction = 0, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xE3F77F6A, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xF6383D19, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0xFADD954D, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xFCD6C263, .gbuffer_slot = 3, .camera_slot = 0, .sun_direction = 0, .diffuse_rule = 1.f},  // skinlm_highdef
 }};
 
 bool configured = false;
@@ -2048,7 +2059,9 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
 
 // The shadow map size and cascades, before the game builds its shadows.
 void OnInitDevice(reshade::api::device*) {
-  tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, twattila::engine_code::ModelDetailStatus(model_detail.scale), &graphics_found,
+  // The Graphics sliders alone: the at-start tests' thread may be writing its own options now (OnPresent waits for it).
+  std::array<tw::engine_tweaks::Option*, 5> sliders = {&model_detail, &terrain_detail, &building_detail, &campaign_trees, &shadow_map};
+  tw::engine_tweaks::Update(L"empire.retail.dll", sliders, twattila::engine_code::ModelDetailStatus(model_detail.scale), &graphics_sliders_found,
                             graphics_status);
   SetShadowCascades(shadow_cascades_row != 0.f && rays_skip_cascades_row != 0.f
                     && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).shadows_only);
@@ -2131,13 +2144,12 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
-extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: Rome 2 by ATN";  // TODO: change me!
+extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: Rome 2 by ATN";
 
 namespace {
 
-// Graphics 1 of 2's (twattila/graphics_page.hpp): what is true here. The rays' sun shadows multiply the game's shadow
-// maps (replace them with RAYS_REPLACE_MAPS 1: the shadow tooltip then too), the rays' AO multiplies the game's SSAO; no
-// ray-traced reflections (FidelityFX SSSR on the water), no fog hooked.
+// Graphics 1 of 2's (twattila/graphics_page.hpp): what is true here. The rays' sun shadows and AO replace the
+// game's; reflections are the water's alone.
 // The game's MSAA keeps the anti-aliasing's DLAA / DLSS and with them every ray-traced effect off (anti_aliasing.hpp).
 constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .aa_labels = twattila::graphics_page::ATTILA_TEXTS.aa_labels,
@@ -2151,7 +2163,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
                       "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
-                      "DXR: DirectX Raytracing, the sun's shadow from rays too, on top of the game's, in place of Bend's.\n"
+                      "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's shadow maps and of Bend's.\n"
                       "Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
                   "Game's SSAO: everything counts as solid, so soldiers and trees get dark halos.\n"
@@ -2253,7 +2265,7 @@ void ConfigureAddon() {
   shadow_map.tweaks = {
       {.name = "shadowmap_extreme_quality", .flag = true},
   };
-  const std::vector<std::pair<std::string, float>> graphics_defaults = {
+  std::vector<std::pair<std::string, float>> graphics_defaults = {
       {"GraphicsShadowMapSize", 0.f},
       {"GraphicsUnitDetailSmall", 1.f},
       {"GraphicsUnitDetailMedium", 1.f},
@@ -2271,6 +2283,9 @@ void ConfigureAddon() {
       {"GraphicsSpriteSize", 20.f},
       {"ssr_quality", 1.f},
   };
+  for (const auto& test : engine_tests) {
+    graphics_defaults.emplace_back(test.key, test.option.scale);
+  }
   const std::vector<std::pair<std::string, float>> graphics_max = {
       {"GraphicsShadowMapSize", 1.f},
       {"GraphicsUnitDetailSmall", 8.f},
@@ -2688,8 +2703,7 @@ void ConfigureAddon() {
                                              .water_caustics_tested = false,
                                              .banner_light_tested = false,
                                              .rays_preset_as_attila = true,
-                                             .lights_own_row = true,
-                                             .rays_multiply_maps = (RAYS_REPLACE_MAPS == 0.f)});
+                                             .lights_own_row = true});
   // Faster Game CPU Code (engine_code_row) Experimental, off.
   for (auto* setting : settings) {
     if (setting->key != "FasterGameCpuCode") continue;
@@ -2709,6 +2723,7 @@ bool AttachAddon() {
 
   // Failed native-hook removal can retain this DLL across host unload/reload.
   graphics_found = false;
+  graphics_sliders_found = false;
   graphics_hooks_installed = false;
 
   ConfigureAddon();
@@ -2828,6 +2843,8 @@ bool AttachAddon() {
   rt_host.rewrite_guides = [](ID3D11DeviceContext*) {};
   // aa_rr_guides (Attila's) roughness: the traced lobe's linear roughness (R-2033); rt_water_surface's water raw, as Attila's.
   rt_host.lobe_roughness_guide = true;
+  // A loading screen lets the rays' scene go at once (the 32-bit address space before the next battle's load), as Attila's.
+  rt_host.scene_release = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
   // The cut-outs: the units' clipping pixel shaders, the rigid objects' masks from the shadow pass's alpha test (rigidcommon
   // ps30_shadow_alpha_test 17CAF4B6: in 65 of ATN's 71 traces, 7607 draws; its t0 the diffuse the rigid draws bind at t0).

@@ -398,6 +398,12 @@ void main(
   float2 w1 : TEXCOORD1,
   out float4 o0 : SV_Target0)
 {
-  o0 = (shader_injection.rt_ambient_alone != 0.f) ? 1.f : GameAmbientOcclusion(v0);
+  // Before the game's march: `?:` ran it and threw it away.
+  [branch]
+  if (shader_injection.rt_ambient_alone != 0.f) {
+    o0 = 1.f;
+    return;
+  }
+  o0 = GameAmbientOcclusion(v0);
 }
 #endif

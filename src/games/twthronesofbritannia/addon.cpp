@@ -219,7 +219,7 @@ void ApplySdrPreset() {
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -363,7 +363,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
@@ -411,13 +411,14 @@ void BuildRuntimeData() {
         .key = "tonemapper",
         .binding = &shader_injection.hdr,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 1.f,
+        .default_value = 3.f,
         .label = "Rendering Mode",
         .section = "General",
         .tooltip = "SDR: the original SDR tonemapper.\n"
-                   "HDR (PsychoV30): the HDR pipeline with PsychoV30 (default).\n"
+                   "HDR (PsychoV30): the HDR pipeline with PsychoV30.\n"
                    "HDR (PsychoV31): the HDR pipeline with PsychoV31, more grading sliders.\n"
-                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (the Recommended presets).",
+                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (default; the Recommended presets).\n"
+                   "In-game Brightness has no effect in the HDR modes: use Exposure and Paper White.",
         .labels = {"SDR", "HDR (PsychoV30)", "HDR (PsychoV31)", "HDR (PsychoV35)"},
     },
     new renodx::utils::settings::Setting{
@@ -1640,6 +1641,7 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 // The game's shadows-off sun builds (dx11_sm_3_0 and sm_4_1 _ms without enable_shadows: 3922F24C, 6F789EEE, C8144F27,
 // 7BC3D213, 13781D8E, DBF9617F, 220892C3, C4D3B93D) have no shadow of their own: the rays' and screen-space shadows go on
 // their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the skins' translucency lobe twice).
+// diffuse_rule 1: the skin model's 24 (skinlm), which light the G-buffer's colour as it is, no square (light_bounce.hlsli).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x1B10DDD8, .standard = true},
@@ -1656,18 +1658,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xBCE62242, .standard = true},
     {.shader_hash = 0xDB252846, .standard = true},
     {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1},
-    {.shader_hash = 0x071E388A},
-    {.shader_hash = 0x2742D8F3},
-    {.shader_hash = 0x531B293D},
-    {.shader_hash = 0x5E7DFFF2},
-    {.shader_hash = 0x6D9D01EB},
-    {.shader_hash = 0x77586F30},
-    {.shader_hash = 0x7BC3D213, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
-    {.shader_hash = 0x8107EC68},
-    {.shader_hash = 0x8C667CF0},
-    {.shader_hash = 0x93BB7878},
-    {.shader_hash = 0xC8144F27, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},
-    {.shader_hash = 0xDB5CAA8F},
+    {.shader_hash = 0x071E388A, .diffuse_rule = 1.f},
+    {.shader_hash = 0x2742D8F3, .diffuse_rule = 1.f},
+    {.shader_hash = 0x531B293D, .diffuse_rule = 1.f},
+    {.shader_hash = 0x5E7DFFF2, .diffuse_rule = 1.f},
+    {.shader_hash = 0x6D9D01EB, .diffuse_rule = 1.f},
+    {.shader_hash = 0x77586F30, .diffuse_rule = 1.f},
+    {.shader_hash = 0x7BC3D213, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0x8107EC68, .diffuse_rule = 1.f},
+    {.shader_hash = 0x8C667CF0, .diffuse_rule = 1.f},
+    {.shader_hash = 0x93BB7878, .diffuse_rule = 1.f},
+    {.shader_hash = 0xC8144F27, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0xDB5CAA8F, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x13781D8E, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .lighting_slot = 1, .shadowless = true},  // slm_highdef
     {.shader_hash = 0x3F4EA48C, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_lowdef
@@ -1681,18 +1683,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xC0B29F10, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_lowdef
     {.shader_hash = 0xDBF9617F, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .lighting_slot = 1, .shadowless = true},  // slm_lowdef
     {.shader_hash = 0xF145D6A2, .standard = true, .gbuffer_slot = 6, .camera_slot = 0},  // slm_lowdef
-    {.shader_hash = 0x220892C3, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_highdef
-    {.shader_hash = 0x332BD033, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0x46D58C5F, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0x4D340C5E, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0x576A0891, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0x5E1D5D83, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0x6770157B, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xADFD3FFB, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xBCFFE786, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_lowdef
-    {.shader_hash = 0xC4D3B93D, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2},  // skinlm_lowdef
-    {.shader_hash = 0xD89C82C0, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
-    {.shader_hash = 0xF1009ADE, .gbuffer_slot = 2, .camera_slot = 0},  // skinlm_highdef
+    {.shader_hash = 0x220892C3, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x332BD033, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x46D58C5F, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x4D340C5E, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x576A0891, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x5E1D5D83, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0x6770157B, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xADFD3FFB, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xBCFFE786, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xC4D3B93D, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xD89C82C0, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
+    {.shader_hash = 0xF1009ADE, .gbuffer_slot = 2, .camera_slot = 0, .diffuse_rule = 1.f},  // skinlm_highdef
 }};
 
 // The data run's clock (test_hooks: RENODX_TW_SET's seconds) from the first sun light draw: a command-line battle's first
@@ -1890,7 +1892,7 @@ void ConfigureAddon() {
   graphics_status = tw::engine_tweaks::StatusLine();
   // Graphics presets (ATN): Reset (all graphics settings at their defaults), MAX (every
   // graphics setting at its maximum) and ATN's own settings.
-  const std::vector<std::pair<std::string, float>> graphics_defaults = {
+  std::vector<std::pair<std::string, float>> graphics_defaults = {
       {"GraphicsShadowMapSize", 0.f},
       {"ssr_quality", 1.f},
       {"ssr_hierarchical", 1.f},
@@ -1918,6 +1920,9 @@ void ConfigureAddon() {
       {"GraphicsSmallSoldiersAsSprites", 0.f},
       {"GraphicsSpriteSize", 20.f},
   };
+  for (const auto& test : engine_tests) {
+    graphics_defaults.emplace_back(test.key, test.option.scale);
+  }
   const std::vector<std::pair<std::string, float>> graphics_max = {
       {"GraphicsShadowMapSize", 2.f},
       {"ssr_quality", 8.f},
@@ -1973,7 +1978,7 @@ void ConfigureAddon() {
           .label = "Reset",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Every graphics setting back to its default.",
+          .tooltip = "Graphics 2 of 2's settings back to their defaults.",
           .on_change = [graphics_defaults]() { renodx::utils::settings::UpdateSettings(graphics_defaults); },
       },
       new renodx::utils::settings::Setting{
@@ -2347,7 +2352,8 @@ void ConfigureAddon() {
                                              .far_cards_tested = false,
                                              .water_caustics_tested = false,
                                              .banner_light_tested = false,
-                                             .rays_preset_as_attila = true});
+                                             .rays_preset_as_attila = true,
+                                             .fog_shadows_defaulted_on = true});
   // Faster Game CPU Code (engine_code_row) and Water Caustics Experimental, off.
   for (auto* setting : settings) {
     if (setting->key != "FasterGameCpuCode" && setting->key != "WaterCaustics") continue;
@@ -2494,6 +2500,8 @@ bool AttachAddon() {
   // aa_rr_guides (Attila's) roughness: the traced lobe's linear roughness (R-2033).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
   rt_host.lobe_roughness_guide = true;
+  // A loading screen lets the rays' scene go at once (the 32-bit address space before the next battle's load), as Attila's.
+  rt_host.scene_release = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {

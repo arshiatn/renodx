@@ -55,22 +55,24 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
+  // Below 100% render scale the view is its corner of the scene's texture: the bloom and the vignette take the display's place.
+  const float2 share = CameraRenderShare(g_screen_size, g_viewport_dimensions);
+
   // HDR: tone_mapper.hlsli.
   if (HDR >= 1.f) {
     const float2 texcoord = g_screen_size.zw * (g_vpos_texel_offset + v0.xy);
     o0 = ToneMapperHdr(g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0),
-                       SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, (texcoord) / DrawRenderShare()),
+                       SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, texcoord / share),
                        g_black_and_white_points_sampler.SampleLevel(g_black_and_white_points_sampler_s, float2(0.5f, 0.5f), 0),
-                       v0.xy);
+                       v0.xy / share);
     return;
   }
 
-  // Got the comments from Gemini:
   // 1. SAMPLE TEXTURES
   r0.xy = g_vpos_texel_offset + v0.xy;
   r0.xy = g_screen_size.zw * r0.xy;
   r1.xyzw = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, r0.xy, 0).xyzw;
-  r0.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, (r0.xy) / DrawRenderShare()).xyzw;
+  r0.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, r0.xy / share).xyzw;
   r0.xyz *= SI.bloom;
 
   // 2. CONVERT RGB TO CIE xyY COLOR SPACE
@@ -93,7 +95,7 @@ void main(
 
   // 3. CALCULATE VIGNETTE AND EXPOSURE POLYNOMIAL
   // Determine distance from screen center and apply polynomial curve
-  r3.xy = -g_screen_size.xy * float2(0.5,0.5) + v0.xy;
+  r3.xy = -g_screen_size.xy * float2(0.5,0.5) + v0.xy / share;
   r3.x = dot(r3.xy, r3.xy);
   r3.x = sqrt(r3.x);
   r3.x = g_recip_half_screen_diag * r3.x;
@@ -101,7 +103,8 @@ void main(
   r3.z = r3.w * r3.w;
   r3.xy = r3.zz * r3.zw;
   r3.x = dot(r3.xyzw, float4(1.60193861,-3.24679637,1.24311411,-0.219172657));
-  r3.x = 1 + r3.x;
+  // Vignette slider: scales the darkening (1: the game's).
+  r3.x = max(0, 1 + r3.x * SI.vignette);
 
   // Multiply scene luminance (Y) by the vignette/exposure factor
   r2.z = r3.x * r2.z;
@@ -167,8 +170,7 @@ void main(
   r0.y = dot(float3(-0.969299972,1.87600005,0.0416000001), r1.xyz);
   r0.z = dot(float3(0.0555999987,-0.203999996,1.05719995), r1.xyz);
 
+  // No clamp at 1: the target is R11G11B10F, and the output pass adds god rays and the fog of war before its own clamp.
   o0.xyz = max(float3(0, 0, 0), r0.xyz);
-  // Restore the original UNORM write clamp (0 - 1.0) on the upgraded FP16 target.
-  o0.xyzw = saturate(o0.xyzw);
   return;
 }
