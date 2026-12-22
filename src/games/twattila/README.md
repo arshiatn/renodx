@@ -6,6 +6,12 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not stamped, not installed, not run in game)
+
+- Fixed: in large battles, swaying trees and grass that found no room in the ray tracing's memory cast no shadow at all.
+  They now stand still in the rays instead, soldiers get the room first, and plants do not switch back and forth between
+  the two. Happens in big battles on cards with up to about 16 GB, and for a moment on any card while that room grows.
+
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
