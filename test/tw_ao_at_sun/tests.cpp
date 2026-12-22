@@ -1145,8 +1145,8 @@ void TestBytes(std::span<const char* const> folders) {
     readers_right += (ssao.has_value() && ssao->BindPoint == reader.ao_slot) ? 1 : 0;
   }
   Check(tables.readers.size() == 6 && readers_right == 6, "T13 %zu of %zu listed readers sample s_ssao at their slot (bar 6 of 6)", readers_right, tables.readers.size());
-  // The other way round: every single-sampled reader in the dump.
-  size_t single_readers = 0;
+  // The other way round: every single-sampled reader in the dump (blood.pack's folder has two of the packs' again).
+  std::vector<uint32_t> single_readers;
   size_t open_on_purpose = 0;
   for (const char* folder : folders) {
     for (const auto& file : std::filesystem::directory_iterator(folder)) {
@@ -1154,9 +1154,12 @@ void TestBytes(std::span<const char* const> folders) {
       if (name.find(".ps_") == std::string::npos) continue;
       const uint32_t shader_hash = static_cast<uint32_t>(std::stoul(name.substr(2, 8), nullptr, 16));
       const GameBytes bytes = LoadBytes(std::span(&folder, 1), shader_hash);
-      const auto depth = TextureOf(bytes, "gbuffer_channel_4_sampler");
-      if (!TextureOf(bytes, "s_ssao").has_value() || (depth.has_value() && depth->Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS)) continue;
-      ++single_readers;
+      // The multisampled builds' G-buffer has other names (gbuffer_channel_4_texture_ms).
+      if (!TextureOf(bytes, "s_ssao").has_value() || !TextureOf(bytes, "gbuffer_channel_4_sampler").has_value()
+          || std::ranges::find(single_readers, shader_hash) != single_readers.end()) {
+        continue;
+      }
+      single_readers.push_back(shader_hash);
       const bool listed = std::ranges::any_of(tables.sun_draws, [&](const SunDraw& row) { return row.shader_hash == shader_hash && row.ao_slot != UINT_MAX; })
                           || std::ranges::find(tables.readers, shader_hash, &twattila::ao_readers::AoReader::shader_hash) != tables.readers.end();
       const bool torch = std::ranges::find(TORCHES, shader_hash) != TORCHES.end();
@@ -1166,8 +1169,8 @@ void TestBytes(std::span<const char* const> folders) {
       }
     }
   }
-  Check(single_readers == 50 && with_ao + readers_right + open_on_purpose == single_readers && open_on_purpose == TORCHES.size(),
-        "T13 the dump's %zu single-sampled readers of s_ssao (bar 50): %zu sun rows, %zu listed readers, %zu torch and fire lights left out on purpose (bar 24, 6, 20)", single_readers, with_ao,
+  Check(single_readers.size() == 50 && with_ao + readers_right + open_on_purpose == single_readers.size() && open_on_purpose == TORCHES.size(),
+        "T13 the dump's %zu single-sampled readers of s_ssao (bar 50): %zu sun rows, %zu listed readers, %zu torch and fire lights left out on purpose (bar 24, 6, 20)", single_readers.size(), with_ao,
         readers_right, open_on_purpose);
   size_t clipping = 0;
   for (const uint32_t shader_hash : tables.cut_outs) {
