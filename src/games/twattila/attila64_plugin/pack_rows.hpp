@@ -135,7 +135,8 @@ enum WaitArm : uint32_t {
   WAIT_ONLY = 1,  // nothing
   // Main lends its priority: Windows' own rule for the owner of a critical section (Microsoft Learn, "Priority
   // Inversion"; Sha, Rajkumar and Lehoczky, "Priority Inheritance Protocols", IEEE Trans. Computers 39(9), 1990), here for
-  // a wait Windows cannot see. Ours: two steps above main's own priority, since the threads in the way have main's.
+  // a wait Windows cannot see. As there it goes to the thread that holds the piece and ends with the piece: a helper that
+  // only looks for work never has it. Ours: two steps above main's own priority, since the threads in the way have main's.
   WAIT_LEND = 2,
   WAIT_RAISED = 3,  // the pool's threads one step higher for good
 };
@@ -225,10 +226,15 @@ struct Job {
   alignas(64) std::atomic<bool> open = false;
 };
 static Job job;
-struct alignas(64) InsideFlag {
+struct alignas(64) Helper {
   std::atomic<bool> inside = false;
+  // Set in front of a claim, so that main sees it once it sees the claim; cleared behind the piece.
+  std::atomic<bool> has_piece = false;
+  // Main's loan. Main raises the thread and then sets it, the helper goes back to normal and then clears it: whichever
+  // comes last, a raised helper finds it set at its next look, or main does at the job's end.
+  std::atomic<bool> lent = false;
 };
-static std::array<InsideFlag, node_clears::POOL_THREADS_CAP> helpers;
+static std::array<Helper, node_clears::POOL_THREADS_CAP> helpers;
 
 // Which call the ring's later blocks were gathered for (R5).
 struct KeepKey {
@@ -244,7 +250,7 @@ struct KeepKey {
 // The test seam's places (State::pause), each with the block it is at; WAKE and ENTER with the helper's index.
 enum PausePoint : uint32_t { PAUSE_GATHER, PAUSE_PLACE, PAUSE_WRITE, PAUSE_ENTER, PAUSE_WAKE };
 
-// Main's, but for what a helper reads: `helper_count` and `pause`, written while none is inside.
+// Main's, but for what a helper reads: `helper_count`, written while no job is open and read behind `open`, and `pause`.
 struct State {
   std::atomic<DWORD> main_tid = 0;  // the game's main thread, once the row runs; 0: every call is the game's
   std::atomic<bool> start_pending = false;  // the code check held at init and no game start has taken it yet
@@ -263,7 +269,6 @@ struct State {
   int64_t lend_after = 0;  // QPC ticks
   int64_t yield_after = 0;
   int64_t long_join = 0;
-  std::array<bool, node_clears::POOL_THREADS_CAP> lent = {};
   bool nested = false;  // a call came inside this one
   KeepKey key;
   // The tests' seam, nullptr in the DLL.
@@ -375,8 +380,9 @@ static void PrefetchForWrite(const void* address) noexcept {
   return now.QuadPart;
 }
 
-// Gathers the next block that is open, if there is one and its slot is free. The pool's threads and main alike.
-[[nodiscard]] static bool TryGather() noexcept {
+// Gathers the next block that is open, if there is one and its slot is free. The pool's threads and main alike; `helper`:
+// nullptr for main.
+[[nodiscard]] static bool TryGather(Helper* helper) noexcept {
   uint32_t block = job.next_gather.load(std::memory_order_acquire);
   for (;;) {
     if (job.closing.load(std::memory_order_acquire) || block >= job.blocks
@@ -388,6 +394,9 @@ static void PrefetchForWrite(const void* address) noexcept {
     if (!gathered && block >= RING_SLOTS
         && ring.written[slot].block.load(std::memory_order_acquire) != block - RING_SLOTS + 1) {
       return false;
+    }
+    if (helper != nullptr) {
+      helper->has_piece.store(true, std::memory_order_relaxed);
     }
     if (!job.next_gather.compare_exchange_strong(block, block + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
       continue;
@@ -427,8 +436,8 @@ static void PrefetchForWrite(const void* address) noexcept {
   return true;
 }
 
-// Writes the next placed block back, if there is one. The pool's threads and main alike.
-[[nodiscard]] static bool TryWriteBack() noexcept {
+// Writes the next placed block back, if there is one. The pool's threads and main alike; `helper`: nullptr for main.
+[[nodiscard]] static bool TryWriteBack(Helper* helper) noexcept {
   uint32_t block = job.next_write.load(std::memory_order_acquire);
   uint32_t first = 0;
   uint32_t end = 0;
@@ -443,6 +452,9 @@ static void PrefetchForWrite(const void* address) noexcept {
     first = std::max(job.start, block_first);
     end = std::min(block_end, placed);
     if (first >= end || (!stopped && end != block_end)) return false;
+    if (helper != nullptr) {
+      helper->has_piece.store(true, std::memory_order_relaxed);
+    }
   } while (!job.next_write.compare_exchange_strong(block, block + 1, std::memory_order_acq_rel, std::memory_order_acquire));
   if (state.pause != nullptr) {
     state.pause(PAUSE_WRITE, block);
@@ -473,8 +485,8 @@ static void Help(uint32_t thread_index) noexcept {
   if (state.pause != nullptr) {
     state.pause(PAUSE_WAKE, thread_index);
   }
-  std::atomic<bool>& inside = helpers[thread_index].inside;
-  inside.store(true, std::memory_order_seq_cst);
+  Helper& helper = helpers[thread_index];
+  helper.inside.store(true, std::memory_order_seq_cst);
   if (state.pause != nullptr) {
     state.pause(PAUSE_ENTER, thread_index);
   }
@@ -483,16 +495,25 @@ static void Help(uint32_t thread_index) noexcept {
     for (;;) {
       // Read first: what main placed before it is then seen by the two tries.
       const bool stopped = job.stopped.load(std::memory_order_acquire);
-      if (TryWriteBack() || TryGather()) continue;
+      const bool worked = TryWriteBack(&helper) || TryGather(&helper);
+      if (helper.has_piece.load(std::memory_order_relaxed)) {
+        helper.has_piece.store(false, std::memory_order_relaxed);
+      }
+      if (helper.lent.load(std::memory_order_acquire)) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+        helper.lent.store(false, std::memory_order_release);
+      }
+      if (worked) continue;
       if (stopped) break;
       _mm_pause();
     }
   }
-  inside.store(false, std::memory_order_seq_cst);
+  helper.inside.store(false, std::memory_order_seq_cst);
 }
 
-// One turn of main's wait for a piece a helper is in; `since`: 0 at the wait's start.
-static void WaitForHelper(int64_t* since) noexcept {
+// One turn of main's wait for a piece a helper is in (`awaited`: Helper::has_piece), or for a helper to leave
+// (Helper::inside: it then has to run, piece or not); `since`: 0 at the wait's start.
+static void WaitForHelper(std::atomic<bool> Helper::* awaited, int64_t* since) noexcept {
   _mm_pause();
   const int64_t now = Now();
   if (*since == 0) {
@@ -501,9 +522,10 @@ static void WaitForHelper(int64_t* since) noexcept {
   }
   if (state.wait_arm == WAIT_LEND && now - *since >= state.lend_after) {
     for (uint32_t index = 0; index < state.helper_count; ++index) {
-      if (state.lent[index] || !helpers[index].inside.load(std::memory_order_relaxed)) continue;
-      state.lent[index] = true;
+      Helper& helper = helpers[index];
+      if (helper.lent.load(std::memory_order_acquire) || !(helper.*awaited).load(std::memory_order_relaxed)) continue;
       SetThreadPriority(node_clears::state.threads[index], THREAD_PRIORITY_HIGHEST);
+      helper.lent.store(true, std::memory_order_release);
       ++times.lends;
     }
   }
@@ -517,18 +539,17 @@ static void WaitForHelper(int64_t* since) noexcept {
 static void Close() noexcept {
   if (!job.open.load(std::memory_order_relaxed)) return;
   job.closing.store(true, std::memory_order_release);
-  while (TryWriteBack()) {
+  while (TryWriteBack(nullptr)) {
   }
   job.open.store(false, std::memory_order_seq_cst);
   for (uint32_t index = 0; index < state.helper_count; ++index) {
     int64_t since = 0;
     while (helpers[index].inside.load(std::memory_order_seq_cst)) {
-      WaitForHelper(&since);
+      WaitForHelper(&Helper::inside, &since);
     }
   }
   for (uint32_t index = 0; index < state.helper_count; ++index) {
-    if (!state.lent[index]) continue;
-    state.lent[index] = false;
+    if (!helpers[index].lent.exchange(false, std::memory_order_acq_rel)) continue;
     SetThreadPriority(node_clears::state.threads[index], THREAD_PRIORITY_NORMAL);
   }
 }
@@ -692,12 +713,13 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     const uint32_t slot = block % RING_SLOTS;
     int64_t since = 0;
     while (ring.gathered[slot].block.load(std::memory_order_acquire) != block + 1) {
-      if ((job.next_gather.load(std::memory_order_acquire) <= block && TryGather()) || TryWriteBack()) {
+      if ((job.next_gather.load(std::memory_order_acquire) <= block && TryGather(nullptr))
+          || TryWriteBack(nullptr)) {
         since = 0;
         continue;
       }
       const int64_t wait_start = (state.times_on ? Now() : 0);
-      WaitForHelper(&since);
+      WaitForHelper(&Helper::has_piece, &since);
       waited += (state.times_on ? Now() - wait_start : 0);
     }
     if (state.pause != nullptr) {

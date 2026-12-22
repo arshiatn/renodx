@@ -7,7 +7,7 @@
 // function, on made-up soldiers: the game's two loops that call it, its record push and its placing run from the game's
 // file; its heap and the upload's texture calls are stand-ins. Every byte of the soldiers, the animations, the lists,
 // the cache and the heap is compared after every run.
-// pack_rows_test.exe [<the game's Linux executable> [rounds | dll <the plugin DLL> <variant>]]; exit code = failures.
+// pack_rows_test.exe [<the game's Linux executable> [rounds [own-class] | dll <the plugin DLL> <variant>]]; exit code = failures.
 // Without the game's file a copy of its loop is the referee (checked against the game's where the file is given), and
 // the exit code is 77 unless something failed.
 
@@ -944,18 +944,33 @@ void TestLend() {
   uint32_t lent = 0;
   uint32_t normal = 0;
   uint32_t unlent = 0;
-  constexpr uint32_t ROUNDS = 40;
+  uint32_t given_back = 0;
+  uint64_t most_lends = 0;
+  static bool back_in_time;
+  constexpr uint32_t ROUNDS = 42;
   for (uint32_t round = 0; round < ROUNDS; ++round) {
     for (const pack_rows::WaitArm arm : {pack_rows::WAIT_LEND, pack_rows::WAIT_ONLY}) {
       Set({.keep = round % 4 == 3, .wait_arm = arm});
       pack_rows::times = {};
       raised_priority.store(THREAD_PRIORITY_NORMAL);
-      slow = {.point = static_cast<int>((round % 2 == 0) ? pack_rows::PAUSE_WRITE : pack_rows::PAUSE_GATHER),
-              .block = 1 + (round % 3),
+      // ENTER: a helper that comes late and has only to leave; block is then its index.
+      constexpr std::array<pack_rows::PausePoint, 3> POINTS = {pack_rows::PAUSE_WRITE, pack_rows::PAUSE_GATHER, pack_rows::PAUSE_ENTER};
+      slow = {.point = static_cast<int>(POINTS[round % POINTS.size()]),
+              .block = 1 + (round / 3 % 2),
               .microseconds = 5000,
               .sleeps = true};
+      // Main has the block it waited for and goes on: the loan is over, long before the job is.
+      back_in_time = false;
+      at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+        if (slow.point != pack_rows::PAUSE_GATHER || point != pack_rows::PAUSE_PLACE || block != slow.block) return;
+        for (const uint64_t end = GetTickCount64() + 500; !back_in_time && GetTickCount64() < end;) {
+          back_in_time = PrioritiesNormal();
+        }
+      };
       same += ((game == RunCall(world, all, WHO_OURS)) ? 1 : 0);
       normal += (PrioritiesNormal() ? 1 : 0);
+      given_back += ((slow.point != pack_rows::PAUSE_GATHER || back_in_time) ? 1 : 0);
+      if (slow.point == pack_rows::PAUSE_GATHER) most_lends = std::max(most_lends, pack_rows::times.lends);
       const bool was_lent = pack_rows::times.lends != 0 && raised_priority.load() == THREAD_PRIORITY_HIGHEST;
       if (arm == pack_rows::WAIT_LEND) {
         lent += (was_lent ? 1 : 0);
@@ -964,9 +979,14 @@ void TestLend() {
       }
     }
   }
-  std::printf("  lend: main lent its priority in %u of %u rounds with a sleeping helper\n", lent, ROUNDS);
+  std::printf("  lend: main lent its priority in %u of %u rounds with a sleeping helper, at most %llu times beside a sleeping gather\n",
+              lent, ROUNDS, most_lends);
   Expect(same == 2 * ROUNDS, "lend: the game's bytes with a helper asleep inside a piece");
   Expect(lent >= ROUNDS / 2 && unlent == ROUNDS, "lend: a sleeping helper runs at the highest priority in its arm alone");
+  Expect(given_back == 2 * ROUNDS, "lend: a helper gives the priority back with the piece, not at the job's end");
+  // One loan for the sleeper and some for helpers that lost their core; a helper that only looks for work would get and
+  // return it hundreds of times in the 5 ms.
+  Expect(most_lends <= 50, "lend: only a thread that holds a piece gets the priority");
   Expect(normal == 2 * ROUNDS, "lend: every pool thread is back at normal priority after the call");
 }
 
@@ -1390,7 +1410,10 @@ int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   // The class the game runs in: below it, main gets no core for seconds beside a full PC, and that looks like a hang.
-  SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+  // `own-class` keeps the starter's.
+  if (argc <= 3 || std::wstring_view(argv[3]) != L"own-class") {
+    SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+  }
   // Memory touched that must not be: a line that says where, then the process ends with the error.
   AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* error) -> LONG {
     if (error->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
