@@ -163,7 +163,7 @@ struct Bindings {
   float* rays_skip_cascade_trees = nullptr;  // Under rays_replace_maps (if any): trees left out of the shadow maps; null: no such row
   float* rays_skip_cascades = nullptr;  // Under rays_replace_maps (if any; the rays' sun shadows): nothing drawn into the shadow maps; null: no such row
   float* rays_one_at_a_place = nullptr;  // A kept caster goes where another mesh is placed (dlaa_bridge.h RT_ONE_AT_A_PLACE); null: no such row
-  float* rays_cascade_unit_cut_outs = nullptr;  // Units from the shadow maps' draws cut out by their mask; null: no such row
+  float* rays_cascade_unit_cut_outs = nullptr;  // Units from the shadow maps' draws cut out by their mask; null: no such row; on by default: test its masks on the game's bytes before giving it
   float* rays_banner_light = nullptr;  // Every banner lets light through; null: no such row
   float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row
   float* rays_unseen_cut_outs = nullptr;  // Cut-out masks no trace has shown drawn (rt_core.hpp PixelMask::row); null: no such row

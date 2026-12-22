@@ -16,8 +16,9 @@
 
 namespace twwarhammer3 {
 
-// The row for the masks no frame trace has shown drawn (batch 6 P2: 66 of the dump's pixel shaders with a base colour map's alpha at 0.5
-// beside the dither fade, the sample and the test at the top level, the alpha untouched between; tools' wh3_batch6/p2/alpha_strict.py).
+// The row for 76 masks (batch 6 P2's 66 by a script, tools' wh3_batch6/p2/alpha_strict.py; ten by hand, 2026-12-22), all judged on the game's
+// bytes by test/tw_warhammer3_shaders part 9. No frame trace draws one with a vertex shader that asks this table: 6C2E1057 and D7A17105 (campaign
+// trees and grass) are drawn by D025F795, which cuts them by its own mask slot, row or not.
 inline float unseen_cut_outs_row = 1.f;
 
 // The row for units drawn into the shadow maps alone: fx_weighted's shadow pixel shader 9CE15A36, and those of the dissolving characters

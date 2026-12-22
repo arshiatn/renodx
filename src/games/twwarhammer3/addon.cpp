@@ -3863,8 +3863,9 @@ bool AttachAddon() {
   // Rows saved at an old default, cleared once. Before v32 both hidden: fog's light nobody has seen at night, and dark
   // patches on rivers under rays. Before v45: NRD when Ray Reconstruction is off, the banners' light and colour on. Before
   // revision 34: Fog Shadows, Specular Occlusion and Water Caustics on at the RT/PT preset's default; Sky Debanding at Medium from
-  // Recommended (Output Auto applies it at Windows HDR on), now off in every preset. Before revision 35: four rows off that are on now. Before
-  // revision 36: the two cut-out rows, on since ATN 12-22 (NVIDIA always cuts alpha-tested materials in the rays).
+  // Recommended (Output Auto applies it at Windows HDR on), now off in every preset. Before revision 35: four rows off that are on now.
+  // Before revision 36: the two cut-out rows, on since ATN 12-22. NVIDIA never takes an alpha-tested material as opaque and has no switch
+  // for it (dxvk-remix src/dxvk/rtx_render/rtx_instance_manager.cpp:1032; RTXPT Rtxpt/Materials/MaterialsBaker.cpp:718, :1006-1022).
   constexpr int SETTINGS_REVISION = 36;
   if (int revision = 0; !reshade::get_config_value(nullptr, "renodx", "SettingsRevision", revision) || revision < SETTINGS_REVISION) {
     for (const char* preset : {"renodx-preset1", "renodx-preset2", "renodx-preset3"}) {

@@ -31,9 +31,11 @@
   none then: the rays take them from the game's own shadow draws.
 - Fixed: 15 more materials with holes (common units and dissolving characters among them) cast them in ray-traced shadows, not a solid
   shape (part 9).
-- Changed: **Cut-outs on Units Out of View** and **Cut-outs on More Models** are on by default and no longer Experimental: rays see
-  every material of the cut-out list with its holes, units behind the camera too, as NVIDIA's ray tracing does. Off: those rows' materials
-  are solid shapes. Saved values go back to the standard once. Their cost is not measured.
+- Changed: **Cut-outs on Units Out of View** and **Cut-outs on More Models** are on by default and no longer Experimental: units behind
+  the camera, and 76 more materials (dissolving characters, silk, faction colours, ghosts), meet the rays with the holes the game cuts
+  in them. Off: solid shapes. Still solid: tree trunks and branches (**Tree Trunk Cut-outs**, Experimental, off), unit banners, every
+  such model with **Opacity Micromaps (Leaves)** off, and in the largest battles some units behind the camera on cards with 20 GB or less.
+  Saved values go back to the standard once. Their cost is not measured.
 - Fixed: at lower in-game Shadows, where the game may draw 2 or 3 shadow maps instead of 4, casters outside the view still count.
 
 ## Next release: notes draft
