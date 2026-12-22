@@ -12,9 +12,13 @@
 // with it (a step at the drawn sum).
 // The shaders are drawn as shipped, and once more with refactoringAllowed cleared (test/tw_point_light says why): what the
 // driver's fusing of their instructions costs is the difference of the two, printed in 32-bit steps (ulp).
-// Must fail: the skin's light past the horizon cut to 0; the sun's colour x 0.5.
+// The skin's two parts apart (the whole sun shows only their sum): the same surfaces drawn in a half shadow of strength s must
+// be rest x s + lobe x s x s within one step. s is measured at each pixel: the same surface without light from behind (channel
+// 3's z 0: no lobe), in the half shadow over in the whole sun.
+// Must fail: the skin's light past the horizon cut to 0; the sun's colour x 0.5; 2 % of the skin's rest counted as lobe (their
+// sum stays right).
 // SunLightWeight: above 0 wherever the game adds light, 0 for a texel without a normal (NaN), never below 0.
-// Not drawn: the multisampled builds (their light is the same per sample; run.ps1 does not open them).
+// Not drawn: the 12 multisampled builds (the same steps once a sample, read side by side with their twins here).
 
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -38,7 +42,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dxbc.hpp"
-#include "./gpu.hpp"
+#include "../tw_rt_neeat/gpu.hpp"
 
 namespace {
 
@@ -57,13 +61,14 @@ struct Shader {
   uint32_t model;
   bool shadow;  // false: the build without shadows, its sun always whole
 };
-constexpr std::array<Shader, 12> SHADERS = {{
+constexpr std::array<Shader, 13> SHADERS = {{
     {0xC64DB947, "ps_5_0", SLM, true},
     {0xE7BAB48E, "ps_4_1", SLM, true},
     {0x4816852C, "ps_4_0", SLM, true},
     {0x95A706E4, "ps_4_0", SLM, true},
     {0xFE8DFAA1, "ps_4_0", SLM, true},
     {0x837C91EB, "ps_4_0", SLM, false},
+    {0x9ECED7F8, "ps_4_0", SLM, false},  // reads no shadow and no overlay
     {0x00D1F51E, "ps_5_0", SKIN, true},
     {0x6202730B, "ps_4_1", SKIN, true},
     {0xBA04D236, "ps_4_0", SKIN, true},
@@ -229,9 +234,10 @@ class Game {
     return loaded;
   }
 
-  // The shader's rgb over the case's surfaces. `cascades` 0: shadow 1; else every pixel in the first one, on a map of
-  // `map_depth`.
-  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, float map_depth) {
+  // The shader's rgb over the case's surfaces. `cascades` 0: shadow 1; else every pixel in the first one, at the middle of a
+  // map whose neighbours, columns and channels, have the two depths by turns: the builds average four neighbours, four channels
+  // of one texel, or (BA04D236) take the map's own number for the shadow.
+  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, std::array<float, 2> map_depths) {
     context_->ClearState();
     std::vector<ComPtr<ID3D11Buffer>> buffers;
     std::vector<ComPtr<ID3D11SamplerState>> samplers;
@@ -272,8 +278,8 @@ class Game {
       } else {
         const bool shadow_map = name.find("ShadowBuffer") != std::string::npos;
         std::vector<Float4> texels(PIXELS, Float4{1.f, 1.f, 1.f, 1.f});
-        if (shadow_map) texels.assign(PIXELS, Float4{map_depth, map_depth, map_depth, map_depth});
         for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+          for (uint32_t channel = 0; shadow_map && channel < 4; ++channel) texels[pixel][channel] = map_depths[(pixel + channel) % 2];
           const SurfaceRecord& surface = surfaces.surfaces[pixel];
           if (name.find("channel_1") != std::string::npos) texels[pixel] = surface.channel_1;
           if (name.find("channel_2") != std::string::npos) texels[pixel] = surface.channel_2;
@@ -440,6 +446,11 @@ struct Tally {
   size_t outside = 0;       // of the bar
   double worst = 0.0;       // in 16-bit steps
   uint64_t worst_ulp = 0;   // without ambient light, where the light is at least 2^-14
+  size_t parted = 0;        // surfaces in a half shadow whose lobe weighs at least a step there
+  size_t parts_outside = 0;
+  double parts_worst = 0.0;
+  double least_shadow = 1.0;
+  double most_shadow = 0.0;
 };
 
 }  // namespace
@@ -456,6 +467,8 @@ int main(int argc, char** argv) {
     uint32_t model;  // 0: both
     size_t outside = 0;
   };
+  const auto parts_mixed = game.CompileProbe(source, "REST_IN_LOBE");
+  size_t parts_mixed_outside = 0;
   std::array<Fault, 2> faults = {{{"the skin's light past the horizon cut to 0", game.CompileProbe(source, "HORIZON_CUT"), SKIN},
                                   {"the sun's colour x 0.5", game.CompileProbe(source, "COLOUR_HALF"), 0}}};
   gpu::Pass dxc = device.Compile(source, "main", {});
@@ -491,12 +504,12 @@ int main(int argc, char** argv) {
         std::array<std::vector<LightRecord>, 2> wrong;
         for (size_t fault = 0; fault < faults.size(); ++fault) wrong[fault] = game.Probe11(faults[fault].shader.Get(), probe, surfaces);
         for (size_t form = 0; form < loaded.size(); ++form) {
-          const std::vector<Float4> lit = game.Draw(loaded[form], surfaces, 0.f, 1.f);
+          const std::vector<Float4> lit = game.Draw(loaded[form], surfaces, 0.f, {1.f, 1.f});
           std::vector<Float4> shaded(PIXELS);
           if (shader.shadow) {
             // A map in front of every pixel; which end of the range that is differs between the builds.
-            shaded = game.Draw(loaded[form], surfaces, 4.f, 0.f);
-            const std::vector<Float4> other = game.Draw(loaded[form], surfaces, 4.f, 1.f);
+            shaded = game.Draw(loaded[form], surfaces, 4.f, {0.f, 0.f});
+            const std::vector<Float4> other = game.Draw(loaded[form], surfaces, 4.f, {1.f, 1.f});
             double sum = 0.0;
             double other_sum = 0.0;
             for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
@@ -509,6 +522,36 @@ int main(int argc, char** argv) {
             continue;  // no shadow to take the ambient light away with
           }
           Tally& tally = tallies[form];
+          if (shader.model == SKIN && shader.shadow && !ambient) {
+            Case without_lobe = surfaces;
+            for (SurfaceRecord& surface : without_lobe.surfaces) surface.channel_3[2] = 0.f;
+            const std::vector<Float4> half = game.Draw(loaded[form], surfaces, 4.f, {0.25f, 0.75f});
+            const std::vector<Float4> plain_half = game.Draw(loaded[form], without_lobe, 4.f, {0.25f, 0.75f});
+            const std::vector<Float4> plain_lit = game.Draw(loaded[form], without_lobe, 0.f, {1.f, 1.f});
+            const std::vector<LightRecord> mixed = game.Probe11(parts_mixed.Get(), probe, surfaces);
+            for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+              const auto brightest = std::max_element(plain_lit[pixel].begin(), plain_lit[pixel].begin() + 3) - plain_lit[pixel].begin();
+              if (pixel == NO_NORMAL || !(plain_lit[pixel][brightest] >= std::ldexp(1.0, -14))) continue;
+              const double shadow = double(plain_half[pixel][brightest]) / plain_lit[pixel][brightest];
+              tally.least_shadow = std::min(tally.least_shadow, shadow);
+              tally.most_shadow = std::max(tally.most_shadow, shadow);
+              const auto steps_off = [&half, shadow, pixel](const std::vector<LightRecord>& parts) {
+                double worst = 0.0;
+                for (int channel = 0; channel < 3; ++channel) {
+                  const double lobe = parts[pixel].lobe[channel];
+                  const double wanted = (double(parts[pixel].light[channel]) - lobe) * shadow + lobe * shadow * shadow;
+                  worst = std::max(worst, std::abs(wanted - half[pixel][channel]) / HalfStep(half[pixel][channel]));
+                }
+                return worst;
+              };
+              const double off = std::max(steps_off(ours), steps_off(ours_dxc));
+              tally.parts_worst = std::max(tally.parts_worst, off);
+              if (off > 1.0) ++tally.parts_outside;
+              if (off <= 1.0 && steps_off(mixed) > 1.0) ++parts_mixed_outside;
+              // Taken as rest, the lobe would add this much here.
+              if (ours[pixel].lobe[0] * (shadow - shadow * shadow) >= HalfStep(half[pixel][0])) ++tally.parted;
+            }
+          }
           for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
             if (pixel == NO_NORMAL) {
               if (ours[pixel].weight != 0.f || ours_dxc[pixel].weight != 0.f) ++weights_wrong;
@@ -552,11 +595,15 @@ int main(int argc, char** argv) {
       const Tally& tally = tallies[form];
       const std::string text = std::format("A-4b {:08X} {} {} {}: {} surfaces, {} lit past the horizon, {} outside, worst {:.4f} half steps, {} ulp", shader.hash, shader.target, (shader.model == SLM) ? "slm " : "skin", (form == 0) ? "as shipped" : "unfused   ", tally.surfaces, tally.past_horizon, tally.outside, tally.worst, tally.worst_ulp);
       report(tally.surfaces >= 4096 && tally.outside == 0 && dark && (shader.model == SLM || tally.past_horizon > 0), text + (dark ? "" : ", shadow 0 is not dark"));
+      if (shader.model == SKIN && shader.shadow) {
+        report(tally.parted >= 1000 && tally.parts_outside == 0 && tally.least_shadow > 0.1 && tally.most_shadow < 0.9, std::format("A-4b {:08X} the skin's parts, {}: shadow {:.4f} to {:.4f}, {} surfaces with a lobe, {} outside, worst {:.4f} half steps", shader.hash, (form == 0) ? "as shipped" : "unfused   ", tally.least_shadow, tally.most_shadow, tally.parted, tally.parts_outside, tally.parts_worst));
+      }
     }
   }
   std::printf("INFO fxc and dxc apart by at most %llu ulp\n", static_cast<unsigned long long>(fxc_dxc_ulp));
   report(weights_wrong == 0 && weights > 0, std::format("SunLightWeight: {} surfaces, {} wrong", weights, weights_wrong));
   for (const Fault& fault : faults) report(fault.outside > 0, std::format("planted, must be caught: {}: {} surfaces outside", fault.name, fault.outside));
+  report(parts_mixed_outside > 0, std::format("planted, must be caught: 2 % of the skin's rest counted as lobe: {} surfaces outside", parts_mixed_outside));
   std::printf("%s\n", passed ? "PASSED" : "NOT PASSED");
   return passed ? 0 : 1;
 }

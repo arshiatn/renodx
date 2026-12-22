@@ -15,13 +15,18 @@
 //         shadow, 40 pixels from the nearest light: K = 0 exactly.
 //   A-1t  normals tilted 5 degrees: K's mean within 0.5 % of 1; its noise is reported.
 //   A-2   the mean of each class and light within 0.5 % where lit, 1 % elsewhere (soft edge, leaves, shade).
-//   A-3   a soft edge of 10, 40 and 80 pixels: its 10-90 % width within 5 %, the mean across it within 1 %.
+//   A-3   a soft edge of 10, 40 and 80 pixels: its 10-90 % width within 2 % (5 % in the first runs, whose right builds stayed
+//         within 0.4 %: a disk 4 % too large passed), the mean across it within 1 %.
 //   A-6   even plane, sun and sky, no blocker: one frame's brightness noise at most 0.02.
 //   A-10  a hard shadow 24 pixels wide walking 3 and 8 pixels a frame: the mean light on the ground in the frames 0, 1-2, 3-4,
 //         5-8, 9-16 and 17-32 after it left, each within 1 %, with a history of 20 whose ray asks last frame's scene
 //         (FullSample's form).
 //   A-11  the same walk, a history of 4 with this frame's scene (RTX Remix's form): frames 9-16 not darker than -7 %, frames
 //         17-32 within 2 %; frames 0 to 8 are reported. The mix, 20 with this frame's scene, must fail both.
+//   The same with a shadow as narrow as its step (a spear's): every pixel is dark for one frame. Mean as A-10.
+//   Noise (A-2 and A-10, added after the review of the first runs: two wrong builds have the right mean and sparkle): one frame's
+//         noise in each class at most 1.2 times the right build's of the same run, or 0.02 (A-6's), whichever is more. The right
+//         build passes it with other seeds.
 // At least 4 seeds of 1,024 frames after 64 to settle, up to 32 while a bar is open. SE: the standard error over all blocks
 // of 64 frames. 3 SE must be at most the bar, else UNJUDGED = not passed.
 // The first run (one seed) also asked for |error| <= 3 SE in every cell ("the old rule"). A right build breaks that by chance in
@@ -45,6 +50,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <random>
 #include <string>
@@ -53,7 +59,7 @@
 #include <Rtxdi/DI/ReSTIRDI.h>
 
 #include "../../src/games/twattila/dlaa_helper/rt_di_presets.hpp"
-#include "./gpu.hpp"
+#include "../tw_rt_neeat/gpu.hpp"
 
 namespace {
 
@@ -75,6 +81,7 @@ constexpr double ROUNDING = 1e-5;
 constexpr uint32_t WALKING_SHADOW = 24;  // pixels wide
 constexpr uint32_t FRAMES_BEHIND = 10;
 constexpr uint32_t FIRST_SEED = 100;  // the first run's seeds were 0 to 31
+constexpr uint32_t OTHER_SEEDS = 1100;
 
 // bench.hlsl's.
 struct WorldPixel {
@@ -100,12 +107,14 @@ struct Scene {
   bool leaves = false;
   double tilt = 0.0;   // degrees
   uint32_t speed = 0;  // pixels a frame of a hard shadow walking to the right, 0: none
+  uint32_t shadow = WALKING_SHADOW;
 };
 
 // What the ray at last frame's pixel asks (only a moving scene can tell).
 enum class HistoryScene : uint32_t {
-  THIS_FRAME = 0,  // RTX Remix
-  LAST_FRAME = 1,  // FullSample
+  THIS_FRAME = 0,      // RTX Remix
+  LAST_FRAME = 1,      // FullSample
+  TWO_FRAMES_AGO = 2,  // a planted fault
 };
 
 // Frames after the shadow left (A-10, A-11).
@@ -211,7 +220,7 @@ class Bench {
   }
 
   // `enough`: whether the result so far decides its bars; without it FIRST_PLAYS are run.
-  Result Run(Passes* passes, const DiPreset& preset, bool one_ray_kind, const Scene& scene, bool has_sky, const std::function<bool(const Result&)>& enough = {}, HistoryScene history_scene = HistoryScene::LAST_FRAME) {
+  Result Run(Passes* passes, const DiPreset& preset, bool one_ray_kind, const Scene& scene, bool has_sky, const std::function<bool(const Result&)>& enough = {}, HistoryScene history_scene = HistoryScene::LAST_FRAME, uint32_t first_seed = FIRST_SEED) {
     std::vector<WorldPixel> world(PIXELS);
     std::vector<double> sun_truth(PIXELS);
     std::vector<double> sun_light(PIXELS);
@@ -222,15 +231,16 @@ class Bench {
     for (uint32_t index = 0; index < PIXELS; ++index) {
       const uint32_t x = index % WIDTH;
       const uint32_t y = index / WIDTH;
-      const double share = (scene.edge != 0) ? std::clamp((double(x) - EDGE_START) / scene.edge, 0.0, 1.0) : 1.0;
-      const bool in_walking_shadow = scene.speed != 0 && x < WALKING_SHADOW;  // the sums' columns are the shadow's
+      // Not cut to 0..1: a disk of a wrong size is then a wrong width, not less light everywhere.
+      const double share = (scene.edge != 0) ? ((double(x) - EDGE_START) / scene.edge) : 1.0;
+      const bool in_walking_shadow = scene.speed != 0 && x < scene.shadow;  // the sums' columns are the shadow's
       const double tilt_x = (scene.tilt > 0.0) ? tilt(generator) : 0.0;
       const double tilt_y = (scene.tilt > 0.0) ? tilt(generator) : 0.0;
       const double length = std::sqrt(tilt_x * tilt_x + tilt_y * tilt_y + 1.0);
       const bool leaf = scene.leaves && ((x / 8 + y / 8) % 2) != 0;
       world[index] = {.normal = {float(tilt_x / length), float(tilt_y / length), float(1.0 / length)}, .share = float(share), .leaf = leaf ? 1u : 0u};
       // The memory keeps uv in 16 bits, rounded down: the places below the share, counted.
-      sun_truth[index] = (leaf || in_walking_shadow) ? 0.0 : std::min(std::ceil(double(float(share)) * 65535.0) / 65535.0, 1.0);
+      sun_truth[index] = (leaf || in_walking_shadow) ? 0.0 : std::clamp(std::ceil(double(float(share)) * 65535.0) / 65535.0, 0.0, 1.0);
       sun_light[index] = std::max((tilt_x * sun_direction[0] + sun_direction[2]) / length, 0.0) / sun_direction[2];
       sky_truth[index] = has_sky ? (SKY_SHARE * (1.0 + 1.0 / length) / 2.0) : 0.0;  // the part of an even dome above the plane
     }
@@ -259,8 +269,8 @@ class Bench {
       set("sky_radiance", has_sky ? float(SKY_SHARE / std::numbers::pi) : 0.f);
       set("one_ray_kind", one_ray_kind ? 1u : 0u);
       set("drop_blocked", preset.drop_blocked_light ? 1u : 0u);
-      set("band_width", (scene.speed != 0) ? WALKING_SHADOW : 0u);
-      set("last_scene", static_cast<uint32_t>(history_scene));
+      set("band_width", (scene.speed != 0) ? scene.shadow : 0u);
+      set("last_scene", (history_scene == HistoryScene::THIS_FRAME) ? 0u : 1u);
     }
 
     Result result = {.sun_least = std::numeric_limits<double>::infinity()};
@@ -274,7 +284,7 @@ class Bench {
       for (gpu::Pass* pass : order) device_->Bind(pass, views);
       for (uint32_t frame = 0; frame < (PLAY_BLOCKS + 1) * BLOCK_FRAMES; ++frame) {
         const uint32_t in_block = frame % BLOCK_FRAMES;
-        context.SetFrameIndex((FIRST_SEED + play) * 1'000'000 + frame);
+        context.SetFrameIndex((first_seed + play) * 1'000'000 + frame);
         for (gpu::Pass* pass : order) {
           const auto set = [pass](const char* name, const auto& value) { gpu::Device::Set(pass, "Bench", name, value); };
           set("runtime", context.GetRuntimeParams());
@@ -282,7 +292,7 @@ class Bench {
           set("temporal", context.GetTemporalResamplingParameters());
           set("first_of_block", (in_block == 0) ? 1u : 0u);
           set("band_place", (frame * scene.speed) % WIDTH);
-          set("band_place_last", ((frame + WIDTH - 1) * scene.speed) % WIDTH);
+          set("band_place_last", ((frame + WIDTH - ((history_scene == HistoryScene::TWO_FRAMES_AGO) ? 2u : 1u)) * scene.speed) % WIDTH);
           device_->Dispatch(pass, WIDTH / 8, HEIGHT / 8, 1);
         }
         if ((frame + 1) % SUBMIT_FRAMES == 0) device_->Execute();
@@ -402,7 +412,7 @@ class Bench {
         .brdfRayMinT = preset.surface_ray_min_distance,
         .localLightSamplingMode = static_cast<ReSTIRDI_LocalLightSamplingMode>(preset.torch_pick),
         .enableInitialVisibility = preset.first_pick_ray ? 1u : 0u,
-        .environmentMapImportanceSampling = 1,
+        .environmentMapImportanceSampling = 1,  // the bench's sky is even: its chance is 1 either way
     });
     context->SetTemporalResamplingParameters({
         .maxHistoryLength = preset.history_frames,
@@ -411,6 +421,7 @@ class Bench {
         .normalThreshold = preset.history_normal_threshold,
         .enableVisibilityShortcut = preset.skip_fresh_history_ray ? 1u : 0u,
         .enablePermutationSampling = preset.permutation ? 1u : 0u,
+        .permutationSamplingThreshold = preset.permutation_roughness_threshold,
         .enableFallbackSampling = preset.history_fallback ? 1u : 0u,
     });
     context->SetBoilingFilterParameters({
@@ -430,7 +441,7 @@ class Bench {
         .neighborOffsetSamplingMode = static_cast<ReSTIRDI_SpatialSamplingMode>(preset.neighbour_table),
     });
     context->SetShadingParameters({
-        .enableFinalVisibility = 1,
+        .enableFinalVisibility = preset.final_ray ? 1u : 0u,
         .reuseFinalVisibility = preset.reuse_final_ray ? 1u : 0u,
         .finalVisibilityMaxAge = preset.final_ray_max_age,
         .finalVisibilityMaxDistance = preset.final_ray_max_distance,
@@ -468,11 +479,46 @@ Verdict JudgeOpen(const Result& result) {
 
 Verdict JudgeEdge(const Result& result, uint32_t edge) {
   const double width = 0.8 * edge;
-  const Verdict by_width = (std::abs(result.edge_width / width - 1.0) <= 0.05) ? Verdict::PASS : Verdict::FAIL;
+  const Verdict by_width = (std::abs(result.edge_width / width - 1.0) <= 0.02) ? Verdict::PASS : Verdict::FAIL;
   return Worst(by_width, Judge(result.rows[0].sun, 0.01));
 }
 
 Verdict JudgeNoise(const Result& result) { return (result.rows[0].light_noise <= 0.02) ? Verdict::PASS : Verdict::FAIL; }
+
+// The noise bar: `result` against the right build's `right`, in the first `rows` classes.
+struct NoiseCheck {
+  Verdict verdict = Verdict::PASS;
+  std::string numbers;
+};
+NoiseCheck JudgeNoiseBeside(const Result& result, const Result& right, size_t rows) {
+  NoiseCheck check = {.numbers = "noise (right build's):"};
+  const auto judge = [&check](const std::string& name, double noise, double allowed_from) {
+    if (noise > std::max(1.2 * allowed_from, 0.02)) check.verdict = Verdict::FAIL;
+    check.numbers += std::format(" {} {:.3f} ({:.3f})", name, noise, allowed_from);
+  };
+  for (size_t index = 0; index < rows; ++index) {
+    judge(result.rows[index].name, result.rows[index].sun_noise, right.rows[index].sun_noise);
+    judge("light", result.rows[index].light_noise, right.rows[index].light_noise);
+  }
+  return check;
+}
+
+// A-10: the light behind a walking shadow against the truth.
+Verdict JudgeTrail(const Result& result) {
+  Verdict verdict = Verdict::PASS;
+  for (size_t index = 0; index < FRAME_GROUPS.size(); ++index) verdict = Worst(verdict, Judge(result.rows[index].sun, 0.01));
+  return verdict;
+}
+
+bool TrailSharp(const Result& result) {
+  return std::all_of(result.rows.begin(), result.rows.begin() + FRAME_GROUPS.size(), [](const Row& row) { return row.sun.three_se <= 0.01; });
+}
+
+std::string TrailNumbers(const Result& result) {
+  std::string numbers;
+  for (size_t index = 0; index < FRAME_GROUPS.size(); ++index) numbers += std::format("{}{:+.2f} +- {:.2f}", (index == 0) ? "" : " | ", 100 * result.rows[index].sun.error, 100 * result.rows[index].sun.three_se);
+  return numbers;
+}
 
 // A copy of one library file with `from` replaced by `to`, for a planted fault.
 std::string Plant(const std::string& library, const std::string& out, const std::string& name, const std::string& file, const std::string& from, const std::string& to) {
@@ -528,6 +574,7 @@ int main(int argc, char** argv) {
     all_passed = all_passed && verdict == Verdict::PASS;
     std::printf("%-8s %-38s %s\n", Name(verdict), bar.c_str(), numbers.c_str());
   };
+  std::map<std::string, Result> right;  // by set, scene and sky
   double medium_worst = 0.0;
   std::string medium_place;
   std::printf("\nset      scene          class        | sun's K: error %%, 3 SE, noise | sky: error %%, 3 SE | light: error %%, 3 SE, noise | seeds\n");
@@ -547,6 +594,7 @@ int main(int argc, char** argv) {
           }
         }
         if (!judged) continue;
+        right[set_name + place] = result;
         if (scene.name == "open" && !has_sky) report(set_name + "A-1 open", JudgeOpen(result), std::format("K from {:.7f} to {:.7f} in every pixel and frame", result.sun_least, result.sun_most));
         if (scene.edge != 0) report(set_name + "A-1 deep shadow, " + place, (result.deep_shadow_most == 0.0) ? Verdict::PASS : Verdict::FAIL, std::format("most K {:.7f}", result.deep_shadow_most));
         if (scene.edge != 0 && !has_sky) report(set_name + "A-3 " + place, JudgeEdge(result, scene.edge), std::format("10-90 % width {:.2f} of {:.0f} px, mean across it {:+.3f} % +- {:.3f}", result.edge_width, 0.8 * scene.edge, 100 * result.rows[0].sun.error, 100 * result.rows[0].sun.three_se));
@@ -582,15 +630,11 @@ int main(int argc, char** argv) {
   for (Form& form : forms) {
     form.preset.history_frames = form.history;
     for (const uint32_t speed : {3u, 8u}) {
-      const Result result = bench.Run(&passes, form.preset, form.one_ray_kind, {.name = "walking", .speed = speed}, false, [](const Result& so_far) { return std::all_of(so_far.rows.begin(), so_far.rows.begin() + FRAME_GROUPS.size(), [](const Row& row) { return row.sun.three_se <= 0.01; }); }, form.scene);
-      std::string numbers;
-      for (size_t index = 0; index < result.rows.size(); ++index) {
-        const Error& error = result.rows[index].sun;
-        numbers += (index < FRAME_GROUPS.size()) ? std::format("{}{:+.2f} +- {:.2f}", (index == 0) ? "" : " | ", 100 * error.error, 100 * error.three_se) : std::format("{}{:+.1f}", (index == FRAME_GROUPS.size()) ? "; " : " ", 100 * error.error);
-      }
+      const Result result = bench.Run(&passes, form.preset, form.one_ray_kind, {.name = "walking", .speed = speed}, false, TrailSharp, form.scene);
+      std::string numbers = TrailNumbers(result);
+      for (size_t index = FRAME_GROUPS.size(); index < result.rows.size(); ++index) numbers += std::format("{}{:+.1f}", (index == FRAME_GROUPS.size()) ? "; " : " ", 100 * result.rows[index].sun.error);
       numbers += std::format(" ({} seeds)", result.plays);
-      Verdict last_scene = Verdict::PASS;
-      for (size_t index = 0; index < FRAME_GROUPS.size(); ++index) last_scene = Worst(last_scene, Judge(result.rows[index].sun, 0.01));
+      const Verdict last_scene = JudgeTrail(result);
       // The trail of a short history is known and allowed: only its length has a bar.
       const Error& late = result.rows[4].sun;
       const Error& end = result.rows[5].sun;
@@ -609,6 +653,20 @@ int main(int argc, char** argv) {
   }
   std::printf("\n");
 
+  // The noise bar's right builds, other seeds; mean and noise judged.
+  for (const Set* set : {&sets[0], &sets[2]}) {
+    const std::string set_name = std::string(set->name) + ": ";
+    for (const bool has_sky : {false, true}) {
+      const auto sharp = [has_sky](const Result& so_far) { return Sharp(so_far, has_sky); };
+      for (const size_t scene : {size_t{1}, size_t{4}, size_t{5}}) {
+        const std::string place = scenes[scene].name + (has_sky ? " + sky" : "");
+        const Result result = bench.Run(&passes, set->preset, false, scenes[scene], has_sky, sharp, HistoryScene::LAST_FRAME, OTHER_SEEDS);
+        const NoiseCheck noise = JudgeNoiseBeside(result, right.at(set_name + place), result.rows.size());
+        report(set_name + "A-2 " + place + ", other seeds", Worst(JudgeMeans(result, has_sky), noise.verdict), noise.numbers);
+      }
+    }
+  }
+
   const DiPreset unbiased = twattila::dlaa_helper::FULLSAMPLE_UNBIASED;
   const auto planted = [&all_passed](const char* name, Verdict verdict, const std::string& numbers) {
     all_passed = all_passed && verdict == Verdict::FAIL;
@@ -624,10 +682,39 @@ int main(int argc, char** argv) {
     const Result result = bench.Run(&faulty, unbiased, false, scenes[5], false);
     planted("A-1t, the neighbour's own light left out of the sum", JudgeMeans(result, false), std::format("K {:+.1f} %", 100 * result.rows[0].sun.error));
   }
-  {
-    Passes faulty = bench.Compile("DISK_TWICE_AS_LARGE", "");
-    const Result result = bench.Run(&faulty, unbiased, false, scenes[1], false);
-    planted("A-3, a disk twice as large", JudgeEdge(result, scenes[1].edge), std::format("10-90 % width {:.2f} of 32 px", result.edge_width));
+  for (const char* size : {"1.3f", "1.04f"}) {
+    Passes faulty = bench.Compile(std::string("DISK_SIZE=") + size, "");
+    const Result result = bench.Run(&faulty, unbiased, false, scenes[1], false, [](const Result& so_far) { return Sharp(so_far, false); });
+    planted((std::string("A-3, the disk's size x ") + size).c_str(), JudgeEdge(result, scenes[1].edge), std::format("10-90 % width {:.2f} of 32 px; A-2 alone: {}", result.edge_width, Name(JudgeMeans(result, false))));
+  }
+  // One ray of the wrong kind or from the wrong place: A-2 with its noise.
+  struct RayFault {
+    const char* define;
+    const char* name;
+    size_t scene;
+  };
+  for (const RayFault& fault : {RayFault{"FIRST_PICK_EXACT", "A-2, the first pick by the exact ray, leaves", 4},
+                                RayFault{"HISTORY_RAY_EXACT", "A-2, last frame's light by the exact ray, leaves", 4},
+                                RayFault{"HISTORY_RAY_FROM_THIS_SURFACE", "A-2, last frame's ray from this pixel, edge 40", 1},
+                                RayFault{"NEIGHBOUR_RAY_FROM_CENTRE", "A-2, the neighbours' rays from this pixel, edge 40", 1}}) {
+    Passes faulty = bench.Compile(fault.define, "");
+    const Result result = bench.Run(&faulty, unbiased, false, scenes[fault.scene], false);
+    const NoiseCheck noise = JudgeNoiseBeside(result, right.at("Unbiased: " + scenes[fault.scene].name), result.rows.size());
+    planted(fault.name, Worst(JudgeMeans(result, false), noise.verdict), std::format("mean {} ({:+.2f} %), noise {}: {}", Name(JudgeMeans(result, false)), 100 * result.rows[0].sun.error, Name(noise.verdict), noise.numbers));
+  }
+  // Last frame's scene kept one frame too long, behind the wide shadow and behind one as narrow as its step.
+  for (const uint32_t speed : {3u, 8u}) {
+    for (const uint32_t shadow : {WALKING_SHADOW, speed}) {
+      const Scene scene = {.name = "walking", .speed = speed, .shadow = shadow};
+      const std::string place = std::format("{} px a frame, shadow {} px", speed, shadow);
+      const Result first = bench.Run(&passes, unbiased, false, scene, false, TrailSharp);
+      const Result other = bench.Run(&passes, unbiased, false, scene, false, TrailSharp, HistoryScene::LAST_FRAME, OTHER_SEEDS);
+      const NoiseCheck same = JudgeNoiseBeside(other, first, FRAME_GROUPS.size());
+      report("Unbiased: A-10 " + place, Worst(JudgeTrail(first), Worst(JudgeTrail(other), same.verdict)), TrailNumbers(other) + "; " + same.numbers);
+      const Result old = bench.Run(&passes, unbiased, false, scene, false, TrailSharp, HistoryScene::TWO_FRAMES_AGO);
+      const NoiseCheck noise = JudgeNoiseBeside(old, first, FRAME_GROUPS.size());
+      planted(("A-10, a scene two frames old, " + place).c_str(), Worst(JudgeTrail(old), noise.verdict), std::format("mean {} ({}), noise {}: {}; most K {:.0f} ({:.0f})", Name(JudgeTrail(old)), TrailNumbers(old), Name(noise.verdict), noise.numbers, old.sun_most, first.sun_most));
+    }
   }
   {
     DiPreset faulty = unbiased;

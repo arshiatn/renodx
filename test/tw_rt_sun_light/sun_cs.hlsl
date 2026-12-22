@@ -52,7 +52,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 #ifdef COLOUR_HALF
   colour = colour * 0.5f;
 #endif
-  const TwSunLight light = TwSunLightParts(surface, sun_direction, colour, camera_position, diffuse_scale);
+  TwSunLight light = TwSunLightParts(surface, sun_direction, colour, camera_position, diffuse_scale);
+#ifdef REST_IN_LOBE
+  light.lobe += 0.02f * light.rest;
+  light.rest *= 0.98f;
+#endif
   LightRecord result;
   result.light = light.rest + light.lobe;
   result.lobe = light.lobe;

@@ -9,8 +9,9 @@
 // alike. The slm half is the point light's term with the sun's direction in place of the light's and no falloff; the skin
 // half is another one (wrap light and Phong with other numbers, and a lobe of light that shines through from behind).
 //
-// Read from C64DB947 (slm) and 00D1F51E (skin), held against every other high-definition build by test/tw_rt_sun_light
-// (sun_tests.cpp). Not here:
+// Read from C64DB947 (slm) and 00D1F51E (skin). test/tw_rt_sun_light (sun_tests.cpp) holds it against 13 of the 25
+// high-definition builds: every one without multisampling, 9ECED7F8 (no shadow at all) among them. The 12 multisampled ones run
+// the same steps once a sample (read, not drawn). Not here:
 // - the ambient light and the sky's reflection: the game adds them in the same sum, untouched by the sun's shadow;
 // - the overlay, the shroud and the water's depth: they come after that sum and take it as a whole, so they stay the
 //   draw's (they need the ambient light too);
@@ -111,6 +112,9 @@ TwSunLight TwSunLightParts(TwPointLightSurface surface, float3 sun_direction, fl
 
 // The direct memory's weight of the sun at a pixel (RTXDI's target): the luminance of what the game would add there with the
 // whole sun, in TwPointLight's unit. 0 for no light and for what is no number; above 0 wherever the game adds any light.
+// The helper's sun texture holds other forms of both: texel (0, 0) is the way TOWARD the sun (hand over its negative, else every
+// sunny surface gets 0), texel (2, 0) the colour already times diffuse_scale, which is its w (divide it out, else the matte part
+// weighs 250 times too little and the sun flickers beside torches).
 float SunLightWeight(TwPointLightSurface surface, float3 sun_direction, float3 sun_colour, float3 camera_position,
                      float diffuse_scale) {
   const TwSunLight light = TwSunLightParts(surface, sun_direction, sun_colour, camera_position, diffuse_scale);

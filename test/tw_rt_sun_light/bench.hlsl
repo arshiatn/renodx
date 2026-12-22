@@ -51,7 +51,7 @@ cbuffer Bench : register(b0) {
   uint first_of_block;
   uint band_width;  // a hard shadow that walks to the right, 0: none
   uint band_place;  // its left side in this frame
-  uint band_place_last;
+  uint band_place_last;  // in the frame before (a planted fault: two before)
   uint last_scene;  // the ray at last frame's pixel asks last frame's scene (FullSample), else this frame's (RTX Remix)
 };
 
@@ -148,11 +148,10 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo info, RAB_Surface surfa
   result.direction = result.sky ? SkyDirection(kept) : sun_direction;
   result.radiance = result.sky ? sky_radiance : sun_light;
   result.solid_angle_pdf = result.sky ? (1.f / (2.f * PI)) : 1.f;
-#ifdef DISK_TWICE_AS_LARGE
-  result.disk = (kept.x - 0.5f) * 2.f + 0.5f;
-#else
-  result.disk = kept.x;
+#ifndef DISK_SIZE
+#define DISK_SIZE 1.f
 #endif
+  result.disk = mad(kept.x - 0.5f, DISK_SIZE, 0.5f);
   return result;
 }
 
@@ -176,13 +175,26 @@ void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample light, out flo
 
 bool Exact(RAB_Surface surface, RAB_LightSample light) { return light.sky || (light.disk < surface.share && !surface.leaf); }
 
+#ifdef NEIGHBOUR_RAY_FROM_CENTRE
+static RAB_Surface centre = (RAB_Surface)0;  // set by Spatial
+#endif
+
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light) {
+#ifdef NEIGHBOUR_RAY_FROM_CENTRE
+  if (centre.valid) surface = centre;
+#endif
   if (one_ray_kind != 0) return Exact(surface, light);
   return light.sky || light.disk < surface.share;
 }
 
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, RAB_LightSample light) {
+#ifdef HISTORY_RAY_FROM_THIS_SURFACE
+  previous_surface = surface;
+#endif
   if (last_scene != 0u) previous_surface.share = previous_surface.share_last;
+#ifdef HISTORY_RAY_EXACT
+  return Exact(previous_surface, light);
+#endif
   return RAB_GetConservativeVisibility(previous_surface, light);
 }
 
@@ -264,7 +276,12 @@ void Initial(uint2 pixel : SV_DispatchThreadID) {
   }
   RTXDI_FinalizeResampling(state, 1.f, 1.f);
   state.M = 1;
-  if (initial.enableInitialVisibility != 0u && RTXDI_IsValidDIReservoir(state) && !RAB_GetConservativeVisibility(surface, picked)) {
+#ifdef FIRST_PICK_EXACT
+  const bool seen = Exact(surface, picked);
+#else
+  const bool seen = RAB_GetConservativeVisibility(surface, picked);
+#endif
+  if (initial.enableInitialVisibility != 0u && RTXDI_IsValidDIReservoir(state) && !seen) {
     RTXDI_StoreVisibilityInDIReservoir(state, 0.f, true);
   }
   RTXDI_StoreDIReservoir(state, reservoirs, pixel, arrays.initialSamplingOutputBufferIndex);
@@ -288,6 +305,9 @@ void Temporal(uint2 pixel : SV_DispatchThreadID, uint2 in_group : SV_GroupThread
 void Spatial(uint2 pixel : SV_DispatchThreadID) {
   RTXDI_RandomSamplerState rng = RTXDI_InitRandomSampler(pixel, runtime.frameIndex, RTXDI_DI_SPATIAL_RESAMPLING_RANDOM_SEED);
   RAB_LightSample picked = RAB_EmptyLightSample();
+#ifdef NEIGHBOUR_RAY_FROM_CENTRE
+  centre = RAB_GetGBufferSurface(int2(pixel), false);
+#endif
   const RTXDI_DIReservoir state = RTXDI_DISpatialResampling(pixel, RAB_GetGBufferSurface(int2(pixel), false),
                                                             RTXDI_LoadDIReservoir(reservoirs, pixel, arrays.spatialResamplingInputBufferIndex), rng, runtime,
                                                             reservoirs, arrays.spatialResamplingInputBufferIndex, spatial, picked);

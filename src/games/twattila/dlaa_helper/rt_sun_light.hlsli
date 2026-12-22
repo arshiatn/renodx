@@ -8,6 +8,8 @@
 // are the function form of rt_sun_pixel.hlsli's text: a change there belongs here too, and
 // test/tw_rt_sun_light/sun_seen_cs.hlsl compares the two at every pixel. Not shared text: that file has to compile to the
 // bytes it has (its "Deviation U2").
+// For ONE ray a pixel, all points of the disk from the pixel's one place: with Ray Tracing at Output Resolution rt_sun_pixel
+// starts each of its rays from a place of its own.
 // Its includer has rt_scene.hlsli, rt_camera.hlsli and rt_sun.hlsli first and has called SceneRayFlags().
 
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_LIGHT_HLSLI_
@@ -33,6 +35,7 @@ struct SunPixel {
   bool near_grass;
 };
 
+// Up to three rays of a few centimetres: the triangle shown, the way past it (StartPast), the blade shown (ShowsGrass).
 SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   const float3 toward_sun = sun[uint2(0, 0)].xyz;
   SunPixel result;
@@ -85,7 +88,8 @@ bool SunBlocks(uint record_flags, float met, bool turned_away) {
 }
 
 // The solid ray: no only where the exact ray from the same start (SunStart) would be blocked wholly. `turned_away`: of the
-// pixel the start belongs to.
+// pixel the start belongs to. One gap, the exact ray's: SunRay goes on 1 cm past each cloth or swaying leaf, so it can pass a
+// solid plate right behind one; this ray is blocked there, as the sun is (sun_seen_cs.hlsl counts those pixels apart).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli, over
 // RAB_GetConservativeVisibility: "if unsure, assume the light is visible"; its rays leave out see-through and cut-out things by
 // instance mask. [OURS: the met record beside the mask] here swaying leaves and soldiers' cloth share an instance, so one mask,
@@ -104,14 +108,14 @@ bool SunSeenConservative(float3 origin, float3 direction, bool turned_away) {
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
   {
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) any;
-    any.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
-    any.Proceed();
-    if (any.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return true;
+    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
+    solid.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+    solid.Proceed();
+    if (solid.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return true;
 #if defined(CONTROL_SUN_SOLID_ALL) || defined(CONTROL_SUN_SOLID_MASK)
     return false;
 #else
-    if (SunBlocks(records[any.CommittedInstanceID() + any.CommittedGeometryIndex()].z >> 16, any.CommittedRayT(), turned_away)) return false;
+    if (SunBlocks(records[solid.CommittedInstanceID() + solid.CommittedGeometryIndex()].z >> 16, solid.CommittedRayT(), turned_away)) return false;
 #endif
   }
   // A thing that lets light through was met first: the nearest one each time, as SunRay steps.

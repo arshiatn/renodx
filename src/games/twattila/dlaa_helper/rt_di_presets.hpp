@@ -14,7 +14,11 @@
 //   LIB   RTXDI-Library b67f61c, Source/ReSTIRDI.cpp:38-100 (what a preset leaves alone keeps this)
 //   INTRO RTXPT 303b408, Rtxpt/IntroSample/IntroSample.cpp:801-848 (made once) with IntroSampleUI.h:39-55 on top every frame
 //         (IntroSample.cpp:924-944, :965-969)
-// test/tw_rt_sun_light/presets_check.py reads the same files and compares every field.
+//   PIN   RTXDI-Library a14e079c, Source/ReSTIRDI.cpp:38-118: the library RTXPT 303b408 is built with (its External/Rtxdi), older
+//         than LIB: no fallback for last frame's pixel and one neighbour table
+// test/tw_rt_sun_light/presets_check.py reads the same files, compares every field and reports a field of the library's
+// parameters (Rtxdi/DI/ReSTIRDIParameters.h) that DiPreset does not hold. Not values of a set, so not here:
+// uniformRandomNumber (drawn anew each frame) and enableDenoiserInputPacking (which pass writes FullSample's denoiser inputs).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_PRESETS_HPP_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_PRESETS_HPP_
 
@@ -51,7 +55,8 @@ struct DiPreset {
   uint32_t surface_ray_tries;
   float surface_ray_cutoff;
   float surface_ray_min_distance;
-  bool first_pick_ray;  // a blocked light is thrown out before any reuse
+  bool sky_by_importance;  // the sky try and the surface ray are balanced by the sky map's chances; false: the sky counts as even
+  bool first_pick_ray;     // a blocked light is thrown out before any reuse
 
   // Last frame's pixel.
   uint32_t history_frames;
@@ -60,7 +65,10 @@ struct DiPreset {
   float history_normal_threshold;
   bool skip_fresh_history_ray;  // only right together with drop_blocked_light
   bool permutation;
-  bool history_fallback;
+  // FullSample leaves the permutation out where the roughness it shades with, raised by the surface's curvature, times this is
+  // above the material's own (RAB_LightSampling.hlsli:144-154). 0: nowhere left out.
+  float permutation_roughness_threshold;
+  bool history_fallback;  // no matching surface last frame: the pixel's own place without the depth and normal tests
 
   // This frame's neighbours. The counts are after FullSample's rounding to an even number (UI:66-71).
   uint32_t neighbours;
@@ -76,7 +84,7 @@ struct DiPreset {
 
   float flicker_filter;  // 0: off
 
-  // The final ray.
+  bool final_ray;
   bool reuse_final_ray;
   uint32_t final_ray_max_age;
   float final_ray_max_distance;
@@ -93,6 +101,7 @@ inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .surface_ray_tries = 1,                        // UI:251
     .surface_ray_cutoff = 0.0001f,                 // LIB:41
     .surface_ray_min_distance = 0.001f,            // LIB:42
+    .sky_by_importance = true,                     // LIB:44; FullSample: while the frame has a sky (SceneRenderer.cpp:1484)
     .first_pick_ray = true,                        // LIB:43
     .history_frames = 20,                          // LIB:56
     .history_test = ReuseTest::RAY,                // UI:256
@@ -100,6 +109,7 @@ inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .history_normal_threshold = 0.5f,              // LIB:59
     .skip_fresh_history_ray = false,               // UI:253
     .permutation = true,                           // LIB:61
+    .permutation_roughness_threshold = 0.f,        // LIB:55, never set
     .history_fallback = true,                      // LIB:63
     .neighbours = 2,                               // UI:258, 1 before the rounding
     .boost_neighbours = 8,                         // UI:259
@@ -112,6 +122,7 @@ inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .leave_out_naive_samples = false,              // LIB:85
     .neighbour_table = NeighbourTable::QUADRANTS,  // LIB:87
     .flicker_filter = 0.f,                         // UI:254-255
+    .final_ray = true,                             // LIB:95
     .reuse_final_ray = false,                      // UI:260
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
@@ -128,6 +139,7 @@ inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
     .surface_ray_tries = 1,                        // UI:226
     .surface_ray_cutoff = 0.0001f,                 // LIB:41
     .surface_ray_min_distance = 0.001f,            // LIB:42
+    .sky_by_importance = true,                     // LIB:44; FullSample: while the frame has a sky (SceneRenderer.cpp:1484)
     .first_pick_ray = true,                        // LIB:43
     .history_frames = 20,                          // LIB:56
     .history_test = ReuseTest::RAY,                // UI:231
@@ -135,6 +147,7 @@ inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
     .history_normal_threshold = 0.5f,              // LIB:59
     .skip_fresh_history_ray = true,                // UI:228
     .permutation = true,                           // LIB:61
+    .permutation_roughness_threshold = 0.f,        // LIB:55, never set
     .history_fallback = true,                      // LIB:63
     .neighbours = 2,                               // UI:233, 1 before the rounding
     .boost_neighbours = 8,                         // UI:234
@@ -147,6 +160,7 @@ inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
     .leave_out_naive_samples = false,              // LIB:85
     .neighbour_table = NeighbourTable::QUADRANTS,  // LIB:87
     .flicker_filter = 0.2f,                        // UI:229-230
+    .final_ray = true,                             // LIB:95
     .reuse_final_ray = true,                       // UI:235
     .final_ray_max_age = 4,                        // LIB:96
     .final_ray_max_distance = 16.f,                // LIB:97
@@ -162,6 +176,7 @@ inline constexpr DiPreset FULLSAMPLE_ULTRA = {
     .surface_ray_tries = 1,                        // UI:277
     .surface_ray_cutoff = 0.0001f,                 // LIB:41
     .surface_ray_min_distance = 0.001f,            // LIB:42
+    .sky_by_importance = true,                     // LIB:44; FullSample: while the frame has a sky (SceneRenderer.cpp:1484)
     .first_pick_ray = true,                        // LIB:43
     .history_frames = 20,                          // LIB:56
     .history_test = ReuseTest::RAY,                // UI:282
@@ -169,6 +184,7 @@ inline constexpr DiPreset FULLSAMPLE_ULTRA = {
     .history_normal_threshold = 0.5f,              // LIB:59
     .skip_fresh_history_ray = false,               // UI:279
     .permutation = true,                           // LIB:61
+    .permutation_roughness_threshold = 0.f,        // LIB:55, never set
     .history_fallback = true,                      // LIB:63
     .neighbours = 4,                               // UI:284
     .boost_neighbours = 16,                        // UI:285
@@ -181,6 +197,7 @@ inline constexpr DiPreset FULLSAMPLE_ULTRA = {
     .leave_out_naive_samples = false,              // LIB:85
     .neighbour_table = NeighbourTable::QUADRANTS,  // LIB:87
     .flicker_filter = 0.f,                         // UI:280-281
+    .final_ray = true,                             // LIB:95
     .reuse_final_ray = false,                      // UI:286
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
@@ -196,8 +213,9 @@ inline constexpr DiPreset INTRO_STEP_8 = {
     .sun_tries = 1,                                  // IntroSampleUI.h:45
     .sky_tries = 0,                                  // IntroSampleUI.h:46
     .surface_ray_tries = 0,                          // INTRO:806
-    .surface_ray_cutoff = 0.0001f,                   // LIB:41, not read without tries
-    .surface_ray_min_distance = 0.001f,              // LIB:42, as above
+    .surface_ray_cutoff = 0.0001f,                   // PIN:41, not read without tries
+    .surface_ray_min_distance = 0.001f,              // PIN:42, as above
+    .sky_by_importance = false,                      // INTRO:808
     .first_pick_ray = true,                          // its own code, IntroReSTIRDI_Initial.hlsl:163-176 (the library's is off, INTRO:807)
     .history_frames = 20,                            // IntroSampleUI.h:41
     .history_test = ReuseTest::RAY,                  // IntroSampleUI.h:50
@@ -205,7 +223,8 @@ inline constexpr DiPreset INTRO_STEP_8 = {
     .history_normal_threshold = 0.5f,                // IntroSampleUI.h:53
     .skip_fresh_history_ray = false,                 // INTRO:823
     .permutation = true,                             // IntroSampleUI.h:51
-    .history_fallback = true,                        // LIB:63
+    .permutation_roughness_threshold = 0.f,          // PIN:55, never set
+    .history_fallback = false,                       // PIN has none
     .neighbours = 2,                                 // IntroSampleUI.h:48
     .boost_neighbours = 8,                           // INTRO:840
     .boost_below_history = 12,                       // INTRO:841
@@ -215,11 +234,12 @@ inline constexpr DiPreset INTRO_STEP_8 = {
     .neighbour_normal_threshold = 0.5f,              // IntroSampleUI.h:53
     .neighbour_material_test = false,                // INTRO:846
     .leave_out_naive_samples = false,                // IntroSampleUI.h:49
-    .neighbour_table = NeighbourTable::EVEN_SPREAD,  // INTRO:882: the table without quadrants
+    .neighbour_table = NeighbourTable::EVEN_SPREAD,  // INTRO:882: PIN's only table
     .flicker_filter = 0.f,                           // IntroSampleUI.h:54
+    .final_ray = true,                               // INTRO:813
     .reuse_final_ray = false,                        // its own code, IntroReSTIRDI_Final.hlsl:77 (never the library's reuse)
-    .final_ray_max_age = 4,                          // LIB:96, not read without the reuse
-    .final_ray_max_distance = 16.f,                  // LIB:97, as above
+    .final_ray_max_age = 4,                          // PIN:114, not read without the reuse
+    .final_ray_max_distance = 16.f,                  // PIN:115, as above
     .drop_blocked_light = true,                      // its own code, IntroReSTIRDI_Final.hlsl:96
 };
 
