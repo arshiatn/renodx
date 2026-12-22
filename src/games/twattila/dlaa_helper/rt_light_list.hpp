@@ -40,6 +40,15 @@ inline constexpr float SHAKEN_LIGHT_DISTANCE = 0.02f;
 // game unit is 1 cm at its default sceneScale 1 (:306, :1531), so 3 m; Attila's unit is the metre.
 inline constexpr float MOVED_LIGHT_DISTANCE = 3.f;
 
+// The list's numbers: torches from 0, at most MAX_LISTED_TORCHES of them; behind their room two fixed places, the sun's and
+// the sky's, so a number of the last trace stays right when the count of torches changes. FullSample too has one list with
+// the lights without a place last (PrepareLightsPass.cpp:445-456). Empty for now: no torch may take them, and MatchLights has
+// no entry for them (each is itself in every trace). The sky's map must not hold the sun, or it counts twice.
+inline constexpr uint32_t MAX_LISTED_TORCHES = 32768;  // the bridge's room; NEE-AT's own is 2 M (NEEATConfig.h:18)
+inline constexpr uint32_t SUN_LIGHT = MAX_LISTED_TORCHES;
+inline constexpr uint32_t SKY_LIGHT = MAX_LISTED_TORCHES + 1;
+inline constexpr uint32_t LISTED_LIGHTS = MAX_LISTED_TORCHES + 2;
+
 struct LightMaps {
   std::vector<uint32_t> current_to_previous;  // one entry a current light
   std::vector<uint32_t> previous_to_current;  // one entry a previous light
