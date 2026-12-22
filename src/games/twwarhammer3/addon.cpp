@@ -3812,7 +3812,7 @@ void ConfigureAddon() {
                                                      .default_value = 1.f,
                                                      .label = "Depth of Field Guide",
                                                      .tooltip = "Tells Ray Reconstruction where depth of field blurred the picture: less smearing there.\n"
-                                                                "Preset E or F (NVIDIA's default), at 100% render scale.",
+                                                                "Works at 100% render scale.",
                                                      .labels = {"Off", "On"},
                                                  },
                                                  // FSR's (taa_dlss.hpp FsrReactive). Hidden: it does nothing until the helper's 2f-1 rows land
@@ -4026,6 +4026,7 @@ void DetachAddon() {
   twattila::pass_timing::Uninstall();
   twattila::device_loss::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
+  tw::line_sweep_ao::internal::ReleaseObjects();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
