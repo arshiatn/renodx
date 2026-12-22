@@ -13,15 +13,52 @@
 // P6 (12-22, after the reviews) an add-on's module (unload.cpp) let go inside a message of the window its procedure is in, as a game
 //    that releases its device in WM_CLOSE makes ReShade do it: the message returns, the window lives on. In a process of its
 //    own. CONTROL: a module built without the pin: that process faults.
+// The markers (12-22, before any run; each case in a process of its own, through reflex::Update with a real D3D11 device, no draws, the
+// trace events noted by TraceLogging's own hooks, NVAPI's functions answered by the test):
+// P7 another vendor's GPU (RENODX_TW_FAKE_VENDOR=1002): each of 10 frames sends the trace events 0, 1, 2, 3, 4, 5 once, in this
+//    order, with one frame id, rising by 1; a click and a ping as on NVIDIA's; no driver call, no Sleep.
+// P8 a click in frame n: exactly one 7, between n's 1 and 2, the next frame none; a driver before 511.23: the trace event alone;
+//    clicked while frame generation paces the game: none, then or later.
+// P9 NVIDIA's, Reflex off, on, on + boost, nobody clicks: the driver gets the same markers, Sleep once between a frame's 5 and the
+//    next's 0. The sleep mode refused: the trace events alone.
+// CONTROLS: run.ps1's copies of reflex.hpp with one fault each, every one refused.
 #include <windows.h>
+#include <evntprov.h>
 #include <detours.h>
+#include <d3d11.h>
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
 #include "../no_dialogs.hpp"
+
+// TraceLoggingProvider.h's documented hooks: no session, no other program's.
+static PENABLECALLBACK trace_control = nullptr;
+static void* trace_context = nullptr;
+static void NoteTrace(ULONG count, const EVENT_DATA_DESCRIPTOR* data);
+static ULONG TestEventRegister(const GUID*, PENABLECALLBACK control, void* context, REGHANDLE* handle) {
+  trace_control = control;
+  trace_context = context;
+  *handle = 1;
+  return ERROR_SUCCESS;
+}
+static ULONG TestEventUnregister(REGHANDLE) { return ERROR_SUCCESS; }
+static ULONG TestEventSetInformation(REGHANDLE, EVENT_INFO_CLASS, void*, ULONG) { return ERROR_SUCCESS; }
+static ULONG TestEventWriteTransfer(REGHANDLE, const EVENT_DESCRIPTOR*, const GUID*, const GUID*, ULONG count, EVENT_DATA_DESCRIPTOR* data) {
+  NoteTrace(count, data);
+  return ERROR_SUCCESS;
+}
+#define TLG_EVENT_REGISTER        TestEventRegister
+#define TLG_EVENT_UNREGISTER      TestEventUnregister
+#define TLG_EVENT_SET_INFORMATION TestEventSetInformation
+#define TLG_EVENT_WRITE_TRANSFER  TestEventWriteTransfer
+#if defined(REFLEX_COPY)
+#include "reflex_copy.hpp"
+#else
 #include "src/games/twattila/reflex.hpp"
+#endif
 #include "../tw_particle_history/mock_reshade.hpp"
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX Reflex ping test";
@@ -127,15 +164,177 @@ int Unload(const char* path) {
   DestroyWindow(window);
   return 0;
 }
+// P7 to P9: 'T' a marker's trace event, 'D' the driver's marker, 'S' Sleep, 'M' the sleep mode set (its frame: mode + 2 x boost).
+struct Sent {
+  char where;
+  uint32_t type;
+  uint64_t frame;
+  bool operator==(const Sent&) const = default;
+};
+std::vector<Sent> sent;
+int sleep_mode_answer = 0;
+uint32_t driver_version = 0;
+int __cdecl TestSetSleepMode(IUnknown*, reflex::SleepModeParams* params) {
+  sent.push_back({'M', 0, params->low_latency_mode + 2ull * params->low_latency_boost});
+  return sleep_mode_answer;
+}
+int __cdecl TestSleep(IUnknown*) {
+  sent.push_back({'S', 0, 0});
+  return 0;
+}
+int __cdecl TestSetLatencyMarker(IUnknown*, reflex::LatencyMarkerParams* params) {
+  sent.push_back({'D', params->marker_type, params->frame_id});
+  return 0;
+}
+int __cdecl TestDriverVersion(uint32_t* version, char*) {
+  *version = driver_version;
+  return 0;
+}
+
+int Markers(const std::string_view kind) {
+  const bool nvidia = kind != "other";
+  driver_version = (kind == "nvidia_old" ? 51100 : 51123);
+  SetEnvironmentVariableA("RENODX_TW_FAKE_VENDOR", nvidia ? nullptr : "1002");
+  Device device;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr, nullptr))) {
+    std::printf("NOT RUN: no D3D11 device\n");
+    return 2;
+  }
+  twattila::dlaa_bridge::ReadGpuVendor(device.native.Get());
+  if (nvidia) {
+    std::array<void*, 4> functions = {twattila::nvapi::Function(0xAC1CA9E0), twattila::nvapi::Function(0x852CD1D2), twattila::nvapi::Function(0xD9984C05),
+                                      twattila::nvapi::Function(0x2926AAAD)};
+    const std::array<void*, 4> answers = {reinterpret_cast<void*>(&TestSetSleepMode), reinterpret_cast<void*>(&TestSleep), reinterpret_cast<void*>(&TestSetLatencyMarker),
+                                          reinterpret_cast<void*>(&TestDriverVersion)};
+    if (!twattila::dlaa_bridge::OnNvidia() || std::ranges::find(functions, nullptr) != functions.end()) {
+      std::printf("NOT RUN: no NVIDIA GPU\n");
+      return 2;
+    }
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    for (size_t index = 0; index < functions.size(); ++index) DetourAttach(&functions[index], answers[index]);
+    if (DetourTransactionCommit() != NO_ERROR) return 3;
+  }
+  TraceLoggingRegisterEx(reflex::pcl_provider, reflex::OnProviderControl, nullptr);
+  const GUID session = {};
+  trace_control(&session, EVENT_CONTROL_CODE_ENABLE_PROVIDER, 0, 0, 0, nullptr, trace_context);
+  const WNDCLASSW window_class = {.lpfnWndProc = GameProcedure, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"TwReflexMarkers"};
+  RegisterClassW(&window_class);
+  Swapchain swapchain;
+  swapchain.owner = &device;
+  swapchain.window = CreateWindowExW(0, L"TwReflexMarkers", L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, window_class.hInstance, nullptr);
+  ping = RegisterWindowMessageW(L"PC_Latency_Stats_Ping");
+  uint32_t mode = 0;
+  // One frame of the game: its messages, its first Direct3D call, its present (anti_aliasing.hpp calls Update there).
+  const auto frame = [&](UINT message = 0, bool draws = true) {
+    if (message != 0) SendMessageW(swapchain.window, message, 0, 0);
+    if (draws) reflex::OnFrameCall(static_cast<reshade::api::device*>(&device));
+    twattila::reflex::Update(&swapchain, mode, 0);
+    reflex::OnPresent(nullptr, &swapchain, nullptr, nullptr, 0, nullptr);
+    reflex::OnFinishPresent(nullptr, &swapchain);
+  };
+  // What `count` frames send from a present's end to another's: a click in the first, a ping in the second's message queue.
+  const auto expected = [&](uint64_t first, size_t count, bool driver, bool sleeps, bool click, bool driver_flash, bool pinged) {
+    std::vector<Sent> all;
+    const auto mark = [&](uint32_t type, uint64_t id, bool to_driver) {
+      all.push_back({'T', type, id});
+      if (to_driver) all.push_back({'D', type, id});
+    };
+    for (size_t index = 0; index < count; ++index) {
+      const uint64_t id = first + index;
+      mark(reflex::SIMULATION_END, id, driver);
+      if (click && index == 0) mark(7, id, driver && driver_flash);
+      for (const uint32_t type : {reflex::RENDERSUBMIT_START, reflex::RENDERSUBMIT_END, reflex::PRESENT_START, reflex::PRESENT_END}) mark(type, id, driver);
+      if (sleeps) all.push_back({'S', 0, 0});
+      mark(reflex::SIMULATION_START, id + 1, driver);
+      if (pinged && index == 0) mark(reflex::PC_LATENCY_PING, id + 1, driver);
+    }
+    return all;
+  };
+  const auto run = [&](const std::string& what, const std::vector<UINT>& messages, bool driver, bool sleeps, bool driver_flash) {
+    const uint64_t first = reflex::state.frame;
+    sent.clear();
+    for (size_t index = 0; index < 10; ++index) frame(index < messages.size() ? messages[index] : 0u, index != 5);
+    const UINT message = messages.empty() ? 0u : messages[0];
+    const bool same = sent == expected(first, 10, driver, sleeps, message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK, driver_flash, message == ping && ping != 0);
+    Check(same, what);
+    if (!same) {
+      std::printf("  sent:");
+      for (size_t index = 0; index < std::min<size_t>(sent.size(), 40); ++index) std::printf(" %c%u@%llu", sent[index].where, sent[index].type, static_cast<unsigned long long>(sent[index].frame));
+      std::printf(" (%zu)\n", sent.size());
+    }
+  };
+  if (!nvidia) {
+    mode = 1;  // the default row
+    frame();
+    frame();
+    run("P7 another vendor's GPU: every frame's markers whole and in order, one of them without a draw; no driver call, no Sleep", {}, false, false, false);
+    run("P7 its click", {WM_LBUTTONDOWN}, false, false, false);
+    run("P7 its ping", {ping}, false, false, false);
+    return failures;
+  }
+  const bool flash = driver_version >= 51123;
+  for (const uint32_t asked : {0u, 1u, 2u}) {
+    mode = asked;
+    sent.clear();
+    frame();
+    const Sent set = {'M', 0, (asked == 0 ? 0ull : (asked == 1 ? 1ull : 3ull))};
+    Check(std::ranges::count(sent, 'M', &Sent::where) == 1 && std::ranges::find(sent, set) != sent.end(), "P9 the sleep mode set once, mode " + std::to_string(asked));
+    frame();
+    run("P9 nobody clicks: the driver's markers and Sleep, mode " + std::to_string(asked), {}, true, true, flash);
+#if !defined(REFLEX_BEFORE)
+    run(std::string("P8 a click, ") + (flash ? "" : "the driver before 511.23, ") + "mode " + std::to_string(asked), {WM_LBUTTONDOWN}, true, true, flash);
+    run("P8 a double click's second", {WM_LBUTTONDBLCLK}, true, true, flash);
+#endif
+    run("P9 a ping, mode " + std::to_string(asked), {ping}, true, true, flash);
+  }
+  // Frame generation paces the game: nothing, and its clicks are the helper's.
+  {
+    const std::unique_lock lock(twattila::frame_generation::internal::state.mutex);
+    twattila::frame_generation::internal::state.presenting = true;
+  }
+  frame();
+  sent.clear();
+  for (int index = 0; index < 4; ++index) frame(WM_LBUTTONDOWN);
+  Check(sent.empty(), "P8 clicks while frame generation paces the game: nothing sent");
+  {
+    const std::unique_lock lock(twattila::frame_generation::internal::state.mutex);
+    twattila::frame_generation::internal::state.presenting = false;
+  }
+  sent.clear();
+  frame();
+  frame();
+  Check(std::ranges::count(sent, 7u, &Sent::type) == 0 && !sent.empty(), "P8 frame generation off again: no marker for an old click");
+  run("P9 frame generation off again: whole frames", {}, true, true, flash);
+#if !defined(REFLEX_BEFORE)
+  sleep_mode_answer = -1;
+  mode = 1;
+  frame();
+  frame();
+  run("P9 the sleep mode refused: the trace events alone", {WM_LBUTTONDOWN}, false, false, flash);
+#endif
+  twattila::reflex::OnDestroyDevice(device.native.Get());
+  sent.clear();
+  reflex::OnPresent(nullptr, &swapchain, nullptr, nullptr, 0, nullptr);
+  reflex::OnFinishPresent(nullptr, &swapchain);
+  Check(sent.empty(), "the device gone: nothing sent");
+  sleep_mode_answer = 0;
+  frame();
+  frame();
+  run("a device again", {}, true, true, flash);
+  return failures;
+}
 // This program again with `arguments`, on this thread's desktop: its exit code.
 DWORD Again(const std::string& arguments) {
   std::array<char, MAX_PATH> path = {};
   GetModuleFileNameA(nullptr, path.data(), MAX_PATH);
   std::string line = std::string("\"") + path.data() + "\" " + arguments;
   char desktop[] = "renodx_tw_reflex_ping";
-  STARTUPINFOA start = {.cb = sizeof(start), .lpDesktop = desktop};
+  STARTUPINFOA start = {.cb = sizeof(start), .lpDesktop = desktop, .dwFlags = STARTF_USESTDHANDLES, .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
+  SetHandleInformation(start.hStdOutput, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+  SetHandleInformation(start.hStdError, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
   PROCESS_INFORMATION process = {};
-  if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &process) == FALSE) return 2;
+  if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &process) == FALSE) return 2;
   DWORD code = 1;
   if (WaitForSingleObject(process.hProcess, 60000) != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 1);
   WaitForSingleObject(process.hProcess, INFINITE);
@@ -147,9 +346,30 @@ DWORD Again(const std::string& arguments) {
 
 }  // namespace
 
+// The event's name follows its size and its tag bytes (the last one's high bit clear); its fields follow the two metadata blocks.
+static void NoteTrace(ULONG count, const EVENT_DATA_DESCRIPTOR* data) {
+  const auto* metadata = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(data[1].Ptr)) + sizeof(uint16_t);
+  while ((*metadata & 0x80) != 0) ++metadata;
+  if (std::string_view(reinterpret_cast<const char*>(metadata + 1)) != "PCLStatsEvent" || count != 4) return;
+  sent.push_back({'T', *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(data[2].Ptr)), *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(data[3].Ptr))});
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc == 3 && std::string_view(argv[1]) == "unload") return Unload(argv[2]);
+  if (argc == 3 && std::string_view(argv[1]) == "markers") return Markers(argv[2]);
+#if defined(REFLEX_COPY)
+  // A copy with a fault (or an older one): its marker cases alone.
+  const HDESK own_desktop = CreateDesktopW(L"renodx_tw_reflex_ping", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+  if (own_desktop == nullptr || SetThreadDesktop(own_desktop) == FALSE) return 2;
+  DWORD refused = 0;
+  for (const char* kind : {"other", "nvidia", "nvidia_old"}) {
+    const DWORD code = Again(std::string("markers ") + kind);
+    std::printf("markers %s: %lu failed\n", kind, code);
+    refused += code;
+  }
+  return static_cast<int>(refused);
+#else
   const HDESK desktop = CreateDesktopW(L"renodx_tw_reflex_ping", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
   if (desktop == nullptr || SetThreadDesktop(desktop) == FALSE) {
     std::printf("NOT RUN: no desktop of its own (%lu)\n", GetLastError());
@@ -175,6 +395,7 @@ int main(int argc, char** argv) {
   swapchain.owner = &device;
   reflex::state.sleep = NoSleep;
   reflex::state.set_latency_marker = NoteMarker;
+  reflex::state.marking = true;
   reflex::state.running = true;
   reflex::pinger.active = true;
   TraceLoggingRegisterEx(reflex::pcl_provider, reflex::OnProviderControl, nullptr);
@@ -275,6 +496,11 @@ int main(int argc, char** argv) {
   std::snprintf(text, sizeof(text), "P6 the module let go inside its window's message: the process ends with %lu; CONTROL without the pin: 0x%08lX", kept, unpinned);
   Check(kept == 0 && unpinned >= 0xC0000000, text);
   TraceLoggingUnregister(reflex::pcl_provider);
+  for (const char* kind : {"other", "nvidia", "nvidia_old"}) {
+    const DWORD code = Again(std::string("markers ") + kind);
+    Check(code == 0, std::string("the marker cases, ") + kind + ": exit " + std::to_string(code));
+  }
   std::printf("REFLEX PING: %s\n", (failures == 0) ? "ALL PASSED" : "FAILED");
   return failures;
+#endif
 }
