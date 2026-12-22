@@ -25,6 +25,7 @@
 - Fixed: **cliffs, a palace, a balcony and campaign settlements missing from the rays** (4 materials) cast ray-traced shadows.
 - Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every dirt,
   blood, fire and fog-of-war variant (they were solid there).
+- Fixed: **campaign trees and banners** no longer smear as they sway with DLSS, FSR, XeSS and frame generation.
 - Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes had no shadow without it, as the
   rays replace the game's.
 

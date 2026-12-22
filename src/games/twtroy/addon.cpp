@@ -1226,17 +1226,21 @@ bool graphics_found = false;
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 21> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 23> MOTION_SHADERS = {{
     // The rigid_default family (walls, gates, props, arrows): B057851F's vertex layout and position to the instruction.
     {.hash = 0xA96ACBCB, .motion_shader = __motion_rigid_rigidambientmapground_b057, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_b057},
     {.hash = 0x04C7C807, .motion_shader = __motion_tree_campaignvegetation_04c7},
     {.hash = 0x0AF83680, .motion_shader = __motion_grass_grass_0af8},
     {.hash = 0x18CE6F5A, .motion_shader = __motion_sail_sail_18ce, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sail_18ce},
     {.hash = 0x26A41B7D, .motion_shader = __motion_unit_weighted_26a4, .kind = MotionKind::UNIT},
+    // Banners (rigidtextureblend 2_bones): 5D27A793's skinning to the byte, only their UVs differ (Pharaoh's 76225B91).
+    {.hash = 0x262DB049, .motion_shader = __motion_unit_weighted_5d27, .kind = MotionKind::UNIT},
     {.hash = 0x283E18D7, .motion_shader = __motion_rigid_rigidtextureblend_283e, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblend_283e},
     {.hash = 0x3CEE34E8, .motion_shader = __motion_unit_weighted4_default_alpha_3cee, .kind = MotionKind::UNIT},
     {.hash = 0x459A414F, .motion_shader = __motion_ocean_coast_ocean2_459a, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
     {.hash = 0x4EA73F65, .motion_shader = __motion_leaf_leaf_v3_4ea7},
+    // The campaign's trees (rigidstandard vs40_main_campaign_trees): their sway at last frame's time.
+    {.hash = 0x54D2CFBD, .motion_shader = __motion_tree_rigidstandard_campaign_trees_54d2},
     {.hash = 0x592E666F, .motion_shader = __motion_sail_sailsymbol_592e, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_592e},
     {.hash = 0x5D27A793, .motion_shader = __motion_unit_weighted_5d27, .kind = MotionKind::UNIT},
     {.hash = 0x5E788ED3, .motion_shader = __motion_branch_branch_v3_5e78},
