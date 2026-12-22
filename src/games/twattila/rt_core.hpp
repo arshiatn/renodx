@@ -2746,8 +2746,10 @@ void Capture(Context& command, const SceneShader& shader) {
     if (StateCheck() && compactable && runtime.cluster_meshes.find(set_key) != mesh) {
       StateMismatch("the cluster mesh found once", shader.hash);
     }
-    if (mesh != runtime.cluster_meshes.end() && mesh->second.remap && mesh->second.rewritten_frame == 0) {
+    if (mesh != runtime.cluster_meshes.end()) {
       mesh->second.used_frame = runtime.frame;
+    }
+    if (mesh != runtime.cluster_meshes.end() && mesh->second.remap && mesh->second.rewritten_frame == 0) {
       blocks = mesh->second.sent || std::ranges::find(runtime.new_sets, set_key) != runtime.new_sets.end()
                || (runtime.new_sets.size() < dlaa_bridge::RT_NEW_SETS
                    && runtime.new_set_bytes + ((mesh->second.data.size() + 15) / 16 * 16) <= dlaa_bridge::RT_CLUSTER_DATA_BYTES);
@@ -2893,9 +2895,10 @@ void Capture(Context& command, const SceneShader& shader) {
     runtime.costs.left_out_shaders[shader.hash][full_share] += texels;
     count_scene(full_share);
     if constexpr (INDEXED) {
-      // The objects are this frame's captured draws' to prepare. A clip-space game's sets wait for a full capture as before.
+      // Nothing more to do for a set that is made or never will be. The objects are this frame's captured draws' to prepare. A
+      // clip-space game's sets wait for a full capture as before.
       const auto& objects = runtime.objects;
-      if (!compactable || !dynamic || blocks || clip_captures || geometry_capture || shader.patch_triangles || objects.context != native
+      if (set_state != SET_NOT_YET || clip_captures || geometry_capture || shader.patch_triangles || objects.context != native
           || !objects.constants || listed_index >= objects.capture_shaders.size() || !objects.capture_shaders[listed_index]
           || !objects.capture_outputs[listed_index]) {
         return;
