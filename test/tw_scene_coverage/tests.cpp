@@ -13,7 +13,8 @@
 // 4. rt_vertices on the GPU: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
 // 5. rt_core's AtlasSlice with a material's constant buffer bound at an offset: each shader's own cut-off at the helper's 0.5, a slice
 //    for each; an object's opacity whole; a constant that is not bound: Host::leaf_cutoff. Planted faults it catches: AtlasKey without the
-//    limit, BoundConstant without the first constant, `channel` without HAS_LIMIT, the registers copied elsewhere.
+//    limit, BoundConstant without the first constant or with the pixel shader's buffer for a vertex register, `channel` without HAS_LIMIT, the
+//    registers copied elsewhere.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
 //    scanner's table of their UV registers): each mask's classification against the table.
 // 7. With --cards <cards.tsv> (a line a card: its name, a game pixel shader's file, "masked" or "solid"): a card drawn with the
@@ -1114,8 +1115,9 @@ int main(int argc, char** argv) {
       const char* clip;
       float kept_from;
       bool bound = true;
+      bool vertex = false;  // its register the vertex shader's (Ryse's PBAlphaTest)
     };
-    constexpr std::array<Cut, 9> CUTS = {{
+    constexpr std::array<Cut, 10> CUTS = {{
         {"alpha - c[3].y", "clip(t.Sample(s, uv).a - c[3].y);", 0.3f},
         {"alpha - c[3].y x c[5].z", "clip(t.Sample(s, uv).a - c[3].y * c[5].z);", 0.15f},
         {"alpha - 0.7", "clip(t.Sample(s, uv).a - 0.7);", 0.7f},
@@ -1125,6 +1127,7 @@ int main(int argc, char** argv) {
         {"alpha below 1 dropped", "if (t.Sample(s, uv).a < 1) discard;", 1.f},
         {"alpha - c[4].w, not bound", "clip(t.Sample(s, uv).a - c[4].w);", 0.3333f, false},
         {"alpha - c[4].x + c[3].y, not bound", "clip(t.Sample(s, uv).a - c[4].x + c[3].y);", 0.3333f, false},
+        {"alpha - the vertex shader's c[5].z", "clip(t.Sample(s, uv).a - c[5].z);", 0.5f, false, true},
     }};
     std::array<core::PixelCoverage, CUTS.size()> found;
     std::vector<uint32_t> slices;
@@ -1136,6 +1139,11 @@ int main(int argc, char** argv) {
       CHECK(Bind(source.c_str(), &found[i]) && found[i].coverage == core::Coverage::MASKED && !found[i].limit.steps.empty());
       ID3D11Buffer* const none = nullptr;
       context1->PSSetConstantBuffers1(2, 1, cut.bound ? material_buffer.GetAddressOf() : &none, &FIRST, &COUNT);
+      context1->VSSetConstantBuffers1(2, 1, cut.vertex ? material_buffer.GetAddressOf() : &none, &FIRST, &COUNT);
+      if (cut.vertex) {
+        for (auto& constant : found[i].limit.registers) constant.vertex = true;
+        found[i].limit.key = twattila::rt_scene::LimitKey(found[i].limit);
+      }
       uint32_t slice = 0;
       CHECK(core::AtlasSlice(context.Get(), view.Get(), {.hash = 1, .mask_channel = found[i].mask_channel, .mask_limit = &found[i].limit}, &slice));
       slices.push_back(slice);

@@ -87,18 +87,22 @@ constexpr uint32_t FOG_SHADER = 0xEDA7F8A1;
 // targets all nine whose only test is the hole the game opens around a hero whom a wall hides from the camera
 // (SeeThroughEnabled: a noise at t0, at the UV times 2): walls, houses, props (R1 T1: 143 of 256 G-buffer draws). [OURS, until the
 // helper's sun rays know the hole: a ray sees the whole wall. The game's own sun shadow has the same hole (its caster
-// 0x58807078 cuts by the same test) and lights the hero there; here the hero stands in the wall's shade.] And six of the
-// characters' and animals' and five of the buildings', cut by their SM map's blue, where the helper's masks take a map's alpha (here another map's strength): whole until the
-// masks can take a channel.
-constexpr std::array<uint32_t, 20> WHOLE_PIXEL_SHADERS = {0x12E7A857, 0x170D2429, 0x32738CC8, 0x34D43429, 0x37F8C0BC,
-                                                          0x4F777ADD, 0x4FEBC7AB, 0x50408725, 0x51F7E5A7, 0x530476DF,
-                                                          0x5CB9B86C, 0x6A453AB2, 0x7BDAC190, 0x835EBFA0, 0x85FA87E8,
-                                                          0xA02053B0, 0xCA10D80A, 0xE510A642, 0xEAA24392, 0xFE61CDE9};
+// 0x58807078 cuts by the same test) and lights the hero there; here the hero stands in the wall's shade.] And the terrain's two
+// paint layers (9F3282C6, E3C31E31), as in Divinity 2: they and the base are one surface.
+constexpr std::array<uint32_t, 11> WHOLE_PIXEL_SHADERS = {0x170D2429, 0x32738CC8, 0x37F8C0BC, 0x4F777ADD, 0x50408725, 0x85FA87E8,
+                                                          0x9F3282C6, 0xCA10D80A, 0xE3C31E31, 0xEAA24392, 0xFE61CDE9};
 static_assert(std::ranges::is_sorted(WHOLE_PIXEL_SHADERS));
 // Trees and bushes with that noise at t0 and their own cut-out at t1 (the colour map's alpha at TEXCOORD0, below 0.5
 // thrown away: the helper's cut-off).
 constexpr std::array<uint32_t, 5> TREE_PIXEL_SHADERS = {0x097A874C, 0x5621F159, 0x71A85F2F, 0x8A3C56F7, 0xBC4B5A8C};
 static_assert(std::ranges::is_sorted(TREE_PIXEL_SHADERS));
+// Overlays laid on other surfaces, no part of the rays' scene, as Divinity 2's OVERLAY_PIXEL_SHADERS (sorted): the surfaces (Surface_*: water,
+// blood, fire, ooze, electrified ones), decals and ground marks, and effects of liquids, shields and noise. rt_core's SceneCoverage reads
+// their fades as solid (a card's shadow).
+constexpr std::array<uint32_t, 19> OVERLAY_PIXEL_SHADERS = {0x02814AD2, 0x0EA094EF, 0x0F2A09E6, 0x30A9FAA1, 0x31F37F45, 0x42C776AD, 0x454994B5,
+                                                            0x50D72657, 0x50DE332C, 0x5822F234, 0x73BC6AE8, 0x80D228E3, 0x844CAE6C, 0x8C669CCC,
+                                                            0x903A46FD, 0x954312FC, 0x99503511, 0xB576868C, 0xD9AECC99};
+static_assert(std::ranges::is_sorted(OVERLAY_PIXEL_SHADERS));
 
 namespace internal {
 
@@ -200,11 +204,12 @@ static State state;
 static ComPtr<ID3D11Resource> shadow_atlas;
 static std::atomic<uintptr_t> shadow_atlas_address = 0;
 static std::atomic_bool skipping_casters = false;
-// The game's WHOLE_PIXEL_SHADERS and TREE_PIXEL_SHADERS as made (ReShade's D3D11 pipeline handle is the native shader); their own
+// The game's WHOLE_, TREE_ and OVERLAY_PIXEL_SHADERS as made (ReShade's D3D11 pipeline handle is the native shader); their own
 // lock: destroy_pipeline also fires inside D3D11 calls made under state.mutex.
 static std::shared_mutex pixel_shader_mutex;
 static std::unordered_set<uint64_t> whole_pixel_shaders;
 static std::unordered_set<uint64_t> tree_pixel_shaders;
+static std::unordered_set<uint64_t> overlay_pixel_shaders;
 
 // Render targets bound: the sun's shadow atlas under Skip the Game's Shadow Maps with this frame's traced sun skips the
 // draws into it until the next bind.
@@ -247,11 +252,17 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[index].data);
     if (subobjects[index].type != reshade::api::pipeline_subobject_type::pixel_shader || desc == nullptr || desc->code == nullptr) continue;
     const uint32_t hash = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size);
-    const bool whole = std::ranges::binary_search(WHOLE_PIXEL_SHADERS, hash);
-    if (!whole && !std::ranges::binary_search(TREE_PIXEL_SHADERS, hash)) continue;
+    std::unordered_set<uint64_t>* shaders = nullptr;
+    if (std::ranges::binary_search(WHOLE_PIXEL_SHADERS, hash)) {
+      shaders = &whole_pixel_shaders;
+    } else if (std::ranges::binary_search(TREE_PIXEL_SHADERS, hash)) {
+      shaders = &tree_pixel_shaders;
+    } else if (std::ranges::binary_search(OVERLAY_PIXEL_SHADERS, hash)) {
+      shaders = &overlay_pixel_shaders;
+    }
+    if (shaders == nullptr) continue;
     const std::unique_lock lock(pixel_shader_mutex);
-    auto& shaders = (whole ? whole_pixel_shaders : tree_pixel_shaders);
-    shaders.insert(pipeline.handle);
+    shaders->insert(pipeline.handle);
   }
 }
 
@@ -259,6 +270,7 @@ inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipe
   const std::unique_lock lock(pixel_shader_mutex);
   whole_pixel_shaders.erase(pipeline.handle);
   tree_pixel_shaders.erase(pipeline.handle);
+  overlay_pixel_shaders.erase(pipeline.handle);
 }
 
 // A G-buffer draw of the main view: five targets, gBuffer1 (R32F linear depth) at rt1 at the display's size (another view's,
@@ -315,6 +327,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
     const auto handle = reinterpret_cast<uint64_t>(pixel_shader.Get());
     const std::shared_lock lock(pixel_shader_mutex);
+    if (overlay_pixel_shaders.contains(handle)) return false;
     whole = whole_pixel_shaders.contains(handle);
     tree = tree_pixel_shaders.contains(handle);
   }

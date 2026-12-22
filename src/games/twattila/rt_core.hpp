@@ -1539,6 +1539,7 @@ struct Runtime {
   size_t cut_out_textures = 0;
   std::vector<uint32_t> free_slices;
   std::array<uint64_t, dlaa_bridge::RT_ATLAS_SLICES> slice_used = {};
+  bool atlas_full_logged = false;
   uint32_t atlas_generation = 0;
   DeviceObjects objects;
   // The depth-stencil view Capture last tested this frame (held to the frame's end, any device's: no other view takes its
@@ -2250,12 +2251,17 @@ inline uint64_t AtlasKey(ID3D11Resource* texture, UINT channel, const MaskLimit*
   return key;
 }
 
-// A constant buffer register the game's pixel shader has bound (16 bytes of `buffer`); false: none there.
+// A constant buffer register the game's pixel (or vertex) shader has bound (16 bytes of `buffer`); false: none there.
 inline bool BoundConstant(ID3D11DeviceContext* native, uint32_t hash, const MaskSteps::Register& constant, ComPtr<ID3D11Buffer>* buffer, D3D11_BOX* bytes) {
   UINT first_constant = 0;
-  UINT constant_count = 0;
-  if (auto* context1 = Context1(native, hash); context1 != nullptr) {
+  UINT constant_count = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT;
+  auto* const context1 = Context1(native, hash);
+  if (context1 != nullptr && constant.vertex) {
+    context1->VSGetConstantBuffers1(constant.slot, 1, buffer->ReleaseAndGetAddressOf(), &first_constant, &constant_count);
+  } else if (context1 != nullptr) {
     context1->PSGetConstantBuffers1(constant.slot, 1, buffer->ReleaseAndGetAddressOf(), &first_constant, &constant_count);
+  } else if (constant.vertex) {
+    native->VSGetConstantBuffers(constant.slot, 1, buffer->ReleaseAndGetAddressOf());
   } else {
     native->PSGetConstantBuffers(constant.slot, 1, buffer->ReleaseAndGetAddressOf());
   }
@@ -2264,7 +2270,7 @@ inline bool BoundConstant(ID3D11DeviceContext* native, uint32_t hash, const Mask
   (*buffer)->GetDesc(&desc);
   const UINT at = (first_constant + constant.index) * 16;
   *bytes = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
-  return at + 16 <= desc.ByteWidth;
+  return constant.index < constant_count && at + 16 <= desc.ByteWidth;
 }
 
 // The slices the known placed meshes hold (Settings::keep_seen_casters). runtime.mutex held.
@@ -3537,6 +3543,10 @@ void Capture(Context& command, const SceneShader& shader) {
   if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     if (dynamic) {
       count_scene(MISSING_MASK);
+    }
+    if (mask && runtime.free_slices.empty() && runtime.atlas_slices.size() == dlaa_bridge::RT_ATLAS_SLICES && !std::exchange(runtime.atlas_full_logged, true)) {
+      renodx::utils::log::w(std::format("[Total War] Ray tracing: all {} opacity masks are in use: further leaves and cloths stay out of the rays (vs {:08X}; said once).",
+                                        dlaa_bridge::RT_ATLAS_SLICES, shader.hash));
     }
     return;
   }
@@ -6920,6 +6930,10 @@ inline bool MarkDrawn(uint64_t key) {
   // The scene drawn (Update's loading-screen test): a replayed frame may mark every mesh without a capture.
   runtime.scene_frame = runtime.frame;
   if (known->second.Drawn(runtime.frame)) {
+    // Its mask's slice stays its own while it is drawn, as Capture keeps a known mesh's.
+    if (known->second.slice != kept_casters::NO_SLICE) {
+      runtime.slice_used[known->second.slice] = runtime.frame;
+    }
     internal::AddDrawn(key);
   }
   return true;

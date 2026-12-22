@@ -65,10 +65,11 @@ struct MaskSteps {
     uint32_t number = 0;  // a float's bits
     bool operator==(const Step&) const = default;
   };
-  // A pixel shader constant buffer's register.
+  // A constant buffer's register: the pixel shader's, or the vertex shader's (`vertex`: a cut-off the vertices carry).
   struct Register {
     UINT slot = 0;
     UINT index = 0;
+    bool vertex = false;
     bool operator==(const Register&) const = default;
   };
   std::vector<Register> registers;
@@ -99,7 +100,7 @@ inline uint16_t LimitKey(const MaskLimit& limit) {
     add(static_cast<uint32_t>(step.operation) | (uint32_t{step.left} << 8) | (uint32_t{step.right} << 16));
     add(step.number);
   }
-  for (const MaskSteps::Register& constant : limit.registers) add((constant.slot << 16) | constant.index);
+  for (const MaskSteps::Register& constant : limit.registers) add((constant.vertex ? 1u << 31 : 0u) | (constant.slot << 16) | constant.index);
   add(limit.factor | (uint32_t{limit.offset} << 8));
   return static_cast<uint16_t>(hash ^ (hash >> 16));
 }

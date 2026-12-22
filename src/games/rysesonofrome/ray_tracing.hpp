@@ -8,8 +8,10 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -117,6 +119,9 @@ struct State : DeviceObjects {
   std::unordered_map<uint64_t, uint64_t> moved_meshes;
   // The vertex shaders that move their vertices by time (WavingVertexShader), by hash.
   std::unordered_set<uint32_t> waving_shaders;
+  // The materials' alpha test by vertex shader hash: the pixel shaders test the mask against TEXCOORD0.w, which the vertex shaders copy
+  // from PBAlphaTest.w or AlphaTest.w. Never erased (SceneShader::mask_limit points into it).
+  std::unordered_map<uint32_t, twattila::rt_scene::MaskLimit> alpha_tests;
 };
 static State state;
 // Settings::casters_out_of_view as Update last set it (SceneDraw's depth-only draws return at once without it).
@@ -171,6 +176,43 @@ inline bool WavingVertexShader(std::span<const uint8_t> code) {
          });
 }
 
+// The cut-off a vertex shader hands its pixel shader (RTXPT: the material's alphaCutoff), as a register of its own constants; no steps: none.
+// [OURS: a waving leaf's is raised to 1 as it turns its edge to the camera (1 + k x (value - 1)); the material's own is taken: a ray has no such view.]
+inline twattila::rt_scene::MaskLimit VertexAlphaTest(std::span<const uint8_t> code) {
+  using twattila::dxbc::Reflection;
+  using twattila::rt_scene::MaskSteps;
+  twattila::rt_scene::MaskLimit limit;
+  const auto reflection = twattila::dxbc::ReadReflection(code);
+  if (!reflection) return limit;
+  const auto test = std::ranges::find_if(reflection->variables, [](const Reflection::Variable& variable) {
+    return variable.used && (variable.name == "PBAlphaTest" || variable.name == "AlphaTest");
+  });
+  if (test == reflection->variables.end()) return limit;
+  const Reflection::Binding* const binding = reflection->FindBinding(reflection->buffers[test->buffer].name, Reflection::KIND_CONSTANT_BUFFER);
+  if (binding == nullptr) return limit;
+  // Dropped where 1 x mask - w is below 0.
+  limit.registers = {{.slot = binding->slot, .index = test->offset / 16, .vertex = true}};
+  limit.steps = {{.number = std::bit_cast<uint32_t>(1.f)},
+                 {.operation = MaskSteps::Operation::CONSTANT, .left = 3},
+                 {.number = std::bit_cast<uint32_t>(-1.f)},
+                 {.operation = MaskSteps::Operation::MULTIPLY, .left = 1, .right = 2}};
+  limit.offset = 3;
+  limit.key = twattila::rt_scene::LimitKey(limit);
+  return limit;
+}
+
+// rt_core's SceneCoverage, a mask without a cut-off of its own cut at its vertex shader's (State::alpha_tests).
+inline bool MaterialCoverage(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
+  if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
+  if (!shader->foliage || shader->mask_limit != nullptr) return true;
+  const std::shared_lock lock(state.mutex);
+  if (const auto test = state.alpha_tests.find(shader->hash); test != state.alpha_tests.end()) {
+    shader->mask_limit = &test->second;
+    shader->alpha_cutoff = 0.f;
+  }
+  return true;
+}
+
 // The mesh a draw takes its vertices from: its place in the game's vertex buffer (all its parts share it: they move as one).
 inline uint64_t RigidMesh(ID3D11DeviceContext* native) {
   ComPtr<ID3D11Buffer> vertices;
@@ -209,7 +251,7 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
 }
 
 // An opaque G-buffer draw (three RGBA16F targets and the depth, depth written, unblended): the bridge prepared for the
-// depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (rt_core's SceneCoverage: leaves against their diffuse alpha).
+// depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (MaterialCoverage: leaves against their diffuse alpha).
 // Captured every frame: skinned ones (the characters: SceneShader::dynamic), waving ones, and meshes that move. Those the
 // game draws with a fourth target, their own motion (R8G8, or the 16 bits addon.cpp gives it), and without it again once they
 // stand: such a mesh stays captured every frame until RELEASE_FRAMES after it last moved, then once more as a still one where
@@ -258,7 +300,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->cascade_keep_uv = __rys_outside_view_uv;
     shader->dynamic = true;
     shader->every_draw = true;  // as below; once a map, with Torch and Lamp Shadows on once a frame (torch_shadows::TakeOnce)
-    const bool covered = twattila::rt_scene::SceneCoverage(native, shader);
+    const bool covered = MaterialCoverage(native, shader);
     const bool skinned = twattila::rt_scene::SkinnedVertexShader(shader->hash);
     bool camera_known = false;
     {
@@ -298,7 +340,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     state.render_size = {depth_texture_desc.Width, depth_texture_desc.Height};
   }
   if (!upscaling::PrepareBridge(device.Get(), depth_texture_desc.Width, depth_texture_desc.Height)
-      || !twattila::rt_scene::SceneCoverage(native, shader)) {
+      || !MaterialCoverage(native, shader)) {
     return false;
   }
   // rt_core takes the casters' view from this frame's captures; with nothing but known still things in the picture there is none,
@@ -350,6 +392,10 @@ inline const twattila::rt_scene::Host HOST = {
         const uint32_t hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
         const std::unique_lock lock(internal::state.mutex);
         internal::state.waving_shaders.insert(hash);
+      }
+      if (auto test = internal::VertexAlphaTest(code); !test.steps.empty()) {
+        const std::unique_lock lock(internal::state.mutex);
+        internal::state.alpha_tests.emplace(renodx::utils::hash::ComputeCRC32(code.data(), code.size()), std::move(test));
       }
       return std::string_view(reinterpret_cast<const char*>(code.data()), code.size()).find("BLENDINDICES") != std::string_view::npos;
     },

@@ -90,22 +90,27 @@ constexpr const wchar_t* SETTINGS_FOLDER = L"Divinity Original Sin 2 Definitive 
 // The G-buffer pixel shaders (sorted) of overlays laid on other surfaces: decals, the surfaces (blood, oil, Source:
 // RS3_Surface_*), footprints and water (NAT_Water_*, RS3_FX_PBR_Overlay_Water) (level B: every live _DEF_ pixel shader all
 // of whose materials are such, none shared with another material; R1's city: 284 of the G-buffer pass's 1,205 draws).
+// Also clouds, particles, shields, liquids and spores, and a red glow that scrolls with time (18F65E99): a card's shadow.
 // The game's G-buffer pass blends every draw alike (one, 1 - source alpha), so only their shaders tell them apart.
-constexpr std::array<uint32_t, 107> OVERLAY_PIXEL_SHADERS = {
-    0x01739B4E, 0x02632166, 0x0352C122, 0x04780170, 0x056DEC23, 0x095FE280, 0x0B6A7C0F, 0x0CCB175D,
-    0x0E0D74B8, 0x0FB6F0CF, 0x11058A22, 0x1470834E, 0x1609FD8F, 0x16C49B09, 0x1CFA7D1C, 0x20D41452,
-    0x213F3E5B, 0x32C58199, 0x33C1A1E5, 0x36FDAEE5, 0x3714D165, 0x3BB0D670, 0x3C460081, 0x3E30D6F8,
-    0x40C715BF, 0x42ED0B92, 0x43281AD4, 0x4476CDA6, 0x44F489AB, 0x46956303, 0x47A54D5A, 0x4B5A297A,
-    0x4C329534, 0x4CA772E3, 0x4CECE260, 0x546E1AFA, 0x56EFC617, 0x57319E93, 0x57E603B3, 0x5B04FC17,
-    0x5CAC1D96, 0x5CC71BF2, 0x5E2042B1, 0x60AB50A3, 0x61958F5D, 0x635DE5BD, 0x63B35198, 0x68BC6253,
-    0x6B439B56, 0x6C3CF421, 0x6C4FD883, 0x6CE3C3C6, 0x6CF24781, 0x6DDCE4B0, 0x6E85C36C, 0x72852203,
-    0x75A83B75, 0x77C8D237, 0x7DB62B89, 0x7E9CD94E, 0x7F835FC5, 0x809F6846, 0x837C2AD0, 0x84B9ABA7,
-    0x863D170C, 0x893DF275, 0x8B356F3E, 0x8E9A953B, 0x8ECD01DA, 0x92CCA771, 0x935A2AD6, 0x98DBF5EB,
-    0x99661C6F, 0x9C023E84, 0x9DE070C4, 0x9E002249, 0x9E65A438, 0x9FF771A3, 0xA1663AC9, 0xA321DE9B,
+constexpr std::array<uint32_t, 136> OVERLAY_PIXEL_SHADERS = {
+    0x01739B4E, 0x01ED16EA, 0x02632166, 0x0352C122, 0x04780170, 0x056DEC23, 0x08080E6B, 0x095FE280,
+    0x0B6A7C0F, 0x0CCB175D, 0x0E0D74B8, 0x0FB6F0CF, 0x11058A22, 0x1470834E, 0x1609FD8F, 0x16C49B09,
+    0x18F65E99, 0x1CFA7D1C, 0x20596FFE, 0x20D41452, 0x213F3E5B, 0x2D40A717, 0x31A4CD7F, 0x32C58199,
+    0x33C1A1E5, 0x36FDAEE5, 0x3714D165, 0x3A4AD760, 0x3AC2616B, 0x3BB0D670, 0x3C460081, 0x3E30D6F8,
+    0x40C715BF, 0x42ED0B92, 0x43281AD4, 0x445984F9, 0x4476CDA6, 0x44F489AB, 0x46956303, 0x47A54D5A,
+    0x4B5A297A, 0x4C329534, 0x4CA772E3, 0x4CECE260, 0x515088F2, 0x51D11AAC, 0x546E1AFA, 0x56EFC617,
+    0x57319E93, 0x57E603B3, 0x5A626348, 0x5B04FC17, 0x5C39B88D, 0x5CAC1D96, 0x5CC71BF2, 0x5E2042B1,
+    0x5FB7E41D, 0x60AB50A3, 0x61958F5D, 0x635DE5BD, 0x63B35198, 0x68BC6253, 0x697B5C2F, 0x6B439B56,
+    0x6C3CF421, 0x6C4FD883, 0x6CE3C3C6, 0x6CF24781, 0x6DDCE4B0, 0x6E85C36C, 0x7190389B, 0x72852203,
+    0x75A83B75, 0x77C8D237, 0x78BEBD1B, 0x78DA48C8, 0x7DB62B89, 0x7E9CD94E, 0x7F835FC5, 0x809F6846,
+    0x837C2AD0, 0x84B9ABA7, 0x863D170C, 0x893DF275, 0x89B99AF0, 0x8B356F3E, 0x8E9A953B, 0x8ECD01DA,
+    0x92C49D13, 0x92CCA771, 0x935A2AD6, 0x94AB23D1, 0x984E4EFC, 0x98DBF5EB, 0x99661C6F, 0x9C023E84,
+    0x9DE070C4, 0x9E002249, 0x9E65A438, 0x9FF771A3, 0xA1663AC9, 0xA1F4A479, 0xA2F0BBC8, 0xA321DE9B,
     0xA4A6DC22, 0xA8806DF1, 0xAE80079E, 0xB157633B, 0xB2EAEA30, 0xB4CAA33E, 0xB5B7750C, 0xB8C1F4B2,
     0xC07BBE7B, 0xC430AAA7, 0xD1495861, 0xD5E7617E, 0xD6F59CE0, 0xD75B6F92, 0xD854B7AD, 0xD9CF8D7B,
-    0xDB7751E1, 0xDBAE1C57, 0xE486915F, 0xE50A8259, 0xEB074F94, 0xEB4FF5F6, 0xEE9C5480, 0xEEADB9A5,
-    0xEFEAEAA8, 0xF0BD3D36, 0xFD61875E};
+    0xDB7751E1, 0xDBAE1C57, 0xE486915F, 0xE50A8259, 0xE56CEF4E, 0xE6A5009A, 0xEB074F94, 0xEB4FF5F6,
+    0xED9DEDD5, 0xEE9C5480, 0xEEADB9A5, 0xEFEAEAA8, 0xF0BD3D36, 0xF61DDC0A, 0xFD1A424E, 0xFD61875E,
+};
 static_assert(std::ranges::is_sorted(OVERLAY_PIXEL_SHADERS));
 // Pixel shaders (sorted) that are whole for the rays though they throw pixels away. Of the 782 with the G-buffer's targets all
 // 24 whose only test is the hole the game opens around a character whom a wall hides from the camera (SeeThroughEnabled: a
@@ -113,12 +118,13 @@ static_assert(std::ranges::is_sorted(OVERLAY_PIXEL_SHADERS));
 // [OURS, until the helper's sun rays know the hole: a ray sees the whole wall. The game's own sun shadow has the same hole (its
 // caster 0xE3C37509 cuts by the same test) and lights the character there; here they stand in the wall's shade.] And the terrain's six paint
 // layers (4D4CB4CC, 7815D112, 8FECB6CD, B0E9A0C9, D028808F, DC580104), drawn through the base terrain's position code on pieces
-// of its grid: the base lacks triangles where they lie, and where both are they are one surface.
+// of its grid: the base lacks triangles where they lie, and where both are they are one surface. And a dissolving
+// character (EAB0DC08).
 constexpr auto WHOLE_PIXEL_SHADERS = std::to_array<uint32_t>({
     0x1A60D2B5, 0x1D5CCE6B, 0x20B40412, 0x3E4E48E2, 0x4D4CB4CC, 0x60E22773, 0x60F74A65, 0x670E70AC,
     0x70E3EC85, 0x71FBB6F5, 0x725E4113, 0x7815D112, 0x80F51255, 0x81FB65AC, 0x8FECB6CD, 0x93CF0DBB,
     0x9FF84B4B, 0xA1B6AB38, 0xA5370BB2, 0xAD27FF81, 0xB0E9A0C9, 0xC01DD68D, 0xCE14EC06, 0xD028808F,
-    0xDC580104, 0xDE291658, 0xE72E7748, 0xE88693F9, 0xEC6228CC, 0xEEC99E52});
+    0xDC580104, 0xDE291658, 0xE72E7748, 0xE88693F9, 0xEAB0DC08, 0xEC6228CC, 0xEEC99E52});
 static_assert(std::ranges::is_sorted(WHOLE_PIXEL_SHADERS));
 // The passes that light with the game's IBL diffuse (RDEF: their IBL_Diffuse_RGB / _2_RGB cubes' slots): the sky
 // (DeferredSky and its fades: the distant probe, Path-Traced Ambient's sky from its t1) and the local light probes. Under
