@@ -326,7 +326,11 @@ if ($Elf) {
     if ($variant) { $sort_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
     & "$TestOut\formation_sort_test.exe" @sort_arguments
     if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
-    if (-not $variant) { $elf_results += if ($LASTEXITCODE -eq 77) { 'formation_sort_test SKIPPED' } else { 'formation_sort_test ran' } }
+    if ($LASTEXITCODE -eq 77) {
+      $elf_results += "$("formation_sort_test $variant".Trim()) SKIPPED"
+    } elseif (-not $variant) {
+      $elf_results += 'formation_sort_test ran'
+    }
   }
 } else { $elf_results += 'formation_sort_test SKIPPED' }
 # The early soldier sort on the game's own pass, node update, join, reset, free and sort, on made-up soldiers: the
