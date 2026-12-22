@@ -360,7 +360,12 @@ int main(int argc, char** argv) {
     Bar("S4 after the scene's end: 0", at_b9(2560.f, 1440.f, 0.f, 7) == ZEROS);
     Bar("S4 a view of another size: 0", at_b9(1280.f, 720.f, 0.f, 6) == ZEROS);
     Bar("S4 a viewport elsewhere: 0", at_b9(2560.f, 1440.f, 64.f, 6) == ZEROS);
-    Bar("S4 no viewport: 0", at_b9(0.f, 0.f, 0.f, 6) == ZEROS);
+    // Before the first frame has a size: no viewport is then as large as it, and 0 / 0 is no jitter.
+    runtime.render_width = 0;
+    runtime.render_height = 0;
+    Bar("S4 no viewport and no render size: 0", at_b9(0.f, 0.f, 0.f, 6) == ZEROS);
+    runtime.render_width = 2560;
+    runtime.render_height = 1440;
     runtime.objects.sun_jitter.Reset();
     const auto other = Constants({9.f, 9.f, 9.f, 9.f});
     context->VSSetConstantBuffers(9, 1, other.GetAddressOf());

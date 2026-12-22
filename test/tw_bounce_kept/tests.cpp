@@ -991,7 +991,9 @@ int main() {
   // Part 5 (P5): the Denoiser beside NRD: Update's setting (the row on), then two sun draws whose rays give a bounce or none.
   // Only a bounce of the rays that NRD cleans goes without our smoothing; the screen-space trace in their place keeps it.
   static bool part5_rays = false;
-  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool*) {
+  static bool part5_held = false;
+  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool* held) {
+    *held = part5_rays && part5_held;
     ComPtr<ID3D11Device> stub_device;
     ComPtr<ID3D11RenderTargetView> view;
     native->GetDevice(stub_device.GetAddressOf());
@@ -1033,6 +1035,39 @@ int main() {
       const bool smoothed = light_hash(light_bounce.objects.denoised.texture.Get()) != untouched;
       std::printf("Part 5: NRD %d, the rays' bounce %d: smoothed %d\n", nrd ? 1 : 0, rays ? 1 : 0, smoothed ? 1 : 0);
       CHECK("P5", smoothed == !(nrd && rays));
+      // P5L: what the light shows. The smoothed target given two contents, a second sun draw of the same frame after each: apart
+      // exactly where the smoothed bounce is shown.
+      const auto shows_smoothed = [&] {
+        std::array<uint64_t, 2> looks = {};
+        for (size_t look = 0; look < looks.size(); ++look) {
+          const float value = (look == 0) ? 3.f : 9.f;
+          const std::array<float, 4> content = {value, value, value, STUB_DISTANCE};
+          constexpr std::array<float, 4> GAME_LIGHT = {0.25f, 0.25f, 0.25f, 1.f};
+          context->OMSetRenderTargets(0, nullptr, nullptr);
+          context->ClearRenderTargetView(light_bounce.objects.denoised.rtv.Get(), content.data());
+          context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
+          context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+          sun_draw(&OTHER_SUN);
+          context->OMSetRenderTargets(0, nullptr, nullptr);
+          looks[look] = light_hash(light.Get());
+        }
+        return looks[0] != looks[1];
+      };
+      const bool shown = shows_smoothed();
+      std::printf("  the light shows the smoothed bounce: %d\n", shown ? 1 : 0);
+      CHECK("P5L", shown == !(nrd && rays));
+      // P5H: a held frame of the rays after this cell's last draw shows that draw's bounce: smoothed as that one was.
+      part5_rays = true;
+      part5_held = true;
+      context->ClearRenderTargetView(light_bounce.objects.denoised.rtv.Get(), UNTOUCHED.data());
+      ++light_bounce.frame;
+      context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+      sun_draw(&SUN);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      const bool held_smoothed = light_hash(light_bounce.objects.denoised.texture.Get()) != untouched;
+      part5_held = false;
+      std::printf("  a held frame after it: smoothed %d, held_frame %d\n", held_smoothed ? 1 : 0, light_bounce.objects.held_frame == light_bounce.frame ? 1 : 0);
+      CHECK("P5H", light_bounce.objects.held_frame == light_bounce.frame && held_smoothed == !(nrd && rays));
     }
   }
   twattila::dlaa_bridge::bridge.nrd_bounce = false;
