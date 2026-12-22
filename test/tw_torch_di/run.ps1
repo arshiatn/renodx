@@ -81,7 +81,9 @@ foreach ($mutant in $shaderMutants) {
 # The light mask's mutants (twins): rt_local_lights.hlsli with one line edited, pointlight00 on that copy; the code before (the
 # place alone) is an edit of the shader's own line.
 $include = [IO.File]::ReadAllText((Join-Path $twattila 'rt_local_lights.hlsli'))
-$include = $include.Replace('#include "./rt_light_match.h"', '#include "' + ($twattila -replace '\\', '/') + '/rt_light_match.h"')
+foreach ($shared in @('rt_light_match.h', 'rt_light_table.h')) {
+  $include = $include.Replace("#include `"./$shared`"", '#include "' + ($twattila -replace '\\', '/') + "/$shared`"")
+}
 $light = [IO.File]::ReadAllText((Join-Path $twattila 'shaders\pointlight00_0x6426B042.ps_4_0.hlsl'))
 $light = $light.Replace('#include "../render_scale.hlsli"', '#include "' + ($twattila -replace '\\', '/') + '/render_scale.hlsli"')
 $lightMutants = @(

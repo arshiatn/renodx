@@ -117,10 +117,10 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
     const uint first_light = t_rt_light_table.Load(0u);
     [loop]
     for (uint entry = 0u; entry < (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT); ++entry) {
-      const float4 listed = asfloat(t_rt_light_table.Load4(first_light + (t_rt_light_table.Load(first_entry + (entry * 4u)) * 16u)));
-      const float3 offset = listed.xyz - light.xyz;
+      const float4 torch = asfloat(t_rt_light_table.Load4(first_light + (t_rt_light_table.Load(first_entry + (entry * 4u)) * 16u)));
+      const float3 offset = torch.xyz - light.xyz;
       if (dot(offset, offset) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE
-          && abs(listed.w - light.w) <= RT_LIGHT_MATCH_REACH * max(listed.w, light.w)) {
+          && abs(torch.w - light.w) <= max(torch.w, light.w) * RT_LIGHT_MATCH_REACH) {
         visibility = 0.f;
         return true;
       }

@@ -210,7 +210,7 @@ constexpr std::array FAULTS = std::to_array<Fault>({
     {"marker_not_looked_at", " && t_rt_light_mask.Load(int3(0, tile_row, 0)) == RT_LIGHT_LIST_MARKER) {", ") {"},
     {"asked_not_looked_at", "(rt_light_count.w & RT_LIGHT_WORDS_ALL) != 0u && tile_row", "tile_row"},
     {"equal_left_in", "const uint words = rt_light_count.w & (RT_LIGHT_WORDS_RATIO | RT_LIGHT_WORDS_DI);", "const uint words = rt_light_count.w;"},
-    {"place_alone", "          && abs(listed.w - light.w) <= RT_LIGHT_MATCH_REACH * max(listed.w, light.w)) {\n        visibility", ") {\n        visibility"},
+    {"place_alone", "          && abs(torch.w - light.w) <= max(torch.w, light.w) * RT_LIGHT_MATCH_REACH) {\n        visibility", ") {\n        visibility"},
     {"always_found", "    return false;\n  }\n  const uint words", "    visibility = 0.f;\n    return true;\n  }\n  const uint words"},
     {"never_found", "        visibility = 0.f;\n        return true;", "        return true;"},
     {"first_entry_only", "entry < (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT); ++entry", "entry < min(bucket >> RT_LIGHT_TABLE_COUNT_SHIFT, 1u); ++entry"},
