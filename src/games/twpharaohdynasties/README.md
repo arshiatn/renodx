@@ -6,8 +6,8 @@
   (10 and 52: MSAA, no shadows, every effects and shadow quality), not only on the ones the usual settings draw. The rest
   of each shader is the game's own (`vfx_brightness.hpp`; at 1 nothing is changed).
 - Fixed: **Fog Strength** above 1 keeps the fog's own colour: thick fog no longer grows brighter than the fog itself.
-- Fixed: **Fog Shadows (Experimental)** works at every in-game shadow quality, also with shadows off. The low-spec fog keeps
-  the game's own; the log says so once.
+- Fixed: **Fog Shadows (Experimental)** works with every shadow build of the battle's fog (before: the highest shadow quality's
+  alone), wherever the rays run. The low-spec fog keeps the game's own; the log says so once.
 - Fixed: **the in-game FXAA keeps HDR** (it clipped the picture at SDR white).
 - Fixed: **the detail sliders** no longer drift: a few of the game's values were scaled by two sliders at once.
 - Fixed: **Ray Reconstruction's surface guides** in the form NVIDIA's guide asks for (the sky's too).
