@@ -7,8 +7,9 @@
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Out: the test program's folder (default: testbin\tw_nrd_front).
-# -NoMutants: the shader as it is only. -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
+# -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended.
+# -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
@@ -121,7 +122,8 @@ try {
       Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     }
     $missed = 0
-    foreach ($mutant in $mutants) {
+    for ($i = $From; $i -lt $mutants.Count; ++$i) {
+      $mutant = $mutants[$i]
       $row = $mutant[0]
       $shader = if ($mutant.Count -gt 3) { $mutant[3] } else { 'rt_nrd_front.hlsl' }
       $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$shader")).Replace("`r`n", "`n")
@@ -139,7 +141,7 @@ try {
         $said
       }
     }
-    "$($mutants.Count) mutants, $missed not caught by their row"
+    "$($mutants.Count - $From) mutants, $missed not caught by their row"
     if ($missed -ne 0) { throw 'NRD front: a mutant passed' }
   }
 } finally {
