@@ -85,9 +85,14 @@ inline std::atomic<SoldierMovesReader> soldier_moves_reader = nullptr;
 enum class RestartSwitch : uint8_t {
   SPRITE_SHADOW_BUILD,
   PARALLEL_NODE_CLEARS,
+  SOLDIER_PACK,
   LIST_WARM,
+  EARLY_SOLDIER_SORT,
   SOUND_GUARD,
   GAME_CODE_AVX2,
+  SOLDIERS_AHEAD,
+  PART_COPY,
+  POSE_MULTIPLY,
   LOS_LANES,
   FATIGUE_MEMO,
   SOLDIER_POOL,
@@ -96,11 +101,16 @@ enum class RestartSwitch : uint8_t {
   CONTACT_PREFETCH,
   CACHED_PARTICLE_COUNT,
   UNIT_COPY,
+  FORMATION_SORT,
+  STEP_PIECES_FIRST,
   GAME_CODE_AVX512,
   PERFFIX_BLOCKS,
   DETAIL_POOL,
   OBJECT_LIST_SORT,
   SQRT_IN_PLACE,
+  HAS_ITEMS,
+  FLAG_AHEAD,
+  SOLDIER_RUNS,
   COUNT
 };
 
@@ -170,9 +180,14 @@ inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE
 inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
 inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW_BUILD);
 inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
+inline constexpr auto PACK_ROWS_KEY = Narrow(plugin::INI_PACK_ROWS);
 inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
+inline constexpr auto EARLY_SOLDIER_SORT_KEY = Narrow(plugin::INI_EARLY_SOLDIER_SORT);
 inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
 inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
+inline constexpr auto SOLDIERS_AHEAD_KEY = Narrow(plugin::INI_SOLDIERS_AHEAD);
+inline constexpr auto PART_COPY_KEY = Narrow(plugin::INI_PART_COPY);
+inline constexpr auto POSE_MULTIPLY_KEY = Narrow(plugin::INI_POSE_MULTIPLY);
 inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
 inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
 inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
@@ -181,11 +196,16 @@ inline constexpr auto VEGETATION_POOL_KEY = Narrow(plugin::INI_VEGETATION_POOL);
 inline constexpr auto CONTACT_PREFETCH_KEY = Narrow(plugin::INI_CONTACT_PREFETCH);
 inline constexpr auto CACHED_PARTICLE_COUNT_KEY = Narrow(plugin::INI_CACHED_PARTICLE_COUNT);
 inline constexpr auto UNIT_COPY_KEY = Narrow(plugin::INI_UNIT_COPY);
+inline constexpr auto FORMATION_SORT_KEY = Narrow(plugin::INI_FORMATION_SORT);
+inline constexpr auto STEP_PIECES_FIRST_KEY = Narrow(plugin::INI_STEP_PIECES_FIRST);
 inline constexpr auto GAME_CODE_AVX512_KEY = Narrow(plugin::INI_GAME_CODE_AVX512);
 inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
 inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
 inline constexpr auto OBJECT_LIST_SORT_KEY = Narrow(plugin::INI_OBJECT_LIST_SORT);
 inline constexpr auto SQRT_IN_PLACE_KEY = Narrow(plugin::INI_SQRT_IN_PLACE);
+inline constexpr auto SOLDIER_RUNS_KEY = Narrow(plugin::INI_SOLDIER_RUNS);
+inline constexpr auto HAS_ITEMS_KEY = Narrow(plugin::INI_HAS_ITEMS);
+inline constexpr auto FLAG_AHEAD_KEY = Narrow(plugin::INI_FLAG_AHEAD);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -246,14 +266,26 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = SPRITE_SHADOW_BUILD_KEY.data(), .row = plugin::ROW_SPRITE_SHADOWS, .absent = 0, .on_only_at_one = true},
     {.restart_switch = RestartSwitch::PARALLEL_NODE_CLEARS,
      .name = PARALLEL_NODE_CLEARS_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::PARALLEL_NODE_CLEARS_DEFAULT},
+    // The soldier pack lives behind the bone flush row's hook. 2 is its check mode: on, for one start.
+    {.restart_switch = RestartSwitch::SOLDIER_PACK,
+     .name = PACK_ROWS_KEY.data(), .row = plugin::ROW_BONE_FLUSH, .absent = plugin::PACK_ROWS_DEFAULT},
     {.restart_switch = RestartSwitch::LIST_WARM,
      .name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
+    // The early soldier sort needs the node clears row in. 2 is its check mode: on, for one start.
+    {.restart_switch = RestartSwitch::EARLY_SOLDIER_SORT,
+     .name = EARLY_SOLDIER_SORT_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::EARLY_SOLDIER_SORT_DEFAULT},
     // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
     {.restart_switch = RestartSwitch::SOUND_GUARD,
      .name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},
     // The game code row's own pieces: their keys are read only while that row is offered.
     {.restart_switch = RestartSwitch::GAME_CODE_AVX2,
      .name = GAME_CODE_AVX2_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX2_DEFAULT},
+    {.restart_switch = RestartSwitch::SOLDIERS_AHEAD,
+     .name = SOLDIERS_AHEAD_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIERS_AHEAD_DEFAULT},
+    {.restart_switch = RestartSwitch::PART_COPY,
+     .name = PART_COPY_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PART_COPY_DEFAULT},
+    {.restart_switch = RestartSwitch::POSE_MULTIPLY,
+     .name = POSE_MULTIPLY_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::POSE_MULTIPLY_DEFAULT},
     {.restart_switch = RestartSwitch::LOS_LANES,
      .name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
     {.restart_switch = RestartSwitch::FATIGUE_MEMO,
@@ -273,6 +305,14 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .absent = plugin::CACHED_PARTICLE_COUNT_DEFAULT},
     {.restart_switch = RestartSwitch::UNIT_COPY,
      .name = UNIT_COPY_KEY.data(), .row = plugin::ROW_UNIT_COPY, .absent = plugin::UNIT_COPY_DEFAULT},
+    {.restart_switch = RestartSwitch::FORMATION_SORT,
+     .name = FORMATION_SORT_KEY.data(),
+     .row = plugin::ROW_FORMATION_SORT,
+     .absent = plugin::FORMATION_SORT_DEFAULT},
+    {.restart_switch = RestartSwitch::STEP_PIECES_FIRST,
+     .name = STEP_PIECES_FIRST_KEY.data(),
+     .row = plugin::ROW_STEP_PIECES_FIRST,
+     .absent = plugin::STEP_PIECES_FIRST_DEFAULT},
     {.restart_switch = RestartSwitch::GAME_CODE_AVX512,
      .name = GAME_CODE_AVX512_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX512_DEFAULT},
     {.restart_switch = RestartSwitch::PERFFIX_BLOCKS,
@@ -289,6 +329,18 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = SQRT_IN_PLACE_KEY.data(),
      .row = plugin::ROW_GAME_CODE,
      .absent = plugin::SQRT_IN_PLACE_DEFAULT},
+    {.restart_switch = RestartSwitch::HAS_ITEMS,
+     .name = HAS_ITEMS_KEY.data(),
+     .row = plugin::ROW_GAME_CODE,
+     .absent = plugin::HAS_ITEMS_DEFAULT},
+    {.restart_switch = RestartSwitch::FLAG_AHEAD,
+     .name = FLAG_AHEAD_KEY.data(),
+     .row = plugin::ROW_GAME_CODE,
+     .absent = plugin::FLAG_AHEAD_DEFAULT},
+    {.restart_switch = RestartSwitch::SOLDIER_RUNS,
+     .name = SOLDIER_RUNS_KEY.data(),
+     .row = plugin::ROW_SOLDIER_RUNS,
+     .absent = plugin::SOLDIER_RUNS_DEFAULT},
 };
 static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
   for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {
@@ -1069,14 +1121,15 @@ inline void MirrorAnimationPages(int pages) {
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
-// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, Collision Prefetch, Cached Particle Count, Faster Unit
-// Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
+// Shadow Builds, Parallel Node Clears, Soldier Pack on Several Cores, List Warm, Soldier Runs, Sound Guard, Collision
+// Prefetch, Cached Particle Count, Faster Unit Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
 // Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool, Faster Vegetation Pool, Faster
-// Detail Pool, Faster Scenery List Sort and Faster Square Roots) for the next start into its ReShade.ini
-// [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is
-// not offered leaves its key alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays
-// unmirrored and is written back as 0 / 1), then written only when it differs, with one log line per write. Pending:
-// the row against the key this start read. The plugin reads these keys on every route, so no DX11 exception.
+// Detail Pool, Faster Scenery List Sort, Faster Square Roots, Fewer Draw List Writes and Faster Billboard Count) for the
+// next start into its ReShade.ini [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin
+// offers the row (a row that is not offered leaves its key alone, as Faster Game CPU Code's). Read once (text that is no
+// plain decimal number stays unmirrored and is written back as 0 / 1), then written only when it differs, with one log
+// line per write. Pending: the row against the key this start read. The plugin reads these keys on every route, so no
+// DX11 exception.
 inline void MirrorSwitch(RestartSwitch restart_switch, bool on) {
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);

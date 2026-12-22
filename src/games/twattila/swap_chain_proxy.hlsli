@@ -7,6 +7,16 @@
 Texture2D t0 : register(t0);
 SamplerState s0 : register(s0);
 
+// The SDR output's signal. TW_SDR_LINEAR_OUTPUT (a game's shared.h) not 0: the chain is scRGB, and Windows takes its
+// linear light to the SDR signal with the sRGB curve (DXGI_COLOR_SPACE_TYPE), so that curve's inverse here keeps the
+// signal as it is on a 10-bit chain.
+float4 SdrOutput(float3 signal) {
+#ifdef TW_SDR_LINEAR_OUTPUT
+  if (TW_SDR_LINEAR_OUTPUT != 0.f) return float4(renodx::color::srgb::Decode(signal), 1.f);
+#endif
+  return float4(signal, 1.f);
+}
+
 float4 main(float4 vpos: SV_POSITION, float2 uv: TEXCOORD0)
     : SV_TARGET {
   float3 x = t0.Sample(s0, uv).xyz;
@@ -15,14 +25,14 @@ float4 main(float4 vpos: SV_POSITION, float2 uv: TEXCOORD0)
   // display does, in every Rendering Mode (ATN 2026-11-16; Rendering Mode SDR since 2026-11-01). An SDR display decodes a
   // 2.2 frame itself, so Gamma Correction on sends the frame as it is, in every Rendering Mode; off decodes 2.0 and
   // encodes 2.2 below (fa8_ B1: Rendering Mode SDR used to swap the two, ATN 2026-11-26 'fix A').
-  if (SI.swap_chain_encoding == 2.f && TW_FRAME_GAMMA == 2.2f) return float4(saturate(x), 1.f);
+  if (SI.swap_chain_encoding == 2.f && TW_FRAME_GAMMA == 2.2f) return SdrOutput(saturate(x));
 
   // intermediate encode inv
   //  x = max(0, x); // Do not clamp here: PsychoV uses signed BT.709 to represent BT.2020.
   x = DecodeFrame(x);
 
   // SDR output: gamma 2.2, white = the display's.
-  if (SI.swap_chain_encoding == 2.f) return float4(renodx::color::gamma::EncodeSafe(saturate(x)), 1.f);
+  if (SI.swap_chain_encoding == 2.f) return SdrOutput(renodx::color::gamma::EncodeSafe(saturate(x)));
 
   // get rid of "negative" nits of UI:
   // Clamp in the TARGET gamut, not in signed BT.709 representation.

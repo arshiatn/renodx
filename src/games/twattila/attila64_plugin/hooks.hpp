@@ -22,21 +22,28 @@
 #include <limits>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <type_traits>
 #include <utility>
 
 #include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "early_sort.hpp"
+#include "effect_times.hpp"
+#include "formation_sort.hpp"
 #include "game_code.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
 #include "model_lods.hpp"
 #include "node_clears.hpp"
+#include "pack_rows.hpp"
+#include "particle_ahead.hpp"
 #include "plugin_block.h"
 #include "sites.h"
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
+#include "soldier_runs.hpp"
 #include "trampoline.hpp"
 
 // The plugin's hooks on game code: the shared block, the callback guard and the hook bodies. The game calls them with
@@ -86,8 +93,9 @@ struct NearCodeWatch {
 static NearCodeWatch near_code_watch;
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
-// which cannot pass a frame of ours. The pack, step, model LOD, grass, campaign tree, tick and list warm hooks leave no
-// frame of ours while their originals run (a tail call); the pass hook does on measured calls only, the step hook only
+// which cannot pass a frame of ours. The step, model LOD, grass, campaign tree, tick and list warm hooks leave no
+// frame of ours while their originals run (a tail call); the pack hook does on the calls the soldier pack takes
+// (pack_rows.hpp Run: the upload runs under it; gate 3416d50), the pass hook on measured calls only, the step hook only
 // while the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over
 // row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
 // update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls
@@ -108,15 +116,22 @@ static NearCodeWatch near_code_watch;
 // tail call but on the test key UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls
 // only its memcpy import (read: 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are
 // inline code of ours (movups, prefetcht0) and, for a record size the game's types do not have, the C library's
-// memcpy. The particle sum row's two epoch hooks leave no frame either; its sum hook keeps one around the game's sum on
-// a miss and on a checked hit, and no frame above its site catches (gate 32fba50). The light identity row's frame
+// memcpy. The particle sum row's update hook leaves no frame either; its pass hook keeps one around the game's pass while
+// a count is out on its thread (gate 3108cd0), its sum hook around the game's sum on a miss and on a checked hit, and no
+// frame above either site catches (gate 32fba50). The light identity row's frame
 // clear and plain submit hooks leave no frame; its animated and definition submit hooks keep one around the game's
 // call while the add-on wants the row, and no frame above any of the four sites catches (gates 3321940, 3321ac0,
 // 3320190 and 3321de0). The soldier identity row's submit hook keeps a frame around the game's submit while the row
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
-// a5a9b0); its instance hook leaves none (gate 34185f0).
-using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
-                                         uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
+// a5a9b0); its instance hook leaves none (gate 34185f0). The effect walk hook leaves none but with the test key
+// EffectsTimes, whose clock stands around the game's walk (gate 32fbf60). The soldier runs row's two loop hooks keep one around their copy of
+// the game's loop while the row plays a chunk, and no frame above either site catches (gates 354ba30 and 354b670).
+// The early soldier sort's two entries (early_sort.hpp SceneUpdateEntry, NodeFreeEntry; sites and a step of their own)
+// pass on by a tail call; before it they call the game's task start and task wait under a frame of ours, and no frame
+// above either site catches (gates 30b5e20 and 33f9840).
+// The formation sort's hook keeps one around the game's position and bearing functions, and in its check mode around the
+// game's sort; none of them throws, and no frame above its site catches (gate 7453c0).
+using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
 // A game task's execute: the task in, a task out (null).
@@ -142,7 +157,6 @@ using CampaignTreeFn = void*(ATTILA64_GAME_CALL*)(const uint8_t* node, const uin
                                                   float second_float) noexcept;
 using EffectWalkFn = void(ATTILA64_GAME_CALL*)(uint8_t* node, float first_float, float second_float) noexcept;
 // The game's compare of two counted strings (lengths, then bytes): it only reads, and the order does not matter.
-using EffectKeyEqualFn = bool(ATTILA64_GAME_CALL*)(const void* key, const void* other) noexcept;
 // The view pass (the render's context, viewport and cube face; `face` a whole register so that it reaches the game as it
 // came), an effects node's update and its visible particle sum.
 using ViewPassFn = void(ATTILA64_GAME_CALL*)(void* render, void* context, const void* viewport, uintptr_t face) noexcept;
@@ -169,6 +183,16 @@ using SoldierSubmitFn = void(ATTILA64_GAME_CALL*)(const uint8_t* display, const 
 using SkinnedAddFn = void(ATTILA64_GAME_CALL*)(const void* mesh, const void* handle, void* bones, void* bone_rows,
                                                const float* rows, const void* clip, const void* params,
                                                uintptr_t flag) noexcept;
+// The two loops over a chunk of soldier parts, colour and depth: the scene node, its tracker, the part list, the view
+// (colour alone) and the range. And the submit function they and others draw through: `start` is the ring offset it
+// raises by what it drew.
+using SoldierColourFn = void(ATTILA64_GAME_CALL*)(void* node, void* tracker, void* list, void* view, uint32_t begin,
+                                                  uint32_t end) noexcept;
+using SoldierDepthFn = void(ATTILA64_GAME_CALL*)(void* node, void* tracker, void* list, uint32_t begin,
+                                                 uint32_t end) noexcept;
+using MeshSubmitFn = void(ATTILA64_GAME_CALL*)(void* mesh, void* context, void* view, void* technique, uint8_t* dirty,
+                                               uint32_t count, void* buffer, uint32_t* start, uint32_t flags,
+                                               void* state, uint32_t skip_draw) noexcept;
 // The tick function returns the tick's result, a dword.
 using TickFn = uint32_t(ATTILA64_GAME_CALL*)(uint8_t* battle, void* tick_record) noexcept;
 using ModelUpdateFn = hand_over::ModelUpdateFn;
@@ -430,19 +454,19 @@ inline constexpr std::array<const char*, 3> EFFECTS_MODE_WORDS = {"Off", "Automa
 // The Automatic rule, the 32-bit add-on's (src/games/twattila/effect_update.hpp, its UnitRule and Automatic L1 note):
 // each walk sums the node's effect instances with the game's own slot test; the node runs parallel from AUTO_ON
 // instances on and serial again below AUTO_OFF, never below AUTO_FLOOR; a table with more slots than TABLE_SLOT_LIMIT
-// is not summed. The four numbers are that file's, measured on the 32-bit game's own parallel walk: no 64-bit number
-// exists yet. Deviations from it, ours: the state is per node (that file has one walk state: its walk has one node),
+// (particle_ahead.hpp) is not summed. The four numbers are that file's, measured on the 32-bit game's own parallel
+// walk: no 64-bit number exists yet. Deviations from it, ours: the state is per node (that file has one walk state: its walk has one node),
 // in EFFECT_NODE_LIMIT entries (one walk per node and frame and one place that builds effect nodes, so a battle has
 // few); a node beyond them leaves the flag as it is. An entry no walk used for EFFECT_NODE_STALE_WALKS walks is taken
 // again (ours: a node dies with its battle, and without it the fifth node of a session would end Automatic for good).
 // The walks counted are Automatic's own, so a stretch in Off or On ages no entry. A dead node's pointer is only
 // compared, never read; a new node at a dead one's address finds its entry and starts with its state (the threshold
 // it meets first is then AUTO_OFF, once).
-inline constexpr uint32_t TABLE_SLOT_LIMIT = 4096;
+using particle_ahead::TABLE_SLOT_LIMIT;
 inline constexpr uint32_t AUTO_FLOOR = 256;
 inline constexpr uint32_t AUTO_ON = 20000;
 inline constexpr uint32_t AUTO_OFF = 16000;
-inline constexpr size_t EFFECT_NODE_LIMIT = 4;
+inline constexpr size_t EFFECT_NODE_LIMIT = particle_ahead::NODE_LIMIT;
 inline constexpr uint64_t EFFECT_NODE_STALE_WALKS = 1024;
 struct EffectNode {
   const uint8_t* node = nullptr;  // null: free
@@ -456,6 +480,9 @@ struct EffectWalk {
   bool change_logged = false;      // the first state change's line carries the table's capacity and the sum's time
   bool node_limit_logged = false;
   bool slot_limit_logged = false;
+  // The rule's two numbers: written at init (ApplyEffectsLimitKey), before effects_offered.
+  uint32_t auto_on = AUTO_ON;
+  uint32_t auto_off = AUTO_OFF;
   uint64_t walks = 0;  // in Automatic
   std::array<EffectNode, EFFECT_NODE_LIMIT> nodes = {};
 };
@@ -485,19 +512,25 @@ static std::atomic_bool effects_offered = false;
 //   then lock the frames' thread out). A sum on another thread, in the game's debug mode (PARTICLE_DEBUG_FLAG, the
 //   sum's own first test: it then answers from another object) or after a sentinel mismatch is the game's alone and
 //   keeps nothing. The thread is taken once: a frame's pass on another thread afterwards writes one line.
-// - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum; a difference ends the cache for the
-//   session with one line. It is a sample: a stale hit that repeats is found within SENTINEL_HITS hits, a single one
-//   with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it. In
-//   check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes into
-//   saved_qpc (normal mode reads no clock).
+// - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum (a prime, so that it goes round every
+//   place of a frame's fixed order of nodes and questions); a difference ends the cache for the session with one line.
+//   It is a sample: one node's number that is wrong in every frame is found within SENTINEL_HITS frames, a single wrong
+//   hit with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it.
+//   In check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes
+//   into saved_qpc (normal mode reads no clock).
 // - The line: the counters go to the log from the pass hook at a frame count: in check mode every CHECK_LINE_FRAMES
 //   frames, else at FIRST_LINE_FRAMES frames and at each doubling after it [ours: the game has no battle-end call to
 //   hook and a bench ends its run by ending the process, so the line cannot wait for an end; a killed check run's last
 //   line lacks fewer than CHECK_LINE_FRAMES frames, and a long session writes about twenty lines]. Log only: nothing
 //   reads the counters for a UI.
+// - The first sum of a frame, ahead: the frame's own pass hands the nodes of the last one to a thread of the plugin's
+//   (particle_ahead.hpp), and a sum it has finished in this generation goes into the table and answers as a hit, so the
+//   sentinel and check mode compare it too. That thread's fences are the end of the frame's own pass, every node update
+//   and every walk (another pass only starts a generation; the walk's second way in is behind one only while the
+//   parallel effects row is in). Its share in the line is ahead / (ahead + late + cancelled): sums, not frames.
 inline constexpr uintptr_t FRAME_PASS_RETURN = 0x31055de;    // behind the frame's own call of the view pass (0x31055d9)
 inline constexpr uintptr_t PARTICLE_DEBUG_FLAG = 0x526318a;  // a byte: the sum tests it first (0x32fba64)
-inline constexpr uint64_t SENTINEL_HITS = 256;
+inline constexpr uint64_t SENTINEL_HITS = 257;
 inline constexpr uint64_t CHECK_LINE_FRAMES = 256;
 inline constexpr uint64_t FIRST_LINE_FRAMES = 1024;
 struct DrawnSum {
@@ -511,6 +544,7 @@ struct ParticleSum {
   bool ended = false;  // a sentinel mismatch: the game's sum alone from then on
   bool node_limit_logged = false;
   uint64_t frames = 0;  // the frame's own passes on the sum's thread
+  uint64_t frame_generation = 0;  // the last of them
   uint64_t hits = 0;
   uint64_t misses = 0;
   uint64_t mismatches = 0;
@@ -531,7 +565,8 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // The hooks call only noexcept functions, so nothing can leave them by an exception; they are not marked noexcept
 // themselves because clang cannot compile a guaranteed tail call out of a noexcept body (its terminate scope).
 
-// ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack with its own frame (a tail call). A rest pack leaves
+// ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack with its own frame (a tail call), or the soldier pack's
+// (pack_rows.hpp) while that row runs, by a tail call too: it reads the game's return address. A rest pack leaves
 // its sticky notice first (the 32-bit Big Battle Fix tells the two packs apart the same way, by the return address:
 // graphics_hooks.hpp OnPackAnimations).
 static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, void* list, uint32_t first,
@@ -546,6 +581,9 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
     if (scope.callbacks != nullptr) {
       scope.callbacks->before_pack();
     }
+  }
+  if (pack_rows::state.main_tid.load(std::memory_order_acquire) != 0) {
+    [[clang::musttail]] return pack_rows::Run(self, context, flag, list, first, cursor, count, written);
   }
   [[clang::musttail]] return reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY])(self, context, flag, list, first,
                                                                                    cursor, count, written);
@@ -588,6 +626,9 @@ static ATTILA64_GAME_CALL void ViewDrawEntry(void* node, void* context, void* vi
   if (static_cast<uint32_t>(soldier_id::state.frame.load(std::memory_order_relaxed))
       != soldier_id::state.handed.load(std::memory_order_relaxed)) {
     HandOverSoldiers(view);
+  }
+  if (pack_rows::views.on && *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) != 0) {
+    pack_rows::NoteView(view, reinterpret_cast<ViewKindFn>((*static_cast<void* const* const*>(view))[VIEW_KIND_SLOT])(view));
   }
   if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_PASS_DRAW)) == 0
       || *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) == 0) {
@@ -826,20 +867,26 @@ static void* CopyTaskRecords(void* task, SiteLabel label, uint8_t* ring, const u
 // prefetched on this thread, so that the drawing thread's draw loop over the same range, right after the write, gets
 // them from this core's L2 by a transfer inside the core complex (or from its L3 after an eviction) instead of memory
 // [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
-// what the game's task reads next. Then, while the unit copy is live (ROW_UNIT_COPY), the range is copied here and the
-// game's execute does not run; else the game's task with its own frame (a tail call).
+// what the game's task reads next. While the soldier runs row is live (ROW_SOLDIER_RUNS), the range's parts that can
+// start a new draw are marked instead (soldier_runs.hpp MarkRuns; it also reads the part before the range and the
+// meshes): the drawing thread then reads the marked parts alone, and the marks and the copy load every line the
+// prefetch would, for a chunk that is left to the game's loop too. While the unit copy is live (ROW_UNIT_COPY), the
+// range is copied here and the game's execute does not run; else the game's task with its own frame (a tail call).
 static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   LogFirstCall(LABEL_LIST_WARM_ENTRY);
   const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
   const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
   const bool copies = unit_copy.live.load(std::memory_order_relaxed);
+  const bool runs = soldier_runs::state.live.load(std::memory_order_acquire);
   // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps these loops bounded where the
   // game's `!=` would not, and a reversed range runs the game's own code.
-  if (first < end && (list_warm_prefetches || copies)) {
+  if (first < end && (list_warm_prefetches || copies || runs)) {
     void* body = battle_step::At<void*>(task, TASK_BODY);
     void* list = battle_step::At<void*>(body, BODY_LIST);
     const uint8_t* const* const instances = battle_step::At<const uint8_t* const*>(list, LIST_ITEMS);
-    if (list_warm_prefetches) {
+    if (runs) {
+      soldier_runs::MarkRuns(list, instances, first, end, battle_step::At<uint32_t>(body, BODY_FIRST_RING_INDEX));
+    } else if (list_warm_prefetches) {
       for (uint32_t index = first; index < end; ++index) {
         // 5 lines at 8-byte alignment, 6 at worst.
         PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]), SOLDIER_INSTANCE_BYTES);
@@ -854,6 +901,51 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
     }
   }
   [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_LIST_WARM_ENTRY])(task);
+}
+
+// ROW_SOLDIER_RUNS: the drawing thread's loops over a chunk of soldier parts. A chunk the row plays goes to our copy of
+// the game's loop (soldier_runs.hpp PlaceCopies) as the list of its heads alone, or, while it is checked, as it is; any
+// other to the game's loop. The copies' draws come to CountedSubmit; nobody else's do.
+static ATTILA64_GAME_CALL void SoldierColourLoopEntry(void* node, void* tracker, void* list, void* view, uint32_t begin,
+                                                      uint32_t end) {
+  LogFirstCall(LABEL_SOLDIER_COLOUR_LOOP);
+  const auto original = reinterpret_cast<SoldierColourFn>(originals[LABEL_SOLDIER_COLOUR_LOOP]);
+  if (soldier_runs::Begin(tracker, list, begin, end, *loader)) {
+    const auto copy = reinterpret_cast<SoldierColourFn>(soldier_runs::state.copies[soldier_runs::LOOP_COLOUR]);
+    if (soldier_runs::state.check != nullptr) {
+      copy(node, tracker, list, view, begin, end);
+    } else {
+      copy(node, tracker, &soldier_runs::state.short_list, view, 0, soldier_runs::state.head_count);
+    }
+    soldier_runs::End(*loader);
+    return;
+  }
+  [[clang::musttail]] return original(node, tracker, list, view, begin, end);
+}
+static ATTILA64_GAME_CALL void SoldierDepthLoopEntry(void* node, void* tracker, void* list, uint32_t begin, uint32_t end) {
+  LogFirstCall(LABEL_SOLDIER_DEPTH_LOOP);
+  const auto original = reinterpret_cast<SoldierDepthFn>(originals[LABEL_SOLDIER_DEPTH_LOOP]);
+  if (soldier_runs::Begin(tracker, list, begin, end, *loader)) {
+    const auto copy = reinterpret_cast<SoldierDepthFn>(soldier_runs::state.copies[soldier_runs::LOOP_DEPTH]);
+    if (soldier_runs::state.check != nullptr) {
+      copy(node, tracker, list, begin, end);
+    } else {
+      copy(node, tracker, &soldier_runs::state.short_list, 0, soldier_runs::state.head_count);
+    }
+    soldier_runs::End(*loader);
+    return;
+  }
+  [[clang::musttail]] return original(node, tracker, list, begin, end);
+}
+// A call with no parts (the game makes them at a mesh whose first part has a shader set) passes as it is.
+static ATTILA64_GAME_CALL void CountedSubmit(void* mesh, void* context, void* view, void* technique, uint8_t* dirty,
+                                             uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
+                                             uint32_t skip_draw) {
+  if (count != 0) {
+    count = soldier_runs::ExpandRuns(mesh, count);
+  }
+  [[clang::musttail]] return reinterpret_cast<MeshSubmitFn>(soldier_runs::MESH_SUBMIT)(
+      mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
 }
 
 // ROW_UNIT_COPY: the rigid instances' write task (all rigid types share it). While the unit copy is live its range is
@@ -1525,6 +1617,7 @@ static ATTILA64_GAME_CALL void ContactEntry(void* manager) {
 // (the generator's catch gate on it). Restart-only: the row has no switch.
 static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
   LogFirstCall(LABEL_NODE_CLEARS_ENTRY);
+  early_sort::CheckAtReset(node);
   node_clears::State* state = &node_clears::state;
   const auto original = reinterpret_cast<node_clears::GameCallFn>(originals[LABEL_NODE_CLEARS_ENTRY]);
   const DWORD main_tid = state->main_tid.load(std::memory_order_relaxed);
@@ -1631,7 +1724,7 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
       state->claim.store((uint64_t{state->generation} << node_clears::CLAIM_GENERATION_SHIFT)
                              | (uint64_t{chunks} << node_clears::CLAIM_COUNT_SHIFT),
                          std::memory_order_release);
-      state->phase.store(state->generation, std::memory_order_release);
+      state->phase.fetch_add(1, std::memory_order_release);
       WakeByAddressAll(&state->phase);
       node_clears::RunChunks(false);
       // The join: every chunk is claimed by now; the wait is for chunks in flight on the pool's threads.
@@ -1735,12 +1828,31 @@ static void ApplyEffectsModeKey(Block* shared, int key) noexcept {
               ((key >= 0 && key <= 2) ? "" : " until the add-on's Effects on All Cores sets it"));
 }
 
+// The test key EffectsLimit at init: Automatic on from this number, off below 80 % of it, as AUTO_OFF is of AUTO_ON, and
+// never below AUTO_FLOOR.
+// Absent (-1): no change and no line.
+inline constexpr int EFFECTS_LIMIT_MAX = 1000000;
+static void ApplyEffectsLimitKey(int key) noexcept {
+  if (key == -1) return;
+  if (key < static_cast<int>(AUTO_FLOOR) || key > EFFECTS_LIMIT_MAX) {
+    loader->log("renodx_attila64: parallel effects: EffectsLimit=%d is not %u to %d (no change)", key, AUTO_FLOOR,
+                EFFECTS_LIMIT_MAX);
+    return;
+  }
+  effect_walk.auto_on = static_cast<uint32_t>(key);
+  effect_walk.auto_off = std::max(effect_walk.auto_on * 4 / 5, AUTO_FLOOR);
+  loader->log("renodx_attila64: parallel effects: Automatic on from %u, off below %u (test key EffectsLimit)",
+              effect_walk.auto_on, effect_walk.auto_off);
+}
+
 // ROW_PARALLEL_EFFECTS: the walk over a scene node's effect types, once per node and frame on the game's main thread
 // (twice for a node the sky's environment bake draws again: the same sum, so no second store). Sets the game's
 // parallel flag for this walk (EffectWalk's note), then the game's walk with its own frame.
 static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float, float second_float) {
   LogFirstCall(LABEL_EFFECT_WALK_ENTRY);
-  // The particle sum row's generation (ParticleSum's note): a walk entered by its second way in has passed no epoch.
+  // The particle sum row's fence and generation (ParticleSum's note): a walk entered by its second way in has passed no
+  // epoch.
+  particle_ahead::Close();
   particle_generation.fetch_add(1, std::memory_order_relaxed);
   bool on_walk_thread = false;
   if (effects_offered.load(std::memory_order_acquire)) {
@@ -1794,21 +1906,14 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
         if (!walk->change_logged) {
           QueryPerformanceCounter(&sum_start);
         }
-        // The game's own walk of the table (read from its code; elf_sites_test holds each instruction): a slot whose
-        // key is the table's empty or deleted key is skipped before its value is read (a deleted slot may keep a
-        // dead pointer), then a null value; the count is the one the game's per-type update reads.
-        const auto key_equal = reinterpret_cast<EffectKeyEqualFn>(EFFECT_KEY_EQUAL);
-        const auto* slots = *reinterpret_cast<const uint8_t* const*>(node + EFFECT_TABLE_SLOTS);
+        // The count is the one the game's per-type update reads.
         uint32_t instances = 0;
-        for (uint32_t index = 0; index < capacity; ++index) {
-          const uint8_t* slot = slots + (index * EFFECT_SLOT_BYTES);
-          if (key_equal(slot, node + EFFECT_EMPTY_KEY) || key_equal(slot, node + EFFECT_DELETED_KEY)) continue;
-          const auto* type = *reinterpret_cast<const uint8_t* const*>(slot + EFFECT_SLOT_VALUE);
-          if (type != nullptr) {
-            instances += *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
-          }
-        }
-        const bool parallel = (instances >= AUTO_FLOOR && instances >= (state->parallel ? AUTO_OFF : AUTO_ON));
+        particle_ahead::ForEachEffectType(node, [&](const uint8_t* type) {
+          instances += *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
+          return true;
+        });
+        const bool parallel = (instances >= AUTO_FLOOR
+                               && instances >= (state->parallel ? walk->auto_off : walk->auto_on));
         if (parallel != state->parallel) {
           state->parallel = parallel;
           char first_change[64] = "";
@@ -1823,7 +1928,8 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
           }
           loader->log((parallel ? "renodx_attila64: parallel effects: node %td on (%u instances, from %u)%s"
                                 : "renodx_attila64: parallel effects: node %td off (%u, below %u)%s"),
-                      state - walk->nodes.begin(), instances, (parallel ? AUTO_ON : AUTO_OFF), first_change);
+                      state - walk->nodes.begin(), instances,
+                      (parallel ? walk->auto_on : walk->auto_off), first_change);
         }
         target = (parallel ? 1 : 0);
       } else if (capacity > TABLE_SLOT_LIMIT && !walk->slot_limit_logged) {
@@ -1841,6 +1947,15 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
       walk->mode = mode;
     }
   }
+  if (on_walk_thread && effect_times::state.on) {
+    // The test key's frame around the game's walk: no frame above the site catches (gate 32fbf60).
+    effect_times::TimeWalk(node, EFFECTS_MODE_WORDS[EffectsModeOf(block.core_wanted.load(std::memory_order_relaxed))],
+                           *loader, [node, first_float, second_float]() noexcept {
+                             reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
+                                                                                               second_float);
+                           });
+    return;
+  }
   [[clang::musttail]] return reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
                                                                                              second_float);
 }
@@ -1857,11 +1972,12 @@ static void ApplyParticleSumKey(bool wanted, bool check) noexcept {
 }
 
 // ROW_PARTICLE_SUM: the view pass's entry, on any thread: every pass starts a generation (ParticleSum's note). The
-// frame's own pass on the sum's thread also counts a frame and, at its frame counts, writes the row's line. Then the
-// game's pass with its own frame.
+// frame's own pass on the sum's thread also counts a frame and, at its frame counts, writes the row's line, and hands
+// the last frame's effects nodes out (particle_ahead.hpp). Then the game's pass with its own frame; under this one, with
+// the fence behind it, when a job is out: a game exception that leaves the pass ends the game either way (gate 3108cd0).
 static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, const void* viewport, uintptr_t face) {
   LogFirstCall(LABEL_PARTICLE_PASS);
-  particle_generation.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t generation = particle_generation.fetch_add(1, std::memory_order_relaxed) + 1;
   if (particle_sum.on && reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == FRAME_PASS_RETURN) {
     const DWORD thread = GetCurrentThreadId();
     DWORD frame_thread = particle_sum_thread.load(std::memory_order_relaxed);
@@ -1874,19 +1990,56 @@ static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, co
       ++sum->frames;
       if (sum->check ? (sum->frames % CHECK_LINE_FRAMES == 0)
                      : (sum->frames >= FIRST_LINE_FRAMES && std::has_single_bit(sum->frames))) {
-        char saved[48] = "";
+        char more[192] = "";
+        size_t more_length = 0;
+        LARGE_INTEGER frequency = {};
+        QueryPerformanceFrequency(&frequency);
         if (sum->check) {
-          LARGE_INTEGER frequency = {};
-          QueryPerformanceFrequency(&frequency);
-          std::snprintf(saved, sizeof(saved), ", saved %.4f ms/f",
-                        static_cast<double>(sum->saved_qpc) * 1000.0 / static_cast<double>(frequency.QuadPart)
-                            / static_cast<double>(sum->frames));
+          more_length = std::snprintf(more, sizeof(more), ", saved %.4f ms/f",
+                                      static_cast<double>(sum->saved_qpc) * 1000.0
+                                          / static_cast<double>(frequency.QuadPart) / static_cast<double>(sum->frames));
+        }
+        if (const particle_ahead::State& job = particle_ahead::state; job.thread_up) {
+          std::snprintf(more + more_length, sizeof(more) - more_length,
+                        ", ahead %llu, late %llu, cancelled %llu, fence waits %llu (longest %lld us)",
+                        job.answered, job.late, job.cancelled.load(std::memory_order_relaxed),
+                        job.fence_waits.load(std::memory_order_relaxed),
+                        job.fence_longest_qpc.load(std::memory_order_relaxed) * 1000000 / frequency.QuadPart);
         }
         loader->log("renodx_attila64: cached particle count: epochs %llu, frames %llu, hits %llu, misses %llu, "
                     "mismatches %llu, nodes %td%s",
                     particle_generation.load(std::memory_order_relaxed) - 1, sum->frames, sum->hits, sum->misses,
                     sum->mismatches,
-                    std::ranges::count_if(sum->sums, [](const DrawnSum& kept) { return kept.node != nullptr; }), saved);
+                    std::ranges::count_if(sum->sums, [](const DrawnSum& kept) { return kept.node != nullptr; }), more);
+      }
+      const uint64_t last_frame = std::exchange(sum->frame_generation, generation);
+      if (particle_ahead::state.thread_up && !sum->ended
+          && *reinterpret_cast<const uint8_t*>(PARTICLE_DEBUG_FLAG) == 0) {
+        particle_ahead::Close();
+        particle_ahead::State* job = &particle_ahead::state;
+        job->count = 0;
+        const auto* scene = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(render)
+                                                                     + particle_ahead::RENDER_SCENE);
+        const std::span nodes(*reinterpret_cast<const uint8_t* const* const*>(scene + particle_ahead::SCENE_NODES),
+                              *reinterpret_cast<const uint32_t*>(scene + particle_ahead::SCENE_NODE_COUNT));
+        for (const DrawnSum& asked : sum->sums) {
+          if (asked.node == nullptr || asked.generation < last_frame || std::ranges::find(nodes, asked.node) == nodes.end()
+              || *reinterpret_cast<const uintptr_t*>(asked.node) != particle_ahead::EFFECTS_NODE_TABLE
+              || *reinterpret_cast<const uint32_t*>(asked.node + EFFECT_TABLE_CAPACITY) > TABLE_SLOT_LIMIT) {
+            continue;
+          }
+          job->nodes[job->count++].node = asked.node;
+        }
+        if (job->count != 0) {
+          job->generation = generation;
+          job->mxcsr = _mm_getcsr();
+          __asm__ volatile("fnstcw %0" : "=m"(job->x87));
+          job->job.exchange(particle_ahead::READY);
+          WakeByAddressSingle(&job->job);
+          reinterpret_cast<ViewPassFn>(originals[LABEL_PARTICLE_PASS])(render, context, viewport, face);
+          particle_ahead::Close();
+          return;
+        }
       }
     } else if (!particle_thread_logged.load(std::memory_order_relaxed) && !particle_thread_logged.exchange(true)) {
       loader->log("renodx_attila64: cached particle count: a frame's pass ran on thread %lu, the sums' thread is %lu: "
@@ -1898,17 +2051,18 @@ static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, co
                                                                                          face);
 }
 
-// ROW_PARTICLE_SUM: an effects node's update, on any thread: it starts a generation, then the game's update with its
+// ROW_PARTICLE_SUM: an effects node's update, on any thread: the fence, a new generation, then the game's update with its
 // own frame. (Here and not at the walk: in one scene mode the update changes instances without entering the walk.)
 static ATTILA64_GAME_CALL void ParticleEpochEntry(uint8_t* node, float step) {
   LogFirstCall(LABEL_PARTICLE_EPOCH);
+  particle_ahead::Close();
   particle_generation.fetch_add(1, std::memory_order_relaxed);
   [[clang::musttail]] return reinterpret_cast<NodeUpdateFn>(originals[LABEL_PARTICLE_EPOCH])(node, step);
 }
 
-// ROW_PARTICLE_SUM: the effects node's visible particle sum (ParticleSum's note). A hit returns the number the game
-// computed for this node in this generation; everything else is the game's own sum, under this frame except where the
-// row keeps nothing (a tail call there).
+// ROW_PARTICLE_SUM: the effects node's visible particle sum (ParticleSum's note). A hit returns the number the game or
+// particle_ahead.hpp's thread computed for this node in this generation; everything else is the game's own sum, under
+// this frame except where the row keeps nothing (a tail call there).
 static ATTILA64_GAME_CALL uint32_t ParticleSumEntry(const uint8_t* node) {
   const auto original = reinterpret_cast<ParticleSumFn>(originals[LABEL_PARTICLE_SUM]);
   LogFirstCall(LABEL_PARTICLE_SUM);
@@ -1919,6 +2073,37 @@ static ATTILA64_GAME_CALL uint32_t ParticleSumEntry(const uint8_t* node) {
   }
   const uint64_t generation = particle_generation.load(std::memory_order_relaxed);
   auto kept = std::ranges::find(sum->sums, node, &DrawnSum::node);
+  const auto keep = [&](uint32_t value) {
+    if (kept == sum->sums.end()) {
+      // A new node takes the entry kept longest ago (the first of equals). One of this generation means more nodes in
+      // one pass than entries: only hits are lost (a hit still needs its node and generation).
+      kept = std::ranges::min_element(sum->sums, {}, &DrawnSum::generation);
+      if (kept->generation == generation && !sum->node_limit_logged) {
+        sum->node_limit_logged = true;
+        loader->log("renodx_attila64: cached particle count: more than %zu nodes in one pass, the others are summed again",
+                    EFFECT_NODE_LIMIT);
+      }
+    }
+    *kept = {.node = node, .generation = generation, .value = value};
+  };
+  if (particle_ahead::State* job = &particle_ahead::state;
+      job->generation == generation && (kept == sum->sums.end() || kept->generation != generation)) {
+    const auto end = job->nodes.begin() + job->count;
+    if (const auto counted = std::find_if(job->nodes.begin(), end,
+                                          [&](const particle_ahead::Job& entry) { return entry.node == node; });
+        counted != end && !particle_ahead::Cancel()) {
+      const uint32_t seen = job->job.load(std::memory_order_acquire);
+      if (seen == particle_ahead::DONE) {
+        ++job->answered;
+        keep(counted->value);
+      } else {
+        ++job->late;
+        // The number is no longer wanted: the thread leaves at its next type, nobody waits for it here.
+        uint32_t running = particle_ahead::RUNNING;
+        job->job.compare_exchange_strong(running, particle_ahead::STOPPING, std::memory_order_relaxed);
+      }
+    }
+  }
   if (kept != sum->sums.end() && kept->generation == generation) {
     ++sum->hits;
     if (!sum->check && sum->hits % SENTINEL_HITS != 0) return kept->value;
@@ -1945,17 +2130,7 @@ static ATTILA64_GAME_CALL uint32_t ParticleSumEntry(const uint8_t* node) {
   }
   ++sum->misses;
   const uint32_t value = original(node);
-  if (kept == sum->sums.end()) {
-    // A new node takes the entry kept longest ago (the first of equals). One of this generation means more nodes in
-    // one pass than entries: only hits are lost (a hit still needs its node and generation).
-    kept = std::ranges::min_element(sum->sums, {}, &DrawnSum::generation);
-    if (kept->generation == generation && !sum->node_limit_logged) {
-      sum->node_limit_logged = true;
-      loader->log("renodx_attila64: cached particle count: more than %zu nodes in one pass, the others are summed again",
-                  EFFECT_NODE_LIMIT);
-    }
-  }
-  *kept = {.node = node, .generation = generation, .value = value};
+  keep(value);
   return value;
 }
 
@@ -2217,6 +2392,17 @@ static ATTILA64_GAME_CALL void RigidPartHandler(trampoline::MidContext* context)
                                                          + trampoline::RED_ZONE + RIGID_PART_ROWS));
 }
 
+// ROW_FORMATION_SORT: the men of a unit sorted to the places of its formation (formation_sort.hpp Run), or the game's own
+// sort by a tail call. Ours has written every pair when it returns true, and writes no other memory of the game's.
+static ATTILA64_GAME_CALL bool FormationSortEntry(const formation_sort::EmptyCosts* empty_costs, formation_sort::Pair* first,
+                                                  formation_sort::Pair* last, void* calculator, uint32_t passes,
+                                                  float limit) {
+  LogFirstCall(LABEL_FORMATION_SORT_ENTRY);
+  const auto original = reinterpret_cast<formation_sort::SortFn>(originals[LABEL_FORMATION_SORT_ENTRY]);
+  if (formation_sort::Run(original, empty_costs, first, last, calculator, passes, limit, *loader)) return true;
+  [[clang::musttail]] return original(empty_costs, first, last, calculator, passes, limit);
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -2252,6 +2438,9 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(&SkinnedAddEntry);
   hooks[LABEL_RIGID_PART_ADD_1] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_1>);
   hooks[LABEL_RIGID_PART_ADD_2] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_2>);
+  hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
+  hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
+  hooks[LABEL_FORMATION_SORT_ENTRY] = reinterpret_cast<void*>(&FormationSortEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite

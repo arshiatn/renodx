@@ -37,15 +37,7 @@ cbuffer camera_VS_PS : register(b0)
   float4x4 view_projection : packoffset(c9);
 }
 
-cbuffer lighting_VS_PS : register(b1)
-{
-  float4 lighting_registers[4];
-}
-
-float LightingFloat(uint index)
-{
-  return lighting_registers[index / 4u][index % 4u];
-}
+#include "./sss_sun.hlsli"
 
 RWByteAddressBuffer t_rw_arguments : register(u0);
 RWStructuredBuffer<int4> t_rw_parameters : register(u1);
@@ -54,8 +46,7 @@ RWStructuredBuffer<int4> t_rw_parameters : register(u1);
 void main()
 {
   const int wave_size = WAVE_SIZE;
-  const uint sun_index = (uint)g_sss_sun_direction;
-  const float3 sun_direction = float3(LightingFloat(sun_index), LightingFloat(sun_index + 1u), LightingFloat(sun_index + 2u));
+  const float3 sun_direction = SunDirection();
   const float4 light_projection = mul(float4(-sun_direction, 0.f), view_projection);
   // The rendered part's pixels (bend_sss_gpu.hlsli marches them).
   const int2 viewport_size = int2(g_sss_render_size);

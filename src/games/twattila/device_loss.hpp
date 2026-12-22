@@ -64,6 +64,7 @@ constexpr uint32_t STALL_SAMPLES = 3;
 // one before. Only once a device was lost in this process, or where ReShade.ini asks ([Total War] StallDump=1): a long
 // load is a stall too, and a game that only loads gets the one line.
 constexpr uint32_t STALL_DUMPS = 3;
+constexpr uint64_t STALL_DUMP_MS = 5000;  // no further thread is stopped after it: what is there is written
 #if defined(_WIN64)
 constexpr size_t STALL_DUMP_STACK_BYTES = 256 * 1024;
 constexpr size_t STALL_DUMP_BYTES = 32 * 1024 * 1024;
@@ -585,8 +586,10 @@ static void LogStall(uint64_t age_ms, bool dump) {
   };
   using QueryThread = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
   const auto query_thread = reinterpret_cast<QueryThread>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
+  const uint64_t dump_start = GetTickCount64();
   for (const DWORD id : thread_ids) {
-    const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
+    if (id != frame_thread && GetTickCount64() - dump_start > STALL_DUMP_MS) break;
+    const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, FALSE, id);
     if (other == nullptr) continue;
     StoppedThread stopped_thread = {.id = id};
     if (ThreadBasics basics = {}; query_thread != nullptr && query_thread(other, 0, &basics, sizeof(basics), nullptr) >= 0) {
@@ -595,9 +598,14 @@ static void LogStall(uint64_t age_ms, bool dump) {
     stopped_thread.context.ContextFlags = CONTEXT_FULL;
     SIZE_T copied = 0;
     bool known = false;
+    // GetThreadContext returns once the stopped thread was scheduled: on a full processor one of idle priority (the driver
+    // has many) is not for 4 to 5 s. So it stops at the highest priority; its own is back before it runs on.
+    const int priority = GetThreadPriority(other);
+    const bool raised = priority != THREAD_PRIORITY_ERROR_RETURN && SetThreadPriority(other, THREAD_PRIORITY_TIME_CRITICAL) != FALSE;
     if (SuspendThread(other) != static_cast<DWORD>(-1)) {
       // Until the resume: system calls only (the stopped thread may hold the heap's or the loader's lock).
       known = GetThreadContext(other, &stopped_thread.context) != FALSE;
+      if (raised) SetThreadPriority(other, priority);
       if (known && file_end - STACKS_START < STALL_DUMP_BYTES) {
 #if defined(_WIN64)
         stopped_thread.stack_start = stopped_thread.context.Rsp;
@@ -618,6 +626,8 @@ static void LogStall(uint64_t age_ms, bool dump) {
                           std::min<size_t>(end - stopped_thread.stack_start, one_stack.size()), &copied);
       }
       ResumeThread(other);
+    } else if (raised) {
+      SetThreadPriority(other, priority);
     }
     CloseHandle(other);
     if (!known) continue;
@@ -713,8 +723,14 @@ static void LogStall(uint64_t age_ms, bool dump) {
           && SetFilePointer(output, sizeof(MINIDUMP_HEADER), nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER
           && WriteFile(output, directory.data(), sizeof(directory), &written, nullptr) != FALSE && written == sizeof(directory);
   if (saved) {
-    renodx::utils::log::w(std::format("[Total War] Every thread's place when the frames stopped ({} threads, {} KB) is in renodx-stall.dmp beside the game's exe.",
-                                      threads.size(), (file_end + streams.size()) / 1024));
+    std::string left_out;
+    for (const DWORD id : thread_ids) {
+      if (std::ranges::find(threads, id, &StoppedThread::id) == threads.end()) {
+        left_out += std::format("{}{}", (left_out.empty() ? ": " : ", "), id);
+      }
+    }
+    renodx::utils::log::w(std::format("[Total War] Every thread's place when the frames stopped ({} threads, {} KB; {} of {} threads left out{}) is in renodx-stall.dmp beside the game's exe.",
+                                      threads.size(), (file_end + streams.size()) / 1024, thread_ids.size() - threads.size(), thread_ids.size(), left_out));
   } else {
     renodx::utils::log::w("[Total War] The stalled threads' places could not be written to renodx-stall.dmp beside the game's exe.");
   }
@@ -909,6 +925,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
 
 static void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
   resizing = resize;
+  output_encoding::OnDestroySwapchain(swapchain, resize);
   if (resize || !release_flip_chains_before_recreate || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto* chain = reinterpret_cast<IDXGISwapChain*>(swapchain->get_native());
   DXGI_SWAP_CHAIN_DESC chain_desc = {};
@@ -962,6 +979,7 @@ static HRESULT STDMETHODCALLTYPE CreateSwapChainOrGameChain(IDXGIFactory* factor
 
 static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   resizing = false;
+  output_encoding::OnInitSwapchain(swapchain);
   if (!release_flip_chains_before_recreate || create_swapchain_slot.installed_address != nullptr
       || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) {
     return;
@@ -983,7 +1001,7 @@ static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
 
 // Registered before the swapchain mod: the old chain goes with its context's bindings and a Flush (D3D11 destroys late),
 // and a new chain's output is decided.
-static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain_desc& desc, void* hwnd) {
+static bool BeforeSwapchainMod(reshade::api::device_api device_api, reshade::api::swapchain_desc& desc, void* hwnd) {
   auto* window = static_cast<HWND>(hwnd);
   game_window.store(window, std::memory_order_relaxed);
   {
@@ -1015,7 +1033,10 @@ static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain
     if (desc.present_mode == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || desc.present_mode == DXGI_SWAP_EFFECT_FLIP_DISCARD) {
       native_flip_window = window;
     }
-    output_encoding::Decide(window);
+    // A followed output is the game's D3D11 chain's: another API's chain in the process has no say in it.
+    if (!output_encoding::config.follow_display || device_api == reshade::api::device_api::d3d11) {
+      output_encoding::Decide(window);
+    }
   }
   // A blt request for a window the game itself gave a flip chain: the game's fallback after 0x80070005. A game that
   // always asks for blt (Attila) has no such request to tell apart, and keeps its upgrade.
@@ -1062,10 +1083,12 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
 // A frame is a Present that came back without a lost device: ReShade raises finish_present for no other (not after
 // DXGI_ERROR_DEVICE_REMOVED / _RESET, nor WAS_STILL_DRAWING). It raises it for a DXGI_PRESENT_TEST too, which draws nothing
 // and has no present event.
-static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain*) {
+static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain) {
   if (!presenting.exchange(false, std::memory_order_relaxed)) return;
   presented.store(true, std::memory_order_relaxed);
   last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
+  // Between two presents: the frame drawn next is the first with another output, its colour space with it.
+  output_encoding::Follow(swapchain);
 }
 
 // Before renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH): create_swapchain callbacks run in registration order.
@@ -1142,6 +1165,7 @@ static void Uninstall() {
   }
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   reshade::unregister_event<reshade::addon_event::finish_present>(OnFinishPresent);
+  output_encoding::Uninstall();
   if (create_swapchain_slot.installed_address != nullptr) {
     try {
       renodx::utils::vtable::Uninstall(&create_swapchain_slot);

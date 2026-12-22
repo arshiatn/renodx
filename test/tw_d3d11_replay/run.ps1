@@ -1,5 +1,6 @@
 # The D3D11 pass replay (replay.cpp; d3d11_pass_speed.md 3.3) built for x86 or amd64 into the test-exe folder, the Bend
-# race-map csos (sss_bend*.cs_5_0.hlsl with BEND_SSS_RACE_MAP, the add-ons' fxc flags) beside it. Needs the add-on's
+# race-map csos (sss_bend*.cs_5_0.hlsl with BEND_SSS_RACE_MAP, the add-ons' fxc flags; with the PCSS soft form, its reach
+# probe test\tw_sss_pcss\sss_soft_reach.cs_5_0.hlsl for SoftReach) beside it. Needs the add-on's
 # embedded shaders (build32\twattila.include for x86, build\twattila.include for amd64: build renodx-twattila first).
 #   run.ps1                                         builds amd64, then the self test on the GPU (its own 3840 x 2160 frames;
 #                                                   dumps in <out>\amd64\self_test ~17 GB; race map ~3.2 GB VRAM; RAM
@@ -19,12 +20,14 @@
 # -Lock: a shared ticket of tools/tw's GPU lock while replay.exe runs (another lock file; '' = the default gpu_job.lock
 # ticket; --time: an exclusive one, GPU timing runs alone); none with -Warp (or RENODX_TW_TEST_WARP=1) or --profile (no
 # device). -NoLock: the caller already holds the GPU lock.
+# -TracedGiForm: replay.cpp with Attila 64's RENODX_TW_TRACED_GI_FORM (R-2385: the module's composite, which --arms needs; the
+# recorded dumps' own checks are of the form without it).
 # -NotAfter 'HH:mm' (PC clock, today): replay.exe never starts past it (exit 3; checked before and after the lock).
 # -RamFloorGB: the lock is asked for only with that much physical RAM free (checked every 30 s until -NotAfter).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
       [string]$Lock = '', [switch]$NoLock, [string]$NotAfter = '', [double]$RamFloorGB = 0,
       [ValidateScript({ $_ -ge 2 -and $_ -le 20 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
-      [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
+      [switch]$TracedGiForm, [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
 $ErrorActionPreference = 'Stop'
 # A build-only run never replaces the default folder's exe (other rounds' runs use it): it names its own.
 if ($BuildOnly -and -not $PSBoundParameters.ContainsKey('Out')) { throw '-BuildOnly needs -Out' }
@@ -40,8 +43,8 @@ $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Ma
 # the source writes (race_map_s<N>) and once with BEND_SSS_ALL_WRITES (race_map_s<N>_all: every thread writes its pixel, as
 # before R-621's one writer a pixel; d8_bend_tile_ownership.md 4). replay.exe gets the _all folder: its race pixels are the
 # old writes' (the game's dumps and the controls hold those), and the real build must give one writer's tuple there.
-$flags = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '-E', 'main',
-           '-T', 'cs_5_0', '/D', 'BEND_SSS_RACE_MAP', '/D', "BEND_SSS_RACE_SLOTS=$RaceSlots")
+$common = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '-T', 'cs_5_0')
+$flags = $common + @('-E', 'main', '/D', 'BEND_SSS_RACE_MAP', '/D', "BEND_SSS_RACE_SLOTS=$RaceSlots")
 $csos = Join-Path $build "race_map_s${RaceSlots}_all"
 foreach ($variant in @(@{ Folder = (Join-Path $build "race_map_s$RaceSlots"); Defines = @() }, @{ Folder = $csos; Defines = @('/D', 'BEND_SSS_ALL_WRITES') })) {
   New-Item -ItemType Directory -Force -Path $variant.Folder | Out-Null
@@ -52,6 +55,15 @@ foreach ($variant in @(@{ Folder = (Join-Path $build "race_map_s$RaceSlots"); De
     & $fxc $shader.FullName @flags @($variant.Defines) -Fo (Join-Path $variant.Folder "$name.race_map.cso") 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($shader.Name) with BEND_SSS_RACE_MAP $($variant.Defines -join ' ')" }
+  }
+  # The PCSS soft form's reach probe beside them (an add-on that embeds sss_soft_pcss: replay.cpp's SOFT_READS_SUN), for
+  # SoftReach: the shipped pass reading a mark beside each penumbra and occlusion read (test\tw_sss_pcss).
+  if (Test-Path -LiteralPath (Join-Path $include 'embed\sss_soft_pcss.h')) {
+    $ErrorActionPreference = 'Continue'
+    & $fxc (Join-Path $repoRoot 'test\tw_sss_pcss\sss_soft_reach.cs_5_0.hlsl') @common '-E' 'reach' '/I' (Join-Path $repoRoot 'src\games\twattila') `
+      -Fo (Join-Path $variant.Folder 'sss_soft_reach.race_map.cso') 2>&1 | Out-Null
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { throw 'fxc failed: sss_soft_reach.cs_5_0.hlsl' }
   }
 }
 
@@ -67,10 +79,11 @@ try {
   $ErrorActionPreference = 'Continue'
   $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
   $source = Join-Path $PSScriptRoot 'replay.cpp'
-  $compiled = & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DBEND_SSS_RACE_SLOTS=$RaceSlots" -Wno-deprecated-declarations `
+  $form = @(if ($TracedGiForm) { '/DRENODX_TW_TRACED_GI_FORM' })
+  $compiled = & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DBEND_SSS_RACE_SLOTS=$RaceSlots" -Wno-deprecated-declarations @form `
     /showIncludes /I $repoRoot /I $include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" `
     /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\json\include" /I $nvapi $source /Fe:replay.exe `
-    /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib $detoursLib 2>&1
+    /link /OPT:REF /OPT:ICF advapi32.lib user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib $detoursLib 2>&1
   $exitCode = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
   # The include lines into includes.txt (the repository's files, repository-relative), the other lines printed.
@@ -120,8 +133,8 @@ if ($Warp) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
-  if ($Arguments[0] -eq '--time') {
-    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d3d11_replay --time (GPU)' -Kind exclusive -Lock $Lock
+  if ($Arguments[0] -in '--time', '--arms') {
+    $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_d3d11_replay $($Arguments[0]) (GPU)" -Kind exclusive -Lock $Lock
   } else {
     # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
     $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d3d11_replay (GPU)' -Kind shared -SettleS 0 -Lock $Lock

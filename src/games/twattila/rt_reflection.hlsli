@@ -8,13 +8,17 @@
 // surface (bound only with Ray-Traced Reflections on), t46 the share of the lobe open (bound with Specular Occlusion on;
 // 1 where the reflections were traced). Where the rays met something their light replaces the screen-space march; the
 // game's environment, dimmed by t46, stays for the rest (the sky; the rougher surfaces they leave to it).
+// Attila (RENODX_ATTILA_REFLECT, its shared.h) also has the whole reflections (rt_reflection_flags.y): rays at every
+// roughness, the sky from the game's cube along them, t47's a then the mark "the rays' own light stands here", 0 or 1.
 #ifndef SRC_GAMES_TWATTILA_RT_REFLECTION_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_REFLECTION_HLSLI_
 
 Texture2D<float4> t_rt_reflection : register(t47);
 Texture2D<float> t_rt_specular_occlusion : register(t46);
 cbuffer rt_reflection_flags : register(b10) {
-  uint4 rt_reflection_flags;  // x 1: traced from the water's own depth and normal (rt_core.hpp BindReflections; unbound 0)
+  // x 1: traced from the water's own depth and normal; y 1: whole reflections, t47's a the mark (rt_core.hpp
+  // BindReflections; unbound 0).
+  uint4 rt_reflection_flags;
 };
 
 static const float RT_REFLECTION_ROUGH_LIMIT = 0.75f;  // rt_path.hlsli ROUGH_LIMIT: smoother surfaces have the rays' reflection
@@ -28,6 +32,25 @@ bool RtReflectionsBound() {
   uint width, height;
   t_rt_reflection.GetDimensions(width, height);
   return width != 0u;
+}
+
+// Whether the rays' own light stands at a render pixel of this roughness: no occlusion and no blur over it.
+bool RtTracedHere(float2 render_pixel, float roughness) {
+#ifdef RENODX_ATTILA_REFLECT
+  if (rt_reflection_flags.y != 0u) return t_rt_reflection.Load(int3(render_pixel, 0)).a > 0.5f;
+#endif
+  return roughness <= RT_REFLECTION_ROUGH_LIMIT;
+}
+
+// Whether the whole reflections stay out of a pass: `pass_flags` its g_flags (the game's developer switch; the same value
+// in the reflection pass and its blurs). With reflectance 1 (4), colour 1 (8) or gloss 1 (16) forced the mark does not
+// hold, as the weight behind it was worked out without them.
+bool RtWholeBarred(int pass_flags) {
+#ifdef RENODX_ATTILA_REFLECT
+  return rt_reflection_flags.y != 0u && (pass_flags & 28) != 0;
+#else
+  return false;
+#endif
 }
 
 // The environment where the lobe is open (1 when the occlusion is not bound).

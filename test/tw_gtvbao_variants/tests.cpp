@@ -298,11 +298,18 @@ class Pass {
     injection.ssao_auto_thickness = auto_thickness ? 1.f : 0.f;
     injection.ssao_frame = static_cast<float>(frame);
     const auto injection_buffer = Constants(&injection, sizeof(injection));
+    // b11 (bitmask_ssao.hlsli ao_history_motion, ao_pass.hpp HistoryConstants): the view's pixels and the AO's texels at
+    // c9, which AoPointOf reads (AoPixelOf, d_ao_noise.md 3.3).
+    std::array<uint32_t, 15 * 4> history = {};
+    history[9 * 4 + 0] = history[9 * 4 + 2] = W;
+    history[9 * 4 + 1] = history[9 * 4 + 3] = H;
+    const auto history_buffer = Constants(history.data(), sizeof(history));
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->PSSetShader(ps, nullptr, 0);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11Buffer* raw[2] = {buffers_[0].Get(), buffers_[1].Get()};
     context->PSSetConstantBuffers(0, 2, raw);
+    context->PSSetConstantBuffers(11, 1, history_buffer.GetAddressOf());
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
     context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler_.GetAddressOf());

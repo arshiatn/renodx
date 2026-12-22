@@ -440,7 +440,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, inout ui
 // distance (false: none), its record and normal facing back along the ray (the record's pool normal: the shared scene), and
 // whether it is `inside`: a solid's back face. src: reference_suite.md 1.1 "Back faces" (I6): a solid record's (no
 // RECORD_MASKED or RECORD_THIN: leaves, cut-outs and sheets are two-sided) back face is the inside of a closed solid, no
-// light (with REF_INSIDE_DARK), counted; the helper's HitNormal turns every back face toward the ray, so the reference
+// light (with REF_INSIDE_DARK), counted; the helper's HitSurfacePoint turns every back face toward the ray, so the reference
 // must see them (fa9 B1). Facing: src: D3D12 Raytracing spec, D3D12_RAYTRACING_INSTANCE_FLAGS (front = clockwise seen from the ray in
 // object space, unchanged by the instance's transform; the helper sets no FRONT_COUNTERCLOCKWISE) via
 // CommittedTriangleFrontFace, not the pool normal's sign.
@@ -493,10 +493,10 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
   hit_distance = query.CommittedRayT();
   record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-  hit_normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
-  // RTXPT's point and start at the hit, as the helper's paths (R-1974, rt_scene.hlsli HitSurfacePoint).
+  // RTXPT's point, start and face normal at the hit, as the helper's paths (R-1974, R-2365, rt_scene.hlsli HitSurfacePoint).
   surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
                                   direction);
+  hit_normal = surface_point.face_normal;
   inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
   return true;
 }
@@ -755,7 +755,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // (each route's cut). ours: the set is the helper's TORCH_LIGHT_COUNT (rt_path.hlsli: 32; 128 under T2, PT DI step 3
 // f23d665ca, whose TorchLight covers every light), not a fixed 32, because a fixed 32 would cut 8 of night40's 40
 // lights that the T2 candidate sums: a bias by construction, not a finding.
-// Every surface two-sided, as the helper's HitNormal (RefNearest's `inside` unused: the route model, not the integral).
+// Every surface two-sided, as the helper's HitSurfacePoint (RefNearest's `inside` unused: the route model, not the integral).
 float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, uint2 texel, uint sample_index, inout uint overflow) {
   float3 radiance = 0.f;
   float3 throughput = 1.f;

@@ -100,8 +100,8 @@ struct ShaderInjectData {
   float light_bounce_denoise;  // Light Bounce: 1 the Denoiser
   float light_bounce_msaa_pixel;  // Light Bounce: 1 with the game's MSAA the apply once per pixel
   float ssao_temporal;            // visibility bitmask: 1 the last frames kept (ao_pass.hpp)
-  float ssao_frame;               // its noise's frame, 0-63 (0: off); below 0 white noise's (Ray Reconstruction)
-  float ssao_edge_fix;            // visibility bitmask: 1 Temporal Smoothing's outlines from one history texel
+  float ssao_frame;               // its noise's code (ao_pass.hpp Update): 0 the tile still, n > 0 turn n - 1, n < 0 white
+  float ssao_edge_fix;            // Temporal Edge Fix: read no more (its row gone with NVIDIA's history, d_ao_noise.md 4)
   float sky_deband;               // the sky's debanding and dither (sky.hlsli): 0 off, 1-3 low / medium / high
   float grass_height_distance;    // grass vertex shaders: flat at 100 m x this (1: the game's)
   float ssr_hierarchical;         // ssr00 / ssr01: 1 the hierarchical march (ssr_hiz.hlsli), 0 the game's
@@ -145,11 +145,18 @@ struct ShaderInjectData {
   float gtvb_stamp;         // this frame's stamp (20 bits): a receiver from another frame is no record
 
   float ssao_sky;  // GT-VBAO: 1 Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, 64-bit, Experimental)
+
+  float sdr_linear_output;  // 1: Output SDR on an scRGB swap chain (Windows HDR went off in game, output_encoding.hpp Follow)
 };
 
 #define SI shader_injection
+
+// The whole ray-traced reflections (rt_reflection.hlsli, rt_reflection_blur.hlsli): this game's reflection pass and its
+// blurs take them. The games that share those files do not define it and keep their shaders.
+#define RENODX_ATTILA_REFLECT
 // SDR output (displays without HDR): the display's white is the game's and the UI's.
 #define ATTILA_SDR_OUTPUT (SI.swap_chain_encoding == 2.f)
+#define TW_SDR_LINEAR_OUTPUT SI.sdr_linear_output  // swap_chain_proxy.hlsli
 // Peak relative to Paper White, at least 1 (Paper White can be set above Peak).
 #define HDR_PEAK (ATTILA_SDR_OUTPUT ? 1.f : max(SI.peak_white_nits / SI.diffuse_white_nits, 1.f))
 // Paper White relative to UI.
@@ -214,6 +221,10 @@ cbuffer shader_injection : register(b13) {
   ShaderInjectData shader_injection : packoffset(c0);
 }
 
+// Every isnan() below tests the bits (renodx::math::IsNaN, math.hlsl): PsychoV30 / V31's guards and ZeroNaN, whose isnan()
+// fxc drops where it takes the value for never NaN. Here and not in those files, so the other games that include them
+// keep their shaders until their own turn.
+#define isnan(x) renodx::math::IsNaN(x)
 #include "../../shaders/renodx.hlsl"
 #include "./frame_gamma.hlsli"
 

@@ -111,8 +111,8 @@ struct ShaderInjectData {
   float light_bounce_auto_thickness;  // Light Bounce: 1 each occluder as thick as it is wide
   float light_bounce_denoise;  // Light Bounce: 1 the Denoiser
   float ssao_temporal;            // visibility bitmask: 1 the last frames kept (twattila/ao_pass.hpp)
-  float ssao_frame;               // its noise's frame, 0-63 (0: off)
-  float ssao_edge_fix;            // visibility bitmask: 1 Temporal Smoothing's outlines from one history texel
+  float ssao_frame;               // its noise's code (twattila/ao_pass.hpp Update): 0 the tile still, n > 0 turn n - 1, n < 0 white
+  float ssao_edge_fix;            // Temporal Edge Fix: read no more (its row gone with NVIDIA's history, d_ao_noise.md 4)
   float ssr_hierarchical;         // the water's reflections: 1 the hierarchical march (twattila/ssr_march.hlsli)
   float sky_deband;               // the sky's debanding and dither (twattila/sky.hlsli): 0 off, 1-3 low / medium / high
   float sky_smooth;               // the fog's and the sky's sky cube smoothed (twattila/sky_smooth.hlsli): 1 Low, 2 Medium, 3 High

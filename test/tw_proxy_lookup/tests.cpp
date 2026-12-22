@@ -1,5 +1,5 @@
 // utils::directx::TryNativeFromReShadeProxy (src/utils/directx.hpp), called with get_native() per draw by many add-ons, on
-// WARP. The unwrap queries that reach the runtime's own QueryInterface are counted (Detours).
+// the graphics card. The unwrap queries that reach the runtime's own QueryInterface are counted (Detours).
 // 1. The runtime's immediate context, a deferred one and the device: left as they are, the runtime never asked (before:
 //    a failing QueryInterface every call).
 // 2. A proxy from a d3d11.dll that is not the system's, loaded before it (decoy.cpp, ReShade installed under that name):
@@ -20,6 +20,7 @@
 #include <string>
 
 #include "src/utils/directx.hpp"
+#include "test/tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace directx = renodx::utils::directx;
@@ -86,9 +87,8 @@ int main() {
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  // WARP by choice: no GPU result is judged here.
   const auto create = reinterpret_cast<decltype(&D3D11CreateDevice)>(GetProcAddress(runtime, "D3D11CreateDevice"));
-  CHECK(SUCCEEDED(create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0u, nullptr, 0u, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
+  CHECK(SUCCEEDED(create(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0u, nullptr, 0u, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
   ComPtr<ID3D11DeviceContext> deferred;
   CHECK(SUCCEEDED(device->CreateDeferredContext(0u, &deferred)));
 

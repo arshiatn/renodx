@@ -3,9 +3,17 @@
 // reallocates), every other case keeps today's size. CONTROL = the size choice before X38 (the active size only outside
 // NVIDIA's range): it must fail the L / M cases above the optimal.
 // And the one choice of NVIDIA's mode for DLSS and Ray Reconstruction (dlaa_helper/ngx_mode.hpp; R-2322b M3) on NGX's own
-// answers: DLAA at the output's size, else the closest mode whose range holds the size, else the closest.
+// answers: DLAA at the output's size, else the closest mode whose range holds the size, else the closest. Ultra Quality
+// (R-2382) both as a runtime without it answers (no size: never chosen) and with one.
+// `--real <folder>` (run.ps1 -Real; nvngx_dlss.dll and nvngx_dlssd.dll there): NGX's own answers at 3840 x 2160 for every
+// mode, printed; each mode it has a size for creates a DLSS and a Ray Reconstruction feature at exactly that size (D3D12).
+// No window.
 #include <cstdint>
 #include <cstdio>
+#include <string>
+#include <string_view>
+#include <d3d12.h>
+#include <dxgi1_6.h>
 #include "src/games/talesofarise_dlss/ngx_backend.hpp"
 using talesofarise::dlss::CreatesAtActive;
 using namespace twattila::dlaa_bridge;
@@ -19,8 +27,101 @@ struct Case {
   uint32_t active_height;
   bool expected_at_active;
 };
-int main() {
+
+#ifdef _WIN64
+int Real(const std::wstring& folder) {
+  using Microsoft::WRL::ComPtr;
+  constexpr uint32_t WIDTH = 3840;
+  constexpr uint32_t HEIGHT = 2160;
+  int failures = 0;
+  SetDllDirectoryW(folder.c_str());
+  ComPtr<IDXGIFactory1> factory;
+  ComPtr<IDXGIAdapter1> adapter;
+  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))));
+  for (UINT index = 0; SUCCEEDED(factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf())); ++index) {
+    DXGI_ADAPTER_DESC1 desc = {};
+    adapter->GetDesc1(&desc);
+    if (desc.VendorId == 0x10DE) break;
+  }
+  ComPtr<ID3D12Device> device;
+  ComPtr<ID3D12CommandQueue> queue;
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList> list;
+  constexpr D3D12_COMMAND_QUEUE_DESC QUEUE_DESC = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+  if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device.GetAddressOf()))) || FAILED(device->CreateCommandQueue(&QUEUE_DESC, IID_PPV_ARGS(queue.GetAddressOf())))
+      || FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator.GetAddressOf())))
+      || FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(list.GetAddressOf())))) {
+    std::puts("FAIL: no D3D12 device");
+    return 1;
+  }
+  const wchar_t* paths[] = {folder.c_str()};
+  const NVSDK_NGX_FeatureCommonInfo common_info = {.PathListInfo = {.Path = paths, .Length = 1}};
+  NVSDK_NGX_Parameter* parameters = nullptr;
+  if (NVSDK_NGX_FAILED(NVSDK_NGX_D3D12_Init_with_ProjectID(talesofarise::dlss::PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", L".",
+                                                           device.Get(), &common_info))
+      || NVSDK_NGX_FAILED(NVSDK_NGX_D3D12_GetCapabilityParameters(&parameters))) {
+    std::puts("FAIL: NGX did not start");
+    return 1;
+  }
+  for (const bool reconstruction : {false, true}) {
+    const auto sizes = reconstruction ? ReadRenderSizes(NGX_DLSSD_GET_OPTIMAL_SETTINGS, parameters, WIDTH, HEIGHT)
+                                      : ReadRenderSizes(NGX_DLSS_GET_OPTIMAL_SETTINGS, parameters, WIDTH, HEIGHT);
+    for (size_t mode = 0; mode < sizes.size(); ++mode) {
+      const RenderSizes& size = sizes[mode];
+      std::printf("%-4s %-18s %4u x %4u (%u x %u to %u x %u)", reconstruction ? "RR" : "DLSS", NGX_MODE_NAMES[mode], size.width, size.height,
+                  size.min_width, size.min_height, size.max_width, size.max_height);
+      if (size.width == 0) {
+        std::puts(": no size, not offered");
+        CHECK(mode == RENDER_SIZES_ULTRA_QUALITY);  // the only one NVIDIA's guide does not list
+        continue;
+      }
+      const NgxModeChoice choice = ChooseNgxMode(sizes, size.width, size.height, WIDTH, HEIGHT);
+      CHECK(choice.known && choice.mode == mode && choice.inside_range);
+      NVSDK_NGX_Handle* feature = nullptr;
+      NVSDK_NGX_Result created = NVSDK_NGX_Result_Fail;
+      if (reconstruction) {
+        NVSDK_NGX_DLSSD_Create_Params create = {.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified,
+                                                .InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Unpacked,
+                                                .InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW,
+                                                .InWidth = size.width,
+                                                .InHeight = size.height,
+                                                .InTargetWidth = WIDTH,
+                                                .InTargetHeight = HEIGHT,
+                                                .InPerfQualityValue = NGX_MODES[mode],
+                                                .InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes};
+        created = NGX_D3D12_CREATE_DLSSD_EXT(list.Get(), 1, 1, &feature, parameters, &create);
+      } else {
+        NVSDK_NGX_DLSS_Create_Params create = {.Feature = {.InWidth = size.width, .InHeight = size.height, .InTargetWidth = WIDTH,
+                                                           .InTargetHeight = HEIGHT, .InPerfQualityValue = NGX_MODES[mode]},
+                                               .InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes};
+        created = NGX_D3D12_CREATE_DLSS_EXT(list.Get(), 1, 1, &feature, parameters, &create);
+      }
+      std::printf(": create 0x%08X\n", static_cast<uint32_t>(created));
+      CHECK(NVSDK_NGX_SUCCEED(created) && feature != nullptr);
+      // The create's work done before the feature is let go.
+      ComPtr<ID3D12Fence> fence;
+      ID3D12CommandList* lists[] = {list.Get()};
+      CHECK(SUCCEEDED(list->Close()) && SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf()))));
+      queue->ExecuteCommandLists(1, lists);
+      queue->Signal(fence.Get(), 1);
+      fence->SetEventOnCompletion(1, nullptr);
+      CHECK(SUCCEEDED(device->GetDeviceRemovedReason()));
+      if (feature != nullptr) NVSDK_NGX_D3D12_ReleaseFeature(feature);
+      CHECK(SUCCEEDED(allocator->Reset()) && SUCCEEDED(list->Reset(allocator.Get(), nullptr)));
+    }
+  }
+  NVSDK_NGX_D3D12_DestroyParameters(parameters);
+  NVSDK_NGX_D3D12_Shutdown1(device.Get());
+  std::printf(failures == 0 ? "PASS: NGX's own sizes\n" : "FAILED %d\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+#endif
+
+int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
+#ifdef _WIN64
+  if (argc == 3 && std::wstring_view(argv[1]) == L"--real") return Real(argv[2]);
+#endif
   int failures = 0;
   constexpr uint32_t L = NVSDK_NGX_DLSS_Hint_Render_Preset_L;
   constexpr uint32_t M = NVSDK_NGX_DLSS_Hint_Render_Preset_M;
@@ -92,7 +193,7 @@ int main() {
     }
   };
   const NgxRenderSizes sizes = ReadRenderSizes(answer, nullptr, 3840, 2160);
-  for (size_t mode = 0; mode < sizes.size(); ++mode) CHECK(sizes[mode].width != 0 && sizes[mode].max_width != 0);
+  for (size_t mode = 0; mode < sizes.size(); ++mode) CHECK((sizes[mode].width != 0) == (mode != RENDER_SIZES_ULTRA_QUALITY));
   struct ModeCase {
     const char* name;
     uint32_t width;
@@ -118,6 +219,11 @@ int main() {
     std::printf("%-18s %s\n", test.name, DescribeNgxMode(sizes, choice, K, test.width, test.height, 3840, 2160).c_str());
     CHECK(choice.known && choice.mode == test.expected_mode && choice.inside_range == test.expected_inside);
   }
+  // A runtime with a size for Ultra Quality: its mode at that size, Quality's own kept.
+  NgxRenderSizes with_ultra_quality = sizes;
+  with_ultra_quality[RENDER_SIZES_ULTRA_QUALITY] = {2954, 1662, 1920, 1080, 3840, 2160};
+  CHECK(ChooseNgxMode(with_ultra_quality, 2954, 1662, 3840, 2160).mode == RENDER_SIZES_ULTRA_QUALITY);
+  CHECK(ChooseNgxMode(with_ultra_quality, 2560, 1440, 3840, 2160).mode == RENDER_SIZES_QUALITY);
   NgxRenderSizes no_balanced = sizes;
   no_balanced[RENDER_SIZES_BALANCED] = {};
   CHECK(ChooseNgxMode(no_balanced, 2227, 1253, 3840, 2160).mode == RENDER_SIZES_PERFORMANCE);

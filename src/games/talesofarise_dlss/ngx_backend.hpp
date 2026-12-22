@@ -34,6 +34,7 @@
 #include "../../utils/format.hpp"
 #include "../twattila/dlaa_helper/gpu_completion.hpp"
 #include "../twattila/dlaa_helper/ngx_mode.hpp"
+#include "../twattila/upscaler_feed.hpp"
 
 namespace talesofarise::dlss {
 
@@ -666,8 +667,10 @@ class Backend {
       }
       // Inside NVIDIA's range: the SDK's creation dimensions (the active subrectangle may differ), or the active size
       // for L / M above them. Outside it exactly the active size: NVIDIA reports no dynamic range below 50% (Ultra
-      // Performance min = max = optimal). Scale changes recreate the feature either way.
-      const bool create_at_active = CreatesAtActive(choice.inside_range, evaluation.preset, evaluation.width, evaluation.height,
+      // Performance min = max = optimal). Scale changes recreate the feature either way. NGX's Default is judged as the
+      // preset it stands for at this scale.
+      const uint32_t model = twattila::upscaler_feed::NamedPreset(evaluation.preset, static_cast<float>(evaluation.width) / static_cast<float>(output_width));
+      const bool create_at_active = CreatesAtActive(choice.inside_range, model, evaluation.width, evaluation.height,
                                                     selected.width, selected.height);
       NVSDK_NGX_DLSS_Create_Params create = {
           .Feature = {.InWidth = (create_at_active ? evaluation.width : selected.width),

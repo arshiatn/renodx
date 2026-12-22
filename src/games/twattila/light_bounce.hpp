@@ -25,6 +25,10 @@
 #include <shared_mutex>
 #include <span>
 #include <type_traits>
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include <utility>
+#include <vector>
+#endif
 
 #include <include/reshade.hpp>
 
@@ -33,6 +37,14 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include "../../utils/command_action_fast.hpp"
+#include "../../utils/resource_upgrade.hpp"
+#include "../../utils/state.hpp"
+#include "./compute_bindings.hpp"
+#include "./material_id.hpp"
+#include "./output_bindings.hpp"
+#endif
 #include "./bound_slots.hpp"
 #include "./camera_cut.hpp"
 #include "./device_end.hpp"
@@ -100,7 +112,7 @@ struct SunDraw {
   // With `shadowless`: its first sun colour reads that take (1 - t49) twice, the skinlm builds' translucency lobe (2), as
   // their shadowed twins shadow it (screen_space_shadows::Patch's `lobe_reads`).
   uint32_t shadowless_lobe_reads = 0;
-  // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ.
+  // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ (Attila's: 0 standard, 1 skin).
   float diffuse_rule = 0.f;
   // Warhammer III: its t_world_spherical_harmonics, for the sky rt_sun builds (UINT_MAX: rt_sun reads no texture).
   UINT sky_harmonics_slot = UINT_MAX;
@@ -141,6 +153,11 @@ struct Passes {
   std::span<const uint8_t> apply;
   std::span<const uint8_t> apply_msaa;
   std::span<const uint8_t> apply_msaa_pixel;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  std::span<const uint8_t> apply_direct;
+  std::span<const uint8_t> composite;
+  std::span<const uint8_t> composite_direct;
+#endif
 };
 // The trace and its levels: where the add-on holds them, Attila's 64-bit build, the published reach with more steps where it is
 // wider on screen (Therrien, Levesque and Gilet 2023, light_bounce_trace.hlsli LIGHT_BOUNCE_SCREEN_REACH), each level's texel with
@@ -157,14 +174,27 @@ constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
 #endif
 #endif
 constexpr Passes PASSES = {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    .prepare = __light_bounce_prepare_models,
+#else
     .prepare = __light_bounce_prepare,
+#endif
     .prepare_msaa = __light_bounce_prepare_ms,
     .trace = TRACE,
     .resolve = __light_bounce_resolve,
     .denoise = __light_bounce_denoise,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    .apply = __light_bounce_apply_models,
+    .apply_msaa = __light_bounce_apply_ms_models,
+    .apply_msaa_pixel = __light_bounce_apply_ms_pixel_models,
+    .apply_direct = __light_bounce_apply_direct,
+    .composite = __light_bounce_composite,
+    .composite_direct = __light_bounce_composite_direct,
+#else
     .apply = __light_bounce_apply,
     .apply_msaa = __light_bounce_apply_ms,
     .apply_msaa_pixel = __light_bounce_apply_ms_pixel,
+#endif
 };
 #if __has_include(<embed/light_bounce_apply_sh.h>)
 constexpr bool DIRECTIONAL_BUILT = true;
@@ -177,6 +207,11 @@ constexpr Passes DIRECTIONAL_PASSES = {
     .apply = __light_bounce_apply_sh,
     .apply_msaa = __light_bounce_apply_ms_sh,
     .apply_msaa_pixel = __light_bounce_apply_ms_pixel_sh,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    .apply_direct = __light_bounce_apply_sh_direct,
+    .composite = __light_bounce_composite_sh,
+    .composite_direct = __light_bounce_composite_sh_direct,
+#endif
 };
 #else
 constexpr bool DIRECTIONAL_BUILT = false;
@@ -189,7 +224,7 @@ constexpr size_t LIGHT_VIEW = 0;     // the light copy
 constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply's bounce
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
-constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts
+constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id::Stencil
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
 // camera, the sun draw's camera, the Light Bounce constants.
@@ -207,6 +242,9 @@ constexpr UINT SH_VIEW_COUNT = 4;
 // The denoiser's and the apply's half transport (light_bounce_denoise.hlsli, light_bounce_apply.hlsli): 0, as no value
 // kept the quarter trace's mean light within 1% of the full trace's in test/tw_bounce_sh's item 4 (0 the closest).
 constexpr float DIRECTIONAL_TRANSPORT = 0.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+constexpr UINT SHARE_SLOT = 52;  // the game's share of a draw's bounce (light_bounce_apply.hlsli t_bounce_share): a test alone
+#endif
 
 // Directional Light Bounce's beside a bounce target (made with it on): (g, w) RGBA16F, the zonal amplitude R16F.
 struct ShTargets {
@@ -246,6 +284,56 @@ struct StepMean {
   bool held = false;
 };
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// How the bounce enters the light buffer (`composite_form`): the game's draw again after each sun draw; the same into the
+// light buffer's RGBA16F twin; or one compute composite after each run of the main view's sun draws, into the twin [NV:
+// RTXPT IntroSample.cpp:204-270, one combine after the lighting and the trace; RenderTargets.cpp:163-174, into
+// R16G16B16A16_FLOAT]. [OURS: a run ends at the first command that is not such a draw: D3D11 has no mark for the end of
+// the lighting.]
+constexpr int FORM_PER_DRAW = 0;
+constexpr int FORM_TWIN = 1;
+constexpr int FORM_COMPOSITE = 2;
+
+// light_bounce_composite's constants: a run's sun draws, each by its stencil test.
+constexpr size_t RUN_ENTRIES = 8;
+struct RunEntry {
+  uint32_t read_mask = 0;
+  uint32_t function = D3D11_COMPARISON_ALWAYS;
+  uint32_t reference = 0;
+  float diffuse_rule = 0.f;
+};
+struct RunConstants {
+  std::array<RunEntry, RUN_ENTRIES> entries = {};
+  uint32_t entry_count = 0;
+  std::array<uint32_t, 2> view_size = {};
+  uint32_t padding = 0;
+};
+static_assert(sizeof(RunConstants) == 144);
+
+// A run of the main view's sun draws whose bounce is still to come, as its first draw had them: what the composite reads
+// is the run's, not the ending command's (its camera's contents: DeviceObjects::run_camera, a copy).
+struct Run {
+  ComPtr<ID3D11DeviceContext> context;  // null: none
+  ComPtr<ID3D11Texture2D> light;
+  ComPtr<ID3D11UnorderedAccessView> light_write;
+  std::array<ComPtr<ID3D11ShaderResourceView>, PREPARED_VIEW - GBUFFER_VIEW> gbuffer;
+  ComPtr<ID3D11Buffer> camera;
+  RunConstants constants = {};
+};
+
+// The light buffer's RGBA16F clone, once it is on (SwitchTwin).
+struct LightTwin {
+  // The native one: a texture's own GetDevice gives ReShade's proxy, whose context raises our commands' events again and whose
+  // last release ends the device a second time.
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11UnorderedAccessView> write;
+  ComPtr<ID3D11ShaderResourceView> read;
+  const ID3D11Texture2D* original = nullptr;  // the game's own, compared alone
+  bool refused = false;  // logged; `original`'s light stays per draw in it (a new light buffer is asked anew)
+};
+#endif
+
 // Made on the game's device, again when it changes.
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
@@ -261,6 +349,14 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> apply;
   ComPtr<ID3D11PixelShader> apply_msaa;
   ComPtr<ID3D11PixelShader> apply_msaa_pixel;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  ComPtr<ID3D11PixelShader> apply_direct;
+  // The composite's (a null shader: refused by the device, per draw).
+  ComPtr<ID3D11ComputeShader> composite;
+  ComPtr<ID3D11ComputeShader> composite_direct;
+  ComPtr<ID3D11Buffer> run_constants;
+  ComPtr<ID3D11Buffer> run_camera;
+#endif
   ComPtr<ID3D11BlendState> replace_blend;
   ComPtr<ID3D11BlendState> add_blend;
   ComPtr<ID3D11RasterizerState> rasterizer;
@@ -289,6 +385,7 @@ struct DeviceObjects {
   ShTargets denoised_sh;
   bool sh_traced = false;  // the last trace was the screen-space one with it on (the rays' have none)
   bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
+  ComPtr<ID3D11ShaderResourceView> resolved_bounce;  // the last trace's, resolved at the render pixels (none: the passes')
   uint64_t traced_frame = UINT64_MAX;
   float texel_centre = 0.f;  // the last trace's LightBounceConstants::texel_centre (its history's)
   // A frame that shows the last frame's bounce (rt_core TraceLightBounce's `held`), and that bounce's texel_centre and
@@ -322,6 +419,13 @@ struct Runtime {
   uint64_t step_logged_held = UINT64_MAX;
   uint32_t step_windows = 0;
   bool step_done = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  std::span<const SunDraw> draws;  // Install's
+  Run run;
+  LightTwin twin;
+  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw since the last present
+  bool fallback_logged = false;
+#endif
 };
 
 // 2^`exponent` (0 to `most`).
@@ -336,6 +440,27 @@ static Runtime runtime;
 using RayTracedTrace = bool (*)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
                                 ID3D11Texture2D* traced, bool traced_kept, bool* held);
 static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
+// After it: its bounce resolved at every render pixel (rt_core.hpp ResolvedBounce), drawn without the resolve and the
+// denoiser; null: its `traced`.
+using ResolvedBounce = ComPtr<ID3D11ShaderResourceView> (*)();
+static std::atomic<ResolvedBounce> resolved_bounce = nullptr;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// FORM_*: InstallRunEnds reads RENODX_TW_COMPOSITE (test only, until the composite's tests and cost decide its default).
+static std::atomic<int> composite_form = FORM_PER_DRAW;
+// The unordered access view of `light` where it is the light buffer's RGBA16F twin, else null (TwinOf; null: per draw).
+using TwinWrite = ID3D11UnorderedAccessView* (*)(ID3D11Texture2D* light);
+static std::atomic<TwinWrite> twin_of = nullptr;
+// This frame's stencil byte of each pixel (material_id.hpp View), null where none was written.
+using MaterialView = ID3D11ShaderResourceView* (*)();
+static std::atomic<MaterialView> material_id_of = nullptr;
+// Whether runtime.run waits for its composite, its camera's buffer, and whether the game wrote that one since the run's
+// first draw (CameraUploaded): read without the lock.
+static std::atomic_bool run_pending = false;
+static std::atomic<const ID3D11Buffer*> run_camera = nullptr;
+static std::atomic_bool run_camera_changed = false;
+// The device the game made a blend state on that reads the target's alpha (OnInitPipeline); null: none.
+static std::atomic<const reshade::api::device*> alpha_reader = nullptr;
+#endif
 
 // The shaders and states on `device`, then the textures for this light buffer and scale (with `directional`
 // Directional Light Bounce's too). Under the lock.
@@ -426,6 +551,15 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
                             (directional ? "on" : "off"), "): off with it.");
       return false;
     }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (!make_pass(passes.apply_direct, &objects.apply_direct)) {
+      objects.apply_direct = objects.apply;
+    }
+    // Refused without typed unordered access loads (JoinRun): each shader null then.
+    device->CreateComputeShader(passes.composite.data(), passes.composite.size(), nullptr, objects.composite.ReleaseAndGetAddressOf());
+    device->CreateComputeShader(passes.composite_direct.data(), passes.composite_direct.size(), nullptr,
+                                objects.composite_direct.ReleaseAndGetAddressOf());
+#endif
   }
   // Single-sampled (with the game's MSAA its resolve).
   D3D11_TEXTURE2D_DESC copy = light_desc;
@@ -513,7 +647,432 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   return true;
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// What an apply takes of the last trace (OnSunDraw's rules without this form, below): the bounce, Directional Light
+// Bounce's trace normals and views, and `direct`: its texel alone (light_bounce_apply_direct), where it is a render pixel and
+// a denoiser works on this bounce [NV: RTXPT DeferredLightingCombine.hlsl:50 reads one texel, RTGIRenderer.h:23-24 leaves
+// the denoising to DLSS-RR; DLSS-RR Integration Guide 3.5]: Ray Reconstruction after the apply, NRD (the rays' bounce alone)
+// or our Denoiser before it. Without one the window is the bounce's only filter over pixels, so it stays [OURS: both SDKs'
+// reads stand behind a denoiser]. That texel is this frame's there; a held or an earlier frame's bounce lay on what the camera
+// showed then, so it keeps the window, which leaves the texels of another surface out by their depth and plane.
+struct ShownBounce {
+  ID3D11ShaderResourceView* bounce = nullptr;
+  ID3D11ShaderResourceView* geometry = nullptr;
+  std::array<ID3D11ShaderResourceView*, 2> sh = {};
+  bool direct = false;
+};
+
+inline ShownBounce Shown() {
+  const auto& objects = runtime.objects;
+  const bool held = (objects.held_frame == runtime.frame);
+  const bool smoothed = runtime.denoise && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
+  const size_t index = (held ? (objects.history_index ^ 1) : objects.history_index);
+  const ShTargets& sh = (smoothed ? objects.denoised_sh : objects.history_sh[index]);
+  const auto& bridge = dlaa_bridge::bridge;
+  return {
+      .bounce = objects.resolved_bounce ? objects.resolved_bounce.Get() : (smoothed ? objects.denoised : objects.history[index]).srv.Get(),
+      .geometry = ((held ? objects.held_sh : objects.sh_traced) ? objects.prepared_geometry.srv.Get() : nullptr),
+      .sh = {sh.direction.srv.Get(), sh.zonal.srv.Get()},
+      .direct = objects.bounce_scale == 1 && objects.light_desc.SampleDesc.Count == 1 && objects.traced_frame == runtime.frame && !held
+                && (bridge.reconstructing || smoothed || (bridge.nrd_bounce && objects.traced_rays)),
+  };
+}
+
+// The six stages' shader resource slots.
+struct StageViews {
+  decltype(&ID3D11DeviceContext::PSGetShaderResources) get;
+  decltype(&ID3D11DeviceContext::PSSetShaderResources) set;
+};
+constexpr std::array STAGE_VIEWS = {
+    StageViews{&ID3D11DeviceContext::VSGetShaderResources, &ID3D11DeviceContext::VSSetShaderResources},
+    StageViews{&ID3D11DeviceContext::HSGetShaderResources, &ID3D11DeviceContext::HSSetShaderResources},
+    StageViews{&ID3D11DeviceContext::DSGetShaderResources, &ID3D11DeviceContext::DSSetShaderResources},
+    StageViews{&ID3D11DeviceContext::GSGetShaderResources, &ID3D11DeviceContext::GSSetShaderResources},
+    StageViews{&ID3D11DeviceContext::PSGetShaderResources, &ID3D11DeviceContext::PSSetShaderResources},
+    StageViews{&ID3D11DeviceContext::CSGetShaderResources, &ID3D11DeviceContext::CSSetShaderResources},
+};
+
+// A slot that holds a view of a texture (ViewsOf).
+struct BoundView {
+  decltype(StageViews::set) set;
+  UINT slot;
+  ComPtr<ID3D11ShaderResourceView> view;
+};
+
+inline std::vector<BoundView> ViewsOf(ID3D11DeviceContext* native, const ID3D11Resource* texture) {
+  std::vector<BoundView> found;
+  for (const StageViews& stage : STAGE_VIEWS) {
+    BoundSlots<ID3D11ShaderResourceView, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views;
+    (native->*stage.get)(0, static_cast<UINT>(views.size()), views.data());
+    for (UINT slot = 0; slot < views.size(); ++slot) {
+      if (views[slot] == nullptr) continue;
+      ComPtr<ID3D11Resource> resource;
+      views[slot]->GetResource(resource.GetAddressOf());
+      if (resource.Get() == texture) {
+        found.push_back({.set = stage.set, .slot = slot, .view = views[slot]});
+      }
+    }
+  }
+  return found;
+}
+
+// Whether a pixel whose stencil byte is `stencil` passes `entry` (light_bounce_composite's RunEntryPasses).
+constexpr bool StencilPasses(const RunEntry& entry, uint32_t stencil) {
+  const uint32_t reference = entry.reference & entry.read_mask;
+  stencil &= entry.read_mask;
+  switch (entry.function) {
+    case D3D11_COMPARISON_LESS:          return reference < stencil;
+    case D3D11_COMPARISON_EQUAL:         return reference == stencil;
+    case D3D11_COMPARISON_LESS_EQUAL:    return reference <= stencil;
+    case D3D11_COMPARISON_GREATER:       return reference > stencil;
+    case D3D11_COMPARISON_NOT_EQUAL:     return reference != stencil;
+    case D3D11_COMPARISON_GREATER_EQUAL: return reference >= stencil;
+    case D3D11_COMPARISON_ALWAYS:        return true;
+    default:                             return false;
+  }
+}
+
+// The pending run's bounce into the light buffer, before `native`'s next command: once for the run (true). Everything it
+// takes from the game's state goes back as the native views it was; D3D11 drops every view of a texture bound for writing,
+// so the slots that hold the light are kept too (Attila's next command reads it). Under the lock.
+inline bool EndRun(ID3D11DeviceContext* native) {
+  if (native == nullptr || runtime.run.context.Get() != native) return false;
+  const Run run = std::exchange(runtime.run, {});
+  run_pending.store(false, std::memory_order_relaxed);
+  run_camera.store(nullptr, std::memory_order_relaxed);
+  auto& objects = runtime.objects;
+  const MaterialView material_of = material_id_of.load(std::memory_order_relaxed);
+  const ShownBounce shown = Shown();
+  // t40-t57, the share (t52) left empty: the whole irradiance on every lighting model [NV: RTXPT DeferredLightingCombine.hlsl:68].
+  constexpr UINT VIEW_SLOTS = SH_VIEWS_SLOT + 2 - VIEWS_SLOT;
+  constexpr UINT FIRST_CONSTANTS = CONSTANTS_SLOT + CAMERA_CONSTANTS;
+  std::array<ID3D11ShaderResourceView*, VIEW_SLOTS> inputs = {};
+  inputs[LIGHT_VIEW] = (material_of != nullptr) ? material_of() : nullptr;
+  inputs[HISTORY_VIEW] = shown.bounce;
+  std::ranges::transform(run.gbuffer, inputs.begin() + GBUFFER_VIEW, &ComPtr<ID3D11ShaderResourceView>::Get);
+  inputs[PREPARED_VIEW + 1] = shown.geometry;
+  std::ranges::copy(shown.sh, inputs.begin() + (SH_VIEWS_SLOT - VIEWS_SLOT));
+  const std::array<ID3D11Buffer*, 3> constants = {objects.run_camera.Get(), objects.constants.Get(), objects.run_constants.Get()};
+
+  const PredicateOff predicate_off(native);
+  const std::vector<BoundView> light_views = ViewsOf(native, run.light.Get());
+  {
+    const OutputsOff outputs_off(native);
+    ComPtr<ID3D11ComputeShader> game_shader;
+    native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
+    BoundSlots<ID3D11ShaderResourceView, VIEW_SLOTS> game_views;
+    native->CSGetShaderResources(VIEWS_SLOT, VIEW_SLOTS, game_views.data());
+    BoundSlots<ID3D11Buffer, std::tuple_size_v<decltype(constants)>> game_constants;
+    native->CSGetConstantBuffers(FIRST_CONSTANTS, static_cast<UINT>(game_constants.size()), game_constants.data());
+    // Every slot: D3D11 also drops a view of the light from another slot than ours.
+    BoundSlots<ID3D11UnorderedAccessView, D3D11_1_UAV_SLOT_COUNT> game_writes;
+    const UINT write_slots = UavSlots(native);
+    native->CSGetUnorderedAccessViews(0, write_slots, game_writes.data());
+    constexpr std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> NO_WRITES = {};
+    native->CSSetUnorderedAccessViews(0, write_slots, NO_WRITES.data(), nullptr);
+
+    if (std::memcmp(&objects.uploaded, &runtime.settings, sizeof(LightBounceConstants)) != 0) {
+      native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &runtime.settings, 0, 0);
+      objects.uploaded = runtime.settings;
+    }
+    native->UpdateSubresource(objects.run_constants.Get(), 0, nullptr, &run.constants, 0, 0);
+    native->CSSetShaderResources(VIEWS_SLOT, VIEW_SLOTS, inputs.data());
+    native->CSSetConstantBuffers(FIRST_CONSTANTS, static_cast<UINT>(constants.size()), constants.data());
+    native->CSSetUnorderedAccessViews(0, 1, run.light_write.GetAddressOf(), nullptr);
+    native->CSSetShader((shown.direct ? objects.composite_direct : objects.composite).Get(), nullptr, 0);
+    {
+      const pass_dump::Pass dump(native, "bounce.composite");
+      if (pass_dump::Recording()) {
+        pass_dump::Value("bounce.direct", shown.direct);
+        pass_dump::Value("bounce.entries", run.constants.entry_count);
+        pass_dump::Resource(native, "bounce.light", run.light.Get());
+        pass_dump::Resource(native, "bounce.material", inputs[LIGHT_VIEW]);
+      }
+      const pass_timing::OwnPass mark(native, "light_bounce_composite", pass_timing::Stage::COMPUTE);
+      native->Dispatch((run.constants.view_size[0] + 7) / 8, (run.constants.view_size[1] + 7) / 8, 1);
+    }
+    native->CSSetUnorderedAccessViews(0, 1, NO_WRITES.data(), nullptr);
+
+    native->CSSetShader(game_shader.Get(), nullptr, 0);
+    native->CSSetShaderResources(VIEWS_SLOT, VIEW_SLOTS, game_views.data());
+    native->CSSetConstantBuffers(FIRST_CONSTANTS, static_cast<UINT>(game_constants.size()), game_constants.data());
+    if (std::ranges::any_of(game_writes, [](const auto* view) { return view != nullptr; })) {
+      native->CSSetUnorderedAccessViews(0, write_slots, game_writes.data(), KEEP_COUNTS.data());
+    }
+  }
+  for (const BoundView& bound : light_views) {
+    (native->*bound.set)(bound.slot, 1, bound.view.GetAddressOf());
+  }
+  return true;
+}
+
+// The run and the light's twin let go: no composite any more. Under the lock.
+inline void DropRun() {
+  runtime.run = {};
+  runtime.twin = {};
+  runtime.light_seen = nullptr;
+  run_pending.store(false, std::memory_order_relaxed);
+  run_camera.store(nullptr, std::memory_order_relaxed);
+}
+
+// `twin_of` in the add-on. Under the lock (OnSunDraw).
+inline ID3D11UnorderedAccessView* TwinOf(ID3D11Texture2D* light) {
+  return (light == runtime.twin.texture.Get()) ? runtime.twin.write.Get() : nullptr;
+}
+
+// `content`, the light buffer (`desc`) or its twin, into `write`, a texture of the other's format: a copy command does not cross
+// the two. Under the lock.
+inline bool ConvertLight(ID3D11DeviceContext* native, ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc,
+                         ID3D11ShaderResourceView* content, ID3D11UnorderedAccessView* write) {
+  ComPtr<ID3D11ComputeShader> copy;
+  if (FAILED(device->CreateComputeShader(__light_twin_copy.data(), __light_twin_copy.size(), nullptr, copy.GetAddressOf()))) return false;
+  const PredicateOff predicate_off(native);
+  const OutputsOff outputs_off(native);
+  const ComputeBindings<1, 0> game(native);
+  native->CSSetShaderResources(0, 1, &content);
+  native->CSSetUnorderedAccessViews(0, 1, &write, nullptr);
+  native->CSSetShader(copy.Get(), nullptr, 0);
+  native->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
+  return true;
+}
+
+// Every slot and target that holds a view of `texture` takes `counterpart`'s for it (both by ReShade's handle; 0: none, it stays).
+template <typename Counterpart>
+inline void MoveBound(ID3D11DeviceContext* native, const ID3D11Resource* texture, const Counterpart& counterpart) {
+  for (const BoundView& bound : ViewsOf(native, texture)) {
+    if (auto* view = reinterpret_cast<ID3D11ShaderResourceView*>(counterpart(reinterpret_cast<uint64_t>(bound.view.Get()))); view != nullptr) {
+      (native->*bound.set)(bound.slot, 1, &view);
+    }
+  }
+  BoundSlots<ID3D11RenderTargetView, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+  ComPtr<ID3D11DepthStencilView> depth;
+  native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth.GetAddressOf());
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> moved = targets;
+  for (ID3D11RenderTargetView*& target : moved) {
+    if (target == nullptr) continue;
+    ComPtr<ID3D11Resource> bound;
+    target->GetResource(bound.GetAddressOf());
+    if (bound.Get() != texture) continue;
+    if (auto* view = reinterpret_cast<ID3D11RenderTargetView*>(counterpart(reinterpret_cast<uint64_t>(target))); view != nullptr) {
+      target = view;
+    }
+  }
+  if (!std::ranges::equal(moved, targets)) {
+    native->OMSetRenderTargets(static_cast<UINT>(moved.size()), moved.data(), depth.Get());
+  }
+}
+
+// The twin given up and refused for its light buffer: its clone off again, so the game's binds go to the game's own buffer from
+// here on, every slot that holds a view of the twin holding the game's, with the twin's light in it (`keeps_light`; not where the
+// game's own has the newer one). Nothing to put back where the game let its buffer go. Under the lock.
+inline void TakeTwinBack(bool keeps_light) {
+  namespace resource = renodx::utils::resource;
+  const LightTwin twin = std::exchange(runtime.twin, {.original = runtime.twin.original, .refused = true});
+  if (!twin.texture) return;
+  ComPtr<ID3D11Texture2D> light;
+  reshade::api::device* owner = nullptr;
+  std::vector<uint64_t> game_views;
+  resource::GetResourceInfo({reinterpret_cast<uint64_t>(twin.original)}, [&](const resource::ResourceInfo& info) {
+    if (info.destroyed || !info.clone_enabled || info.clone.handle != reinterpret_cast<uint64_t>(twin.texture.Get())) return;
+    light = reinterpret_cast<ID3D11Texture2D*>(info.resource.handle);
+    owner = info.device;
+    game_views.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
+  });
+  if (!light) return;
+  ID3D11Device* const device = twin.device.Get();
+  ComPtr<ID3D11DeviceContext> native;
+  device->GetImmediateContext(native.GetAddressOf());
+  if (keeps_light) {
+    // The game's own has no unordered access: through a texture of its format that has.
+    D3D11_TEXTURE2D_DESC desc = {};
+    light->GetDesc(&desc);
+    desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> through;
+    ComPtr<ID3D11UnorderedAccessView> write;
+    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through.GetAddressOf()))
+        && SUCCEEDED(device->CreateUnorderedAccessView(through.Get(), nullptr, write.GetAddressOf()))
+        && ConvertLight(native.Get(), device, desc, twin.read.Get(), write.Get())) {
+      const PredicateOff predicate_off(native.Get());
+      native->CopyResource(light.Get(), through.Get());
+    }
+  }
+  if (ComPtr<ID3D11ShaderResourceView> own; SUCCEEDED(device->CreateShaderResourceView(light.Get(), nullptr, own.GetAddressOf()))) {
+    resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});
+  }
+  MoveBound(native.Get(), twin.texture.Get(), [&game_views](uint64_t clone) {
+    const auto found = std::ranges::find_if(game_views, [clone](uint64_t view) {
+      uint64_t view_clone = 0;
+      resource::GetResourceViewInfo({view}, [&view_clone](const resource::ResourceViewInfo& info) { view_clone = info.clone.handle; });
+      return view_clone == clone;
+    });
+    return (found != game_views.end()) ? *found : 0;
+  });
+}
+
+// At a present: the light buffer the last frame's sun draws went to (`light`, the game's R11G11B10_FLOAT) continued in its
+// RGBA16F clone (the add-on's resource upgrade rule for it, with unordered access): the light's last content in it, alpha 1,
+// and every slot that still holds a view of the game's own one holding the clone's. Refused once for this buffer, logged: the
+// light stays per draw in the game's. A buffer the game let go by now: nothing, the next one's sun draws ask again. An earlier
+// light buffer the game keeps beside this one stays in its clone, per draw. Under the lock.
+inline void SwitchTwin(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11Texture2D* light) {
+  namespace resource = renodx::utils::resource;
+  const reshade::api::resource original = {reinterpret_cast<uint64_t>(light)};
+  reshade::api::device* owner = nullptr;
+  bool gone = false;
+  bool has_rule = false;
+  bool left_behind = false;
+  resource::GetResourceInfo(original, [&](const resource::ResourceInfo& info) {
+    owner = info.device;
+    gone = info.destroyed;
+    left_behind = runtime.twin.texture && light == runtime.twin.original
+                  && info.clone.handle == reinterpret_cast<uint64_t>(runtime.twin.texture.Get());
+    has_rule = info.clone_target != nullptr && info.clone_target->new_format == reshade::api::format::r16g16b16a16_float
+               && info.clone_target->use_resource_view_hot_swap
+               && (info.clone_target->usage_set & static_cast<uint32_t>(reshade::api::resource_usage::unordered_access)) != 0u;
+  });
+  if (gone) return;
+  D3D11_FEATURE_DATA_D3D11_OPTIONS2 options = {};
+  const char* reason = nullptr;
+  LightTwin made = {.device = device, .original = light};
+  ComPtr<ID3D11ShaderResourceView> content;
+  D3D11_TEXTURE2D_DESC desc = {};
+  if (left_behind) {
+    reason = "the game's sun draws stayed in it";
+    TakeTwinBack(false);
+  } else if (alpha_reader.load(std::memory_order_relaxed) != nullptr) {
+    reason = "the game has a blend that reads its alpha";
+  } else if (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options, sizeof(options)))
+             || options.TypedUAVLoadAdditionalFormats == FALSE) {
+    reason = "the GPU has no typed unordered access loads";
+  } else if (!has_rule) {
+    reason = "no upgrade rule with unordered access takes it";
+  } else {
+    light->GetDesc(&desc);
+    made.texture = reinterpret_cast<ID3D11Texture2D*>(
+        resource::upgrade::GetResourceClone(original, {.require_enabled = false, .allow_create = true}).handle);
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
+    const D3D11_SHADER_RESOURCE_VIEW_DESC read = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                  .Texture2D = {.MipLevels = 1}};
+    if (!made.texture || FAILED(device->CreateUnorderedAccessView(made.texture.Get(), &view, made.write.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(made.texture.Get(), &read, made.read.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(light, nullptr, content.GetAddressOf()))
+        || !ConvertLight(native, device, desc, content.Get(), made.write.Get())) {
+      reason = "the GPU refused its twin";
+    }
+  }
+  if (reason != nullptr) {
+    runtime.twin = {.original = light, .refused = true};
+    renodx::utils::log::i("[Total War] Light Bounce: the light buffer stays R11G11B10: ", reason, ".");
+    return;
+  }
+  // The form of a clone that can go off again (TakeTwinBack).
+  resource::upgrade::ActivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(content.Get())});
+  MoveBound(native, light, [](uint64_t view) {
+    return resource::upgrade::GetResourceViewClone({view}, {.require_enabled = false, .allow_create = true}).handle;
+  });
+  runtime.twin = made;
+  renodx::utils::log::i("[Total War] Light Bounce: the light buffer continues in RGBA16F (", desc.Width, " x ", desc.Height, ").");
+}
+#endif
+
 }  // namespace internal
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// The pending run's composite, before any command that is not a sun draw of the main view's: what every ending command
+// calls (OnRunEnd, the events), the tests and the replay too. True: a composite ran.
+inline bool EndRun(ID3D11DeviceContext* native) {
+  if (!internal::run_pending.load(std::memory_order_relaxed)) return false;
+  const std::unique_lock lock(internal::runtime.mutex);
+  return internal::EndRun(native);
+}
+
+// The game wrote `buffer`'s constants (anti_aliasing.hpp's camera uploads): a run that began with them takes no more
+// draws. Takes no lock (the caller holds its own).
+inline void CameraUploaded(const ID3D11Buffer* buffer) {
+  if (buffer == internal::run_camera.load(std::memory_order_relaxed)) {
+    internal::run_camera_changed.store(true, std::memory_order_relaxed);
+  }
+}
+
+namespace internal {
+
+inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  return native;
+}
+
+// Every draw, dispatch and indirect command, before the callbacks of its own shader (which may read the light): the
+// pending run ends, but at a sun draw of the main view's, which OnSunDraw takes into it or ends it for.
+constexpr auto OnRunEnd = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!run_pending.load(std::memory_order_relaxed)) return {};
+  auto* native = NativeContext(command.cmd_list);
+  if (native == nullptr) return {};
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
+    if (std::ranges::find(runtime.draws, hash, &SunDraw::shader_hash) != runtime.draws.end() && frame_history::MainViewport(native)) return {};
+  }
+  light_bounce::EndRun(native);
+  return {};
+};
+
+// The other commands that touch a texture (ReShade's events): the pending run ends before each, the command goes on.
+template <typename Handler>
+struct RunEndEvent;
+template <typename Result, typename... Arguments>
+struct RunEndEvent<Result (*)(reshade::api::command_list*, Arguments...)> {
+  static Result On(reshade::api::command_list* cmd_list, Arguments... /*arguments*/) {
+    if (run_pending.load(std::memory_order_relaxed)) {
+      light_bounce::EndRun(NativeContext(cmd_list));
+    }
+    return Result();
+  }
+};
+template <reshade::addon_event... EVENTS>
+struct RunEndEvents {
+  static void Register() {
+    (reshade::register_event<EVENTS>(RunEndEvent<typename reshade::addon_event_traits<EVENTS>::decl>::On), ...);
+  }
+  static void Unregister() {
+    (reshade::unregister_event<EVENTS>(RunEndEvent<typename reshade::addon_event_traits<EVENTS>::decl>::On), ...);
+  }
+};
+using RunEnds = RunEndEvents<reshade::addon_event::copy_resource, reshade::addon_event::copy_buffer_to_texture,
+                             reshade::addon_event::copy_texture_region, reshade::addon_event::copy_texture_to_buffer,
+                             reshade::addon_event::resolve_texture_region, reshade::addon_event::clear_render_target_view,
+                             reshade::addon_event::clear_depth_stencil_view, reshade::addon_event::clear_unordered_access_view_uint,
+                             reshade::addon_event::clear_unordered_access_view_float, reshade::addon_event::generate_mipmaps,
+                             reshade::addon_event::execute_secondary_command_list>;
+
+// The game's buffer reads alpha 1, the twin what was stored: a blend that reads the target's alpha keeps the twin off, or
+// takes it back at the next present (Update)
+// [OURS: RTXPT blends nothing into its output; which of the game's blends meet the light is known only as they come].
+inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_layout /*layout*/, uint32_t subobject_count,
+                           const reshade::api::pipeline_subobject* subobjects, reshade::api::pipeline /*pipeline*/) {
+  constexpr auto READS_ALPHA = [](reshade::api::blend_factor factor) {
+    return factor == reshade::api::blend_factor::dest_alpha || factor == reshade::api::blend_factor::one_minus_dest_alpha
+           || factor == reshade::api::blend_factor::source_alpha_saturate;
+  };
+  for (const auto& subobject : std::span(subobjects, subobject_count)) {
+    if (subobject.type != reshade::api::pipeline_subobject_type::blend_state) continue;
+    for (const auto& desc : std::span(static_cast<const reshade::api::blend_desc*>(subobject.data), subobject.count)) {
+      for (size_t target = 0; target < std::size(desc.blend_enable); ++target) {
+        if (desc.blend_enable[target]
+            && (READS_ALPHA(desc.source_color_blend_factor[target]) || READS_ALPHA(desc.dest_color_blend_factor[target])
+                || READS_ALPHA(desc.source_alpha_blend_factor[target]) || READS_ALPHA(desc.dest_alpha_blend_factor[target]))) {
+          alpha_reader.store(device, std::memory_order_relaxed);
+        }
+      }
+    }
+  }
+}
+
+}  // namespace internal
+#endif
 
 constexpr auto OnSunDraw = []<typename T, typename Context>(
                                Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -530,6 +1089,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (!frame_history::MainViewport(native)) return {};
     auto& runtime = internal::runtime;
     const std::unique_lock lock(runtime.mutex);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Every way out before `joined`: this draw then runs without us, the pending run's bounce goes in before it.
+    struct EndRunFirst {
+      ID3D11DeviceContext* native;
+      ~EndRunFirst() { internal::EndRun(native); }
+    };
+    EndRunFirst left_out = {native};
+#endif
     if (!(runtime.settings.strength > 0.f)) return {};
 
     std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
@@ -582,8 +1149,146 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       }
     };
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    left_out.native = nullptr;
+    if (internal::composite_form.load(std::memory_order_relaxed) != internal::FORM_PER_DRAW && !msaa
+        && light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
+      runtime.light_seen = light_texture.Get();
+    }
+    // The draw taken into a run: its bounce then comes with the run's composite. False: per draw, as before. A draw the pending
+    // run cannot hold (another view, G-buffer or camera, a stencil value an earlier draw of it takes, a ninth) ends that run
+    // first: the game's sun draws replace the light under them, so one composite after both would add the earlier draw's bounce
+    // to the later one's light.
+    const bool joined = [&] {
+      auto& run = runtime.run;
+      const internal::TwinWrite write_of = internal::twin_of.load(std::memory_order_relaxed);
+      ID3D11UnorderedAccessView* light_write =
+          (internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE && write_of != nullptr)
+              ? write_of(light_texture.Get())
+              : nullptr;
+      if (light_write == nullptr) {
+        internal::EndRun(native);
+        return false;
+      }
+      UINT viewport_count = 1;
+      D3D11_VIEWPORT viewport = {};
+      native->RSGetViewports(&viewport_count, &viewport);
+      BoundSlots<ID3D11ShaderResourceView, internal::PREPARED_VIEW - internal::GBUFFER_VIEW> gbuffer;
+      native->PSGetShaderResources(sun_draw.gbuffer_slot, static_cast<UINT>(gbuffer.size()), gbuffer.data());
+      ComPtr<ID3D11Buffer> camera;
+      native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+      ComPtr<ID3D11ShaderResourceView> share;
+      native->PSGetShaderResources(internal::SHARE_SLOT, 1, share.GetAddressOf());
+      const std::array<uint32_t, 2> size = {static_cast<uint32_t>(viewport.Width), static_cast<uint32_t>(viewport.Height)};
+      // Its states (a null one: D3D11's default).
+      ComPtr<ID3D11BlendState> blend;
+      std::array<FLOAT, 4> blend_factor = {};
+      UINT sample_mask = 0;
+      native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &sample_mask);
+      D3D11_BLEND_DESC blend_desc = {};
+      if (blend) {
+        blend->GetDesc(&blend_desc);
+      }
+      ComPtr<ID3D11RasterizerState> rasterizer;
+      native->RSGetState(rasterizer.GetAddressOf());
+      D3D11_RASTERIZER_DESC raster_desc = {.CullMode = D3D11_CULL_BACK};
+      if (rasterizer) {
+        rasterizer->GetDesc(&raster_desc);
+      }
+      D3D11_DEPTH_STENCIL_DESC depth_desc = {};
+      UINT reference = 0;
+      if (game_depth) {
+        ComPtr<ID3D11DepthStencilState> depth_state;
+        native->OMGetDepthStencilState(depth_state.GetAddressOf(), &reference);
+        depth_desc.DepthEnable = TRUE;
+        if (depth_state) {
+          depth_state->GetDesc(&depth_desc);
+        }
+      }
+      internal::RunEntry entry = {.diffuse_rule = sun_draw.diffuse_rule};
+      if (depth_desc.StencilEnable != FALSE) {
+        const D3D11_DEPTH_STENCILOP_DESC& face = (raster_desc.CullMode == D3D11_CULL_FRONT ? depth_desc.BackFace : depth_desc.FrontFace);
+        entry = {.read_mask = depth_desc.StencilReadMask, .function = static_cast<uint32_t>(face.StencilFunc), .reference = reference,
+                 .diffuse_rule = sun_draw.diffuse_rule};
+      }
+      const char* reason = nullptr;  // what the composite does not replay, or lacks
+      if (const internal::MaterialView material_of = internal::material_id_of.load(std::memory_order_relaxed);
+          material_of == nullptr || material_of() == nullptr) {
+        reason = "no stencil read this frame";
+      } else if (viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f) {
+        reason = "the view is not at the light buffer's top left";
+      } else if (!camera) {
+        reason = "a sun draw without a camera";
+      } else if (share) {
+        reason = "a sun draw takes the game's share of the bounce (a test)";
+      } else if (internal::step_readout) {
+        reason = "RENODX_TW_BOUNCE_STEP reads the light after each draw's bounce";
+      } else if (!objects.composite || !objects.composite_direct) {
+        reason = "the GPU refused its shaders";
+      } else if (blend_desc.RenderTarget[0].BlendEnable != FALSE) {
+        reason = "a sun draw blends";
+      } else if (raster_desc.ScissorEnable != FALSE) {
+        reason = "a sun draw has a scissor";
+      } else if (depth_desc.DepthEnable != FALSE) {
+        reason = "a sun draw tests the depth";
+      } else if (depth_desc.StencilEnable != FALSE && raster_desc.CullMode == D3D11_CULL_NONE
+                 && depth_desc.FrontFace.StencilFunc != depth_desc.BackFace.StencilFunc) {
+        reason = "a sun draw has two stencil tests";
+      }
+      if (reason == nullptr && run.context) {
+        const auto overlaps = [&entry](const internal::RunEntry& earlier) {
+          for (uint32_t stencil = 0; stencil <= UINT8_MAX; ++stencil) {
+            if (internal::StencilPasses(earlier, stencil) && internal::StencilPasses(entry, stencil)) return true;
+          }
+          return false;
+        };
+        if (run.context.Get() == native && run.light == light_texture && run.constants.entry_count < internal::RUN_ENTRIES
+            && run.constants.view_size == size
+            && std::ranges::none_of(std::span(run.constants.entries).first(run.constants.entry_count), overlaps) && run.camera == camera
+            && !internal::run_camera_changed.load(std::memory_order_relaxed)
+            && std::ranges::equal(run.gbuffer, gbuffer, {}, &ComPtr<ID3D11ShaderResourceView>::Get)) {
+          run.constants.entries[run.constants.entry_count++] = entry;
+          return true;
+        }
+        internal::EndRun(native);
+        return false;
+      }
+      internal::EndRun(native);
+      if (reason == nullptr && !objects.run_constants) {
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(internal::RunConstants), .Usage = D3D11_USAGE_DEFAULT,
+                                        .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+        if (FAILED(device->CreateBuffer(&desc, nullptr, objects.run_constants.GetAddressOf()))) {
+          reason = "the GPU refused its constants";
+        }
+      }
+      if (reason != nullptr) {
+        if (!runtime.fallback_logged) {
+          renodx::utils::log::i("[Total War] Light Bounce: added per draw, not by one composite: ", reason, ".");
+          runtime.fallback_logged = true;
+        }
+        return false;
+      }
+      {
+        const PredicateOff predicate_off(native);
+        frame_history::KeepCamera(device.Get(), native, camera.Get(), std::addressof(objects.run_camera));
+      }
+      run = {.context = native, .light = light_texture, .light_write = light_write, .camera = camera};
+      std::ranges::copy(gbuffer, run.gbuffer.begin());
+      run.constants.entries[0] = entry;
+      run.constants.entry_count = 1;
+      run.constants.view_size = size;
+      internal::run_camera_changed.store(false, std::memory_order_relaxed);
+      internal::run_camera.store(camera.Get(), std::memory_order_relaxed);
+      internal::run_pending.store(true, std::memory_order_relaxed);
+      return true;
+    }();
+#endif
+
     // The game's draw first.
     frame_history::DrawAgain(native, command.arguments);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (joined && !(sun_draw.standard && objects.traced_frame != runtime.frame)) return {.bypass = true};
+#endif
 
     // Pass dump (test only): from after the game's draw (the light buffer as it left it) to after the apply: the inputs,
     // the outputs before and after, and the CPU state the replay sets.
@@ -722,7 +1427,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // The prepare: the light copy and the G-buffer (and the last trace's output) into the prepared light and geometry.
       inputs[internal::LIGHT_VIEW] = objects.light_copy_srv.Get();
       inputs[internal::HISTORY_VIEW] = objects.history[objects.history_index].srv.Get();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them
+      inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());
+#endif
       native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
+      inputs[internal::FRAMES_VIEW] = nullptr;
       ID3D11RenderTargetView* prepared[] = {objects.prepared_light.level_rtvs[0].Get(),
                                             objects.prepared_geometry.level_rtvs[0].Get()};
       native->OMSetRenderTargets(2, prepared, nullptr);
@@ -749,6 +1459,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
                                       objects.traced_rays, &held);
       objects.traced_rays = rays;
+      const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
+      const bool was_resolved = objects.resolved_bounce != nullptr;
+      objects.resolved_bounce = (rays && resolved_bounce != nullptr) ? resolved_bounce() : nullptr;
+      if (was_resolved && !objects.resolved_bounce) {
+        // The passes below stood still while the ray tracing resolved its bounce: their history is of that time.
+        constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
+        for (const frame_history::Target* target : {&objects.history[0], &objects.history[1], &objects.history_frames[0], &objects.history_frames[1]}) {
+          native->ClearRenderTargetView(target->rtv.Get(), NOTHING);
+        }
+      }
       if (rays && held) {
         objects.held_frame = runtime.frame;
         objects.held_texel_centre = objects.texel_centre;
@@ -759,6 +1479,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // top-left the screen-space trace's sit at: weighed there, their light, torches' too, came out that far toward the
       // top-left; at a crack, light from its lit side onto the dark one).
       objects.texel_centre = rays ? static_cast<float>(scale / 2) : 0.f;
+      if (objects.resolved_bounce) {
+        objects.texel_centre = -objects.texel_centre;
+      }
       runtime.settings.texel_centre = objects.texel_centre;
       // Directional Light Bounce: the screen-space trace's (the rays' have none: the bounce as without it).
       objects.sh_traced = objects.directional && !rays;
@@ -786,64 +1509,67 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         native->RSSetViewports(1, &trace_viewport);
       }
 
-      // The screen-space trace (the last history at t41 for Checkerboard), the resolve into the other history and its frame counts
-      // (this frame's trace at t40, the last history at t41, its counts at t48), with the Denoiser its output smoothed
-      // (at t40) into the denoised target. Each target set before its input, so no texture is bound as both. Directional
-      // Light Bounce's targets beside each (their SV_Target after the pass' own; none while it is off: those slots
-      // unbound) and views at t56-t59.
-      // Each pass a Time Each Pass line (`name`: its shader's).
-      const auto pass = [&](const char* name, std::initializer_list<const frame_history::Target*> targets, ID3D11PixelShader* shader) {
-        const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
-        std::array<ID3D11RenderTargetView*, 4> rtvs = {};
-        UINT count = 0;
-        for (const frame_history::Target* target : targets) {
-          rtvs[count++] = target->rtv.Get();
+      // The rays' bounce resolved at the render pixels already: none of the passes below, the history as it stood.
+      if (!objects.resolved_bounce) {
+        // The screen-space trace (the last history at t41 for Checkerboard), the resolve into the other history and its frame counts
+        // (this frame's trace at t40, the last history at t41, its counts at t48), with the Denoiser its output smoothed
+        // (at t40) into the denoised target. Each target set before its input, so no texture is bound as both. Directional
+        // Light Bounce's targets beside each (their SV_Target after the pass' own; none while it is off: those slots
+        // unbound) and views at t56-t59.
+        // Each pass a Time Each Pass line (`name`: its shader's).
+        const auto pass = [&](const char* name, std::initializer_list<const frame_history::Target*> targets, ID3D11PixelShader* shader) {
+          const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
+          std::array<ID3D11RenderTargetView*, 4> rtvs = {};
+          UINT count = 0;
+          for (const frame_history::Target* target : targets) {
+            rtvs[count++] = target->rtv.Get();
+          }
+          native->OMSetRenderTargets(count, rtvs.data(), nullptr);
+          native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
+          if (objects.directional) {
+            native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
+          }
+          native->PSSetShader(shader, nullptr, 0);
+          native->Draw(3, 0);
+        };
+        const size_t previous_index = objects.history_index;
+        objects.history_index ^= 1;
+        const internal::ShTargets& previous_sh = objects.history_sh[previous_index];
+        const internal::ShTargets& resolved_sh = objects.history_sh[objects.history_index];
+        inputs[internal::LIGHT_VIEW] = nullptr;
+        inputs[internal::HISTORY_VIEW] = objects.history[previous_index].srv.Get();
+        inputs[internal::PREPARED_VIEW] = objects.prepared_light.srv.Get();
+        inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
+        sh_inputs = {nullptr, nullptr, previous_sh.direction.srv.Get(), previous_sh.zonal.srv.Get()};
+        if (!rays) {
+          pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
+               objects.trace.Get());
         }
-        native->OMSetRenderTargets(count, rtvs.data(), nullptr);
-        native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
-        if (objects.directional) {
-          native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
+        // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
+        // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
+        // under RR (Update).
+        inputs[internal::LIGHT_VIEW] = objects.traced.srv.Get();
+        inputs[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
+        sh_inputs[0] = objects.traced_sh.direction.srv.Get();
+        sh_inputs[1] = objects.traced_sh.zonal.srv.Get();
+        pass(sh ? "light_bounce_resolve_sh" : "light_bounce_resolve",
+             {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal},
+             objects.resolve.Get());
+        inputs[internal::FRAMES_VIEW] = nullptr;
+        // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
+        if (shows_held) {
+          runtime.settings.texel_centre = objects.held_texel_centre;
+          runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
+          upload("bounce.constants_held");
         }
-        native->PSSetShader(shader, nullptr, 0);
-        native->Draw(3, 0);
-      };
-      const size_t previous_index = objects.history_index;
-      objects.history_index ^= 1;
-      const internal::ShTargets& previous_sh = objects.history_sh[previous_index];
-      const internal::ShTargets& resolved_sh = objects.history_sh[objects.history_index];
-      inputs[internal::LIGHT_VIEW] = nullptr;
-      inputs[internal::HISTORY_VIEW] = objects.history[previous_index].srv.Get();
-      inputs[internal::PREPARED_VIEW] = objects.prepared_light.srv.Get();
-      inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
-      sh_inputs = {nullptr, nullptr, previous_sh.direction.srv.Get(), previous_sh.zonal.srv.Get()};
-      if (!rays) {
-        pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
-             objects.trace.Get());
-      }
-      // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
-      // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
-      // under RR (Update).
-      inputs[internal::LIGHT_VIEW] = objects.traced.srv.Get();
-      inputs[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
-      sh_inputs[0] = objects.traced_sh.direction.srv.Get();
-      sh_inputs[1] = objects.traced_sh.zonal.srv.Get();
-      pass(sh ? "light_bounce_resolve_sh" : "light_bounce_resolve",
-           {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal},
-           objects.resolve.Get());
-      inputs[internal::FRAMES_VIEW] = nullptr;
-      // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
-      if (shows_held) {
-        runtime.settings.texel_centre = objects.held_texel_centre;
-        runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
-        upload("bounce.constants_held");
-      }
-      if (runtime.denoise) {
-        inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
-        inputs[internal::HISTORY_VIEW] = nullptr;
-        const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
-        sh_inputs = {smoothed_sh.direction.srv.Get(), smoothed_sh.zonal.srv.Get(), nullptr, nullptr};
-        pass(sh ? "light_bounce_denoise_sh" : "light_bounce_denoise", {&objects.denoised, &objects.denoised_sh.direction, &objects.denoised_sh.zonal},
-             objects.denoise.Get());
+        if (runtime.denoise) {
+          inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
+          inputs[internal::HISTORY_VIEW] = nullptr;
+          const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
+          sh_inputs = {smoothed_sh.direction.srv.Get(), smoothed_sh.zonal.srv.Get(), nullptr, nullptr};
+          pass(sh ? "light_bounce_denoise_sh" : "light_bounce_denoise", {&objects.denoised, &objects.denoised_sh.direction, &objects.denoised_sh.zonal},
+               objects.denoise.Get());
+        }
       }
 
       // This frame's camera for the next trace.
@@ -862,6 +1588,38 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                  game_depth.Get());
       objects.traced_frame = runtime.frame;
     }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // The apply: the game's draw again (its pixels), added to the light buffer; a run's comes with its composite.
+    if (!joined) {
+      const internal::ShownBounce shown = internal::Shown();
+      inputs[internal::LIGHT_VIEW] = nullptr;
+      inputs[internal::HISTORY_VIEW] = shown.bounce;
+      inputs[internal::PREPARED_VIEW] = nullptr;
+      inputs[internal::PREPARED_VIEW + 1] = shown.geometry;
+      native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
+      if (objects.directional) {
+        sh_inputs = {shown.sh[0], shown.sh[1], nullptr, nullptr};
+        native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
+      }
+      native->OMSetBlendState(objects.add_blend.Get(), nullptr, 0xFFFFFFFF);
+      const char* name = nullptr;
+      if (msaa && runtime.apply_per_pixel) {
+        name = (sh ? "light_bounce_apply_ms_pixel_sh" : "light_bounce_apply_ms_pixel");
+        native->PSSetShader(objects.apply_msaa_pixel.Get(), nullptr, 0);
+      } else if (msaa) {
+        name = (sh ? "light_bounce_apply_ms_sh" : "light_bounce_apply_ms");
+        native->PSSetShader(objects.apply_msaa.Get(), nullptr, 0);
+      } else if (shown.direct) {
+        name = (sh ? "light_bounce_apply_sh_direct" : "light_bounce_apply_direct");
+        native->PSSetShader(objects.apply_direct.Get(), nullptr, 0);
+      } else {
+        name = (sh ? "light_bounce_apply_sh" : "light_bounce_apply");
+        native->PSSetShader(objects.apply.Get(), nullptr, 0);
+      }
+      const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
+      frame_history::DrawAgain(native, command.arguments);
+    }
+#else
     // The apply: the game's draw again (its pixels), added to the light buffer (the denoised bounce with the Denoiser).
     inputs[internal::LIGHT_VIEW] = nullptr;
     // The denoised bounce, but not while the last trace was a held frame's and not this frame's (the frame after it
@@ -870,7 +1628,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     const bool smoothed = runtime.denoise
                           && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
     const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);
-    inputs[internal::HISTORY_VIEW] = (smoothed ? objects.denoised.srv.Get() : objects.history[shown_index].srv.Get());
+    inputs[internal::HISTORY_VIEW] = objects.resolved_bounce ? objects.resolved_bounce.Get()
+                                                             : (smoothed ? objects.denoised.srv.Get() : objects.history[shown_index].srv.Get());
     inputs[internal::PREPARED_VIEW] = nullptr;
     // Directional Light Bounce: the texels' trace normals (light_bounce_apply.hlsli).
     const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);
@@ -892,6 +1651,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       const pass_timing::OwnPass mark(native, APPLY_NAMES[msaa ? (runtime.apply_per_pixel ? 2 : 1) : 0][sh ? 1 : 0], pass_timing::Stage::PIXEL);
       frame_history::DrawAgain(native, command.arguments);
     }
+#endif
 #if __has_include(<embed/light_bounce_step.h>)
     if (internal::step_readout && !runtime.step_done) {
       ComPtr<ID3D11Texture2D>& step_copy = objects.step_copies[runtime.frame & 1];
@@ -989,6 +1749,23 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   // (ATN 12-18 Q11).
   const bool keeps_history = temporal && !dlaa_bridge::bridge.reconstructing;
   const std::unique_lock lock(internal::runtime.mutex);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // A run the present ends, under the frame's own settings; then the light buffer's twin for the next frame, or back (also
+  // with the Light Bounce off: the twin outlives its objects).
+  if (const ComPtr<ID3D11DeviceContext> context = internal::runtime.run.context; context) {
+    internal::EndRun(context.Get());
+  }
+  ID3D11Texture2D* const light = std::exchange(internal::runtime.light_seen, nullptr);
+  if (internal::runtime.twin.texture && internal::alpha_reader.load(std::memory_order_relaxed) != nullptr) {
+    internal::TakeTwinBack(true);
+    renodx::utils::log::i("[Total War] Light Bounce: the light buffer is R11G11B10 again: the game made a blend that reads its alpha.");
+  } else if (light != nullptr && !(internal::runtime.twin.refused && internal::runtime.twin.original == light)
+             && internal::runtime.objects.device) {
+    ComPtr<ID3D11DeviceContext> context;
+    internal::runtime.objects.device->GetImmediateContext(context.GetAddressOf());
+    internal::SwitchTwin(context.Get(), internal::runtime.objects.device.Get(), light);
+  }
+#endif
   internal::runtime.settings = {
       .strength = sliders.strength,
       .radius = sliders.radius,
@@ -1013,6 +1790,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   // Ray Reconstruction or NRD denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same
   // rule). NRD's: the bounce's resolve over frames stays, its texels are coarser.
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
+  if (sliders.strength <= 0.f) {
+    internal::runtime.objects.resolved_bounce.Reset();  // no draw lets go of it
+  }
   // The readout (step_readout): the frame before's tile sums (done on the GPU by now) added in double over its texels
   // into the ring; STEP_AFTER frames after a held one, its window logged (9 digits: finer than STEP_RELATIVE).
   if (auto& objects = internal::runtime.objects; internal::step_readout && !internal::runtime.step_done && objects.device) {
@@ -1077,6 +1857,33 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   ++internal::runtime.frame;
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Before renodx::mods::swapchain::Use, whose resource upgrade makes the game's copies and resolves of a clone in its own
+// callbacks: ReShade calls an event's callbacks in the order they were registered, so a run that ended after those would leave
+// them the light without its bounce. The form (RENODX_TW_COMPOSITE) is taken here alone: not called, or too late, the light
+// stays per draw.
+inline void InstallRunEnds() {
+  std::array<char, 2> form = {};
+  if (GetEnvironmentVariableA("RENODX_TW_COMPOSITE", form.data(), static_cast<DWORD>(form.size())) != 1 || form[0] < '1' || form[0] > '2') return;
+  if (renodx::utils::resource::upgrade::shared.data != nullptr) {
+    renodx::utils::log::e("[Total War] Light Bounce: its run ends installed after the resource upgrade: added per draw.");
+    return;
+  }
+  internal::composite_form.store(form[0] - '0');
+  internal::RunEnds::Register();
+}
+
+// A resize (or the swap chain's end): the game makes its screen's textures anew, so no run, twin, refusal or material plane of
+// the old ones stays; a light buffer the game keeps is in its own format again and asked anew.
+inline void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool /*resize*/) {
+  if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::TakeTwinBack(false);
+  internal::DropRun();
+  material_id::state = {};
+}
+#endif
+
 // The game's sun light draws (`draws`: the addon's, kept for as long as it is installed; with MSAA, their *_ms ones too).
 // Not the unlit model's (no normals). After renodx::mods::shader::Use: its own callback on replaced sun shaders (their injection) first.
 inline void Install(std::span<const SunDraw> draws) {
@@ -1085,12 +1892,29 @@ inline void Install(std::span<const SunDraw> draws) {
         OnSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
         &draw);
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  internal::runtime.draws = draws;
+  if (internal::composite_form.load() != internal::FORM_PER_DRAW) {
+    internal::twin_of.store(internal::TwinOf);
+    reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
+    renodx::utils::command_action::Register(
+        internal::OnRunEnd,
+        {.shader_hash = 0u, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW
+                                             | renodx::utils::command_action::COMMAND_TYPE_DISPATCH
+                                             | renodx::utils::command_action::COMMAND_TYPE_INDIRECT});
+    renodx::utils::command_action::fast::SetGate(internal::OnRunEnd, {.active = [](reshade::api::command_list*) {
+                                                   return internal::run_pending.load(std::memory_order_relaxed);
+                                                 }});
+    reshade::register_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
+  }
+#endif
   // Here because every Total War addon installs this module (and registers its OnDestroyDevice).
   reshade::register_event<reshade::addon_event::destroy_swapchain>(device_end::OnDestroySwapchain);
 }
 
 // Ray tracing's trace in place of the screen-space one (rt_scene.hpp; null: none).
-inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
+inline void SetRayTracedTrace(internal::RayTracedTrace trace, internal::ResolvedBounce resolved = nullptr) {
+  internal::resolved_bounce.store(resolved);
   internal::ray_traced_trace.store(trace);
 }
 
@@ -1118,6 +1942,14 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(internal::runtime.mutex);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The twin outlives the objects while the Light Bounce is off; a refusal has no texture and asks again on any device.
+  if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {
+    internal::DropRun();
+  }
+  const reshade::api::device* reader = device;
+  internal::alpha_reader.compare_exchange_strong(reader, nullptr);
+#endif
   if (internal::runtime.objects.device.Get() != native) return;
   internal::runtime.objects = {};
 }
@@ -1125,7 +1957,19 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::destroy_swapchain>(device_end::OnDestroySwapchain);
   renodx::utils::command_action::Unregister(OnSunDraw);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (internal::composite_form.load() != internal::FORM_PER_DRAW) {
+    reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
+    renodx::utils::command_action::fast::ClearGate(internal::OnRunEnd);
+    renodx::utils::command_action::Unregister(internal::OnRunEnd);
+    reshade::unregister_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
+    internal::RunEnds::Unregister();
+  }
+#endif
   const std::unique_lock lock(internal::runtime.mutex);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  internal::DropRun();
+#endif
   internal::runtime.objects = {};
 }
 

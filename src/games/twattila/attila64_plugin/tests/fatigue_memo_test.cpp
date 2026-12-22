@@ -762,8 +762,8 @@ int wmain(int argc, wchar_t** argv) {
     // fake shifts each mask once a call, and a bit this high refuses none of them. The memo's own come right behind
     // them only while its step is the init's last taker, so the cases below that refuse "the next request" also
     // hold that order (the second guard beside build.ps1's memo-last-taker).
-    failing_code_calls = 0x80000000;
-    failing_hook_calls = 0x80000000;
+    failing_code_calls = uint64_t{1} << 63;
+    failing_hook_calls = uint64_t{1} << 63;
     const auto [plugin, result] = init_case(L"memo_key_0", 0);
     requests_ahead = std::countl_zero(failing_code_calls);
     hooks_ahead = std::countl_zero(failing_hook_calls);
@@ -863,7 +863,7 @@ int wmain(int argc, wchar_t** argv) {
          "install: a changed byte of the free block: off, no hook on either site");
   {
     // The loader's page: the free's hook is the first request behind the ones counted above.
-    failing_code_calls = 1u << requests_ahead;
+    failing_code_calls = uint64_t{1} << requests_ahead;
     const auto [plugin, result] = init_case(L"memo_no_page", 0);
     failing_code_calls = 0;
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && off_line("no hook memory at 0x265bad0")
@@ -873,7 +873,7 @@ int wmain(int argc, wchar_t** argv) {
            "the memo");
   }
   {
-    failing_code_calls = 2u << requests_ahead;
+    failing_code_calls = uint64_t{2} << requests_ahead;
     const auto [plugin, result] = init_case(L"memo_one_block", 0);
     failing_code_calls = 0;
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && off_line("no hook memory at 0x1e79490")
@@ -881,7 +881,7 @@ int wmain(int argc, wchar_t** argv) {
            "install: room for one hook: the free's is in, the lookup the game's bytes, off");
   }
   {
-    failing_hook_calls = 1u << hooks_ahead;
+    failing_hook_calls = uint64_t{1} << hooks_ahead;
     const auto [plugin, result] = init_case(L"memo_free_refused", 0);
     failing_hook_calls = 0;
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && off_line("no hook memory at 0x265bad0")
@@ -890,7 +890,7 @@ int wmain(int argc, wchar_t** argv) {
            "install: the loader refuses the free's hook: off, the lookup is never hooked without it");
   }
   {
-    failing_hook_calls = 2u << hooks_ahead;
+    failing_hook_calls = uint64_t{2} << hooks_ahead;
     const auto [plugin, result] = init_case(L"memo_lookup_refused", 0);
     failing_hook_calls = 0;
     const int calls_before = free_calls;
@@ -903,13 +903,13 @@ int wmain(int argc, wchar_t** argv) {
   }
   {
     // A loader that returns an original and writes nothing.
-    lying_hook_calls = 1u << hooks_ahead;
+    lying_hook_calls = uint64_t{1} << hooks_ahead;
     const auto [plugin, result] = init_case(L"memo_free_unwritten", 0);
     lying_hook_calls = 0;
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && off_line("bytes differ at 0x265bad0")
                && holds_game_bytes(memo::ENTRY_TABLES_FREE) && holds_game_bytes(memo::ENTRY_LOOKUP),
            "install: the free's hook claimed and not written: off, both sites the game's");
-    lying_hook_calls = 2u << hooks_ahead;
+    lying_hook_calls = uint64_t{2} << hooks_ahead;
     const auto [plugin_2, result_2] = init_case(L"memo_lookup_unwritten", 0);
     lying_hook_calls = 0;
     Expect(result_2 == 0 && rows_are(plugin_2, GAME_CODE, 0) && off_line("bytes differ at 0x1e79490")

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3d12.h>
 #include <windows.h>
 #include <wrl/client.h>
@@ -14,10 +15,12 @@
 #include <format>
 #include <functional>
 #include <include/reshade.hpp>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <shared_mutex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -72,27 +75,48 @@ struct __declspec(uuid("72c2182f-dbf5-42b6-a4d5-ee8de408402d")) DeviceData {
       texture_transfer_bridges;
 };
 
-// One direction of the converted copies (D3D11). The textures stay while every frame draws one and go at the first
-// present without.
+// Why DrawConvertedCopy leaves a copy to the application: each kind is logged once a ConvertedCopyState.
+enum class CopyRefusal : uint8_t {
+  ARRAY_OR_VOLUME,
+  MULTISAMPLED_COPY,
+  SIZES,
+  MIPS,
+  NO_SHADER_RESOURCE,
+  SAMPLE_COUNT,
+  FAILED_STEP,
+};
+
+// One kind of the converted copies (D3D11): a direction, or the resolve. The textures stay while every frame draws one and
+// go at the first present without.
 struct ConvertedCopyState {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> readable;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> readable_view;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> target;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_view;
   bool logged_copy = false;
-  bool logged_failure = false;
+  // A bit a CopyRefusal.
+  uint32_t logged_refusals = 0u;
   // The application's textures of the last copy drawn since the last present.
   reshade::api::resource drawn_source = {0u};
   reshade::api::resource drawn_dest = {0u};
 };
 
-// The D3D11 objects of DrawToEightBit and DrawFromEightBit.
-struct __declspec(uuid("ddc00d56-9421-448e-b703-826a08058e75")) EightBitCopyData {
+// The D3D11 objects of DrawToEightBit (copies and resolves) and DrawFromEightBit. A new uuid with each change of layout:
+// an add-on of an older build keeps its own.
+struct __declspec(uuid("c6394280-f8bd-4917-81ae-9e60993b51b5")) EightBitCopyData {
   std::shared_mutex mutex;
   Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex_shader;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel_shader;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> sample_pixel_shader;
   ConvertedCopyState to_eight_bit;
   ConvertedCopyState from_eight_bit;
+  ConvertedCopyState resolve_to_eight_bit;
+  // Below feature level 10_1: eight_bit_copy_shaders::SAMPLE_MASK_PIXEL_SHADERS' shaders, and the index of their sample.
+  std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, eight_bit_copy_shaders::SAMPLE_MASK_PIXEL_SHADERS.size()>
+      sample_mask_pixel_shaders;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> sample_index_buffer;
+
+  std::array<ConvertedCopyState*, 3> States() { return {&to_eight_bit, &from_eight_bit, &resolve_to_eight_bit}; }
 };
 
 struct __declspec(uuid("0a2b51ad-ef13-4010-81a4-37a4a0f857a6")) CommandListData {
@@ -141,6 +165,8 @@ static renodx::utils::resource::ResourceUpgradeInfo auto_upgrade_target = {
 
 static thread_local renodx::utils::resource::ResourceUpgradeInfo* local_applied_target = nullptr;
 static thread_local renodx::utils::resource::ResourceUpgradeInfo* local_applied_clone_target = nullptr;
+// An in-place rule's match that keeps its format (CPU-readable): OnInitResourceInfo gives it the rule's tag.
+static thread_local renodx::utils::resource::ResourceUpgradeInfo* local_kept_target = nullptr;
 static thread_local std::optional<reshade::api::swapchain_desc> upgraded_swapchain_desc;
 static thread_local std::optional<reshade::api::resource> local_original_resource;
 static thread_local std::optional<reshade::api::resource_desc> local_original_resource_desc;
@@ -335,6 +361,12 @@ inline uint32_t BufferBitDepthUpsizeRatio(const utils::resource::ResourceUpgrade
 // R11G11B10_FLOAT. On D3D9, D3D10 and D3D12 and for other formats they stay without a conversion (LogUnconvertedCopy).
 // Not told: Vulkan's host-visible images. ReShade names no heap for an image there (its memory is bound later), nor its
 // tiling, so one that matches a rule still gets a clone.
+// A null resource: at creation (OnCreateResource's in-place rules), before the object exists. The CPU maps (D3D11.3
+// functional spec 5.6.1) or locks a texture in its own format, so each of these keeps the format the application asked
+// for, its in-place rule unapplied (one warning a process): D3D11 staging, and default memory with a CPU access flag of
+// either kind; D3D9 SCRATCH and SYSTEMMEM, a dynamic texture, a lockable render target and an off-screen plain surface;
+// D3D12 custom heaps, the GPU upload heap and reserved textures. The cost: those stay at the application's format, a
+// lockable render target the application never locks too.
 inline bool IsCpuReadableTexture(
     reshade::api::device* device,
     const reshade::api::resource& resource,
@@ -365,20 +397,31 @@ inline bool IsCpuReadableTexture(
   // Custom: default memory with a CPU access flag (D3D11) or a custom heap (D3D12), where only the object says who reads
   // it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes. Unknown: the heap ReShade has no name
   // for, D3D12's GPU upload heap (video memory the CPU sees); no other API's answer depends on it.
+  // At creation such a texture counts as CPU-readable. On D3D11 that is exact: ReShade's custom heap is default memory with
+  // a CPU access flag (d3d11_impl_type_convert.cpp convert_d3d_usage_to_memory_heap), and a map of either kind sees the
+  // texture's own format (5.6.1).
+  // [OURS: on D3D12 a custom heap and "unknown" count as CPU-readable at creation. The description does not say the custom
+  // heap's CPU page property, nor whether "unknown" is the GPU upload heap or a reserved texture (one description for both,
+  // d3d12_impl_type_convert.cpp). A custom heap without CPU pages and a reserved texture are wrong yeses: they keep the
+  // application's format (logged). A wrong no would give the CPU the new format's texels]
   switch (device->get_api()) {
     case reshade::api::device_api::d3d11: {
+      if (desc.type != reshade::api::resource_type::texture_2d && desc.type != reshade::api::resource_type::texture_3d) {
+        return false;
+      }
+      if (resource.handle == 0u) return true;
       auto* texture = reinterpret_cast<ID3D11Resource*>(resource.handle);
       if (desc.type == reshade::api::resource_type::texture_3d) {
         D3D11_TEXTURE3D_DESC texture_desc = {};
         static_cast<ID3D11Texture3D*>(texture)->GetDesc(&texture_desc);
         return (texture_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) != 0u;
       }
-      if (desc.type != reshade::api::resource_type::texture_2d) return false;
       D3D11_TEXTURE2D_DESC texture_desc = {};
       static_cast<ID3D11Texture2D*>(texture)->GetDesc(&texture_desc);
       return (texture_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) != 0u;
     }
     case reshade::api::device_api::d3d12: {
+      if (resource.handle == 0u) return true;
       // [OFFICIAL: ID3D12Resource::GetHeapProperties, D3D12_CPU_PAGE_PROPERTY] [OURS: write-combined pages count as well
       // as write-back ones: the CPU maps and reads both, and what it wrote would miss a clone too]
       D3D12_HEAP_PROPERTIES properties = {};
@@ -1123,7 +1166,7 @@ static void OnPresent(
   auto* data = renodx::utils::data::Get<EightBitCopyData>(swapchain->get_device());
   if (data == nullptr) return;
   const std::unique_lock lock(data->mutex);
-  for (auto* state : {&data->to_eight_bit, &data->from_eight_bit}) {
+  for (auto* state : data->States()) {
     if (state->drawn_source.handle != 0u) {
       state->drawn_source = {0u};
       state->drawn_dest = {0u};
@@ -1233,6 +1276,7 @@ static bool OnCreateResource(
     reshade::api::resource_usage initial_state) {
   local_applied_target = nullptr;
   local_applied_clone_target = nullptr;
+  local_kept_target = nullptr;
   local_original_resource.reset();
   local_original_resource_desc.reset();
 
@@ -1361,6 +1405,28 @@ static bool OnCreateResource(
   if (found_target == nullptr) return false;
   if (all_completed) {
     private_data->resource_upgrade_finished.store(true, std::memory_order_release);
+  }
+
+  // The clone path's guard (OnInitResourceInfo): the match counts, the texture keeps its format and gets the rule's tag.
+  if (IsCpuReadableTexture(device, {0u}, desc)) {
+    local_kept_target = found_target;
+    static std::atomic<bool> logged = false;
+    if (!logged.exchange(true)
+#ifdef DEBUG_LEVEL_0
+        || true
+#endif
+    ) {
+      std::stringstream s;
+      s << "utils::resource::upgrade::OnCreateResource(not upgraded in place, CPU-readable";
+      if (!found_target->name.empty()) {
+        s << ", name: " << found_target->name.c_str();
+      }
+      s << ", format: " << desc.texture.format << " => " << found_target->new_format;
+      s << ", heap: " << desc.heap;
+      s << ")";
+      reshade::log::message(reshade::log::level::warning, s.str().c_str());
+    }
+    return false;
   }
 
   reshade::api::resource original_resource = {0};
@@ -1518,6 +1584,11 @@ inline void OnInitResourceInfo(renodx::utils::resource::ResourceInfo* resource_i
     }
 #endif
 
+  } else if (auto* kept_target = std::exchange(local_kept_target, nullptr); kept_target != nullptr) {
+    changed = true;
+    if (kept_target->resource_tag != -1) {
+      resource_info->resource_tag = kept_target->resource_tag;
+    }
   } else if (shared.data->use_resource_cloning) {
     auto* found_target = std::exchange(local_applied_clone_target, nullptr);
     if (resource_info->is_swap_chain) {
@@ -2844,12 +2915,16 @@ struct ConvertedCopy {
   // Where the source's picture is: the source or its clone.
   reshade::api::resource read_source;
   reshade::api::resource_desc read_desc;
-  reshade::api::format dest_format;
+  // The destination's description; a resolve's sized as its subresource.
+  reshade::api::resource_desc dest_desc;
   // Typed: as what the source is read and the target drawn.
   reshade::api::format read_format;
   reshade::api::format target_format;
   // The copy reads subresource 0 alone, so the others need no draw.
   bool reads_first_subresource;
+  // The result is the source of the application's resolve: a multisampled source is drawn sample by sample into a
+  // multisampled texture.
+  bool keeps_samples;
 };
 
 // Draws the source of an application's copy into a texture of the target format, which is then the source of the copy.
@@ -2866,21 +2941,22 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   const std::unique_lock lock(data->mutex);
 
-  const auto log_once = [&](bool* logged, reshade::log::level level, const std::string& prefix) {
-    if (std::exchange(*logged, true)) return;
+  const auto log = [&](reshade::log::level level, const std::string& prefix, const std::string& suffix) {
     std::stringstream s;
     s << "utils::resource::upgrade::" << copy.name << "(" << prefix;
-    s << read_desc.texture.format << " => " << copy.dest_format;
-    s << ")";
+    s << read_desc.texture.format << " => " << copy.dest_desc.texture.format;
+    s << suffix << ")";
     reshade::log::message(level, s.str().c_str());
   };
-  const auto refuse = [&](const std::string& reason) -> ComPtr<ID3D11Texture2D> {
-    if (state->logged_failure) return nullptr;
-    log_once(&state->logged_failure, reshade::log::level::warning, "failed: " + reason + ", ");
+  const auto refuse = [&](CopyRefusal kind, const std::string& reason) -> ComPtr<ID3D11Texture2D> {
+    if (const uint32_t kind_bit = 1u << static_cast<uint32_t>(kind); (state->logged_refusals & kind_bit) == 0u) {
+      state->logged_refusals |= kind_bit;
+      log(reshade::log::level::warning, "failed: " + reason + ", ", "");
+    }
     return nullptr;
   };
   const auto fail = [&](const char* step, HRESULT result) {
-    return refuse(std::format("{} 0x{:08x}", step, static_cast<uint32_t>(result)));
+    return refuse(CopyRefusal::FAILED_STEP, std::format("{} 0x{:08x}", step, static_cast<uint32_t>(result)));
   };
   const auto has_desc = [](ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& desc) {
     if (texture == nullptr) return false;
@@ -2890,10 +2966,46 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
   };
 
   if (read_desc.type != reshade::api::resource_type::texture_2d || read_desc.texture.depth_or_layers != 1u) {
-    return refuse("a texture array or volume");
+    return refuse(CopyRefusal::ARRAY_OR_VOLUME, "a texture array or volume");
   }
-  if (read_desc.texture.samples != 1u) return refuse("a multisampled texture");
-  if (read_desc.texture.levels != 1u && !copy.reads_first_subresource) return refuse("mips past the first");
+  const bool is_multisampled = read_desc.texture.samples != 1u;
+  if (is_multisampled && !copy.keeps_samples) return refuse(CopyRefusal::MULTISAMPLED_COPY, "a multisampled texture");
+  // A resolve's two subresources have one size (D3D11.3 functional spec 5.6.6), dest_desc the destination subresource's:
+  // a rule's new size leaves the application's resolve nothing to take.
+  if (copy.keeps_samples
+      && (read_desc.texture.width != copy.dest_desc.texture.width
+          || read_desc.texture.height != copy.dest_desc.texture.height)) {
+    return refuse(
+        CopyRefusal::SIZES,
+        std::format(
+            "a resolve between sizes, {}x{} into {}x{}", read_desc.texture.width, read_desc.texture.height,
+            copy.dest_desc.texture.width, copy.dest_desc.texture.height));
+  }
+  if (read_desc.texture.levels != 1u && !copy.reads_first_subresource) {
+    return refuse(CopyRefusal::MIPS, "mips past the first");
+  }
+  // Feature level 10_0 has neither sample-frequency execution (D3D11.3 functional spec 3.5.4.1, from D3D10.1) nor a copy
+  // of a multisampled texture (5.6.2: multisampled resources take no part in copies, D3D10's rule, which the D3D11
+  // runtime keeps below 10_1: its debug layer's error there): a draw a sample out of the source itself, the sample mask
+  // leaving each draw one sample.
+  // [OURS: the only FL 10_0 form (the shader's coverage output, oMask, also starts at 10.1: 16.9.4). Which sample a mask
+  // bit writes is the hardware's own (17.17), so each pixel takes a permutation of its samples: exact when the resolve
+  // averages them; fixed sample patterns only from 10.1 (19.2.4)]
+  const bool draws_each_sample = is_multisampled && native_device->GetFeatureLevel() < D3D_FEATURE_LEVEL_10_1;
+  // The source's own sample count and quality: a multisampled copy into `readable` takes the whole subresource between
+  // equal sample counts (ID3D11DeviceContext::CopySubresourceRegion, remarks).
+  DXGI_SAMPLE_DESC sample_desc = {.Count = 1u};
+  if (is_multisampled) {
+    D3D11_TEXTURE2D_DESC read_source_desc = {};
+    reinterpret_cast<ID3D11Texture2D*>(copy.read_source.handle)->GetDesc(&read_source_desc);
+    sample_desc = read_source_desc.SampleDesc;
+    if (draws_each_sample && (read_source_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0u) {
+      return refuse(
+          CopyRefusal::NO_SHADER_RESOURCE,
+          "a multisampled texture without a shader resource binding below feature level 10_1 (no copy of one there; the "
+          "rule's usage_set can add shader_resource)");
+    }
+  }
 
   if (data->vertex_shader == nullptr) {
     const auto result = native_device->CreateVertexShader(
@@ -2903,13 +3015,42 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
         data->vertex_shader.GetAddressOf());
     if (FAILED(result)) return fail("CreateVertexShader", result);
   }
-  if (data->pixel_shader == nullptr) {
+  // std::addressof: ComPtr's operator& gives a reference that releases the shader when it becomes a pointer.
+  auto* pixel_shader = std::addressof(data->pixel_shader);
+  std::span<const uint8_t> pixel_shader_code = eight_bit_copy_shaders::PIXEL_SHADER;
+  if (draws_each_sample) {
+    const auto& shaders = eight_bit_copy_shaders::SAMPLE_MASK_PIXEL_SHADERS;
+    const auto shader = std::ranges::find(shaders, sample_desc.Count, &eight_bit_copy_shaders::SampleMaskPixelShader::samples);
+    // [OURS: no conversion below feature level 10_1 for counts other than 2, 4, 8 and 16 (logged). Shader model 4.0 names
+    // the count in the shader (22.4.7), so one shader a count; no FL 10_0 device we know of exposes another. The full
+    // form: a shader a count up to 32, the sample mask's bits]
+    if (shader == shaders.end()) {
+      return refuse(
+          CopyRefusal::SAMPLE_COUNT,
+          std::format("{} samples below feature level 10_1 (shaders for 2, 4, 8 and 16)", sample_desc.Count));
+    }
+    pixel_shader = std::addressof(data->sample_mask_pixel_shaders[static_cast<size_t>(shader - shaders.begin())]);
+    pixel_shader_code = shader->code;
+  } else if (is_multisampled) {
+    pixel_shader = std::addressof(data->sample_pixel_shader);
+    pixel_shader_code = eight_bit_copy_shaders::SAMPLE_PIXEL_SHADER;
+  }
+  if (*pixel_shader == nullptr) {
     const auto result = native_device->CreatePixelShader(
-        eight_bit_copy_shaders::PIXEL_SHADER.data(),
-        eight_bit_copy_shaders::PIXEL_SHADER.size(),
+        pixel_shader_code.data(),
+        pixel_shader_code.size(),
         nullptr,
-        data->pixel_shader.GetAddressOf());
+        pixel_shader->GetAddressOf());
     if (FAILED(result)) return fail("CreatePixelShader", result);
+  }
+  if (draws_each_sample && data->sample_index_buffer == nullptr) {
+    const D3D11_BUFFER_DESC buffer_desc = {
+        .ByteWidth = 16u,
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+    };
+    const auto result = native_device->CreateBuffer(&buffer_desc, nullptr, data->sample_index_buffer.GetAddressOf());
+    if (FAILED(result)) return fail("CreateBuffer", result);
   }
 
   const D3D11_TEXTURE2D_DESC readable_desc = {
@@ -2918,11 +3059,22 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
       .MipLevels = 1u,
       .ArraySize = 1u,
       .Format = static_cast<DXGI_FORMAT>(copy.read_format),
-      .SampleDesc = {.Count = 1u},
+      .SampleDesc = sample_desc,
       .Usage = D3D11_USAGE_DEFAULT,
       .BindFlags = D3D11_BIND_SHADER_RESOURCE,
   };
-  if (!has_desc(state->readable.Get(), readable_desc)) {
+  // Below feature level 10_1, a view of the source for this draw alone: a kept one would keep the application's texture
+  // alive past its release (a back buffer could not resize).
+  ComPtr<ID3D11ShaderResourceView> source_view;
+  if (draws_each_sample) {
+    const D3D11_SHADER_RESOURCE_VIEW_DESC source_view_desc = {
+        .Format = static_cast<DXGI_FORMAT>(copy.read_format),
+        .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS,
+    };
+    const auto result = native_device->CreateShaderResourceView(
+        reinterpret_cast<ID3D11Resource*>(copy.read_source.handle), &source_view_desc, source_view.GetAddressOf());
+    if (FAILED(result)) return fail("CreateShaderResourceView", result);
+  } else if (!has_desc(state->readable.Get(), readable_desc)) {
     state->readable_view.Reset();
     auto result = native_device->CreateTexture2D(&readable_desc, nullptr, state->readable.ReleaseAndGetAddressOf());
     if (FAILED(result)) return fail("CreateTexture2D", result);
@@ -2932,14 +3084,27 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
       return fail("CreateShaderResourceView", result);
     }
   }
+  // Typeless, drawn through a view of the target format: a resolve takes a typeless source with any destination of the
+  // family, a typed one only with its own format (D3D11.3 functional spec 5.6.6).
   auto target_desc = readable_desc;
-  target_desc.Format = static_cast<DXGI_FORMAT>(copy.target_format);
+  target_desc.Format = static_cast<DXGI_FORMAT>(utils::resource::FormatToTypeless(copy.target_format));
   target_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+  const D3D11_RENDER_TARGET_VIEW_DESC target_view_desc = {
+      .Format = static_cast<DXGI_FORMAT>(copy.target_format),
+      .ViewDimension = (is_multisampled ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D),
+  };
   if (!has_desc(state->target.Get(), target_desc)) {
     state->target_view.Reset();
-    auto result = native_device->CreateTexture2D(&target_desc, nullptr, state->target.ReleaseAndGetAddressOf());
+    const auto result = native_device->CreateTexture2D(&target_desc, nullptr, state->target.ReleaseAndGetAddressOf());
     if (FAILED(result)) return fail("CreateTexture2D", result);
-    result = native_device->CreateRenderTargetView(state->target.Get(), nullptr, state->target_view.GetAddressOf());
+  }
+  D3D11_RENDER_TARGET_VIEW_DESC kept_view_desc = {};
+  if (state->target_view != nullptr) {
+    state->target_view->GetDesc(&kept_view_desc);
+  }
+  if (state->target_view == nullptr || kept_view_desc.Format != target_view_desc.Format) {
+    const auto result = native_device->CreateRenderTargetView(
+        state->target.Get(), &target_view_desc, state->target_view.ReleaseAndGetAddressOf());
     if (FAILED(result)) {
       state->target.Reset();
       return fail("CreateRenderTargetView", result);
@@ -2963,6 +3128,21 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
   context->PSGetShader(previous_pixel_shader.GetAddressOf(), nullptr, nullptr);
   ComPtr<ID3D11ShaderResourceView> previous_view;
   context->PSGetShaderResources(0u, 1u, previous_view.GetAddressOf());
+  // Slot 0 takes the sample index below feature level 10_1: kept with its D3D11.1 range where the context has one, as
+  // utils::state reads it. This draw runs inside the application's frame, which may not bind it again (ReShade's state
+  // block keeps the buffer alone, at present). A whole-buffer binding reads back as offset 0 and 4096 constants.
+  ComPtr<ID3D11DeviceContext1> context1;
+  ComPtr<ID3D11Buffer> previous_constant_buffer;
+  UINT previous_first_constant = 0u;
+  UINT previous_constant_count = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT;
+  if (draws_each_sample) {
+    if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) {
+      context1->PSGetConstantBuffers1(
+          0u, 1u, previous_constant_buffer.GetAddressOf(), &previous_first_constant, &previous_constant_count);
+    } else {
+      context->PSGetConstantBuffers(0u, 1u, previous_constant_buffer.GetAddressOf());
+    }
+  }
   ComPtr<ID3D11RasterizerState> previous_rasterizer_state;
   context->RSGetState(previous_rasterizer_state.GetAddressOf());
   std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> previous_viewports = {};
@@ -2989,9 +3169,14 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
       static_cast<UINT>(previous_targets.size()), previous_targets.data(), previous_depth_stencil_view.GetAddressOf(),
       0u, unordered_access_view_slots, previous_unordered_access_views.data());
 
-  // Drawn from a copy: a source that is still bound for output, or a staging one, cannot be a shader resource.
-  context->CopySubresourceRegion(
-      state->readable.Get(), 0u, 0u, 0u, 0u, reinterpret_cast<ID3D11Resource*>(copy.read_source.handle), 0u, nullptr);
+  // Drawn from a copy: a source that is still bound for output, or a staging one, cannot be a shader resource. The
+  // source itself below feature level 10_1, after the render targets below have unbound it as one.
+  auto* read_view = source_view.Get();
+  if (!draws_each_sample) {
+    context->CopySubresourceRegion(
+        state->readable.Get(), 0u, 0u, 0u, 0u, reinterpret_cast<ID3D11Resource*>(copy.read_source.handle), 0u, nullptr);
+    read_view = state->readable_view.Get();
+  }
   context->OMSetRenderTargets(1u, state->target_view.GetAddressOf(), nullptr);
   context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
   context->OMSetDepthStencilState(nullptr, 0u);
@@ -3008,10 +3193,22 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
   context->HSSetShader(nullptr, nullptr, 0u);
   context->DSSetShader(nullptr, nullptr, 0u);
   context->GSSetShader(nullptr, nullptr, 0u);
-  context->PSSetShader(data->pixel_shader.Get(), nullptr, 0u);
-  context->PSSetShaderResources(0u, 1u, state->readable_view.GetAddressOf());
-  context->Draw(3u, 0u);
+  context->PSSetShader(pixel_shader->Get(), nullptr, 0u);
+  context->PSSetShaderResources(0u, 1u, &read_view);
+  if (draws_each_sample) {
+    context->PSSetConstantBuffers(0u, 1u, data->sample_index_buffer.GetAddressOf());
+    for (UINT sample = 0u; sample < sample_desc.Count; ++sample) {
+      const std::array<UINT, 4> sample_index = {sample};
+      context->UpdateSubresource(data->sample_index_buffer.Get(), 0u, nullptr, sample_index.data(), 0u, 0u);
+      context->OMSetBlendState(nullptr, nullptr, 1u << sample);
+      context->Draw(3u, 0u);
+    }
+  } else {
+    context->Draw(3u, 0u);
+  }
 
+  // Before the render targets: the source's view must be gone when the source is one again.
+  context->PSSetShaderResources(0u, 1u, previous_view.GetAddressOf());
   // The unordered access views start after the last bound render target.
   auto previous_target_count = static_cast<UINT>(previous_targets.size());
   while (previous_target_count != 0u && previous_targets[previous_target_count - 1u] == nullptr) {
@@ -3044,48 +3241,50 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawConvertedCopy(
   context->DSSetShader(previous_domain_shader.Get(), nullptr, 0u);
   context->GSSetShader(previous_geometry_shader.Get(), nullptr, 0u);
   context->PSSetShader(previous_pixel_shader.Get(), nullptr, 0u);
-  context->PSSetShaderResources(0u, 1u, previous_view.GetAddressOf());
+  if (draws_each_sample) {
+    if (previous_constant_buffer == nullptr
+        || (previous_first_constant == 0u && previous_constant_count == D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT)) {
+      context->PSSetConstantBuffers(0u, 1u, previous_constant_buffer.GetAddressOf());
+    } else {
+      context1->PSSetConstantBuffers1(
+          0u, 1u, previous_constant_buffer.GetAddressOf(), &previous_first_constant, &previous_constant_count);
+    }
+  }
 
   state->drawn_source = copy.source;
   state->drawn_dest = copy.dest;
-  log_once(&state->logged_copy, reshade::log::level::info, "");
+  if (std::exchange(state->logged_copy, true)) return state->target;
+  if (copy.keeps_samples) {
+    // A resolve's destination is a GPU texture (5.6.6: default memory) the frame goes on using, at the application's
+    // format: a missed upgrade rule, which a copy for the CPU is not.
+    log(reshade::log::level::warning, "",
+        std::format(
+            ", {}x{}, {} samples: HDR clamped to the application's format, the destination has no upgrade",
+            read_desc.texture.width, read_desc.texture.height, sample_desc.Count));
+  } else {
+    log(reshade::log::level::info, "", "");
+  }
   return state->target;
 }
 
-// D3D11 only copies within a format family, so an RGBA16F upgrade cannot be copied into an 8-bit (10-bit, R11G11B10)
-// texture of the application (a screenshot or thumbnail read on the CPU). This draws it into a texture of the original
-// format instead, the same conversion the application's render target applied (D3D11.3 functional spec 3.2.3.6, FLOAT to
-// UNORM, 3.2.3.8, FLOAT to SRGB, and 3.2.2, FLOAT to a smaller one), and returns that texture as the source of the copy.
-// Null when the copy is of another kind or the draw failed.
-static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(
-    reshade::api::command_list* cmd_list,
-    reshade::api::resource source,
-    reshade::api::resource upgraded_source,
-    const reshade::api::resource_desc& upgraded_desc,
-    reshade::api::resource dest,
-    const reshade::api::resource_desc& dest_desc,
-    bool reads_first_subresource) {
+// D3D11 only copies and resolves within a format family, so an RGBA16F upgrade cannot be copied into an 8-bit (10-bit,
+// R11G11B10) texture of the application (a screenshot or thumbnail read on the CPU). This draws it into a texture of the
+// original format instead, the same conversion the application's render target applied (D3D11.3 functional spec 3.2.3.6,
+// FLOAT to UNORM, 3.2.3.8, FLOAT to SRGB, and 3.2.2, FLOAT to a smaller one), and returns that texture as the source of
+// the copy. keeps_samples: the source of a resolve, multisampled, drawn sample by sample, so that the application's own
+// resolve averages the samples its render target would have stored (5.6.6: in linear space for _SRGB, by the
+// implementation's algorithm). The caller names the textures (read_source and read_desc the upgraded source's); the name
+// and formats are set here. Null when the copy is of another kind or the draw failed.
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(reshade::api::command_list* cmd_list, ConvertedCopy copy) {
   auto* device = cmd_list->get_device();
-  if (!HasConvertedCopy(device, upgraded_desc.texture.format, dest_desc.texture.format)) return nullptr;
-  const auto original_format = FindOriginalFormat(source, dest_desc.texture.format);
-  if (original_format == reshade::api::format::unknown) return nullptr;
+  if (!HasConvertedCopy(device, copy.read_desc.texture.format, copy.dest_desc.texture.format)) return nullptr;
+  copy.target_format = FindOriginalFormat(copy.source, copy.dest_desc.texture.format);
+  if (copy.target_format == reshade::api::format::unknown) return nullptr;
   auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
   if (data == nullptr) return nullptr;
-  return DrawConvertedCopy(
-      cmd_list,
-      data,
-      &data->to_eight_bit,
-      {
-          .name = "DrawToEightBit",
-          .source = source,
-          .dest = dest,
-          .read_source = upgraded_source,
-          .read_desc = upgraded_desc,
-          .dest_format = dest_desc.texture.format,
-          .read_format = reshade::api::format::r16g16b16a16_float,
-          .target_format = original_format,
-          .reads_first_subresource = reads_first_subresource,
-      });
+  copy.name = (copy.keeps_samples ? "ResolveToEightBit" : "DrawToEightBit");
+  copy.read_format = reshade::api::format::r16g16b16a16_float;
+  return DrawConvertedCopy(cmd_list, data, (copy.keeps_samples ? &data->resolve_to_eight_bit : &data->to_eight_bit), copy);
 }
 
 // The mirror of DrawToEightBit: the application's copy out of a CPU-readable texture, which never gets a clone, into an
@@ -3116,10 +3315,11 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawFromEightBit(
           .dest = dest,
           .read_source = source,
           .read_desc = source_desc,
-          .dest_format = upgraded_desc.texture.format,
+          .dest_desc = upgraded_desc,
           .read_format = original_format,
           .target_format = reshade::api::format::r16g16b16a16_float,
           .reads_first_subresource = reads_first_subresource,
+          .keeps_samples = false,
       });
 }
 
@@ -3153,8 +3353,8 @@ static void LogUnconvertedCopy(
   reshade::log::message(reshade::log::level::warning, s.str().c_str());
 }
 
-// Whether the frame's last copy drawn by DrawToEightBit or by DrawFromEightBit was this one: the mark of a one-frame
-// trace, whose own callback runs after OnCopyResource / OnCopyTextureRegion.
+// Whether the frame's last copy (or resolve) drawn by DrawToEightBit or by DrawFromEightBit was this one: the mark of a
+// one-frame trace, whose own callback runs after OnCopyResource / OnCopyTextureRegion / OnResolveTextureRegion.
 inline bool IsDrawnToEightBit(
     reshade::api::device* device,
     reshade::api::resource source,
@@ -3162,7 +3362,7 @@ inline bool IsDrawnToEightBit(
   auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
   if (data == nullptr) return false;
   const std::shared_lock lock(data->mutex);
-  return std::ranges::any_of(std::array{&data->to_eight_bit, &data->from_eight_bit}, [&](const auto* state) {
+  return std::ranges::any_of(data->States(), [&](const auto* state) {
     return state->drawn_source == source && state->drawn_dest == dest;
   });
 }
@@ -3356,7 +3556,17 @@ inline bool OnCopyResource(
     cmd_list->copy_resource(source_new, dest_new);
     return true;
   }
-  auto converted = DrawToEightBit(cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, false);
+  auto converted = DrawToEightBit(
+      cmd_list,
+      {
+          .source = source,
+          .dest = dest,
+          .read_source = source_new,
+          .read_desc = source_desc_new,
+          .dest_desc = dest_desc_new,
+          .reads_first_subresource = false,
+          .keeps_samples = false,
+      });
   if (converted == nullptr) {
     converted = DrawFromEightBit(cmd_list, source, source_desc_new, dest, dest_desc_new, false);
   }
@@ -4345,6 +4555,35 @@ inline bool OnResolveTextureRegion(
     return true;
   }
 
+  // A multisampled upgrade into a texture of the application's 8-bit (10-bit, R11G11B10) family: the application's own
+  // resolve, out of a multisampled texture of that family that DrawToEightBit fills. D3D11 resolves whole subresources
+  // alone (no box or offset, D3D11.3 functional spec 5.6.6) of one size: the destination subresource's, a mip's. The
+  // texture's own levels (a creation's 0 is a full chain), never a division by 0 whatever an API reports.
+  if (source_desc_new.texture.samples > 1u) {
+    auto dest_subresource_desc = cmd_list->get_device()->get_resource_desc(dest_new);
+    const uint32_t dest_mip = dest_subresource % (std::max)(dest_subresource_desc.texture.levels, uint16_t{1u});
+    dest_subresource_desc.texture.width = (std::max)(1u, dest_subresource_desc.texture.width >> dest_mip);
+    dest_subresource_desc.texture.height = (std::max)(1u, dest_subresource_desc.texture.height >> dest_mip);
+    if (const auto converted = DrawToEightBit(
+            cmd_list,
+            {
+                .source = source,
+                .dest = dest,
+                .read_source = source_new,
+                .read_desc = source_desc_new,
+                .dest_desc = dest_subresource_desc,
+                .reads_first_subresource = source_subresource == 0u,
+                .keeps_samples = true,
+            });
+        converted != nullptr) {
+      cmd_list->resolve_texture_region(
+          {reinterpret_cast<uintptr_t>(converted.Get())}, 0u, source_box,
+          dest_new, dest_subresource, dest_x, dest_y, dest_z,
+          format);
+      return true;
+    }
+  }
+
   // Mismatched (don't resolve);
   assert(false);
 #ifdef DEBUG_LEVEL_1
@@ -4617,7 +4856,16 @@ inline bool OnCopyTextureRegion(
     return true;
   }
   auto converted = DrawToEightBit(
-      cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
+      cmd_list,
+      {
+          .source = source,
+          .dest = dest,
+          .read_source = source_new,
+          .read_desc = source_desc_new,
+          .dest_desc = dest_desc_new,
+          .reads_first_subresource = source_subresource == 0u,
+          .keeps_samples = false,
+      });
   if (converted == nullptr) {
     converted = DrawFromEightBit(cmd_list, source, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
   }

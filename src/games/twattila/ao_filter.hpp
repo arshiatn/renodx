@@ -27,6 +27,7 @@
 #include "../../utils/log.hpp"
 #include "./camera_cut.hpp"
 #include "./compute_bindings.hpp"
+#include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
@@ -303,8 +304,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.settings = settings;
   internal::runtime.game_ao.Reset();
-  // Ray Reconstruction or NRD denoises it: the AO's own smoothing and denoiser leave its noise to them.
-  if (dlaa_bridge::bridge.reconstructing || dlaa_bridge::bridge.nrd_ambient) {
+  // Ray Reconstruction or NRD denoises it: the AO's own smoothing and denoiser leave its noise to them. [OURS-12: also
+  // below Full under RR, today's rule (R-2310) until each port; NVIDIA's RTXPT keeps its filter there, as GT-VBAO's does
+  // (ao_pass.hpp Update).]
+  if (dlaa_bridge::AmbientDenoisedElsewhere()) {
     internal::runtime.settings.temporal = false;
     internal::runtime.settings.denoise = false;
   }

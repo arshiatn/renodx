@@ -6,7 +6,8 @@
 // zz_capture.addon64: the frame as it goes to the display. Its present callback runs after RenoDX's (add-ons register
 // in load order, and this file's name sorts after renodx-*), so it sees the swap chain proxy's output, and before
 // ReShade's own runtime and GUI draw into the back buffer (the present event comes first).
-// RENODX_CAPTURE_EVERY=1: every present. RENODX_CAPTURE_AT=<s>[,<s>...]: once at each second after the first present.
+// RENODX_CAPTURE_EVERY=1: every present; =app: each present with RENODX_CAPTURE_NOW=1 in the app's environment then.
+// RENODX_CAPTURE_AT=<s>[,<s>...]: once at each second after the first present.
 // Each capture: capture_<present>.raw in RENODX_CAPTURE_DIR (else the exe's folder), a Header then tight rows.
 // RENODX_CAPTURE_LOADER_SHOTS=1: also the present after each read-back of the loader's picture (the resource the app
 // copies into the swap chain's buffer) into a CPU-readable texture, as loadershot_<n>_<present>.raw, n counted from 1.
@@ -46,7 +47,8 @@ struct Header {
   uint32_t height = 0;
   uint32_t row_pitch = 0;  // bytes of one row in the file
   uint32_t present = 0;
-  uint32_t api = 0;  // reshade::api::device_api
+  uint16_t api = 0;          // reshade::api::device_api
+  uint16_t color_space = 0;  // reshade::api::color_space, the chain's for this present (what its last SetColorSpace1 set)
 };
 
 struct Staging {
@@ -69,6 +71,7 @@ uint32_t present_count = 0;
 std::optional<std::chrono::steady_clock::time_point> first_present;
 std::vector<double> capture_seconds;
 bool capture_every = false;
+bool capture_when_asked = false;
 bool follow_loader_shots = false;
 LoaderShots loader_shots;
 uint32_t loader_shots_taken = 0;  // present thread only, as present_count
@@ -107,6 +110,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     first_present = now;
   }
   bool capture = capture_every;
+  if (char value[2] = {}; capture_when_asked && GetEnvironmentVariableA("RENODX_CAPTURE_NOW", value, sizeof(value)) == 1) {
+    capture = value[0] == '1';
+  }
   const double seconds = std::chrono::duration<double>(now - *first_present).count();
   while (!capture_seconds.empty() && seconds >= capture_seconds.front()) {
     capture_seconds.erase(capture_seconds.begin());
@@ -162,7 +168,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .height = back_desc.texture.height,
       .row_pitch = reshade::api::format_row_pitch(back_desc.texture.format, back_desc.texture.width),
       .present = present,
-      .api = static_cast<uint32_t>(device->get_api()),
+      .api = static_cast<uint16_t>(device->get_api()),
+      .color_space = static_cast<uint16_t>(swapchain->get_color_space()),
   };
   const auto write_frame = [&](const std::filesystem::path& path) {
     std::ofstream file(path, std::ios::binary);
@@ -183,7 +190,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 
 void ReadArming() {
   char value[512] = {};
-  capture_every = (GetEnvironmentVariableA("RENODX_CAPTURE_EVERY", value, sizeof(value)) != 0 && value[0] == '1');
+  const bool every_given = GetEnvironmentVariableA("RENODX_CAPTURE_EVERY", value, sizeof(value)) != 0;
+  capture_every = every_given && value[0] == '1';
+  capture_when_asked = every_given && std::strcmp(value, "app") == 0;
   follow_loader_shots = (GetEnvironmentVariableA("RENODX_CAPTURE_LOADER_SHOTS", value, sizeof(value)) != 0 && value[0] == '1');
   if (GetEnvironmentVariableA("RENODX_CAPTURE_AT", value, sizeof(value)) != 0) {
     char* next = nullptr;

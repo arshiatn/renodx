@@ -459,6 +459,18 @@ inline std::ostream& operator<<(std::ostream& os, const reshade::api::resource_t
   }
 }
 
+inline std::ostream& operator<<(std::ostream& os, const reshade::api::memory_heap value) {
+  switch (value) {
+    case reshade::api::memory_heap::gpu_only:   return os << "gpu_only";
+    case reshade::api::memory_heap::cpu_to_gpu: return os << "cpu_to_gpu";
+    case reshade::api::memory_heap::gpu_to_cpu: return os << "gpu_to_cpu";
+    case reshade::api::memory_heap::cpu_only:   return os << "cpu_only";
+    case reshade::api::memory_heap::custom:     return os << "custom";
+    default:
+    case reshade::api::memory_heap::unknown:    return os << "unknown";
+  }
+}
+
 inline std::ostream& operator<<(std::ostream& os, const DXGI_FORMAT value) {
   switch (value) {
     case DXGI_FORMAT_R32G32B32A32_TYPELESS:                   return os << "DXGI_FORMAT_R32G32B32A32_TYPELESS";

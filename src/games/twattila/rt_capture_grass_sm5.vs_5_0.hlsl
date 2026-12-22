@@ -109,6 +109,9 @@ void GameMain(
   r0.yw = r2.xy * r0.yy;
   r2.xz = float2(0.5,0.5) * r0.yw;
   r2.y = 0;
+#if defined(RT_CAPTURE_VALUES)
+  const float rt_lift = r0.z;
+#endif
   r0.yzw = r0.zzz * float3(0,2.33333325,0) + r2.xyz;
   r1.xyz = r1.xyz + r0.yzw;
   r1.w = 1;
@@ -129,7 +132,13 @@ void GameMain(
   r3.x = dot(v5.xyz, r2.xyz);
   r3.y = dot(v6.xyz, r2.xyz);
   r3.z = dot(v7.xyz, r2.xyz);
+#if defined(RT_CAPTURE_VALUES)
+  // The line below with the lift multiplied apart: were its product the position's too, the driver would round some positions
+  // another way (their last bit) than in the version without values.
+  r0.xyz = float3(r0.y, rt_lift, r0.w) * (r0.x * float3(1,2.33333325,1)) + r3.xyz;
+#else
   r0.xyz = r0.yzw * r0.xxx + r3.xyz;
+#endif
   r0.w = dot(r0.xyz, r0.xyz);
   r0.w = rsqrt(r0.w);
   o4.xyz = r0.xyz * r0.www;
@@ -162,7 +171,11 @@ void main(
   float4 v7 : TEXCOORD3,
   float2 v8 : TEXCOORD4,
   out float4 motion_position : SV_Position0,
-  out float4 motion_world : TEXCOORD0)
+  out float4 motion_world : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -182,5 +195,9 @@ void main(
   GameMain(v0, v1, v2, v3, v4, v5, v6, v7, v8, o0, o1, o2, o3, p3, o4, o5, o6, o7);
   const float4 world = o0;
   motion_world = RtWorldUv(world.xyz / world.w, o3.xy);
+#if defined(RT_CAPTURE_VALUES)
+  // The third word: this copy's shrink, which its rows carry and the game's normal does not (rt_material_inputs.hpp, Turn::GRASS).
+  rt_values = RtVectorValues(o3.xy, RtGrassShrink(float3(v5.w, v6.w, v7.w), camera_position.xyz), o1.w, o4.xyz);
+#endif
   motion_position = 0.f;
 }

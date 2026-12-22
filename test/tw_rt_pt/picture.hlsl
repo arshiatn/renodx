@@ -1,0 +1,142 @@
+// The ReSTIR PT module's passes over a small picture (picture.hpp), one unit a build: its G-buffer from camera rays, live
+// reservoirs planted where the final pass reads, what the passes stored, a frame's surfaces, and reconnection rays to the far
+// wall and between planes with far corners.
+#include "../../src/games/twattila/dlaa_helper/rt_rtxdi_pt_bridge.hlsli"
+
+RWTexture2D<float4> picture_positions : register(u200);
+RWTexture2D<float4> picture_normals : register(u201);
+RWTexture2D<unorm float4> picture_albedo : register(u202);
+RWTexture2D<unorm float> picture_roughness : register(u203);
+RWStructuredBuffer<float4> picture_rows : register(u204);
+
+[numthreads(8, 8, 1)]
+void main(uint2 pixel : SV_DispatchThreadID) {
+  if (any(pixel >= uint2(width, height))) return;
+  const uint first = pixel.y * width + pixel.x;
+#if defined(PICTURE_GBUFFER)
+  const float2 clip = ((float2(pixel) + 0.5f) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
+  const float3 right = view_projection[0].xyz;
+  const float3 up = view_projection[1].xyz;
+  RayDesc ray;
+  ray.Origin = Camera();
+  ray.Direction = normalize(view_projection[3].xyz + right * (clip.x / dot(right, right)) + up * (clip.y / dot(up, up)));
+  ray.TMin = 0.f;
+  ray.TMax = 1.0e4f;
+  TRACE_SURFACE(query, ray)
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+    picture_positions[pixel] = 0.f;
+    picture_normals[pixel] = 0.f;
+    picture_albedo[pixel] = 0.f;
+    picture_roughness[pixel] = 0.f;
+    return;
+  }
+  const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+  const float3 position = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
+                                          query.CommittedObjectToWorld3x4(), ray.Direction).position;
+  picture_positions[pixel] = float4(position, distance(position, Camera()));
+  // The place on its object: the picture's objects are moved, never turned.
+  const float3 place = position - mul(query.CommittedObjectToWorld3x4(), float4(0.f, 0.f, 0.f, 1.f));
+  // Tilted like a normal map's, up to ~17 degrees.
+#if defined(PICTURE_OBJECT_NORMALS)
+  const float3 bumps = place;  // they move with their object
+#else
+  const float3 bumps = position;
+#endif
+  picture_normals[pixel] = float4(normalize(HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4())
+                                            + 0.2f * sin(bumps.yzx * float3(7.f, 5.f, 3.f) + bumps.zxy)), 0.f);
+  // A colour a 2 m tile of the object, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
+  const uint3 tile = uint3(int3(floor(place * 0.5f + 0.01f)) + 1024);
+  const uint number = (tile.x * 73u ^ tile.y * 151u ^ tile.z * 283u) & 15u;
+  const float3 colour = (number == 0u) ? 0.f : (number == 1u) ? 3.f / 255.f : float3((uint3(number, number * 7u, number * 13u) & 15u) * 16u + 15u) / 255.f;
+  picture_albedo[pixel] = float4(colour, 1.f);
+#if defined(PICTURE_EVEN_HITS)
+  // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
+  // every edge pixel the mean, the one of the hits on the screen.
+  if (any(pixel == 0u) || any(pixel + 1u == uint2(width, height))) picture_albedo[pixel] = float4(light_kept[3].rgb, 1.f);
+#endif
+  picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
+#elif defined(PICTURE_PLANT)
+  RTXDI_PTReservoir reservoir = RTXDI_EmptyPTReservoir();
+  reservoir.weightSum = 1.f;
+  reservoir.targetFunction = 1.f;
+  reservoir.M = 1.f;
+  RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex);
+  picture_rows[first] = 0.f;
+#elif defined(PICTURE_STORED)
+  const RTXDI_PTReservoir kept =
+      RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
+  picture_rows[first] = float4(kept.weightSum * kept.targetFunction,
+                               RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex).weightSum);
+#elif defined(PICTURE_RANDOM)
+  // The passes' own random numbers: the spatial pass's first, the final pass's first, the neighbour choice's first two.
+  RTXDI_RandomSamplerState spatial = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_RESAMPLING_RANDOM_SEED);
+  RTXDI_RandomSamplerState shading = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_FINAL_SHADING_RANDOM_SEED);
+  RTXDI_RandomSamplerState choice = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_NEIGHBOR_SELECTION_RANDOM_SEED);
+  picture_rows[first].x = RTXDI_GetNextRandom(spatial);
+  picture_rows[first].y = RTXDI_GetNextRandom(shading);
+  picture_rows[first].z = RTXDI_GetNextRandom(choice);
+  picture_rows[first].w = RTXDI_GetNextRandom(choice);
+#elif defined(PICTURE_PLATE)
+  // A surface near the origin and a vertex on the wall 200 m away: at odd pixels with the plate 5 cm before it.
+  const float2 at = (float2(pixel) + 0.5f) / float2(width, height);
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.position = float3(at.x * 2.f - 1.f, 1.f + 2.f * at.y, -9.f);
+  surface.normal = float3(0.f, 0.f, -1.f);
+  surface.origin = LeavingOrigin(surface.position, surface.normal, 9.f);
+  surface.behind = LeavingOrigin(surface.position, -surface.normal, 9.f);
+  const bool plate = (pixel.x & 1u) != 0u;
+  const float3 vertex = float3((0.5f + 3.f * at.x) * (plate ? -1.f : 1.f), 1.f + 6.f * at.y, -209.f);
+  picture_rows[first] = float4(RAB_GetConservativeVisibility(surface, vertex) ? 1.f : 0.f, plate ? 1.f : 0.f, 0.f, 0.f);
+#elif defined(PICTURE_FURNACE)
+  // Between two planes whose corners lie 3 km away: cosine-drawn rays from surfaces near the origin, each surface then
+  // joined to the point its ray met, as a reconnection joins them. x the rays that met one, y those joined, z the others
+  // under ~6 degrees off the plane, w the rays that met the plane they left.
+#if defined(PICTURE_TILTED)
+  const float3 across = float3(0.36f, 0.8f, 0.48f);  // picture.hpp FAR_ACROSS
+#else
+  const float3 across = float3(0.f, 1.f, 0.f);
+#endif
+  const float3 along = normalize(cross(across, float3(0.f, 0.f, 1.f)));
+  RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(pixel, 1u, 7u);
+  uint4 count = 0u;
+  [loop]
+  for (uint sample_number = 0u; sample_number < 64u; ++sample_number) {
+    RayDesc ray;
+    ray.Origin = across * 1.5f + along * (RTXDI_GetNextRandom(random) * 200.f - 100.f);
+    ray.Origin += cross(along, across) * (RTXDI_GetNextRandom(random) * 200.f - 100.f);
+    ray.Direction = (RTXDI_GetNextRandom(random) < 0.5f) ? -across : across;
+    ray.TMin = 0.f;
+    ray.TMax = RTXDI_MAX_FLOAT32;
+    TRACE_SURFACE(toward, ray)
+    const SurfacePoint from = HitSurfacePoint(toward.CommittedInstanceID() + toward.CommittedGeometryIndex(), toward.CommittedPrimitiveIndex(),
+                                              toward.CommittedTriangleBarycentrics(), toward.CommittedObjectToWorld3x4(), ray.Direction);
+    RAB_Surface surface = RAB_EmptySurface();
+    surface.position = from.position;
+    surface.normal = from.face_normal;
+#if defined(PICTURE_POINT_SCALE)
+    const float error_scale = max(abs(from.position.x), max(abs(from.position.y), abs(from.position.z)));
+#else
+    const float error_scale = from.error_scale;
+#endif
+    surface.origin = LeavingOrigin(from.position, from.face_normal, error_scale);
+    surface.behind = LeavingOrigin(from.position, -from.face_normal, error_scale);
+    RAB_SurfaceImportanceSampleBrdf(surface, random, ray.Direction);
+    ray.Origin = surface.origin;
+    TRACE_SURFACE(next, ray)
+    if (next.CommittedStatus() != COMMITTED_TRIANGLE_HIT) continue;
+    const float3 vertex = HitSurfacePoint(next.CommittedInstanceID() + next.CommittedGeometryIndex(), next.CommittedPrimitiveIndex(),
+                                          next.CommittedTriangleBarycentrics(), next.CommittedObjectToWorld3x4(), ray.Direction).position;
+    const bool joined = RAB_GetConservativeVisibility(surface, vertex);
+    count += uint4(1u, joined ? 1u : 0u, (!joined && abs(dot(ray.Direction, across)) < 0.1f) ? 1u : 0u, (abs(dot(vertex - from.position, across)) < 1.5f) ? 1u : 0u);
+  }
+  picture_rows[first] = float4(count);
+#elif defined(PICTURE_SURFACE)
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
+  picture_rows[first * 6u] = float4(surface.position, surface.view_depth);
+  picture_rows[first * 6u + 1u] = float4(surface.origin, surface.roughness);
+  picture_rows[first * 6u + 2u] = float4(surface.behind, 0.f);
+  picture_rows[first * 6u + 3u] = float4(surface.normal, 0.f);
+  picture_rows[first * 6u + 4u] = float4(surface.view_direction, 0.f);
+  picture_rows[first * 6u + 5u] = float4(surface.albedo, 0.f);
+#endif
+}

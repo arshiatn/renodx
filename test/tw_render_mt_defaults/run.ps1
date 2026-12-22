@@ -212,7 +212,11 @@ $pieces = @(
   @('LineOfSightLanes', 'los_lanes_row', 'FASTER_LINE_OF_SIGHT_DEFAULT', 'LOS_LANES', 'LOS_LANES_DEFAULT', 'return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;'),
   @('FatigueMemo', 'fatigue_memo_row', 'FASTER_FATIGUE_LOOKUPS_DEFAULT', 'FATIGUE_MEMO', 'FATIGUE_MEMO_DEFAULT', '.is_enabled = game_code_on,'),
   @('SoldierPool', 'soldier_pool_row', 'FASTER_SOLDIER_POOL_DEFAULT', 'SOLDIER_POOL', 'SOLDIER_POOL_DEFAULT', '.is_enabled = game_code_on,'),
-  @('SqrtInPlace', 'sqrt_in_place_row', 'FASTER_SQUARE_ROOTS_DEFAULT', 'SQRT_IN_PLACE', 'SQRT_IN_PLACE_DEFAULT', '.is_enabled = game_code_on,'))
+  @('SqrtInPlace', 'sqrt_in_place_row', 'FASTER_SQUARE_ROOTS_DEFAULT', 'SQRT_IN_PLACE', 'SQRT_IN_PLACE_DEFAULT', '.is_enabled = game_code_on,'),
+  @('HasItemsOnce', 'has_items_row', 'FEWER_DRAW_LIST_WRITES_DEFAULT', 'HAS_ITEMS', 'HAS_ITEMS_DEFAULT', '.is_enabled = game_code_on,'),
+  @('BillboardFlagAhead', 'flag_ahead_row', 'FASTER_BILLBOARD_COUNT_DEFAULT', 'FLAG_AHEAD', 'FLAG_AHEAD_DEFAULT', '.is_enabled = game_code_on,'))
+$blockText = Read-Source 'attila64_plugin\plugin_block.h'
+$pluginText = Read-Source 'attila64_plugin\main.cpp'
 foreach ($piece in $pieces) {
   $key, $binding, $default, $switch, $pluginDefault, $enabled = $piece
   $row = Block ".key = ""$key""," "`n    });"
@@ -223,6 +227,9 @@ foreach ($piece in $pieces) {
   Check ($text.Contains("constexpr float $default = (twattila::attila64_plugin::$pluginDefault != 0 ? 1.f : 0.f);") `
          -and $text -match "(?m)^float $binding = $default;") "$key starts at $default, the plugin's $pluginDefault"
   Check ($text -match "RestartSwitch::$switch,\s+$binding != 0\.f\);") "$key's binding mirrored to RestartSwitch::$switch"
+  # The key the add-on writes is the one the plugin reads: the same name, both in the values section.
+  $plugin_key = [regex]::Match($blockText, "(?s)wchar_t (INI_\w+)\[\] = L""$key"";\s+inline constexpr int $pluginDefault = ").Groups[1].Value
+  Check ($plugin_key -and $pluginText.Contains("$plugin_key, $pluginDefault") -and -not $pluginText.Contains(" ini_int($plugin_key")) "$key read by the plugin from the values section, with its $pluginDefault"
 }
 # Faster Engine Fix Conversions writes the rounding form A1 alone: hidden without AVX-512F, greyed where Windows keeps it
 # off, without PerfFix 7.7.1, or while Faster Game CPU Code or AVX-512 Game Code is off.

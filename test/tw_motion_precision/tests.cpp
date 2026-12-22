@@ -607,13 +607,30 @@ bool Block(Gpu* gpu, const std::vector<Size>& sizes, uint32_t* seed, bool recons
   return evaluated == sizes.size() && output.sentinel == 0 && output.not_finite == 0;
 }
 
+// This run's helper's log, after its end. Read until it opens and holds the helper's first line with this process's id (10 s at
+// most): an unreadable log, or the helper's of the run before, is said here and never taken for a missing line. The helper
+// flushes every line, so a line written before its last answer is in the text.
 std::string HelperLog() {
   std::wstring folder(MAX_PATH, L'\0');
   folder.resize(GetModuleFileNameW(nullptr, folder.data(), MAX_PATH));
-  std::ifstream file(folder.substr(0, folder.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log");
-  std::stringstream text;
-  text << file.rdbuf();
-  return text.str();
+  const std::wstring path = folder.substr(0, folder.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
+  const std::string own = std::format("Started (game {};", GetCurrentProcessId());
+  const uint64_t asked = GetTickCount64();
+  std::string log;
+  bool opened = false;
+  do {
+    std::ifstream file(path);
+    opened = file.is_open();
+    std::stringstream text;
+    text << file.rdbuf();
+    log = text.str();
+    if (log.find(own) != std::string::npos) break;
+    Sleep(100);
+  } while (GetTickCount64() - asked < 10000);
+  std::printf("  helper log: %s, %zu bytes, read after %llu ms\n", opened ? "opened" : "not opened", log.size(),
+              static_cast<unsigned long long>(GetTickCount64() - asked));
+  Check(log.find(own) != std::string::npos, "the helper's log: this run's own, readable");
+  return log;
 }
 
 // The helper's log from each `text` to its line's end, in order.

@@ -33,6 +33,13 @@
 // G1 G-1: armed, a trace-point write, then the frame's first sun draw: the control's line "differ (valid)" and "PASS";
 //    with a decal between: the control valid and "FAIL"; the game's channel 1 unchanged by the check (digest); with
 //    trace_guides off: the "needs" line, nothing armed; a frame traced at its sun draw: "nothing to check".
+// L1 the lighting models (12-22, R-2610; bars before their data), a stencil of 1, 3, 2, 0x83 by columns, on the skin (& 3 = 3)
+//    channel 3's alpha 0xFF (its mask, the water flag's bit in it): at the trace point, that depth-stencil texture the target
+//    then, every skin pixel's diffuse albedo is channel 2's rgb byte for byte and its roughness not water's; the target and
+//    compute t11 are after it what they were; the stencil read from the game's texture, no copy of it made.
+// L2 the same at the sun light draw's write; G-1 over the two: PASS.
+// L3 water drawn over the left half since (the stencil 1 there, as all of the game's water draws leave it; the flag): at the
+//    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before.
 // R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
 //    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
 //    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
@@ -52,6 +59,9 @@
 #include <thread>
 #include <vector>
 
+#ifdef TW_TRACE_GUIDES_NEW
+#define RENODX_TW_TRACED_GI_FORM  // as Attila's 64-bit add-on
+#endif
 #include "../tw_device.hpp"
 #include "src/games/twattila/anti_aliasing.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -75,11 +85,12 @@ constexpr UINT H = 2160;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
-ComPtr<ID3D11Texture2D> Texture(UINT width, UINT height, DXGI_FORMAT format, UINT bind, UINT samples = 1) {
+ComPtr<ID3D11Texture2D> Texture(UINT width, UINT height, DXGI_FORMAT format, UINT bind, UINT samples = 1, const uint32_t* texels = nullptr) {
   const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format,
                                      .SampleDesc = {.Count = samples}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels, .SysMemPitch = width * 4};
   ComPtr<ID3D11Texture2D> texture;
-  if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))) return nullptr;
+  if (FAILED(device->CreateTexture2D(&desc, texels != nullptr ? &data : nullptr, texture.GetAddressOf()))) return nullptr;
   return texture;
 }
 
@@ -103,14 +114,14 @@ struct Depth {
   ComPtr<ID3D11ShaderResourceView> srv;
 };
 
-Depth MakeDepth(UINT width, UINT height, UINT samples = 1) {
+Depth MakeDepth(UINT width, UINT height, UINT samples = 1, const uint32_t* texels = nullptr) {
   Depth depth;
-  depth.texture = Texture(width, height, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, samples);
+  depth.texture = Texture(width, height, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, samples, texels);
   if (!depth.texture) return depth;
   const D3D11_DEPTH_STENCIL_VIEW_DESC dsv_desc = {
       .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
       .ViewDimension = (samples > 1) ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D,
-      .Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL};
+      .Flags = D3D11_DSV_READ_ONLY_DEPTH};
   device->CreateDepthStencilView(depth.texture.Get(), &dsv_desc, depth.dsv.GetAddressOf());
   depth.srv = View(depth.texture.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
   return depth;
@@ -170,8 +181,8 @@ void Invert(const GBuffer& gbuffer, UINT x, UINT y) {
   context->UpdateSubresource(gbuffer.colour[0].Get(), 0, &box, &texel, 4, 4);
 }
 
-// FNV-1a 64 over each row's texels (`bytes` a texel).
-uint64_t Digest(ID3D11Texture2D* texture, UINT bytes) {
+// Every row's texels (`bytes` a texel).
+std::vector<uint8_t> Texels(ID3D11Texture2D* texture, UINT bytes) {
   D3D11_TEXTURE2D_DESC desc = {};
   texture->GetDesc(&desc);
   desc.Usage = D3D11_USAGE_STAGING;
@@ -179,16 +190,23 @@ uint64_t Digest(ID3D11Texture2D* texture, UINT bytes) {
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   desc.MiscFlags = 0;
   ComPtr<ID3D11Texture2D> staging;
-  if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return 0;
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return {};
   context->CopyResource(staging.Get(), texture);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return 0;
-  uint64_t digest = 0xcbf29ce484222325ull;
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  const size_t row_bytes = size_t{desc.Width} * bytes;
+  std::vector<uint8_t> texels(row_bytes * desc.Height);
   for (UINT y = 0; y < desc.Height; ++y) {
-    const auto* row = static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch);
-    for (size_t index = 0; index < size_t{desc.Width} * bytes; ++index) digest = (digest ^ row[index]) * 0x100000001b3ull;
+    std::memcpy(&texels[y * row_bytes], static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), row_bytes);
   }
   context->Unmap(staging.Get(), 0);
+  return texels;
+}
+
+// FNV-1a 64 over them.
+uint64_t Digest(ID3D11Texture2D* texture, UINT bytes) {
+  uint64_t digest = 0xcbf29ce484222325ull;
+  for (const uint8_t byte : Texels(texture, bytes)) digest = (digest ^ byte) * 0x100000001b3ull;
   return digest;
 }
 
@@ -529,6 +547,80 @@ int main(int argc, char** argv) {
     sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
     aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
     CHECK("G1", LogHas(logged, "nothing to check") && !runtime.guides_check_armed && runtime.guides_check_frame == UINT64_MAX);
+  }
+
+  // L1 - L3: the lighting models.
+  {
+    constexpr std::array<uint32_t, 4> MODELS = {1, 3, 2, 0x83};
+    const auto is_skin = [&](size_t index) { return (MODELS[(index % W) / 8 % 4] & 3) == 3; };
+    const auto is_left = [](size_t index) { return index % W < W / 2; };
+    std::vector<uint32_t> stencil(size_t{W} * H);
+    std::vector<uint32_t> channel_3(stencil.size());
+    for (size_t index = 0; index < stencil.size(); ++index) {
+      stencil[index] = (MODELS[(index % W) / 8 % 4] << 24) | 0x800000u;
+      channel_3[index] = is_skin(index) ? 0xFF102030u : 0x00405060u;
+    }
+    GBuffer modelled = gbuffer;
+    modelled.depth = MakeDepth(W, H, 1, stencil.data());
+    for (size_t index = 0; index < stencil.size(); ++index) {
+      if (is_left(index)) stencil[index] = (1u << 24) | 0x900000u;
+    }
+    const Depth with_water = MakeDepth(W, H, 1, stencil.data());
+    CHECK("setup", modelled.depth.srv != nullptr && with_water.srv != nullptr);
+    // The pixels that miss: skin without channel 2's rgb or with water's roughness (0.03: 8), water with a diffuse albedo.
+    const auto missed = [&](bool water) {
+      const std::vector<uint8_t> colour = Texels(gbuffer.colour[1].Get(), 4);
+      const std::vector<uint8_t> diffuse = Texels(bridge.diffuse_albedo.texture.Get(), 4);
+      const std::vector<uint8_t> roughness = Texels(bridge.roughness.texture.Get(), 1);
+      std::array<size_t, 2> misses = {};  // the skin's, the water's
+      for (size_t index = 0; index < roughness.size(); ++index) {
+        const uint8_t* const wanted = &colour[index * 4];  // blue first
+        const uint8_t* const got = &diffuse[index * 4];
+        if (water && is_left(index)) {
+          misses[1] += (got[0] == 0 && got[1] == 0 && got[2] == 0 && roughness[index] == 8) ? 0 : 1;
+        } else if (is_skin(index)) {
+          misses[0] += (got[0] == wanted[2] && got[1] == wanted[1] && got[2] == wanted[0]) ? 0 : 1;
+        }
+      }
+      return misses;
+    };
+    const auto report = [&](const char* bar, const std::array<size_t, 2>& misses) {
+      std::printf("  %s: %zu skin and %zu water pixels miss\n", bar, misses[0], misses[1]);
+      CHECK(bar, misses[0] == 0 && misses[1] == 0);
+    };
+    present(half_rr);
+    sun_draw(modelled.depth.dsv.Get(), modelled.Bound());
+    present(half_rr);
+    Fill(gbuffer, 15);
+    context->UpdateSubresource(gbuffer.colour[2].Get(), 0, nullptr, channel_3.data(), W * 4, 0);
+    ClearBridge();
+    aa::ArmGuidesCheck();
+    copy_depth(modelled.depth.texture.Get(), copy.texture.Get());
+    context->OMSetRenderTargets(0, nullptr, modelled.depth.dsv.Get());
+    context->CSSetShaderResources(11, 1, other.srv.GetAddressOf());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    ComPtr<ID3D11DepthStencilView> bound_target;
+    ComPtr<ID3D11ShaderResourceView> bound_view;
+    context->OMGetRenderTargets(0, nullptr, bound_target.GetAddressOf());
+    context->CSGetShaderResources(11, 1, bound_view.GetAddressOf());
+    CHECK("L1", bound_target == modelled.depth.dsv && bound_view == other.srv);
+    CHECK("L1", !twattila::material_id::state.uav);
+    report("L1", missed(false));
+    ClearBridge();
+    const size_t logged = log_lines.size();
+    sun_draw(modelled.depth.dsv.Get(), modelled.Bound());
+    report("L2", missed(false));
+    CHECK("L2", LogHas(logged, ": PASS (") && !LogHas(logged, ": FAIL ("));
+    for (size_t index = 0; index < channel_3.size(); ++index) {
+      if (is_left(index)) channel_3[index] = 0x04405060u;
+    }
+    context->UpdateSubresource(gbuffer.colour[2].Get(), 0, nullptr, channel_3.data(), W * 4, 0);
+    context->CopyResource(modelled.depth.texture.Get(), with_water.texture.Get());
+    context->PSSetShaderResources(0, 4, modelled.Bound().data());
+    context->PSSetShaderResources(8, 1, modelled.depth.srv.GetAddressOf());
+    aa::RewriteGuides(context.Get());
+    report("L3", missed(true));
+    context->ClearState();
   }
 
   // R1: TraceScene over a fake helper (the bounce test's: it answers each request at once, never steady).

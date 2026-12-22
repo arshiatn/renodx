@@ -15,7 +15,11 @@ void main(
   float v4 : TEXCOORD3,
 #endif
   out float4 position : SV_Position0,
-  out float4 world_uv : TEXCOORD0)
+  out float4 world_uv : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   const float3 toward_sun = t_rt_sun.Load(int3(0, 0, 0)).xyz;
   const float across = length(toward_sun.xz);
@@ -34,5 +38,10 @@ void main(
 
   // A card the game has faded out away (v2.w 0: its pixel shader discards all of it): a NaN, which DXR skips.
   world_uv = RtWorldUv((v2.w > 0.f) ? world : asfloat(0x7FC00000u).xxx, uv);
+#if defined(RT_CAPTURE_VALUES)
+  // Its view's place in the atlas is the game's TEXCOORD1.zw (which view, how far toward the next).
+  rt_values.low = uint4(asuint(v1.xy), asuint(floor(view)), asuint(frac(view)));
+  rt_values.high = asuint(float4(right.xz, from_tree));
+#endif
   position = 0.f;
 }

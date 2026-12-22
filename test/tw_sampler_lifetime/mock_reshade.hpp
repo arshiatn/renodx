@@ -1,4 +1,4 @@
-// ReShade's device, command list and queue for the Texture LOD Bias tests (texture_lod_bias.hpp on WARP): the D3D11 calls
+// ReShade's device, command list and queue for the Texture LOD Bias tests (texture_lod_bias.hpp): the D3D11 calls
 // it makes, every other call throws.
 #pragma once
 #include <windows.h>

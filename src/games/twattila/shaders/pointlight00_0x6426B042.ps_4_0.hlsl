@@ -213,7 +213,7 @@ void main(
   r0.xyz = mad(r1.xyz, v2.xyz, r0.xyz);
   r0.xyz = r0.www * r0.xyz;
   r0.w = 1;
-  o0.xyzw = r5.xxxx * r0.xyzw;
-  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3.xyz);
+  o0.xyzw = RtLocalLightOcclusion(r5.x) * r0.xyzw;
+  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
   return;
 }

@@ -6,6 +6,8 @@
 #ifndef SRC_GAMES_TWATTILA_NOISE_HLSLI_
 #define SRC_GAMES_TWATTILA_NOISE_HLSLI_
 
+#include "./noise.h"
+
 // The screen-space passes' noise: a 4 x 4 tile with 6 turns for the ambient occlusion's own filter and history
 // (ao_denoise.hlsli), white noise for Ray Reconstruction. Test: test/tw_ao_denoise B1.
 
@@ -35,8 +37,6 @@ float3 WhiteNoise(uint2 pixel, uint frame) {
 // at k / n in every pixel [NV: RTXPT GTAOPass.hlsl:83-96]. z [OURS: GTAO has one noise number; the sectors' edges and
 // Auto Thickness need another]: the tile's index with its bits reversed, so 16 different values a tile and the same 6
 // turns: the filter's and the history's sums stay exact.
-static const uint TILE_TURNS = 6u;
-
 float3 TileNoise(uint2 pixel, uint turn) {
   const uint index = 4u * (pixel.y & 3u) + (pixel.x & 3u);
   const float turned = float(turn % TILE_TURNS);

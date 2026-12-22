@@ -2,7 +2,7 @@
 
 The helper's own decode of a light's bridge v38 kind word and of the light surface's w (designs/d_r1639_1217.md 3.2,
 6.1 W-L3), compiled from the helper's includes (`dlaa_helper/rt_scene.hlsli`, `tw_point_light.hlsli`) by dxc cs_6_5
-`-O3` and run on D3D12 WARP (no GPU ticket).
+`-O3` and run on the graphics card, D3D12 (a small GPU ticket).
 
 - `kinds_cs.hlsl`: lights 0..7 hold kinds 0..7; per light `LightLinear`, and with `W_L3_LOWDEF` `LightLowDef(light,
   model)` at slm and skinlm; with `W_L3_SURFACE` `TwSurfaceModel(w)` / `TwSurfaceSsao(w)` of tests.cpp's words.

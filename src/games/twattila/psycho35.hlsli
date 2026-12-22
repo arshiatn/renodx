@@ -59,7 +59,8 @@ float3 AttilaEngineHueClip(float3 untonemapped, float normalized_luminance, floa
 // `mid_gray`: where the scene's 0.18 lands (a game's own curve's), `contrast_scale`: Contrast's (a game's own per map).
 float3 ApplyPsychoV35(float3 color, float peak, bool sdr_output, float mid_gray = 0.18f, float contrast_scale = 1.f) {
 #if __SHADER_TARGET_MAJOR >= 4
-  // A NaN in: black (the curve's min / max would turn it into a bright colour).
+  // A NaN in: black (the curve's min / max would turn it into a bright colour). Here and below renodx::math::IsNaN's test
+  // by hand: through the function fxc makes a branch of a flattened block in Attila's t03 / t04.
   [branch]
   if (any((asuint(color) & 0x7fffffffu) > 0x7f800000u)) return 0.f;
 #endif
@@ -69,8 +70,8 @@ float3 ApplyPsychoV35(float3 color, float peak, bool sdr_output, float mid_gray 
       color, peak, SI.v35_exposure, SI.v35_highlights, SI.v35_shadows, max(SI.v35_contrast, 0.01f) * contrast_scale,
       SI.v35_flare, SI.v35_highlight_contrast, SI.v35_shadow_contrast, SI.v35_saturation, SI.v35_highlight_saturation,
       SI.v35_dechroma, 0.18f, mid_gray, 0.f, SI.v35_gamut_compression, sdr_output ? 0 : 1, 1.f + 0.5f * SI.v35_roll_off);
-  // A NaN left (a low Shadows' darkest pixels): black. A bit test, as fxc folds isnan (renodx::math::ZeroNaN) away; SM3
-  // (RUSE's DX9 shaders) has no bit casts.
+  // A NaN left (a low Shadows' darkest pixels): black. Not ZeroNaN: fxc drops it in a game whose isnan() is the built-in.
+  // SM3 (RUSE's DX9 shaders) has no bit casts.
 #if __SHADER_TARGET_MAJOR >= 4
   return ((asuint(mapped) & 0x7fffffffu) > 0x7f800000u) ? 0.f : mapped;
 #else

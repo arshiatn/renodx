@@ -330,6 +330,12 @@ class Pass {
     injection.gtvb_parity_frame = test.parity;
     injection.gtvb_stamp = static_cast<float>(STAMP);
     const auto injection_buffer = Constants(&injection, sizeof(injection));
+    // b11 (bitmask_ssao.hlsli ao_history_motion, ao_pass.hpp HistoryConstants): the view's pixels and the AO's texels at
+    // c9, which ao_bitmask's AoPointOf reads (AoPixelOf, d_ao_noise.md 3.3); the one pass keeps texel x scale.
+    std::array<uint32_t, 15 * 4> history = {};
+    history[9 * 4 + 0] = history[9 * 4 + 2] = W;
+    history[9 * 4 + 1] = history[9 * 4 + 3] = H;
+    const auto history_buffer = Constants(history.data(), sizeof(history));
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->PSSetShader(ps, nullptr, 0);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -337,6 +343,7 @@ class Pass {
     context->PSSetConstantBuffers(0, 2, raw);
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
     context->PSSetConstantBuffers(12, 1, &sky);
+    context->PSSetConstantBuffers(11, 1, history_buffer.GetAddressOf());
     context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};

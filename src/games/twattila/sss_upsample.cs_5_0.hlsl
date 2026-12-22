@@ -25,29 +25,7 @@ RWTexture2D<unorm float> t_rw_occlusion : register(u0);
 RWTexture2D<float> t_rw_penumbra : register(u1);
 RWTexture2D<unorm float4> t_rw_tint : register(u2);
 
-// A render pixel's view position (sss_bend.cs_5_0.hlsl's), from its depth (foliage's marked negative).
-float3 ViewPosition(int2 pixel)
-{
-  const float2 uv = (float2(pixel) + 0.5f) / g_sss_render_size;
-  const float4 view = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), abs(t_sss_depth[pixel]), 1.f), inv_projection);
-  return view.xyz / view.w;
-}
-
-// Its surface's normal from the depth, facing the camera: across and down, the step to the neighbour nearer in depth (not
-// over an edge); 0 where there is none (the sky on both sides).
-float3 ViewNormal(int2 pixel, float3 position)
-{
-  const int2 last = int2(g_sss_render_size) - 1;
-  const float3 left = ViewPosition(int2(max(pixel.x - 1, 0), pixel.y));
-  const float3 right = ViewPosition(int2(min(pixel.x + 1, last.x), pixel.y));
-  const float3 up = ViewPosition(int2(pixel.x, max(pixel.y - 1, 0)));
-  const float3 down = ViewPosition(int2(pixel.x, min(pixel.y + 1, last.y)));
-  const float3 across = (pixel.x == last.x || (pixel.x > 0 && abs(position.z - left.z) < abs(right.z - position.z))) ? position - left : right - position;
-  const float3 along = (pixel.y == last.y || (pixel.y > 0 && abs(position.z - up.z) < abs(down.z - position.z))) ? position - up : down - position;
-  const float3 normal = cross(across, along);
-  const float length_squared = dot(normal, normal);
-  return (length_squared > 0.f) ? normal * (rsqrt(length_squared) * ((dot(normal, position) > 0.f) ? -1.f : 1.f)) : 0.f;
-}
+#include "./sss_view.hlsli"
 
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID)

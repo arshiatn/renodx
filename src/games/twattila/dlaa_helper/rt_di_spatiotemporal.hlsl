@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+// [Not SDK: a test build only (test/tw_rt_di/fused_variant.py), in no player's helper. RTXDI-Library 3.2 took its fused DI
+// resampling out (RTXDI ChangeLog.md:13).]
 // Path-Traced Torch Light's fused reuse (PT DI step 4c, ATN's variant; the player keeps rt_di_temporal + rt_di_spatial
 // until the numbers say otherwise): one pass in place of the temporal and the spatial one. Each DI pixel's initial
 // reservoir merged with the last trace's shading reservoirs: the temporal one where that trace saw the same surface,
@@ -191,10 +193,9 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // rt_di_temporal's order (FullSample's): every thread reaches the boiling filter's barriers, a pixel off the screen or
   // without a DI surface with an empty reservoir.
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
-  const bool valid = RAB_IsSurfaceValid(surface);
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
-  if (valid) {
+  if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIOTEMPORAL));
@@ -206,10 +207,6 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   if ((di_flags & (DI_NO_TEMPORAL | DI_NO_BOIL)) == 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
     RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), DI_BOIL_STRENGTH, reservoir);
   }
-  // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/GI/FusedResampling.hlsl:48: no store at a non-DI
-  // pixel (RTXDI stores an empty reservoir there); RAB_GetGBufferSurface rejects that pixel as a neighbour or history,
-  // so its old reservoir is never read.
-  if (valid) {
-    RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);
-  }
+  // Every thread stores, a pixel without a DI surface its empty reservoir (as rt_di_temporal).
+  RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);
 }
