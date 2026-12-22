@@ -28,6 +28,8 @@ cbuffer Bounce : register(b2) {
   uint bounce_padding;
 };
 
+#include "./rt_start_place.hlsli"
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;

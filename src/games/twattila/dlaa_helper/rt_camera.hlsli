@@ -157,15 +157,7 @@ float3 StartPast(float3 origin, float4 position) {
   return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(abs(position.w)));
 }
 
-// How far a place unprojected from the depth buffer can lie from its surface (metres): 4 steps of a 24-bit depth there, each
-// distance^2 / (near plane x 2^24), and 16 float32 steps of the place itself (SurfaceOffset's SURFACE_OFFSET_DERIVED, whose
-// comment derives both; here the near plane is the projection's own: clip z = a x clip w + b, |b| = near).
-float DepthPlaceError(float distance_to_camera) {
-  const float a = dot(view_projection[2].xyz, view_projection[3].xyz) / dot(view_projection[3].xyz, view_projection[3].xyz);
-  const float near_plane = abs(view_projection[2].w - a * view_projection[3].w);
-  return distance_to_camera * distance_to_camera * (4.f / 16777216.f) / near_plane
-         + (length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
-}
+#include "./rt_start_place.hlsli"
 
 // Where a ray leaves the surface a pixel shows: from the pixel's own place along `offset_direction` (the sun's direction for the
 // sun's ray) [NV: NRD-Sample GetXoffset, RaytracingShared.hlsli:126-132; TraceOpaque.cs.hlsl:665-666], by
