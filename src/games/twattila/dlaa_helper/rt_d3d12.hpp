@@ -4176,9 +4176,6 @@ class RtScene12 {
         return false;
       }
       ID3D12GraphicsCommandList4* list = RecorderList();
-      if (list != nullptr) {
-        ReuseLoadRooms(list);
-      }
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
@@ -4205,6 +4202,9 @@ class RtScene12 {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
         return false;
       }
+      // The copies are done (RunRecorderList waited for their fence): the uploads go, then the heaps they lay in.
+      uploads.clear();
+      load_rooms_[LOAD_LIST] = {};
       // Its inputs in video memory: the request keeps its block's and cluster sets' bytes alone.
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
@@ -4222,7 +4222,6 @@ class RtScene12 {
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
     read_ahead_.clear();
-    load_rooms_[LOAD_LIST] = {};
     PlayStamp("inputs staged");
     return true;
   }
