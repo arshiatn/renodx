@@ -39,6 +39,12 @@
 - Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 
+## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
+
+- Fixed: in large battles, swaying trees and grass that found no room in the ray tracing's memory cast no shadow at all.
+  They now stand still in the rays instead, soldiers get the room first, and plants do not switch back and forth between
+  the two. Happens in big battles on cards with up to about 16 GB, and for a moment on any card while that room grows.
+
 ## Dev, battles start sooner (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Changed: **DLSS**, **Ray Reconstruction**, ray tracing and NVIDIA's frame generation get ready in the main menu instead of in the
