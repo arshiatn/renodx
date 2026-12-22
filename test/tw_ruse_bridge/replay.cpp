@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
     const reshade::api::dynamic_state topology = reshade::api::dynamic_state::primitive_topology;
     const uint32_t triangle_list = static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list);
     replay::OnBindPipelineStates(&command_list, 1, &topology, &triangle_list);
-    replay::OnPushConstants(2, 0, constant_count, constants.data());
+    ruse::bridge::OnPushConstants(2, 0, constant_count, constants.data());
     // Record's draw (its shader found by hash: GetCurrentShaderHash needs ReShade's pipeline tracking).
     const auto found = std::ranges::lower_bound(replay::SHADERS, hash, {}, &replay::ReplayShader::hash);
     if (found == replay::SHADERS.end() || found->hash != hash) {
@@ -157,7 +157,8 @@ int main(int argc, char** argv) {
     }
     ++state.counts.recorded;
     const size_t recorded = state.constants.size();
-    state.constants.insert(state.constants.end(), state.vertex_constants.begin(), state.vertex_constants.begin() + (found->registers * 4));
+    const auto& game_constants = ruse::bridge::state.vertex_constants;
+    state.constants.insert(state.constants.end(), game_constants.begin(), game_constants.begin() + (found->registers * 4));
     state.draws.push_back({
         .shader = &*found,
         .declaration = state.declaration,

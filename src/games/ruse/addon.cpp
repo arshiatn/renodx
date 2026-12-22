@@ -155,9 +155,6 @@ void OnBridgePushDescriptors(reshade::api::command_list*, reshade::api::shader_s
 void OnBridgePushConstants(reshade::api::command_list*, reshade::api::shader_stage, reshade::api::pipeline_layout,
                            uint32_t layout_param, uint32_t first, uint32_t count, const void* values) {
   ruse::bridge::OnPushConstants(layout_param, first, count, values);
-  if (ruse::replay::state.enabled) {
-    ruse::replay::OnPushConstants(layout_param, first, count, values);
-  }
 }
 
 bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t, uint32_t first_index, int32_t vertex_offset,
@@ -174,9 +171,19 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
   if (ruse::ray_tracing::state.guides) {
     ruse::ray_tracing::OnGuideDraw(cmd_list);
   }
-  ruse::bridge::OnDraw(cmd_list);
-  if (ruse::replay::state.enabled && ruse::bridge::IsSceneDraw()) {
-    ruse::replay::Record(cmd_list, index_count, first_index, vertex_offset);
+  // A scene draw's vertex shader in the replay's table: where its camera is (c0 for one the table doesn't hold).
+  const bool scene_draw = ruse::bridge::IsSceneDraw();
+  const ruse::replay::ReplayShader* shader = nullptr;
+  if (scene_draw) {
+    const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
+    const auto found = std::ranges::lower_bound(ruse::replay::SHADERS, hash, {}, &ruse::replay::ReplayShader::hash);
+    if (found != ruse::replay::SHADERS.end() && found->hash == hash) {
+      shader = &*found;
+    }
+  }
+  ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0);
+  if (ruse::replay::state.enabled && scene_draw) {
+    ruse::replay::Record(shader, index_count, first_index, vertex_offset);
   }
   return false;
 }

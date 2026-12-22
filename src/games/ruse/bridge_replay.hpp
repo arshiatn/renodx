@@ -156,7 +156,7 @@ struct State {
   renodx::utils::data::ParallelFlatHashMap<uint64_t, Mapping, std::shared_mutex> mappings;
   renodx::utils::data::ParallelNodeHashMap<uint64_t, Declaration, std::shared_mutex> declarations;
   std::atomic<uint64_t> declarations_made = 0;
-  // The render thread's: the bound declaration, streams, indices and topology, the game's vertex float constants.
+  // The render thread's: the bound declaration, streams, indices and topology.
   uint64_t declaration = 0;
   std::array<uint64_t, STREAMS> streams = {};
   std::array<uint32_t, STREAMS> offsets = {};
@@ -166,7 +166,6 @@ struct State {
   uint32_t index_size = 2;
   uint32_t topology = 4;
   uint64_t ground_declaration = 0;  // this frame's ground pre-pass's (0: not drawn yet)
-  std::array<float, 1024> vertex_constants = {};
   std::vector<Draw> draws;
   std::vector<float> constants;
   Counts counts;
@@ -295,38 +294,30 @@ inline void OnBindPipelineStates(reshade::api::command_list* cmd_list, uint32_t 
   }
 }
 
-// ReShade's D3D9 global layout: parameter 2 the vertex float constants (offsets in floats).
-inline void OnPushConstants(uint32_t layout_param, uint32_t first, uint32_t count, const void* values) {
-  if (layout_param != 2 || first >= state.vertex_constants.size()) return;
-  std::memcpy(state.vertex_constants.data() + first, values, std::min<size_t>(count, state.vertex_constants.size() - first) * sizeof(float));
-}
-
-// A4: a scene draw (the bridge's test: back-buffer-sized target, an INTZ depth) recorded with what it reads.
-inline void Record(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t first_index, int32_t vertex_offset) {
+// A4: a scene draw (the bridge's test: back-buffer-sized target, an INTZ depth) recorded with what it reads; `shader`: its
+// vertex shader's row in SHADERS (null: none).
+inline void Record(const ReplayShader* shader, uint32_t index_count, uint32_t first_index, int32_t vertex_offset) {
   if (!state.recording) return;
   ++state.counts.recorded;
-  const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
-  const auto found = std::ranges::lower_bound(SHADERS, hash, {}, &ReplayShader::hash);
-  if (found == SHADERS.end() || found->hash != hash) {
+  if (shader == nullptr) {
     ++state.counts.no_shader;
     return;
   }
-  // Its clip position from fewer registers than c0-c3: a screen pass's quad (the camera pass's VS 0xF3556541, a scene draw
-  // with the game's AA off: run_rn2_rt_084045's frame trace) or a flat projection, nothing CaptureScene can move into
-  // this frame's camera (it moves c0-c3).
-  if (found->registers < 4) {
+  // No camera in its vertex constants: a screen pass's quad (the camera pass's VS 0xF3556541, a scene draw with the game's
+  // AA off: run_rn2_rt_084045's frame trace) or a flat projection, nothing CaptureScene can move into this frame's camera.
+  if (shader->clip < 0) {
     ++state.counts.screen_quads;
     return;
   }
-  if (hash == GROUND_SHADER) {
+  if (shader->hash == GROUND_SHADER) {
     state.ground_declaration = state.declaration;
   } else if (state.ground_declaration != 0 && state.declaration == state.ground_declaration) {
     ++state.counts.ground_layers;
     return;
   }
-  const ReplayShader* shader = &*found;
   const size_t constants = state.constants.size();
-  state.constants.insert(state.constants.end(), state.vertex_constants.begin(), state.vertex_constants.begin() + (shader->registers * 4));
+  const auto& game = bridge::state.vertex_constants;
+  state.constants.insert(state.constants.end(), game.begin(), game.begin() + (shader->registers * 4));
   state.draws.push_back({
       .shader = shader,
       .declaration = state.declaration,

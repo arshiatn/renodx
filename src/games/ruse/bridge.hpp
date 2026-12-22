@@ -96,7 +96,7 @@ struct State {
   uint32_t game_samples = 0;
   bool ready = false;
   bool scene_closed = false;  // from the bloom to the present: no scene draws (the final post's and the UI's)
-  bool jitter_written = false;
+  int jittered_group = -1;    // the first of the four vertex constants that hold the jittered camera now (OnDraw; -1: the game's)
   // The game's own bias of each sampler while the scene draws are jittered (SamplerBias), and whether they are biased now.
   // `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
   std::array<DWORD, BIASED_SAMPLERS> game_sampler_bias = {};
@@ -115,7 +115,7 @@ struct State {
   UINT height = 0;
   std::array<float, 2> jitter = {};  // pixels, x right, y down
   uint32_t jittered_frame = UINT32_MAX;  // the last frame whose scene draws took `jitter` (OnDraw)
-  std::array<float, 16> vertex_camera = {};  // the game's c0-c3 as it set them
+  std::array<float, 1024> vertex_constants = {};  // the game's VS c0-c255 as it set them
   std::array<float, 48> pixel_registers = {};  // the game's PS c0-c11 as last set
   std::array<float, 36> camera = {};  // 0x88292FC6's c0-c8: previous view-projection, inverse view-projection, RenderDt
   bool camera_valid = false;
@@ -648,33 +648,37 @@ inline void BiasSamplers(IDirect3DDevice9* host, bool biased) {
   }
 }
 
-// D3: the scene draws' camera (c0-c3, row-major MVP: clip_i = row_i . position) moved by the jitter: rows 0 and 1 +=
-// offset x row 3 (clip.xy += offset x clip.w), the game's values back on every other draw. None after a reset (no
-// result yet, or the helper lost): the game's picture is shown then.
-inline void OnDraw(reshade::api::command_list* cmd_list) {
+// D3: the scene draws' camera (row-major MVP in the draw's vertex constants `clip` to `clip` + 3: clip_i = row_i .
+// position) moved by the jitter: rows 0 and 1 += offset x row 3 (clip.xy += offset x clip.w), the game's values back on
+// every draw that doesn't take it there. `clip` by vertex shader (replay_shaders.h): c0, c4, or c192 after a skinned
+// shader's bones; -1: no camera to move. None after a reset (no result yet, or the helper lost): the game's picture is
+// shown then.
+inline void OnDraw(reshade::api::command_list* cmd_list, int clip) {
   if (!state.enabled || state.failed) return;
   const bool scene_draw = IsSceneDraw();
   if (scene_draw) {
     state.scene_depth = state.depth_stencil;
   }
   auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
-  if (scene_draw && state.ready && !state.reset) {
-    std::array<float, 16> jittered = state.vertex_camera;
+  const bool jitters = scene_draw && state.ready && !state.reset;
+  const int group = jitters ? clip : -1;
+  if (state.jittered_group >= 0 && state.jittered_group != group) {
+    host->SetVertexShaderConstantF(state.jittered_group, state.vertex_constants.data() + (state.jittered_group * 4), 4);
+  }
+  if (group >= 0) {
+    std::array<float, 16> jittered = {};
+    std::copy_n(state.vertex_constants.begin() + (group * 4), jittered.size(), jittered.begin());
     const float offset_x = 2.f * state.jitter[0] / static_cast<float>(state.width);
     const float offset_y = -2.f * state.jitter[1] / static_cast<float>(state.height);
     for (int column = 0; column < 4; ++column) {
-      jittered[column] += offset_x * state.vertex_camera[12 + column];
-      jittered[4 + column] += offset_y * state.vertex_camera[12 + column];
+      jittered[column] += offset_x * jittered[12 + column];
+      jittered[4 + column] += offset_y * jittered[12 + column];
     }
-    host->SetVertexShaderConstantF(0, jittered.data(), 4);
-    BiasSamplers(host, true);
-    state.jitter_written = true;
+    host->SetVertexShaderConstantF(group, jittered.data(), 4);
     state.jittered_frame = state.frame;
-  } else if (state.jitter_written) {
-    host->SetVertexShaderConstantF(0, state.vertex_camera.data(), 4);
-    BiasSamplers(host, false);
-    state.jitter_written = false;
   }
+  state.jittered_group = group;
+  BiasSamplers(host, jitters);
 }
 
 // The game's float constants as it sets them: ReShade's D3D9 global layout has them at parameter 2 (vertex) and 5
@@ -682,16 +686,14 @@ inline void OnDraw(reshade::api::command_list* cmd_list) {
 inline void OnPushConstants(uint32_t layout_param, uint32_t first, uint32_t count, const void* values) {
   std::span<float> registers;
   if (layout_param == 2) {
-    registers = state.vertex_camera;
+    registers = state.vertex_constants;
   } else if (layout_param == 5) {
     registers = state.pixel_registers;
   } else {
     return;
   }
-  const auto* floats = static_cast<const float*>(values);
-  for (uint32_t i = 0; i < count && first + i < registers.size(); ++i) {
-    registers[first + i] = floats[i];
-  }
+  if (first >= registers.size()) return;
+  std::copy_n(static_cast<const float*>(values), std::min<size_t>(count, registers.size() - first), registers.begin() + first);
 }
 
 // The bridge's objects on both devices (its passes, the shared textures at its size, the fences) with either device, and

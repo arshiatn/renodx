@@ -757,7 +757,7 @@ int main(int argc, char** argv) {
   state.render_target_is_frame_sized = true;
   state.depth_stencil = reinterpret_cast<uint64_t>(depth_surface.Get());
   register_depth();
-  state.vertex_camera = VIEW_PROJECTION;
+  std::ranges::copy(VIEW_PROJECTION, state.vertex_constants.begin());
   // The offset 256 x 144's (5 / 16 and -1 / 5 of a pixel there) in parts of the frame: the census VS's float clip math at
   // the trace camera's 2e6 world units moves clip.xy by a share of the frame (~0.05 px at 3840: 14% of a 0.3125 px offset).
   state.jitter = {0.3125f * SCENE_SCALE, -0.2f * SCENE_SCALE};
@@ -767,15 +767,15 @@ int main(int argc, char** argv) {
   // game's c0-c3.
   state.viewport_is_frame_sized = false;
   CHECK(!bridge::IsSceneDraw());
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   std::array<float, 16> atlas_rows = {};
   host->GetVertexShaderConstantF(0, atlas_rows.data(), 4);
-  CHECK(atlas_rows == VIEW_PROJECTION && !state.jitter_written);
+  CHECK(atlas_rows == VIEW_PROJECTION && state.jittered_group < 0);
   // The jitter the frame's scene draws took (the rays' camera, O1's kept depth): none until a scene draw takes it.
   CHECK(bridge::DrawnJitter() == (std::array<float, 2>{}));
   state.viewport_is_frame_sized = true;
   CHECK(bridge::IsSceneDraw());
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   CHECK(bridge::DrawnJitter() == state.jitter);
   std::array<float, 16> written = {};
   host->GetVertexShaderConstantF(0, written.data(), 4);
@@ -787,7 +787,7 @@ int main(int argc, char** argv) {
     expected_rows[4 + column] += offset_y * VIEW_PROJECTION[12 + column];
   }
   CHECK(written == expected_rows);
-  CHECK(state.jitter_written);
+  CHECK(state.jittered_group == 0);
   const ComPtr<IDirect3DTexture9> offsets = MakeTarget(host, D3DFMT_A32B32G32R32F);
   REQUIRE(offsets != nullptr);
   const ComPtr<IDirect3DSurface9> offsets_surface = Level(offsets.Get());
@@ -809,13 +809,13 @@ int main(int argc, char** argv) {
   CHECK(covered > 1000 * SCENE_AREA);
   CHECK(worst_jitter < 0.01);
   state.render_target_is_frame_sized = false;
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   host->GetVertexShaderConstantF(0, written.data(), 4);
   CHECK(std::memcmp(written.data(), VIEW_PROJECTION.data(), sizeof(written)) == 0);
-  CHECK(!state.jitter_written);
+  CHECK(state.jittered_group < 0);
   // The scene's depth goes at the present (none left for the next frame's Evaluate), an INTZ depth with its view.
   state.render_target_is_frame_sized = true;
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   CHECK(state.scene_depth == state.depth_stencil);
   bridge::OnPresent(host);
   CHECK(state.scene_depth == 0);
@@ -835,7 +835,7 @@ int main(int argc, char** argv) {
   bridge::OnInitDepthView(&host_device, {}, reshade::api::resource_usage::depth_stencil,
                           reshade::api::resource_view_desc(reshade::api::resource_view_type::texture_2d, reshade::api::format::intz, 0, 1, 0, 1),
                           {POST_DEPTH});
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   state.depth_stencil = POST_DEPTH;
   bridge::OnFinalPost(&command_list);
   CHECK(!bridge::IsSceneDraw());
@@ -845,17 +845,124 @@ int main(int argc, char** argv) {
   bridge::OnDestroyDepthView(&host_device, {POST_DEPTH});
   CHECK(state.post_depth == 0);
   state.render_target_is_frame_sized = false;
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   // After a reset (no result yet, or the helper lost) the next frame's jitter is 0 and the scene draws keep the game's c0-c3.
   state.reset = true;
   bridge::OnPresent(host);
   CHECK(state.jitter[0] == 0.f && state.jitter[1] == 0.f);
   state.render_target_is_frame_sized = true;
   host->SetVertexShaderConstantF(0, VIEW_PROJECTION.data(), 4);
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   host->GetVertexShaderConstantF(0, written.data(), 4);
-  CHECK(std::memcmp(written.data(), VIEW_PROJECTION.data(), sizeof(written)) == 0 && !state.jitter_written);
+  CHECK(std::memcmp(written.data(), VIEW_PROJECTION.data(), sizeof(written)) == 0 && state.jittered_group < 0);
   state.render_target_is_frame_sized = false;
+
+  // 5c. A skinned draw (0x1992D6A0: its bones in c0-c191, the camera in c192-c195): each pixel of a plane in perspective,
+  // through a bone that turns and moves it, is the plane's point the jitter moved there; the bones and every other
+  // constant stay the game's during the draw, and all of them after it.
+  {
+    const std::vector<uint8_t> skinned_code = ReadFile(census + R"(\0x1992D6A0.vs_3_0.cso)");
+    REQUIRE(!skinned_code.empty());
+    ComPtr<IDirect3DVertexShader9> skinned_vs;
+    REQUIRE(SUCCEEDED(host->CreateVertexShader(reinterpret_cast<const DWORD*>(skinned_code.data()), skinned_vs.GetAddressOf())));
+    const ComPtr<ID3DBlob> surface_code = Compile("float4 main(float2 surface : TEXCOORD0) : COLOR0 { return float4(surface, 1, 1); }", "ps_3_0");
+    ComPtr<IDirect3DPixelShader9> surface_ps;
+    REQUIRE(SUCCEEDED(host->CreatePixelShader(static_cast<const DWORD*>(surface_code->GetBufferPointer()), surface_ps.GetAddressOf())));
+    struct SkinnedVertex {
+      std::array<float, 3> position;
+      std::array<uint8_t, 4> bones;
+      std::array<float, 2> surface;
+    };
+    constexpr std::array<D3DVERTEXELEMENT9, 4> SKINNED_LAYOUT = {
+        {{0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+         {0, 12, D3DDECLTYPE_UBYTE4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_BLENDINDICES, 0},
+         {0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
+         D3DDECL_END()}};
+    ComPtr<IDirect3DVertexDeclaration9> skinned_layout;
+    REQUIRE(SUCCEEDED(host->CreateVertexDeclaration(SKINNED_LAYOUT.data(), skinned_layout.GetAddressOf())));
+    constexpr uint8_t BONE = 5;
+    const auto plane = [](double u, double v) { return std::array<double, 3>{(u * 20) - 10, (v * 12) - 6, 8 + (12 * v)}; };
+    std::array<SkinnedVertex, 4> vertices = {};
+    for (int corner = 0; corner < 4; ++corner) {
+      const float u = static_cast<float>(corner & 1);
+      const float v = static_cast<float>(corner >> 1);
+      const auto point = plane(u, v);
+      vertices[corner] = {.position = {static_cast<float>(point[0]), static_cast<float>(point[1]), static_cast<float>(point[2])},
+                          .bones = {BONE, BONE, BONE, BONE}, .surface = {u, v}};
+    }
+    std::array<float, 1024> constants = {};
+    for (size_t index = 0; index < constants.size(); ++index) constants[index] = 0.25f + (0.001f * static_cast<float>(index));
+    const std::array<float, 12> bone = {0.8f, -0.6f, 0.f, 1.5f, 0.6f, 0.8f, 0.f, -0.5f, 0.f, 0.f, 1.f, 2.f};  // a turn about z, a move
+    const std::array<float, 16> camera_rows = {1.2f, 0.f, 0.f, 0.f, 0.f, 1.9f, 0.f, 0.f, 0.f, 0.f, 1.f, -1.f, 0.f, 0.f, 1.f, 0.f};
+    std::ranges::copy(bone, constants.begin() + (BONE * 12));
+    std::ranges::copy(camera_rows, constants.begin() + (192 * 4));
+    const auto skinned = std::ranges::lower_bound(ruse::replay::SHADERS, 0x1992D6A0u, {}, &ruse::replay::ReplayShader::hash);
+    REQUIRE(skinned != ruse::replay::SHADERS.end() && skinned->hash == 0x1992D6A0u);
+    CHECK(skinned->clip == 192);
+    const auto device_constants = [&] {
+      std::array<float, 1024> held = {};
+      host->GetVertexShaderConstantF(0, held.data(), 256);
+      return held;
+    };
+    host->SetVertexShaderConstantF(0, constants.data(), 256);
+    bridge::OnPushConstants(2, 0, static_cast<uint32_t>(constants.size()), constants.data());
+    state.reset = false;
+    state.jitter = {0.3125f * SCENE_SCALE, -0.2f * SCENE_SCALE};
+    host->SetRenderTarget(0, offsets_surface.Get());
+    host->SetDepthStencilSurface(nullptr);
+    host->SetRenderState(D3DRS_ZENABLE, FALSE);
+    host->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    host->SetVertexShader(skinned_vs.Get());
+    host->SetPixelShader(surface_ps.Get());
+    host->SetVertexDeclaration(skinned_layout.Get());
+    std::array<double, 2> worst = {};
+    for (const bool jittered : {false, true}) {
+      state.render_target_is_frame_sized = jittered;
+      bridge::OnDraw(&command_list, skinned->clip);
+      std::array<float, 1024> held = device_constants();
+      CHECK(state.jittered_group == (jittered ? 192 : -1));
+      CHECK(!jittered || held != constants);
+      std::ranges::copy(camera_rows, held.begin() + (192 * 4));
+      CHECK(held == constants);
+      host->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.f, 0);
+      host->BeginScene();
+      host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, vertices.data(), sizeof(SkinnedVertex));
+      host->EndScene();
+      const std::vector<uint8_t> pixels = ReadHost(host, offsets_surface.Get(), 16);
+      size_t drawn_pixels = 0;
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t index = ((static_cast<size_t>(y) * WIDTH) + x) * 4;
+          if (Float(pixels, index + 3) != 1.f) continue;
+          ++drawn_pixels;
+          const auto point = plane(Float(pixels, index), Float(pixels, index + 1));
+          std::array<double, 3> world = {};
+          for (int row = 0; row < 3; ++row) {
+            world[row] = (bone[row * 4] * point[0]) + (bone[(row * 4) + 1] * point[1]) + (bone[(row * 4) + 2] * point[2]) + bone[(row * 4) + 3];
+          }
+          // D3D9's pixel centres are at whole pixels.
+          const double off_x = ((2.0 * x / WIDTH) - 1) - (camera_rows[0] * world[0] / world[2]) - (jittered ? offset_x : 0.f);
+          const double off_y = (1 - (2.0 * y / HEIGHT)) - (camera_rows[5] * world[1] / world[2]) - (jittered ? offset_y : 0.f);
+          worst[jittered ? 1 : 0] = std::max({worst[jittered ? 1 : 0], std::abs(off_x / offset_x), std::abs(off_y / offset_y)});
+        }
+      }
+      CHECK(drawn_pixels > 1000 * SCENE_AREA);
+    }
+    std::printf("skinned jitter: off by %.2e of the offset (without the jitter %.2e)\n", worst[1], worst[0]);
+    CHECK(worst[1] < 0.01 && worst[0] < 0.01);
+    // A rigid draw after it: the units' camera the game's again, its own jittered; then all the game's.
+    bridge::OnDraw(&command_list, 0);
+    std::array<float, 1024> held = device_constants();
+    CHECK(state.jittered_group == 0 && std::equal(held.begin() + 16, held.end(), constants.begin() + 16) && held != constants);
+    // No camera to move (-1): nothing jittered, the frame's other draws keep theirs.
+    bridge::OnDraw(&command_list, -1);
+    CHECK(device_constants() == constants && state.jittered_group < 0);
+    state.render_target_is_frame_sized = false;
+    bridge::OnDraw(&command_list, 0);
+    CHECK(device_constants() == constants);
+    state.reset = true;
+    state.jitter = {};
+  }
 
   // 5b. The textures' bias with the jitter: the game's own (0, or -0.5 by material, set between the draws too) - 1 on s0 to
   // s12 with DLSS and FSR, the game's again after the scene's draws; none with XeSS, on s13 to s15 or without the hook.
@@ -871,7 +978,7 @@ int main(int argc, char** argv) {
     const auto draw = [&](bool jittered) {
       state.reset = false;
       state.render_target_is_frame_sized = jittered;
-      bridge::OnDraw(&command_list);
+      bridge::OnDraw(&command_list, 0);
     };
     const uint32_t row_upscaler = state.upscaler;
     game_sets(3, -0.5f);
@@ -2068,9 +2175,9 @@ int main(int argc, char** argv) {
       host->SetRenderState(D3DRS_ZENABLE, TRUE);
       host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
       host->SetVertexShaderConstantF(0, VIEW_PROJECTION.data(), 4);
-      state.vertex_camera = VIEW_PROJECTION;
+      std::ranges::copy(VIEW_PROJECTION, state.vertex_constants.begin());
       state.render_target_is_frame_sized = jittered;
-      bridge::OnDraw(&command_list);
+      bridge::OnDraw(&command_list, 0);
       const std::array<float, 4> foreground = {FOREGROUND, FOREGROUND, FOREGROUND, 1.f};
       host->SetPixelShaderConstantF(0, foreground.data(), 1);
       DrawGround(host, ground_draw, flat_ps.Get(), ground, nullptr, VIEW_PROJECTION);
