@@ -525,3 +525,26 @@ tracing's bounce light checks what it kept from past frames. RTXDI skips the che
 AO under Ray Reconstruction removed (2026-12-18; built only, not run in game):
 Removed: AO under Ray Reconstruction (RayTracedAoReblur): under Ray Reconstruction the AO always keeps Light
 History, as in NVIDIA's samples (no NRD under Ray Reconstruction). A saved REBLUR is ignored.
+
+The reviews' faults (2026-12-22; built only, not run in game):
+Fixed: every setting of the game gets the add-on's work, not only the ones seen in a trace: HDR on the tone mapper without
+its colour chart (it stayed SDR), GT-VBAO and Ray-Traced AO on the ambient occlusion setting that got double dark corners,
+Sun Shadow Softness and the shadow map savers on 13 more shadow settings, highlights above Paper White with the game's
+other TAA, the light limit on all three lighting shaders. One shadow mask (0x671B02E5) stays the game's: it holds its depth
+another way and no trace shows it yet.
+Fixed: with the game's own reflections Off, Ray-Traced Reflections and Specular Occlusion show, and nothing loses a shade.
+Fixed: Ray Reconstruction and the traced reflections took metal for rougher than it is (blurry reflections); the guides now
+hold the game's own roughness, NVIDIA's specular albedo and NVIDIA's values for the sky.
+Changed: Rays Replace Shadow Maps and Shadow Casters Out of View on by default (the rays' sun shadows alone, not the darker
+of rays and maps). Rows saved Off are cleared once.
+Changed: sun shafts and lens flares are as bright as the game's up to 90 % of Paper White (they were brighter from 50 %).
+Fixed: GT-VBAO's, Contact Shadows' and Sun Shadow Softness's noise stands still without TAA / DLSS (it crawled).
+Fixed: Tab and Caps Lock do nothing with Shift, Ctrl, Alt or Windows held (Shift + Tab is Steam's overlay).
+Fixed: the textures of Light Bounce and of the ray-traced effects are given back when their row is off; a feature that can
+not start says why in ReShade.log ("[Ryse] ... off: could not create ...").
+New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
+stone; some highlights get wider and softer.
+Tests: `test/tw_ryse_permutations` (the built shaders against the game's bytes), `test/tw_ryse_tiled_lights` (the light
+limit's shaders, and their headers made again from the game's).
+To check in game: metal and wet stone with Ray-Traced Reflections (sharper than before), the sun's shadows of things
+behind the camera, a cutscene and an execution with DLSS (no ghost of the last shot).

@@ -37,6 +37,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/command_action_fast.hpp"
@@ -58,6 +59,7 @@
 #include "./tiled_lights_cs.h"
 #include "./upscaling.hpp"
 #include "../talesofarise_dlss/frame_trace.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/reflex.hpp"
@@ -307,6 +309,10 @@ struct Runtime {
   // The last unjittered view-projection (frame generation's motion), and whether there was one.
   std::array<float, 16> previous_view_projection = {};
   bool previous_kept = false;
+  // The last frame's camera and when it was seen (twattila/camera_cut.hpp).
+  twattila::camera_cut::Pose previous_pose;
+  std::chrono::steady_clock::time_point previous_time;
+  twattila::camera_cut::Tracker cut_tracker;
   // Frame generation's inputs of the frame `generation_frame` (its HUD-less image after the post pass: OnPostDraw).
   twattila::frame_generation::Inputs generation;
   uint64_t generation_frame = UINT64_MAX;
@@ -2109,7 +2115,31 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     const bool skipped = !restart && frame != runtime.last_frame + 1;
     if (restart) ++diagnostics.restarts;
     if (skipped) ++diagnostics.skipped_frames;
-    const bool reset = restart || skipped;
+    // A cut to another shot (executions, cutscenes): the last frames' history is another picture's [NV: DLSS Programming
+    // Guide 3.13; DLSS-FG's Reset]. The engine's own signal is not known, so told from the two cameras as in the Total War
+    // games (world units are metres here too).
+    const auto now = std::chrono::steady_clock::now();
+    bool cut = false;
+    twattila::camera_cut::Pose pose = {};
+    if (current_camera) {
+      pose.position = {current_camera->position[0], current_camera->position[1], current_camera->position[2]};
+      for (size_t axis = 0; axis < pose.axes.size(); ++axis) std::copy_n(view.begin() + (axis * 4), 3, pose.axes[axis].begin());
+    }
+    if (restart || skipped || !current_camera || !runtime.previous_kept) {
+      runtime.cut_tracker = {};
+    } else {
+      const auto measure = twattila::camera_cut::Test(runtime.previous_pose, pose, std::chrono::duration<float>(now - runtime.previous_time).count(),
+                                                      twattila::camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
+      cut = measure.cut;
+      static bool logged_cut = false;
+      if (cut && !std::exchange(logged_cut, true)) {
+        renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the first camera cut (moved ", measure.move, " m, turned ", measure.turn_degrees,
+                              " degrees): the history of the anti-aliasing and of frame generation starts again at each.");
+      }
+    }
+    runtime.previous_pose = pose;
+    runtime.previous_time = now;
+    const bool reset = restart || skipped || cut;
     // Ray Reconstruction with this frame's guides (the ray tracing's, while a ray-traced effect is on) and the camera.
     // Its denoiser takes the colour's square root (upscale_output squares it back), as DLSS presets L and M; DLSS's other
     // presets, FSR and XeSS the light as it is. [OURS: NVIDIA's form is linear colour (Programming Guide 3.1.2). L and M
@@ -2193,8 +2223,8 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
         runtime.generation_frame = frame;
       }
       runtime.previous_view_projection = view_projection;
-      runtime.previous_kept = true;
     }
+    runtime.previous_kept = current_camera.has_value();
 
     // The helper's result encoded like the game's TAA output with its blend state. DLAA: into its TAA target, the stock
     // draw skipped. Upscaling: into the addon's copy of that target at the display size (taa_full) for the post pass

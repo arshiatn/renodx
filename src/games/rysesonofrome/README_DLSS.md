@@ -590,10 +590,10 @@ ATN: raise the 255 (go back if it breaks). Everything the limit lives in:
   cmd_Decompiler -d / -a --copy-reflection; byte-identical round trip): the opaque empty marker 0xFFFFFFFF (light
   indices above 255 sort before it), round 4's registers saved (it reuses r0.zw, r2.x, r2.z, r4.x), then after the
   game's rounds a barrier and a loop over lights 255-1023 (round 2's culling, opaque list only, at most 255 per tile),
-  and the 3 shading counts clamped to 255. Tools: tools/ryse/tiled_lights_raise.py (the edit), tiled_lights_test.cpp
-  (WARP: the game's vs the edited shader on random lights: 40 lights bit-identical, 300 with 40 inside identical, 10
-  lights at 255-264 identical to the same at 30-39, they change the image vs without, 600 everywhere runs),
-  bytes_to_header.py. OnLightingDispatch swaps it in while the limit is raised.
+  and the 3 shading counts clamped to 255. Made by test/tw_ryse_tiled_lights/make_headers.py (tiled_lights_raise.py:
+  the edit); its tests.cpp (then WARP, now the graphics card: the game's vs the edited shader on random lights: 40 lights bit-identical, 300 with 40 inside identical, 10
+  lights at 255-264 identical to the same at 30-39, they change the image vs without, 600 everywhere runs).
+  OnLightingDispatch swaps it in while the limit is raised.
 - Particle lights: the budget (v76) uses the current limit and array.
 - Unload leaves the patches (the arrays are never freed, the buffers stay 1024): consistent without the addon.
 
@@ -602,7 +602,7 @@ ATN: raise the 255 (go back if it breaks). Everything the limit lives in:
 ATN's v77 test (debugForCladue30: "raised light limit ready"): no crash; blinking now starts between Fire 4x and 6x
 (before: from 1.5x). The cause: each 8x8-pixel tile still held 255 lights. Besides the groupshared lists [255] and the
 count clamps, each of the 3 shading loops reads its next entry at min(i, 254) (imin ... l(254)): past 255 lights a tile
-shaded its last entry again and again. tiled_lights_cs.h (tools/ryse/tiled_lights_raise.py, 4096): the opaque list
+shaded its last entry again and again. tiled_lights_cs.h (test/tw_ryse_tiled_lights/tiled_lights_raise.py, 4096): the opaque list
 4096 (groupshared 16 KB + the transparent 1 KB, of 32 KB), the per-tile guard, the 3 count clamps and the 3 next-entry
 clamps at 4096 / 4095; the transparent list stays 255 (8-bit buffer). WARP: the earlier tests alike; 600 lights in every
 tile now all shaded (differs from the game's 255), the same twice; 4000 run.
@@ -861,7 +861,7 @@ motion are still). While paused, Jitter "The game's" stops the jitter (no flicke
   In-game (255) / 350 (default) / 512 / 1024 / 4096. v78's code back (light list sites, arrays near the exe, buffers
   made again, the addon's lighting cs while raised), but each 8x8 pixel tile keeps the game's 255 (its groupshared list
   and shading loops as the game's; v78 raised those too: 20-30% fps). The extra culling loop stops at the list's end:
-  the cost grows with the lights in view, not the limit. Shader: tools/ryse/tiled_lights_raise.py LIGHTS=4096
+  the cost grows with the lights in view, not the limit. Shader: test/tw_ryse_tiled_lights/tiled_lights_raise.py LIGHTS=4096
   PER_TILE=255, WARP-tested (identical up to 255 lights, 600 lights in one tile, 4000 lights run).
 - Particle lights (Experimental, yellow): The game's (default: more particles keep the game's light count) or Every
   particle. No button changes it (QualityOption.own_choice).
@@ -983,3 +983,15 @@ shaders' bytecode (when an addon keeps it). Found the sun shadow mask's cascade 
 - Check: windowed at 85% stays one size (no ResizeBuffers after the switch beyond the game's own); a new resolution
   in windowed takes that size; back to fullscreen 3840x2160 renders at 3264x1836 again; `r_FullscreenWindow=1`
   (system.cfg) keeps 3840x2160 with the mode's size.
+
+## NVIDIA's rules (2026-12-22; built only, not run in game)
+
+- DLSS preset L is the default, as in every add-on; the old preset E (NVIDIA retired it) is gone, a saved E gives L.
+- The history starts again when the camera cuts to another shot (executions, cutscenes): no ghost of the last one. Told from
+  the two cameras as in the Total War games (twattila/camera_cut.hpp: over 25 m or 45 degrees in a frame, and four times
+  faster than just before); ReShade.log has the first one.
+- Texture LOD Bias also at DLAA (NVIDIA's -1: sharper textures); preset K gets exposure 1 (it exposed the finished picture
+  by itself).
+- Jitter: by default the addon's own stands still while the game is paused (armour glints flickered); "always on" is a
+  choice. A jitter over half a pixel is refused, and the page asks for as many positions as the render scale needs.
+- The page's counts of lights and particles are a button for one frame.

@@ -4,7 +4,9 @@
 // brightest value (the order a tile sums its lights in may round differently), and each tile's list for see-through things
 // holds the same lights (its order is the race's on a card). F, H: lights numbered 255 and up light the scene in ours, and
 // not in the game's. E, G: more lights in a tile than its list holds: every value finite (which 255 it keeps is the race's).
-// Arguments: the game's 0x897232B5.cs_5_0.cso, then its 0x488BF732.cs_5_0.cso; only read.
+// The game's lighting without screen-space reflections (0xCDB59F36: no t6) has no copy of its own: 0x897232B5's with t6
+// unbound takes its place (graphics.hpp OnLightingDispatch), held to the same bars. CONTROL: with t6 bound it must differ.
+// Arguments: the game's 0x897232B5.cs_5_0.cso, its 0x488BF732.cs_5_0.cso, its 0xCDB59F36.cs_5_0.cso; only read.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -252,8 +254,8 @@ void Alike(const char* name, const Output& game, const Output& ours, bool lists)
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) {
-    std::printf("usage: ryse_tiled_lights.exe <the game's 0x897232B5.cs_5_0.cso> <its 0x488BF732.cs_5_0.cso>\n");
+  if (argc < 4) {
+    std::printf("usage: ryse_tiled_lights.exe <the game's 0x897232B5.cs_5_0.cso> <its 0x488BF732.cs_5_0.cso> <its 0xCDB59F36.cs_5_0.cso>\n");
     return 2;
   }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
@@ -293,16 +295,24 @@ int main(int argc, char** argv) {
   std::vector<std::vector<uint8_t>> shades;
   for (int index = 0; index < 320; ++index) shades.push_back(RandomShade());
 
-  const auto test = [&](const char* hash, const std::vector<char>& original, const std::vector<char>& raised) {
+  const auto test = [&](const char* hash, const std::vector<char>& original, const std::vector<char>& raised, bool no_reflections = false) {
     std::printf("%s\n", hash);
     CHECK(!original.empty());
     if (original.empty()) return;
-    const auto run = [&](const std::vector<char>& code, const Lights& lights) { return Run(code, lights, textures, constants_buffer, sampler); };
+    // `no_reflections`: t6 unbound (the game's shader has none).
+    auto bound = textures;
+    if (no_reflections) bound[6] = nullptr;
+    const auto run = [&](const std::vector<char>& code, const Lights& lights) { return Run(code, lights, bound, constants_buffer, sampler); };
 
     // A: 40 lights, the rest empty.
     Lights a;
     for (UINT index = 0; index < 40; ++index) SetLight(&a, index, (index % 3 == 0) ? 4 : 1, true, shades[index].data());
     Alike("A 40 lights", run(original, a), run(raised, a), true);
+    if (no_reflections) {
+      const double seen = Difference(run(original, a).scene, Run(raised, a, textures, constants_buffer, sampler).scene);
+      std::printf("  CONTROL t6 bound: scene %.2g of the brightest\n", seen);
+      CHECK(seen > 1e-3);
+    }
 
     // C: 300 lights, some of the first 255 in reach, the rest not (ours culls 255-299 too).
     Lights c;
@@ -352,6 +362,7 @@ int main(int argc, char** argv) {
   const auto& sun = rysesonofrome::tiled_lights_488bf732_cs::CODE;
   test("0x897232B5", Load(argv[1]), {plain.begin(), plain.end()});
   test("0x488BF732", Load(argv[2]), {sun.begin(), sun.end()});
+  test("0xCDB59F36 (0x897232B5's copy without t6)", Load(argv[3]), {plain.begin(), plain.end()}, true);
   std::printf("%s: %d failure(s)\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }
