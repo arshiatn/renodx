@@ -52,6 +52,7 @@
 #include "cpu_isa.hpp"
 #include "detail_pool.hpp"
 #include "early_sort.hpp"
+#include "effect_random.hpp"
 #if !defined(CONTROL_CHECK_BOX)  // the control of tests\failed_check_test.cpp: the C library's own box and ends
 #include "failed_check.hpp"
 #endif
@@ -325,6 +326,7 @@ AppliedSite vegetation_pool_site;
 // The effect update's two calls (effect_calls.hpp), and from how many effects a type runs on all cores, as the key has it.
 AppliedSite particle_add_site;
 AppliedSite effect_type_site;
+std::array<AppliedSite, effect_random::PATCHES.size()> particle_number_sites = {};
 uint32_t effect_type_limit = 0;
 bool effect_calls_started = false;
 // A detail pool (detail_pool.hpp) across the game's starts: its entry as the loader's hook left it, whether a start
@@ -1950,7 +1952,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), then
   // the vegetation pool (vegetation_pool.hpp), then the two detail pools (detail_pool.hpp: the decal-dirt list's and
   // the billboard list's, both behind one value key), each a step of its own behind the game code row, with a value
-  // key. Only the early sort, the soldier runs, the effect update's two jumps, the path count and the fatigue memo ask
+  // key. Only the early sort, the soldier runs, the effect update's four jumps, the path count and the fatigue memo ask
   // for code near the game after them. A step never writes rows_applied, rows_refused or rows_changed and no other
   // site: whatever refuses a pool leaves the row, every site of it and the other pools as they are, and the row's own
   // refusals never reach a pool's site (it is not in SITES). The hook stays the game's own function until the game's
@@ -2102,22 +2104,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         refusal = REFUSAL_DIFFERS;
       }
       uint8_t* jump = nullptr;
-      DWORD close_error = 0;
       if (refusal == REFUSAL_NONE) {
-        jump = static_cast<uint8_t*>(near_api.code_near_game(effect_calls::JUMP_BLOCK_BYTES));
-        std::array<uint8_t, effect_calls::JUMP.size() + sizeof(function)> bytes = {};
-        std::ranges::copy(effect_calls::JUMP, bytes.begin());
-        std::memcpy(bytes.data() + effect_calls::JUMP.size(), &function, sizeof(function));
         // The site is the rel32 of a 5-byte call.
-        if (jump == nullptr || !trampoline::InJumpReach(call.site.address - 1, reinterpret_cast<uintptr_t>(jump))) {
-          refusal = REFUSAL_NO_MEMORY;
-        } else if (!WriteNearCode(jump, bytes, &close_error)) {
-          refusal = REFUSAL_WRITE_FAILED;
-        } else {
-          const auto displacement = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(jump)
-                                                          - (uintptr_t{call.site.address} + call.site.length));
-          refusal = ApplyPatch(*api, call.site, reinterpret_cast<const uint8_t*>(&displacement), applied);
-        }
+        refusal = effect_calls::PlaceJump(near_api, call.name, function, call.site.address - 1, &jump);
+      }
+      if (refusal == REFUSAL_NONE) {
+        const auto displacement = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(jump)
+                                                        - (uintptr_t{call.site.address} + call.site.length));
+        refusal = ApplyPatch(*api, call.site, reinterpret_cast<const uint8_t*>(&displacement), applied);
       }
       if (refusal == REFUSAL_NONE) {
         loader->log("renodx_attila64: effect calls: %s: site %#x: applied, jump %#zx", call.name, call.site.address,
@@ -2125,15 +2119,22 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       } else {
         loader->log("renodx_attila64: effect calls: %s: not used (%s)", call.name, REFUSAL_WORDS[refusal]);
       }
-      if (close_error != 0) {
-        loader->log("renodx_attila64: effect calls: %s: its code near the game stays writable (error %lu)", call.name,
-                    close_error);
-      }
     };
     if (values_int(INI_PARTICLE_ADD, PARTICLE_ADD_DEFAULT) == 0) {
       loader->log("renodx_attila64: effect calls: particle add: off (ParticleAddWithoutLock 0)");
     } else {
       call_step(effect_calls::ADD_CALL, reinterpret_cast<uintptr_t>(&effect_calls::AddParticle), &particle_add_site);
+    }
+    // The add's random numbers, each thread its own (effect_random.hpp): only with the add, and not with their test key 0.
+    if (particle_add_site.applied) {
+      if (ini_int(INI_PARTICLE_NUMBERS, 1) == 0) {
+        loader->log("renodx_attila64: effect calls: particle numbers: off (ParticleNumbers 0)");
+      } else if (const Refusal refusal = effect_random::Install(near_api, *api, &particle_number_sites);
+                 refusal != REFUSAL_NONE) {
+        loader->log("renodx_attila64: effect calls: particle numbers: not used (%s)", REFUSAL_WORDS[refusal]);
+      } else {
+        loader->log("renodx_attila64: effect calls: particle numbers: %zu sites applied", effect_random::PATCHES.size());
+      }
     }
     const int limit_key = values_int(INI_EFFECT_TYPE_LIMIT, EFFECT_TYPES_DEFAULT);
     if (limit_key == 0) {
@@ -3263,6 +3264,18 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     if (particle_add_site.applied && call_unchanged(effect_calls::ADD_CALL, particle_add_site)) {
       effect_calls::add_without_lock.store(true, std::memory_order_relaxed);
       loader->log("renodx_attila64: effect calls: particle add: on (no lock)");
+      if (std::ranges::all_of(particle_number_sites, &AppliedSite::applied)) {
+        bool unchanged = true;
+        for (size_t index = 0; index < particle_number_sites.size(); ++index) {
+          unchanged = unchanged && SiteUnchanged(effect_random::PATCHES[index].site, particle_number_sites[index]);
+        }
+        if (!unchanged) {
+          loader->log("renodx_attila64: effect calls: particle numbers: off (site changed after we patched it)");
+        } else if (battle_step::CheckCodeRanges(effect_random::CODE_RANGES, {}, effect_random::CODE_LINE, *loader)) {
+          effect_random::own_numbers.store(true, std::memory_order_relaxed);
+          loader->log("renodx_attila64: effect calls: particle numbers: on (each thread its own)");
+        }
+      }
     }
     if (effect_type_site.applied && effect_type_limit != 0 && call_unchanged(effect_calls::TYPE_CALL, effect_type_site)) {
       effect_walk.type_limit = effect_type_limit;

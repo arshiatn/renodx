@@ -13,11 +13,14 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 #include "battle_step.hpp"
 #include "loader_api.h"
+#include "patcher.hpp"
 #include "sites.h"
+#include "trampoline.hpp"
 
 // Two calls of the game's effect update that Effects on All Cores (ROW_PARALLEL_EFFECTS) goes through, each a patch of
 // its call's rel32 to a jump of ours near the game, with a value key of its own (plugin_block.h INI_PARTICLE_ADD,
@@ -133,6 +136,22 @@ inline constexpr Call TYPE_CALL = {
 // Our jump near the game, one per call: `jmp qword ptr [rip]` and the address behind it. It changes no register.
 inline constexpr std::array<uint8_t, 6> JUMP = {0xff, 0x25, 0x00, 0x00, 0x00, 0x00};
 inline constexpr size_t JUMP_BLOCK_BYTES = 16;
+// One of them to `function`, whole, for a 5-byte jump or call of ours at `from`. `name`: the part in the log's words.
+[[nodiscard]] inline Refusal PlaceJump(const LoaderApi& near_api, const char* name, uintptr_t function, uintptr_t from,
+                                       uint8_t** placed) {
+  auto* jump = static_cast<uint8_t*>(near_api.code_near_game(JUMP_BLOCK_BYTES));
+  if (jump == nullptr || !trampoline::InJumpReach(from, reinterpret_cast<uintptr_t>(jump))) return REFUSAL_NO_MEMORY;
+  std::array<uint8_t, JUMP.size() + sizeof(function)> bytes = {};
+  std::ranges::copy(JUMP, bytes.begin());
+  std::memcpy(bytes.data() + JUMP.size(), &function, sizeof(function));
+  DWORD close_error = 0;
+  if (!WriteNearCode(jump, bytes, &close_error)) return REFUSAL_WRITE_FAILED;
+  if (close_error != 0) {
+    near_api.log("renodx_attila64: effect calls: %s: its code near the game stays writable (error %lu)", name, close_error);
+  }
+  *placed = jump;
+  return REFUSAL_NONE;
+}
 
 // Set at the game's start, before any game thread runs, once the game code has been checked again; until then, and
 // without it, the add is the game's. Never changed while the game runs: one way for every add (above).

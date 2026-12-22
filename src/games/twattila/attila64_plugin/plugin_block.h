@@ -462,6 +462,9 @@ inline constexpr wchar_t INI_EFFECTS_TIMES[] = L"EffectsTimes";
 // 1000000; off again below 80 % of it, never below 256. Any other value, or no key, keeps the build's number. It says
 // nothing while Automatic decides per effect type (INI_EFFECT_TYPE_LIMIT).
 inline constexpr wchar_t INI_EFFECTS_LIMIT[] = L"EffectsLimit";
+// A test key: 0 leaves the particles' random numbers the game's, one word for all threads, with ParticleAddWithoutLock on
+// (effect_random.hpp); any other value, or no key, gives each thread its own.
+inline constexpr wchar_t INI_PARTICLE_NUMBERS[] = L"ParticleNumbers";
 inline constexpr int ENABLED_DEFAULT = 1;
 inline constexpr int TWEAKS_DEFAULT = 1;
 // Install the row's sites at all.
