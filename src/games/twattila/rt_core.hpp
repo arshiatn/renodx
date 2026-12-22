@@ -502,6 +502,9 @@ struct SceneShader {
   uint32_t key_family = 0;
   // In the scene only while this row is on (null: always): a family drawn in no trace (level B) behind an Experimental row.
   const float* held_row = nullptr;
+  // A dynamic draw that is no character (a host that captures its houses and props anew each frame too: Divinity: Original Sin EE):
+  // not left out by Units Ray Tracing Range, not within the soldiers' share. False: as before.
+  bool rigid = false;
   // A dynamic draw captured even when one with its key was this frame: its own transform lies outside the key (Rome
   // Remastered: one object buffer at VS b7 written again for each draw). False: one capture a key a frame.
   bool every_draw = false;
@@ -569,7 +572,7 @@ struct Host {
   bool trace_masks = false;
   // Whether a vertex shader's code has bone inputs (null: BLENDINDICES in its input signature).
   bool (*skinned_code)(std::span<const uint8_t> code) = nullptr;
-  // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome): the helper's RT_UNIT draws, which
+  // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome), or the others rigid too: the helper's RT_UNIT draws, which
   // Units Ray Tracing Range leaves out by distance. False: no such row (Rome Remastered marks every draw dynamic).
   bool characters_dynamic = false;
   // Whether a rigid draw's mesh moves, by its bound index buffer and offset and its arguments.
@@ -2448,7 +2451,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Objects and trees: the placed rows; a table without rows (WH3's clip-space captures) has no such mark.
   if (test == 2) {
     const bool has_rows = std::ranges::any_of(scene_shaders, [](const SceneShader& entry) { return !entry.rows_shader.empty(); });
-    if (has_rows ? shader.rows_shader.empty() : (shader.terrain || shader.dynamic)) return;
+    if (has_rows ? shader.rows_shader.empty() : (shader.terrain || (shader.dynamic && !shader.rigid))) return;
   }
   // Placed grass and leaves are drawn twice a frame by one vertex shader, depth prefill (no target 0) then G-buffer. The
   // G-buffer draw alone: with both, the share paid twice, and past it an instance hidden by one (its swaying copy traced)
@@ -2581,7 +2584,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Skinned soldiers and horses. Not the sprite soldiers and far trees: cards, drawn after the soldiers (about 0.5M texels), so
   // from the quarter kept for the others.
-  const bool unit = shader.dynamic && !shader.grass && !thin && !shader.tessellated && !shader.sun_facing;
+  const bool unit = shader.dynamic && !shader.rigid && !shader.grass && !thin && !shader.tessellated && !shader.sun_facing;
   size_t scene_kind = SCENE_REST;
   if (shader.terrain) {
     scene_kind = SCENE_TERRAIN;

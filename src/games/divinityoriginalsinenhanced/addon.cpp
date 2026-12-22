@@ -79,7 +79,7 @@ float vfx_brightness = 1.f;
 // Installed when VFX or Ground Marker Brightness is not 1 at launch (their shaders are patched as the game creates them).
 bool vfx_brightness_installed = false;
 // Whose Peak it is, kept over starts: "display" (the row follows the display's peak, OnInitSwapchain) until the player
-// moves it, then "player". A saved Peak alone does not tell: every save writes every row, Auto's first SDR preset too.
+// moves it, then "player" until the row's Reset. A saved Peak alone does not tell: every save writes every row, Auto's first SDR preset too.
 constexpr const char* PEAK_OWNER_KEY = "PeakOwner";
 bool peak_follows_display = false;
 // DLSS Square Root (Experimental): the scene's square root into presets L and M (OnPresent).
@@ -99,11 +99,12 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .rays_tooltip = "Ray-traced sun shadows, ambient occlusion and global illumination at my settings. The rest of this page at\n"
                     "its default. Needs an upscaler (Anti-Aliasing above); on NVIDIA also turns DLSS Ray Reconstruction on.\n"
                     "Restart the game after turning ray tracing on.",
-    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's (needs in-game\n"
-                      "shadows on). Needs an upscaler. Restart the game after turning it on.",
-    .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on.\n"
+    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's. Best with in-game Shadows\n"
+                      "on: caves and water look right only then. Needs an upscaler. Restart the game after turning it on.",
+    .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                   "Game's SSAO: the original. RTAO: from rays through the scene, in place of the game's.\n"
                   "Path-Traced: the sky's light itself from Global Illumination's paths, its shade included.\n"
+                  "Best with in-game SSAO on: water and effects use it too.\n"
                   "Needs an upscaler. Restart the game after turning it on.",
     .gi_tooltip_end = "\nRestart the game after turning it on.",
 };
@@ -309,9 +310,10 @@ renodx::utils::settings::Settings settings = {
         .min = 48.f,
         .max = 10000.f,
         .is_enabled = IsHDR,
-        .on_change_value = [](float, float) {
-          peak_follows_display = false;
-          renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, "player");
+        .on_change_value = [](float, float value) {
+          // Its Reset gives the row back to the display.
+          peak_follows_display = (value == renodx::utils::settings::FindSetting("peak_white_nits")->default_value);
+          renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, (peak_follows_display ? "display" : "player"));
         },
         .is_visible = ShowPeak,
     },
@@ -1049,7 +1051,7 @@ void ConfigureAddon() {
                                              .default_value = 0.f,
                                              .label = "DLSS Square Root (Experimental)",
                                              .section = twattila::graphics_page::AA_SECTION,
-                                             .tooltip = "Presets L and M: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .tooltip = "Presets L and M without Ray Reconstruction: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
                                              .labels = {"Off", "On"},
                                              .is_visible = [] { return aa_sliders.method == 5.f; },
                                          });
