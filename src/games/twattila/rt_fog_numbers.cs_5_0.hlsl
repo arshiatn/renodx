@@ -5,7 +5,8 @@
 
 // Attila's Fog in Reflections: before the game's battle fog draw (A6A0F887) its own numbers (its pixel stage's lighting and
 // fog buffers, bound here at b0 and b1) into the sun texture's texels 10 to 12 for the helper's reflections of the next
-// frame (rt_battle_fog.hlsli). battlefog00's own terms, worked out once instead of at every ray.
+// frame (rt_battle_fog.hlsli). battlefog00's own terms, worked out once instead of at every ray. Texel 13: the fog's own
+// colour without the sun (Ray Reconstruction's guides through the fog).
 #include "./rt_battle_fog.hlsli"
 
 cbuffer lighting_VS_PS : register(b0)
@@ -44,4 +45,5 @@ void main()
                                                 (1.f - saturate(g_fog_distance_start)) * 8.f - 4.f, g_fog_distance_scale);
   sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)] = float4(1.f / max(0.00100000005f, g_fog_clear_distance), g_fog_colour_blend, fog_strength,
                                                 BATTLE_FOG_MARK);
+  sun[uint2(BATTLE_FOG_TEXEL + 3u, 0)] = float4(g_volume_fog_colour, 0.f);
 }

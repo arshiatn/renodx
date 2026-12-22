@@ -12,6 +12,7 @@
 //    game's draw from a camera placed so that the straight way has the bent one's length, level length and end height.
 // B2g a hit nearer than NVIDIA's 10 m brings its light unchanged.
 // B3 no cube, no numbers, an older helper, Warhammer III's numbers: bit for bit as without this.
+// rt_battle_fog.hlsli also builds for every shader model that reads it (4.0, 4.1, 5.0 pixel; 5.0 and 6.5 compute).
 // Every planted fault must be caught by the bar it names.
 // tests <repository> <folder of dxcompiler.dll and dxil.dll> <weathers.tsv> <the game's 0xA6A0F887.ps_4_0.cso> <output folder>
 #include <d3d11_1.h>
@@ -168,6 +169,14 @@ class Game {
     Must(device_->CreatePixelShader(ours->GetBufferPointer(), ours->GetBufferSize(), nullptr, &ours_), "battlefog00");
     const std::string game = ReadText(game_bytes);
     Must(device_->CreatePixelShader(game.data(), game.size(), nullptr, &games_), "the game's fog shader");
+    const std::string user = "#include \"./rt_battle_fog.hlsli\"\n"
+                             "cbuffer numbers : register(b0) { float4 a, b, c, way; }\n"
+                             "#define CURVE BattleFogOf(a, b, c, way.x, way.y, way.z).xyxy\n";
+    for (const char* target : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
+      Compile(user + "float4 main() : SV_Target { return CURVE; }", folder_ + "user.hlsl", target, 0);
+    }
+    Compile(user + "RWTexture2D<float4> result : register(u0);\n[numthreads(1, 1, 1)] void main() { result[uint2(0, 0)] = CURVE; }", folder_ + "user.hlsl", "cs_5_0", 0);
+    std::printf("PASS rt_battle_fog.hlsli builds for ps_4_0, ps_4_1, ps_5_0 and cs_5_0 (cs_6_5: the passes below)\n");
     // The add-on's constants: all 0 but Fog Strength.
     ComPtr<ID3D11ShaderReflection> reflection;
     Must(D3DReflect(ours->GetBufferPointer(), ours->GetBufferSize(), IID_PPV_ARGS(&reflection)), "battlefog00's constants");
@@ -616,6 +625,12 @@ int main(int argc, char** argv) {
   const std::vector<Float4> warhammer_wanted = helper.Run(&older, from_water, warhammer);
   // Every bar of one build of the two files.
   const auto judge_all = [&](gpu::Pass* pass, const std::vector<Float4>& rows, Helper::Cube bound, Bars* bars) {
+    for (uint32_t index = 0; index < rows.size(); ++index) {
+      // The three texels of the curve are judged by what they give; the fog's own colour and the untouched ones here.
+      const uint32_t texel = index % SUN_WIDTH;
+      const Float4& colour = sets[index / SUN_WIDTH].fog[0];
+      if (texel < 10 || texel > 12) (*bars)["B1 texels"].JudgeBits(rows[index], (texel == 13) ? Float4{colour[0], colour[1], colour[2]} : Float4{});
+    }
     judge_camera(helper.Run(pass, from_camera, rows, bound), bars);
     judge_water(helper.Run(pass, from_water, rows, bound), helper.Run(pass, from_water_dark, rows, bound), bars);
     judge_bits(helper.Run(pass, from_camera, rows, Helper::Cube::NONE), plain, "B3 no cube", bars);
@@ -642,12 +657,13 @@ int main(int argc, char** argv) {
     const char* from;
     const char* to;
   };
-  constexpr std::array<Fault, 12> FAULTS = {{
+  constexpr std::array<Fault, 13> FAULTS = {{
       {"the height fog left out", "B1", false, "b.x * (low * low * (3.f - 2.f * low)) + ", ""},
       {"the clear distance along the ray", "B1", false, "min(across * c.x", "min(way * c.x"},
       {"the sky read below the horizon", "B1", false, "max(leg.y, 0.f)", "leg.y"},
       {"no light of its own (dims only)", "B1", false, " + lerp(a.rgb, sky_light, saturate(2.f * whole.y * c.y)) * (1.f - left)", ""},
       {"the sun's other axis", "B1", true, "abs(lighting[0].z)", "abs(lighting[0].y)"},
+      {"the fog's own colour under the sun", "B1 texels", true, "float4(g_volume_fog_colour, 0.f)", "float4(g_volume_fog_colour * lighting[1].rgb, 0.f)"},
       {"the exposure left out", "B1", true, "* sun_height * exposure", "* sun_height"},
       {"the ray's curve anew at the water", "B2 opacity", false, "length(before) + leg_length, length(before.xz) + length(leg.xz)", "leg_length, length(leg.xz)"},
       {"no limit at 1", "B2 opacity", false, "/ max(1.f - front, 1.f / 1024.f), 1.f)", "/ max(1.f - front, 1.f / 1024.f), 1024.f)"},

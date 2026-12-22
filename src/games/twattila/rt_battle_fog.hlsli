@@ -10,10 +10,11 @@
 //   a  rgb the fog's sun-lit colour, w the height fog's top over its bottom (metres)
 //   b  x the height fog's strength, y 1 / the distance fog's scale in metres, z its start, w its share
 //   c  x 1 / the clear distance, y the colour's blend toward the sky, z the add-on's Fog Strength, w the mark
+// Texel 13 holds the fog's own colour without the sun. For shader models 4.0 to 6.5: no registers, no arrays.
 #ifndef SRC_GAMES_TWATTILA_RT_BATTLE_FOG_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_BATTLE_FOG_HLSLI_
 
-static const uint BATTLE_FOG_TEXEL = 10u;  // the sun texture's first texel of three
+static const uint BATTLE_FOG_TEXEL = 10u;  // the sun texture's first texel of four
 static const float BATTLE_FOG_MARK = 2.f;
 // A ray's first metres bring no haze [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1195, hitT >= 10].
 static const float BATTLE_FOG_NEAREST_HIT = 10.f;
