@@ -4233,6 +4233,9 @@ class RtScene12 {
     }
     PlayStamp("state loaded");
     playback_.last_frame = std::get<0>(requests.back());
+    std::vector<uint8_t> recorded_sun;  // a lifted play's (LiftRequestInput): the last one, for the requests recorded without it
+    std::array<wchar_t, 32> lift_step = {};
+    GetEnvironmentVariableW(L"RENODX_TW_PLAY_LIFT_STEP", lift_step.data(), static_cast<DWORD>(lift_step.size()));
     // Each request's inputs staged once in video memory (an upload's copy there), copied on the GPU into the shared textures
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
     // GPU idle: Nsight's frames were long and its trace's events ran out).
@@ -4255,13 +4258,20 @@ class RtScene12 {
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
       std::vector<StageJob> input_jobs;
-      input_jobs.reserve(file.resources.size());  // a job's bytes may point into its own remapped copy
+      input_jobs.reserve(file.resources.size() + 1);  // a job's bytes may point into its own remapped copy
       if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_LIFT", nullptr, 0) != 0) {
-        request.eye = (index != 0) ? playback_.requests[index - 1].eye : std::array<float, 4>{};
-        for (const auto& [name, bytes, columns] : file.resources) {
-          if (name != "sun" || bytes.size() < sizeof(recording::TextureHeader) + 32) continue;
-          std::memcpy(request.eye.data(), bytes.data() + sizeof(recording::TextureHeader) + 16, 12);  // its texel 1
+        const auto sun = std::ranges::find(file.resources, "sun", &PlaybackResource::name);
+        if (sun != file.resources.end() && sun->bytes.size() >= sizeof(recording::TextureHeader) + 32) {
+          recorded_sun.assign(sun->bytes.begin(), sun->bytes.end());
+        }
+        if (!recorded_sun.empty()) {
+          std::memcpy(request.eye.data(), recorded_sun.data() + sizeof(recording::TextureHeader) + 16, 12);  // its texel 1
+          request.eye[0] += static_cast<float>(_wtof(lift_step.data())) * static_cast<float>(file.header.frame - playback_.requests.front().header.frame);
           request.eye[3] = 1.f;
+          if (sun == file.resources.end() && file.header.request == 1) {
+            input_jobs.push_back({.name = "sun", .target = playback_.textures.at("sun").Get(), .bytes = recorded_sun});
+            LiftRequestInput(request.eye, &input_jobs.back());
+          }
         }
       }
       for (const auto& [name, bytes, columns] : file.resources) {
@@ -18245,7 +18255,8 @@ class RtScene12 {
     Staged staged;
   };
   // RENODX_TW_PLAY_LIFT=1 (tests): a take recorded with places from the map's origin played as a bridge v43 add-on sends them: the
-  // positions less the request's own camera (`eye`: the sun texture's texel 1 as recorded, 0 as played; PlaybackBlock's rt_eye).
+  // positions and the camera (the sun texture's texel 1) less the request's `eye` (PlaybackBlock's rt_eye): that camera as recorded,
+  // with RENODX_TW_PLAY_LIFT_STEP=<metres> that much further along x every frame (no recorded take's camera moves).
   static void LiftRequestInput(const std::array<float, 4>& eye, StageJob* job) {
     if (eye[3] == 0.f || (job->name != "positions" && job->name != "sun")) return;
     if (job->remapped.empty()) job->remapped.assign(job->bytes.begin(), job->bytes.end());
@@ -18253,7 +18264,7 @@ class RtScene12 {
     const std::span<float> values(reinterpret_cast<float*>(job->remapped.data() + sizeof(recording::TextureHeader)),
                                   (job->remapped.size() - sizeof(recording::TextureHeader)) / sizeof(float));
     if (job->name == "sun") {
-      std::ranges::copy(std::array{0.f, 0.f, 0.f, 1.f}, values.begin() + 4);
+      for (size_t axis = 0; axis < 3; ++axis) values[4 + axis] -= eye[axis];
       return;
     }
     for (size_t texel = 0; texel + 3 < values.size(); texel += 4) {
