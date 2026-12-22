@@ -7670,6 +7670,7 @@ class RtScene12 {
           pt_passes = PtPassesOf(pt_constants.restirPT);
 #if defined(RENODX_RECORDER)
           pt_shown_slice_ = pt_constants.restirPT.bufferIndices.finalShadingInputBufferIndex;
+          pt_temporal_slice_ = pt_constants.restirPT.bufferIndices.temporalResamplingOutputBufferIndex;
 #endif
           std::memcpy(slot.pt_data, &pt_constants, sizeof(pt_constants));
           list->SetComputeRootConstantBufferView(ROOT_PT, slot.pt->GetGPUVirtualAddress());
@@ -12420,6 +12421,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (PtPieceRefused(L"buffer") || PtPieceRefused(L"buffers")) return false;
 #endif
+      // std::addressof in each call: a ComPtr's own & lets go of what it holds, and what is there already is the chain.
       const auto buffer = [&](ComPtr<ID3D12Resource>* resource, uint64_t size) {
         if (!*resource) {
           *resource = Buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -12429,9 +12431,10 @@ class RtScene12 {
       const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format) {
         return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, 0, {width, height});
       };
-      return buffer(&pt_reservoirs_, sizes.reservoir_bytes) && (!passes.select || buffer(&pt_selection_, sizes.selection_bytes))
+      return buffer(std::addressof(pt_reservoirs_), sizes.reservoir_bytes)
+             && (!passes.select || buffer(std::addressof(pt_selection_), sizes.selection_bytes))
              && std::ranges::all_of(pt_previous_surface_, [&](auto& plane) { return texture(std::addressof(plane), DXGI_FORMAT_R32_UINT); })
-             && (!maps || (texture(&pt_sample_ids_, DXGI_FORMAT_R32_UINT) && texture(&pt_dup_map_, PT_DUP_MAP_FORMAT)
+             && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })));
     };
     bool made = make();
@@ -19111,6 +19114,7 @@ class RtScene12 {
     if (pt_length && outputs_kept && request == 2 && pt_frame_ == frame && pt_reservoirs_) {
       const uint64_t slice = PtSizesOf(pt_size_[0], pt_size_[1]).slice_reservoirs * uint64_t{PT_RESERVOIR_BYTES};
       CopyToReadback(list, "pt_reservoirs", pt_reservoirs_.Get(), COMMON, digest_reads.get(), slice * pt_shown_slice_, slice);
+      CopyToReadback(list, "pt_temporal_reservoirs", pt_reservoirs_.Get(), COMMON, digest_reads.get(), slice * pt_temporal_slice_, slice);
     }
 #endif
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs;
@@ -19165,7 +19169,7 @@ class RtScene12 {
 #if defined(RENODX_UNIFIED_PT_MODULE)
       for (const Readback& read : *digest_reads) {
         uint8_t* mapped = nullptr;
-        if (read.name != "pt_reservoirs" || FAILED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) continue;
+        if ((read.name != "pt_reservoirs" && read.name != "pt_temporal_reservoirs") || FAILED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) continue;
         // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:255-297 (the packed words).
         using Words = std::array<uint32_t, PT_RESERVOIR_BYTES / sizeof(uint32_t)>;
         double lengths = 0.;
@@ -19183,7 +19187,8 @@ class RtScene12 {
         }
         const D3D12_RANGE none = {};
         read.buffer->Unmap(0, &none);
-        std::ofstream(folder / ("length_" + stem + ".txt"))
+        std::ofstream(folder / ("length_" + stem + ".txt"), (read.name == "pt_reservoirs") ? std::ios::out : std::ios::app)
+            << ((read.name == "pt_reservoirs") ? "" : "after the temporal pass: ")
             << std::format("frame {} mean length {:.4f} of {} reservoirs, {} at 20 or more; joined at the first hit {}, drawn again {}, at a light {}\n", frame,
                            lengths / static_cast<double>(std::max<uint64_t>(counts[0], 1)), counts[0], counts[1], counts[2], counts[3], counts[4]);
       }
@@ -19655,6 +19660,7 @@ class RtScene12 {
   uint32_t pt_run_ = 0;                     // the frames in a row it ran
 #if defined(RENODX_RECORDER)
   uint32_t pt_shown_slice_ = 0;  // the reservoirs' slice its last final pass read (RENODX_TW_PLAY_PT_LENGTH)
+  uint32_t pt_temporal_slice_ = 0;  // the slice its last temporal pass wrote, for the same
 #endif
   uint32_t pt_smoothed_set_ = 0;            // the smoothed map its next frame writes
   std::array<std::array<float, 4>, 2> pt_eyes_ = {};  // its last frame's eye and the one's before
