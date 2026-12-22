@@ -23,8 +23,9 @@ RWStructuredBuffer<float4> u_out : register(u0);
 struct TestSettings
 {
   float ssr_hierarchical;
+  float units_per_metre;
 };
-static const TestSettings SI = {1.f};
+static const TestSettings SI = {1.f, 1.f};
 
 float3 FFX_SSSR_LoadWorldSpaceNormal(int2 pixel)
 {

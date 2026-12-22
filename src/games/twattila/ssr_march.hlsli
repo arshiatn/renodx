@@ -9,7 +9,7 @@
 // The screen-space reflections' hierarchical march: FidelityFX SSSR's traversal (ffx_sssr/ffx_sssr.h, MIT, Copyright
 // (c) 2021 Advanced Micro Devices) over the depth's min pyramid (t10, built before the draw by ssr_hiz.hpp), its hit
 // refined and checked. The includer defines FFX_SSSR_LoadWorldSpaceNormal and FFX_SSSR_ScreenSpaceToViewSpace (in its
-// own space: Attila's view space, Rome II's water world space) and SI (ssr_hierarchical) first, and SSR_VIEW_SIZE (the
+// own space: Attila's view space, Rome II's water world space) and SI (ssr_hierarchical, units_per_metre) first, and SSR_VIEW_SIZE (the
 // view's size in pixels: DLSS below 100% draws it into the top-left of the screen-size textures) where it knows it;
 // else the pyramid's size is the view's.
 Texture2D<float> t_ssr_hiz : register(t10);
@@ -33,9 +33,11 @@ float FFX_SSSR_LoadDepth(int2 pixel, int mip)
 // hit's distance from the camera and `ray_step` (how far the ray's distance from the camera grows over the pixel
 // diagonal before its hit: about 1.41 texels on axis-aligned rays). [OURS: 0.25 m + 2 % of the hit's distance; AMD
 // keeps a constant (ffx_sssr.h "Add constant in linear space ..."); R-690's G1 sweep (test/tw_sssr_hits) measures it
-// against other forms.] Test builds define their own; the default ignores `ray_step`.
+// against other forms.] The metres x the world's units a metre [NV: RTX Remix particle_system_evolve.comp.slang:96,
+// collisionThickness x sceneScale]; the 2 % is a share. NVIDIA Research's form is a constant (Deep G-Buffers 2016, 3.6:
+// 0.5 m). Test builds define their own; the default ignores `ray_step`.
 #ifndef SSR_HIT_THICKNESS
-#define SSR_HIT_THICKNESS(hit_distance, ray_step) (0.25f + 0.02f * (hit_distance))
+#define SSR_HIT_THICKNESS(hit_distance, ray_step) (0.25f * SI.units_per_metre + 0.02f * (hit_distance))
 #endif
 
 // The pyramid is there (built this frame) and the setting is on.
@@ -50,7 +52,7 @@ bool SsrHierarchicalReady()
 // `direction_world` the same for FidelityFX's back-face check), at most `max_steps`: its hit (refined: where, between a
 // texel before it and it, the ray first goes behind the full-resolution depth, 4 halvings: contact edges in place to a
 // fraction of a texel) and the confidence (FidelityFX's checks: on screen, not the sky, not a back face, within a
-// thickness of the surface of a quarter metre plus 2% of its distance from `camera` (the includer's space)); 0: none.
+// thickness of the surface of a quarter metre (in the world's units) plus 2% of its distance from `camera` (the includer's space)); 0: none.
 float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max_steps, float3 camera, out float3 hit)
 {
 #ifdef SSR_VIEW_SIZE

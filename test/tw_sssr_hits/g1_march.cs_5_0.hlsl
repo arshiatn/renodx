@@ -6,15 +6,26 @@
 // test/tw_sssr_hits, R-690's G1 / G2 (d9_sssr_vs_ffx.md 5.1 A2): the shipped march (twattila/ssr_march.hlsli's
 // SsrTrace, as ssr_hiz.hlsli calls it) on every reflecting pixel, compiled per candidate (SSR_HIT_THICKNESS,
 // FFX_SSSR_VALIDATE_AT_MIP0, SSR_NO_REFINEMENT), judged against g1_scene.cs's reference.
+// G1_UNITS: the march in a world of that many units a metre (a campaign map), G1_FIELD: what SI.units_per_metre says of it;
+// G1_RAY_END: where its ray ends, in units (the shipped 10000; else 10000 m).
 // main: per pixel (u0) the march's hit (view pixels), its confidence and the hit pixel's id; the counters (u1, below).
-// compare: two main outputs (t0, t1): the pixels apart, those whose confidence differs, the largest hit move in texels.
+// compare: two main outputs (t0, t1): the pixels apart, those whose confidence differs, the largest hit move in texels, the
+// pixels to see: a hit over half a texel or a confidence over 1/256 away.
 #include "./g1_scene.hlsli"
+
+#ifndef G1_FIELD
+#define G1_FIELD G1_UNITS
+#endif
+#ifndef G1_RAY_END
+#define G1_RAY_END (10000.f * G1_UNITS)
+#endif
 
 struct TestSettings
 {
   float ssr_hierarchical;
+  float units_per_metre;
 };
-static const TestSettings SI = {1.f};
+static const TestSettings SI = {1.f, G1_FIELD};
 
 Texture2D<float4> t_normal : register(t0);  // view space (g1_scene.cs main)
 Texture2D<uint> t_id : register(t1);
@@ -28,7 +39,7 @@ float3 FFX_SSSR_LoadWorldSpaceNormal(int2 pixel)
 
 float3 FFX_SSSR_ScreenSpaceToViewSpace(float3 screen_position)
 {
-  const float z = g_projection.w / (screen_position.z - g_projection.z);
+  const float z = (g_projection.w * G1_UNITS) / (screen_position.z - g_projection.z);
   return ViewRay(screen_position.xy) * z;
 }
 
@@ -49,6 +60,8 @@ float3 FFX_SSSR_ScreenSpaceToViewSpace(float3 screen_position)
 #define SSR_HIT_THICKNESS(d, s) (0.25f + 2.f * (s))
 #elif G1_FORM == 7
 #define SSR_HIT_THICKNESS(d, s) (0.01f * (d))
+#elif G1_FORM == 8
+#define SSR_HIT_THICKNESS(d, s) (0.5f * SI.units_per_metre)
 #endif
 #include "../../src/games/twattila/ssr_march.hlsli"
 
@@ -89,8 +102,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float3 origin = float3((float2(pixel) + 0.5f) / g_view_size, t_ssr_hiz.Load(int3(pixel, 0)));
   const float3 start_view = FFX_SSSR_ScreenSpaceToViewSpace(origin);
   const float3 direction_view = reflect(normalize(start_view), t_normal.Load(int3(pixel, 0)).xyz);
-  float ray_length = 10000.f;
-  const float near_plane = -g_projection.w / g_projection.z;
+  float ray_length = G1_RAY_END;
+  const float near_plane = -(g_projection.w * G1_UNITS) / g_projection.z;
   if (direction_view.z < 0.f) ray_length = min(ray_length, (start_view.z - near_plane * 1.01f) / -direction_view.z);
   float3 hit;
   const float c = SsrTrace(origin, ViewToScreen(start_view + direction_view * ray_length) - origin, direction_view,
@@ -105,7 +118,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const uint truth_class = (id == ID_SKY) ? 5u : (id == ID_GROUND) ? 0u : (id == ID_BUILDING) ? 1u
                          : (id == ID_SOLDIER) ? 2u : (id == ID_POLE) ? 3u : 4u;
   const uint band = Band((id != ID_SKY) ? truth.z
-                         : (c > 0.f) ? length(FFX_SSSR_ScreenSpaceToViewSpace(hit)) : length(start_view));
+                         : (c > 0.f) ? length(FFX_SSSR_ScreenSpaceToViewSpace(hit)) / G1_UNITS : length(start_view) / G1_UNITS);
   const uint mass = uint(c * 256.f + 0.5f);
   Count(band, truth_class, 0u, 1u);
   if (visible)
@@ -129,7 +142,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
 StructuredBuffer<float4> t_a : register(t0);
 StructuredBuffer<float4> t_b : register(t1);
 
-// u1: [0] pixels apart, [1] pixels whose confidence differs, [2] the largest hit move in texels (float bits).
+// u1: [0] pixels apart, [1] pixels whose confidence differs, [2] the largest hit move in texels (float bits), [3] the pixels
+// to see.
 [numthreads(64, 1, 1)]
 void compare(uint index : SV_DispatchThreadID)
 {
@@ -140,4 +154,5 @@ void compare(uint index : SV_DispatchThreadID)
   u_counters.InterlockedAdd(0u, 1u);
   if (asuint(a.z) != asuint(b.z)) u_counters.InterlockedAdd(4u, 1u);
   u_counters.InterlockedMax(8u, asuint(length(a.xy - b.xy)));
+  if (length(a.xy - b.xy) > 0.5f || abs(a.z - b.z) > 1.f / 256.f) u_counters.InterlockedAdd(12u, 1u);
 }
