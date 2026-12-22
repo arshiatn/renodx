@@ -19,6 +19,7 @@
 #include <random>
 #include <shared_mutex>
 #include <string>
+#include <utility>
 
 #include <include/reshade.hpp>
 
@@ -35,7 +36,9 @@
 // GPUs only.
 // On every GPU NVIDIA's PC Latency Stats, for FrameView and the NVIDIA overlay [NV: ProgrammingGuidePCL.md:115-116, "supported
 // on all GPU hardwares, vendors, and driver versions"; ProgrammingGuideReflex.md:251]: the markers as its trace events, and
-// its ping, a window message whose wait in the game's message queue stands for an input's (PC_LATENCY_PING below).
+// its ping, a window message whose wait in the game's message queue stands for an input's (PC_LATENCY_PING below). Beside
+// FSR's and XeSS's Frame Generation too ("the application should always make the same slPCLSetMarker calls"); with DLSS's,
+// Streamline in the helper sends them.
 namespace twattila::reflex {
 
 namespace internal {
@@ -82,10 +85,11 @@ struct State {
   ComPtr<ID3D11Device> device;  // the game's, with the sleep mode below asked of it
   uint32_t mode = 0;            // asked: 0 off, 1 on, 2 on + boost
   uint32_t frame_limit = 0;     // asked: rendered frames per second (0: none)
-  bool paced = false;           // asked: frame generation paces the game (nothing of this runs)
-  bool marking = false;         // the markers run as trace events: the device known, not paced
+  bool paced = false;           // asked: frame generation paces the game (no Sleep, no driver's markers)
+  bool marking = false;         // the markers run as trace events: the device known, not DLSS's frame generation
   bool running = false;         // Sleep and the driver's markers run too: NVAPI took the sleep mode (on or off)
   uint64_t frame = 0;           // the markers' frame id (strictly increasing)
+  bool in_present = false;      // from OnPresent to its OnFinishPresent
 };
 
 static State state;
@@ -125,8 +129,12 @@ inline void WINAPI OnProviderControl(const GUID*, ULONG control, UCHAR, ULONGLON
 
 inline LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w, LPARAM l) {
   const auto next = reinterpret_cast<WNDPROC>(GetPropW(window, PROCEDURE_PROPERTY));
-  if (message == pinger.message) pinger.pinged = true;
-  if (pinger.active && (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK)) pinger.clicked = true;
+  if (message == pinger.message) {
+    pinger.pinged = true;
+  }
+  if (pinger.active && (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK)) {
+    pinger.clicked = true;
+  }
   if (message == WM_NCDESTROY) {
     HWND gone = window;
     pinger.window.compare_exchange_strong(gone, nullptr);
@@ -227,7 +235,9 @@ inline void StartSubmission() {
   Mark(SIMULATION_END);
   // [NV: ProgrammingGuideReflex.md:142-147, the application "should always check for left mouse button clicks and send the
   // trigger flash markers"; its place as the helper's with frame generation (fg_d3d12.hpp).]
-  if (pinger.clicked.exchange(false)) Mark(TRIGGER_FLASH);
+  if (pinger.clicked.exchange(false)) {
+    Mark(TRIGGER_FLASH);
+  }
   Mark(RENDERSUBMIT_START);
 }
 
@@ -260,17 +270,19 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   const std::unique_lock lock(state.mutex);
+  state.in_present = true;
   // A frame without such a call (nothing drawn): its markers stay whole and in order.
   StartSubmission();
   Mark(RENDERSUBMIT_END);
   Mark(PRESENT_START);
 }
 
-// After it: the next frame waits in Reflex's sleep (where it runs) until the GPU will need it, then starts.
+// After it: the next frame waits in Reflex's sleep (where it runs) until the GPU will need it, then starts. Not after a test
+// present (DXGI_PRESENT_TEST, a covered window's poll): no frame, and ReShade raises no present event for it.
 inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain) {
   if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   std::unique_lock lock(state.mutex);
-  if (!state.marking) return;
+  if (!std::exchange(state.in_present, false) || !state.marking) return;
   Mark(PRESENT_END);
   ++state.frame;
   FollowWindow(static_cast<HWND>(swapchain->get_hwnd()));
@@ -284,7 +296,9 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
   // Taken before the simulation starts: a ping after it counts for the frame after.
   const bool pinged = pinger.pinged.exchange(false);
   Mark(SIMULATION_START);
-  if (pinged) Mark(PC_LATENCY_PING);
+  if (pinged) {
+    Mark(PC_LATENCY_PING);
+  }
   submission_waits.store(state.marking, std::memory_order_relaxed);
 }
 
@@ -292,22 +306,25 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
 
 // Every present (anti_aliasing.hpp): Reflex `mode` (0 off, 1 on, 2 on + boost) and its `frame_limit` (rendered frames
 // per second, 0 none) on the game's device, while no frame generation paces the game itself (DLSS's Reflex, XeSS's Xe Low
-// Latency, which takes no other). The GPU's vendor read from that device first (once: every add-on with Reflex, its
-// NVIDIA-only rows by it).
+// Latency, which takes no other); the markers as trace events while Streamline does not send them (DLSS's). The GPU's
+// vendor read from that device first (once: every add-on with Reflex, its NVIDIA-only rows by it).
 inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t frame_limit) {
   // As the present callbacks: Sleep and the markers never run for another (Warhammer I / II in DX12).
   if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto& state = internal::state;
-  const bool paced = frame_generation::Presenting() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_FSR;
+  const bool presenting = frame_generation::Presenting();
+  const uint32_t backend = dlaa_bridge::FrameGenerationBackend();
+  const bool paced = presenting && backend != dlaa_bridge::FG_BACKEND_FSR;
   auto* device = reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&device);
   dlaa_bridge::ReadGpuVendor(device);
+  const bool marking = device != nullptr && !(presenting && backend == dlaa_bridge::FG_BACKEND_DLSS);
   // On by default (the rows' NVIDIA QA default): another vendor's GPU stays off, its row hidden.
   const uint32_t wanted = ((paced || !dlaa_bridge::OnNvidia()) ? 0u : mode);
   const uint32_t wanted_limit = (wanted != 0 ? frame_limit : 0u);
   const std::unique_lock lock(state.mutex);
   if (state.loaded && wanted == state.mode && wanted_limit == state.frame_limit && paced == state.paced
-      && device == state.device.Get()) {
+      && marking == state.marking && device == state.device.Get()) {
     return;
   }
   if (!state.loaded) {
@@ -328,15 +345,23 @@ inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t f
   state.frame_limit = wanted_limit;
   state.paced = paced;
   state.device = device;
-  if (const bool marking = device != nullptr && !paced; marking != state.marking) {
+  if (marking != state.marking) {
     state.marking = marking;
     internal::pinger.active = marking;
-    // A click from before: with frame generation the helper sends its own.
+    // A click or a ping from before: with DLSS's frame generation the helper sends its own.
     internal::pinger.clicked = false;
+    internal::pinger.pinged = false;
+    // The frame that stopped halfway keeps its number.
+    ++state.frame;
+    if (marking && !dlaa_bridge::OnNvidia()) {
+      renodx::utils::log::i("[Total War] PC latency markers on (trace events alone: no Reflex on this GPU).");
+    }
   }
   if (state.set_sleep_mode == nullptr || state.sleep == nullptr || device == nullptr) {
     state.running = false;
-    if (wanted != 0) renodx::utils::log::w("[Total War] Reflex: NVIDIA's NVAPI is not available (not an NVIDIA GPU?).");
+    if (wanted != 0) {
+      renodx::utils::log::w("[Total War] Reflex: NVIDIA's NVAPI is not available (not an NVIDIA GPU?).");
+    }
     return;
   }
   internal::SleepModeParams params = {

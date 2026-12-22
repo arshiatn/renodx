@@ -19,14 +19,22 @@ $libraries = @('/link', '/OPT:REF', '/OPT:ICF', $detours, 'user32.lib', 'advapi3
 # One fault each, planted in a copy of reflex.hpp: old text, new text, ...
 $source = [IO.File]::ReadAllText("$repairRoot\src\games\twattila\reflex.hpp").Replace("`r`n", "`n")
 $faults = [ordered]@{
-  marking_needs_nvapi   = @('    if (wanted != 0) renodx::utils::log::w(', "    state.marking = false;`n    if (wanted != 0) renodx::utils::log::w(")
-  late_flash            = @('if (pinger.active && (message', 'if ((message', "    internal::pinger.clicked = false;`n  }`n  if (state.set", "  }`n  if (state.set")
+  marking_needs_nvapi   = @("    state.running = false;`n    if (wanted != 0) {", "    state.running = false;`n    state.marking = false;`n    if (wanted != 0) {")
+  late_flash            = @('if (pinger.active && (message', 'if ((message', "    internal::pinger.clicked = false;`n    internal::pinger.pinged", "    internal::pinger.pinged")
   flash_to_old_driver   = @(' || (type == TRIGGER_FLASH && !state.driver_flash)', '')
-  flash_after_the_start = @("  if (pinger.clicked.exchange(false)) Mark(TRIGGER_FLASH);`n  Mark(RENDERSUBMIT_START);`n", "  Mark(RENDERSUBMIT_START);`n  if (pinger.clicked.exchange(false)) Mark(TRIGGER_FLASH);`n")
+  flash_after_the_start = @("  if (pinger.clicked.exchange(false)) {`n    Mark(TRIGGER_FLASH);`n  }`n  Mark(RENDERSUBMIT_START);`n", "  Mark(RENDERSUBMIT_START);`n  if (pinger.clicked.exchange(false)) {`n    Mark(TRIGGER_FLASH);`n  }`n")
   flash_every_frame     = @('pinger.clicked.exchange(false)', 'pinger.clicked.load()')
   driver_when_refused   = @('if (!state.running || state.set_latency_marker == nullptr', 'if (state.set_latency_marker == nullptr')
   sleep_when_refused    = @('if (state.running && state.sleep != nullptr)', 'if (state.sleep != nullptr)')
   no_double_click       = @(' || message == WM_LBUTTONDBLCLK', '')
+  silent_beside_xess    = @('!(presenting && backend == dlaa_bridge::FG_BACKEND_DLSS)', '!paced')
+  fsr_counts_as_paced   = @('presenting && backend != dlaa_bridge::FG_BACKEND_FSR', 'presenting')
+  switch_not_seen       = @(' && marking == state.marking', '')
+  driver_beside_xell    = @('(result == 0 && !paced)', '(result == 0)')
+  number_from_before    = @("    ++state.frame;`n    if (marking", '    if (marking')
+  ping_from_before      = @("    internal::pinger.pinged = false;`n", '')
+  test_present_counts   = @('!std::exchange(state.in_present, false) || ', '')
+  no_line_in_the_log    = @('if (marking && !dlaa_bridge::OnNvidia())', 'if (false)')
 }
 function Copy-Header([string]$text, [string]$name) {
   [IO.File]::WriteAllText("$testBuild\$name.hpp", $text.Replace('#include "./', '#include "src/games/twattila/').Replace('#include "../../', '#include "src/'))

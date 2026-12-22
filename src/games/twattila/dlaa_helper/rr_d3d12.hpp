@@ -425,9 +425,10 @@ class RayReconstruction12 {
     list->ResourceBarrier(barrier_count, barriers.data());
     // The time since the last frame [NV: DLSS Programming Guide 9.4 item 8, optional: "helps in determining the amount to
     // denoise or anti-alias"; RTX Remix rtx_context.cpp:2029 sends it, Streamline's sl.dlss_d has no field for it].
-    // Ray Reconstruction 310.9.16 does not read it: the same picture at 0 to 100 ms (presets Default and F, 12-22).
-    // [OURS] at a reset Remix's default, 16 ms (rtx_ray_reconstruction.h:53): the time since then is a menu's or a load's.
-    // RENODX_TW_TEST_RR_FRAME_MS (tests): this value every frame, so that equal runs stay equal.
+    // Ray Reconstruction 310.9.16 does not read it: the same picture at 0 to 100 ms (preset F, which Default is, 12-22; a
+    // newer DLL: compare 0 against 100 again). A feature's first evaluation has no earlier one: Remix's default, 16 ms
+    // (rtx_ray_reconstruction.h:53); at every other reset the real time, as Remix.
+    // RENODX_TW_TEST_RR_FRAME_MS (tests; the harness sets 16.6667): this value every frame, so that equal runs stay equal.
     static const std::optional<float> test_frame_ms = [] {
       std::array<char, 32> value = {};
       const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_RR_FRAME_MS", value.data(), static_cast<DWORD>(value.size()));
@@ -435,7 +436,7 @@ class RayReconstruction12 {
     }();
     const bool reset = request.reset || first_frame_;
     const auto now = std::chrono::steady_clock::now();
-    const float frame_ms = (reset ? 16.f : std::chrono::duration<float, std::milli>(now - last_time_).count());
+    const float frame_ms = (first_frame_ ? 16.f : std::chrono::duration<float, std::milli>(now - last_time_).count());
     last_time_ = now;
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;

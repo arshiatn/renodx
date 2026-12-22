@@ -18,9 +18,15 @@
 // P7 another vendor's GPU (RENODX_TW_FAKE_VENDOR=1002): each of 10 frames sends the trace events 0, 1, 2, 3, 4, 5 once, in this
 //    order, with one frame id, rising by 1; a click and a ping as on NVIDIA's; no driver call, no Sleep.
 // P8 a click in frame n: exactly one 7, between n's 1 and 2, the next frame none; a driver before 511.23: the trace event alone;
-//    clicked while frame generation paces the game: none, then or later.
+//    clicked while DLSS's frame generation presents: none, then or later.
 // P9 NVIDIA's, Reflex off, on, on + boost, nobody clicks: the driver gets the same markers, Sleep once between a frame's 5 and the
 //    next's 0. The sleep mode refused: the trace events alone.
+// P10 (12-22, after two reviews, before any run) frame generation presents: FSR's: everything as without it, on both vendors. XeSS's: every
+//    frame's trace events, a click's and a ping's, whole and in order; no driver call, no Sleep; also right after a switch from DLSS's.
+// P11 DLSS's frame generation on and off again, reflex::Update before and after the present callback: no event carries a number sent before,
+//    no old ping or click, then whole frames.
+// P12 a test present (OnFinishPresent alone), twice between two frames: nothing sent, the frames after it whole.
+// P13 the log says once that the markers run on another vendor's GPU, on NVIDIA's never.
 // CONTROLS: run.ps1's copies of reflex.hpp with one fault each, every one refused.
 #include <windows.h>
 #include <evntprov.h>
@@ -31,6 +37,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include "../no_dialogs.hpp"
 
@@ -61,8 +68,9 @@ static ULONG TestEventWriteTransfer(REGHANDLE, const EVENT_DESCRIPTOR*, const GU
 #endif
 #include "../tw_particle_history/mock_reshade.hpp"
 
+static std::vector<std::string> log_lines;
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX Reflex ping test";
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
 namespace reflex = twattila::reflex::internal;
 
 namespace {
@@ -225,14 +233,35 @@ int Markers(const std::string_view kind) {
   swapchain.window = CreateWindowExW(0, L"TwReflexMarkers", L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, window_class.hInstance, nullptr);
   ping = RegisterWindowMessageW(L"PC_Latency_Stats_Ping");
   uint32_t mode = 0;
-  // One frame of the game: its messages, its first Direct3D call, its present (anti_aliasing.hpp calls Update there).
+  bool update_first = true;
+  // One frame of the game: its messages, its first Direct3D call, its present (anti_aliasing.hpp calls Update there, before OnPresent;
+  // Ryse and Warhammer III after it).
   const auto frame = [&](UINT message = 0, bool draws = true) {
     if (message != 0) SendMessageW(swapchain.window, message, 0, 0);
     if (draws) reflex::OnFrameCall(static_cast<reshade::api::device*>(&device));
-    twattila::reflex::Update(&swapchain, mode, 0);
+    if (update_first) {
+      twattila::reflex::Update(&swapchain, mode, 0);
+    }
     reflex::OnPresent(nullptr, &swapchain, nullptr, nullptr, 0, nullptr);
+    if (!update_first) {
+      twattila::reflex::Update(&swapchain, mode, 0);
+    }
     reflex::OnFinishPresent(nullptr, &swapchain);
   };
+#if !defined(REFLEX_BEFORE)
+  static twattila::dlaa_bridge::Shared shared;
+  twattila::dlaa_bridge::bridge.shared = &shared;
+  // Frame generation as the last request left it, two frames later.
+  const auto generation = [&](bool presenting, uint32_t backend) {
+    shared.fg_running = backend;
+    {
+      const std::unique_lock lock(twattila::frame_generation::internal::state.mutex);
+      twattila::frame_generation::internal::state.presenting = presenting;
+    }
+    frame();
+    frame();
+  };
+#endif
   // What `count` frames send from a present's end to another's: a click in the first, a ping in the second's message queue.
   const auto expected = [&](uint64_t first, size_t count, bool driver, bool sleeps, bool click, bool driver_flash, bool pinged) {
     std::vector<Sent> all;
@@ -264,6 +293,29 @@ int Markers(const std::string_view kind) {
       std::printf(" (%zu)\n", sent.size());
     }
   };
+#if !defined(REFLEX_BEFORE)
+  const auto test_presents = [&] {
+    frame();
+    sent.clear();
+    reflex::OnFinishPresent(nullptr, &swapchain);
+    reflex::OnFinishPresent(nullptr, &swapchain);
+    Check(sent.empty(), "P12 two test presents: nothing sent");
+  };
+  // `driver`: with FSR's the driver's markers and Sleep run on.
+  const auto other_generation = [&](bool driver, bool driver_flash) {
+    for (const auto& [backend, name] : {std::pair(twattila::dlaa_bridge::FG_BACKEND_FSR, "FSR"), std::pair(twattila::dlaa_bridge::FG_BACKEND_XESS, "XeSS")}) {
+      const bool runs = driver && backend == twattila::dlaa_bridge::FG_BACKEND_FSR;
+      generation(true, backend);
+      run(std::string("P10 ") + name + "'s frame generation: whole frames, a click", {WM_LBUTTONDOWN}, runs, runs, driver_flash);
+      run(std::string("P10 ") + name + "'s frame generation: a ping", {ping}, runs, runs, driver_flash);
+    }
+    generation(false, twattila::dlaa_bridge::FG_BACKEND_XESS);
+    run("P10 off again: whole frames", {}, driver, driver, driver_flash);
+  };
+  const auto marker_lines = [] {
+    return std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("PC latency markers on") != std::string::npos; });
+  };
+#endif
   if (!nvidia) {
     mode = 1;  // the default row
     frame();
@@ -271,6 +323,12 @@ int Markers(const std::string_view kind) {
     run("P7 another vendor's GPU: every frame's markers whole and in order, one of them without a draw; no driver call, no Sleep", {}, false, false, false);
     run("P7 its click", {WM_LBUTTONDOWN}, false, false, false);
     run("P7 its ping", {ping}, false, false, false);
+#if !defined(REFLEX_BEFORE)
+    other_generation(false, false);
+    test_presents();
+    run("P12 whole frames after them", {}, false, false, false);
+    Check(marker_lines() == 1, "P13 the log says it once");
+#endif
     return failures;
   }
   const bool flash = driver_version >= 51123;
@@ -288,7 +346,7 @@ int Markers(const std::string_view kind) {
 #endif
     run("P9 a ping, mode " + std::to_string(asked), {ping}, true, true, flash);
   }
-  // Frame generation paces the game: nothing, and its clicks are the helper's.
+  // DLSS's frame generation presents: nothing, and its clicks are the helper's.
   {
     const std::unique_lock lock(twattila::frame_generation::internal::state.mutex);
     twattila::frame_generation::internal::state.presenting = true;
@@ -296,7 +354,7 @@ int Markers(const std::string_view kind) {
   frame();
   sent.clear();
   for (int index = 0; index < 4; ++index) frame(WM_LBUTTONDOWN);
-  Check(sent.empty(), "P8 clicks while frame generation paces the game: nothing sent");
+  Check(sent.empty(), "P8 clicks while DLSS's frame generation presents: nothing sent");
   {
     const std::unique_lock lock(twattila::frame_generation::internal::state.mutex);
     twattila::frame_generation::internal::state.presenting = false;
@@ -307,6 +365,36 @@ int Markers(const std::string_view kind) {
   Check(std::ranges::count(sent, 7u, &Sent::type) == 0 && !sent.empty(), "P8 frame generation off again: no marker for an old click");
   run("P9 frame generation off again: whole frames", {}, true, true, flash);
 #if !defined(REFLEX_BEFORE)
+  for (const bool first : {true, false}) {
+    const std::string order = (first ? "Update before the present callback: " : "Update after the present callback: ");
+    update_first = first;
+    frame();
+    frame();
+    const uint64_t highest = reflex::state.frame;
+    SendMessageW(swapchain.window, ping, 0, 0);
+    generation(true, twattila::dlaa_bridge::FG_BACKEND_DLSS);
+    sent.clear();
+    frame(ping);
+    Check(sent.empty(), "P11 " + order + "DLSS's frame generation: nothing sent");
+    generation(false, twattila::dlaa_bridge::FG_BACKEND_DLSS);
+    const bool new_numbers = std::ranges::all_of(sent, [&](const Sent& event) { return event.where == 'S' || event.where == 'M' || event.frame > highest; });
+    Check(new_numbers && std::ranges::count(sent, 'T', &Sent::where) != 0, "P11 " + order + "off again: no number from before");
+    Check(std::ranges::count(sent, 8u, &Sent::type) == 0 && std::ranges::count(sent, 7u, &Sent::type) == 0, "P11 " + order + "off again: no old ping or click");
+    run("P11 " + order + "whole frames", {}, true, true, flash);
+  }
+  update_first = true;
+  other_generation(true, flash);
+  generation(true, twattila::dlaa_bridge::FG_BACKEND_DLSS);
+  generation(true, twattila::dlaa_bridge::FG_BACKEND_XESS);
+  run("P10 from DLSS's frame generation to XeSS's: whole frames", {}, false, false, flash);
+  generation(true, twattila::dlaa_bridge::FG_BACKEND_DLSS);
+  sent.clear();
+  frame();
+  Check(sent.empty(), "P10 back to DLSS's: nothing sent");
+  generation(false, twattila::dlaa_bridge::FG_BACKEND_DLSS);
+  test_presents();
+  run("P12 whole frames after them", {}, true, true, flash);
+  Check(marker_lines() == 0, "P13 no such line on NVIDIA's");
   sleep_mode_answer = -1;
   mode = 1;
   frame();
@@ -399,7 +487,11 @@ int main(int argc, char** argv) {
   reflex::state.running = true;
   reflex::pinger.active = true;
   TraceLoggingRegisterEx(reflex::pcl_provider, reflex::OnProviderControl, nullptr);
-  const auto present = [&] { reflex::OnFinishPresent(nullptr, &swapchain); };
+  // A present's end alone: the markers from it to the next frame's start.
+  const auto present = [&] {
+    reflex::state.in_present = true;
+    reflex::OnFinishPresent(nullptr, &swapchain);
+  };
   for (const bool wide : {true, false}) {
     const std::string kind = wide ? "a Unicode window: " : "an ANSI window: ";
     const auto create = [&] {
