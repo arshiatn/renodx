@@ -3101,11 +3101,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
           .default_value = 1.f,
-          .label = "Balanced ReSTIR Light (Experimental)",
+          .label = "Balanced ReSTIR Light",
           .section = section,
-          .tooltip = "How ReSTIR GI shares light between pixels, as NVIDIA's RTXDI does.\n"
-                     "Basic: RTXDI's default. A little dark right beside objects.\n"
-                     "Ray Traced: rays check each share, so that light stays. Heavier.",
+          .tooltip = "How the bounce light shared between pixels is checked, as NVIDIA does it.\n"
+                     "Basic: faster, a little dark right beside objects.\n"
+                     "Ray Traced (RT/PT preset): rays check each share, so that light stays. Heavier.",
           .labels = {"Off", "Basic", "Ray Traced"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },

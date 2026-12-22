@@ -6,6 +6,12 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
+  quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
+  where Basic took 0.75 ms. Your saved choice stays: press RT/PT again, or pick it under Global Illumination's More Options.
+
 ## Dev, Ray Reconstruction on water (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where

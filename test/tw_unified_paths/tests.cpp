@@ -15,6 +15,8 @@
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
 // T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
 //    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
+// T8 ReSTIR GI's reuse check (Balanced ReSTIR Light): each of its three values in the bounce's own word; the RT/PT button
+//    takes Ray Traced, the other two buttons the row's Basic.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -565,11 +567,42 @@ static bool PageInTheMode(Scene* /*scene*/) {
   return without_reconstruction && without_helper;
 }
 
+static bool ReuseCheck(Scene* scene) {
+  constexpr uint32_t BASIC = bridge_api::RT_PATH_REUSE_BALANCED;
+  constexpr uint32_t RAY_TRACED = BASIC | bridge_api::RT_PATH_REUSE_BALANCED_RAYTRACED;
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  core::Sliders sliders;
+  sliders.light_bounce = 2.f;
+  scene->settings.unified = false;
+  for (const auto& [value, word] : {std::pair{0.f, 0u}, std::pair{1.f, BASIC}, std::pair{2.f, RAY_TRACED}}) {
+    sliders.reuse_balanced = value;
+    scene->settings.reuse_balanced = core::SettingsOf(sliders, aa_sliders, 1.f).reuse_balanced;
+    const Bounced frame = BounceFrame(scene, {});
+    EXPECT(frame.bounce.has_value() && (frame.bounce->paths & RAY_TRACED) == word);
+  }
+  PageRows& rows = Page();
+  const auto press = [&](const char* label) {
+    const auto button = std::ranges::find_if(rows.settings, [label](const renodx::utils::settings::Setting* setting) {
+      return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
+    });
+    if (button == rows.settings.end()) return -1.f;
+    (*button)->on_change();
+    return rows.rays.reuse_balanced;
+  };
+  const float rays = press("RT/PT");
+  const float no_rays = press("No RT/PT (Recommended)");
+  const float rays_again = press("RT/PT");
+  const float reset = press("Reset");
+  if (tw_unified_mutant == 0) std::printf("  RT/PT %g, No RT/PT %g, RT/PT %g, Reset %g\n", rays, no_rays, rays_again, reset);
+  return rays == 2.f && no_rays == 1.f && rays_again == 2.f && reset == 1.f;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
 };
-static constexpr std::array<Gate, 9> GATES = {{
+static constexpr std::array<Gate, 10> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -579,6 +612,7 @@ static constexpr std::array<Gate, 9> GATES = {{
     {"T6 the slider's places", Slider},
     {"T7 the page in the mode", PageInTheMode},
     {"T3 the mode left after 200 frames", ModeLeft},
+    {"T8 the reuse's check", ReuseCheck},
 }};
 
 int main() {

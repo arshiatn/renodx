@@ -48,7 +48,9 @@ inline const Values RAYS_PRESET = {
     {"RayTracedGrassShadowRange", 0.f},
     {"RayTracedPathAmbient", 1.f},
     {"RayTracedPathSkyApart", 1.f},
-    {"RayTracedReuseBalanced", 1.f},
+    // Ray Traced: RTX Remix's High and Ultra check every share with a ray, its Low does not [NV: dxvk-remix
+    // rtx_options.cpp:502, :521, :440]; this preset is the high one (ATN 12-22, R-2377). The lower RT/PT steps take Basic (1).
+    {"RayTracedReuseBalanced", 2.f},
     {"RayTracedLightBounce", 2.f},
     {"light_bounce_strength", 1.f},
     {"RayTracedLightBounceRays", 1.f},
