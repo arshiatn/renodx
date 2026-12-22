@@ -1265,8 +1265,10 @@ class RrgContext {
       reading.value = 0;
       const RrgCheck check = RrgJudge(reading.tiles, signals_, size_, reading.frames);
       const bool whole = reading.frames > 1;
-      // Frozen: not one tile's sum moved since the last check of its kind while what came in did. Tiles that are dark or open
-      // through and through say nothing: an open sea's occlusion is 1 in every frame.
+      // Frozen: not one tile's sum moved since the last check of its kind while what came in did. Only tiles full of counted
+      // pixels both times (the camera moves the sky's edge through the others), and none that is dark or open through and
+      // through: an open sea's occlusion is 1 in every frame.
+      const uint32_t full = ((size_[0] + RRG_TILES_X - 1) / RRG_TILES_X) * ((size_[1] + RRG_TILES_Y - 1) / RRG_TILES_Y) * reading.frames;
       std::vector<RrgTile>& last_tiles = last_tiles_[whole ? 1 : 0];
       const std::vector<RrgTile> tiles(reading.tiles, reading.tiles + (size_t{2} * RRG_TILES));
       const std::array<uint32_t, 2> parts = RrgSignals(signals_);
@@ -1277,9 +1279,12 @@ class RrgContext {
         bool input_same = true;
         uint32_t telling = 0;
         for (size_t index = part * RRG_TILES; index < (part + 1) * RRG_TILES; ++index) {
-          output_same = output_same && tiles[index].output_sum == last_tiles[index].output_sum;
-          input_same = input_same && tiles[index].input_sum == last_tiles[index].input_sum;
-          telling += ((tiles[index].output_sum > 0.f && (!share || tiles[index].output_sum < static_cast<float>(tiles[index].pixels))) ? 1 : 0);
+          const RrgTile& tile = tiles[index];
+          if (tile.pixels != full || last_tiles[index].pixels != full || !(tile.output_sum > 0.f)) continue;
+          if (share && tile.output_sum >= static_cast<float>(full)) continue;
+          ++telling;
+          output_same = output_same && tile.output_sum == last_tiles[index].output_sum;
+          input_same = input_same && tile.input_sum == last_tiles[index].input_sum;
         }
         if (output_same && !input_same && telling >= RRG_ENOUGH_TILES) {
           LooksOff("it stands still", &still_told_);

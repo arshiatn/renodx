@@ -1090,6 +1090,7 @@ class Helper {
       recorded.clear();
       mock.state->fence = card->fence.Get();
       mock.state->value = at;
+      mock.state->held = held;
       const uint32_t calls = mock.state->dispatches;
       const bool good = context->Record(request);
       if (mock.state->stop) {
@@ -1571,7 +1572,7 @@ void PictureCells(Card* card) {
     land.name = "reflections on land";
     land.few_smooth = true;
     const Ran good = Run(card, land);
-    Line(good.faults.empty() && !Has(good.lines, "looks off") && good.first_shown != 0 && good.first_shown <= good.made_at + 14, std::format("{}, a good picture: AMD's from frame {} ({})", land.name, good.first_shown - good.made_at, Told(good.faults)));
+    Line(good.faults.empty() && !Has(good.lines, "looks off") && good.first_shown != 0 && good.first_shown <= good.made_at + 20, std::format("{}, a good picture: AMD's from frame {} ({})", land.name, good.first_shown - good.made_at, Told(good.faults)));
     const Ran black = Run(card, land, {.picture = static_cast<int32_t>(MockPicture::BLACK_LIGHT)});
     Line(without_pictures(black.faults).empty() && black.shown == 0 && Has(black.lines, "the light is black"), std::format("{}, the light alone black: never shown ({})", land.name, Told(black.faults)));
   }

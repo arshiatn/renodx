@@ -29,7 +29,7 @@ $changes = @(
   @('grid_middle_left', 'words', 'rrg_place.hpp', '((covered[0] - static_cast<float>(render_size[0])) * 0.5f)', '0.f'),
   @('tiles_half_full', 'recorded', 'rrg_place.hpp', 'RRG_ENOUGH_TILES = 16;', 'RRG_ENOUGH_TILES = 256;'),
   @('raw_unseen', 'pictures', 'rrg_place.hpp', 'raw * 10 >= noisy * 9', 'raw > noisy'),
-  @('still_unseen', 'pictures', 'rrg_d3d12.hpp', 'last_tiles_[whole ? 1 : 0]', 'last_tiles_[1]'),
+  @('still_unseen', 'pictures', 'rrg_d3d12.hpp', '      last_tiles = tiles;', '      if (whole) last_tiles = tiles;'),
   @('view_depth_left', 'words', 'rrg_d3d12.hpp', '(request.view_down_z ? RRG_VIEW_DOWN_Z : 0u)', '0u'),
   @('view_projection_left', 'words', 'rrg_d3d12.hpp', 'sent_camera_.projection[8 + column] *= -1.f;', 'sent_camera_.projection[8 + column] *= 1.f;'),
   @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH, finish_.Get());', '      list->SetPipelineState(finish_.Get());'),

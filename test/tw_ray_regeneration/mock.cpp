@@ -461,7 +461,7 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
                                     .Transition = {.pResource = context->counts[frame].Get(), .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
   list->ResourceBarrier(1, &barrier);
   list->CopyResource(context->readback[frame].Get(), context->counts[frame].Get());
-  context->pending[frame] = true;
+  context->pending[frame] = !state.held;
   context->last_value = state.value;
   if (planned && state.plan.close_at == static_cast<int32_t>(context->dispatches)) {
     list->Close();

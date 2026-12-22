@@ -69,6 +69,7 @@ struct MockState {
   // Set by the test with each list: what a context's destruction is held against.
   ID3D12Fence* fence = nullptr;
   uint64_t value = 0;
+  bool held = false;  // the test never hands this list to the card, so its counts never come
 
   uint32_t queries = 0;
   uint32_t creates = 0;  // calls

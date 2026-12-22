@@ -328,8 +328,8 @@ enum class RrgJitter : uint32_t { NONE = 0, SAMPLE = 1, PIXELS = 2 };
 
 // `jitter`: the picture's whole move in render pixels, x right, y down. On a grid of `scale` render pixels a texel the traced
 // pixel's middle is half a render pixel right of and below the texel's [OURS, worked out: AMD's sample has no smaller grid].
-// `grid`: rounded up, so it can cover more than the picture (rrg_d3d12.hpp widens the projection by as much), its middle half the rest right of and below the
-// picture's; AMD's texel middle is (texel + 0.5) / grid (its sample's DenoisingPrepare.cs.hlsl:106).
+// `grid`: rounded up, so it can cover more than the picture (rrg_d3d12.hpp widens the projection by as much), its middle half the
+// rest right of and below the picture's; AMD's texel middle is (texel + 0.5) / grid (its sample's DenoisingPrepare.cs.hlsl:106).
 inline std::array<float, 2> RrgJitterOffsets(RrgJitter mode, const std::array<float, 2>& jitter, const std::array<uint32_t, 2>& render_size, const std::array<uint32_t, 2>& grid,
                                              uint32_t scale) {
   const float beside = (scale > 1) ? 0.5f : 0.f;
