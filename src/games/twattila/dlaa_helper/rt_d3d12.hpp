@@ -1392,8 +1392,10 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 16, .OffsetInDescriptorsFromTableStart = RENDER_MOTION},
         // SIGMA's sun-disk masks (R-1819 #5): t17.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = SUN_BLUE_NOISE},
-        // The game's environment, the lobes' mean weight and the specular albedo guide: t19-t21 (t18 is the position pool's root SRV).
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 3, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = ENVIRONMENT},
+        // The game's environment and the lobes' mean weight: t19 and t20 (t18 is the position pool's root SRV).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = ENVIRONMENT},
+        // The specular albedo guide: t28 (t21, t22 and t24 are the sky map's, rt_env.hlsli).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 28, .OffsetInDescriptorsFromTableStart = GUIDE_SPECULAR_ALBEDO},
         // The local lights' powers (R-2379): t23 as read, u114-u118 as written; u113 the last DI trace's lights.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 23, .OffsetInDescriptorsFromTableStart = LIGHT_PDF},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - DI_LAST_LIGHTS, .BaseShaderRegister = 113,
@@ -6984,11 +6986,15 @@ class RtScene12 {
         }
         // The two forms keep different histories: none after a frame of the other, nor across Path-Traced Ambient's switch (the sky's
         // samples kept from before it would fail the final ray, a darker bounce for up to their age limit).
-        const bool gi_ambient = (constants.flags & PATH_AMBIENT) != 0;
-        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_))) {
-          constants.flags &= ~PATH_REUSE_HISTORY;
+        // The Light Bounce's requests alone: a reflections request has neither the reuse nor PATH_AMBIENT, and that bit is its
+        // PATH_REFLECT_WHOLE.
+        if (path_traced) {
+          const bool gi_ambient = (constants.flags & PATH_AMBIENT) != 0;
+          if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_))) {
+            constants.flags &= ~PATH_REUSE_HISTORY;
+          }
+          gi_ambient_ = gi_ambient;
         }
-        gi_ambient_ = gi_ambient;
         const uint32_t gi_mode = (gi_rtxdi ? (gi_raytraced ? 2u : 1u) : 0u);
         if (path_traced && gi_mode != gi_logged_) {
           gi_logged_ = gi_mode;
@@ -8729,9 +8735,9 @@ class RtScene12 {
     // (rt_path.hlsli environment, reflect_lobe_weight).
     ENVIRONMENT,
     LOBE_WEIGHT,
-    // t21: Ray Reconstruction's specular albedo guide (rt_gi_bridge.hlsli RAB_AreMaterialsSimilar; null from an add-on without it).
+    // t28: Ray Reconstruction's specular albedo guide (rt_gi_bridge.hlsli RAB_AreMaterialsSimilar; null from an add-on without it).
     GUIDE_SPECULAR_ALBEDO,
-    // t23, an SRV range of its own (other passes under way take t22 and u104-u112): the local lights' powers (R-2379,
+    // t23, an SRV range of its own (t21, t22 and t24 are the sky map's, u104-u112 other passes'): the local lights' powers (R-2379,
     // rt_light_pdf.hlsl light_pdf; null without a request with Torch Light in Path-Traced GI).
     LIGHT_PDF,
     // u113-u118, the last UAV range: the last DI trace's lights (rt_di_surface.hlsli di_last_lights) and light_pdf's MIPs
@@ -8758,8 +8764,8 @@ class RtScene12 {
   static_assert(AO_HALF_RAW - CACHE_KEYS + 10 == 90 && AO_HALF_VIEW_Z - CACHE_KEYS + 10 == 94 && SPECULAR_OPEN - CACHE_KEYS + 10 == 96);
   static_assert(NRD_OCCLUSION_SIGNAL - CACHE_KEYS + 10 == 99 && GI_SURFACES - CACHE_KEYS + 10 == 100);
   static_assert(GI_RESERVOIRS - CACHE_KEYS + 10 == 102 && GI_OFFSETS - CACHE_KEYS + 10 == 103 && RENDER_MOTION == GI_OFFSETS + 1);
-  static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1 && GUIDE_SPECULAR_ALBEDO == ENVIRONMENT + 2);
-  static_assert(LIGHT_PDF == GUIDE_SPECULAR_ALBEDO + 1 && DI_LAST_LIGHTS == LIGHT_PDF + 1 && LIGHT_PDF_WRITTEN - DI_LAST_LIGHTS + 113 == 114);
+  static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1);
+  static_assert(DI_LAST_LIGHTS == LIGHT_PDF + 1 && LIGHT_PDF_WRITTEN - DI_LAST_LIGHTS + 113 == 114);
   // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F, or RGBA32F with xy
   // used: the add-on's Motion Vector Precision, read here and by NRD as it is [NV: NRDDescs.h IN_MV "2D screen-space motion
   // (RG16f+)"]; nrd_bounce_motion_ RG16F or RG32F).
@@ -8768,7 +8774,7 @@ class RtScene12 {
                                                                          .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
-  static constexpr size_t TABLE_RANGES = 11;
+  static constexpr size_t TABLE_RANGES = 12;
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -18195,7 +18201,7 @@ class RtScene12 {
   uint32_t gi_logged_ = 0;                  // how it ran at the last log line (GI_MODES)
   uint32_t gi_used_ = 0;
   uint32_t gi_frame_ = UINT32_MAX;
-  bool gi_ambient_ = false;  // the last paths' PATH_AMBIENT
+  bool gi_ambient_ = false;  // the last Light Bounce paths' PATH_AMBIENT
 #if defined(RENODX_PATH_PROBE)
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
 #if defined(RENODX_PATH_PROBE_UNIFIED)

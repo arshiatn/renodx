@@ -53,8 +53,9 @@
 //    mode and the table rt_d3d12.hpp uploads agree. Mutants: the controls.
 // 17. The paths' torch light (B2, G2-G5): rt_path's TorchLight over rt_light_pdf's and rt_regir_presample's passes, over 1024
 //    frames and a cloud of surfaces among walls, in and out of the cells, against the sum over all lights: the mean within
-//    4 standard errors (of 16 blocks of frames: 0.1 % false alarms a cell, 3 gave 0.9 %; 3 of them at most 0.5 %) at 29
-//    and 128 lights, cells of 0.5 m (and the 2 m before R-2379), the cells' centre 1.7 m and (128) 40 m up; a surface's
+//    3 standard errors (of 16 blocks of frames; at most 0.5 %) at 29 and 128 lights, cells of 0.5 m (and the 2 m before
+//    R-2379), the cells' centre 1.7 m and (128) 40 m up. The draws are the same each run; should a change put a cell past 3
+//    (0.9 % by chance), judge it over 1024 other frames (1025-2048) too: past 3 again on the same side fails. A surface's
 //    noise is told, with another repository's (its uniform candidates) beside it. Mutants: lights left out that do not
 //    reach a cell's centre, or its volume.
 // 18. The lights' powers (G3, G4): every MIP of light_pdf against the CPU's averages; the power tiles' picks in proportion to
@@ -70,8 +71,9 @@
 // 21. The conservative rays (B5): the initial, temporal and spatial builds trace solid surfaces alone (every query of their
 //    DXIL culls the others), the shading's does not; part 15's answers the same with DI_CONSERVATIVE. Mutant: without it.
 // 22. The power tiles (G4): every ReGIR call of the helper's shaders is given RegirLightTiles(); with an empty segment the
-//    pick outside the cells reads slot 0 of the buffer, one light for every surface there. Mutant: the ReSTIR PT bridge's
-//    call as before R-2379's fix round.
+//    pick outside the cells reads slot 0 of the buffer, one light for every surface there. The empty segment's text stands
+//    in RegirLightTiles alone, so RTXDI's other light picks can not take it either. Mutant: the ReSTIR PT bridge's call as
+//    before R-2379's fix round (both checks catch it).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -1917,14 +1919,28 @@ int main(int argc, char** argv) {
       }
       return without_tiles;
     };
+    const auto empty_segments = [](const std::string& text) {
+      constexpr std::string_view EMPTY = "(RTXDI_RISBufferSegmentParameters)0";
+      uint32_t count = 0;
+      for (size_t at = text.find(EMPTY); at != std::string::npos; at = text.find(EMPTY, at + 1)) {
+        // RegirLightTiles' own: the first statement of its body.
+        const size_t tiles = text.rfind("RTXDI_RISBufferSegmentParameters RegirLightTiles() {", at);
+        count += tiles == std::string::npos || text.find(';', tiles) < at ? 1 : 0;
+      }
+      return count;
+    };
     uint32_t found = 0;
     uint32_t without_tiles = 0;
+    uint32_t empty = 0;
     std::string where;
     for (const auto& entry : std::filesystem::directory_iterator(helper)) {
       if (!entry.path().extension().string().starts_with(".hlsl")) continue;
-      const uint32_t here = calls(text_of(entry.path().string()), &found);
+      const std::string text = text_of(entry.path().string());
+      const uint32_t here = calls(text, &found);
+      const uint32_t empty_here = empty_segments(text);
       without_tiles += here;
-      if (here != 0) where += " " + entry.path().filename().string();
+      empty += empty_here;
+      if (here + empty_here != 0) where += " " + entry.path().filename().string();
     }
     std::string emptied = text_of(helper + "rt_rtxdi_pt_bridge.hlsli");
     const size_t tiles = emptied.find("RegirLightTiles()");
@@ -1932,10 +1948,11 @@ int main(int argc, char** argv) {
     emptied.replace(tiles, std::string_view("RegirLightTiles()").size(), "(RTXDI_RISBufferSegmentParameters)0");
     uint32_t ignored = 0;
     const uint32_t mutant = calls(emptied, &ignored);
-    const bool part22 = found >= 3 && without_tiles == 0 && mutant > 0;
-    std::printf("%s 22 the picks' power tiles: %u of %u ReGIR calls without RegirLightTiles()%s (must be 0 of at least 3); mutant (the ReSTIR PT bridge's empty) %u "
-                "(must be > 0)\n",
-                part22 ? "PASS" : "FAIL", without_tiles, found, where.c_str(), mutant);
+    const uint32_t mutant_empty = empty_segments(emptied);
+    const bool part22 = found >= 3 && without_tiles == 0 && empty == 0 && mutant > 0 && mutant_empty > 0;
+    std::printf("%s 22 the picks' power tiles: %u of %u ReGIR calls without RegirLightTiles(), %u empty segments elsewhere%s (must be 0 of at least 3, 0); "
+                "mutant (the ReSTIR PT bridge's empty) %u, %u (each must be > 0)\n",
+                part22 ? "PASS" : "FAIL", without_tiles, found, empty, where.c_str(), mutant, mutant_empty);
     failures += part22 ? 0 : 1;
   }
 
@@ -2089,7 +2106,7 @@ int main(int argc, char** argv) {
                                Cells{2.f, 40.f, 128}}) {
       Torch now;
       CHECK(torch({}, {}, scene, &now));
-      const bool passed = std::abs(now.mean - 1.0) <= 4.0 * now.error && 3.0 * now.error <= 0.005;
+      const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
       part17 = part17 && passed;
       std::string beside;
       if (argc > 4) {
@@ -2108,9 +2125,9 @@ int main(int argc, char** argv) {
     for (const auto& [lights_left_out, reach_test] : mutants) {
       Torch left_out;
       CHECK(torch({}, {REACH_TEST, reach_test}, {2.f, 40.f, 128}, &left_out));
-      const bool caught = left_out.mean < 1.0 - (4.0 * left_out.error);
+      const bool caught = left_out.mean < 1.0 - (3.0 * left_out.error);
       part17 = part17 && caught;
-      std::printf("%s 17 mutant (only the lights that reach %s): %.5f (standard error %.5f; must be under 1 by over 4)\n", caught ? "PASS" : "FAIL",
+      std::printf("%s 17 mutant (only the lights that reach %s): %.5f (standard error %.5f; must be under 1 by over 3)\n", caught ? "PASS" : "FAIL",
                   lights_left_out, left_out.mean, left_out.error);
     }
     failures += part17 ? 0 : 1;

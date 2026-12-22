@@ -7,8 +7,8 @@
 // trace's shading reservoir where that trace saw the same surface (RTXDI's DITemporalResampling: the pixel reprojected
 // by the last trace's camera, nine tries around it and a fallback, the light indices by b4's light_previous; the bias
 // correction's ray from the history's surface in this trace's scene), into DI_TEMPORAL_ARRAY; without history
-// (DI_HISTORY) the initial one as it is. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; rt_rtxdi_bridge.hlsli). This software contains source
-// code provided by NVIDIA Corporation.
+// (DI_HISTORY) the initial one as it is. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; rt_rtxdi_bridge.hlsli).
+// This software contains source code provided by NVIDIA Corporation.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_temporal.h
 // -Vn RT_DI_TEMPORAL; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_TEMPORAL_OMM.
 #include "./rt_scene.hlsli"
