@@ -9,7 +9,7 @@ param(
   [Parameter(Mandatory)][string]$Helper,
   [string]$Include = '',
   [string]$Build = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_precision'),
-  [string[]]$Arms = @('32', '16', 'switch', 'nohost', 'fsr', 'identity', 'direct'),
+  [string[]]$Arms = @(),
   [switch]$NoLock,
   [switch]$Exclusive,
   [double]$NeedVramGb = 4,
@@ -17,7 +17,9 @@ param(
   [ValidateSet('all', 'build', 'run')][string]$Step = 'all'
 )
 $ErrorActionPreference = 'Stop'
-$Arms = @($Arms | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })  # -File passes "a,b" as one string
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
+$every = '32', '16', 'switch', 'nohost', 'fsr', 'identity', 'direct'
+$Arms = if ($Arms) { Get-PartNames $Arms ($every + 'directtime') } else { $every }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $helperRoot = (Resolve-Path -LiteralPath $Helper).Path

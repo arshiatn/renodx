@@ -20,6 +20,7 @@
 # Copy-Item -Force onto a name that may be a link (it writes through into the master; round 2 review SHOULD 3).
 param([string]$Only = '', [string]$FixHelper = 'tw_dlaa_helper_fix', [string]$FixPin = '0CECE050', [string]$Scratch = 'r1867_', [switch]$Cache)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $JudgeSha8 = '3E9AA3C0'
 $tw = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw'
 $scratch = Join-Path $tw "testbin\scratch\$Scratch"
@@ -75,7 +76,7 @@ $runs = @(
 )
 foreach ($path in @('P1', 'P2')) { foreach ($k in 1..3) { foreach ($arm in @('base', 'fix')) { $runs += , (B2 "b2a_${arm}_${path}_$k" $arm $path $false) } } }
 foreach ($path in @('P1', 'P2')) { foreach ($arm in @('base', 'fix')) { $runs += , (B2 "b2b_${arm}_${path}_1" $arm $path $true) } }
-if ($Only) { $wanted = $Only -split ','; $runs = @($runs | Where-Object { $wanted -contains $_[0] }) }
+if ($Only) { $wanted = Get-PartNames $Only ($runs | ForEach-Object { $_[0] }); $runs = @($runs | Where-Object { $wanted -contains $_[0] }) }
 if ($Cache) {
   foreach ($r in $runs) { if ($r[0] -like 'kat_*') { $r[3] += 'RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8' } }
   Say 'release switch RENODX_TW_TEST_DRAWN_GRASS_RELEASE=8 (the KAT runs)'

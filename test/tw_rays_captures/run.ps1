@@ -54,6 +54,7 @@ try {
   $cutArgs = @()
   if ($Cuts) { $cutArgs = @($Cuts) }
   & (Join-Path $OutDir 'rays_captures.exe') $GameShaders $Built $Built32 $repairRoot @cutArgs | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
+  if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
   if ($LASTEXITCODE -ne 0) { throw 'Rays captures test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

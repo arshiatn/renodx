@@ -55,6 +55,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_host.hpp"
+#include "../part_names.hpp"
 
 using namespace twattila::dlaa_helper;
 using gpu::ComPtr;
@@ -569,6 +570,7 @@ int main(int argc, char** argv) {
   const std::string parts = (argc > 7) ? argv[7] : "123456";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
