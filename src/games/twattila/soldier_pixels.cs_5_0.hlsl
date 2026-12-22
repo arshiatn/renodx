@@ -159,6 +159,7 @@ struct Pixel {
   PixelRows rows;
   float3 ray;        // what both rows give 0 for
   float view_depth;  // of the depth drawn
+  float depth_steps;  // what the mark's own steps are there (metres)
 };
 
 // A triangle at the pixel: its corners' weights, whether its side is drawn, how far it is from the pixel (pixels), how far its
@@ -170,6 +171,7 @@ struct Hit {
   float off;
   float slope;
   bool drawn;
+  bool at_depth;  // `off` is within the live check's limits
 };
 
 float3 Weighted(float3 corners[3], float3 weights)
@@ -223,6 +225,7 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
   const float3 ray_y = cross(at.rows.x.xyz, motion_current[3].xyz) * (2.f / motion_times.w);
   const float share = SOLDIER_INSIDE * (abs(dot(normal, ray_x)) + abs(dot(normal, ray_y))) / max(abs(dot(normal, at.ray)), 1e-30f);
   hit.slope = (share < 1.f) ? share / (1.f - share) * at.view_depth : 1e6f;
+  hit.at_depth = hit.off <= SOLDIER_OFF_DEPTH + hit.slope + at.depth_steps;
   return hit;
 }
 
@@ -253,6 +256,7 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
   const float along = dot(motion_current[2].xyz, motion_current[3].xyz) / dot(motion_current[3].xyz, motion_current[3].xyz);
   const float across = motion_current[2].w - along * motion_current[3].w;
   at.view_depth = across / (depth - along);
+  at.depth_steps = SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * at.view_depth * at.view_depth / abs(across);
   at.ray = cross(at.rows.x.xyz, at.rows.y.xyz);
   float3 place = at.ray * ((at.view_depth - motion_current[3].w) / dot(motion_current[3].xyz, at.ray));
   float3 before = place;
@@ -305,7 +309,9 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
         [branch]
         if (corner.x == id.y) {
           const Hit candidate = HitTriangle(draw, now, then, at, entry - 1u - draw[3].z);
-          const float score = (candidate.outside <= SOLDIER_INSIDE) ? min(candidate.off + candidate.slope, 1.f) : 1.f + candidate.outside;
+          // Those at the depth drawn first, however much they are on their edge.
+          const float score = (candidate.outside > SOLDIER_INSIDE) ? 2.f + candidate.outside
+                                                                   : (candidate.at_depth ? 0.f : 1.f) + min(candidate.off + candidate.slope, 0.999f);
           if (candidate.drawn && score < least) {
             least = score;
             hit = candidate;
@@ -315,8 +321,7 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
       }
     }
     checked = true;
-    known = hit.drawn && hit.outside <= SOLDIER_OUTSIDE
-            && hit.off <= SOLDIER_OFF_DEPTH + hit.slope + SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * at.view_depth * at.view_depth / abs(across);
+    known = hit.drawn && hit.outside <= SOLDIER_OUTSIDE && hit.at_depth;
     if (known) {
       place = Weighted(hit.corners.now, hit.weights) + Origin(now);
       before = Weighted(hit.corners.then, hit.weights) + Origin(then);
