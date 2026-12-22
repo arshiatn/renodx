@@ -8,7 +8,8 @@
 // the same two textures. No reuse between pixels or frames [NV: RTXPT uses NEE-AT without ReSTIR DI at the first surface,
 // SampleCommon\CommandLine.h:45-46]. This software contains source code provided by NVIDIA Corporation.
 // Build: as rt_di_shade (-D PATH_DI -D PATH_REGIR, RTXDI's -I) and rt_neeat.hlsli's, its three pairs of picks.
-// DiStore lives in the shading pass's file, under its main: that name is set aside here.
+// PATH_NEEAT: rt_camera.hlsli's constants for it. DiStore lives in the shading pass's file, under its main: that name is set aside here.
+#define PATH_NEEAT
 #define main DiShadeMain
 #include "./rt_di_shade.hlsl"
 #undef main

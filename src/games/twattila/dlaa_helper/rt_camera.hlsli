@@ -30,8 +30,15 @@ cbuffer Paths : register(b3) {
   uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
 // SHaRC's scene scale (rt_sharc.hlsli, a paths request's): declared only where read, so the other shaders' bytes stay
 // as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
-#if defined(SHARC) || defined(PATH_PROBE)
+#if defined(SHARC) || defined(PATH_NEEAT) || defined(PATH_PROBE)
   float sharc_scene_scale;
+#endif
+// The firefly filter's two thresholds of NEE-AT (rt_neeat.hlsli; PATH_NEEAT: a build that picks torches with it), the frame's
+// own and that of SHaRC's training paths: rt_neeat_host.hpp NeeatFrame's, in every request; 0: no filter. Behind the SHaRC
+// block, so those builds declare it for the place. No register of their own: the root signature has no word left.
+#if defined(PATH_NEEAT) || defined(PATH_PROBE)
+  float neeat_firefly_threshold;
+  float neeat_firefly_training;
 #endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
