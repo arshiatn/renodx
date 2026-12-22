@@ -2914,6 +2914,8 @@ void Capture(Context& command, const SceneShader& shader) {
         ++runtime.object_report.read;
       }
       if (object_places::ChangesShape(*copy, runtime.frame)) {
+        // Each a capture of its own: a row of flags has one mesh and one wind.
+        mix(static_cast<uint64_t>(copy - copies.list.data()));
         dynamic = true;
         world_object.read = false;
         ++runtime.object_report.changing;

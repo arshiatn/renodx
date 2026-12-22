@@ -231,6 +231,7 @@ class Game {
     numbered_.clear();
     changed_.clear();
     core::Host host = {
+        .render_size = [] { return std::array<UINT, 2>{TARGET_SIZE, TARGET_SIZE}; },
         .capture_camera = [](ID3D11DeviceContext*, core::Camera* found) {
           *found = camera_;
           return true;
@@ -501,6 +502,8 @@ class Game {
     if (FAILED(device_.native->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))) std::exit(2);
 #ifndef PLACES_BASE
     const auto usage = ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0 ? reshade::api::resource_usage::constant_buffer : reshade::api::resource_usage::vertex_buffer);
+    // The one that was at its address before is gone.
+    places::internal::OnDestroyResource(&device_, {reinterpret_cast<uint64_t>(buffer.Get())});
     places::internal::OnInitResource(&device_, reshade::api::resource_desc(desc.ByteWidth, heap, usage), nullptr, usage, {reinterpret_cast<uint64_t>(buffer.Get())});
 #endif
     return buffer;
@@ -741,9 +744,10 @@ void Play(Game* game, Style style, bool marked) {
   size_t fence = 0;
   for (int piece = 0; piece < 10; ++piece) fence = game->Add({.name = "a fence", .mesh = 5, .place = {-10.f + (2.f * static_cast<float>(piece)), 12.f, 0.f}});
   std::array<size_t, 2> pipes = {};
-  size_t flag = 0;
+  std::array<size_t, 2> flags = {};
   if (style >= UE_421) {
-    flag = game->Add({.name = "a flag", .mesh = 7, .place = {9.f, 14.f, 0.f}});
+    flags[0] = game->Add({.name = "a flag", .mesh = 7, .place = {9.f, 14.f, 0.f}});
+    flags[1] = game->Add({.name = "a flag in the same wind", .mesh = 7, .place = {11.f, 14.f, 0.f}});
     pipes[0] = game->Add({.name = "a pipe", .mesh = 6, .place = {-6.f, 14.f, 0.f}});
     pipes[1] = game->Add({.name = "a pipe of its place, bent otherwise", .mesh = 6, .place = {-6.f, 14.f, 0.f}, .bend = 1.5f, .drawn = false});
   }
@@ -813,9 +817,11 @@ void Play(Game* game, Style style, bool marked) {
   CHECK_BASE((last_missing != 0 && game->missing_names.find("a cart") != std::string::npos) != every_frame);
   if (style >= UE_421) {
     // Each bend another mesh: SHAPE_CHANGES of them captured as still ones, then each frame's alone, the last one once it hangs still.
-    const uint32_t bent = frames("a flag waves by its constants", 20, -1, [&](uint32_t) { game->Bend(flag, 0.03f); });
+    const uint32_t bent = frames("two flags wave by the same constants", 20, -1, [&](uint32_t) {
+      for (const size_t flag : flags) game->Bend(flag, 0.03f);
+    });
     CHECK_FIX(bent <= 5);
-    const uint32_t hung = frames("it hangs still", 70, -1, [](uint32_t) {});
+    const uint32_t hung = frames("they hang still", 70, -1, [](uint32_t) {});
     CHECK_FIX(hung == 1);
     frames("the scene stands", 5, 0, [](uint32_t) {});
   }
@@ -843,11 +849,12 @@ void Play(Game* game, Style style, bool marked) {
 // F: `pieces` of a fence 2 m apart, each frame a random few out of view; how many that never moved were taken for another
 // piece that came into view. `rest`: they stood long enough for START_DISTANCE; else Remix's distance holds.
 uint32_t Fence(bool rest) {
-  constexpr uint32_t PIECES = 40;
+  constexpr uint32_t PIECES = 400;
   constexpr uint64_t FRAMES = 400;
   std::mt19937 random(11);
   places::Copies copies;
-  std::vector<bool> seen(PIECES, true);
+  std::vector<bool> seen(PIECES);
+  std::ranges::generate(seen, [&] { return random() % 2 == 0; });
   uint32_t lost = 0;
   for (uint64_t frame = 1000; frame < 1000 + FRAMES; ++frame) {
     for (uint32_t piece = 0; piece < PIECES; ++piece) {
@@ -871,6 +878,7 @@ uint32_t Fence(bool rest) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   const bool marked = argc > 1 && std::string_view(argv[1]) == "marked";
   static Game game;
   if (!game.Start()) return 2;

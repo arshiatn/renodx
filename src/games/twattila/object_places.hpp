@@ -805,6 +805,7 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
         return value;
       };
       const uint32_t object_number = number(0);
+      if (object_number == UINT32_MAX) return object;
       for (UINT instance = 1; instance < instances && !object.apart; ++instance) object.apart = number(instance) != object_number;
       if (object.apart) return object;
       Table& table = tables[objects_buffer];
