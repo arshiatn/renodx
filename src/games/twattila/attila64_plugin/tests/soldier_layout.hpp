@@ -40,9 +40,9 @@ inline constexpr std::array<LayoutProof, 13> LAYOUT_PROOFS = {{
     {0xa761f5, 3, {0x49, 0x89, 0xae}, 4, OBJECT_MODEL},
     // the draw function hands the body to a getter (a call of 0x77da10)
     {0xa4ff12, 3, {0x48, 0x8b, 0x7b}, 1, OBJECT_BODY},
-    {0xa4ff16, 1, {0xe8}, 4, 0x77da10 - 0xa4ff1b},
+    {0xa4ff16, 1, {0xe8}, 4, static_cast<uint32_t>(0x77da10 - 0xa4ff1b)},
     {0x77da10, 3, {0x48, 0x8b, 0x87}, 4, BODY_READ},
-    // its other reads of the object and the record
+    // the draw function's other reads of the object and the record
     {0xa4fe08, 3, {0x41, 0x8a, 0x85}, 4, RECORD_MODE},
     {0xa502f8, 3, {0x48, 0x8b, 0x93}, 4, 0xf0},
     {0xa5074a, 3, {0x49, 0x8b, 0x86}, 4, 0x138},
