@@ -120,7 +120,7 @@ struct Sliders {
   float path_ser = 0.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
-  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
+  float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;
@@ -181,10 +181,8 @@ struct Sliders {
   float scene_test = 0.f;  // with the Debug View on
 };
 
-// SHaRC's row (RayTracedSharc) greyed and off, a saved On too: the voxels hold a point's later light alone, as RTX Remix's, and
-// the paths still read them as all of it, so every place out of sight lost its sun and torch light. True with the reader
-// (R-2380 step 3).
-inline constexpr bool SHARC_READY = false;
+// False: SHaRC's row (RayTracedSharc) greyed and off, a saved On too.
+inline constexpr bool SHARC_READY = true;
 
 namespace internal {
 // The sun draws' lighting buffer's ambient cube, its first float (InstallSunDraws; 0: none): the paths' sky.
@@ -599,6 +597,10 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     ComPtr<ID3D11Buffer> camera;
     native->PSGetShaderResources(ao_pass::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(ao_pass::internal::CAMERA_SLOT, 1, camera.GetAddressOf());
+    // The trace tells the helper this frame's camera cut: seen here where no pass before it looked.
+    if (frame_history::MainViewport(native)) {
+      anti_aliasing::NoteMainCamera(camera.Get());
+    }
     internal::Trace(native, depth.Get(), camera.Get());
     if (!keep_ambient && internal::TracedAmbient() == nullptr) return {};
     return {.post_callback = [](Context& post, const void*) {
@@ -781,6 +783,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     ComPtr<ID3D11Buffer> camera;
     native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
+    anti_aliasing::NoteMainCamera(camera.Get());
     internal::Trace(native, depth.Get(), camera.Get());
   }
   if (runtime.ambient_frame != runtime.frame) {
@@ -3157,23 +3160,23 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "SHaRC Radiance Cache (Experimental)",
           .section = section,
-          .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show\n"
-                                   "(more bounces off-screen, paths end sooner)."
+          .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show,\n"
+                                   "in the reflections too (more bounces off-screen, paths end sooner)."
                                  : "Being rebuilt, off for now.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
-      // SHaRC's sceneScale: RTXPT's 35 by default [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46], a runtime value as RTXPT's
-      // (SharcIntegration.cpp:133, :262); 40 and 50 (the SDK guide's start, SHARC AGENTS.md:312) kept as options (ATN 12-12).
+      // SHaRC's sceneScale: 50 by default, RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113] and the SDK guide's
+      // start (SHARC AGENTS.md:312); 35 RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46]; 40 kept as an option (ATN 12-12).
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcDetail",
           .binding = &sliders->sharc_detail,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
+          .default_value = 2.f,
           .label = "Radiance Cache Detail (Experimental)",
           .section = section,
           .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
-                     "slower to fill. 35: NVIDIA's default.",
+                     "slower to fill. 50: RTX Remix's, 35: NVIDIA's path tracer's.",
           .labels = {"35", "40", "50"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },

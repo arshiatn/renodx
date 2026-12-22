@@ -325,9 +325,10 @@ constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
 // (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
 static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 
-// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50.
+// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50 (RTX Remix's and the guide's). The order is
+// every game's saved choices'.
 inline float SharcSceneScale(float detail) {
-  return std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 50.f}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
+  return std::array{35.f, 40.f, dlaa_bridge::RT_SHARC_SCENE_SCALE}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
 }
 
 // A ray-traced effect on besides Specular Occlusion (Path-Traced Ambient and the paths come with the Light Bounce, smoke
@@ -4786,9 +4787,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u),
       .leaf_cutoff = leaf_cutoff,
+      // At every camera cut the torch light's history, ReSTIR PT's and SHaRC's cache start again [NV: DLSS Programming Guide
+      // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
-                  | (((di_ask || unified_ask) && camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),
+                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
   };
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests.
@@ -4812,6 +4815,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.unified_late_logged = true;
   }
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  if (traced) {
+    camera_cut::untold_cut.store(false, std::memory_order_relaxed);
+  }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
   runtime.unified_ask_frame = ((traced && unified_ask) ? runtime.frame : UINT64_MAX);
@@ -5529,6 +5535,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | ((runtime.settings.water_soft && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
                  | (runtime.settings.reflection_squared_lobe ? dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE : 0u)
                  | (light_copied ? dlaa_bridge::RT_REFLECTIONS_LIGHT : 0u)
+                 // SHaRC's cache, which this frame's paths filled, and the torches they filled it with.
+                 | ((runtime.settings.sharc && runtime.settings.path_tracing)
+                        ? (dlaa_bridge::RT_PATH_SHARC | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u))
+                        : 0u)
                  // Only over the scene's light before its fog (this pass's buffer, or the Light Bounce's prepared light): last
                  // frame's picture has its fog in it.
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),

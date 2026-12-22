@@ -29,6 +29,9 @@ namespace twattila::camera_cut {
 // Programming Guide 310.9.16 3.13: every temporal history resets on the cut's first frame]. One flag for the frame: a
 // decision made later (Apply, after the tone mapper) comes after those passes ran.
 inline std::atomic_bool frame_cut = false;
+// A cut no trace request has told the helper yet (rt_core.hpp's RT_DI_RESET): one seen only after its frame's trace, or in a
+// frame without one, goes with the next.
+inline std::atomic_bool untold_cut = false;
 
 // Metres the camera may move in one frame before it can be a cut [OURS: particle_history's 25 m reused; NVIDIA RTX Remix
 // uses 300 game units (RtCamera::isCameraCut, rtx.uniqueObjectDistance), UE 100 m (CameraTranslationThreshold)].

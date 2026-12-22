@@ -435,9 +435,8 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 // The helper's own radiance cache [OURS: NVIDIA's form is SHaRC (NV: SHARC docs\Integration.md:1-3), which the SHaRC Radiance
-// Cache row runs for the Light Bounce (rt_sharc.hlsli). That row stays Experimental until SHaRC 1.8.3 passes the depth test
-// again (R-1950), and the reflections' variant of it hung the GPU at 4K, so this cache stays the default until then], and
-// the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
+// Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli). That row is Experimental and off until its
+// pictures are judged in the game (R-2380), so this cache stays the default until then], and the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
 // does not pass for surfaces nobody saw].
 static const uint CACHE_ENTRIES = 1u << 20;
 #if !defined(CACHE_PROBES)
@@ -1120,8 +1119,9 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
 }
 
 // Torch Light in Path-Traced GI (a paths request's LIGHTS_IN_PATHS): not in the reflections' builds, which never ask for
-// it (its light loops in their code cost them 0.02 ms at 4K with the row off).
-#if defined(REFLECT) || defined(REFLECT_RESERVOIR)
+// it (its light loops in their code cost them 0.02 ms at 4K with the row off), but for their SHaRC twins: a voxel holds the
+// torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951].
+#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)
 #define TORCH_LIGHT_IN_PATHS false
 #else
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
@@ -1380,16 +1380,14 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   return light_leaving;
 }
 
-#if defined(SHARC)
-// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update and its readers take the
-// same one.
+// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
+// reference take the same one.
 // [OURS until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture.]
 float3 HitColour(float3 hit, float3 hit_normal) {
   uint2 pixel;
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
 }
-#endif
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in
@@ -1695,24 +1693,16 @@ bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction,
 // The answers KnownLight gives a path's hit.
 static const uint KNOWN_NONE = 0u;
 static const uint KNOWN_SCREEN = 1u;  // HitLight's: the screen's (now or last frame's) or the own radiance cache's
-static const uint KNOWN_SHARC = 2u;   // SHaRC Radiance Cache's
 // The light leaving a surface a path's ray met `ray_t` from its start, where somebody knows it (`light_there`): HitLight's
 // where `screen_allowed` (the caller's screen rule: PROBE_SCREEN, R-575's short first rays), its own radiance cache only
 // from a cell's size away (as SHaRC's: the cell may be the ray's own start's) and not on a path that `relearn`s
-// (CACHE_RELEARN); else SHaRC's (by the surface's normal), not for a ray shorter than its voxel's diagonal (SHaRC 1.8.3's
-// rule; false: responsive lighting not skipped, it is off). MUTANT_BRIDGE_PATHRADIANCE_KNOWN: x 1.001.
+// (CACHE_RELEARN). MUTANT_BRIDGE_PATHRADIANCE_KNOWN: x 1.001. SHaRC's builds read their cache in rt_sharc_path.hlsli.
 uint KnownLight(float3 position, float3 normal, float ray_t, bool screen_allowed, bool relearn, out float3 light_there) {
   light_there = 0.f;
   uint known = KNOWN_NONE;
   if (screen_allowed && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && ray_t >= CacheCellSize(position))) {
     known = KNOWN_SCREEN;
   }
-#if defined(SHARC)
-  const SharcHitData sharc_hit = MakeSharcHit(position, normal, 0.f, 1.f);
-  if (known == KNOWN_NONE && ray_t > SharcVoxelSize(position) * 1.7320508f && SharcGetCachedRadiance(Sharc(), sharc_hit, light_there, false)) {
-    known = KNOWN_SHARC;
-  }
-#endif
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_KNOWN) && defined(UNIFIED_PT)
   if (MUTANT_LIVE) light_there *= 1.001f;
 #endif
@@ -1796,6 +1786,9 @@ static float3 roulette_colour;
 static float nrd_reach = 0.f;
 static float nrd_first_hit = 1e30f;
 #endif
+#if defined(SHARC)
+#include "./rt_sharc_path.hlsli"
+#else
 float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
                     SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
@@ -1912,7 +1905,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
     // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
     if (vertex == 0u && may_relearn) first_normal = normal;
-    // KnownLight: the screen's, the own cache's (from a cell's size away) or SHaRC's light.
+    // KnownLight: the screen's or the own cache's (from a cell's size away) light.
     // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
     // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
     // lights, the path going on. src: NVIDIA SHaRC docs Integration.md:143 (no cached answer for a segment shorter than
@@ -1937,10 +1930,6 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       break;
     }
     if (vertex == 0u) first_normal = normal;
-    if (known == KNOWN_SHARC) {
-      radiance += throughput * light_there;
-      break;
-    }
 #if defined(PATH_SEGMENT)
     // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
@@ -2110,6 +2099,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
   return radiance;
 }
+#endif
 
 struct Reservoir {
   float3 hit;
@@ -2737,15 +2727,26 @@ void PathTraceTexel(uint2 id) {
 #endif
     float first_distance;
     float3 first_normal;
+#if defined(SHARC)
+    // Roughness 1, a diffuse lobe's width [NV: SHARC AGENTS.md:541 "roughness or lobe width"]: RTX Remix's later diffuse bounces
+    // have it too, its first ray takes the surface's own (sharc_integrator_utilities.slangh:373, integrator_indirect.slangh:1509).
+    path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);
+#endif
 #if defined(GI_RTXDI)
     // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there, and has no ContactShade
     // (rt_gi_bridge.hlsli GiLightAt); own_sky's share below is this texel's.
     ray_light = PathRadiance(origin, direction, first_range, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
     const float3 sample_light = (first_distance >= 1e29f) ? ray_light * sky_calibration : ray_light;
 #else
+#if defined(SHARC)
+    // The older reuse's samples alone carry ContactShade (their merges move it): a near surface's light is its own here.
+    float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+    if (reuse) sample_light *= ContactShade(first_distance);
+#else
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
                                 * ContactShade(first_distance);
+#endif
 #endif
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
@@ -4261,6 +4262,9 @@ void ReflectReservoirTexel(uint2 id) {
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
+#if defined(SHARC)
+    path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));
+#endif
     const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
     if (first_distance < 1e29f) {
       Reservoir candidate;
@@ -4432,6 +4436,11 @@ void ReflectPixel(uint2 id) {
     if (n_dot_l <= 0.f) continue;
     const float weight = mirror ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha) * cap_share;
     lobe += weight;
+#if defined(SHARC)
+    // Its density for the cache's read gate: a mirror's widens no cone, so its ray reads no voxel there (rt_sharc_path.hlsli).
+    path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),
+                            mirror ? 0.f : sqrt(alpha));
+#endif
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
