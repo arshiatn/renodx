@@ -759,7 +759,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
             value.truth = true;
           } else if ((opcode == dxbc::OP_EQ || opcode == dxbc::OP_IEQ || opcode == dxbc::OP_NE || opcode == dxbc::OP_INE)
                      && ((left.Constant() && left.offset == ZERO) || (right.Constant() && right.offset == ZERO))) {
-            // Whether it is 0: a comparison turned round, or a texture's value below half of its smallest step.
+            // Whether it is 0: a comparison turned round, or a texture's value below half of an 8-bit step ([OURS]: no line is at 0 itself).
             const Value asked = read(sources[left.Constant() ? 1 : 0], component);
             const bool equal = opcode == dxbc::OP_EQ || opcode == dxbc::OP_IEQ;
             if (equal) {
