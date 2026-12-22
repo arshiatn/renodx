@@ -50,7 +50,7 @@ struct NodeTimes {
     uint64_t on_all_cores_effects = 0;
     uint64_t new_particles = 0;
     uint32_t new_particles_highest = 0;
-    uint32_t room = 0;  // for new particles, the last walk's
+    uint32_t room = 0;  // for new particles, the last walk's; 0 also when that walk had no type
   } types;
   std::array<uint32_t, SAMPLE_LIMIT> particles = {};
   std::array<std::array<int64_t, SAMPLE_LIMIT>, 2> ticks = {};
