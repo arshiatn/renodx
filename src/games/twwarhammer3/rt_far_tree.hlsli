@@ -5,7 +5,7 @@
 
 // Warhammer III's far trees with their world position and UV for ray tracing's stream output (rt_core.hpp, SceneShader::sun_facing):
 // the card (the game's math, 01830D95, CC8297ED) turned to the sun instead of the camera, showing the tree from there, so its shadow
-// keeps its shape and does not swing with the view. t0: rt_sun, its first texel the direction toward the sun.
+// keeps its shape and does not swing with the view; under a high sun it leans over as the game's does under a high camera. t0: rt_sun, its first texel the direction toward the sun.
 #include "../twattila/rt_capture.hlsli"
 
 Texture2D<float4> t_rt_sun : register(t0);
@@ -23,8 +23,13 @@ float4 FarTreeWorldUv(float2 corner, float2 uv, float4 tree, float4 facing) {
   const float3 toward_sun = t_rt_sun.Load(int3(0, 0, 0)).xyz;
   const float across = length(toward_sun.xz);
   const float2 from_tree = (across > 1.0000619e-3f) ? toward_sun.xz / across : float2(0.f, 1.f);
-  const float3 right = float3(from_tree.y, 0.f, -from_tree.x);
-  const float3 world = (right * corner.x + float3(0.f, corner.y, 0.f)) * facing.w + tree.xyz;
+  // 01830D95 L115-153: toward a direction of the tree's own, by the view's height to the power 21.
+  const float lean = pow(saturate(toward_sun.y), 21.f);
+  const float2 spread = frac(tree.xz * float2(0.820225f, 0.880597f)) * 2.f - 1.f;
+  const float3 leaning = normalize(float3(spread.x, 0.5f, spread.y));
+  const float3 right = lerp(float3(from_tree.y, 0.f, -from_tree.x), float3(-leaning.z, 0.f, leaning.x), lean);
+  const float3 up = lerp(float3(0.f, 1.f, 0.f), leaning, lean);
+  const float3 world = (right * corner.x + up * corner.y) * facing.w + tree.xyz;
 
   // Which view shows the tree from there (the game's angle to the tree's facing), the nearest.
   const float2 facing_xz = normalize(facing.xz);

@@ -1,5 +1,6 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
-// tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)>
+// tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
+//   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
 //    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
@@ -16,18 +17,24 @@
 //    random luma with 16 focal points, from a last brightness of 0.8 and of 0 (its first frame: 1): with the row off ours gives
 //    the game's bits; with a fire (luma 500) on one focal point's cross the game's brightness falls, ours with the row on
 //    (2 stops) stays within 5% of the frame without the fire. CONTROL: ours with the row on differs from the game's.
-// 4. Bend / the rays over the kept maps: the sun mask E6BCBA8A's contact march off through the add-on's sss copy (flag 0 at
-//    byte 28) = the game's with the flag 0. CONTROL: the game's flag 1 shadows pixels.
+// 4. Bend / the rays over the kept maps: the sun masks' (E6BCBA8A; F09472EC with the in-game shadows off) contact march off
+//    through the add-on's own route (sun_shadows.hpp) = the game's with the flag 0. CONTROL: the game's flag 1 shadows pixels.
 // 5. Torch shadows under the rays: the 4 light PS that read the game's point shadow map keep the map for a light the rays don't
 //    trace and take the rays' shadow in place of it for one they do (judged against the game's shadowed PS with a lit map; its
 //    unshadowed twin is another program: on WARP that lit-map light is the twin's bit for bit, on the GPU an info line).
 //    CONTROL: the twin is more than 1e-5 of the value from the map's light.
 // The comparisons with the game's (or an older build's) values are WARP's gates at 4K (run.ps1 -Warp; ATN's one rule,
 // 12-04): on the GPU information and a smoke bar (no NaN where the reference has a number); see BYTE_GATE.
-// 6. Ray-Traced Specular Occlusion (a third argument: an older build's csos): reflection00's cubes dimmed by t46 alone, not
+// 6. Ray-Traced Specular Occlusion (with an older build's csos): reflection00's cubes dimmed by t46 alone, not
 //    by the AO too. CONTROL: the older build's take the AO.
 // 7. Skip the Game's Reflection Passes: under the rays everywhere reflection00 reads neither the hits nor the light's mips 1-7.
 //    CONTROLS: the rays' light, the light's mip 0 alpha and, without the rays, the hits change the output.
+// 8. The two sun light builds without a sun shadow of their own take the rays' and Bend's as their shadowed twins do.
+// 9. The rays' cut-outs by the game's own discards. 10. The upscaler's optional inputs in the colour input's space.
+// 11. Far Tree Shadows' cards turned to the sun = the game's cards seen from there, leaning under a high sun (within 1 cm).
+//    CONTROL: the older build's stand upright.
+// 12. The shared Patch gives every other way's bytes as before 2026-12-22, over every Total War game's dumped pixel shaders.
+// Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -41,16 +48,27 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
+#include <regex>
+#include <span>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
+
+#include "sun_patch.h"  // run.ps1: this tree's screen_space_shadows::Patch / PatchAmbient, and Patch before 2026-12-22
 
 #include "../tw_device.hpp"
 #include "../../src/games/twwarhammer3/shared.h"
+#include "../../src/games/twwarhammer3/sun_shadows.hpp"
 
 using Microsoft::WRL::ComPtr;
 using Matrix = std::array<double, 16>;  // rows acting on column vectors (the camera buffer's registers, row by row)
@@ -890,13 +908,14 @@ static int DifferentValues(const std::vector<float>& a, const std::vector<float>
   return values + static_cast<int>(std::max(a.size(), b.size()) - std::min(a.size(), b.size()));
 }
 
-// 4. The sun mask E6BCBA8A (the game's bytes) under Bend or the rays over the kept maps: its contact march goes, the rest stays.
-//    The scene of BuildPassScene in a low sun from behind the posts; the mask's other shadows lit (the cascades' and the terrain's
-//    flags 0, no clouds) so only the march can shadow. The add-on's route (twwarhammer3/addon.cpp traced_lights: the game's sss
-//    constants with the flag 1 copied by CopyResource, a zero written at byte 28 by CopySubresourceRegion) against the game with the
-//    flag 0 written on the CPU: 0 values apart. CONTROL: the flag 1 as the game binds it shadows pixels.
-static void TestSunMaskMarch(const std::string& pack) {
-  const std::vector<uint8_t> game = ReadFile(pack + "\\0xE6BCBA8A.ps_5_0.cso");
+// 4. The sun masks (the game's bytes; E6BCBA8A, and F09472EC of the in-game shadows off) under Bend or the rays over the kept maps:
+//    their contact march goes, the rest stays. The scene of BuildPassScene in a low sun from behind the posts; the mask's other
+//    shadows lit (the cascades' and the terrain's flags 0, no clouds) so only the march can shadow. The add-on's route
+//    (twwarhammer3/sun_shadows.hpp MarchOff, for its MASKS) against the game with the flag 0 written on the CPU: 0 values apart, and
+//    the game's constants bound again after. CONTROL: the flag 1 as the game binds it shadows pixels.
+static void TestSunMaskMarch(const std::string& pack, uint32_t hash) {
+  const bool cascades = hash == 0xE6BCBA8A;
+  const std::vector<uint8_t> game = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", pack, hash));
   CHECK(!game.empty(), "sun mask: no code");
   if (game.empty()) return;
   const PassScene scene = BuildPassScene();
@@ -928,20 +947,21 @@ static void TestSunMaskMarch(const std::string& pack) {
   const auto with = sss(1u);
   const ComPtr<ID3D11Buffer> march_off = ConstantBuffer(without.data(), sizeof(without));
   const ComPtr<ID3D11Buffer> march_on = ConstantBuffer(with.data(), sizeof(with));
-  // The add-on's copy of the game's buffer, the flag from a buffer of zeros.
-  D3D11_BUFFER_DESC desc = {};
-  march_on->GetDesc(&desc);
-  const D3D11_BUFFER_DESC copy_desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  ComPtr<ID3D11Buffer> copied;
-  device->CreateBuffer(&copy_desc, nullptr, &copied);
-  constexpr std::array<uint32_t, 4> ZEROS = {};
-  const D3D11_BUFFER_DESC zeros_desc = {.ByteWidth = sizeof(ZEROS), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_SUBRESOURCE_DATA zeros_data = {.pSysMem = ZEROS.data()};
-  ComPtr<ID3D11Buffer> zeros;
-  device->CreateBuffer(&zeros_desc, &zeros_data, &zeros);
-  context->CopyResource(copied.Get(), march_on.Get());
-  const D3D11_BOX flag = {.left = 0, .top = 0, .front = 0, .right = 4, .bottom = 1, .back = 1};
-  context->CopySubresourceRegion(copied.Get(), 0, 28, 0, 0, zeros.Get(), 0, &flag);
+  // The add-on's copy of the game's constants; a mask it doesn't know keeps the game's.
+  const auto& masks = twwarhammer3::sun_shadows::MASKS;
+  const auto mask = std::ranges::find(masks, hash, &twwarhammer3::sun_shadows::Mask::shader_hash);
+  CHECK(mask != masks.end(), "sun mask %08X: the add-on doesn't know it", hash);
+  ComPtr<ID3D11Buffer> copied = march_on;
+  if (mask != masks.end()) {
+    twwarhammer3::sun_shadows::MarchOff march;
+    context->PSSetConstantBuffers(mask->constants_slot, 1, march_on.GetAddressOf());
+    CHECK(march.Bind(context.Get(), mask->constants_slot), "sun mask %08X: the copy is not bound", hash);
+    context->PSGetConstantBuffers(mask->constants_slot, 1, copied.ReleaseAndGetAddressOf());
+    march.PutBack(context.Get());
+    ComPtr<ID3D11Buffer> after;
+    context->PSGetConstantBuffers(mask->constants_slot, 1, after.GetAddressOf());
+    CHECK(after == march_on && copied != march_on, "sun mask %08X: the game's constants are not bound again", hash);
+  }
   const D3D11_SAMPLER_DESC comparison_desc = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                               .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                               .ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL, .MaxLOD = D3D11_FLOAT32_MAX};
@@ -952,10 +972,12 @@ static void TestSunMaskMarch(const std::string& pack) {
   ComPtr<ID3D11SamplerState> linear;
   device->CreateSamplerState(&comparison_desc, &comparison);
   device->CreateSamplerState(&linear_desc, &linear);
-  const std::vector<ID3D11ShaderResourceView*> views = {nullptr, nullptr, nullptr, nullptr, normals_view.Get(), materials_view.Get(), depth_view.Get(), nullptr};
   const auto run = [&](ID3D11Buffer* sss_buffer) {
-    return RunPass(game, views, {camera.Get(), shadow_map_buffer.Get(), lighting_buffer.Get(), sss_buffer},
-                   {comparison.Get(), linear.Get(), linear.Get()}, {});
+    if (cascades) {
+      return RunPass(game, {nullptr, nullptr, nullptr, nullptr, normals_view.Get(), materials_view.Get(), depth_view.Get(), nullptr},
+                     {camera.Get(), shadow_map_buffer.Get(), lighting_buffer.Get(), sss_buffer}, {comparison.Get(), linear.Get(), linear.Get()}, {});
+    }
+    return RunPass(game, {nullptr, normals_view.Get(), materials_view.Get(), depth_view.Get(), nullptr}, {camera.Get(), lighting_buffer.Get(), sss_buffer}, {linear.Get()}, {});
   };
   const auto reference = run(march_off.Get());
   const auto ours = run(copied.Get());
@@ -966,10 +988,11 @@ static void TestSunMaskMarch(const std::string& pack) {
     shadowed += (game_march[i * 4] < 0.999f) ? 1 : 0;
     lit += (reference[i * 4] == 1.f) ? 1 : 0;
   }
-  std::printf("sun mask: march off through the add-on's copy against the game's with the flag 0: %d values apart; the game's flag 0 lit at %d of %zu "
+  std::printf("sun mask %08X: march off through the add-on's copy against the game's with the flag 0: %d values apart; the game's flag 0 lit at %d of %zu "
               "pixels; CONTROL the game's march on: %d pixels shadowed, %d values apart\n",
-              DifferentValues(reference, ours), lit, pixels, shadowed, DifferentValues(reference, game_march));
-  BYTE_GATE(DifferentValues(reference, ours) == 0, NewNans(ours, reference) == 0, "sun mask: the copy's march off is not the game's flag 0");
+              hash, DifferentValues(reference, ours), lit, pixels, shadowed, DifferentValues(reference, game_march));
+  // The same program and constants of the same values: the GPU's own values too.
+  CHECK(DifferentValues(reference, ours) == 0, "sun mask %08X: the copy's march off is not the game's flag 0", hash);
   CHECK(shadowed > 0 && DifferentValues(reference, game_march) > 0, "sun mask: CONTROL the march shadows nothing");
 }
 
@@ -1404,21 +1427,671 @@ static void TestReflectionResolve(const std::string& built, const std::string& o
   CHECK(march_apart > 0, "reflection skip: CONTROL without the rays the hits change nothing");
 }
 
+// ------------------------------------------------------------------------------------- sun light builds without a shadow
+// A texture of its own size: `cube`, one cube (its array of one); else a 2D texture. R32G32B32A32_FLOAT.
+static ComPtr<ID3D11ShaderResourceView> ColourTexture(UINT width, UINT height, bool cube, const std::vector<float>& rgba) {
+  const UINT slices = cube ? 6 : 1;
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = slices, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                     .MiscFlags = cube ? static_cast<UINT>(D3D11_RESOURCE_MISC_TEXTURECUBE) : 0u};
+  std::vector<D3D11_SUBRESOURCE_DATA> data(slices);
+  for (UINT s = 0; s < slices; ++s) data[s] = {.pSysMem = &rgba[static_cast<size_t>(s) * width * height * 4], .SysMemPitch = width * 16};
+  ComPtr<ID3D11Texture2D> texture;
+  device->CreateTexture2D(&desc, data.data(), &texture);
+  D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  if (cube) {
+    view_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+    view_desc.TextureCubeArray = {.MostDetailedMip = 0, .MipLevels = 1, .First2DArrayFace = 0, .NumCubes = 1};
+  }
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateShaderResourceView(texture.Get(), &view_desc, &view);
+  return view;
+}
+
+// `ours` against `reference` (rgb): the largest difference past 1 % of the reference + 1e-4, the share past 1e-4 of it + 1e-6, the
+// share past 1 % + 1e-4, the share of finite values.
+struct Apart {
+  double worst_ours = 0.0;
+  double worst_reference = 0.0;
+  double worst_excess = -1.0;
+  double fine_share = 0.0;
+  double coarse_share = 0.0;
+  double finite_share = 0.0;
+  bool Same() const { return worst_excess <= 0.0 && fine_share <= 1e-4 && finite_share >= 0.99; }
+};
+static Apart Judge(const std::vector<float>& ours, const std::vector<float>& reference) {
+  Apart apart;
+  size_t values = 0;
+  size_t finite = 0;
+  size_t fine = 0;
+  size_t coarse = 0;
+  for (size_t i = 0; i < std::min(ours.size(), reference.size()); ++i) {
+    if (i % 4 == 3) continue;
+    ++values;
+    if (!std::isfinite(reference[i])) continue;
+    ++finite;
+    const double size = std::fabs(static_cast<double>(reference[i]));
+    double difference = std::fabs(static_cast<double>(ours[i]) - reference[i]);
+    if (!std::isfinite(difference)) difference = 1e30;
+    fine += (difference > 1e-4 * size + 1e-6) ? 1 : 0;
+    coarse += (difference > 1e-2 * size + 1e-4) ? 1 : 0;
+    if (const double excess = difference - (1e-2 * size + 1e-4); excess > apart.worst_excess || values == 1) {
+      apart.worst_excess = excess;
+      apart.worst_ours = ours[i];
+      apart.worst_reference = reference[i];
+    }
+  }
+  apart.fine_share = static_cast<double>(fine) / static_cast<double>(std::max<size_t>(finite, 1));
+  apart.coarse_share = static_cast<double>(coarse) / static_cast<double>(std::max<size_t>(finite, 1));
+  apart.finite_share = static_cast<double>(finite) / static_cast<double>(std::max<size_t>(values, 1));
+  return apart;
+}
+static void Print(const std::string& what, const Apart& apart) {
+  std::printf("sun build: %s: past 1e-4 %.4g %%, past 1 %% %.4g %%, the furthest %.6g against %.6g, finite %.3f %%\n", what.c_str(), 100.0 * apart.fine_share,
+              100.0 * apart.coarse_share, apart.worst_ours, apart.worst_reference, 100.0 * apart.finite_share);
+}
+
+// 8. The two sun light builds without a sun shadow of their own (76A707E5, F9F8CE80) with the rays' and Bend's at t49, as
+//    screen_space_shadows' OnCreatePipeline patches them from their rows in addon.cpp (Patch out of this tree). The scene of
+//    BuildPassScene, G-buffer channels 1 - 3 (and the aux one) fixed noise; every resource bound by its name, so a twin gets the same.
+//    76A707E5's own shadow is the clouds': with V at t49 it is the game's shader under a cloud shadow of V. F9F8CE80 is 18A84893
+//    without its cascades: with V at t49 it is 18A84893, its maps lit, as shipped (each comparison x V). Nothing at t49: the game's.
+//    CONTROLS: the plain shadowless form (the whole sun colour x V, SunDraw::shadowless before the environment's share was
+//    kept) is far from the twin in the shadow; before this fix nothing took V.
+static void TestShadowlessSuns(const std::string& pack, const std::string& repo) {
+  const PassScene scene = BuildPassScene();
+  const size_t pixels = static_cast<size_t>(PASS_WIDTH) * PASS_HEIGHT;
+  std::mt19937 random(8642);
+  std::uniform_real_distribution<float> unit(0.f, 1.f);
+  std::map<std::string, ComPtr<ID3D11ShaderResourceView>> views;
+  std::map<std::string, ComPtr<ID3D11Buffer>> constants;
+  std::map<std::string, ComPtr<ID3D11SamplerState>> samplers;
+  const auto noise = [&](size_t values, float low) {
+    std::vector<float> out(values);
+    for (float& value : out) value = low + (1.f - low) * unit(random);
+    return out;
+  };
+  for (const char* name : {"gbuffer_channel_1_texture", "gbuffer_channel_2_texture", "gbuffer_channel_3_texture", "gbuffer_channel_aux_texture"}) {
+    views[name] = PassTexture(noise(pixels * 4, 0.f));
+  }
+  {
+    std::vector<float> depth(pixels * 4, 0.f);
+    for (size_t i = 0; i < pixels; ++i) depth[i * 4] = scene.depth[i];
+    views["gbuffer_channel_4_texture"] = PassTexture(depth);
+  }
+  views["t_ssao"] = ColourTexture(64, 64, false, noise(64 * 64 * 4, 0.2f));
+  views["t_skin_scattering_lut"] = ColourTexture(64, 64, false, noise(64 * 64 * 4, 0.1f));
+  views["t_specular_array"] = ColourTexture(8, 8, true, noise(6 * 8 * 8 * 4, 0.1f));
+  // The cascades' maps with nothing in front of the sun.
+  const std::vector<float> far_depth(4 * 4 * 2, 1.f);
+  views["t_dynamic_shadows"] = ArrayTexture(4, 2, far_depth);
+  views["t_static_shadows"] = views["t_dynamic_shadows"];
+  const auto cloud = [&](float visibility) { return ColourTexture(1, 1, false, {1.f - visibility, 1.f - visibility, 1.f - visibility, 1.f - visibility}); };
+
+  const auto buffer = [](const std::vector<std::pair<size_t, std::vector<float>>>& fields, size_t registers) {
+    std::vector<float> values(registers * 4, 0.f);
+    for (const auto& [offset, field] : fields) std::ranges::copy(field, values.begin() + static_cast<ptrdiff_t>(offset / 4));
+    return ConstantBuffer(values.data(), static_cast<UINT>(values.size() * 4));
+  };
+  constexpr float ON = std::bit_cast<float>(1);
+  constants["camera"] = ConstantBuffer(scene.camera.data(), sizeof(scene.camera));
+  constants["cb_ssao"] = buffer({{0, {1.f, 1.f}}}, 1);
+  constants["environment_PS"] = buffer({{0, {1.f}}, {244, {1.f}}}, 48);
+  // One cascade, the whole scene in it; its fade past every distance.
+  constants["shadowmap_PS"] = buffer({{0, {4.f, 4.f, 0.25f, 0.25f}}, {16, {0.f, 0.f, 0.f, 0.5f}}, {32, {0.f, 0.f, 0.f, 0.5f}}, {48, {0.f, 0.f, 0.f, 0.5f}},
+                                      {64, {0.f, 0.f, 0.f, 1.f}}, {528, {0.1f, 0.9f, 0.f, 1.f}}, {544, {0.f, 1.f, 0.f}}, {560, {1e9f}}, {576, {2e9f}},
+                                      {592, {3e9f}}, {608, {4e9f}}, {624, {5e9f}}}, 40);
+  const auto lighting = [&](bool skin) {
+    return buffer({{0, {ON, 0.25f, -0.80f, 0.545f}}, {16, {60000.f, 54000.f, 46000.f}}, {32, {0.5f, 0.6f, 0.7f}}, {48, {0.4f, 0.5f, 0.6f}},
+                   {64, {0.7f, 0.8f, 0.9f}}, {80, {0.2f, 0.2f, 0.1f}}, {96, {0.5f, 0.5f, 0.6f}}, {112, {0.3f, 0.4f, 0.5f}}, {204, {1.f, 0.25f}},
+                   {220, {skin ? ON : 0.f, 0.01f, 0.1f}}, {232, {0.5f, 0.1f, 0.6f, 0.2f, 0.1f}}, {272, {-500.f, -500.f, 500.f, 500.f}}, {464, {0.1f}}}, 30);
+  };
+  const D3D11_SAMPLER_DESC comparison_desc = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                              .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                              .ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL, .MaxLOD = D3D11_FLOAT32_MAX};
+  const D3D11_SAMPLER_DESC linear_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> linear;
+  device->CreateSamplerState(&linear_desc, &linear);
+  device->CreateSamplerState(&comparison_desc, &samplers["sShadowBuffer_SM50"]);
+
+  // `code` (the game's, or patched: `names` the game's own bytes, for the bindings) with `mask` at t49.
+  const auto run = [&](const std::vector<uint8_t>& code, const std::vector<uint8_t>& names, ID3D11ShaderResourceView* mask) {
+    std::vector<ID3D11ShaderResourceView*> bound(50, nullptr);
+    std::vector<ID3D11Buffer*> buffers(14, nullptr);
+    std::vector<ID3D11SamplerState*> states(16, linear.Get());
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3D11_SHADER_DESC desc = {};
+    if (SUCCEEDED(D3DReflect(names.data(), names.size(), IID_PPV_ARGS(&reflection)))) reflection->GetDesc(&desc);
+    for (UINT index = 0; index < desc.BoundResources; ++index) {
+      D3D11_SHADER_INPUT_BIND_DESC resource = {};
+      reflection->GetResourceBindingDesc(index, &resource);
+      if (resource.Type == D3D_SIT_CBUFFER) {
+        CHECK(constants.contains(resource.Name), "sun build: the constants %s are not made", resource.Name);
+        buffers[resource.BindPoint] = constants[resource.Name].Get();
+      } else if (resource.Type == D3D_SIT_SAMPLER) {
+        if (samplers.contains(resource.Name)) states[resource.BindPoint] = samplers[resource.Name].Get();
+      } else if (views.contains(resource.Name)) {
+        bound[resource.BindPoint] = views[resource.Name].Get();
+      }
+    }
+    bound[49] = mask;
+    return RunPass(code, bound, buffers, states, {});
+  };
+  const auto constant_mask = [&](float visibility) {
+    return PassTexture(std::vector<float>(pixels * 4, 1.f - visibility));
+  };
+
+  // The add-on's rows.
+  std::ifstream addon_file(repo + "\\src\\games\\twwarhammer3\\addon.cpp", std::ios::binary);
+  const std::string addon{std::istreambuf_iterator<char>(addon_file), std::istreambuf_iterator<char>()};
+  struct Row {
+    std::vector<uint8_t> game;
+    std::vector<uint8_t> patched;  // as OnCreatePipeline patches it
+    std::vector<uint8_t> plain;    // the control
+  };
+  const auto row_of = [&](const std::string& hash) {
+    Row row{.game = ReadFile(pack + "\\0x" + hash + ".ps_5_0.cso")};
+    CHECK(!row.game.empty(), "%s: no code", hash.c_str());
+    const size_t at = addon.find("{.shader_hash = 0x" + hash);
+    const std::string text = (at == std::string::npos) ? "" : addon.substr(at, addon.find('\n', at) - at);
+    CHECK(!text.empty(), "%s: no row in LIGHT_BOUNCE_DRAWS", hash.c_str());
+    const bool shadowless = text.find(".shadowless = true") != std::string::npos;
+    const bool ruled = text.find(".shadowless_reads = twwarhammer3::sun_shadows::" + hash + "_READS") != std::string::npos;
+    std::span<const std::pair<uint8_t, float>> reads;
+    if (ruled) reads = twwarhammer3::sun_shadows::F9F8CE80_READS;
+    row.patched = sun_patch::Patch(row.game, false, 1, false, ruled, shadowless, 0, reads, text.find(".shadowless_clouds = true") != std::string::npos);
+    row.plain = sun_patch_before::Patch(row.game, false, 1, false, false, true, 0);
+    CHECK(!row.patched.empty(), "%s: nothing takes the rays' or Bend's sun shadow", hash.c_str());
+    CHECK(!row.plain.empty(), "%s: CONTROL the plain form patches nothing", hash.c_str());
+    if (!row.patched.empty()) {
+      const size_t sites_at = text.find(".ambient_final_sites = ");
+      const uint32_t sites = (sites_at == std::string::npos) ? 0u : static_cast<uint32_t>(std::stoul(text.substr(sites_at + 23)));
+      bool foliage = false;
+      CHECK(!sun_patch::PatchAmbient(row.patched, &foliage, sites).empty(), "%s: PatchAmbient finds no site after the shadow", hash.c_str());
+    } else {
+      row.patched = row.game;  // what runs today
+    }
+    return row;
+  };
+  const auto same = [](const std::string& what, const Apart& apart) {
+    Print(what, apart);
+    CHECK(apart.Same(), "sun build: %s", what.c_str());
+  };
+
+  {
+    const Row row = row_of("76A707E5");
+    constants["lighting_VS_PS"] = lighting(false);
+    for (const float visibility : {0.f, 0.25f, 0.5f, 1.f}) {
+      const std::string name = std::format("76A707E5, V {}", visibility);
+      views["t_cloud_shadow"] = cloud(visibility);
+      const auto reference = run(row.game, row.game, nullptr);
+      views["t_cloud_shadow"] = cloud(1.f);
+      const auto mask = constant_mask(visibility);
+      same(name + " against a cloud shadow of it", Judge(run(row.patched, row.game, mask.Get()), reference));
+      if (visibility == 0.f) {
+        const Apart plain = Judge(run(row.plain, row.game, mask.Get()), reference);
+        Print(name + ", CONTROL the plain form", plain);
+        CHECK(plain.coarse_share > 0.01, "76A707E5: CONTROL the plain form is the game's shadow");
+      }
+      if (visibility == 1.f) same("76A707E5, nothing at t49 against the game's", Judge(run(row.patched, row.game, nullptr), reference));
+    }
+    views["t_cloud_shadow"] = cloud(0.25f);
+    const auto reference = run(row.game, row.game, nullptr);
+    views["t_cloud_shadow"] = cloud(0.5f);
+    same("76A707E5, V 0.5 under a cloud of 0.5 against a cloud of 0.25", Judge(run(row.patched, row.game, constant_mask(0.5f).Get()), reference));
+  }
+  {
+    const Row row = row_of("F9F8CE80");
+    const std::vector<uint8_t> twin = ReadFile(pack + "\\0x18A84893.ps_5_0.cso");
+    const std::vector<uint8_t> twin_patched = sun_patch::Patch(twin);
+    CHECK(!twin.empty() && !twin_patched.empty(), "18A84893: no code or no patch");
+    if (twin_patched.empty()) return;
+    std::vector<float> eighths(pixels * 4);
+    for (size_t i = 0; i < pixels; ++i) std::fill_n(eighths.begin() + static_cast<ptrdiff_t>(i * 4), 4, static_cast<float>(static_cast<int>(unit(random) * 8.99f)) / 8.f);
+    const auto mixed = PassTexture(eighths);
+    const auto dark = constant_mask(0.f);
+    for (const bool skin : {false, true}) {
+      constants["lighting_VS_PS"] = lighting(skin);
+      const std::string name = skin ? "F9F8CE80 (skin)" : "F9F8CE80";
+      const auto game = run(row.game, row.game, nullptr);
+      same(name + ", setup: the game's against 18A84893's, lit", Judge(run(twin, twin, nullptr), game));
+      same(name + ", nothing at t49 against the game's", Judge(run(row.patched, row.game, nullptr), game));
+      same(name + ", V per pixel against 18A84893's", Judge(run(row.patched, row.game, mixed.Get()), run(twin_patched, twin, mixed.Get())));
+      const auto shadow = run(twin_patched, twin, dark.Get());
+      same(name + ", V 0 against 18A84893's", Judge(run(row.patched, row.game, dark.Get()), shadow));
+      const Apart plain = Judge(run(row.plain, row.game, dark.Get()), shadow);
+      Print(name + ", V 0, CONTROL the plain form", plain);
+      CHECK(plain.coarse_share > 0.01, "%s: CONTROL the plain form is 18A84893's shadow", name.c_str());
+    }
+  }
+}
+
+// 9. The rays' cut-outs (src/games/twwarhammer3/cut_out_masks.hpp): each of these pixel shaders of the game drawn over the screen
+//    with a random alpha (0.1, 0.45, 0.55, 0.9) in the texture its row names alone and the screen's UV at the TEXCOORD its row names
+//    alone (everything else 0: no dither, no dissolve): it keeps a pixel (a depth write) exactly where that alpha is 0.5 or more.
+//    CONTROL: the texture one slot higher. The four whose UV moves with the time have no row.
+static void TestCutOuts(const std::string& pack, const std::string& repo) {
+  struct Row {
+    UINT slot;
+    UINT uv;
+  };
+  std::map<uint32_t, Row> rows;
+  std::ifstream file(repo + "\\src\\games\\twwarhammer3\\cut_out_masks.hpp");
+  uint32_t last = 0;
+  int unsorted = 0;
+  const std::regex pattern(R"(\{\.pixel_shader = 0x([0-9A-F]{8}), \.slot = (\d+), \.uv_semantic_index = (\d+))");
+  for (std::string line; std::getline(file, line);) {
+    std::smatch match;
+    if (!std::regex_search(line, match, pattern)) continue;
+    const auto hash = static_cast<uint32_t>(std::stoul(match[1], nullptr, 16));
+    unsorted += (hash <= last) ? 1 : 0;
+    last = hash;
+    rows[hash] = {.slot = static_cast<UINT>(std::stoul(match[2])), .uv = static_cast<UINT>(std::stoul(match[3]))};
+  }
+  std::printf("cut-outs: %zu rows, %d out of order or twice\n", rows.size(), unsorted);
+  CHECK(!rows.empty() && unsorted == 0, "cut-outs: the table is not sorted");
+  for (const uint32_t moving : {0x358627B8u, 0x780A97FDu, 0x6BC8EDB9u, 0xBD38F50Eu}) {
+    CHECK(!rows.contains(moving), "cut-outs: %08X moves its UV", moving);
+  }
+
+  const size_t pixels = static_cast<size_t>(PASS_WIDTH) * PASS_HEIGHT;
+  std::mt19937 random(97531);
+  std::vector<float> texels(pixels * 4, 0.5f);
+  for (size_t i = 0; i < pixels; ++i) texels[i * 4 + 3] = std::array{0.1f, 0.45f, 0.55f, 0.9f}[random() % 4];
+  const auto base_colour = PassTexture(texels);
+  const D3D11_TEXTURE2D_DESC depth_desc = {.Width = PASS_WIDTH, .Height = PASS_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D32_FLOAT,
+                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+  ComPtr<ID3D11Texture2D> depth;
+  device->CreateTexture2D(&depth_desc, nullptr, &depth);
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  device->CreateDepthStencilView(depth.Get(), nullptr, &depth_view);
+  D3D11_TEXTURE2D_DESC staging_desc = depth_desc;
+  staging_desc.BindFlags = 0;
+  staging_desc.Usage = D3D11_USAGE_STAGING;
+  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  device->CreateTexture2D(&staging_desc, nullptr, &staging);
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(PASS_WIDTH), .Height = static_cast<float>(PASS_HEIGHT), .MaxDepth = 1.f};
+
+  for (const char* hash : {"9CE15A36", "3AE47CFD", "AEB649C7", "AD2C87F5", "0041E79C", "4B527A4A", "7024C17B", "88DEAE69", "9685F502", "ED284A3C",
+                           "FF6C8332", "76FB90B4", "A3CE1495", "9CA3457C", "D37B6BD6", "B2358145"}) {
+    const auto found = rows.find(static_cast<uint32_t>(std::stoul(hash, nullptr, 16)));
+    CHECK(found != rows.end(), "cut-outs: %s has no row: a solid shadow", hash);
+    if (found == rows.end()) continue;
+    const Row row = found->second;
+    const std::vector<uint8_t> code = ReadFile(pack + "\\0x" + hash + ".ps_5_0.cso");
+    ComPtr<ID3D11PixelShader> pixel_shader;
+    ComPtr<ID3D11ShaderReflection> reflection;
+    CHECK(!code.empty() && SUCCEEDED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))
+              && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel_shader)),
+          "cut-outs: %s: no code", hash);
+    if (!pixel_shader) continue;
+    // A vertex shader with this pixel shader's inputs, register for register.
+    D3D11_SHADER_DESC shader_desc = {};
+    reflection->GetDesc(&shader_desc);
+    std::string members;
+    std::string writes;
+    std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs;
+    for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      reflection->GetInputParameterDesc(index, &input);
+      if (input.SystemValueType == D3D_NAME_IS_FRONT_FACE) continue;
+      inputs.push_back(input);
+      const int components = std::popcount(static_cast<uint32_t>(input.Mask));
+      const char* type = (input.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32) ? "float" : ((input.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? "uint" : "int");
+      members += std::format("{}{} m{} : {}{};", type, components, index, input.SemanticName, input.SemanticIndex);
+      if (input.SystemValueType == D3D_NAME_POSITION) {
+        writes += std::format("o.m{} = float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);", index);
+      } else if (std::string_view(input.SemanticName) == "TEXCOORD" && input.SemanticIndex == row.uv && components >= 2) {
+        writes += std::format("o.m{}.xy = uv;", index);
+      }
+    }
+    const std::string source = "struct O {" + members + "}; O main(uint id : SV_VertexID) { O o = (O)0; float2 uv = float2((id << 1) & 2, id & 2);" + writes + "return o; }";
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    const bool compiled = SUCCEEDED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &blob, nullptr))
+                          && SUCCEEDED(device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &vertex_shader));
+    CHECK(compiled, "cut-outs: %s: no vertex shader for it", hash);
+    if (!compiled) continue;
+    ComPtr<ID3D11ShaderReflection> vertex_reflection;
+    D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&vertex_reflection));
+    for (UINT index = 0; index < inputs.size(); ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC output = {};
+      vertex_reflection->GetOutputParameterDesc(index, &output);
+      CHECK(output.Register == inputs[index].Register && output.Mask == inputs[index].Mask, "cut-outs: %s: %s%u in another register", hash,
+            inputs[index].SemanticName, inputs[index].SemanticIndex);
+    }
+    const auto wrong_pixels = [&](UINT slot) {
+      context->ClearState();
+      context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+      context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+      context->PSSetShaderResources(slot, 1, base_colour.GetAddressOf());
+      context->RSSetViewports(1, &viewport);
+      context->OMSetRenderTargets(0, nullptr, depth_view.Get());
+      context->Draw(3, 0);
+      context->ClearState();
+      context->CopyResource(staging.Get(), depth.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      size_t wrong = 0;
+      if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return pixels;
+      for (UINT y = 0; y < PASS_HEIGHT; ++y) {
+        const auto* line = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch);
+        for (UINT x = 0; x < PASS_WIDTH; ++x) {
+          wrong += ((line[x] == 0.5f) != (texels[(static_cast<size_t>(y) * PASS_WIDTH + x) * 4 + 3] >= 0.5f)) ? 1 : 0;
+        }
+      }
+      context->Unmap(staging.Get(), 0);
+      return wrong;
+    };
+    const size_t wrong = wrong_pixels(row.slot);
+    const size_t control = wrong_pixels(row.slot + 1);
+    std::printf("cut-outs: %s, t%u's alpha at TEXCOORD%u: %zu of %zu pixels wrong; CONTROL t%u: %zu\n", hash, row.slot, row.uv, wrong, pixels, row.slot + 1, control);
+    CHECK(wrong == 0, "cut-outs: %s is not cut as its row says", hash);
+    CHECK(control > pixels / 10, "cut-outs: %s: CONTROL another slot cuts the same", hash);
+  }
+}
+
+// 10. The upscaler's optional inputs (rr_extra_inputs, taa_dlss.hpp) in the colour input's space, from random light, particles (their
+//     light, their transmittance), light before them and light before the depth of field. NVIDIA blends layer + (1 - a) x colour:
+//     on the light it has to be light + T x colour, on the square roots the root of that; the guide is NVIDIA's luminance of the
+//     blur's difference (DLSS-RR Integration Guide 3.4.13). CONTROL (`older`, an older build's csos): the build that knew only
+//     square roots misses the layer on the light.
+static void TestRrExtraInputs(const std::string& built, const std::string& older) {
+  constexpr UINT SIZE = 256;
+  constexpr size_t TEXELS = size_t{SIZE} * SIZE;
+  std::mt19937 random(1470);
+  std::uniform_real_distribution<float> stops(-10.f, 6.f);
+  std::uniform_real_distribution<float> unit(0.f, 1.f);
+  std::array<std::vector<float>, 4> pictures;  // colour, particles, before the particles, before the depth of field
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+  for (size_t index = 0; index < pictures.size(); ++index) {
+    pictures[index].resize(TEXELS * 4);
+    for (size_t i = 0; i < TEXELS * 4; ++i) pictures[index][i] = (i % 4 == 3) ? unit(random) : std::exp2(stops(random));
+    views[index] = ColourTexture(SIZE, SIZE, false, pictures[index]);
+  }
+  const auto run = [&](const std::vector<uint8_t>& code, bool square_root) {
+    std::array<std::vector<float>, 3> out;
+    ComPtr<ID3D11ComputeShader> shader;
+    CHECK(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader)), "optional inputs shader");
+    if (!shader) return out;
+    const std::array<float, 4> settings = {square_root ? 1.f : 0.f};
+    const auto buffer = ConstantBuffer(settings.data(), sizeof(settings));
+    std::array<ComPtr<ID3D11Texture2D>, 3> textures;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 3> outputs;
+    std::array<ID3D11UnorderedAccessView*, 3> bound = {};
+    D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                 .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    for (size_t index = 0; index < 3; ++index) {
+      desc.Format = (index == 2) ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+      device->CreateTexture2D(&desc, nullptr, &textures[index]);
+      device->CreateUnorderedAccessView(textures[index].Get(), nullptr, &outputs[index]);
+      bound[index] = outputs[index].Get();
+    }
+    std::array<ID3D11ShaderResourceView*, 4> sources = {views[0].Get(), views[1].Get(), views[2].Get(), views[3].Get()};
+    context->ClearState();
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 4, sources.data());
+    context->CSSetUnorderedAccessViews(0, 3, bound.data(), nullptr);
+    context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+    context->Dispatch(SIZE / 8, SIZE / 8, 1);
+    context->ClearState();
+    for (size_t index = 0; index < 3; ++index) {
+      textures[index]->GetDesc(&desc);
+      desc.BindFlags = 0;
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Texture2D> staging;
+      device->CreateTexture2D(&desc, nullptr, &staging);
+      context->CopyResource(staging.Get(), textures[index].Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+      const size_t line = SIZE * ((index == 2) ? 1 : 4);
+      out[index].resize(line * SIZE);
+      for (UINT y = 0; y < SIZE; ++y) std::memcpy(&out[index][y * line], static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch, line * 4);
+      context->Unmap(staging.Get(), 0);
+    }
+    return out;
+  };
+  // The largest misses: the blend (of its light and colour together), the colour before, the guide (of the colour and what it was before).
+  const auto misses = [&](const std::array<std::vector<float>, 3>& out, bool square_root) {
+    std::array<double, 3> largest = {};
+    const auto encode = [&](double light) { return square_root ? std::sqrt(light) : light; };
+    if (out[0].empty()) return std::array<double, 3>{1e30, 1e30, 1e30};
+    for (size_t i = 0; i < TEXELS; ++i) {
+      std::array<double, 3> difference = {};
+      double size = 0.0;
+      for (size_t c = 0; c < 3; ++c) {
+        const double colour = pictures[0][i * 4 + c];
+        const double light = pictures[1][i * 4 + c];
+        const double transmittance = pictures[1][i * 4 + 3];
+        const double blend = out[0][i * 4 + c] + (1.0 - out[0][i * 4 + 3]) * encode(colour);
+        const double expected = light + transmittance * colour;
+        largest[0] = std::max(largest[0], std::fabs((square_root ? blend * blend : blend) - expected) / (light + colour));
+        largest[1] = std::max(largest[1], std::fabs(out[1][i * 4 + c] / encode(pictures[2][i * 4 + c]) - 1.0));
+        difference[c] = encode(colour) - encode(pictures[3][i * 4 + c]);
+        size = std::max({size, encode(colour), encode(pictures[3][i * 4 + c])});
+      }
+      largest[2] = std::max(largest[2], std::fabs(out[2][i] - (difference[0] + 2.0 * difference[1] + difference[2]) / 4.0) / size);
+    }
+    return largest;
+  };
+  const std::vector<uint8_t> ours = ReadFile(built + "\\rr_extra_inputs.cso");
+  CHECK(!ours.empty(), "optional inputs: no code");
+  if (ours.empty()) return;
+  const auto linear = run(ours, false);
+  size_t layer_apart = 0;
+  size_t before_apart = 0;
+  for (size_t i = 0; i < linear[0].size(); ++i) {
+    if (i % 4 == 3) continue;
+    layer_apart += (linear[0][i] != pictures[1][i]) ? 1 : 0;
+    before_apart += (linear[1][i] != pictures[2][i]) ? 1 : 0;
+  }
+  const auto light_misses = misses(linear, false);
+  const auto root_misses = misses(run(ours, true), true);
+  std::printf("optional inputs: on the light: layer %zu, colour before %zu values apart from the game's; blend %.2g, guide %.2g; on the square roots: blend %.2g, "
+              "colour before %.2g, guide %.2g\n",
+              layer_apart, before_apart, light_misses[0], light_misses[2], root_misses[0], root_misses[1], root_misses[2]);
+  CHECK(layer_apart == 0 && before_apart == 0 && light_misses[0] <= 1e-6 && light_misses[2] <= 1e-6, "optional inputs: not the colour's space on the light");
+  CHECK(root_misses[0] <= 1e-5 && root_misses[1] <= 1e-6 && root_misses[2] <= 1e-6, "optional inputs: not the colour's space on the square roots");
+  if (older.empty()) return;
+  const auto older_misses = misses(run(ReadFile(older + "\\rr_extra_inputs.cso"), false), false);
+  std::printf("optional inputs: CONTROL the older build on the light: blend %.2g, guide %.2g\n", older_misses[0], older_misses[2]);
+  CHECK(older_misses[0] > 0.1, "optional inputs: CONTROL the older build blends right on the light");
+}
+
+// ------------------------------------------------------------------------------------------- the shared Patch, every game
+static void TestPatchBefore(const std::string& pack) {
+  // Every game's dumped pixel shaders beside Warhammer III's own, each by the ways the add-ons patch.
+  struct Way {
+    const char* name;
+    bool forward;
+    bool end_site;
+    bool shadowless;
+    uint32_t lobe_reads;
+  };
+  constexpr std::array<Way, 5> WAYS = {{{"plain", false, false, false, 0}, {"shadowless", false, false, true, 0}, {"shadowless, a lobe of 2", false, false, true, 2},
+                                        {"forward, at the end", true, true, false, 0}, {"forward, the whole light", true, true, true, 0}}};
+  const std::filesystem::path dumps = std::filesystem::path(pack).parent_path().parent_path();
+  size_t games = 0;
+  for (const auto& folder : std::filesystem::directory_iterator(dumps)) {
+    const auto csos = folder.path() / "cso";
+    if (folder.path().filename().string().find("_tw") == std::string::npos || !std::filesystem::exists(csos)) continue;
+    ++games;
+    size_t shaders = 0;
+    std::array<size_t, WAYS.size()> patched = {};
+    std::array<size_t, WAYS.size()> apart = {};
+    for (const auto& file : std::filesystem::directory_iterator(csos)) {
+      if (file.path().filename().string().find(".ps_") == std::string::npos) continue;
+      const auto code = ReadFile(file.path().string());
+      ++shaders;
+      for (size_t w = 0; w < WAYS.size(); ++w) {
+        for (const uint32_t colour_register : {1u, 0u, 2u}) {
+          const auto now = sun_patch::Patch(code, WAYS[w].forward, colour_register, false, WAYS[w].end_site, WAYS[w].shadowless, WAYS[w].lobe_reads);
+          patched[w] += now.empty() ? 0 : 1;
+          apart[w] += (now != sun_patch_before::Patch(code, WAYS[w].forward, colour_register, false, WAYS[w].end_site, WAYS[w].shadowless, WAYS[w].lobe_reads)) ? 1 : 0;
+        }
+      }
+    }
+    std::printf("Patch as before, %s: %zu pixel shaders;", folder.path().filename().string().c_str(), shaders);
+    for (size_t w = 0; w < WAYS.size(); ++w) {
+      std::printf(" %s %zu patched, %zu apart;", WAYS[w].name, patched[w], apart[w]);
+      CHECK(apart[w] == 0, "Patch: %s changed for %zu shaders of %s", WAYS[w].name, apart[w], folder.path().filename().string().c_str());
+    }
+    std::printf("\n");
+  }
+  CHECK(games >= 8, "Patch as before: only %zu games' shaders", games);
+}
+
+// ---------------------------------------------------------------------------------------- the far trees' cards facing the sun
+static void TestFarTrees(const std::string& pack, const std::string& built, const std::string& older) {
+  struct Shader {
+    const char* game;
+    const char* ours;
+    bool positions;  // every input a POSITION
+  };
+  constexpr UINT TREES = 16;
+  constexpr std::array<std::array<float, 2>, 3> CORNERS = {{{-3.f, 0.f}, {3.f, 0.f}, {-3.f, 9.f}}};
+  std::mt19937 random(2468);
+  std::uniform_real_distribution<float> place(-400.f, 400.f);
+  std::uniform_real_distribution<float> any(-1.f, 1.f);
+  std::array<std::array<float, 3>, TREES> trees = {};
+  for (auto& tree : trees) tree = {place(random), place(random) * 0.05f, place(random)};
+  D3D11_BUFFER_DESC so_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
+  ComPtr<ID3D11Buffer> so;
+  device->CreateBuffer(&so_desc, nullptr, &so);
+  so_desc.Usage = D3D11_USAGE_STAGING;
+  so_desc.BindFlags = 0;
+  so_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Buffer> staging;
+  device->CreateBuffer(&so_desc, nullptr, &staging);
+
+  for (const auto& shader : {Shader{"01830D95", "rt_capture_far_tree", false}, Shader{"CC8297ED", "rt_capture_far_tree_positions", true}}) {
+    // The 3 corners' world places under a view (the game's) or a sun (ours) toward `toward`, one tree at a time.
+    const auto run = [&](const std::vector<uint8_t>& code, const char* world_semantic, UINT world_index, const std::array<float, 3>& toward) {
+      std::vector<float> world;
+      std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+      for (UINT i = 0; i < 5; ++i) {
+        elements.push_back({(shader.positions || i == 0) ? "POSITION" : "TEXCOORD", (shader.positions || i == 0) ? i : (i - 1),
+                            DXGI_FORMAT_R32G32B32A32_FLOAT, 0, i * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
+      }
+      ComPtr<ID3D11InputLayout> layout;
+      ComPtr<ID3D11VertexShader> vs;
+      ComPtr<ID3D11GeometryShader> gs;
+      const D3D11_SO_DECLARATION_ENTRY entry = {.SemanticName = world_semantic, .SemanticIndex = world_index, .ComponentCount = 3};
+      const UINT stride = 12;
+      if (code.empty() || FAILED(device->CreateInputLayout(elements.data(), 5, code.data(), code.size(), &layout))
+          || FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, &vs))
+          || FAILED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &entry, 1, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &gs))) {
+        return world;
+      }
+      const auto sun = ColourTexture(1, 1, false, {toward[0], toward[1], toward[2], 1.f});
+      const std::array<float, 8> billboard = {0.f, 0.f, 0.f, 0.f, -2.f, -1.f, 0.f, 8.f};  // the cull range before every tree, 8 views
+      const auto billboard_buffer = ConstantBuffer(billboard.data(), sizeof(billboard));
+      for (const auto& tree : trees) {
+        std::array<float, 66 * 4> camera = {};
+        for (int c = 0; c < 3; ++c) camera[c] = tree[c] + toward[c] * 1000.f;
+        camera[19 * 4 + 2] = -toward[1];  // the view's direction, its height
+        for (int c = 0; c < 4; ++c) camera[(10 + c) * 4 + c] = 1.f;
+        const auto camera_buffer = ConstantBuffer(camera.data(), sizeof(camera));
+        std::array<std::array<float, 20>, 3> vertices = {};
+        for (size_t v = 0; v < 3; ++v) {
+          vertices[v] = {CORNERS[v][0], CORNERS[v][1], 0.f, 1.f, 0.5f, 0.5f, 0.f, 0.f, tree[0], tree[1], tree[2], 1.f, 0.6f, 0.f, 0.8f, 1.2f, 0.5f, 0.f, 0.f, 0.f};
+        }
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(vertices), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+        const D3D11_SUBRESOURCE_DATA data = {.pSysMem = vertices.data()};
+        ComPtr<ID3D11Buffer> vertex_buffer;
+        device->CreateBuffer(&desc, &data, &vertex_buffer);
+        const UINT vertex_stride = 80;
+        const UINT zero = 0;
+        context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &vertex_stride, &zero);
+        context->IASetInputLayout(layout.Get());
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(vs.Get(), nullptr, 0);
+        context->VSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
+        context->VSSetConstantBuffers(1, 1, billboard_buffer.GetAddressOf());
+        context->VSSetShaderResources(0, 1, sun.GetAddressOf());
+        context->GSSetShader(gs.Get(), nullptr, 0);
+        context->PSSetShader(nullptr, nullptr, 0);
+        context->SOSetTargets(1, so.GetAddressOf(), &zero);
+        context->Draw(3, 0);
+        ID3D11Buffer* none = nullptr;
+        context->SOSetTargets(1, &none, &zero);
+        context->CopyResource(staging.Get(), so.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return std::vector<float>();
+        world.insert(world.end(), static_cast<const float*>(mapped.pData), static_cast<const float*>(mapped.pData) + 9);
+        context->Unmap(staging.Get(), 0);
+      }
+      context->ClearState();
+      return world;
+    };
+    const auto game = ReadFile(pack + "\\0x" + shader.game + ".vs_5_0.cso");
+    const auto ours = ReadFile(built + "\\" + shader.ours + ".cso");
+    const auto before = older.empty() ? std::vector<uint8_t>() : ReadFile(older + "\\" + shader.ours + ".cso");
+    for (const double height : {5.0, 40.0, 60.0, 70.0, 80.0, 89.0}) {
+      const double turn = 0.7 + any(random);
+      const double up = height * 0.017453292519943295;
+      const std::array<float, 3> toward = {static_cast<float>(std::cos(up) * std::cos(turn)), static_cast<float>(std::sin(up)), static_cast<float>(std::cos(up) * std::sin(turn))};
+      const auto reference = run(game, "TEXCOORD", 2, toward);
+      const auto apart = [&](const std::vector<uint8_t>& code) {
+        const auto world = run(code, "TEXCOORD", 0, toward);
+        if (world.empty() || world.size() != reference.size()) return std::numeric_limits<double>::infinity();
+        double worst = 0.0;
+        for (size_t i = 0; i < world.size(); ++i) worst = std::isfinite(world[i]) ? std::max(worst, std::fabs(double(world[i]) - reference[i])) : std::numeric_limits<double>::infinity();
+        return worst;
+      };
+      const double error = apart(ours);
+      std::printf("far tree %s, the sun at %.0f degrees: %.5f m from the game's card", shader.game, height, error);
+      CHECK(error <= 0.01, "far tree %s at %.0f degrees: %.4f m from the game's card", shader.game, height, error);
+      if (!before.empty()) {
+        const double control = apart(before);
+        std::printf("; CONTROL the older build %.3f m", control);
+        CHECK(height < 80.0 || control > 1.0, "far tree %s: CONTROL the older build leans too", shader.game);
+      }
+      std::printf("\n");
+    }
+  }
+}
+
 int main(int argc, char** argv) {
-  if (argc < 3) {
-    std::printf("usage: tests <the game's csos> <the add-on's built csos> [<the older build's csos>]\n");
+  if (argc < 4) {
+    std::printf("usage: tests <the game's csos> <the add-on's built csos> <repo> [<the older build's csos>]\n");
     return 2;
   }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("no device\n");
     return 2;
   }
-  for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
-  TestMarch(argv[1], argv[2]);
-  TestAutoExposure(argv[1], argv[2]);
-  TestSunMaskMarch(argv[1]);
-  TestPointShadowTwins(argv[1], argv[2]);
-  TestReflectionResolve(argv[2], (argc > 3) ? argv[3] : "");
+  const std::string older = (argc > 4) ? argv[4] : "";
+  std::array<char, 16> part = {};
+  GetEnvironmentVariableA("WH3_SHADERS_PART", part.data(), static_cast<DWORD>(part.size()));
+  if (std::string_view(part.data()) != "shadows") {
+    for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
+    TestMarch(argv[1], argv[2]);
+    TestAutoExposure(argv[1], argv[2]);
+    TestPointShadowTwins(argv[1], argv[2]);
+    TestReflectionResolve(argv[2], older);
+  }
+  for (const uint32_t hash : {0xE6BCBA8Au, 0xF09472ECu}) TestSunMaskMarch(argv[1], hash);
+  // The cascades by their description: today's 4 and a lower Shadows' 2 or 3; not one of the interface's views, a cube, a texture array.
+  for (const auto& [width, height, slices, format, cascades] :
+       std::initializer_list<std::tuple<UINT, UINT, UINT, DXGI_FORMAT, bool>>{
+        {4096u, 4096u, 4u, DXGI_FORMAT_R32_TYPELESS, true}, {2048u, 2048u, 3u, DXGI_FORMAT_R32_TYPELESS, true},
+        {1024u, 1024u, 2u, DXGI_FORMAT_R32_TYPELESS, true}, {1024u, 1024u, 1u, DXGI_FORMAT_R32_TYPELESS, false},
+        {512u, 512u, 6u, DXGI_FORMAT_R32_TYPELESS, false}, {3840u, 2160u, 2u, DXGI_FORMAT_R32_TYPELESS, false},
+        {512u, 512u, 3u, DXGI_FORMAT_BC7_UNORM_SRGB, false}}) {
+    CHECK(twwarhammer3::sun_shadows::CascadeMaps({.Width = width, .Height = height, .MipLevels = 1, .ArraySize = slices, .Format = format}) == cascades,
+          "cascades: %u x %u [%u] format %d taken wrongly", width, height, slices, static_cast<int>(format));
+  }
+  TestPatchBefore(argv[1]);
+  TestShadowlessSuns(argv[1], argv[3]);
+  TestCutOuts(argv[1], argv[3]);
+  TestRrExtraInputs(argv[2], older);
+  TestFarTrees(argv[1], argv[2], older);
   std::printf("%s (%d failures; %s)\n", failures == 0 ? "PASS" : "FAIL", failures,
               warp ? "WARP: the byte gate" : "GPU: a smoke bar; the byte gate is WARP");
   return failures == 0 ? 0 : 1;

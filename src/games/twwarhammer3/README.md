@@ -24,7 +24,13 @@
   game's does; the fog after a failed shader creation; the render scale after a crash.
 - Removed: the other DLSS mod's own depth of field shaders.
 - Fixed: Far Tree Shadows (off by default) no longer flicker and swing with the view: the rays meet the flat trees turned to the
-  sun, not to the camera.
+  sun, not to the camera, and leaning over under a high sun as the game's do.
+- Fixed: with the in-game **Shadows Off** ray-traced sun shadows and Bend's contact shadows work: its two sun shaders without a
+  shadow (76A707E5, F9F8CE80) take them as their shadowed twins do, and its sun mask (F09472EC) leaves the game's own contact
+  shadows out, which doubled ours (`test/tw_warhammer3_shaders` parts 4 and 8; no recording has this setting).
+- Fixed: 15 more materials with holes (common units and dissolving characters among them) cast their holes in ray-traced shadows, not
+  a solid shape (part 9).
+- Fixed: at lower in-game Shadows, where the game may draw 2 or 3 shadow maps instead of 4, casters outside the view still count.
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 

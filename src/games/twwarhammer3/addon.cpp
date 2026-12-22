@@ -66,6 +66,7 @@
 #include "./object_motion.hpp"
 #include "./vfx_particles.hpp"
 #include "./resolution_scale.hpp"
+#include "./sun_shadows.hpp"
 #include "./taa_dlss.hpp"
 #include "./more_tests.hpp"
 #include "../twrome2/engine_tweaks.hpp"
@@ -1360,21 +1361,21 @@ void OnResolved(reshade::api::command_list* cmd_list) {
 // The sun's mask (E6BCBA8A, before the sun draw and this frame's trace) the same, while rays cast the sun's shadow: lit cascades, no
 // contact march; smoke, clouds and the terrain's map stay. Fog, portraits and forward passes read the maps, so the casters still draw.
 // With the maps kept under ours (Bend Screen-Space Shadows; the rays always replace them, ATN 11-16) the game's own bytes draw
-// the mask without their contact march, the one method per effect: its sss constants (b3) as a copy with
-// sss_screen_space_shadows_enabled (byte 28) 0, the game with its in-game screen-space shadows off; the game's buffer bound again
-// after the draw.
+// the mask without their contact march, the one method per effect (sun_shadows::MarchOff). So does F09472EC, the mask of the in-game
+// shadows off, under the rays too: it reads no cascades.
 // Fog Strength off 1 too on what no upsample scales: the 3 full-resolution fog lights and the legacy fog (the half-resolution lights go
 // through 78E4CBF2; the extinction 34719E09 is every map's). None of the 4 drew in any run: level B.
 namespace traced_lights {
 
-constexpr std::array<uint32_t, 16> SHADERS = {0x8AD6BFD4, 0xEBF0B0A0, 0xB2453C88, 0x1315B4F2, 0x2240F035, 0xF551453C, 0xBE7249F1, 0xEE766574,
+constexpr std::array<uint32_t, 17> SHADERS = {0x8AD6BFD4, 0xEBF0B0A0, 0xB2453C88, 0x1315B4F2, 0x2240F035, 0xF551453C, 0xBE7249F1, 0xEE766574,
                                               0xA8F5202D, 0xC506E37C, 0xD13AF2EA, 0x4347C118, 0x438D86B8, 0x7998DC13,
-                                              0xE6BCBA8A, 0xC5B0D1F3};
+                                              twwarhammer3::sun_shadows::MASKS[0].shader_hash, 0xC5B0D1F3,
+                                              twwarhammer3::sun_shadows::MASKS[1].shader_hash};
 constexpr size_t POINT_LIGHT_SHADERS = 8;
 constexpr size_t FOG_SHADERS = 6;
 constexpr size_t SUN_MASK = POINT_LIGHT_SHADERS + FOG_SHADERS;
 constexpr size_t LEGACY_FOG = SUN_MASK + 1;
-constexpr UINT SSS_MARCH_OFFSET = 28;
+constexpr size_t SUN_MASK_WITHOUT_CASCADES = LEGACY_FOG + 1;  // no shader of ours
 std::atomic_bool bend_runs = false;  // Bend's mask this frame (OnPresent)
 std::array<std::span<const uint8_t>, SHADERS.size()> codes = {};
 std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, SHADERS.size()> ours = {};
@@ -1387,9 +1388,7 @@ float fog_strength_written = 1.f;
 Microsoft::WRL::ComPtr<ID3D11Buffer> game_b8;
 bool b8_swapped = false;
 std::atomic_bool create_failed_logged = false;
-Microsoft::WRL::ComPtr<ID3D11Buffer> sss_without_march;  // b3's copy
-Microsoft::WRL::ComPtr<ID3D11Buffer> zeros;
-Microsoft::WRL::ComPtr<ID3D11Buffer> game_b3;
+twwarhammer3::sun_shadows::MarchOff march_off;
 ID3D11Device* own_device = nullptr;  // what `ours` and fog_strength_buffer were made on (DeviceChanged)
 
 void OnDestroyDevice(reshade::api::device*) {
@@ -1397,9 +1396,7 @@ void OnDestroyDevice(reshade::api::device*) {
   game_shader.Reset();
   fog_strength_buffer.Reset();
   game_b8.Reset();
-  sss_without_march.Reset();
-  zeros.Reset();
-  game_b3.Reset();
+  march_off = {};
 }
 
 // Registered after rt_scene's hooks, so run after them: their texture is bound by now, or isn't this frame.
@@ -1408,7 +1405,8 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
   const size_t index = &hash - SHADERS.data();
   const bool first_run = !logged[index].exchange(true, std::memory_order_relaxed);
   if (first_run) {
-    renodx::utils::log::i(std::format("[Warhammer III] First run: {} draw, ps {:08X}.", (index == SUN_MASK) ? "sun mask" : "light or fog", hash));
+    renodx::utils::log::i(std::format("[Warhammer III] First run: {} draw, ps {:08X}.",
+                                      (index == SUN_MASK || index == SUN_MASK_WITHOUT_CASCADES) ? "sun mask" : "light or fog", hash));
   }
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -1445,53 +1443,22 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
     OnDestroyDevice(nullptr);
   }
   bool scales_fog = false;
-  if (index == SUN_MASK) {
+  if (index == SUN_MASK || index == SUN_MASK_WITHOUT_CASCADES) {
     if (!twattila::frame_history::MainViewport(native)) return {};
     const bool traced = twattila::rt_scene::SunShadowsTraced();
     if (!traced && !bend_runs.load(std::memory_order_relaxed)) return {};
-    if (!traced) {
-      native->PSGetConstantBuffers(3, 1, game_b3.ReleaseAndGetAddressOf());
-      D3D11_BUFFER_DESC desc = {};
-      if (game_b3) {
-        game_b3->GetDesc(&desc);
-      }
-      if (desc.ByteWidth < SSS_MARCH_OFFSET + sizeof(uint32_t)) {
-        game_b3.Reset();
-        return {};
-      }
-      D3D11_BUFFER_DESC copy_desc = {};
-      if (sss_without_march) {
-        sss_without_march->GetDesc(&copy_desc);
-      }
-      if (copy_desc.ByteWidth != desc.ByteWidth || !zeros) {
-        Microsoft::WRL::ComPtr<ID3D11Device> device;
-        native->GetDevice(device.GetAddressOf());
-        constexpr std::array<uint32_t, 4> ZEROS = {};
-        const D3D11_BUFFER_DESC copy = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-        const D3D11_BUFFER_DESC zeros_desc = {.ByteWidth = sizeof(ZEROS), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-        const D3D11_SUBRESOURCE_DATA zeros_data = {.pSysMem = ZEROS.data()};
-        if (FAILED(device->CreateBuffer(&copy, nullptr, sss_without_march.ReleaseAndGetAddressOf()))
-            || FAILED(device->CreateBuffer(&zeros_desc, &zeros_data, zeros.ReleaseAndGetAddressOf()))) {
-          sss_without_march.Reset();
-          game_b3.Reset();
-          return {};
-        }
-      }
-      // A constant buffer takes no update of a part: the game's whole, then the flag from the buffer of zeros.
-      native->CopyResource(sss_without_march.Get(), game_b3.Get());
-      const D3D11_BOX flag = {.left = 0, .top = 0, .front = 0, .right = sizeof(uint32_t), .bottom = 1, .back = 1};
-      native->CopySubresourceRegion(sss_without_march.Get(), 0, SSS_MARCH_OFFSET, 0, 0, zeros.Get(), 0, &flag);
-      native->PSSetConstantBuffers(3, 1, sss_without_march.GetAddressOf());
+    if (!traced || index == SUN_MASK_WITHOUT_CASCADES) {
+      if (!march_off.Bind(native, twwarhammer3::sun_shadows::MASKS[(index == SUN_MASK) ? 0 : 1].constants_slot)) return {};
       if (!march_off_logged.exchange(true, std::memory_order_relaxed)) {
-        renodx::utils::log::i("[Warhammer III] Applied: the game's contact march off in the sun mask (Bend shadows the sun).");
+        renodx::utils::log::i(std::format("[Warhammer III] Applied: the game's contact march off in the sun mask {:08X} ({}).", hash,
+                                          traced ? "rays" : "Bend"));
       }
       return {.post_callback = [](Context& post, const void*) {
         auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
         renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
         if (post_native != nullptr) {
-          post_native->PSSetConstantBuffers(3, 1, game_b3.GetAddressOf());
+          march_off.PutBack(post_native);
         }
-        game_b3.Reset();
       }};
     }
   } else {
@@ -1825,7 +1792,7 @@ void BuildRuntimeData() {
   custom_shaders[0x2559E5AE] = {.crc32 = 0x2559E5AE, .on_inject = not_injected, .on_draw = [](auto* cmd_list) { return reflections::OnBlur(cmd_list, &reflections::blur_x_full); }, .on_drawn = &reflections::SwapBack};
   custom_shaders[0xDB5D3C54] = {.crc32 = 0xDB5D3C54, .on_inject = not_injected, .on_draw = [](auto* cmd_list) { return reflections::OnBlur(cmd_list, &reflections::blur_y_full); }, .on_drawn = &reflections::SwapBack};
   // Point lights and fog: the same, our copies aren't the game's unless the rays are bound (the traced_lights namespace above).
-  for (size_t index = 0; index < traced_lights::SHADERS.size(); ++index) {
+  for (size_t index = 0; index < traced_lights::SUN_MASK_WITHOUT_CASCADES; ++index) {
     const uint32_t hash = traced_lights::SHADERS[index];
     traced_lights::codes[index] = custom_shaders[hash].code;
     custom_shaders[hash] = {.crc32 = hash, .on_inject = not_injected};
@@ -2558,7 +2525,7 @@ constexpr auto OnCascadeCaster = []<typename Context>(Context& command) -> renod
   if (FAILED(depth_resource.As(&depth_texture))) return {};
   D3D11_TEXTURE2D_DESC depth_desc = {};
   depth_texture->GetDesc(&depth_desc);
-  if (depth_desc.ArraySize != 4) return {};
+  if (!twwarhammer3::sun_shadows::CascadeMaps(depth_desc)) return {};
   if (!tree && !cascade_skip_logged.exchange(true, std::memory_order_relaxed)) {
     renodx::utils::log::i(std::format("[Warhammer III] First run: a draw into the shadow maps skipped, vs {:08X}, the maps {}x{}.",
                                       command.template GetCallbackData<uint32_t>(), depth_desc.Width, depth_desc.Height));
@@ -2747,15 +2714,16 @@ constexpr std::array<twattila::frame_history::CameraRun, 7> CAMERA_LAYOUT = {{
 }};
 
 // Light Bounce (twattila/light_bounce.hpp): directionallight.hlsl's sun light draws, one shader for every model (g_skin_enable), the camera at b1,
-// the G-buffer's channels 1-4 from their first slot.
+// the G-buffer's channels 1-4 from their first slot. 76A707E5 and F9F8CE80 read no shadow of the sun: they take the rays' and Bend's
+// as their shadowed twins do (test/tw_warhammer3_shaders part 8).
 constexpr std::array<twattila::light_bounce::SunDraw, 7> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x18A84893, .standard = true, .gbuffer_slot = 10, .camera_slot = 1, .lighting_slot = 4, .camera_layout = CAMERA_LAYOUT, .ao_slot = 4, .ssao_constants_slot = 3, .ambient_final_sites = 2, .sky_harmonics_slot = 5, .environment_slot = 0},
     {.shader_hash = 0x24F97B7B, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
-    {.shader_hash = 0x76A707E5, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .camera_layout = CAMERA_LAYOUT, .ambient_final_sites = 1, .diffuse_rule = 2.f, .sky_harmonics_slot = 1, .environment_slot = 0},
+    {.shader_hash = 0x76A707E5, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .camera_layout = CAMERA_LAYOUT, .ambient_final_sites = 1, .shadowless = true, .shadowless_clouds = true, .diffuse_rule = 2.f, .sky_harmonics_slot = 1, .environment_slot = 0},
     {.shader_hash = 0x9EAD8951, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
     {.shader_hash = 0xCCEF2C1E, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
     {.shader_hash = 0xF0E2D5EC, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
-    {.shader_hash = 0xF9F8CE80, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 2, .sky_harmonics_slot = 2, .environment_slot = 0},
+    {.shader_hash = 0xF9F8CE80, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 2, .shadowless = true, .shadowless_reads = twwarhammer3::sun_shadows::F9F8CE80_READS, .sky_harmonics_slot = 2, .environment_slot = 0},
 }};
 
 // Ray tracing's scene (twattila/rt_scene.hpp): the G-buffer's opaque meshes as the game's own vertex shaders draw them
@@ -2845,7 +2813,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 48> SCENE_SHADERS = {{
     {.hash = 0x783383C6, .capture_shader = __rt_capture_leaf, .rows_shader = __rt_rows_tree, .second_rows = true, .foliage = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .mask_slot = 1, .key_family = 0x783383C6},
     // fx_weighted in the shadow pass (o0 = cb0[10-13] x the world position, o2 that position, by their bytes): drawn for casters whose
     // shadow falls in view, behind the camera too (trace c1a, bm_siege: depth 4096x4096 [4], PS none, 642CCC99, B2358145). Solid, as a unit without its mask.
-    // Cut out by the shadow pass's own mask with the row (B2358145: t0's alpha at TEXCOORD1, cut_out_masks), their UV through the second shader.
+    // Cut out by the shadow pass's own masks with the row (9CE15A36, the common unit's; B2358145, 3AE47CFD, AEB649C7: t0's alpha at
+    // TEXCOORD1, cut_out_masks), their UV through the second shader.
     {.hash = 0xBADA4FE3, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1, .cascade_keep = __rt_outside_view, .cascade_keep_uv = __rt_outside_view_uv},
     {.hash = 0x46E626D5, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1, .cascade_keep = __rt_outside_view, .cascade_keep_uv = __rt_outside_view_uv},
     // Every other caster family in the shadow pass (traces c1a, bm_siege, bm_gates, bm_battle, c5). Placed from their rows: a mesh's BLAS once, shared with the main pass's by key_family when
@@ -2902,6 +2871,7 @@ const twattila::rt_scene::Host RT_HOST = {
     .campaign_metre = 0.1f,
     .faded_row = &rays_faded_parts_row,
     .faded_pixel_shaders = twwarhammer3::FADED_PIXEL_SHADERS,
+    .cascade_target = twwarhammer3::sun_shadows::CascadeMaps,
 };
 
 // What only the campaign map draws: its borders, the shroud's plane (rt_positions: its sea's level).
