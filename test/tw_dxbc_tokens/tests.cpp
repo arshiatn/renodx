@@ -306,7 +306,7 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
   const std::vector<uint8_t> fast = dxbc::FastGeometryShader(record_code, dxbc::FastGeometryForm::ONE_VERTEX);
   const std::vector<uint8_t> three = dxbc::FastGeometryShader(record_code, dxbc::FastGeometryForm::THREE_VERTICES);
   const std::string fast_text = Disassemble(fast);
-  row(6, "the one-vertex form, read by the disassembler", has(fast_text, "dcl_maxout 1\n") && has(fast_text, "mov o12.x, v[0][12].xyzw") && has(fast_text, "mov o13.x, vPrim") && has(fast_text, "emit_stream m0"));
+  row(6, "the one-vertex form, read by the disassembler", has(fast_text, "dcl_maxout 1\n") && has(fast_text, "mov o12.x, v[0][12].x\n") && has(fast_text, "mov o0.xyzw, v[0][0].xyzw\n") && has(fast_text, "mov o2.xz, v[0][2].xxzx\n") && has(fast_text, "mov o13.x, vPrim") && has(fast_text, "emit_stream m0"));
   row(6, "the one-vertex form taken", dxbc::IsFastGeometryShader(fast));
   row(6, "refused: three vertices kept", !three.empty() && !dxbc::IsFastGeometryShader(three));
   const dxbc::Program program = dxbc::Read(fast);
