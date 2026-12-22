@@ -610,7 +610,7 @@ bool Walk(const World& world) {
 // ---- The random numbers.
 
 uint32_t& GameWord() { return *reinterpret_cast<uint32_t*>(effect_random::GAME_WORD); }
-// Where a new emitter's own numbers start, by the game's constructor of every emitter.
+// Where a new emitter's own numbers start, by the game's constructor (each kind of emitter has these lines in its own).
 uint32_t NewEmitterStart() {
   alignas(16) std::array<uint8_t, 0x200> emitter = {};
   alignas(16) std::array<uint8_t, 0x80> controller = {};

@@ -33,9 +33,9 @@
 //
 // The game's draws that new particles take while the update runs on several threads are two: three numbers at once
 // (DrawThree), and the piece of an effect's shape with a place on it, which the compiler wrote into its one function
-// (PieceNumbers). The word itself stays the game's for what else draws from it: the wind, and new effects' and emitters'
-// start values, on the main thread or on the one whose particle starts the effect. The battle itself and a replay read
-// none of it.
+// (PieceNumbers). They say where a particle starts, and one number of its row. The word itself stays the game's for what
+// else draws from it: the wind, and new effects' and emitters' start values, on the main thread or on the one whose
+// particle starts the effect. The battle itself and a replay read none of it.
 //
 // An emitter has numbers of its own as well (its particles' life, direction and speed): the same generator, from where the
 // word stands when it is made. In the game the particles' draws carry the word on from frame to frame; here only the few
