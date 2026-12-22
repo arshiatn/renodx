@@ -58,8 +58,8 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   jittered as the game uploads it (Halton 2 / 3 over 8 frames), the depth comes from gBuffer1's linear depth (kept at
   the sun pass 0xCCCB7253) and the camera's motion from that depth and both frames' cameras (`d1_upscale_inputs`). At
   the tone mapper's draw its Base goes through the upscaler and the result is written back into it
-  (`d1_upscale_output`): fog of war, outlines and the UI stay the game's. DLSS's presets L / M and Ray Reconstruction
-  get the colour's square root. Frame generation takes the back buffer before CombineUI as its HUD-less image; Reflex
+  (`d1_upscale_output`): fog of war, outlines and the UI stay the game's. Every upscaler and Ray
+  Reconstruction get the scene's light as it is, NVIDIA's form before a tone mapper. Frame generation takes the back buffer before CombineUI as its HUD-less image; Reflex
   for the game's presents. The in-game anti-aliasing must be off. While an upscaler runs, the ground, walls and characters
   use sharper texture levels (Texture LOD Bias, Sharper by default: NVIDIA's -1 at DLAA; Off is the game's own). A camera
   that jumps (a portal, a character on the other side of the map) starts the upscaler's history again: no smear of the

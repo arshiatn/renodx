@@ -46,6 +46,7 @@
 #include "../twattila/rt_scene.hpp"
 #include "../twattila/test_hooks.hpp"
 #include "../twattila/texture_lod_bias.hpp"
+#include "../twattila/upscaler_feed.hpp"
 #include "./ray_tracing.hpp"
 #include "./shared.h"
 #include "./upscaling.hpp"
@@ -760,12 +761,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .width = display.width,
       .height = display.height,
   });
-  // DLSS's presets L and M and Ray Reconstruction get the colour's square root (memory "DLSS L/M dark tones").
+  // Before the tone mapper every upscaler takes the light as it is (the shared rule, NVIDIA's HDR input).
   const float texture_steps = twattila::texture_lod_bias::SharperSteps(aa.texture_lod_bias, aa.method == twattila::anti_aliasing::Method::XESS);
   divinity::upscaling::Update(queue,
                               {.upscaling = upscaling,
                                .preset = aa.dlaa_preset,
-                               .square_root = upscaling && (ray_reconstruction || (aa.method == twattila::anti_aliasing::Method::DLAA && aa.dlaa_preset != 11u)),
+                               .square_root = twattila::upscaler_feed::SquareRootFeed(twattila::upscaler_feed::ColorStage::SCENE_LINEAR,
+                                                                                      twattila::upscaler_feed::NamedPreset(aa.dlaa_preset, 1.f),
+                                                                                      ray_reconstruction, aa.method == twattila::anti_aliasing::Method::DLAA, true),
                                .ray_reconstruction = ray_reconstruction,
                                .ray_reconstruction_preset = aa.ray_reconstruction_preset,
                                .debug_view = aa_sliders.debug_view != 0.f,

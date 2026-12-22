@@ -56,8 +56,7 @@ using Microsoft::WRL::ComPtr;
 struct Settings {
   bool upscaling = false;  // an upscaler chosen and the helper next to the add-on
   uint32_t preset = 0;     // DLSS's NVSDK_NGX_DLSS_Hint_Render_Preset
-  // The colour's square root (DLSS's L and M presets and Ray Reconstruction crush the darks of linear HDR: memory "DLSS
-  // L/M dark tones"), squared back after.
+  // The colour's square root, squared back after: twattila/upscaler_feed.hpp SquareRootFeed, off before the tone mapper.
   bool square_root = false;
   bool ray_reconstruction = false;
   uint32_t ray_reconstruction_preset = 0;
