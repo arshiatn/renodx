@@ -31,8 +31,8 @@
 #include <iterator>
 #include <limits>
 #include <map>
-#include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1483,13 +1483,15 @@ void Faults() {
     late_light::Release();
   };
   const auto ends = [](const Hooks& hooks) { return Ends(FULL, RIVER, hooks); };
-  for (const auto& [cell, run] : {std::pair<const char*, Result (*)()>{"C1", [] { return Ends(FULL, RIVER); }}, {"C2", [] { return Caustics(RIVER); }}}) {
+  const auto with_caustics = [](const char* bar, const std::function<Result()>& run) {
     late_light::Release();
     host_state.caustics_in_dark = true;
-    Report(cell, "the dark draw with the caustics", run(), true);
+    Report(bar, "the dark draw with the caustics", run(), true);
     host_state.caustics_in_dark = false;
     late_light::Release();
-  }
+  };
+  with_caustics("C1", [] { return Ends(FULL, RIVER); });
+  with_caustics("C2", [] { return Caustics(RIVER); });
   plant("C1", "the dark draw in the bed's shadow", 29, [] { return Ends(FULL, RIVER); });
   combine("C1", "dark and lit exchanged", "((1.f - visibility) * shadow) + (visibility * lit.Load(pixel))", "(visibility * shadow) + ((1.f - visibility) * lit.Load(pixel))", ends);
   for (const size_t water : {RIVER, PLANE}) {
@@ -1579,7 +1581,8 @@ void Faults() {
 int main(int argc, char** argv) {
   if (argc != 4) return 2;
   std::vector<std::filesystem::path> dumps;
-  for (const auto folder : std::views::split(std::string_view(argv[1]), ';')) dumps.emplace_back(std::string_view(folder));
+  std::istringstream folders(argv[1]);
+  for (std::string folder; std::getline(folders, folder, ';');) dumps.emplace_back(folder);
   shader_folder = argv[2];
   const auto adapter = tw_test::Adapter();
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;

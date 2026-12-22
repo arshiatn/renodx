@@ -37,6 +37,7 @@
 #include <limits>
 #include <map>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -47,6 +48,7 @@
 #include "../../utils/log.hpp"
 #include "../../utils/state.hpp"
 #include "./frame_history.hpp"
+#include "./frame_trace.hpp"
 #include "./late_surface_plane_gs.h"
 #include "./late_surface_river_gs.h"
 #include "./particle_history.hpp"
@@ -99,7 +101,7 @@ enum class Trigger : uint8_t { NONE,
                                BIND,
                                READER };
 
-// One frame's, for the frame trace.
+// One frame's, for the frame trace's marks and the test.
 struct Report {
   uint64_t frame = UINT64_MAX;
   uint32_t draws = 0;         // taken
@@ -200,6 +202,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   if (report.frame != frame.number) report = {.frame = frame.number};
   if (resolved_frame == frame.number) {
     ++report.second_group;
+    if (frame_trace::Tracing()) frame_trace::Mark("late light: a draw after its mix, left as it was");
     return false;
   }
   // The dark and surface draws find this draw by its own depth: without a depth write the lit water would stay as it is.
@@ -430,6 +433,12 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
   native->OMSetRenderTargets(1, late.light_target.GetAddressOf(), nullptr);
   native->Draw(3, 0);
+  if (frame_trace::Tracing()) {
+    constexpr std::array<std::string_view, 4> TRIGGER_NAMES = {"nothing", "a copy", "a bind", "its reader"};
+    frame_trace::Mark(std::format("late light: {} draws mixed at {}{}, {} left for their other blending, the helper {}", report.draws,
+                                  TRIGGER_NAMES.at(static_cast<size_t>(trigger)), (report.blended ? " (the game blends)" : ""), report.other_blend,
+                                  (report.answered ? "answered" : "did not answer")));
+  }
 }
 
 }  // namespace internal
@@ -499,7 +508,7 @@ inline void OnPresent() {
   }
 }
 
-// The draws, trigger and answer of the last frame with a late draw (`frame`), for the frame trace.
+// The draws, trigger and answer of the last frame with a late draw (its `frame`), for the test.
 inline const Report& LastReport() { return internal::report; }
 
 inline void Release() {
