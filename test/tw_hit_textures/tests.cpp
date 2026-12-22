@@ -9,20 +9,41 @@
 // any run:
 //   flat     600 frames, no wait on the processor in either part, 64 textures of one colour = number + version, each written
 //            anew or given another size every 8 to 16 frames, all read by a trace each frame: 0 wrong colours; a texture is
-//            there in the frame of its first draw; a change is seen at most 2 + ceil(q / 8) frames after it was asked, q the
-//            changes on their way then. flat_a: the game's bytes; flat_b: decoded; flat_none: two of five requests without a
-//            result, so that after the second the game's GPU waits for the helper only in BeforeSharedWrites.
+//            there in the frame of its first draw (32 a frame, Remix's most); a change is seen at most 2 + ceil(q / 8) frames
+//            after it was asked, q the changes on their way then; after 30 quiet frames every texture has its newest bytes and
+//            size. flat_a: the game's bytes; flat_b: decoded, both with three lists a request that read the textures, as the
+//            path, the bounce and the direct light do; flat_none: two of five requests without a result, so that after the
+//            second the game's GPU waits for the helper only in BeforeSharedWrites.
 //   lost     as flat_a, every 20th request finds no trace and its list is never read: 0 wrong colours, all right at the end.
+//   cross    as flat_a, a change every 1 to 6 frames, so that they cross each other: the bytes in flat's time, all right after
+//            150 quiet frames. The sizes' time is printed: a size waits for the bytes on their way for that texture, as Remix
+//            leaves a queued one [RX rtx_texture_manager.cpp:1004-1008], and more than its 16 changes at once are asked for.
+//   cut_write  one write in the frame after a cut: seen within flat's time, all right at the end.
 //   bytes    random bytes, every page format, sRGB and not, mips that are no whole blocks, a mip larger than a page, array
 //            layers: 0 wrong bytes on every mip (bytes_b: no 8-bit code off by more than one).
-//   life     the same bytes made again take the same id and copy, one of two alike written gets its own again, what the game
-//            lets go of goes, a fresh texture manager gets everything again, a new map: 0 wrong bytes after each.
-//   memory   1 GiB, 144 of 260 textures (1,386 MiB) in view, another 144 from frame 600 on: never above the budget, what
-//            D3D12 says is alive = what is counted, the process grown by that within 5 %, at the end each texture in view as
-//            the policy asked. Then 512 MiB: under it within 60 frames, never more than 85 MiB above where it stood. The
-//            budget with the game's own use.
-// Planted faults (cell:fault), each of which must fail its own bar: nowait, freed, descriptor, index; record, larger, game.
-// The order each fault needs is forced: every trace is held until the helper recorded the list after it.
+//   parts_lost  a mip of four pages, one of its lists never read: every byte right, nothing left on its way.
+//   policy   relations said in the first frame, before the route is known: the normal map holds its colour texture's mips; a
+//            texture 4 : 1 holds the mip its reads ask for; one drawn solid and then as a cut-out, and one whose twin of the
+//            same bytes is a cut-out, hold mip 0; the same again with a fresh manager.
+//   channels route (b): read as one channel first, as a colour later: every byte right.
+//   release  40 textures at mip 2 asked for mip 0 and all let go of in the next frame, 8 frames later the same bytes again and 16 more
+//            textures: each at its mip 0 with the right bytes, nothing left on its way.
+//   short    no memory for the first 40 textures the helper makes: every byte right at the end.
+//   off      pages the helper can not open: both routes given up, off within 140 frames, nothing of the game's held.
+//   many     1,655 new textures in one frame: at most 32 more a list, all there within ceil(1655 / 32) + 6 lists.
+//   restart  recorded lists only, none runs, the fence's progress given by hand: three lists a request read the textures, the
+//            add-on's writer starts anew: nothing is freed that one of them may still read, and all of it afterwards.
+//   life     three lists a request; the same bytes made again take the same id and copy, one of two alike written gets its own
+//            again, what the game lets go of goes, a fresh texture manager gets everything again, a new map: 0 wrong bytes
+//            after each; the ids there are those drawn and at most the merged ones beside them. Alone on the card.
+//   memory   1 GiB, 144 of 260 textures (1,386 MiB) in view, another 144 for 15 s (900 frames of 16.7 ms): never above the
+//            budget, what D3D12 says is alive = what is counted, the process grown by that within 5 %, at the end each
+//            texture in view as the policy asked, without its mip 0 at most as many as in Remix's policy run alone on the
+//            same views. Then 512 MiB: under it within 60 frames, never more than 22 MiB above where it stood (16 textures of
+//            1.375 MiB: 16 cuts at once). The budget with the game's own use.
+// Planted faults (cell:fault), each of which must fail its own bar: freed; value (the order before the fix), rows; record,
+// larger, game, cuts. nowait, descriptor and index make the card read what is being written: not in the list, only by name.
+// The order each fault needs is forced: every trace is held until the helper recorded the request after it.
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>
@@ -30,6 +51,7 @@
 #include <dxgi1_6.h>
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -78,6 +100,7 @@ struct Expected {
   Plan plan;
 };
 enum Command : uint32_t { TRACE, NO_TRACE, COMPARE, FRESH_MANAGER };
+constexpr uint8_t NOT_HELD = 255;
 
 struct TestBlock {
   uint32_t fault = 0;
@@ -93,6 +116,8 @@ struct TestBlock {
   uint64_t budget = 0;
   uint64_t card = 0;
   uint32_t targets_given = 0;
+  uint32_t lists = 0;           // that read the textures, a request (Game sets 1: the mapping is zeroed memory)
+  uint32_t wait_for_first = 0;  // 1: the second one is recorded once the GPU is done with the first one of the request before
   std::array<std::array<uint8_t, MAX_TEXTURES>, MAX_FRAMES> targets = {};
   std::array<std::array<uint16_t, MAX_TEXTURES>, MAX_FRAMES> versions = {};
   std::array<Plan, MAX_TEXTURES> plans = {};
@@ -104,6 +129,7 @@ struct TestBlock {
   uint32_t missing = 0;
   uint32_t late = 0;
   uint32_t worst_late = 0;
+  uint32_t late_bytes = 0;  // of `late`, those with old bytes
   uint32_t most_changes = 0;
   uint32_t freed_in_flight = 0;
   uint64_t wrong_bytes = 0;
@@ -112,6 +138,8 @@ struct TestBlock {
   uint32_t resident = 0;
   uint32_t not_as_asked = 0;  // in view, another size than the policy's
   uint32_t not_whole = 0;     // in view, without its mip 0
+  uint32_t stale = 0;         // the newest trace read: textures without their newest bytes and size
+  std::array<uint8_t, MAX_TEXTURES> held = {};  // the finest mip of each id from FIRST_ID on, NOT_HELD: none
   uint64_t used = 0;
   uint64_t alive = 0;
   uint64_t budget_seen = 0;
@@ -232,12 +260,17 @@ class Helper {
     const std::array<HANDLE, 2> handles = {request_, game};
     for (;;) {
       const DWORD woken = WaitForMultipleObjects(2, handles.data(), FALSE, 50);
-      if (woken == WAIT_OBJECT_0 + 1) return 0;
       if (woken == WAIT_TIMEOUT) {
         hold_->Signal(value_);  // no list follows: the last trace may run
         continue;
       }
-      if (woken != WAIT_OBJECT_0) return 1;
+      if (woken != WAIT_OBJECT_0) {
+        // The game is gone. The lists still held end before anything they read is let go of; one waits for a value of the
+        // game's that may never come any more.
+        if (fence_) fence_->Signal(shared_->value);
+        Finish();
+        return (woken == WAIT_OBJECT_0 + 1 ? 0 : 1);
+      }
       if (shared_->generation != generation_ && shared_->fence != 0) {
         Check(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(shared_->fence)), IID_PPV_ARGS(fence_.ReleaseAndGetAddressOf())), "shared fence");
       }
@@ -325,14 +358,17 @@ class Helper {
     return info.CurrentUsage;
   }
 
-  // The test's own wait, between runs only.
-  void Finish() {
-    hold_->Signal(value_);
+  void WaitFor(uint64_t value) {
     const ULONGLONG until = GetTickCount64() + 5000;
-    while (own_->GetCompletedValue() < value_) {
+    while (own_->GetCompletedValue() < value) {
       if (GetTickCount64() > until) End("helper: its GPU work did not end in 5 s");
       Sleep(0);
     }
+  }
+  // The test's own wait, between runs only.
+  void Finish() {
+    hold_->Signal(value_);
+    WaitFor(value_);
   }
 
   // The traces the GPU is done with against what the game had asked for.
@@ -342,11 +378,17 @@ class Helper {
     test_->most_changes = std::max(test_->most_changes, slot->changes);
     if (test_->flat == 0) return;
     const uint32_t allowed = 2 + ((slot->changes + 7) / 8);
+    const bool newest = slot->value >= newest_read_;
+    if (newest) {
+      newest_read_ = slot->value;
+      test_->stale = 0;
+    }
     for (uint32_t index = 0; index < test_->count; ++index) {
       const Seen& seen = slot->seen[index];
       if (test_->versions[slot->frame][index] == 0) continue;  // not drawn yet
       if (seen.found == 0) {
         ++test_->missing;
+        test_->stale += (newest ? 1u : 0u);
         continue;
       }
       const uint32_t code = FlatCode(test_->plans[index].format, seen.value);
@@ -361,6 +403,8 @@ class Helper {
       while (size_behind < slot->frame && test_->targets[slot->frame - size_behind][index] != seen.first_mip) ++size_behind;
       test_->worst_late = std::max({test_->worst_late, behind, size_behind});
       test_->late += (std::max(behind, size_behind) > allowed) ? 1u : 0u;
+      test_->late_bytes += (behind > allowed) ? 1u : 0u;
+      test_->stale += (newest && std::max(behind, size_behind) != 0) ? 1u : 0u;
     }
   }
 
@@ -375,6 +419,45 @@ class Helper {
       return false;
     }
     if (test_->command == FRESH_MANAGER) Fresh();
+    queue_->Wait(fence_.Get(), value);
+    for (uint32_t part = 0; part < test_->lists; ++part) {
+      if (part == 1 && test_->wait_for_first != 0) WaitFor(released_);
+      RecordAndRun();
+    }
+    queue_->Signal(fence_.Get(), value + 1);
+
+    test_->freed_in_flight = freed_before_ + manager_->test_freed_in_flight_;
+    test_->settled = manager_->TestSettled() ? 1u : 0u;
+    test_->used = manager_->Used();
+    test_->alive = manager_->TestCountAlive();
+    test_->budget_seen = manager_->BudgetBytes();
+    test_->process_grown = Usage() - start_usage_;
+    test_->resident = test_->not_as_asked = test_->not_whole = 0;
+    test_->held.fill(NOT_HELD);
+    for (uint32_t id = hit::FIRST_ID; id < manager_->TestCount(); ++id) {
+      if (!manager_->TestResident(id)) continue;
+      ++test_->resident;
+      if (id - hit::FIRST_ID < MAX_TEXTURES) {
+        test_->held[id - hit::FIRST_ID] = static_cast<uint8_t>(manager_->TestFirst(id));
+      }
+    }
+    for (uint32_t id = test_->view_first; id < test_->view_first + test_->view_count && id < manager_->TestCount(); ++id) {
+      test_->not_as_asked += (manager_->TestFirst(id) != manager_->TestRequested(id)) ? 1u : 0u;
+      test_->not_whole += (manager_->TestFirst(id) != 0) ? 1u : 0u;
+    }
+    if (test_->command == COMPARE) {
+      Finish();
+      std::vector<Slot*> read;
+      for (Slot& slot : slots_) read.push_back(&slot);
+      std::ranges::sort(read, {}, &Slot::value);
+      std::ranges::for_each(read, [this](Slot* slot) { Read(slot); });
+      Compare();
+    }
+    return true;
+  }
+
+  // One list that reads the textures, held until the request after its own is recorded.
+  void RecordAndRun() {
     auto slot = std::ranges::find_if(slots_, [&](const Slot& candidate) { return candidate.value <= own_->GetCompletedValue(); });
     if (slot == slots_.end()) {
       slot = slots_.insert(slots_.end(), Slot{});
@@ -435,36 +518,16 @@ class Helper {
       list->CopyResource(slot->readback.Get(), seen_.Get());
     }
     Check(list->Close(), "list close");
-    // The list before this one may run only now: whatever this Record did too early meets that trace.
+    // The same list of the request before may run only now: whatever this Record did too early meets its trace.
     if (test_->fault == FAULT_NO_WAIT) Sleep(2);  // and the game's early write of the pages is done
-    hold_->Signal(value_);
     ++value_;
-    queue_->Wait(fence_.Get(), value);
+    released_ = std::max(released_, value_ - std::min<uint64_t>(value_, test_->lists));
+    hold_->Signal(released_);
     queue_->Wait(hold_.Get(), value_);
     ID3D12CommandList* lists[] = {list};
     queue_->ExecuteCommandLists(1, lists);
-    queue_->Signal(fence_.Get(), value + 1);
     queue_->Signal(own_.Get(), value_);
     slot->value = value_;
-
-    test_->freed_in_flight = freed_before_ + manager_->test_freed_in_flight_;
-    test_->settled = manager_->TestSettled() ? 1u : 0u;
-    test_->used = manager_->Used();
-    test_->alive = manager_->TestCountAlive();
-    test_->budget_seen = manager_->BudgetBytes();
-    test_->process_grown = Usage() - start_usage_;
-    test_->resident = test_->not_as_asked = test_->not_whole = 0;
-    for (uint32_t id = hit::FIRST_ID; id < manager_->TestCount(); ++id) test_->resident += manager_->TestResident(id) ? 1u : 0u;
-    for (uint32_t id = test_->view_first; id < test_->view_first + test_->view_count && id < manager_->TestCount(); ++id) {
-      test_->not_as_asked += (manager_->TestFirst(id) != manager_->TestRequested(id)) ? 1u : 0u;
-      test_->not_whole += (manager_->TestFirst(id) != 0) ? 1u : 0u;
-    }
-    if (test_->command == COMPARE) {
-      Finish();
-      for (Slot& read : slots_) Read(&read);
-      Compare();
-    }
-    return true;
   }
 
   // Every byte the helper holds against the game's (the test's own wait).
@@ -508,9 +571,9 @@ class Helper {
       Check(buffer->Map(0, nullptr, &mapped), "map");
       const bool decoded = desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
       const uint32_t unit = UnitBytes(expected.plan.format);
-      uint64_t wrong = 0;
-      for (uint32_t mip = 0; mip < desc.MipLevels; ++mip) {
-        const auto want = MipBytes(expected.plan, expected.number, expected.version, first + mip, false);
+      uint64_t wrong = (desc.Format == DXGI_FORMAT_R8_TYPELESS ? bytes : 0);  // its other channels are not there
+      for (uint32_t mip = 0; mip < desc.MipLevels && desc.Format != DXGI_FORMAT_R8_TYPELESS; ++mip) {
+        const auto want = MipBytes(expected.plan, expected.number, expected.version, first + mip, test_->flat != 0);
         const auto units = hit::MipUnits(expected.plan.width, expected.plan.height, first + mip, UnitTexels(expected.plan.format));
         const uint32_t row_bytes = units.width * unit;
         for (uint32_t y = 0; y < units.height; ++y) {
@@ -543,6 +606,8 @@ class Helper {
   ComPtr<ID3D12Fence> own_;
   ComPtr<ID3D12Fence> hold_;
   uint64_t value_ = 0;
+  uint64_t released_ = 0;     // the last list that may run
+  uint64_t newest_read_ = 0;  // the newest list whose trace was read
   ComPtr<ID3D12DescriptorHeap> heap_;
   ComPtr<ID3D12RootSignature> root_;
   ComPtr<ID3D12PipelineState> pipeline_;
@@ -578,6 +643,7 @@ struct Game {
 
   Game() {
     test = MapBlock<TestBlock>(TestName(GetCurrentProcessId()), true);
+    if (test != nullptr) test->lists = 1;
     ComPtr<IDXGIFactory6> factory;
     ComPtr<IDXGIAdapter1> adapter;
     Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "factory");
@@ -674,25 +740,31 @@ struct Game {
   }
 };
 
-constexpr std::array<std::pair<const char*, uint32_t>, 8> FAULTS = {{{"nowait", FAULT_NO_WAIT},
+constexpr std::array<std::pair<const char*, uint32_t>, 10> FAULTS = {{{"nowait", FAULT_NO_WAIT},
                                                                      {"freed", static_cast<uint32_t>(Fault::FREED_AT_ONCE)},
                                                                      {"descriptor", static_cast<uint32_t>(Fault::DESCRIPTOR_AT_ONCE)},
                                                                      {"index", static_cast<uint32_t>(Fault::INDEX_BEFORE_COPY)},
                                                                      {"record", static_cast<uint32_t>(Fault::CUT_IN_RECORD_ONLY)},
                                                                      {"larger", static_cast<uint32_t>(Fault::LARGER_OF_OLD_AND_NEW)},
                                                                      {"game", static_cast<uint32_t>(Fault::GAME_LEFT_OUT)},
-                                                                     {"rows", static_cast<uint32_t>(Fault::ROWS_KEPT_AT_RESTART)}}};
+                                                                     {"rows", static_cast<uint32_t>(Fault::ROWS_KEPT_AT_RESTART)},
+                                                                     {"value", static_cast<uint32_t>(Fault::VALUE_OF_THE_LIST_THAT_TOOK)},
+                                                                     {"cuts", static_cast<uint32_t>(Fault::CUTS_NOT_COUNTED)}}};
 
 uint32_t WholeChain(uint32_t width, uint32_t height) { return static_cast<uint32_t>(std::bit_width(std::max(width, height))); }
 
 void Flat(Game* game, std::string_view cell) {
   constexpr uint32_t COUNT = 64;
   constexpr uint32_t FRAMES = 600;
+  const bool cross = cell == "cross";
+  const uint32_t busy = FRAMES - (cross ? 150 : 30);
   auto* test = game->test;
   game->flat = true;
   test->flat = 1;
+  test->lists = (cell == "flat_a" || cell == "flat_b" ? 3 : 1);
   if (cell == "flat_b") game->writer.test_refused_route_ = hit::ROUTE_BYTES;
   std::mt19937 random(2386);
+  const auto frames_to_next = [&] { return (cross ? 1 + (random() % 6) : 8 + (random() % 9)); };
   std::vector<GameTexture> textures;
   std::array<uint32_t, COUNT> next = {};
   std::array<uint8_t, COUNT> targets = {};
@@ -705,19 +777,24 @@ void Flat(Game* game, std::string_view cell) {
     test->plans[index] = plan;
     smallest[index] = hit::FirstOfMinimum(width, height, plan.mips, UnitTexels(plan.format), true);
     targets[index] = static_cast<uint8_t>(smallest[index]);
-    next[index] = 8 + (random() % 9);
+    next[index] = frames_to_next();
     textures.push_back(game->Make(plan, index));
   }
   test->targets_given = 1;
   test->unit_level = -30.f;
-  for (uint32_t frame = 0; frame < FRAMES; ++frame) {
-    // The route's probes come before any texture: drawn (and changed) from the first frame whose list can hold one.
-    const bool drawn = game->writer.Route() != hit::ROUTE_NONE;
+  uint32_t known_at = UINT32_MAX;
+  uint32_t frame = 0;
+  // The route's probes come before any texture: drawn (and changed) from the first frame whose list can hold one.
+  const auto drawn = [&](uint32_t index) { return known_at <= frame && frame - known_at >= index / hit::MAX_FIRST_TEXTURES; };
+  for (; frame < FRAMES; ++frame) {
+    if (known_at == UINT32_MAX && game->writer.Route() != hit::ROUTE_NONE) known_at = frame;
     for (uint32_t index = 0; index < COUNT; ++index) {
-      if (!drawn) {
+      if (!drawn(index)) {
         ++next[index];
-      } else if (frame == next[index]) {
-        next[index] += 8 + (random() % 9);
+        continue;
+      }
+      if (frame == next[index] && frame < busy) {
+        next[index] += frames_to_next();
         if (random() % 2 == 0) {
           game->WriteAnew(&textures[index]);
         } else {
@@ -730,25 +807,30 @@ void Flat(Game* game, std::string_view cell) {
     game->on_fill = [&] {
       test->frame = frame;
       test->first_id = hit::FIRST_ID;
-      test->count = (drawn ? COUNT : 0);
+      test->count = (known_at <= frame ? COUNT : 0);
+      test->expected_count = (cell == "flat_b" ? 0 : COUNT);  // decoded blocks have no bytes of the game's to compare with
       for (uint32_t index = 0; index < COUNT; ++index) {
-        test->versions[frame][index] = static_cast<uint16_t>(test->count != 0 ? textures[index].version : 0);
+        test->versions[frame][index] = static_cast<uint16_t>(drawn(index) ? textures[index].version : 0);
         test->targets[frame][index] = targets[index];
+        test->expected[index] = {hit::FIRST_ID + index, index, textures[index].version, textures[index].plan};
       }
     };
     game->Frame((cell == "lost" && frame % 20 == 19 && frame + 40 < FRAMES) ? NO_TRACE : TRACE, cell == "flat_none" && frame % 5 >= 3);
   }
   game->Frame(COMPARE);
   game->Answered();
-  std::printf("  route %u; %u traces of 64 textures: %u wrong colours, %u missing, %u late (worst %u frames, at most %u changes on their way), %u freed in flight\n",
-              game->writer.Route(), test->traces_read, test->wrong_colours, test->missing, test->late, test->worst_late, test->most_changes, test->freed_in_flight);
+  std::printf("  route %u known at frame %u; %u traces of %u textures: %u wrong colours, %u missing, %u late (%u by their bytes, worst %u frames, at most %u changes on their way), %u freed in flight\n",
+              game->writer.Route(), known_at, test->traces_read, COUNT, test->wrong_colours, test->missing, test->late, test->late_bytes, test->worst_late, test->most_changes, test->freed_in_flight);
+  std::printf("  after %u quiet frames: %u textures stale, %u mips compared, %llu wrong bytes, %s\n", FRAMES - busy, test->stale, test->compared_mips, test->wrong_bytes,
+              (test->settled != 0 ? "nothing on its way" : "a load still on its way"));
   game->Bar("traces read", test->traces_read > FRAMES * 9 / 10);
   game->Bar("the route", game->writer.Route() == (cell == "flat_b" ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
   game->Bar("colours", test->wrong_colours == 0);
   game->Bar("freed", test->freed_in_flight == 0);
+  game->Bar("all right at the end", test->stale == 0 && test->wrong_bytes == 0 && test->settled != 0);
   if (cell != "lost") {
     game->Bar("missing", test->missing == 0);
-    game->Bar("late", test->late == 0);
+    game->Bar("late", (cross ? test->late_bytes : test->late) == 0);
   }
 }
 
@@ -791,7 +873,8 @@ void Bytes(Game* game, std::string_view cell) {
     number += layers;
   };
   for (const DXGI_FORMAT format : {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM_SRGB, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC3_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM,
-                                   DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8X8_UNORM}) {
+                                   DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC5_UNORM,
+                                   DXGI_FORMAT_BC7_UNORM_SRGB}) {
     if (decoded && UnitTexels(format) != 1) continue;  // the truth here is the bytes; flat_b reads decoded blocks
     if (decoded && format == DXGI_FORMAT_B8G8R8X8_UNORM) continue;
     add(format, 1024, 512);
@@ -819,9 +902,327 @@ void Bytes(Game* game, std::string_view cell) {
   game->Bar("every mip there", test->compared_mips == mips);
 }
 
+// The frames' pace (Sleep's steps are up to 15.6 ms).
+void WaitUntil(std::chrono::steady_clock::time_point end) {
+  static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  LARGE_INTEGER left = {.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(end - std::chrono::steady_clock::now()).count() / 100};
+  if (left.QuadPart < 0 && SetWaitableTimerEx(timer, &left, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(timer, 100);
+}
+
+// Frames in which `textures` are drawn and the first `read` ids are read at `unit_level`; `each` before every one.
+void Draw(Game* game, const std::vector<GameTexture>& textures, uint32_t frames, uint32_t read, float unit_level, const std::function<void(uint32_t)>& each = nullptr) {
+  auto* test = game->test;
+  for (uint32_t frame = 0; frame < frames; ++frame) {
+    const auto start = std::chrono::steady_clock::now();
+    if (each) each(frame);
+    for (const GameTexture& texture : textures) game->writer.Use(texture.view.Get());
+    game->on_fill = [&] {
+      test->first_id = test->view_first = hit::FIRST_ID;
+      test->count = test->view_count = read;
+      test->unit_level = unit_level;
+    };
+    game->Frame();
+    WaitUntil(start + std::chrono::milliseconds(8));
+  }
+  game->on_fill = nullptr;
+  game->Answered();
+}
+
+void Policy(Game* game) {
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  const Plan square = {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12};
+  // By id: the first four are read, where a texture of 2048 x 2048 wants its mip 1 and one of 2048 x 512 its mip 0.
+  enum : uint32_t { COLOUR, CUTOUT, TWIN, LONG, NORMAL, READ = NORMAL };
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < 5; ++number) {
+    textures.push_back(game->Make((number == LONG) ? Plan{DXGI_FORMAT_BC3_UNORM, 2048, 512, 12} : square, number));
+  }
+  GameTexture twin;
+  uint32_t twin_id = 0;
+  const auto run = [&](const char* what, bool cutouts) {
+    Draw(game, textures, 400, READ, -10.f, [&](uint32_t) {
+      for (const GameTexture& texture : textures) game->writer.Use(texture.view.Get());  // the ids in this order
+      game->writer.Relate(game->writer.Use(textures[COLOUR].view.Get()), game->writer.Use(textures[NORMAL].view.Get()));
+      if (cutouts) {
+        game->writer.Use(textures[CUTOUT].view.Get(), hit::DEFINE_KEEP_TOP);
+        twin_id = game->writer.Use(twin.view.Get(), hit::DEFINE_KEEP_TOP);
+      }
+    });
+    std::printf("  %s: held from mip: colour %u, its normal map %u; long %u; cut-out %u, the twin's %u\n", what, test->held[COLOUR], test->held[NORMAL], test->held[LONG], test->held[CUTOUT],
+                test->held[TWIN]);
+    game->Bar("the normal map follows its colour texture", test->held[COLOUR] == 1 && test->held[NORMAL] == 1);
+    game->Bar("a long texture has the mip its reads ask for", test->held[LONG] == 0);
+    const uint32_t wanted = (cutouts ? 0 : 1);
+    game->Bar("a cut-out keeps its mip 0", test->held[CUTOUT] == wanted);
+    game->Bar("a cut-out's twin keeps its mip 0", test->held[TWIN] == wanted);
+  };
+  run("relations said first", false);
+  twin = game->Make(square, TWIN);
+  run("two cut-outs since", true);
+  game->Bar("one id for the twins", twin_id == game->writer.Use(textures[TWIN].view.Get()));
+  game->on_fill = nullptr;
+  game->Frame(FRESH_MANAGER);
+  run("a fresh manager", true);
+}
+
+void Channels(Game* game) {
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  game->writer.test_refused_route_ = hit::ROUTE_BYTES;
+  GameTexture texture = game->Make({DXGI_FORMAT_B8G8R8A8_UNORM, 512, 512, 10}, 0);
+  for (uint32_t frame = 0; frame < 60; ++frame) {
+    game->writer.Use(texture.view.Get(), hit::DEFINE_ONE_CHANNEL);
+    game->Frame();
+  }
+  Settle(game, {&texture});
+  std::printf("  route %u: %u mips compared, %llu wrong bytes\n", game->writer.Route(), test->compared_mips, test->wrong_bytes);
+  game->Bar("bytes", test->wrong_bytes == 0 && test->compared_mips == 10);
+}
+
+// The game lets go of everything in the frame after raises were asked for.
+void Release(Game* game) {
+  constexpr uint32_t COUNT = 40;
+  constexpr uint32_t MORE = 16;
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  test->targets_given = 1;
+  const Plan plan = {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11};
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < COUNT; ++number) textures.push_back(game->Make(plan, number));
+  test->targets[0].fill(2);  // a copy that stays after its release (W2): only one down to its smallest mips goes
+  Draw(game, textures, 120, COUNT, -30.f);
+  test->targets[0].fill(0);
+  Draw(game, textures, 1, COUNT, -30.f);
+  game->writer.ReleaseAll();
+  textures.clear();
+  Draw(game, textures, 8, COUNT, -30.f);
+  for (uint32_t number = 0; number < COUNT + MORE; ++number) textures.push_back(game->Make(plan, number));
+  Draw(game, textures, 240, COUNT + MORE, -30.f);
+  uint32_t coarse = 0;
+  std::vector<Expected> expected;
+  for (const GameTexture& texture : textures) {
+    const uint32_t id = game->writer.Use(texture.view.Get());
+    expected.push_back({id, texture.number, texture.version, texture.plan});
+    coarse += (test->held[id - hit::FIRST_ID] != 0) ? 1u : 0u;
+  }
+  game->on_fill = [&] {
+    test->expected_count = static_cast<uint32_t>(expected.size());
+    std::ranges::copy(expected, test->expected.begin());
+  };
+  game->Frame(COMPARE);
+  game->Answered();
+  std::printf("  %zu textures drawn, %llu merged: %u without mip 0, %llu wrong bytes, %s, %u freed in flight\n", textures.size(), game->writer.TestMerged(), coarse, test->wrong_bytes,
+              (test->settled != 0 ? "nothing on its way" : "loads still on their way"), test->freed_in_flight);
+  game->Bar("each at its mip 0", coarse == 0);
+  game->Bar("bytes", test->wrong_bytes == 0);
+  game->Bar("nothing on its way", test->settled != 0);
+  game->Bar("the copies found again", game->writer.TestMerged() == COUNT);
+  game->Bar("freed", test->freed_in_flight == 0);
+}
+
+void CutWrite(Game* game) {
+  constexpr uint32_t CUT_AT = 100;
+  constexpr uint32_t FRAMES = 160;
+  auto* test = game->test;
+  game->flat = true;
+  test->flat = 1;
+  test->targets_given = 1;
+  std::vector<GameTexture> textures;
+  textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, 0));
+  test->plans[0] = textures[0].plan;
+  for (uint32_t frame = 0; frame <= FRAMES; ++frame) {
+    if (frame == CUT_AT) {
+      game->Answered();
+      test->late = test->worst_late = 0;  // from here on: the first raise is flat's matter
+    }
+    if (frame == CUT_AT + 1) game->WriteAnew(&textures[0]);
+    game->writer.Use(textures[0].view.Get());
+    game->on_fill = [&] {
+      test->frame = frame;
+      test->first_id = hit::FIRST_ID;
+      test->count = (frame > 20 ? 1 : 0);
+      test->unit_level = -30.f;
+      test->targets[frame][0] = static_cast<uint8_t>(frame < CUT_AT ? 0 : 2);
+      test->versions[frame][0] = static_cast<uint16_t>(textures[0].version);
+      test->expected_count = 1;
+      test->expected[0] = {hit::FIRST_ID, 0, textures[0].version, textures[0].plan};
+    };
+    game->Frame(frame == FRAMES ? COMPARE : TRACE);
+  }
+  game->Answered();
+  std::printf("  written in the frame after a cut: held from mip %u, %u traces late, worst %u frames, %u wrong colours, %llu wrong bytes\n", test->held[0], test->late, test->worst_late,
+              test->wrong_colours, test->wrong_bytes);
+  game->Bar("the new bytes are there", test->late == 0 && test->stale == 0 && test->wrong_bytes == 0 && test->wrong_colours == 0);
+}
+
+void PartsLost(Game* game) {
+  auto* test = game->test;
+  test->targets_given = 1;
+  GameTexture texture = game->Make({DXGI_FORMAT_BC3_UNORM, 8192, 8192, 14}, 7);
+  for (uint32_t frame = 0; frame <= 120; ++frame) {
+    game->writer.Use(texture.view.Get());
+    game->on_fill = [&] {
+      test->first_id = hit::FIRST_ID;
+      test->count = 1;
+      test->unit_level = -30.f;
+      test->targets[0][0] = (frame < 60 ? 1 : 0);
+      test->expected_count = 1;
+      test->expected[0] = {hit::FIRST_ID, 7, 1, texture.plan};
+    };
+    game->Frame(frame == 120 ? COMPARE : (frame == 63 ? NO_TRACE : TRACE));
+  }
+  game->Answered();
+  std::printf("  held from mip %u, %s, %llu wrong bytes\n", test->held[0], (test->settled != 0 ? "nothing on its way" : "a load still on its way"), test->wrong_bytes);
+  game->Bar("every byte, nothing left on its way", test->wrong_bytes == 0 && test->settled != 0 && test->held[0] == 0);
+}
+
+void Short(Game* game) {
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  std::vector<GameTexture> textures;
+  std::vector<GameTexture*> drawn;
+  for (uint32_t number = 0; number < 24; ++number) textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 512, 512, 10}, number));
+  for (GameTexture& texture : textures) drawn.push_back(&texture);
+  Settle(game, drawn);
+  std::printf("  24 textures, the first 40 not made: %u there, %u mips compared, %llu wrong bytes\n", test->resident, test->compared_mips, test->wrong_bytes);
+  game->Bar("every byte", test->wrong_bytes == 0 && test->resident == 24 && test->compared_mips == 240);
+}
+
+void Off(Game* game) {
+  std::vector<GameTexture> textures;
+  textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 512, 512, 10}, 0));
+  uint32_t frames = 0;
+  while (frames < 200 && !game->writer.TestOff()) {
+    Draw(game, textures, 1, 0, 0.f);
+    ++frames;
+  }
+  const uint32_t id = game->writer.Use(textures[0].view.Get());
+  textures[0].view->AddRef();
+  const ULONG held = textures[0].view->Release() - 1;
+  std::printf("  off after %u frames, id %u then, %lu references of the writer's left\n", frames, id, held);
+  game->Bar("off within 140 frames", frames <= 140);
+  game->Bar("nothing of the game's held", id == HIT_TEXTURE_NONE && held == 0);
+}
+
+void Many(Game* game) {
+  constexpr uint32_t COUNT = 1655;
+  auto* test = game->test;
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < COUNT; ++number) textures.push_back(game->Make({DXGI_FORMAT_BC1_UNORM, 128, 128, 8}, number));
+  uint32_t before = 0;
+  uint32_t most = 0;
+  uint32_t lists = 0;
+  for (uint32_t frame = 0; frame < 200 && test->resident < COUNT; ++frame) {
+    lists += (game->writer.Route() != hit::ROUTE_NONE ? 1u : 0u);
+    if (lists == 1) {
+      game->write_ms_most = test->record_ms_most = 0;  // the textures' own
+    }
+    Draw(game, textures, 1, 1, 0.f);
+    most = std::max(most, test->resident - std::min(before, test->resident));
+    before = test->resident;
+  }
+  std::printf("  %u of %u there after %u lists, at most %u more a list; the longest Write %.2f ms, Record %.2f ms (beside other jobs)\n", test->resident, COUNT, lists, most, game->write_ms_most,
+              test->record_ms_most);
+  game->Bar("at most 32 a list", most <= hit::MAX_FIRST_TEXTURES);
+  game->Bar("all there in time", test->resident == COUNT && lists <= hit::Units(COUNT, hit::MAX_FIRST_TEXTURES) + 6);
+}
+
+// What Record frees, by the order of the lists alone: all of them go into one that is never run, so this one process plays the
+// add-on's part too and no fault here can reach the card's work.
+void Restarts(Game* game) {
+  constexpr uint32_t LISTS = 3;  // a request's: the path, the bounce, the direct light
+  constexpr uint32_t COUNT = 8;
+  ComPtr<IDXGIDevice> dxgi_device;
+  ComPtr<IDXGIAdapter> dxgi_adapter;
+  ComPtr<IDXGIAdapter3> adapter;
+  ComPtr<ID3D12Device> device;
+  Check(game->device.As(&dxgi_device), "DXGI device");
+  Check(dxgi_device->GetAdapter(&dxgi_adapter), "DXGI adapter");
+  Check(dxgi_adapter.As(&adapter), "DXGI adapter");
+  Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "device");
+  const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = twattila::dlaa_helper::HitTextures::DESCRIPTORS,
+                                                .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  ComPtr<ID3D12DescriptorHeap> heap;
+  Check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "heap");
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList2> list;
+  Check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "allocator");
+  Check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "list");
+
+  const uint32_t process = GetCurrentProcessId();
+  auto* block = MapBlock<hit::Block>(hit::BlockName(process), true);
+  if (block == nullptr) End("the block");
+  block->version = hit::BLOCK_VERSION;
+  block->bytes = sizeof(hit::Block);
+  ComPtr<ID3D12Resource> page;
+  HANDLE page_handle = nullptr;
+  const D3D12_HEAP_PROPERTIES page_heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+  const auto& shape = hit::PAGES[hit::PAGE_BLOCK_64];
+  const D3D12_RESOURCE_DESC page_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = shape.width, .Height = shape.height, .DepthOrArraySize = 1, .MipLevels = 1,
+                                         .Format = shape.format, .SampleDesc = {.Count = 1}};
+  Check(device->CreateCommittedResource(&page_heap, D3D12_HEAP_FLAG_SHARED, &page_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&page)), "page");
+  Check(device->CreateSharedHandle(page.Get(), nullptr, GENERIC_ALL, hit::PageName(process, 1, hit::PAGE_BLOCK_64).c_str(), &page_handle), "page handle");
+
+  twattila::dlaa_helper::HitTextures manager;
+  manager.fault_ = static_cast<Fault>(game->test->fault);
+  manager.test_budget_ = 1ull << 30;
+  if (!manager.Open(device.Get(), adapter.Get(), process, heap.Get(), 0)) End("the manager");
+  uint64_t value = 0;
+  auto& input = block->to_helper;
+  // A request's lists, the GPU `behind` lists back.
+  const auto request = [&](uint64_t behind) {
+    ++input.serial;
+    for (uint32_t part = 0; part < LISTS; ++part) {
+      ++value;
+      manager.Record(list.Get(), value, value - std::min(value, behind));
+      manager.TestTraced(value);
+    }
+  };
+  const auto new_writer = [&] {
+    ++input.epoch;
+    input.define_count = input.run_count = 0;
+    request(LISTS);  // finds the epoch, whose lists come only with the session it answers
+    input.session = block->to_addon.session;
+    input.route = hit::ROUTE_BYTES;
+    input.pages_serial = 1;
+    const uint32_t first = hit::FirstOfMinimum(256, 256, 9, 4, true);
+    for (uint32_t index = 0; index < COUNT; ++index) {
+      input.defines[index] = {.id = hit::FIRST_ID + index, .size = 256u | (256u << 16u), .mips = 9, .view_format = DXGI_FORMAT_BC1_UNORM};
+      input.runs[index] = {.id = hit::FIRST_ID + index, .version = 1, .target_first = static_cast<uint8_t>(first), .first_mip = static_cast<uint8_t>(first),
+                           .mips = static_cast<uint8_t>(9 - first), .whole_update = 1};
+    }
+    input.define_count = input.run_count = COUNT;
+    request(LISTS);
+    input.define_count = input.run_count = 0;
+  };
+  new_writer();
+  uint32_t there = 0;
+  for (uint32_t index = 0; index < COUNT; ++index) there += (manager.TestResident(hit::FIRST_ID + index) ? 1u : 0u);
+  request(LISTS);
+  const uint64_t alive = manager.TestCountAlive();
+  constexpr uint32_t RESTARTS = 5;
+  for (uint32_t restart = 0; restart < RESTARTS; ++restart) {
+    new_writer();
+    request(LISTS);
+  }
+  const uint32_t freed = manager.test_freed_in_flight_;
+  request(0);
+  request(0);
+  std::printf("  %u textures there, %u restarts, %llu lists: %u freed that a list may still read; %llu bytes alive at the end, %llu before\n", there, RESTARTS, value, freed,
+              manager.TestCountAlive(), alive);
+  game->Bar("the textures were there", there == COUNT);
+  game->Bar("nothing freed that a list may still read", freed == 0);
+  game->Bar("all of it freed afterwards", manager.TestCountAlive() == alive);
+  Check(list->Close(), "list close");
+  CloseHandle(page_handle);
+}
+
 void Life(Game* game) {
   auto* test = game->test;
   test->budget = 2ull << 30;
+  test->lists = 3;
+  test->wait_for_first = 1;
   const Plan big = {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11};
   const Plan small_plan = {DXGI_FORMAT_BC1_UNORM_SRGB, 64, 64, 7};
   std::vector<GameTexture> textures;
@@ -867,42 +1268,94 @@ void Life(Game* game) {
   game->Frame(FRESH_MANAGER);
   test->resident = 0;
   Settle(game, drawn());
-  std::printf("  a fresh manager: %u ids there, %llu wrong bytes\n", test->resident, test->wrong_bytes);
+  std::printf("  a fresh manager: %u ids there, %zu drawn, %llu merged so far, %llu wrong bytes\n", test->resident, textures.size(), game->writer.TestMerged(), test->wrong_bytes);
   game->Bar("a fresh manager has all of it again", test->wrong_bytes == 0);  // Compare counts one that is not there
+  game->Bar("and no more than what is drawn or was merged", test->resident >= textures.size() && test->resident <= textures.size() + game->writer.TestMerged());
 
   // A new map: other textures, two of the old ones among them.
+  const uint32_t of_the_old_map = test->resident;
   game->writer.ReleaseAll();
   textures.resize(2);
   for (uint32_t number = 30; number < 36; ++number) textures.push_back(game->Make((number % 2 == 0) ? big : small_plan, number));
   Settle(game, drawn());
-  std::printf("  a new map: %u ids there, %llu wrong bytes\n", test->resident, test->wrong_bytes);
+  std::printf("  a new map: %u ids there, %zu drawn, %u of the old map's, %llu wrong bytes\n", test->resident, textures.size(), of_the_old_map, test->wrong_bytes);
   game->Bar("a new map", test->wrong_bytes == 0);
+  // What the old map left stays while the budget pays for it (W2), and is found again by its content.
+  game->Bar("and no more than what is drawn or was there", test->resident >= textures.size() && test->resident <= textures.size() + of_the_old_map);
   // The writer from nothing (the game's device made again), the helper's manager still there.
-  game->writer.Reset();
-  Settle(game, drawn());
-  std::printf("  a fresh writer: %u ids there, %llu wrong bytes\n", test->resident, test->wrong_bytes);
-  game->Bar("a fresh writer", test->wrong_bytes == 0);
+  for (uint32_t time = 0; time < 3; ++time) {
+    const uint64_t merged = game->writer.TestMerged();
+    game->writer.Reset();
+    Settle(game, drawn());
+    std::printf("  a fresh writer: %u ids there, %zu drawn, %llu merged since, %llu wrong bytes\n", test->resident, textures.size(), game->writer.TestMerged() - merged, test->wrong_bytes);
+    game->Bar("a fresh writer", test->wrong_bytes == 0);
+    game->Bar("and only what is drawn", test->resident >= textures.size() && test->resident <= textures.size() + (game->writer.TestMerged() - merged));
+  }
   std::printf("  %u freed in flight\n", test->freed_in_flight);
   game->Bar("nothing freed that the card may read", test->freed_in_flight == 0);
 }
 
+constexpr uint64_t MIB = 1ull << 20;
+constexpr uint32_t COUNT = 260;
+constexpr uint32_t IN_VIEW = 144;
+constexpr uint32_t FIRST_VIEW_FRAMES = 600;
+constexpr uint32_t SECOND_VIEW_FRAMES = 900;
+constexpr double FRAME_SECONDS = 0.0167;
+
+// Remix's policy alone on Memory's two views: how many of the second one lack their mip 0 at its end. A raise takes three
+// frames and a cut one; the budget is less the buffers and pages, one raise and one cut.
+uint32_t WithoutMip0ByThePolicyAlone() {
+  constexpr uint32_t MIPS = 12;
+  constexpr uint64_t APART = (97 + 7) * MIB;
+  dxvk::TextureStreaming policy;
+  policy.m_texturesByStamp.resize(COUNT);
+  std::array<uint32_t, COUNT> loading = {};
+  for (auto& texture : policy.m_texturesByStamp) {
+    texture.maxExtent = 2048;
+    texture.mipLevels = MIPS;
+    texture.loaderMinMips = 7;
+    texture.canDemote = texture.inScene = true;
+    for (uint32_t mips = 1; mips <= MIPS; ++mips) {
+      const uint64_t units = hit::Units(1u << (mips - 1), 4);
+      texture.bytesForMips[mips] = texture.bytesForMips[mips - 1] + (units * units * 16);
+    }
+  }
+  uint32_t without = 0;
+  for (uint32_t frame = 0; frame < FIRST_VIEW_FRAMES + SECOND_VIEW_FRAMES; ++frame) {
+    const uint32_t view = (frame < FIRST_VIEW_FRAMES ? 0 : COUNT - IN_VIEW);
+    without = 0;
+    for (uint32_t id = 0; id < COUNT; ++id) {
+      auto& texture = policy.m_texturesByStamp[id];
+      if (loading[id] == 0 && texture.requestedMips != 0 && texture.requestedMips != texture.residentMips) {
+        loading[id] = (texture.requestedMips > texture.residentMips ? 3 : 1);
+      }
+      if (loading[id] != 0 && --loading[id] == 0) {
+        texture.residentMips = texture.requestedMips;
+      }
+      texture.isLoading = loading[id] != 0;
+      const bool seen = id >= view && id < view + IN_VIEW;
+      texture.sampledNeedMips = (seen ? MIPS : 0);
+      std::fill_n(texture.samplesUsingLevel + 1, MIPS, (seen ? 1u : 0u));
+      without += (seen && texture.residentMips != MIPS) ? 1u : 0u;
+    }
+    policy.update((1024 * MIB) - APART, 0, frame * FRAME_SECONDS);
+  }
+  return without;
+}
+
 void Memory(Game* game) {
-  constexpr uint64_t MIB = 1ull << 20;
-  constexpr uint32_t COUNT = 260;
-  constexpr uint32_t IN_VIEW = 144;
   auto* test = game->test;
   test->budget = 1024 * MIB;
   std::vector<GameTexture> textures;
   const Plan plan = {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12};
-  game->flat = true;
-  for (uint32_t number = 0; number < COUNT; ++number) textures.push_back(game->Make(plan, number));
+  for (uint32_t number = 0; number < COUNT; ++number) textures.push_back(game->Make(plan, number));  // no two alike: they would share an id
   uint64_t most = 0;
   uint32_t above = 0;
   uint32_t miscounted = 0;
   uint32_t view = 0;
   const auto run = [&](uint32_t frames, const auto& each) {
     for (uint32_t frame = 0; frame < frames; ++frame) {
-      const ULONGLONG start = GetTickCount64();
+      const auto start = std::chrono::steady_clock::now();
       for (uint32_t index = view; index < view + IN_VIEW; ++index) game->writer.Use(textures[index].view.Get());
       game->on_fill = [&] {
         test->first_id = hit::FIRST_ID;
@@ -914,7 +1367,7 @@ void Memory(Game* game) {
       game->Frame();
       game->Answered();
       each(frame);
-      if (GetTickCount64() - start < 16) Sleep(1);
+      WaitUntil(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(FRAME_SECONDS)));
     }
   };
   const auto within = [&](uint32_t) {
@@ -926,14 +1379,17 @@ void Memory(Game* game) {
     std::printf("  %s: %llu MiB used of %llu, most %llu, D3D12 says %llu, the process grew by %llu; %u frames above, %u miscounted; in view %u not as asked, %u without mip 0\n", what,
                 test->used / MIB, test->budget_seen / MIB, most / MIB, test->alive / MIB, test->process_grown / MIB, above, miscounted, test->not_as_asked, test->not_whole);
   };
-  run(600, within);
+  run(FIRST_VIEW_FRAMES, within);
   report("the first view, 600 frames");
   game->Bar("each texture in view as asked", test->not_as_asked == 0 && test->not_whole == 0);
   // Ids follow the first draws: the second view's new ones come after the first view's, in order.
   view = COUNT - IN_VIEW;
-  run(600, within);
-  report("another view, 600 frames");
+  run(SECOND_VIEW_FRAMES, within);
+  report("another view, 900 frames");
+  const uint32_t by_the_policy = WithoutMip0ByThePolicyAlone();
+  std::printf("  the policy alone on these views: %u without mip 0\n", by_the_policy);
   game->Bar("each texture in the other view as asked", test->not_as_asked == 0);
+  game->Bar("no more without mip 0 than by the policy alone", test->not_whole <= by_the_policy);
   game->Bar("never above the budget", above == 0);
   game->Bar("counted = alive", miscounted == 0);
   game->Bar("the process grew by what is counted", std::abs(static_cast<double>(test->process_grown) - static_cast<double>(test->used)) <= 0.05 * static_cast<double>(test->used));
@@ -949,7 +1405,7 @@ void Memory(Game* game) {
   });
   std::printf("  halved: from %llu MiB under 512 after %u frames, most %llu MiB, now %llu\n", start / MIB, under_at, most / MIB, test->used / MIB);
   game->Bar("halved: under it within 60 frames", under_at <= 60);
-  game->Bar("halved: at most 85 MiB above where it stood", most <= start + (85 * MIB));
+  game->Bar("halved: at most 22 MiB above where it stood", most <= start + (22 * MIB));
   game->Bar("halved: counted = alive", miscounted == 0);
 
   // A card of 8 GiB where the game takes 6.5: half of what is left, and not the 1 GiB of the card's limit.
@@ -974,8 +1430,9 @@ int main(int count, char** arguments) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
-    for (const char* cell : {"flat_a", "flat_b", "flat_none", "lost", "bytes_a", "bytes_b", "life", "memory", "flat_none:nowait", "flat_a:freed", "flat_a:descriptor", "flat_a:index",
-                             "memory:record", "memory:larger", "memory:game", "life:rows"}) {
+    // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
+    for (const char* cell : {"restart", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "bytes_a", "bytes_b", "parts_lost", "policy", "channels", "release", "short", "off", "many",
+                             "memory", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "memory:cuts"}) {
       std::puts(cell);
     }
     return 0;
@@ -991,11 +1448,36 @@ int main(int count, char** arguments) {
     game->test->fault = known->second;
     game->writer.test_no_wait_ = known->second == FAULT_NO_WAIT;
   }
-  game->Start();
-  if (cell.starts_with("flat") || cell == "lost") {
+  if (cell == "short") {
+    game->test->fault = static_cast<uint32_t>(Fault::NO_MEMORY_AT_FIRST);
+  } else if (cell == "off") {
+    game->test->fault = static_cast<uint32_t>(Fault::PAGES_NOT_OPENED);
+  }
+  if (cell != "restart") {
+    game->Start();
+  }
+  if (cell == "restart") {
+    Restarts(game.get());
+  } else if (cell.starts_with("flat") || cell == "lost" || cell == "cross") {
     Flat(game.get(), cell);
   } else if (cell.starts_with("bytes")) {
     Bytes(game.get(), cell);
+  } else if (cell == "cut_write") {
+    CutWrite(game.get());
+  } else if (cell == "parts_lost") {
+    PartsLost(game.get());
+  } else if (cell == "policy") {
+    Policy(game.get());
+  } else if (cell == "channels") {
+    Channels(game.get());
+  } else if (cell == "release") {
+    Release(game.get());
+  } else if (cell == "short") {
+    Short(game.get());
+  } else if (cell == "off") {
+    Off(game.get());
+  } else if (cell == "many") {
+    Many(game.get());
   } else if (cell == "life") {
     Life(game.get());
   } else if (cell == "memory") {
@@ -1004,7 +1486,7 @@ int main(int count, char** arguments) {
     End("no such cell");
   }
   const auto* test = game->test;
-  std::printf("  processor, ms a frame: Write %.3f (most %.2f), Record %.3f (most %.2f); %.1f s\n", game->write_ms / game->writes, game->write_ms_most,
+  std::printf("  processor, ms: Write %.3f a frame (most %.2f), Record %.3f a list (most %.2f); %.1f s\n", game->write_ms / std::max(game->writes, 1u), game->write_ms_most,
               test->record_ms / std::max(test->records, 1u), test->record_ms_most, static_cast<double>(GetTickCount64() - started) / 1000.);
   game->Bar("no errors or warnings of D3D12's", test->messages == 0);
   const bool good = (game->failed == 0) == fault.empty();

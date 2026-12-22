@@ -43,7 +43,7 @@ struct HitTextureEntry {
 #ifdef __cplusplus
 namespace twattila::hit_textures {
 
-constexpr uint32_t BLOCK_VERSION = 1;
+constexpr uint32_t BLOCK_VERSION = 2;
 
 // A page's kind: a texture both processes open, one mip, one slice. Route (a): the game's own bytes, a 4 x 4 block as one
 // whole number of its bits [MS "Block Compression", "Format Conversion using Direct3D 10.1"; nf-d3d11-id3d11devicecontext-
@@ -137,9 +137,9 @@ constexpr Box RunBox(uint32_t width, uint32_t height, uint32_t first, uint32_t m
   return {top.width + beside.width, std::max(top.height, beside.height)};
 }
 
-// The add-on's: a texture's first sight.
-constexpr uint32_t DEFINE_KEEP_TOP = 1;     // an opacity source: its mip 0 stays (Remix's canDemote false)
-constexpr uint32_t DEFINE_ONE_CHANNEL = 2;  // read as one channel: R8 on route (b)
+// The add-on's: a texture's first sight, and again with every role that asks for more than the ones before it.
+constexpr uint32_t DEFINE_KEEP_TOP = 1;     // an opacity source in one of its roles: its mip 0 stays (Remix's canDemote false)
+constexpr uint32_t DEFINE_ONE_CHANNEL = 2;  // read as one channel in all of its roles: R8 on route (b)
 struct Define {
   uint32_t id = HIT_TEXTURE_NONE;
   uint32_t size = 0;  // width | height << 16
@@ -167,13 +167,21 @@ struct Relation {
   uint32_t sampled = HIT_TEXTURE_NONE;
   uint32_t related = HIT_TEXTURE_NONE;
 };
-// The helper's: the finest mip it wants (finer than what it has: to be sent; coarser: it let mips go).
+// The helper's: the mips it is to hold, from `first_mip` on, and those it has, from `held_first` on (the texture's number of
+// mips: none of the bytes as they are now). `first_mip` .. `held_first` - 1 are to be sent, whatever went before. It says both
+// with every change, also of a load it dropped: Remix finds a texture whose uploaded or queued mips are not the wanted ones in
+// every frame and loads it whole at the wanted size [RX rtx_texture_manager.cpp:938-941, :1465-1470]; here the add-on, which
+// has the bytes, only hears of it.
 struct Want {
   uint32_t id = HIT_TEXTURE_NONE;
-  uint32_t first_mip = 0;
+  uint16_t first_mip = 0;
+  uint16_t held_first = 0;
 };
 
-constexpr uint32_t MAX_DEFINES = 2048;  // S0: a frame binds 1,655 material textures at most; the rest a frame later
+// The first mips of new textures a list brings, the others with the next ones [RX rtx_texture_manager.cpp:426-429
+// MAX_TEXTURE_UPLOADS_PER_FRAME, "to avoid stutter"]; until then a hit takes its role's fallback.
+constexpr uint32_t MAX_FIRST_TEXTURES = 32;
+constexpr uint32_t MAX_DEFINES = 2048;
 constexpr uint32_t MAX_RUNS = 8192;
 constexpr uint32_t MAX_RELEASES = 2048;
 constexpr uint32_t MAX_RELATIONS = 8192;
@@ -235,6 +243,7 @@ inline std::wstring PageName(uint32_t game_process, uint32_t pages_serial, uint3
 constexpr uint32_t FIRST_ID = 1 + PAGE_KINDS;
 constexpr uint32_t PROBE_SIZE = 64;
 constexpr uint32_t PROBE_MIPS = 7;
+constexpr uint32_t PROBE_LISTS = 60;  // a probe without an answer after so many lists that were read has failed
 constexpr uint8_t ProbeByte(uint32_t kind, uint32_t mip, uint32_t offset) {
   uint32_t value = ((kind + 1) * 0x9E3779B1u) ^ ((mip + 1) * 0x85EBCA77u) ^ (offset * 0xC2B2AE3Du);
   value ^= value >> 15;

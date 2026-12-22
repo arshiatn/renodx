@@ -4,8 +4,9 @@
  */
 
 // The content key of a hit materials' texture (hit_texture_pages.hpp): 64 bits over its mip 0's units as they lie in a page.
-// Each unit hashed with its place by pcg4d [Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", JCGT 9(3)], the
-// hashes added up [OURS: Remix's XXH64 is serial, a CPU's; a sum takes the units in any order and a mip in parts].
+// Each unit hashed with its place by a form of pcg4d [Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", JCGT 9(3)]
+// whose four products take the values before the step (theirs take the ones just made), the hashes added up [OURS: Remix's
+// XXH64 is serial, a CPU's; a sum takes the units in any order and a mip in parts].
 #ifdef HIT_TEXTURE_UNORM_PAGE
 Texture2D<float4> page : register(t0);
 #else

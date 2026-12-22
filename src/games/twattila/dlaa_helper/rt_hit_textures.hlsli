@@ -18,9 +18,14 @@ Texture2D<float4> hit_texture_views[] : register(t0, space11);
 // number serves every texture of a material at its own size.
 
 // One sample of texture `id`, counted at its level of the reference size
-// [RX opaque_surface_material_interaction.slangh:470-497].
+// [RX opaque_surface_material_interaction.slangh:470-497]. The policy's levels go by a texture's longer side (Remix), a read's
+// by its area (RTXPT, ReadHitTexture): the difference, half the sides' ratio, is taken off here, so that a long texture holds
+// the mip its reads ask for.
 void CountHitTexture(uint id, float unit_level) {
-  const uint level = uint(clamp(unit_level + float(HIT_TEXTURE_REFERENCE_SIZE_LOG2), 0.f, float(HIT_TEXTURE_FEEDBACK_LEVELS - 1u)));
+  const uint size = hit_texture_table[id].size;  // 0: nothing there yet
+  const float2 sides = max(float2(size & 0xFFFFu, size >> 16u), 1.f);
+  const float reference_level = unit_level - (0.5f * abs(log2(sides.x / sides.y))) + float(HIT_TEXTURE_REFERENCE_SIZE_LOG2);
+  const uint level = uint(clamp(reference_level, 0.f, float(HIT_TEXTURE_FEEDBACK_LEVELS - 1u)));
   uint before;
   InterlockedAdd(hit_texture_feedback[(id * HIT_TEXTURE_FEEDBACK_LEVELS) + level], 1u, before);
 }

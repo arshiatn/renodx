@@ -45,6 +45,10 @@ enum class HitTextureFault : uint32_t {
   LARGER_OF_OLD_AND_NEW,
   GAME_LEFT_OUT,
   ROWS_KEPT_AT_RESTART,
+  VALUE_OF_THE_LIST_THAT_TOOK,
+  CUTS_NOT_COUNTED,
+  PAGES_NOT_OPENED,
+  NO_MEMORY_AT_FIRST,
 };
 #endif
 
@@ -113,11 +117,19 @@ class HitTextures {
     return true;
   }
 
-  // This frame's list of the add-on's into `list`, before its traces and once per list of the add-on's (a frame's later
-  // requests find the same serial: nothing to do). `value`: what the owner's fence reaches with `list`; `completed`: what it
-  // has reached. A `list` that does not run after this needs Restart.
+  // This frame's list of the add-on's into `list`, before its traces, in EVERY list that reads hits: a frame's later ones find
+  // the same serial and take nothing, but they read the rows as well, so what is let go of waits for them too. `value`: what
+  // the owner's fence reaches with `list`; `completed`: what it has reached. A `list` that does not run after this needs Restart.
   void Record(ID3D12GraphicsCommandList2* list, uint64_t value, uint64_t completed) {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ != HitTextureFault::VALUE_OF_THE_LIST_THAT_TOOK) {
+      value_ = value;
+    }
+#else
+    value_ = value;
+#endif
     if (block_ == nullptr) return;
+    completed_ = completed;
     Retire(completed);
     ReadProbes(completed);
     const auto& input = block_->to_helper;
@@ -134,7 +146,7 @@ class HitTextures {
       test_rows_.clear();
 #endif
       // Before anything else, also where this list takes nothing of the add-on's: from here on no trace names what Restart
-      // retired with the lists before this one.
+      // retired.
       auto barrier = Barrier(table_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
       list->ResourceBarrier(1, &barrier);
       list->CopyBufferRegion(table_.Get(), 0, zeros_.Get(), 0, TABLE_BYTES);
@@ -144,7 +156,6 @@ class HitTextures {
     if (input.session != session_ || input.serial == taken_) return;
     taken_ = input.serial;
     value_ = value;
-    wants_.clear();
     copies_.clear();
     moves_.clear();
     rows_.clear();
@@ -166,6 +177,7 @@ class HitTextures {
     auto& output = block_->to_addon;
     output.want_count = static_cast<uint32_t>(std::min<size_t>(wants_.size(), hit_textures::MAX_WANTS));
     std::copy_n(wants_.begin(), output.want_count, output.wants.begin());
+    wants_.erase(wants_.begin(), wants_.begin() + output.want_count);
     output.forgotten_count = 0;
     for (; output.forgotten_count < hit_textures::MAX_FORGOTTEN && !forgotten_.empty(); forgotten_.pop_front()) {
       output.forgotten[output.forgotten_count++] = forgotten_.front();
@@ -182,22 +194,17 @@ class HitTextures {
   // The last Record's list did not run: nothing is known of what the textures hold, so all of it comes again.
   void Restart() {
     if (block_ == nullptr) return;
-    for (Texture& texture : textures_) {
-      for (Stored* stored : {&texture.load, &texture.now}) {
-        if (stored->resource) {
-          RetireStored(stored);
-        }
-      }
-    }
+    for (Texture& texture : textures_) RetireBoth(&texture);
     textures_.clear();
     policy_ = {};
     related_.clear();
+    wants_.clear();
+    for (Readback& readback : readbacks_) readback.count = 0;  // its samples are of the ids before
     probes_wanted_.clear();
     for (Probe& probe : probes_) retired_.push_back({.resource = std::move(probe.buffer), .value = probe.value});  // a list may still write it
     probes_.clear();
     probe_done_ = probe_passed_ = 0;
     forgotten_.clear();
-    resident_count_ = 0;
     rows_reset_ = true;
     block_->to_addon.session = ++session_;
   }
@@ -226,6 +233,7 @@ class HitTextures {
   HitTextureFault fault_ = HitTextureFault::NONE;
   uint64_t test_budget_ = 0;                // 0: the card's
   uint64_t test_card_ = 0;                  // 0: this one's
+  uint32_t test_failed_makes_ = 0;          // NO_MEMORY_AT_FIRST: so many so far
   uint32_t test_freed_in_flight_ = 0;       // frees before the fence passed the last list that may read them
   // A guard: the descriptors in the table's rows as the last list leaves them, and the last list whose trace could read each.
   // What Retire would free against it is counted and kept, so that no fault of this class reaches the card.
@@ -312,7 +320,9 @@ class HitTextures {
     // The one it is to become: its mips from `load.first` on, those `now` holds copied from it where the version is the same.
     Stored load;
     uint32_t load_version = 0;
-    std::array<uint32_t, dxvk::kTexStreamMaxMips> missing_units = {};
+    std::array<uint64_t, dxvk::kTexStreamMaxMips> missing_parts = {};  // a bit for each part of a mip, bit 0 for a whole one
+    uint64_t cut_value = 0;  // the list of its last cut: until the fence passes it, the larger texture is on the card too
+    bool awaited = false;    // its bytes were asked for again: they come at the size asked, which stays until then
   };
   struct Copy {
     PageKind kind;
@@ -379,6 +389,13 @@ class HitTextures {
 
   // `texture` from mip `first` on, empty and in COPY_DEST, with a view of its own.
   bool Make(const Texture& texture, uint32_t first, Stored* stored) {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    constexpr uint32_t FAILED_MAKES = 40;
+    if (fault_ == HitTextureFault::NO_MEMORY_AT_FIRST && probe_done_ != 0 && test_failed_makes_ < FAILED_MAKES) {
+      ++test_failed_makes_;
+      return false;
+    }
+#endif
     if (free_descriptors_.empty() && next_descriptor_ == VIEWS) return false;
     Stored made = {.bytes = BytesFrom(texture, first), .first = first};
     D3D12_RESOURCE_DESC desc = Describe(texture, first);
@@ -410,6 +427,7 @@ class HitTextures {
       made.heap = heap->get();
       made.unit = unit;
       small_used_bytes_ += made.bytes;
+      placed_ = true;
     } else {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
@@ -443,6 +461,41 @@ class HitTextures {
       retired_bytes_ += stored->bytes;
     }
     retired_.push_back(std::exchange(*stored, {}));
+  }
+
+  void RetireBoth(Texture* texture) {
+    if (texture->load.resource) {
+      RetireStored(&texture->load);
+    }
+    if (texture->now.resource) {
+      RetireStored(&texture->now);
+      --resident_count_;
+    }
+  }
+
+  // What the texture is to hold and what it has: with `newest` false none of its bytes as they are now.
+  void Ask(uint32_t id, bool newest) {
+    Texture& texture = textures_[id];
+    texture.awaited = !newest && !texture.released;
+    const uint32_t held = (texture.now.resource ? texture.now.first : texture.minimum_first);
+    wants_.push_back({.id = id, .first_mip = static_cast<uint16_t>(texture.load.resource ? texture.load.first : held),
+                      .held_first = static_cast<uint16_t>((newest && texture.now.resource) ? held : texture.mips)});
+  }
+
+  // A load whose bytes do not come any more, or are for a size that is not wanted: the add-on hears what is held without it,
+  // else it takes the promised mips for held ones and the next load of this texture waits for bytes nobody sends.
+  void DropLoad(uint32_t id) {
+    Texture& texture = textures_[id];
+    RetireStored(&texture.load);
+    Ask(id, texture.load_version == texture.version);
+  }
+
+  // A change that is on its way: new bytes awaited, or a cut whose larger texture the card may still read.
+  [[nodiscard]] bool Changing(const Texture& texture) const {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ == HitTextureFault::CUTS_NOT_COUNTED) return texture.load.resource != nullptr;
+#endif
+    return texture.load.resource || texture.awaited || texture.cut_value > completed_;
   }
 
   void Retire(uint64_t completed) {
@@ -505,6 +558,9 @@ class HitTextures {
         fixed_bytes_ -= page_bytes_[kind];
       }
       if (input.route == hit_textures::ROUTE_NONE || !hit_textures::OnRoute(kind, input.route)) continue;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      if (fault_ == HitTextureFault::PAGES_NOT_OPENED) continue;
+#endif
       HANDLE handle = nullptr;
       if (FAILED(device_->OpenSharedHandleByName(hit_textures::PageName(game_process_, pages_serial_, kind).c_str(), GENERIC_ALL, &handle))) continue;
       if (SUCCEEDED(device_->OpenSharedHandle(handle, IID_PPV_ARGS(pages_[kind].ReleaseAndGetAddressOf())))) {
@@ -567,13 +623,20 @@ class HitTextures {
         related_.resize(define.id + 1);
       }
       Texture& texture = textures_[define.id];
+      if (texture.kind == hit_textures::PAGE_DECODED_R8 && (define.flags & hit_textures::DEFINE_ONE_CHANNEL) == 0) {
+        // One of its roles reads more than one channel now: from nothing, its first mips come with this list.
+        RetireBoth(&texture);
+        texture = {};
+        SetRow(define.id);
+      }
       texture.released = false;
-      if (texture.mips != 0) continue;  // drawn again after its release: its copy is still here
+      // Opaque at first and a cut-out later: from then on it keeps its mip 0 [RX rtx_texture_manager.cpp:932-934].
+      texture.keep_top = texture.keep_top || (define.flags & hit_textures::DEFINE_KEEP_TOP) != 0;
+      if (texture.mips != 0) continue;  // drawn again after its release, or in another role: its copy is still here
       const auto view = static_cast<DXGI_FORMAT>(define.view_format);
       texture.width = define.size & 0xFFFFu;
       texture.height = define.size >> 16u;
       texture.mips = define.mips;
-      texture.keep_top = (define.flags & hit_textures::DEFINE_KEEP_TOP) != 0;
       if (input.route != hit_textures::ROUTE_DECODED) {
         const auto family = hit_textures::FamilyOf(view);
         texture.kind = family.kind;
@@ -616,17 +679,20 @@ class HitTextures {
         continue;
       }
       textures_[id].released = true;
+      textures_[id].awaited = false;
       if (textures_[id].load.resource) {
-        RetireStored(&textures_[id].load);
+        DropLoad(id);
       }
     }
   }
 
   void StartLoad(Texture* texture, uint32_t version) {
     texture->load_version = version;
+    const auto& shape = hit_textures::PAGES[texture->kind];
     for (uint32_t mip = texture->load.first; mip < texture->mips; ++mip) {
-      const auto units = hit_textures::MipUnits(texture->width, texture->height, mip, hit_textures::PAGES[texture->kind].unit_texels);
-      texture->missing_units[mip] = units.width * units.height;
+      const auto units = hit_textures::MipUnits(texture->width, texture->height, mip, shape.unit_texels);
+      const uint32_t parts = hit_textures::Units(units.width, shape.width) * hit_textures::Units(units.height, shape.height);
+      texture->missing_parts[mip] = UINT64_MAX >> (64u - parts);  // at most 8 x 8: 16384 texels in pages of 2048
     }
   }
 
@@ -641,6 +707,7 @@ class HitTextures {
   // (the queue's order: every trace before it is done, every one after it waits for the barrier) and needs no memory.
   void Receive(const hit_textures::ToHelper& input) {
     touched_.clear();
+    std::vector<uint32_t> lost;  // whose bytes had no place here: they go again, whole, at the size wanted now
     for (const auto& run : std::span(input.runs).first(std::min(input.run_count, hit_textures::MAX_RUNS))) {
       if (run.id >= textures_.size() || run.mips == 0 || uint32_t{run.first_mip} + run.mips > textures_[run.id].mips) continue;
       Texture& texture = textures_[run.id];
@@ -651,22 +718,29 @@ class HitTextures {
         texture.version = run.version;
         Transition(&texture.now, D3D12_RESOURCE_STATE_COPY_DEST);
       } else {
-        if (texture.load.resource && texture.load.first != run.target_first) {
-          if (!at_size) continue;  // for a size not wanted any more
-          // The add-on may have been asked for that load meanwhile: it stays at this size, else its bytes and this load never meet.
-          wants_.push_back({run.id, texture.now.first});
-          RetireStored(&texture.load);
+        if (at_size && run.version == texture.version) continue;  // there already: the rest of a texture sent whole again
+        const bool for_load = texture.load.resource && run.target_first == texture.load.first;
+        if (!for_load && !at_size && (texture.load.resource || texture.now.resource)) {
+          // Written before the add-on read that another size is wanted.
+          if (!texture.now.resource || run.version != texture.version) lost.push_back(run.id);
+          continue;
+        }
+        if (texture.load.resource && !for_load) {
+          DropLoad(run.id);  // it stays at this size, else its bytes and that load never meet
         }
         // Without a load: a texture's first mips, or a change of its bytes that takes more than one list.
         if (!texture.load.resource) {
-          if (texture.now.resource && !at_size) continue;
-          if (!Make(texture, run.target_first, &texture.load)) continue;
+          if (!Make(texture, run.target_first, &texture.load)) {
+            lost.push_back(run.id);
+            continue;
+          }
           StartLoad(&texture, run.version);
         } else if (texture.load_version != run.version) {
           StartLoad(&texture, run.version);
         }
       }
       touched_.push_back(run.id);
+      texture.awaited = false;
       const Stored& into = (in_place ? texture.now : texture.load);
       const uint32_t unit_texels = hit_textures::PAGES[texture.kind].unit_texels;
       for (uint32_t mip = run.first_mip; mip < uint32_t{run.first_mip} + run.mips; ++mip) {
@@ -676,20 +750,26 @@ class HitTextures {
                                                 : hit_textures::MipUnits(texture.width, texture.height, mip, unit_texels);
         copies_.push_back({texture.kind, into.resource.Get(), mip - into.first, {run.page_x + place[0], run.page_y + place[1]}, {run.part_x, run.part_y}, size});
         if (!in_place) {
-          texture.missing_units[mip] -= std::min(texture.missing_units[mip], size.width * size.height);
+          // By its place, so that a part that comes twice (its first list was lost) stands for no other one.
+          const auto& shape = hit_textures::PAGES[texture.kind];
+          const uint32_t across = hit_textures::Units(hit_textures::MipUnits(texture.width, texture.height, mip, unit_texels).width, shape.width);
+          texture.missing_parts[mip] &= ~(1ull << (((run.part_y / shape.height) * across) + (run.part_x / shape.width)));
         }
       }
     }
-    std::ranges::sort(touched_);
-    const auto repeated = std::ranges::unique(touched_);
-    touched_.erase(repeated.begin(), repeated.end());
+    for (std::vector<uint32_t>* ids : {&touched_, &lost}) {
+      std::ranges::sort(*ids);
+      const auto repeated = std::ranges::unique(*ids);
+      ids->erase(repeated.begin(), repeated.end());
+    }
+    for (const uint32_t id : lost) Ask(id, false);
     for (const uint32_t id : touched_) {
       Texture& texture = textures_[id];
       if (!texture.load.resource) continue;
       // `now` gives its mips where the bytes are the same version's; they are not waited for.
       const bool keeps = texture.now.resource && texture.version == texture.load_version && texture.now.first > texture.load.first;
-      const auto missing = std::span(texture.missing_units).subspan(texture.load.first, (keeps ? texture.now.first : texture.mips) - texture.load.first);
-      if (std::ranges::any_of(missing, [](uint32_t units) { return units != 0; })) continue;
+      const auto missing = std::span(texture.missing_parts).subspan(texture.load.first, (keeps ? texture.now.first : texture.mips) - texture.load.first);
+      if (std::ranges::any_of(missing, [](uint64_t parts) { return parts != 0; })) continue;
       if (keeps) {
         moves_.push_back({texture.now.resource.Get(), 0, texture.load.resource.Get(), texture.now.first - texture.load.first, texture.mips - texture.now.first});
         Transition(&texture.now, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -770,47 +850,56 @@ class HitTextures {
     uint64_t largest = 0;    // a raise's new texture
     uint64_t kept_tops = 0;  // what the opacity sources still lack
     largest_cut_ = 0;
+    bool forgot = false;
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
       Texture& texture = textures_[id];
       auto& record = policy_.m_texturesByStamp[id];
       if (texture.mips == 0) continue;
       if (texture.released && (!texture.now.resource || texture.now.first >= texture.minimum_first)) {
         // A copy nobody asks for, down to its smallest: it goes, and the id is the add-on's again.
-        if (texture.now.resource) {
-          RetireStored(&texture.now);
-          --resident_count_;
-        }
+        RetireBoth(&texture);
         texture = {};
         record = {};
         related_[id] = {};
         SetRow(id);
         forgotten_.push_back(id);
+        forgot = true;
         continue;
       }
       largest = std::max(largest, record.bytesForMips[record.mipLevels]);
       largest_cut_ = std::max(largest_cut_, record.bytesForMips[record.mipLevels - 1]);
       record.residentMips = static_cast<uint8_t>(texture.now.resource ? texture.mips - texture.now.first : 0);
       record.inScene = !texture.released;
-      record.isLoading = texture.load.resource != nullptr;
+      record.isLoading = Changing(texture);
       record.canDemote = !texture.keep_top || texture.released;
+      if (texture.released) {
+        record.requestedMips = std::min(record.requestedMips, record.residentMips);  // a raise it had asked for can not come any more
+      }
       if (!record.canDemote) {
         kept_tops += record.bytesForMips[record.mipLevels] - record.bytesForMips[record.residentMips];
       }
       DescribeSamples(id, &record);
     }
-    // The policy's textures end one raise and one cut below the budget: else a full one lets no raise start any more, whose
-    // old texture is still there while its new one loads.
+    if (forgot) {
+      for (auto& list : related_) {
+        std::ranges::replace_if(list, [&](uint32_t id) { return textures_[id].mips == 0; }, HIT_TEXTURE_NONE);
+      }
+    }
+    // The policy's textures end one raise and one cut below the budget [OURS: Remix may pass its budget (rtx_options.h
+    // :1172-1178), this one may not (W2)]: else a full one lets no raise start any more, whose old texture is still there
+    // while its new one loads.
     const uint64_t apart = fixed_bytes_ + other_bytes_ + (small_heaps_bytes_ - small_used_bytes_) + largest + largest_cut_ + kept_tops;
     LARGE_INTEGER now = {};
     QueryPerformanceCounter(&now);
     policy_.update(budget_ - std::min(budget_, apart), 0, static_cast<double>(now.QuadPart - started_.QuadPart) / static_cast<double>(frequency_.QuadPart));
   }
 
-  // The changes that start with this list, new samples or not. Remix counts the larger of a texture's old and new size and may
-  // pass its budget; here both are counted and it is not passed (W2, check M2).
+  // The changes that start with this list, new samples or not [OURS: Remix runs its policy every frame; here a list without
+  // samples of its own would run it twice on the same ones]. Remix counts the larger of a texture's old and new size and may
+  // pass its budget; here both are counted and it is not passed (W2, check M2). At most MAX_LOADS on their way at once, the
+  // cuts among them until their larger textures are gone.
   void Change() {
-    uint32_t cuts = 0;
-    uint32_t loads = 0;
+    auto changes = static_cast<uint32_t>(std::ranges::count_if(textures_, [this](const Texture& texture) { return Changing(texture); }));
     raises_.clear();
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
       Texture& texture = textures_[id];
@@ -823,23 +912,21 @@ class HitTextures {
       }
 #endif
       if (texture.load.resource) {
-        if (Used() <= budget_ || first <= texture.load.first) {
-          ++loads;
-          continue;
-        }
+        if (Used() <= budget_ || first <= texture.load.first) continue;
         // The budget fell while it was on its way.
-        RetireStored(&texture.load);
-        wants_.push_back({id, texture.now.first});
+        DropLoad(id);
+        --changes;
+      } else if (texture.awaited) {
+        continue;  // as Remix leaves a texture that is queued for upload [RX rtx_texture_manager.cpp:1004-1008]
       }
       if (first < texture.now.first) {
-        raises_.push_back({id, first});
-      } else if (first > texture.now.first) {
-        ++cuts;
-        Cut(id, first);
+        if (!texture.released) raises_.emplace_back(id, first);  // the add-on let go of a released one: nobody has its bytes
+      } else if (first > texture.now.first && changes < MAX_LOADS) {
+        changes += (Cut(id, first) ? 1u : 0u);
       }
     }
-    // The budget is below what the opacity sources alone take: the largest goes down a mip.
-    if (cuts == 0 && loads == 0 && retired_.empty() && Used() > budget_) {
+    // The budget is below what the opacity sources alone take: the largest goes down a mip [OURS: Remix passes its budget].
+    if (changes == 0 && retired_.empty() && Used() > budget_) {
       uint32_t largest_id = HIT_TEXTURE_NONE;
       for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
         const Texture& texture = textures_[id];
@@ -849,11 +936,11 @@ class HitTextures {
         }
       }
       if (largest_id != HIT_TEXTURE_NONE) {
-        Cut(largest_id, textures_[largest_id].now.first + 1);
+        changes += (Cut(largest_id, textures_[largest_id].now.first + 1) ? 1u : 0u);
       }
     }
     // An opacity source first [RX rtx_texture_streaming.h:61: always all mips, paid before the budget].
-    std::ranges::stable_partition(raises_, [&](const hit_textures::Want& raise) { return textures_[raise.id].keep_top; });
+    std::ranges::stable_partition(raises_, [&](const auto& raise) { return textures_[raise.first].keep_top; });
     short_tops_ = 0;
     for (const auto& [id, first] : raises_) {
       Texture& texture = textures_[id];
@@ -863,13 +950,13 @@ class HitTextures {
         if (!texture.keep_top) continue;
         ++short_tops_;
         // With nothing left to go, the finest that fits.
-        if (cuts != 0 || loads != 0 || !retired_.empty()) continue;
+        if (changes != 0 || !retired_.empty()) continue;
         while (reached < texture.now.first && !fits(reached)) ++reached;
       }
-      if (reached == texture.now.first || loads >= MAX_LOADS || !Make(texture, reached, &texture.load)) continue;
+      if (reached == texture.now.first || changes >= MAX_LOADS || !Make(texture, reached, &texture.load)) continue;
       StartLoad(&texture, texture.version);
-      wants_.push_back({id, reached});
-      ++loads;
+      Ask(id, true);
+      ++changes;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
       if (fault_ == HitTextureFault::INDEX_BEFORE_COPY) {
         rows_.emplace_back(id, HitTextureEntry{.descriptor = texture.load.descriptor, .first_mip = reached, .mips = texture.mips,
@@ -880,10 +967,10 @@ class HitTextures {
   }
 
   // Fewer mips: a smaller texture filled from this one, in this list. Within the budget only if both fit; above it always
-  // (check M2: nothing else brings the use down), as many at once as the policy asks for (MAX_LOADS).
-  void Cut(uint32_t id, uint32_t first) {
+  // (check M2: nothing else brings the use down). False: not now.
+  bool Cut(uint32_t id, uint32_t first) {
     Texture& texture = textures_[id];
-    if (Used() <= budget_ && Used() + Growth(BytesFrom(texture, first)) > budget_) return;
+    if (Used() <= budget_ && Used() + Growth(BytesFrom(texture, first)) > budget_) return false;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (fault_ == HitTextureFault::CUT_IN_RECORD_ONLY) {
       if (texture.now.heap == nullptr) {
@@ -892,17 +979,19 @@ class HitTextures {
         texture.now.bytes = bytes;
       }
       texture.now.first = first;
-      return;
+      return true;
     }
 #endif
     Stored smaller;
-    if (!Make(texture, first, &smaller)) return;
+    if (!Make(texture, first, &smaller)) return false;
     moves_.push_back({texture.now.resource.Get(), first - texture.now.first, smaller.resource.Get(), 0, texture.mips - first});
     Transition(&texture.now, D3D12_RESOURCE_STATE_COPY_SOURCE);
     RetireStored(&texture.now);
     texture.now = std::move(smaller);
+    texture.cut_value = value_;
     SetRow(id);
-    wants_.push_back({id, first});
+    Ask(id, true);
+    return true;
   }
 
   static D3D12_RESOURCE_BARRIER Barrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
@@ -994,6 +1083,11 @@ class HitTextures {
         list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       }
     };
+    if (std::exchange(placed_, false)) {
+      // Small textures in places other ones had before [d3d12-resource-aliasing-barrier: null, null = any placed resource].
+      const D3D12_RESOURCE_BARRIER aliasing = {.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING};
+      list->ResourceBarrier(1, &aliasing);
+    }
     // Whole updates go over textures read until now; everything else is new and in COPY_DEST. The kept mips are read after
     // every page's bytes are in: a texture written over may give its mips to a finer one in this same list.
     const auto sources = std::ranges::stable_partition(
@@ -1106,7 +1200,8 @@ class HitTextures {
   uint32_t session_ = 0;
   uint32_t epoch_ = 0;
   uint32_t taken_ = 0;  // the last list's serial
-  uint64_t value_ = 0;  // the last list's fence value
+  uint64_t value_ = 0;  // the fence value of the newest list that reads the rows
+  uint64_t completed_ = 0;
 
   ComPtr<ID3D12Resource> table_;
   ComPtr<ID3D12Resource> feedback_;
@@ -1140,13 +1235,14 @@ class HitTextures {
   uint64_t small_used_bytes_ = 0;
 
   // One list's.
-  std::vector<hit_textures::Want> wants_;
-  std::vector<hit_textures::Want> raises_;
+  std::vector<hit_textures::Want> wants_;  // those a block had no room for go with the next one
+  std::vector<std::pair<uint32_t, uint32_t>> raises_;  // id, first mip
   std::vector<Copy> copies_;
   std::vector<Move> moves_;
   std::vector<std::pair<uint32_t, HitTextureEntry>> rows_;
   std::vector<D3D12_RESOURCE_BARRIER> barriers_;
   std::vector<uint32_t> touched_;
+  bool placed_ = false;
 
   bool rows_reset_ = false;
   std::deque<uint32_t> forgotten_;

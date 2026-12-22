@@ -1,7 +1,9 @@
 # The hit materials' textures (R-2386 S3; src/games/twattila: hit_textures.h, hit_texture_pages.hpp, dlaa_helper/rt_hit_textures.hpp)
 # between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card.
 # -Step build: shaders and exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the cells, under a
-# shared ticket of tools/tw's GPU lock; -Validate: the helper under D3D12's debug layer (slower). -Cells: names, comma-separated (default: every cell and planted fault but the 4 GiB one).
+# shared ticket of tools/tw's GPU lock; -Validate: the helper under D3D12's debug layer (slower). -Cells: names, comma-separated
+# (default: every cell and planted fault that may share the card, about 4 minutes: split them by -Cells). `life` and its
+# faults life:rows and life:value: -Kind exclusive.
 param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

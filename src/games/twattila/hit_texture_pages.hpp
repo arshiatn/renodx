@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <format>
@@ -41,8 +42,10 @@
 
 namespace twattila::hit_textures {
 
-// A texture no draw used for so long is let go of [Remix's retain / release: RX rtx_texture_manager.h:146-147]; an id is
-// used again only as long after its texture went, so that no surface still names it.
+// A texture no draw used for so long is let go of [OURS: Remix retains the textures of every live instance's material and
+// releases them with it (rtx_scene_manager.cpp:1826-1886); the add-on sees draws, not instances, and keeps a caster that is
+// not drawn any more for as many frames]; an id is used again only as long after its texture went, so that no surface still
+// names it.
 constexpr uint32_t RECENT_FRAMES = 300;
 
 class PageWriter {
@@ -53,12 +56,20 @@ class PageWriter {
   ~PageWriter() { Reset(); }
 
   // A draw that is captured binds `view` in a material's role: its id for the material, HIT_TEXTURE_NONE where it can not
-  // cross (a format without a page, no route on this PC). `flags`: DEFINE_*, the first sight's. An array's layers have ids
-  // of their own that follow each other, the first one's returned.
+  // cross (a format without a page, no route on this PC). `flags`: DEFINE_*, this role's; the texture gets what all of its
+  // roles need. An array's layers have ids of their own that follow each other, the first one's returned.
   uint32_t Use(ID3D11ShaderResourceView* view, uint32_t flags = 0) {
     if (view == nullptr) return HIT_TEXTURE_NONE;
+    {
+      const std::shared_lock lock(mutex_);  // almost every call: nothing new
+      if (const auto found = views_.find(view); found != views_.end() && WithRole(textures_[found->second].define.flags, flags) == textures_[found->second].define.flags) {
+        MarkUsed(found->second);
+        return found->second;
+      }
+    }
     const std::unique_lock lock(mutex_);
     if (const auto found = views_.find(view); found != views_.end()) {
+      AddRole(found->second, flags);
       MarkUsed(found->second);
       return found->second;
     }
@@ -87,6 +98,7 @@ class PageWriter {
     if (const auto known = sources_.find(source); known != sources_.end()) {
       textures_[known->second].views.emplace_back(view);
       views_.emplace(view, known->second);
+      AddRole(known->second, flags);
       MarkUsed(known->second);
       return known->second;
     }
@@ -112,17 +124,32 @@ class PageWriter {
     return id;
   }
 
-  // A material reads `related` where it reads `sampled`: a sample of the one asks for the other's mips too.
+  // A material reads `related` where it reads `sampled`: a sample of the one asks for the other's mips too. Remix says it with
+  // every texture it tracks and after every clear [RX rtx_texture_manager.cpp:1103-1108, :1182-1188], RTXTS with every update
+  // [FeedbackManager.cpp:139-143 MatchPrimaryTexture]; here it goes whenever the helper hears of the second of the two.
   void Relate(uint32_t sampled, uint32_t related) {
     if (sampled == HIT_TEXTURE_NONE || related == HIT_TEXTURE_NONE || sampled == related) return;
+    const uint64_t relation = (uint64_t{sampled} << 32u) | related;
+    {
+      const std::shared_lock lock(mutex_);
+      if (relations_.contains(relation)) return;
+    }
     const std::unique_lock lock(mutex_);
-    if (relations_.insert((uint64_t{sampled} << 32u) | related).second) {
+    if (std::max(sampled, related) >= textures_.size() || !relations_.insert(relation).second) return;
+    Texture& first = textures_[sampled];
+    Texture& second = textures_[related];
+    if (std::ranges::find(first.partners, related) == first.partners.end()) {
+      first.partners.push_back(related);
+      second.partners.push_back(sampled);
+    }
+    if (first.held && second.held) {
       new_relations_.push_back({sampled, related});
     }
   }
 
   // The game wrote `resource` (a copy or an update into it, a map of a dynamic one, a render target or UAV binding): what the
-  // helper holds of it goes again with the next pages.
+  // helper holds of it goes again with the next pages. Called once the write is in the immediate context: a deferred one's
+  // writes at its ExecuteCommandList, else the old bytes go as the new ones.
   void Written(ID3D11Resource* resource) {
     const std::unique_lock lock(mutex_);
     const auto [begin, end] = by_resource_.equal_range(resource);
@@ -150,7 +177,7 @@ class PageWriter {
       for (uint32_t layer = 0; layer < first.layers; ++layer) {
         Texture& texture = textures_[first_id + layer];
         ++texture.version;
-        texture.content.reset();
+        ForgetContent(&texture);
         if (!texture.hashing) {
           texture.hashing = true;
           hash_queue_.push_back(texture.define.id);
@@ -168,6 +195,7 @@ class PageWriter {
     const std::unique_lock lock(mutex_);
     ++frame_;
     list_ready_ = false;
+    LetGo();  // also while nothing can be sent: the game's textures are not held for nobody
     auto& bridge = dlaa_bridge::bridge;
     if (bridge.process == nullptr || bridge.failed || bridge.watchdog.failed.load() || bridge.opening.active) return;
     Microsoft::WRL::ComPtr<ID3D11Device> device;
@@ -191,7 +219,10 @@ class PageWriter {
     if (probing_) {
       WriteProbes();
     } else {
-      LetGo();
+      std::erase_if(releases_, [&](uint32_t id) { return textures_[id].state != State::RELEASED; });  // brought back since (Merge)
+      const auto released = releases_.begin() + std::min<size_t>(releases_.size(), MAX_RELEASES);
+      list_.releases.assign(releases_.begin(), released);
+      releases_.erase(releases_.begin(), released);
       WriteTextures();
       ReadHashes();
     }
@@ -236,9 +267,7 @@ class PageWriter {
   // memory. What the helper has of them stays while its budget pays for it, and is found again by its content.
   void ReleaseAll() {
     const std::unique_lock lock(mutex_);
-    for (uint32_t id = FIRST_ID; id < textures_.size(); ++id) {
-      if (textures_[id].state == State::NEW || textures_[id].state == State::LIVE) Release(id);
-    }
+    ReleaseAllUnlocked();
   }
 
   // The device or the helper is gone.
@@ -247,15 +276,22 @@ class PageWriter {
     ResetUnlocked();
   }
 
-  [[nodiscard]] uint32_t Route() const { return route_known_ ? route_ : ROUTE_NONE; }
+  [[nodiscard]] uint32_t Route() const {
+    const std::shared_lock lock(mutex_);
+    return route_known_ ? route_ : ROUTE_NONE;
+  }
   // For the settings row: the budget and what is used of it.
-  [[nodiscard]] std::pair<uint64_t, uint64_t> Memory() const { return {budget_bytes_, used_bytes_}; }
+  [[nodiscard]] std::pair<uint64_t, uint64_t> Memory() const {
+    const std::shared_lock lock(mutex_);
+    return {budget_bytes_, used_bytes_};
+  }
 
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
   bool test_no_wait_ = false;  // the pages written without BeforeSharedWrites
   uint32_t test_refused_route_ = ROUTE_NONE;
   uint64_t test_game_bytes_ = 0;  // 0: this process's
   [[nodiscard]] uint64_t TestMerged() const { return merged_; }
+  [[nodiscard]] bool TestOff() const { return route_known_ && route_ == ROUTE_NONE; }
 #endif
 
  private:
@@ -289,7 +325,7 @@ class PageWriter {
     State state = State::FREE;
     uint32_t last_used = 0;
     uint32_t version = 1;  // of its bytes
-    bool held = false;     // the helper has it, from mip `first` on (or was promised it)
+    bool held = false;     // the helper knows it and has its mips from `first` on (or was promised them)
     uint32_t first = 0;
     // What is on its way: mips `next` .. `end` - 1 (`part`: of `next`), for the helper's texture from `target` on.
     bool sending = false;
@@ -300,6 +336,7 @@ class PageWriter {
     uint32_t part = 0;
     std::optional<Content> content;
     bool hashing = false;
+    std::vector<uint32_t> partners;  // the ids it has a relation with, either way round
   };
   struct List {
     std::vector<Define> defines;
@@ -323,8 +360,36 @@ class PageWriter {
 
   static constexpr uint32_t HASH_SLOTS = 64;
 
+  // Atomic: Use's callers share the lock (every other reader has it alone).
   void MarkUsed(uint32_t id) {
-    for (uint32_t layer = 0; layer < textures_[id].layers; ++layer) textures_[id + layer].last_used = frame_;
+    for (uint32_t layer = 0; layer < textures_[id].layers; ++layer) std::atomic_ref(textures_[id + layer].last_used).store(frame_, std::memory_order_relaxed);
+  }
+
+  static constexpr uint32_t WithRole(uint32_t known, uint32_t flags) { return ((known | flags) & DEFINE_KEEP_TOP) | (known & flags & DEFINE_ONE_CHANNEL); }
+
+  // A texture opaque at first and a cut-out later keeps its mip 0 from then on, as Remix's "can be made non-demotable after it
+  // was first seen" [RX rtx_texture_manager.cpp:932-934]; one channel is enough only while every role reads one.
+  void AddRole(uint32_t id, uint32_t flags) {
+    for (uint32_t layer = 0; layer < textures_[id].layers; ++layer) {
+      Texture& texture = textures_[id + layer];
+      const uint32_t before = std::exchange(texture.define.flags, WithRole(texture.define.flags, flags));
+      if (texture.define.flags == before) continue;
+      if (texture.held && route_ == ROUTE_DECODED && ((before & ~texture.define.flags) & DEFINE_ONE_CHANNEL) != 0) {
+        SendSmallest(&texture);  // the helper makes it anew, in another format
+      }
+      if (texture.state == State::LIVE) {
+        texture.state = State::NEW;
+        changed_.push_back(id + layer);
+      }
+    }
+  }
+
+  void ForgetContent(Texture* texture) {
+    if (!texture->content) return;
+    if (const auto known = contents_.find(*texture->content); known != contents_.end() && known->second == texture->define.id) {
+      contents_.erase(known);
+    }
+    texture->content.reset();
   }
 
   // `count` ids in a row.
@@ -422,6 +487,7 @@ class PageWriter {
     route_known_ = true;
     probing_ = false;
     ClosePages();
+    ReleaseAllUnlocked();
     renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}.", reason));
   }
   void NextRoute(const std::string& reason) {
@@ -439,6 +505,7 @@ class PageWriter {
   void WriteProbes() {
     if (std::exchange(probes_sent_, true)) return;
     list_.probes = true;
+    probe_lists_ = 0;
     for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) {
       if (!OnRoute(kind, route_)) continue;
       const bool decoded = route_ == ROUTE_DECODED;
@@ -483,6 +550,12 @@ class PageWriter {
     if (texture->define.id >= FIRST_ID) {
       changed_.push_back(texture->define.id);
     }
+  }
+
+  void SendSmallest(Texture* texture) {
+    const Define& define = texture->define;
+    texture->first = FirstOfMinimum(define.size & 0xFFFFu, define.size >> 16u, define.mips, PAGES[KindOf(define)].unit_texels, unaligned_blocks_);
+    Send(texture, texture->first, texture->first, define.mips);
   }
 
   PageKind KindOf(const Define& define) const {
@@ -628,20 +701,27 @@ class PageWriter {
     const auto repeated = std::ranges::unique(waiting);
     waiting.erase(repeated.begin(), repeated.end());
     std::ranges::stable_partition(waiting, [&](uint32_t id) { return textures_[id].state == State::NEW || textures_[id].end == textures_[id].define.mips; });
+    uint32_t first_textures = 0;
     for (const uint32_t id : waiting) {
       Texture& texture = textures_[id];
       if (texture.state == State::NEW) {
-        if (list_.defines.size() == MAX_DEFINES || list_.runs.size() == MAX_RUNS) {
+        if (list_.defines.size() == MAX_DEFINES || list_.runs.size() == MAX_RUNS || (!texture.held && first_textures == MAX_FIRST_TEXTURES)) {
           changed_.push_back(id);
           continue;
         }
         list_.defines.push_back(texture.define);
         texture.state = State::LIVE;
-        // Its smallest mips, unless the helper has some already (Merge brought it back).
+        // Its smallest mips, unless the helper has some already (Merge brought it back, or it has one role more).
         if (!std::exchange(texture.held, true)) {
-          texture.first = FirstOfMinimum(texture.define.size & 0xFFFFu, texture.define.size >> 16u, texture.define.mips, PAGES[KindOf(texture.define)].unit_texels, unaligned_blocks_);
-          Send(&texture, texture.first, texture.first, texture.define.mips);
+          ++first_textures;
+          SendSmallest(&texture);
           changed_.pop_back();
+          for (const uint32_t partner : texture.partners) {
+            if (!textures_[partner].held) continue;
+            for (const Relation& relation : {Relation{id, partner}, Relation{partner, id}}) {
+              if (relations_.contains((uint64_t{relation.sampled} << 32u) | relation.related)) new_relations_.push_back(relation);
+            }
+          }
         }
         if (!texture.content && !texture.hashing) {
           texture.hashing = true;
@@ -652,10 +732,7 @@ class PageWriter {
         changed_.push_back(id);
       }
     }
-    // Room left: the content keys.
-    if (!hash_queue_.empty()) {
-      Hash();
-    }
+    Hash();  // room left: the content keys, those begun first
   }
 
   void Hash() {
@@ -675,7 +752,7 @@ class PageWriter {
           textures_[hash_queue_.front()].hashing = false;
           hash_queue_.pop_front();
         }
-        if (hash_queue_.empty()) return;
+        if (hash_queue_.empty()) continue;
         job = {.id = hash_queue_.front(), .version = textures_[hash_queue_.front()].version};
         hash_queue_.pop_front();
         constexpr std::array<uint32_t, 2> ZERO = {};
@@ -765,6 +842,7 @@ class PageWriter {
     // Layers keep their places beside each other.
     if (texture.layers != 1 || other.layers != 1) return;
     ++merged_;
+    AddRole(other_id, texture.define.flags);
     if (other.state == State::RELEASED) {
       other.state = State::NEW;  // defined again: back in the scene
       other.last_used = frame_;
@@ -802,7 +880,9 @@ class PageWriter {
     }
     texture.views.clear();
     texture.sources.clear();
-    texture.sending = false;
+    if (std::exchange(texture.sending, false) && texture.end == texture.define.mips) {
+      ForgetContent(&texture);  // its newest bytes have not all gone: the helper's copy is of older ones
+    }
     if (!texture.held) {
       // The helper never heard of it.
       Free(id);
@@ -814,14 +894,20 @@ class PageWriter {
 
   void Free(uint32_t id) {
     Texture& texture = textures_[id];
-    if (texture.content) {
-      if (const auto known = contents_.find(*texture.content); known != contents_.end() && known->second == id) {
-        contents_.erase(known);
-      }
+    ForgetContent(&texture);
+    for (const uint32_t partner : texture.partners) {
+      relations_.erase((uint64_t{id} << 32u) | partner);
+      relations_.erase((uint64_t{partner} << 32u) | id);
+      std::erase(textures_[partner].partners, id);
     }
-    std::erase_if(relations_, [id](uint64_t relation) { return (relation >> 32u) == id || (relation & UINT32_MAX) == id; });
     texture = {};
     free_ids_.emplace_back(id, frame_);
+  }
+
+  void ReleaseAllUnlocked() {
+    for (uint32_t id = FIRST_ID; id < textures_.size(); ++id) {
+      if (textures_[id].state == State::NEW || textures_[id].state == State::LIVE) Release(id);
+    }
   }
 
   // The holds nobody needs: a texture whose views only this class still knows (the game let go of it, so no draw can come),
@@ -831,7 +917,7 @@ class PageWriter {
     for (uint32_t looked = 0; looked < std::min<size_t>(LOOKED_AT, textures_.size()); ++looked) {
       next_looked_at_ = (next_looked_at_ + 1 < textures_.size() ? next_looked_at_ + 1 : 0);
       const Texture& texture = textures_[next_looked_at_];
-      if (texture.state != State::LIVE || texture.layer != 0) continue;
+      if ((texture.state != State::NEW && texture.state != State::LIVE) || texture.layer != 0) continue;
       const bool only_ours = std::ranges::all_of(texture.views, [&](const auto& view) {
         view->AddRef();
         return view->Release() == texture.layers;
@@ -839,9 +925,6 @@ class PageWriter {
       if (!only_ours && frame_ - texture.last_used <= RECENT_FRAMES) continue;
       for (uint32_t layer = texture.layers; layer-- > 0;) Release(next_looked_at_ + layer);
     }
-    const size_t count = std::min<size_t>(releases_.size(), MAX_RELEASES);
-    list_.releases.assign(releases_.begin(), releases_.begin() + count);
-    releases_.erase(releases_.begin(), releases_.begin() + count);
   }
 
   // `list` never reached the helper's texture manager (its request did not go out, or had no trace): all of it again.
@@ -878,8 +961,7 @@ class PageWriter {
       list_ = {};
       releases_.clear();
       changed_.clear();
-      new_relations_.clear();
-      for (const uint64_t relation : relations_) new_relations_.push_back({static_cast<uint32_t>(relation >> 32u), static_cast<uint32_t>(relation)});
+      new_relations_.clear();  // each goes again as its two textures do
       for (uint32_t id = FIRST_ID; id < textures_.size(); ++id) {
         Texture& texture = textures_[id];
         if (texture.state == State::RELEASED) {
@@ -909,7 +991,12 @@ class PageWriter {
         passed = 0;
       }
 #endif
-      if ((output.probe_done & asked) != asked) return;
+      if ((output.probe_done & asked) != asked) {
+        if (++probe_lists_ == PROBE_LISTS) {
+          NextRoute(std::format("no answer from the pages of kinds {:#x} in {} lists", asked & ~output.probe_done, PROBE_LISTS));
+        }
+        return;
+      }
       std::string kinds;
       for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) {
         if ((asked & (1u << kind)) != 0) kinds += std::format(" {}:{}", kind, ((passed & (1u << kind)) != 0 ? "yes" : "no"));
@@ -926,12 +1013,20 @@ class PageWriter {
     for (const Want& want : std::span(output.wants).first(std::min(output.want_count, MAX_WANTS))) {
       if (want.id >= textures_.size() || !textures_[want.id].held) continue;
       Texture& texture = textures_[want.id];
-      const uint32_t had = std::exchange(texture.first, want.first_mip);
-      if (texture.views.empty()) continue;
-      const bool whole = texture.sending && texture.end == texture.define.mips;  // its bytes changed: they go whole, at the new size
-      if (whole ? texture.target != want.first_mip : want.first_mip < had) {
-        Send(&texture, want.first_mip, want.first_mip, (whole ? texture.define.mips : had));
-      } else if (!whole && want.first_mip > had) {
+      const uint32_t mips = texture.define.mips;
+      texture.first = want.first_mip;
+      if (texture.views.empty()) {
+        if (want.held_first == mips) {
+          ForgetContent(&texture);  // the helper's copy is not these bytes, and nobody has them to send
+        }
+        continue;
+      }
+      const bool whole = texture.sending && texture.end == mips;  // its bytes changed: they go whole, at the new size
+      if (whole && texture.target == want.first_mip && want.held_first != mips) continue;
+      const uint32_t end = (whole ? mips : want.held_first);
+      if (want.first_mip < end) {
+        Send(&texture, want.first_mip, want.first_mip, end);
+      } else {
         texture.sending = false;
       }
     }
@@ -1006,7 +1101,7 @@ class PageWriter {
     std::vector<uint32_t> slots;
   };
 
-  std::shared_mutex mutex_;  // draws are captured on more than one thread
+  mutable std::shared_mutex mutex_;  // draws are captured on more than one thread
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter_;
   ID3D11DeviceContext* context_ = nullptr;  // Write's
@@ -1023,6 +1118,7 @@ class PageWriter {
   bool pages_made_ = false;
   bool probing_ = false;
   bool probes_sent_ = false;
+  uint32_t probe_lists_ = 0;  // read since then
   std::array<Page, PAGE_KINDS> pages_;
   std::array<HANDLE, PAGE_KINDS> page_handles_ = {};  // held as long as the pages: an object's name ends with its last handle
   uint32_t pages_serial_ = 0;
