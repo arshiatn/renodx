@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -26,6 +27,7 @@
 
 #include "../dlaa_bridge.h"
 #include "./fg_d3d12.hpp"
+#include "./fsr_create_lock.hpp"
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
@@ -664,7 +666,12 @@ class ProxyFrameGeneration12 {
               .dxgiFactory = factory.Get(),
               .gameQueue = queue_.Get(),
           };
-          if (const ffxReturnCode_t made = fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr); made != FFX_API_RETURN_OK || proxy == nullptr) {
+          std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
+          const ffxReturnCode_t made = fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr);
+          if (create_lock) {
+            create_lock.unlock();
+          }
+          if (made != FFX_API_RETURN_OK || proxy == nullptr) {
             make_error_ = std::format("AMD FSR Frame Generation: its swap chain could not be made (code {})", made);
           } else {
             chain_.Attach(proxy);
@@ -684,6 +691,7 @@ class ProxyFrameGeneration12 {
                 .maxRenderSize = {.width = chain_width_, .height = chain_height_},
                 .backBufferFormat = ffxApiGetSurfaceFormatDX12(chain_format_),
             };
+            const std::unique_lock context_lock(rrg_create_lock, RRG_CREATE_WAIT);
             if (const ffxReturnCode_t started_context = fsr_.CreateContext(&fsr_generation_, &create.header, nullptr); started_context != FFX_API_RETURN_OK) {
               make_error_ = std::format("AMD FSR Frame Generation could not start (code {})", started_context);
             }

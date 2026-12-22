@@ -34,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+#include "../dlaa_bridge.h"
+#include "./fsr_create_lock.hpp"
 #include "./rrg_marker.hpp"
 #include "./rrg_place.hpp"
 #include "./rt_rrg_constants.h"
@@ -64,10 +66,9 @@ static_assert(RRG_SIGNAL_INDIRECT_DIFFUSE == FFX_DENOISER_SIGNAL_INDIRECT_DIFFUS
 static_assert(RRG_SIGNAL_INDIRECT_SPECULAR == FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR);
 static_assert(RRG_SIGNAL_SPECULAR_OCCLUSION == FFX_DENOISER_SIGNAL_SPECULAR_OCCLUSION);
 
-// rt_di_ok's bits (block B0 moves them to dlaa_bridge.h).
-inline constexpr uint32_t RRG_OK_CAN_RUN = 16;   // RT_DI_OK_RAY_REGENERATION
-inline constexpr uint32_t RRG_OK_INSIDE = 256;   // _INSIDE: AMD's code is running now
-inline constexpr uint32_t RRG_OK_STOPPED = 512;  // _STOPPED: it stopped the helper or the graphics card
+inline constexpr uint32_t RRG_OK_CAN_RUN = dlaa_bridge::RT_DI_OK_RAY_REGENERATION;
+inline constexpr uint32_t RRG_OK_INSIDE = dlaa_bridge::RT_DI_OK_RAY_REGENERATION_INSIDE;
+inline constexpr uint32_t RRG_OK_STOPPED = dlaa_bridge::RT_DI_OK_RAY_REGENERATION_STOPPED;
 
 inline constexpr uint32_t RRG_AMD_VENDOR = 0x1002;
 // A context's first dispatches keep the marker up until the card has finished them: a card that hangs in them takes the game
@@ -75,13 +76,6 @@ inline constexpr uint32_t RRG_AMD_VENDOR = 0x1002;
 inline constexpr uint32_t RRG_FIRST_FRAMES = 8;
 inline constexpr uint32_t RRG_IDLE_FRAMES = 120;  // a context nobody asked for so long is given back
 inline constexpr size_t RRG_MESSAGES = 16;        // different lines of AMD's kept
-
-// Creates of AMD's contexts one at a time in the process: its published API layer has no lock (api\internal\ffx_api.cpp) and
-// statics (ffx_message.cpp) and no text says it is thread safe. RrgLibrary's thread waits for it; the FSR upscaler's and frame
-// generation's maker threads at most RRG_CREATE_WAIT, then they go on without it (block B1). No request or present thread
-// takes it. Never deleted, as the messages below: at the process's end that thread may still be in AMD's code.
-inline std::timed_mutex& rrg_create_lock = *new std::timed_mutex;
-inline constexpr std::chrono::seconds RRG_CREATE_WAIT{10};
 
 #if defined(RENODX_TW_RRG_TEST)
 // test/tw_ray_regeneration's: what the header records, in order, and where a planted fault goes in. Never in a shipped build.
@@ -98,7 +92,7 @@ inline void RrgTestPass(const char* name) {
 inline void RrgTestPass(const char* /*name*/) {}
 #endif
 
-// AMD's own lines (G 2.2), from whatever thread calls into it.
+// AMD's own lines (G 2.2), from whatever thread calls into it. Never deleted, as rrg_create_lock.
 struct RrgMessages {
   std::mutex mutex;
   std::vector<std::string> lines;

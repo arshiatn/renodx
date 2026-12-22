@@ -19,12 +19,14 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
 
 #include "../dlaa_bridge.h"
+#include "./fsr_create_lock.hpp"
 #include "./gpu_completion.hpp"
 #include "./rr_d3d12.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, its amd_fidelityfx_loader_dx12.dll
@@ -223,6 +225,7 @@ class Upscaler12 {
               .maxUpscaleSize = {.width = made_width_, .height = made_height_},
           };
           if (backend_ == dlaa_bridge::UPSCALER_FSR) {
+            const std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
             if (const ffxReturnCode_t made = fsr_.CreateContext(&fsr_context_, &create.header, nullptr); made != FFX_API_RETURN_OK) {
               make_error_ = std::format("AMD FSR Upscaling could not start (code {})", made);
             }

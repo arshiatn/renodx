@@ -143,6 +143,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(CONTROL_TURNS_SWAPPED)
     const float turn = ((flags & RECONSTRUCTED) == 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))  // tests only
                                                        : InterleavedGradientNoise(float2(id.xy));
+#elif defined(WHITE_NOISE_SITES)
+    // AMD FSR Ray Regeneration (R-2413): white noise [denoising.md:944-955], as Ray Reconstruction's.
+    const float turn = Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u));
 #else
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
                                                        : InterleavedGradientNoise(float2(id.xy));
@@ -196,6 +199,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // turn above. The lab's sampler builds keep the gradient as their arm G.
 #if defined(NRD_SAMPLER_ARMS)
     const bool blue_noise = nrd_hit_distance && (flags & RECONSTRUCTED) == 0u && ((nrd_sampler_arms >> (8u * NRD_SITE_AO)) & NRD_ARM_FAMILY) != NRD_ARM_G;
+#elif defined(WHITE_NOISE_SITES)
+    const bool blue_noise = false;
 #else
     const bool blue_noise = nrd_hit_distance && (flags & RECONSTRUCTED) == 0u;
 #endif

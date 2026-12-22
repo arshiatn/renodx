@@ -267,6 +267,12 @@ class Nrd12 {
     return Make(format, downsample, &texture) ? texture.resource.Get() : nullptr;
   }
 
+  // An `Add`ed one (null: none of that type).
+  [[nodiscard]] ID3D12Resource* Added(nrd::ResourceType type) const {
+    const auto found = own_.find(type);
+    return (found != own_.end() ? found->second.resource.Get() : nullptr);
+  }
+
   // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
   // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `drawn_jitter`: how far the picture
   // was drawn beside it, over the rect, x right, y down (0: not at all, or its rows hold it); `settings`: the denoiser's.
