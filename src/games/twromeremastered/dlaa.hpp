@@ -439,7 +439,6 @@ inline bool MainCamera(internal::Camera* camera) {
   return true;
 }
 
-// The render's share of the output's width (the tone mapper's over the upscaler's below 100%; 1 at 100%).
 // What the scene is shown at (Feral's upscaler's target below 100%, else the tone mapper's; 0 before one drew).
 inline std::array<UINT, 2> ScreenSize() {
   const std::shared_lock lock(internal::state.mutex);
@@ -447,6 +446,7 @@ inline std::array<UINT, 2> ScreenSize() {
   return internal::OutputSize(width, height);
 }
 
+// The render's share of the output's width (the tone mapper's over the upscaler's below 100%; 1 at 100%).
 inline float RenderScale() {
   const std::shared_lock lock(internal::state.mutex);
   const auto [width, height] = internal::state.display;

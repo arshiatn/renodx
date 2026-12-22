@@ -173,9 +173,9 @@ int main(int argc, char** argv) {
   std::ifstream names(folder + "names.txt");
   for (std::string name; names >> name;) {
     Shader shader = {.name = name};
-    for (const auto& [suffix, out] : {std::pair{"_before.cso", &shader.before}, std::pair{"_after.cso", &shader.after}}) {
+    for (const auto& [suffix, out] : {std::pair{"_before.cso", shader.before.GetAddressOf()}, std::pair{"_after.cso", shader.after.GetAddressOf()}}) {
       const auto cso = ReadFile(folder + name + suffix);
-      CHECK(SUCCEEDED(device->CreatePixelShader(cso.data(), cso.size(), nullptr, out->GetAddressOf())), "%s%s", name.c_str(), suffix);
+      CHECK(SUCCEEDED(device->CreatePixelShader(cso.data(), cso.size(), nullptr, out)), "%s%s", name.c_str(), suffix);
     }
     shaders.push_back(shader);
   }
