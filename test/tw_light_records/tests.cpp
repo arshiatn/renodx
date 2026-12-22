@@ -5,7 +5,7 @@
 
 // R-1678 T1: no torch is cut on the CPU. The light records of real battles (E-ID0's logs, rt_scene.hpp LightRecordLogHeader:
 // position and reach of every record the light draws held) drawn again as instances through the add-on's own
-// OnPointLightDraw (ring, twin draws, sort, AddLocalLights) and Trace (the pick), on WARP, no GPU.
+// OnPointLightDraw (ring, twin draws, sort, AddLocalLights) and Trace (the pick), on the graphics card.
 //   limits   the frame's list holds what a full ring holds.
 //   logs     every logged frame: the list = the frame's different lights (reach > 0), each once with its colour; 0 missing.
 //   twice    the largest frame drawn twice, as the game does with its two stencil variants: the twin left out, then one bit
@@ -18,7 +18,8 @@
 // `time` prints instead what a frame costs on the largest logged frame: the reading draw (new places, a still camera) and
 // Trace's pick (Trace with the lights less Trace with one).
 // MUST FAIL (run.ps1 -Limits): MAX_LOCAL_LIGHTS 8,192: `logs`, 1,384 missing in the largest frame of night1's window 1;
-// POINT_LIGHT_BYTES 512 KB: `two`; 512 KB for the screen-space copy alone: `screen`.
+// POINT_LIGHT_BYTES 512 KB: `two`; 512 KB for the screen-space copy alone: `screen`; a draw's
+// count not limited by the room left in the ring: `full`, or `device` when the copy past the end loses the device.
 // tests.exe check|time <renodx_light_records_*.bin> ...   exit 0 when every row passes
 #include <windows.h>
 #include <d3d11_4.h>
@@ -32,6 +33,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -154,8 +156,8 @@ int main(int argc, char** argv) {
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate))) {
-    return setup_failed("no WARP device");
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate))) {
+    return setup_failed("no hardware device");
   }
   mock::Device game_device;
   mock::CommandList cmd_list;
@@ -212,7 +214,13 @@ int main(int argc, char** argv) {
     immediate->End(finished.Get());
     immediate->Flush();
     BOOL done = FALSE;
-    while (immediate->GetData(finished.Get(), &done, sizeof(done), 0) != S_OK) {
+    HRESULT waited = S_FALSE;
+    while (waited == S_FALSE) waited = immediate->GetData(finished.Get(), &done, sizeof(done), 0);
+    if (waited != S_OK) {
+      // A lost device never finishes: no row after this one could mean anything.
+      std::printf("FAIL device: the wait for the GPU ended with 0x%08lX, removed reason 0x%08lX\n", static_cast<unsigned long>(waited),
+                  static_cast<unsigned long>(device->GetDeviceRemovedReason()));
+      std::_Exit(1);
     }
     ++runtime.frame;
     runtime.lights_drawn.clear();

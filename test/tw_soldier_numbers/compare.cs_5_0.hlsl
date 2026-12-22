@@ -17,7 +17,7 @@ Buffer<uint> indices : register(t18);
 RWByteAddressBuffer counts : register(u0);
 
 cbuffer constants : register(b0) {
-  uint row;           // of counts: 32 bytes each
+  uint row;           // of counts: 48 bytes each
   uint first_record;
   uint number_kind;   // 0 none, 1 the triangle's (the reference too: its record against the instance), 2 its first corner's vertex number
   uint triangle_count;
@@ -28,10 +28,16 @@ static const uint DRAWN = 0x55u;  // the stencil value of every draw
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   const uint2 at = id.xy;
-  const uint base = row * 32;
-  bool different = asuint(game_depth[at]) != asuint(depth[at]) || game_stencil[at].g != stencil[at].g;
-  [unroll] for (uint target = 0; target < 5; ++target) different = different || any(game_targets[target][at] != targets[target][at]);
-  if (different) counts.InterlockedAdd(base + 4, 1);
+  const uint base = row * 48;
+  uint different = (asuint(game_depth[at]) != asuint(depth[at]) ? 0x20u : 0u) | (game_stencil[at].g != stencil[at].g ? 0x40u : 0u);
+  [unroll] for (uint target = 0; target < 5; ++target) different |= (any(game_targets[target][at] != targets[target][at]) ? 1u << target : 0u);
+  if (different != 0) counts.InterlockedAdd(base + 4, 1);
+  counts.InterlockedOr(base + 28, different);
+  // Target 3, a 32-bit float: by how many of its smallest steps.
+  if ((different & 8u) != 0) {
+    counts.InterlockedAdd(base + 32, 1);
+    counts.InterlockedMax(base + 36, (uint)abs((int)game_targets[3][at].x - (int)targets[3][at].x));
+  }
   const bool drawn = game_stencil[at].g == DRAWN;
   if (drawn) counts.InterlockedAdd(base, 1);
   if (number_kind == 0) return;

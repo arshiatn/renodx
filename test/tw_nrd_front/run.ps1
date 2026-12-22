@@ -1,16 +1,18 @@
-# NRD's view depth from the helper's NRD inputs (tests.cpp): dlaa_helper/rt_nrd_front.hlsl's AMBIENT and BOUNCE passes on
-# the GPU (and its CONTROL build, -D NRD_FRONT_DISTANCE_Z, must fail). amd64.
+# The helper's NRD inputs (tests.cpp): dlaa_helper/rt_nrd_front.hlsl's passes on the GPU, every output against NRD's own
+# packing (and its CONTROL build, -D NRD_FRONT_DISTANCE_Z, must fail); then each of $mutants, a changed copy of the shader,
+# must fail in the row it names. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_lean\Shaders, as build.ps1's).
+# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_lean_conf\Shaders, as build.ps1's).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# -NoMutants: the shader as it is only.
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$NoMutants)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_lean\Shaders' }
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_lean_conf\Shaders' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
@@ -19,6 +21,36 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:nrd_front.exe /link d3d12.lib dxgi.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'NRD front test compile failed' }
+
+# The row that must fail, what the shader says, what the mutant says.
+$mutants = @(
+  @('AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = ambient[id.xy];', '  signal[id.xy] = ambient[id.xy];'),
+  @('no flags AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = ambient[id.xy];', ''),
+  @('no flags AMBIENT.signal', ' signal[id.xy] = ambient[id.xy];', ' signal[id.xy] = 1.f - ambient[id.xy];'),
+  @('SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = ambient[id.xy];', '  ambient_signal[id.xy] = ambient[id.xy];'),
+  @('no flags SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = ambient[id.xy];', ''),
+  @('SUN_AMBIENT.signal', '    ambient_signal[id.xy] = 0.f;', ''),
+  @('SUN.penumbra', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone)', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone * 2.f)'),
+  @('SUN.penumbra', '(ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y', '(ray.x >= LIT_FROM || ray.y <= 0.f) ? NRD_FP16_MAX : ray.y'),
+  @('SUN.penumbra', '    penumbra[id.xy] = NRD_FP16_MAX;', '    penumbra[id.xy] = 0.f;'),
+  @('SUN.translucency', 'SIGMA_FrontEnd_PackTranslucency(occluder, ray.x)', 'SIGMA_FrontEnd_PackTranslucency(occluder, 1.f - ray.x)'),
+  @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
+  @('REFLECT.hit_distance', 'ReblurHitDistanceParameters(), roughness)', 'ReblurHitDistanceParameters(), 1.f)'),
+  @('REFLECT.hit_distance', 'ReblurHitDistanceParameters(), roughness)', 'REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
+  @('REFLECT.radiance', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true)', 'float4(traced.rgb, reflect_hit)'),
+  @('BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
+  @('no flags BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'float3(1.f, 0.1f, 20.f), 1.f)'),
+  @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true)', 'float4(bounce[id.xy].rgb, bounce_hit)'),
+  @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position))', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
+  @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position))', 'SurfaceNormal(pixel, position)'),
+  @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
+  @('no flags AMBIENT.normal', 'const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;', 'const float3 guide = guide_normals[pixel].xyz;'),
+  @('BOUNCE.normal', 'defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
+  const float3 normal', '1
+  const float3 normal'),
+  @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
+  @('SUN.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);', 'const float depth = position.w;')
+)
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -30,14 +62,43 @@ if ($Warp) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_front (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_front (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 1 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
   & (Join-Path $testBuild 'nrd_front.exe') $repairRoot $Bin $Nrd | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'NRD front test failed' }
+  if (-not $NoMutants) {
+    # The shaders' tree, the front changed in it.
+    $source = Join-Path $repairRoot 'src\games\twattila'
+    $tree = Join-Path $testBuild 'mutant'
+    $copy = Join-Path $tree 'src\games\twattila'
+    foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Include '*.hlsl', '*.hlsli', '*.h') {
+      $target = Join-Path $copy $file.FullName.Substring($source.Length + 1)
+      New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+      Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+    }
+    $text = [IO.File]::ReadAllText((Join-Path $source 'dlaa_helper\rt_nrd_front.hlsl')).Replace("`r`n", "`n")
+    $missed = 0
+    foreach ($mutant in $mutants) {
+      $row = $mutant[0]
+      $before = $mutant[1].Replace("`r`n", "`n")
+      if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the shader must say once: $before" }
+      [IO.File]::WriteAllText((Join-Path $copy 'dlaa_helper\rt_nrd_front.hlsl'), $text.Replace($before, $mutant[2].Replace("`r`n", "`n")))
+      $out = @(& (Join-Path $testBuild 'nrd_front.exe') $tree $Bin $Nrd values)
+      if ($LASTEXITCODE -ne 1 -or @($out | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -ne 1) {
+        ++$missed
+        "MUTANT NOT CAUGHT by $row`: $before -> $($mutant[2])"
+        $out
+      }
+    }
+    "$($mutants.Count) mutants, $missed not caught by their row"
+    if ($missed -ne 0) { throw 'NRD front: a mutant passed' }
+  }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
+# The last mutant ended the exe with 1.
+$global:LASTEXITCODE = 0

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -973,6 +974,15 @@ inline std::vector<uint8_t> FastGeometryShader(std::span<const uint8_t> vertex_c
   constexpr uint32_t TRIANGLE_STRIP = 5u << 11;  // D3D10_SB_PRIMITIVE_TOPOLOGY
   constexpr uint32_t CORNERS = 3;
   constexpr uint32_t VERTEX_INPUT = 2u | (internal::OPERAND_INPUT << 12) | (2u << 20);  // v[corner][register], immediate
+  // The parts `mask` of a vertex input as a source, spelled as Microsoft's compiler does: one part alone, or the first again for each part not
+  // asked for (o1.xyz = v.xyzx). NvAPI_D3D11_CreateFastGeometryShader converts no other spelling (v.xyzw behind o1.xyz: NVAPI_ERROR, measured).
+  const auto part_source = [](uint32_t mask) {
+    const auto first = static_cast<uint32_t>(std::countr_zero(mask));
+    if (std::has_single_bit(mask)) return VERTEX_INPUT | (2u << 2) | (first << 4);
+    uint32_t swizzle = 0;
+    for (uint32_t part = 0; part < 4; ++part) swizzle |= (((mask >> part) & 1) != 0 ? part : first) << (2 * part);
+    return VERTEX_INPUT | (1u << 2) | (swizzle << 4);
+  };
   constexpr uint32_t STREAM = internal::OPERAND_STREAM << 12 | (1u << 20);
   constexpr uint32_t PRIMITIVE_INPUT = internal::OPERAND_PRIMITIVE_ID << 12;
   internal::OpenShader shader;
@@ -1012,8 +1022,8 @@ inline std::vector<uint8_t> FastGeometryShader(std::span<const uint8_t> vertex_c
   for (uint32_t corner = 0; corner < corners; ++corner) {
     for (uint32_t reg = 0; reg < parts.size(); ++reg) {
       if (parts[reg] == 0) continue;
-      // mov o<reg>.<parts>, v[corner][reg].xyzw
-      tokens.insert(tokens.end(), {OP_MOV | (6u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, parts[reg]), reg, VERTEX_INPUT | (1u << 2) | (0xE4u << 4), corner, reg});
+      // mov o<reg>.<parts>, v[corner][reg].<parts>
+      tokens.insert(tokens.end(), {OP_MOV | (6u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, parts[reg]), reg, part_source(parts[reg]), corner, reg});
     }
     // mov o13.x, vPrim; emit_stream m0
     tokens.insert(tokens.end(), {OP_MOV | (4u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), NUMBER_REGISTER, PRIMITIVE_INPUT | 1u,
@@ -1091,7 +1101,11 @@ inline bool IsFastGeometryShader(std::span<const uint8_t> code) {
           if (source.type != internal::OPERAND_PRIMITIVE_ID || first.select != 0x1) return false;
           ++numbers_copied;
         } else {
-          if (source.type != internal::OPERAND_INPUT || source.length != 3 || source.relative || source.mode != 1 || source.select != 0xE4) return false;
+          if (source.type != internal::OPERAND_INPUT || source.length != 3 || source.relative || source.mode == 0) return false;
+          for (uint32_t part = 0; part < 4; ++part) {
+            const uint32_t from = (source.mode == 1 ? (source.select >> (2 * part)) & 3 : source.select & 3);
+            if (((first.select >> part) & 1) != 0 && from != part) return false;
+          }
           if (source.index[0] != 0 || source.index[1] != first.index[0] || (copied[first.index[0]] & first.select) != 0) return false;
           copied[first.index[0]] |= first.select & 0xF;
         }

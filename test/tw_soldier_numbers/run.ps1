@@ -5,7 +5,7 @@
 # -DebugLayer: every draw with it, its messages at the end. Else a shared ticket of tools/tw's GPU lock. -NoLock: the caller holds one. -Step build: the exe alone (through the build queue), run: what is built.
 # After the run the system's log must hold no reset of the card since its start (nvlddmkm 13 / 153, Display 4101); the exe has 2 minutes.
 param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Shaders = '', [string]$OutDir = '',
-      [string]$Arms = 'trim,vertex,explicit,converted,forced,controls', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
+      [string]$Arms = 'again,trim,vertex,explicit,converted,forced,controls', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'

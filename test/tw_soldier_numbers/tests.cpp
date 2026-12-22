@@ -6,8 +6,8 @@
  * the game's own compiled shaders: its 8 soldier vertex shaders x every pattern of parts the pixel shaders behind them read (43), and each of
  * the 8 untrimmed, x every game pixel shader that fits (216).
  *
- * Each picture 512 x 512, three soldiers over each other, two small meshes (one drawn with a base vertex, one with indices from 40,000 on):
- * - the game's pair; the same pair one soldier after the other, the stencil keeping which: whose pixel it is, from the game's shaders alone;
+ * Each picture 512 x 512 in the game's formats (targets 0 to 2 of 8 bits, 3 the depth as a 32-bit float, 4 whole numbers), three soldiers over each other, two small meshes (one drawn with a base vertex, one with indices from 40,000 on):
+ * - the game's pair; the same again ("again": the card repeats itself); the same pair one soldier after the other, the stencil keeping which: whose pixel it is, from the game's shaders alone;
  * - "trim": the trimmed vertex shader alone;
  * - "primitive": SV_PrimitiveID read by the pixel shader: which triangle a pixel shows;
  * - "vertex": our vertex number; "explicit", "converted", "forced": NVIDIA's three functions (nvapi.h of R620).
@@ -94,7 +94,7 @@ Texture MakeTarget(DXGI_FORMAT format, DXGI_FORMAT target_format, DXGI_FORMAT vi
   return made;
 }
 
-// What one draw writes: the game's targets with every bit kept (32-bit floats, target 4 whole numbers), the numbers, the mark, depth and stencil.
+// What one draw writes: the game's targets (their formats; read back as bits), the numbers, the mark, depth and stencil.
 struct Picture {
   std::array<Texture, TARGETS> targets;
   Texture numbers;
@@ -107,10 +107,9 @@ struct Picture {
 
 Picture MakePicture() {
   Picture picture;
-  for (UINT target = 0; target < TARGETS; ++target) {
-    const DXGI_FORMAT written = (target == 4 ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
-    picture.targets[target] = MakeTarget(DXGI_FORMAT_R32G32B32A32_TYPELESS, written, DXGI_FORMAT_R32G32B32A32_UINT);
-  }
+  for (UINT target = 0; target < 3; ++target) picture.targets[target] = MakeTarget(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UINT);
+  picture.targets[3] = MakeTarget(DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT);
+  picture.targets[4] = MakeTarget(DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_UINT);
   picture.numbers = MakeTarget(DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_FLOAT);
   picture.mark = MakeTarget(DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT);
   const D3D11_TEXTURE2D_DESC desc = {.Width = PICTURE_SIZE, .Height = PICTURE_SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R24G8_TYPELESS, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
@@ -151,7 +150,10 @@ struct Counts {
   uint32_t instances = 0;
   uint32_t last_triangle = 0;
   uint32_t first_triangle = ~0u;
-  uint32_t unused = 0;
+  uint32_t targets = 0;       // which differ: bits 0 to 4, 5 the depth, 6 the stencil
+  uint32_t third = 0;         // pixels where target 3 does
+  uint32_t third_steps = 0;   // by how many steps of its float at most
+  std::array<uint32_t, 2> unused = {};
 };
 
 // What a row of the counts was: its arm, its shaders, which of the different geometry shaders goes with them.
@@ -231,7 +233,7 @@ bool StopIfLost(const std::string& where) {
 
 }  // namespace
 
-// tests.exe <shaders.bin> <this folder> <arms, comma separated: trim,vertex,explicit,converted,forced,controls> [from=N] [pairs=N] [pixels=N] [debug]
+// tests.exe <shaders.bin> <this folder> <arms, comma separated: again,trim,vertex,explicit,converted,forced,controls> [from=N] [pairs=N] [pixels=N] [debug]
 int main(int argc, char** argv) {
   if (argc < 4) return 3;
   const std::string folder = argv[2];
@@ -330,6 +332,8 @@ int main(int argc, char** argv) {
   for (float& value : camera) value = 0.1f + (0.9f * unit(random));
   const std::array<float, 16> projection = {1.6f, 0, 0, 0, 0, 1.6f, 0, 0, 0, 0, 1.002f, 2.9f, 0, 0, 1, 3};
   std::ranges::copy(projection, camera.begin() + 36);
+  const uint32_t samples = 1;  // cb0[35].x: the target's samples as a whole number (23 of the pixel shaders write a coverage mask by it)
+  std::memcpy(&camera[size_t{35} * 4], &samples, sizeof(samples));
   std::array<float, size_t{64} * 4> plain = camera;
   std::fill(plain.begin(), plain.begin() + 8, 0.f);
   plain[19] = 0.f;
@@ -677,6 +681,14 @@ int main(int argc, char** argv) {
       Draw draw = draw_references(job, pixel, record.Get());
       Row row = {.arm = "primitive", .name = job.name + " x " + shaders.pixel[pixel].name, .geometry = job.geometry, .kind = NumberKind::TRIANGLE};
       judge(reference, draw.mesh, row);
+      if (wants("again")) {
+        draw.vertex = game_vertices[job.vertex].Get();
+        draw.pixel = pixels.game.Get();
+        draw_into(drawn, draw);
+        row.arm = "again";
+        row.kind = NumberKind::NONE;
+        judge(drawn, draw.mesh, row);
+      }
       if (wants("trim")) {
         draw.vertex = trimmed.Get();
         draw.pixel = pixels.game.Get();
@@ -713,11 +725,16 @@ int main(int argc, char** argv) {
     }
   }
 
-  // The controls, on the first pair of each vertex shader.
+  // The controls, on the pair of each vertex shader that reads the most registers.
   if (wants("controls")) {
-    std::set<size_t> taken;
-    for (const Job& job : jobs) {
-      if (!taken.insert(job.vertex).second) continue;
+    std::vector<size_t> richest(shaders.vertex.size(), SIZE_MAX);
+    const auto read_of = [&](size_t index) { return shaders.patterns[shaders.pairs[index].pattern].size(); };
+    for (size_t index = 0; index < shaders.pairs.size(); ++index) {
+      size_t& best = richest[jobs[index].vertex];
+      if (best == SIZE_MAX || read_of(index) > read_of(best)) best = index;
+    }
+    for (const size_t job_index : richest) {
+      const Job& job = jobs[job_index];
       const size_t pixel = job.pixels.front();
       const PixelShaders& pixels = pixels_of(pixel);
       const auto record = make_vertex(job.record);
@@ -751,7 +768,7 @@ int main(int argc, char** argv) {
       });
       control("CONTROL a part handed on through another instruction", clamped, pixels.by_primitive.Get(), NumberKind::TRIANGLE);
       dxbc::PartMasks less = *dxbc::ReadParts(shaders.pixel[pixel].code);
-      less[1] = 0;
+      less[2] = 0;  // the texture coordinates
       control("CONTROL a part that is read trimmed", dxbc::TrimOutputs(shaders.vertex[job.vertex].code, less), pixels.game.Get(), NumberKind::NONE);
     }
     // The triangle number + 1 behind the last geometry shader alone, one draw behind each of the 44: the pixel shader adds it.
@@ -803,6 +820,9 @@ int main(int argc, char** argv) {
     uint64_t different = 0;
     uint64_t wrong = 0;
     uint64_t mark_wrong = 0;
+    uint32_t targets = 0;
+    uint64_t third = 0;
+    uint32_t third_steps = 0;
     size_t bad_pictures = 0;
     size_t bad_numbers = 0;
     size_t empty = 0;
@@ -818,6 +838,9 @@ int main(int argc, char** argv) {
     ++sum.draws;
     sum.pixels += count.drawn;
     sum.different += count.different;
+    sum.targets |= count.targets;
+    sum.third += count.third;
+    sum.third_steps = std::max(sum.third_steps, count.third_steps);
     sum.wrong += count.wrong;
     sum.mark_wrong += count.mark_wrong;
     const bool numbers_bad = count.wrong + count.mark_wrong != 0;
@@ -837,6 +860,14 @@ int main(int argc, char** argv) {
   for (const auto& [arm, sum] : sums) {
     std::string text = arm + ": " + std::to_string(sum.draws) + " draws over " + std::to_string(sum.geometry.size()) + " geometry shaders' forms, " + std::to_string(sum.pixels) + " pixels; picture different in " + std::to_string(sum.different) + " ("
                        + std::to_string(sum.bad_pictures) + " draws); numbers wrong in " + std::to_string(sum.wrong) + ", mark in " + std::to_string(sum.mark_wrong) + " (" + std::to_string(sum.bad_numbers) + " draws)";
+    if (sum.targets != 0) {
+      constexpr std::array<const char*, 7> NAMES = {" target 0", " target 1", " target 2", " target 3", " target 4", " depth", " stencil"};
+      text += "; different in";
+      for (size_t part = 0; part < NAMES.size(); ++part) {
+        if (((sum.targets >> part) & 1) != 0) text += NAMES[part];
+      }
+      if (sum.third != 0) text += " (target 3: " + std::to_string(sum.third) + " pixels, at most " + std::to_string(sum.third_steps) + " steps of its float)";
+    }
     if (sum.empty != 0) text += "; " + std::to_string(sum.empty) + " draws show too little";
     if (!sum.first.empty()) text += "; first: " + sum.first;
     if (arm == "CONTROL the last of 44") {
