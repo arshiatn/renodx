@@ -17,30 +17,32 @@
 //
 // One pass per FIRE_MODE, a UAV barrier between them; fire_args is read as indirect arguments after FIRE_FIT.
 //   0 FIRE_CLEAR  slots / 64      all bits, counts and patches
-//   1 FIRE_MATCH  slots / 64      which burning slots hold a torch, and which torches are held
-//   2 FIRE_FIT    1               the runs of triangles, clusters and tasks; a slot that does not fit is left out whole
-//   3 FIRE_AREA   indirect 0      a task's weights, and its area x weight
-//   4 FIRE_SUM    indirect 1      a run's
-//   5 FIRE_TWIN   torches / 64    a torch's over all its runs, W: a twin from 0.2 m2 on
-//   6 FIRE_SCALE  indirect 1      a run's radiance per weight, from its twins
-//   7 FIRE_WRITE  indirect 0      the triangles, the clusters, the two history maps
-//   8 FIRE_FILL   blocks / 64     the unused places: black, no history
-//   9 FIRE_PATCH  indirect 1      the slot's entry: its first light, the scale, the form, the burn
+//   1 FIRE_LIST   slots / 64      the burning slots, in any order: only bits come from it
+//   2 FIRE_MATCH  torches / 64    which torches a burning slot holds, and which slots hold one
+//   3 FIRE_FIT    1               the runs of triangles, clusters and tasks; a slot that does not fit is left out whole
+//   4 FIRE_AREA   indirect 0      a task's weights, and its area x weight
+//   5 FIRE_SUM    indirect 1      a run's
+//   6 FIRE_TWIN   torches / 64    a torch's over all its runs, W: a twin from 0.2 m2 on
+//   7 FIRE_SCALE  indirect 1      a run's radiance per weight, from its twins
+//   8 FIRE_WRITE  indirect 0      the triangles, the clusters, the two history maps
+//   9 FIRE_FILL   blocks / 64     the unused places: black, no history
+//  10 FIRE_PATCH  indirect 1      the slot's entry: its first light, the scale, the form, the burn
 // FIRE_PACK_RTXDI: for the unified's list, which has no clusters (fire_cluster_block 0).
 // Build: dxc -T cs_6_5 -enable-16bit-types -I <RTXPT>\Rtxpt\Shaders -D TARGET_D3D12 -D FIRE_MODE=<n>.
 #include "./rt_fire_pack.hlsli"
 #include "./rt_fire_inputs.hlsli"
 
 #define FIRE_CLEAR 0
-#define FIRE_MATCH 1
-#define FIRE_FIT 2
-#define FIRE_AREA 3
-#define FIRE_SUM 4
-#define FIRE_TWIN 5
-#define FIRE_SCALE 6
-#define FIRE_WRITE 7
-#define FIRE_FILL 8
-#define FIRE_PATCH 9
+#define FIRE_LIST 1
+#define FIRE_MATCH 2
+#define FIRE_FIT 3
+#define FIRE_AREA 4
+#define FIRE_SUM 5
+#define FIRE_TWIN 6
+#define FIRE_SCALE 7
+#define FIRE_WRITE 8
+#define FIRE_FILL 9
+#define FIRE_PATCH 10
 
 static const uint TASK_TRIANGLES = 256u;       // [NV: LBS:31 LLB_MAX_TRIANGLES_PER_TASK]
 static const uint CLUSTER_TRIANGLES = 32u;     // [NV: LBS:33 LLB_MAX_CLUSTER_SIZE]
@@ -106,7 +108,8 @@ static const uint COUNT_TWINS = 4u;
 static const uint COUNT_RUNS = 5u;
 static const uint COUNT_TRIANGLES = 6u;
 static const uint COUNT_CLUSTERS = 7u;
-static const uint COUNTS = 8u;
+static const uint COUNT_BURNING = 8u;
+static const uint COUNTS = 9u;
 RWStructuredBuffer<uint> fire_counts : register(u10, space3);
 // A slot's patch: first light (NO_LIGHT: its hits give none), the scale (FirePackScale) and form << 16, the burn.
 RWStructuredBuffer<uint4> fire_entries : register(u11, space3);
@@ -115,6 +118,7 @@ RWStructuredBuffer<PolymorphicLightInfo> fire_lights : register(u12, space3);
 RWStructuredBuffer<PolymorphicLightInfoEx> fire_lights_ex : register(u13, space3);
 RWBuffer<uint> fire_current_to_past : register(u14, space3);
 RWBuffer<uint> fire_past_to_current : register(u15, space3);
+RWStructuredBuffer<uint> fire_burning : register(u16, space3);  // slots; room for all
 
 uint DividedUp(uint count, uint size) { return count / size + ((count % size != 0u) ? 1u : 0u); }
 
@@ -170,20 +174,32 @@ void main(uint id : SV_DispatchThreadID) {
   if (id < COUNTS) fire_counts[id] = 0u;
   if (id < fire_slot_count) fire_entries[id] = uint4(NO_LIGHT, 0u, 0u, 0u);
 }
-#elif FIRE_MODE == FIRE_MATCH
+#elif FIRE_MODE == FIRE_LIST
 [numthreads(64, 1, 1)]
 void main(uint id : SV_DispatchThreadID) {
   if (id >= fire_slot_count) return;
   const FireSlot slot = FireSlotAt(id);
   if (!(slot.burn > 0.f) || slot.form == FIRE_NONE || slot.triangles == 0u || !(abs(Determinant(slot)) > 0.f)) return;
-  bool holds = false;
+  uint place;
+  InterlockedAdd(fire_counts[COUNT_BURNING], 1u, place);
+  fire_burning[place] = id;
+}
+#elif FIRE_MODE == FIRE_MATCH
+// A thread a torch, its loop over the slots: thousands of torches side by side, few slots burn.
+[numthreads(64, 1, 1)]
+void main(uint id : SV_DispatchThreadID) {
+  if (id >= fire_torch_count) return;
+  const float3 place = FireTorchAt(id).place;
+  const uint burning = min(fire_counts[COUNT_BURNING], fire_slot_count);
+  bool held = false;
   [loop]
-  for (uint torch = 0u; torch < fire_torch_count; ++torch) {
-    if (!HoldsTorch(slot, FireTorchAt(torch).place)) continue;
-    holds = true;
-    InterlockedOr(fire_torch_bits[torch / 32u], 1u << (torch % 32u));
+  for (uint index = 0u; index < burning; ++index) {
+    const uint slot = fire_burning[index];
+    if (!HoldsTorch(FireSlotAt(slot), place)) continue;
+    held = true;
+    InterlockedOr(fire_slot_bits[slot / 32u], 1u << (slot % 32u));
   }
-  if (holds) InterlockedOr(fire_slot_bits[id / 32u], 1u << (id % 32u));
+  if (held) InterlockedOr(fire_torch_bits[id / 32u], 1u << (id % 32u));
 }
 #elif FIRE_MODE == FIRE_FIT
 // One thread in the slots' order: a slot without room takes none, and a smaller one after it may still fit [NV: LBC:730-743].

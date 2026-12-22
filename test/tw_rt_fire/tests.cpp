@@ -106,7 +106,7 @@ struct Run {
   std::array<float, 3> scale;
 };
 struct Counts {
-  uint32_t triangles_wanted, clusters_wanted, tasks_wanted, left_out, twins, runs, triangles, clusters;
+  uint32_t triangles_wanted, clusters_wanted, tasks_wanted, left_out, twins, runs, triangles, clusters, burning;
 };
 using Entry = std::array<uint32_t, 4>;
 
@@ -123,6 +123,8 @@ struct Blocks {
 
 constexpr uint32_t MAX_SLOTS = 32768;
 constexpr uint32_t MAX_TORCHES = 32768;
+// rt_neeat.hlsli wants a pair of picks compiled in; the probe picks by itself and reads neither.
+const std::array<std::string, 2> PICKS = {"RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=3", "RTXPT_NEE_FULL_SAMPLE_COUNT=2"};
 constexpr uint32_t MAX_CORNERS = 3 * 131072;
 constexpr uint32_t MAX_TASKS = 4096;
 constexpr uint32_t MAX_BLOCK = 131072;
@@ -254,6 +256,7 @@ struct Fault {
 };
 
 enum Mode : uint32_t { CLEAR,
+                       LIST,
                        MATCH,
                        FIT,
                        AREA,
@@ -285,7 +288,8 @@ struct Buffers {
     make("fire_weights", MAX_BLOCK, 4);
     make("fire_past", MAX_SLOTS, 16);
     make("fire_args", 6, 4);
-    make("fire_counts", 8, 4);
+    make("fire_counts", 9, 4);
+    make("fire_burning", MAX_SLOTS, 4);
     make("fire_entries", MAX_SLOTS, 16);
     make("probe_floor", MAX_FLOOR, 16);
     make("probe_light", MAX_FLOOR, 16);
@@ -461,15 +465,15 @@ class Frame {
   }
 
   // The fire passes, in the order and groups rt_fire_lights.cs_6_5.hlsl gives.
-  // `times`: a timestamp at the start and the end of each of its two lists.
+  // `times`: two timestamps a pass, before and after it.
   void Burn(FirePasses* passes, const Blocks& blocks, const FrameNumbers& numbers, ID3D12QueryHeap* times = nullptr) {
     const auto groups = [](uint32_t items) { return (items + 63) / 64; };
     const auto stamp = [&](UINT index) {
       if (times != nullptr) gpu_->list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, index);
     };
-    stamp(0);
     for (uint32_t mode = 0; mode < MODES; ++mode) {
       gpu::Pass* pass = passes->Get(mode);
+      stamp(2 * mode);
       const auto set = [&](const char* name, auto value) { gpu::Device::Set(pass, "Fire", name, value); };
       set("fire_slot_count", slots);
       set("fire_torch_count", torches);
@@ -485,20 +489,18 @@ class Frame {
       if (by_runs || mode == AREA || mode == WRITE) {
         gpu_->Dispatch(pass, 0, 0, 0);
         gpu_->list->ExecuteIndirect(signature_.Get(), 1, buffers_->Get("fire_args"), by_runs ? 12 : 0, nullptr, 0);
+        stamp(2 * mode + 1);
         continue;
       }
       uint32_t count = 1;
       if (mode == CLEAR) count = groups(std::max({slots, torches, 8u}));
-      if (mode == MATCH) count = groups(slots);
-      if (mode == TWIN) count = groups(torches);
+      if (mode == LIST) count = groups(slots);
+      if (mode == MATCH || mode == TWIN) count = groups(torches);
       if (mode == FILL) count = groups(blocks.triangles + blocks.clusters);
       gpu_->Dispatch(pass, count, 1, 1);
-      if (mode != FIT) continue;
-      stamp(1);
-      gpu_->Execute();  // fire_args: back in COMMON, then read as arguments
-      stamp(2);
+      stamp(2 * mode + 1);
+      if (mode == FIT) gpu_->Execute();  // fire_args: back in COMMON, then read as arguments
     }
-    stamp(3);
     gpu_->Execute();
   }
 
@@ -664,7 +666,7 @@ Table ReadTable(const std::string& path) {
 class Probe {
  public:
   Probe(gpu::Device* gpu, const Paths& paths, const Buffers& buffers, uint32_t fault) : gpu_(gpu), buffers_(&buffers) {
-    pass_ = gpu->Compile(paths.repository + "\\test\\tw_rt_fire\\probe.hlsl", "Light", {"-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-I", paths.rtxdi, "-D", "TARGET_D3D12", "-D", std::format("PROBE_FAULT={}", fault)});
+    pass_ = gpu->Compile(paths.repository + "\\test\\tw_rt_fire\\probe.hlsl", "Light", {"-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-I", paths.rtxdi, "-D", "TARGET_D3D12", "-D", PICKS[0], "-D", PICKS[1], "-D", std::format("PROBE_FAULT={}", fault)});
     buffers.Bind(gpu, &pass_);
   }
 
@@ -784,7 +786,7 @@ void PartGround(const Tools& tools) {
                        name, 100. * few.worst, table.triangles.size(), 100. * on.worst, table.triangles.size() * 16, 100. * off.worst, 100. * std::max({few.dark, on.dark, off.dark}), 100. * worst_radiance, std::max({few.chance, on.chance, off.chance}), 100. * on.through_clusters / (1024. * static_cast<double>(table.floor.size()))));
   }
   // The wall with a checkerboard: the sheet, its fire map once across the wall's height; the truth is the board's own light,
-  // summed over its squares.
+  // summed over its squares. The wall is there twice, each with half the light: with half of its 3 m2 dark, one is no twin.
   for (const char* name : {"sheet_smooth", "sheet_linear"}) {
     Table table = GroundTable(*tools.paths, name);
     std::vector<Triangle> triangles;
@@ -813,7 +815,7 @@ void PartGround(const Tools& tools) {
     for (size_t cell = 0; cell < 3; ++cell) {
       Scene scene;
       scene.torches.push_back(TorchAt(table.light, table.linear));
-      Place(&scene, Split(triangles, (cell == 0) ? 0 : 2), {}, 1);
+      for (int wall = 0; wall < 2; ++wall) Place(&scene, Split(triangles, (cell == 0) ? 0 : 2), {}, 1);
       tools.frame->Load(scene);
       tools.frame->Build(tools.good, {}, cell != 2);
       judged[cell] = Judge(table.floor, tools.probes[0]->Light(table.floor, false));
@@ -1359,7 +1361,7 @@ std::vector<float> Weigh(const Tools& tools, const std::vector<WeighPoint>& poin
     std::filesystem::copy_file(folder / "probe.hlsl", copy / "test/tw_rt_fire/probe.hlsl", std::filesystem::copy_options::overwrite_existing);
     folder = copy / "test/tw_rt_fire";
   }
-  gpu::Pass pass = tools.gpu->Compile((folder / "probe.hlsl").string(), "Weigh", {"-I", tools.paths->rtxpt + "\\Rtxpt\\Shaders", "-I", tools.paths->rtxdi, "-D", "TARGET_D3D12", "-D", "PROBE_FAULT=0"});
+  gpu::Pass pass = tools.gpu->Compile((folder / "probe.hlsl").string(), "Weigh", {"-I", tools.paths->rtxpt + "\\Rtxpt\\Shaders", "-I", tools.paths->rtxdi, "-D", "TARGET_D3D12", "-D", PICKS[0], "-D", PICKS[1], "-D", "PROBE_FAULT=0"});
   const gpu::ComPtr<ID3D12Resource> input = tools.gpu->Buffer(points.size() * sizeof(WeighPoint));
   const gpu::ComPtr<ID3D12Resource> output = tools.gpu->Buffer(points.size() * 4);
   Buffers& buffers = *tools.buffers;
@@ -1456,7 +1458,8 @@ void PartFaults(const Tools& tools) {
                                                                               {"within 2 m of the body", {LIGHTS, INSIDE, "return length(from_origin - float3(0.f, 1.5f, 0.f)) < 2.f;"}}}) {
     FirePasses passes = build({fault}, {MATCH, TWIN, SCALE});
     std::string where;
-    Report(MatchCellsWrong(tools, &passes, &where) > 0, "planted fault caught by (b3): " + what + ": wrong at " + where);
+    const bool wrong = MatchCellsWrong(tools, &passes, &where) > 0;
+    Report(wrong, "planted fault caught by (b3): " + what + ": wrong at " + where);
   }
   {
     FirePasses passes = build({{LIGHTS, "const uint past = (run.past != NO_LIGHT) ? run.past + index : NO_LIGHT;", "const uint past = (run.past != NO_LIGHT) ? run.first + index : NO_LIGHT;"}}, {WRITE});
@@ -1507,10 +1510,10 @@ void ReportFootprint(const Tools& tools) {
 
 // The passes' time on the card; no bar.
 void ReportTime(const Tools& tools) {
-  const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 4};
+  const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2 * MODES};
   gpu::ComPtr<ID3D12QueryHeap> heap;
   game::Check(tools.gpu->device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&heap)), "query heap");
-  const gpu::ComPtr<ID3D12Resource> ticks = tools.gpu->Buffer(32);
+  const gpu::ComPtr<ID3D12Resource> ticks = tools.gpu->Buffer(2 * MODES * 8);
   // Every direct queue of the card counts alike.
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
   gpu::ComPtr<ID3D12CommandQueue> queue;
@@ -1537,16 +1540,27 @@ void ReportTime(const Tools& tools) {
     tools.frame->Load(scene);
     const Blocks blocks = {.triangles = triangles * 2, .clusters = triangles / 16, .tasks = 2048};
     std::vector<double> times;
+    std::array<std::vector<double>, MODES> pass_times;
     for (int repeat = 0; repeat < 9; ++repeat) {
       tools.frame->Burn(tools.good, blocks, {}, heap.Get());
-      tools.gpu->list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, ticks.Get(), 0);
+      tools.gpu->list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 * MODES, ticks.Get(), 0);
       tools.gpu->Execute();
-      const std::vector<uint64_t> values = tools.gpu->Read<uint64_t>(ticks.Get(), 4);
-      times.push_back(1e3 * static_cast<double>(values[1] - values[0] + values[3] - values[2]) / static_cast<double>(frequency));
+      const std::vector<uint64_t> values = tools.gpu->Read<uint64_t>(ticks.Get(), 2 * MODES);
+      double all = 0.;
+      for (uint32_t mode = 0; mode < MODES; ++mode) {
+        pass_times[mode].push_back(1e3 * static_cast<double>(values[2 * mode + 1] - values[2 * mode]) / static_cast<double>(frequency));
+        all += pass_times[mode].back();
+      }
+      times.push_back(all);
     }
     std::ranges::sort(times);
+    std::string by_pass;
+    for (std::vector<double>& pass : pass_times) {
+      std::ranges::sort(pass);
+      by_pass += std::format(" {:.3f}", pass[4]);
+    }
     const Counts counts = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0];
-    std::printf("INFO all fire passes: %.3f ms (median of 9, %.3f to %.3f): %u triangles in %u of 20,000 placements, 32,768 torches, %u twins, other jobs beside it\n", times[4], times.front(), times.back(), counts.triangles, counts.runs, counts.twins);
+    std::printf("INFO all fire passes: %.3f ms (median of 9, %.3f to %.3f): %u triangles in %u of 20,000 placements, 32,768 torches, %u twins, other jobs beside it; by pass%s\n", times[4], times.front(), times.back(), counts.triangles, counts.runs, counts.twins, by_pass.c_str());
   }
 }
 
