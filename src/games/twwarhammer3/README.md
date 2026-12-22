@@ -1,5 +1,26 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Fix round (2026-12-22; built only, not run in game)
+
+- New: **Dead Unit Detail Distance** (after Unit Detail Distance): how far dead soldiers keep their full model; 1 is the
+  game's. Only units with a flat far model change. `test/tw_warhammer3_dead_units` runs it on the shipped game code.
+- Fixed: **PsychoV35's shadows** follow the game's at every map's tone mapping burn (Warhammer II's table, both games have the
+  same curve): at burn 0.02 - 0.2 dark greys were up to about twice as bright as the game's (`test/tw_psychov35` part 8).
+- Fixed: **below 100 % render scale with Gamma Correction off** the upscalers' passes decode and encode the picture at
+  gamma 2.0, as it is (they used 2.2).
+- Fixed: a camera cut (minimap click, cutscene) resets the upscaler's history: no smear of the old picture.
+- Fixed: the textures' LOD bias at 100 % (DLAA) is NVIDIA's.
+- Changed: **Ray Reconstruction gets the depth of field's guide** by default (less smear where it blurs).
+- Changed: ray-traced reflections use the game's highlight shape by default; the Faster Reflections row is gone.
+- Fixed: the depth of field's tilt shift and focus cross are the game's at 4K (they were half); the Depth of Field slider
+  leaves the blur behind panels alone.
+- Fixed: GI and Shadow Blur at Scale is on by default (with `graphics_page.hpp`'s part of the fix round).
+- Fixed: Gamut Compression between 0 and 1 scales (it was a switch); videos in SDR; Ambient Occlusion = Game's costs what the
+  game's does; the fog after a failed shader creation; the render scale after a crash.
+- Removed: the other DLSS mod's own depth of field shaders.
+- Far Tree Shadows (off by default) flicker and swing with the view because the rays meet the game's flat trees turned to the
+  camera; the fix is in the shared `rt_core.hpp` (cards turned to the sun, as Attila's).
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
