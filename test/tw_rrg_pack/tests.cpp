@@ -680,8 +680,11 @@ struct Measures {
   double motion_steps = 0.0;         // xy, the largest, in the larger of a half-float step and 1/1000 pixel
   double motion_beyond = 0.0;        // xy, 1/1000 pixels, what is left without the store's own step (D3D cuts toward zero)
   double motion_z_steps = 0.0;
-  double position_99 = 0.0;          // AMD's position, over the distance from the camera
-  double amd_depth_99 = 0.0;         // AMD's linear depth against the packed one
+  // AMD's position over the distance from the camera, and AMD's linear depth against the packed one, both out of the depth
+  // the game drew, to 300 m: beyond, a float's last bit in projection[2][2] alone moves the depth by z / near x 6e-8.
+  double position_99 = 0.0;
+  double amd_depth_99 = 0.0;
+  double sent_position_99 = 0.0;     // AMD's position at every distance out of what it gets: the packed depth
   double kept_share = 0.0;           // last frame's depth where motion says, within 1 %
   double turned_share = 0.0;         // the same with z's sign turned
   double jitter_x = 0.0;             // measured less sent, render pixels
@@ -694,6 +697,7 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
   const Matrix clip_to_view = Inverse(camera.projection);
   std::vector<double> depth_errors;
   std::vector<double> position_errors;
+  std::vector<double> sent_position_errors;
   std::vector<double> amd_depth_errors;
   std::vector<double> jitter_x;
   std::vector<double> jitter_y;
@@ -739,8 +743,10 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
       const Vec3 unshifted = {ndc[0] - sent[0], ndc[1] - sent[1], ndc[2]};
       const Vec3 world = NdcSpaceTo(unshifted, clip_to_world);
       const Vec3 truth = Vec3{position[0], position[1], position[2]} * view.metres;
-      if (!past_edge) position_errors.push_back(Length(world - truth) / (position[3] * view.metres));
-      amd_depth_errors.push_back(std::abs(NdcSpaceTo(unshifted, clip_to_view)[2] - depth) / std::abs(z));
+      if (!past_edge && z < 300.0) position_errors.push_back(Length(world - truth) / (position[3] * view.metres));
+      const Vec3 sent_ndc = {unshifted[0], unshifted[1], camera.projection[2][2] + camera.projection[3][2] / depth};
+      if (!past_edge) sent_position_errors.push_back(Length(NdcSpaceTo(sent_ndc, clip_to_world) - truth) / (position[3] * view.metres));
+      if (z < 300.0) amd_depth_errors.push_back(std::abs(NdcSpaceTo(unshifted, clip_to_view)[2] - depth) / std::abs(z));
       if (!past_edge) jitter_x.push_back((ndc[0] - now[0] / now[3] - sent[0]) * 0.5 * view.width);
       if (!past_edge) jitter_y.push_back((ndc[1] - now[1] / now[3] - sent[1]) * -0.5 * view.height);
       // Last frame's picture there, on still, smooth ground.
@@ -769,6 +775,7 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
   out.depth_error_99 = Quantile(depth_errors, 0.99);
   out.position_99 = Quantile(position_errors, 0.99);
   out.amd_depth_99 = Quantile(amd_depth_errors, 0.99);
+  out.sent_position_99 = Quantile(sent_position_errors, 0.99);
   out.kept_share = static_cast<double>(kept) / static_cast<double>(std::max<size_t>(smooth, 1));
   out.turned_share = static_cast<double>(turned) / static_cast<double>(std::max<size_t>(smooth, 1));
   out.jitter_x = Quantile(jitter_x, 0.5);
@@ -798,8 +805,9 @@ RrgConstants ConstantsOf(const View& view, const Inputs& inputs, size_t place) {
   return constants;
 }
 
-// The rows of a frame at each grid. `made_up`: the exact ones too.
-void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known) {
+// The rows of a frame at each grid. `made_up`: the exact ones too. `history_shown`: no: last frame's picture hid much of this
+// one (grass two metres away), its depth has no bar.
+void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known, bool history_shown = true) {
   for (const uint32_t scale : {1u, 2u, 4u}) {
     const size_t place = (scale == 1) ? TRACE : BOUNCE;
     const Inputs inputs = InputsOf(view, place, scale);
@@ -812,13 +820,17 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
     Row((made_up ? m.depth_error : m.depth_error_99) <= (made_up ? 1e-5 : 1e-4) && m.sky_wrong == 0, "depth", "%s: %zu surfaces, relative error at most %.2e, 99 %% %.2e, sky not 65504: %zu", name.c_str(), m.surfaces, m.depth_error, m.depth_error_99, m.sky_wrong);
     Row(m.outside == 0 && m.largest_depth < 50000.0, "depth bounds", "%s: the farthest surface %.0f m, %zu outside the bounds", name.c_str(), m.largest_depth, m.outside);
     if (made_up) Row(m.motion_beyond <= 1.0 && m.motion_z_steps <= 1.01, "motion", "%s: xy at most %.3f steps off, %.3f thousandths of a pixel past the store's own; z %.2f steps", name.c_str(), m.motion_steps, m.motion_beyond, m.motion_z_steps);
-    Row(m.kept_share >= 0.99, "motion back", "%s: last frame's depth found at %.2f %% (z's sign turned: %.2f %%)", name.c_str(), m.kept_share * 100.0, m.turned_share * 100.0);
+    if (history_shown) {
+      Row(m.kept_share >= 0.99, "motion back", "%s: last frame's depth found at %.2f %% (z's sign turned: %.2f %%)", name.c_str(), m.kept_share * 100.0, m.turned_share * 100.0);
+    } else {
+      std::printf("info motion back: %s: last frame's depth found at %.2f %% (no bar on this frame)\n", name.c_str(), m.kept_share * 100.0);
+    }
     Row(m.amd_depth_99 <= 1e-4, "AMD depth", "%s: 99 %% within %.2e", name.c_str(), m.amd_depth_99);
     if (jitter_known) {
-      Row(m.position_99 <= 1e-4, "AMD position", "%s: 99 %% within %.2e of the distance (%zu texels past the edge left out)", name.c_str(), m.position_99, m.past_edge);
+      Row(m.position_99 <= 1e-4 && m.sent_position_99 <= 1e-4, "AMD position", "%s: 99 %% within %.2e of the distance to 300 m, %.2e at every distance out of the packed depth (%zu texels past the edge left out)", name.c_str(), m.position_99, m.sent_position_99, m.past_edge);
       Row(std::abs(m.jitter_x) <= 0.02 && std::abs(m.jitter_y) <= 0.02, "jitter", "%s: measured less sent %.4f, %.4f render pixels", name.c_str(), m.jitter_x, m.jitter_y);
     } else {
-      std::printf("info AMD position: %s: 99 %% within %.2e; jitter: measured less sent %.4f, %.4f render pixels (no bar on this frame)\n", name.c_str(), m.position_99, m.jitter_x, m.jitter_y);
+      std::printf("info AMD position: %s: 99 %% within %.2e, %.2e out of the packed depth; jitter: measured less sent %.4f, %.4f render pixels (no bar on this frame)\n", name.c_str(), m.position_99, m.sent_position_99, m.jitter_x, m.jitter_y);
     }
     if (!view.motion.empty()) {
       constants.flags |= RRG_GAME_MOTION;
@@ -1401,7 +1413,8 @@ void TestCheck(Suite& suite) {
   }
 }
 
-// recording.py's file: "RRGS", width, height, flags (1: the jitter has a bar, 2: motion follows), metres a unit, jitter (2),
+// recording.py's file: "RRGS", width, height, flags (1: the jitter has a bar, 2: motion follows, 4: last
+// frame's depth has none), metres a unit, jitter (2),
 // camera (4), both cameras' registers (32), positions (4 floats a pixel), last frame's view z in metres, motion (2 floats).
 bool TestRecording(Suite& suite, const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -1428,7 +1441,7 @@ bool TestRecording(Suite& suite, const std::string& path) {
     for (size_t index = 0; index < count; ++index) view.motion[index] = {motion[index][0], motion[index][1]};
   }
   if (!file) return false;
-  MeasureView(suite, view, false, (head[2] & 1u) != 0);
+  MeasureView(suite, view, false, (head[2] & 1u) != 0, (head[2] & 4u) == 0);
   // The whole frame again in units of 25 m.
   View units = view;
   units.metres = 25.0;
@@ -1485,14 +1498,15 @@ const std::vector<Mutant> MUTANTS = {
     {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = (before.z - now.z) * rrg.metres_per_unit;", "motion.z = before.z - now.z;"},
     {"extremes rules", "extremes", "rt_rrg_pack.hlsl", {TRACE}, "all(isfinite(motion)) ? clamp(motion, -RRG_FAR, RRG_FAR) : 0.f, 0.f)", "clamp(motion, -RRG_FAR, RRG_FAR), 0.f)"},
     {"extremes", "extremes", "rt_rrg_pack.hlsl", {TRACE}, "all(isfinite(motion)) ? clamp(motion, -RRG_FAR, RRG_FAR) : 0.f, 0.f)", "motion, 0.f)"},
-    {"finite tests", "bindings", "rt_rrg_pack.hlsl", {TRACE}, "precise const float view_z", "const float view_z"},
     {"finite tests", "bindings", "rt_rrg_pack.hlsl", {TRACE}, "precise float3 motion = 0.f;", "float3 motion = 0.f;"},
+    {"finite tests", "bindings", "rt_rrg_pack.hlsl", {TRACE}, "precise float3 normal = NrdNormal(", "float3 normal = NrdNormal("},
+    {"finite tests", "bindings", "rt_rrg_pack.hlsl", {BOUNCE}, "precise float3 normal = (dot", "float3 normal = (dot"},
     // The guides.
     {"normals", "normals", "rt_rrg_pack.hlsl", {BOUNCE}, "float4(0.5f * octahedron + 0.5f, roughness, material)", "float4(normal * 0.5f + 0.5f, material)"},
     {"normals", "normals", "rt_rrg_pack.hlsl", {BOUNCE}, "select(flattened > 0.f, 1.f, -1.f)", "sign(flattened)"},
     {"normals", "normals", "rt_rrg_pack.hlsl", {BOUNCE}, "0.5f * octahedron + 0.5f", "octahedron"},
     {"back's normal", "small", "rt_rrg_pack.hlsl", {TRACE}, "NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)", "((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))"},
-    {"extremes", "extremes", "rt_rrg_pack.hlsl", {BOUNCE}, "(guides && all(isfinite(stored_guide))) ? stored_guide : 0.f", "stored_guide"},
+    {"extremes rules", "extremes", "rt_rrg_pack.hlsl", {BOUNCE}, "(guides && all(isfinite(stored_guide))) ? stored_guide : 0.f", "stored_guide"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "0.5f, roughness, material)", "0.5f, roughness * roughness, material)"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));", ""},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));", "roughness = ReflectAlphaOf(roughness, squared_lobe);"},

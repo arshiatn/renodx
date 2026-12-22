@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: MIT
 """A recorded pair of trace requests (the helper's recorder, request_<frame>_<n>_trace.bin) as tests.cpp's recording file.
 
-usage: python -I recording.py <folder> <first frame> <out file> [--jitter-known] [--still]
+usage: python -I recording.py <folder> <first frame> <out file> [--jitter-known] [--still] [--hidden]
 The second frame of the pair is the one that is packed. Its cameras are the two requests' rt_view_projection; the jitter its
 picture was drawn with is what the third request still holds (the recorded words are one frame late). --still: a pair whose camera does not
-move; its first frame is packed, as its own last frame, and the second holds its jitter. Only the top-left
+move; its first frame is packed, as its own last frame, and the second holds its jitter. --hidden: last frame's picture hid
+much of this one (grass two metres from a moving camera): its depth gets no bar. Only the top-left
 rt_width x rt_height is read; the game's motion where the request has it."""
 import glob
 import os
@@ -68,7 +69,7 @@ def main():
     old = before['positions'][:height, :width].astype(np.float64)
     depth_before = np.where(old[..., 3] > 0, old[..., :3] @ rows[1][3, :3].astype(np.float64) + float(rows[1][3, 3]), 0).astype(np.float32)
     camera = np.linalg.solve(rows[0][[0, 1, 3], :3].astype(np.float64), -rows[0][[0, 1, 3], 3].astype(np.float64))
-    flags = (1 if '--jitter-known' in sys.argv[4:] else 0) | (2 if 'motion' in now else 0)
+    flags = (1 if '--jitter-known' in sys.argv[4:] else 0) | (2 if 'motion' in now else 0) | (4 if '--hidden' in sys.argv[4:] else 0)
     with open(out, 'wb') as file:
         file.write(b'RRGS' + struct.pack('<3I', width, height, flags) + struct.pack('<3f', 1.0, *late))
         file.write(np.append(camera, 1).astype(np.float32).tobytes() + rows[0].tobytes() + rows[1].tobytes())
