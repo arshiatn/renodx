@@ -112,6 +112,7 @@
 #include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
 
+#include "src/games/twattila/fast_geometry_shader.hpp"
 #include "src/games/twattila/object_motion.hpp"
 
 #include "../tw_particle_history/mock_reshade.hpp"
@@ -239,6 +240,7 @@ static const Row RIGID_SM3 = {"rigid_sm3", "vs_4_0", 0x347F3DD9};
 static const Row BANNER = {"rigid_blend_wind_sm3", "vs_4_0", 0x10FE7EBC};
 static const Row LEAF = {"leaf_sm3", "vs_4_0", 0x46C616F0, om::MotionKind::WIND};
 static const Row SOLDIER = {"unit_sm3", "vs_4_0", 0x5F9CD405, om::MotionKind::UNIT, "motion_unit_point"};
+static const Row SOLDIER_FOUR_BONES = {"unit_4_bones_sm3", "vs_4_0", 0x0ECFE74C, om::MotionKind::UNIT, "motion_unit_point"};
 static const Row CLOTH = {"cloth_sm3", "vs_4_0", 0x772B26FF, om::MotionKind::DEFORMED, "motion_capture_cloth_sm3"};
 static const Row SAIL = {"sail_sm3", "vs_4_0", 0xD11B5EC7, om::MotionKind::DEFORMED, "motion_capture_sail_sm3"};
 static const Row ROPE = {"rope_sm3", "vs_4_0", 0x8D0D26B9, om::MotionKind::DEFORMED, "motion_capture_rope_sm3"};
@@ -3090,9 +3092,13 @@ static size_t WrongComputeSlots(const ComputeSlots& slots) {
 // records inside the frame; with 16-bit motion asked for too. A soldier whose shader's bytes have not come moves as today, one whose pixel shader has no room for the numbers has none, as today. A device that
 // goes takes everything with it. T-PRICE (r2397 brief 3, B-CPU), a row of its own: a draw's calls behind another of the same mesh: no map, no more
 // binds and draws than today; and all calls of the frame's soldiers' draws (told, no bar).
+// Also in every frame: a soldier's draw from another vertex buffer behind the same indices (another mesh), one of the four bones' vertex shader, one with a
+// geometry shader of the game's bound (none known behind a soldier: no entry, and it stays bound). And with NVIDIA's own fast geometry shader, checked by
+// fast_geometry_shader.hpp as in the game, its picture and numbers by the same bars; without NVIDIA's functions: the vertex number.
 static void TestSoldierNumbers() {
-  enum Kind : size_t { UNITS, RIGID, WIND, KINDS };
-  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF};
+  enum Kind : size_t { UNITS, RIGID, WIND, FOUR_BONES, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &SOLDIER_FOUR_BONES};
+  constexpr UINT NUMBERED = 10;  // the soldiers' draws of a frame that can have numbers
   constexpr UINT PAGE = 256;
   constexpr UINT INDEX_OFFSET = 3 * sizeof(uint16_t);
   constexpr int FRAMES = 6;
@@ -3144,6 +3150,40 @@ static void TestSoldierNumbers() {
   ComPtr<ID3D11InputLayout> soldier_layout;
   Require(SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), hosts[UNITS].game_code.data(), hosts[UNITS].game_code.size(), soldier_layout.GetAddressOf())),
           "the soldiers' layout");
+  // The four bones' vertex: 32 bytes, POSITION3 the normal, 4 the place in the texture, 6 one more.
+  struct FourBonesVertex {
+    std::array<uint16_t, 4> place;
+    std::array<uint8_t, 4> bones;
+    std::array<uint8_t, 4> weights;
+    std::array<uint8_t, 4> normal;
+    std::array<uint16_t, 2> uv;
+    std::array<uint8_t, 4> tangent;
+    std::array<uint8_t, 4> last;
+  };
+  static_assert(sizeof(FourBonesVertex) == 32);
+  static const std::array<reshade::api::input_element, 15> FOUR_ELEMENTS = [] {
+    std::array<reshade::api::input_element, 15> made = {};
+    for (uint32_t index = 0; index < 7; ++index) {
+      made[index] = {.semantic = "POSITION", .semantic_index = index,
+                     .format = (index == 0 ? reshade::api::format::r16g16b16a16_float : (index == 4 ? reshade::api::format::r16g16_float : reshade::api::format::b8g8r8a8_unorm)), .buffer_binding = 0,
+                     .offset = (index == 0 ? 0 : 4 + (index * 4))};
+    }
+    std::copy(ELEMENTS.begin() + 6, ELEMENTS.end(), made.begin() + 7);
+    return made;
+  }();
+  elements.clear();
+  for (const auto& element : FOUR_ELEMENTS) {
+    elements.push_back({.SemanticName = element.semantic, .SemanticIndex = element.semantic_index, .Format = static_cast<DXGI_FORMAT>(element.format), .InputSlot = element.buffer_binding,
+                        .AlignedByteOffset = element.offset, .InputSlotClass = (element.instance_step_rate != 0 ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA),
+                        .InstanceDataStepRate = element.instance_step_rate});
+  }
+  ComPtr<ID3D11InputLayout> four_bones_layout;
+  Require(SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), hosts[FOUR_BONES].game_code.data(), hosts[FOUR_BONES].game_code.size(), four_bones_layout.GetAddressOf())),
+          "the four bones' layout");
+  // A geometry shader of the game's behind its soldiers.
+  const auto game_geometry_code = twattila::dxbc::FastGeometryShader(hosts[UNITS].game_code, twattila::dxbc::FastGeometryForm::THREE_VERTICES);
+  ComPtr<ID3D11GeometryShader> game_geometry;
+  Require(!game_geometry_code.empty() && SUCCEEDED(device->CreateGeometryShader(game_geometry_code.data(), game_geometry_code.size(), nullptr, game_geometry.GetAddressOf())), "a geometry shader of the game's");
 
   // The numbers from a geometry shader: the ordinary form (harmless), made as the versions are, on any thread.
   static std::shared_mutex stand_ins_mutex;
@@ -3164,6 +3204,23 @@ static void TestSoldierNumbers() {
         return stand_ins[pattern - 1].Get();
       }};
 
+  // NVIDIA's own, as soldier_host.hpp hands it in; its mark beside this exe is this test's.
+  namespace fast = twattila::fast_geometry_shader;
+  static const auto check_vertex_code = CompileFile("soldier_check_vs.vs_4_0");
+  static const auto check_pixel_code = CompileFile("soldier_check.ps_4_0");
+  static const auto check_parts_code = CompileFile("soldier_check_parts.ps_4_0");
+  fast::shaders = {.check_vertex_shader = check_vertex_code, .check_pixel_shader = check_pixel_code, .check_parts_pixel_shader = check_parts_code};
+  DeleteFileW(fast::internal::MarkPath().c_str());
+  twattila::soldier_motion::GeometryNumbers with_nvidia = {
+      .primitive_id = twattila::soldier_motion::PrimitiveId::OTHER_CARDS,
+      .ask = fast::Ask,
+      .find = fast::Find,
+      .step = [](ID3D11Device* of, ID3D11DeviceContext* native, bool drew) {
+        if (drew) fast::NoteSoldierFrame();
+        fast::Step(of, native);
+      },
+      .refuse = [] { fast::Refuse("its numbers named other triangles than the drawn ones"); }};
+
   struct Run {
     std::string name;
     bool motion = true;  // else the game's own draws alone
@@ -3173,6 +3230,7 @@ static void TestSoldierNumbers() {
     int bytes_from = 0;         // the frame the vertex shader's bytes come in
     int device_goes_after = -1;
     uint32_t vendor = 0;  // another card's than this one
+    bool wait_checked = false;  // presents after the first frames until NVIDIA's shaders are checked
     // T-PASSES: who reads the motion before the frame's end: the upscaler alone (Resolve, then Target), one in its middle too (the
     // ambient occlusion), or Resolve before the last soldiers.
     enum class Readers : uint8_t { END, MIDDLE, LATE } readers = Readers::END;
@@ -3184,6 +3242,7 @@ static void TestSoldierNumbers() {
     size_t soldier_draws = 0;
     size_t numbered = 0;
     size_t with_geometry = 0;
+    size_t last_with_geometry = 0;  // in the last frame
     size_t trimmed = 0;
     size_t wrong_bindings = 0;
     size_t left = 0;
@@ -3246,13 +3305,14 @@ static void TestSoldierNumbers() {
     };
     tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 1, game_pixel_shader.Get(), game_pixel_code);
     tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 2, plain_pixel_shader.Get(), plain_pixel_code);
-    {
-      auto told = ELEMENTS;
+    const auto tell_layout = [&](auto told, const ComPtr<ID3D11InputLayout>& layout) {
       const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::input_layout, static_cast<uint32_t>(told.size()), told.data()};
       const auto* subobjects = &subobject;
       Raise<reshade::addon_event::init_pipeline>(static_cast<reshade::api::device*>(&mock_device), reshade::api::pipeline_layout{}, 1u, subobjects,
-                                                 reshade::api::pipeline{reinterpret_cast<uint64_t>(soldier_layout.Get())});
-    }
+                                                 reshade::api::pipeline{reinterpret_cast<uint64_t>(layout.Get())});
+    };
+    tell_layout(ELEMENTS, soldier_layout);
+    tell_layout(FOUR_ELEMENTS, four_bones_layout);
     Raise<reshade::addon_event::init_device>(static_cast<reshade::api::device*>(&mock_device));
     // Two quads in one mesh (the second for a base vertex), each of two triangles that begin with vertices 0 and 3.
     std::array<Vertex, 9> vertices = {};  // the first one before the buffer's offset
@@ -3265,7 +3325,14 @@ static void TestSoldierNumbers() {
       vertex.tangent = {255, static_cast<uint8_t>(10 * at), 128, 255};
     }
     constexpr std::array<uint16_t, 18> INDICES = {9, 9, 9, 0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0, 1, 2};
+    std::array<FourBonesVertex, 9> four_bones_vertices = {};
+    for (size_t at = 0; at < vertices.size(); ++at) {
+      const auto& vertex = vertices[at];
+      four_bones_vertices[at] = {.place = vertex.place, .bones = vertex.bones, .weights = vertex.weights, .normal = vertex.normal, .uv = vertex.uv, .tangent = vertex.tangent, .last = {255, 128, 128, 255}};
+    }
     const auto mesh = MakeBuffer(sizeof(vertices), D3D11_BIND_VERTEX_BUFFER, vertices.data(), D3D11_USAGE_IMMUTABLE);
+    const auto mesh_twin = MakeBuffer(sizeof(vertices), D3D11_BIND_VERTEX_BUFFER, vertices.data(), D3D11_USAGE_IMMUTABLE);
+    const auto four_bones_mesh = MakeBuffer(sizeof(four_bones_vertices), D3D11_BIND_VERTEX_BUFFER, four_bones_vertices.data(), D3D11_USAGE_IMMUTABLE);
     const auto indices = MakeBuffer(sizeof(INDICES), D3D11_BIND_INDEX_BUFFER, INDICES.data(), D3D11_USAGE_IMMUTABLE);
     std::array<ComPtr<ID3D11Texture2D>, 2> pages;
     std::array<ComPtr<ID3D11ShaderResourceView>, 2> page_views;
@@ -3336,6 +3403,7 @@ static void TestSoldierNumbers() {
     for (int frame = 0; frame < FRAMES; ++frame) {
       if (frame == arm.bytes_from) {
         tell(reshade::api::pipeline_subobject_type::vertex_shader, reshade::api::pipeline_stage::vertex_shader, SOLDIER.hash, hosts[UNITS].game_shader.Get(), hosts[UNITS].game_code);
+        tell(reshade::api::pipeline_subobject_type::vertex_shader, reshade::api::pipeline_stage::vertex_shader, SOLDIER_FOUR_BONES.hash, hosts[FOUR_BONES].game_shader.Get(), hosts[FOUR_BONES].game_code);
       }
       om::ClearMotionTargets();
       if (frame == FRAMES - 1) {  // presents without a soldier: this frame's draws copy their pages anew
@@ -3354,7 +3422,10 @@ static void TestSoldierNumbers() {
         float page_mark = 0.f;
         UINT first_index = 0;
         INT base_vertex = 0;
-        size_t mesh = 0;  // draws with one number here are known by the same mesh key
+        size_t mesh = 0;  // draws with one number here are known by the same mesh key, and with one `material` by that
+        size_t material = 0;
+        ID3D11Buffer* vertices = nullptr;
+        UINT stride = 0;
         bool primitive = false;
       };
       std::vector<Drawn> drawn_soldiers;  // those with numbers, as soldiers.draws
@@ -3388,7 +3459,8 @@ static void TestSoldierNumbers() {
         context->DrawInstanced(3, 1, 0, 0);
       };
       // `hidden` instances that show nothing before the `shown` ones. `again`: the game's bindings of the draw before stay.
-      const auto draw_soldiers = [&](UINT hidden, UINT shown, size_t page, size_t mesh_of, bool numbers_fit = true, bool again = false, size_t row = UNITS) {
+      enum class Special : uint8_t { NONE, TWIN, FOUR, GEOMETRY };
+      const auto draw_soldiers = [&](UINT hidden, UINT shown, size_t page, size_t mesh_of, bool numbers_fit = true, bool again = false, size_t row = UNITS, Special special = Special::NONE) {
         const UINT instances = hidden + shown;
         std::vector<Instance> rows_of(size_t{instances} + 2);  // from instance 2 on
         std::vector<std::array<double, 2>> places(instances, std::array<double, 2>{NAN, NAN});
@@ -3398,13 +3470,19 @@ static void TestSoldierNumbers() {
           std::ranges::copy(placed, rows_of[size_t{index} + 2].begin());
         }
         const auto instance_buffer = MakeBuffer(static_cast<UINT>(rows_of.size() * sizeof(Instance)), D3D11_BIND_VERTEX_BUFFER, rows_of.data());
-        const std::array<ID3D11Buffer*, 2> buffers = {mesh.Get(), instance_buffer.Get()};
-        constexpr std::array<UINT, 2> STRIDES = {sizeof(Vertex), sizeof(Instance)};
+        // Today's draw with it: its pixel shader reads what that geometry shader does not hand on.
+        const bool by_the_games = special == Special::GEOMETRY;
+        if (by_the_games && arm.motion && !arm.soldiers) return;
+        const bool four = special == Special::FOUR;
+        const auto& game_layout = (four ? four_bones_layout : soldier_layout);
+        const std::array<ID3D11Buffer*, 2> buffers = {(four ? four_bones_mesh : (special == Special::TWIN ? mesh_twin : mesh)).Get(), instance_buffer.Get()};
+        const std::array<UINT, 2> strides = {(four ? static_cast<UINT>(sizeof(FourBonesVertex)) : static_cast<UINT>(sizeof(Vertex))), sizeof(Instance)};
         const UINT first_instance = (arm.fetch ? 0u : 2u);  // a first instance goes the game's way
-        const std::array<UINT, 2> offsets = {sizeof(Vertex), (2 - first_instance) * static_cast<UINT>(sizeof(Instance))};
+        const std::array<UINT, 2> offsets = {strides[0], (2 - first_instance) * static_cast<UINT>(sizeof(Instance))};
         if (!again) {
-          BindGame(hosts[UNITS], nullptr, nullptr, depth_less.Get());
-          context->IASetInputLayout(soldier_layout.Get());
+          BindGame(hosts[four ? FOUR_BONES : UNITS], nullptr, nullptr, depth_less.Get());
+          context->IASetInputLayout(game_layout.Get());
+          if (by_the_games) context->GSSetShader(game_geometry.Get(), nullptr, 0);
           context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, INDEX_OFFSET);
           context->PSSetShaderResources(0, 1, page_views[mesh_of].GetAddressOf());  // the material: each mesh its own
           if (mesh_of != 0) {  // its back sides not drawn, its front named the other way round
@@ -3414,14 +3492,14 @@ static void TestSoldierNumbers() {
           context->VSSetShaderResources(0, 1, page_views[page].GetAddressOf());
           om::internal::ForgetKeptSlots();
         }
-        context->IASetVertexBuffers(0, 2, buffers.data(), STRIDES.data(), offsets.data());
+        context->IASetVertexBuffers(0, 2, buffers.data(), strides.data(), offsets.data());
         seen.kept_wrong += om::internal::WrongKeptSlots(context.Get());
         using Indexed = renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawIndexedArguments>;
         const UINT first_index = (mesh_of == 0 ? 0u : 6u);  // behind the buffer's INDEX_OFFSET
         const INT base_vertex = (mesh_of == 0 ? 0 : 4);
         Indexed command = {.cmd_list = &cmd_list,
                            .arguments = {.index_count = 6, .instance_count = instances, .first_index = first_index, .vertex_offset = base_vertex, .first_instance = first_instance},
-                           .callback_data = &rows[row]};
+                           .callback_data = &rows[four ? FOUR_BONES : row]};
         ++seen.soldier_draws;
         if (arm.motion) {
           const size_t before = objects.soldiers.draws.size();
@@ -3459,33 +3537,36 @@ static void TestSoldierNumbers() {
                      || (made->fetch && bound_vertex == (primitive ? made->fetch->with_record : made->fetch->with_vertex_number));
             });
             const bool right = version != soldiers.shaders->versions.end() && bound_record == soldiers.records.first_records && first == entry.first_record / 4 && count == 16
-                               && primitive == (own_number || arm.soldiers->find != nullptr)
-                               && (primitive && !own_number ? bound_geometry && bound_geometry == stand_ins[version->second->pattern - 1] : !bound_geometry);
+                               && (arm.wait_checked || primitive == (own_number || arm.soldiers->find != nullptr))
+                               && (primitive && !own_number ? bound_geometry && bound_geometry.Get() == arm.soldiers->find(version->second->pattern) : !bound_geometry);
             seen.wrong_bindings += (right ? 0u : 1u);
             const bool fetches = version != soldiers.shaders->versions.end() && version->second->fetch
                                  && (bound_vertex == version->second->fetch->with_record || bound_vertex == version->second->fetch->with_vertex_number);
             ComPtr<ID3D11InputLayout> bound_layout;
             context->IAGetInputLayout(bound_layout.GetAddressOf());
-            seen.wrong_layouts += (bound_layout == (fetches ? soldiers.shaders->fetch_layout : soldier_layout) ? 0u : 1u);
+            seen.wrong_layouts += (bound_layout == (fetches ? soldiers.shaders->fetch_layout : game_layout) ? 0u : 1u);
             seen.fetched += (last_frame && fetches ? 1u : 0u);
             seen.trimmed += (right && version->first.second != twattila::soldier_motion::EVERY_PART ? 1u : 0u);
             ++seen.numbered;
             seen.with_geometry += (bound_geometry ? 1u : 0u);
+            seen.last_with_geometry += (last_frame && bound_geometry ? 1u : 0u);
             seen.early += (frame < arm.bytes_from ? 1u : 0u);
-            drawn_soldiers.push_back({.places = places, .page_mark = page_marks[page], .first_index = first_index, .base_vertex = base_vertex, .mesh = mesh_of, .primitive = primitive});
+            drawn_soldiers.push_back({.places = places, .page_mark = page_marks[page], .first_index = first_index, .base_vertex = base_vertex,
+                                      .mesh = (special == Special::NONE ? mesh_of : 1 + static_cast<size_t>(special)), .material = mesh_of, .vertices = buffers[0], .stride = strides[0], .primitive = primitive});
           } else {
-            seen.wrong_bindings += (bound_geometry || bound_record ? 1u : 0u);
+            seen.wrong_bindings += (bound_geometry != (by_the_games ? game_geometry : nullptr) || bound_record ? 1u : 0u);
           }
-          if (bound_geometry && !numbered) context->GSSetShader(nullptr, nullptr, 0);
+          if (bound_geometry && !numbered && !by_the_games) context->GSSetShader(nullptr, nullptr, 0);
         }
         context->DrawIndexedInstanced(6, instances, first_index, base_vertex, first_instance);
+        if (by_the_games) context->GSSetShader(nullptr, nullptr, 0);
       };
       write_page(0, 1.f + static_cast<float>(frame));
       if (frame == 0) write_page(1, 100.f);  // rests from here on
       draw_other(RIGID);
       draw_soldiers(0, 5, 0, 0);
       draw_soldiers(0, 3, 0, 1);
-      draw_soldiers(0, 2, 1, 0);
+      draw_soldiers(0, 2, 1, 0, true, false, UNITS, Special::TWIN);
       draw_other(WIND);
       draw_soldiers(110000, 3, 1, 1);
       draw_soldiers(1, 4, 0, 0, false);  // no room in its pixel shader
@@ -3495,6 +3576,8 @@ static void TestSoldierNumbers() {
       if (arm.readers == Run::Readers::MIDDLE) read(false, true);
       write_page(0, 50.f + static_cast<float>(frame));  // packed again inside the frame
       draw_soldiers(0, 6, 0, 1);
+      draw_soldiers(0, 2, 0, 0, true, false, UNITS, Special::GEOMETRY);
+      draw_soldiers(0, 2, 0, 0, true, false, UNITS, Special::FOUR);
       draw_other(RIGID);
       if (arm.motion) {  // any other draw of the game's
         om::internal::RestoreBindings(context.Get());
@@ -3543,13 +3626,13 @@ static void TestSoldierNumbers() {
           D3D11_BUFFER_DESC mesh_desc = {};
           if (entry.vertex_buffer) entry.vertex_buffer->GetDesc(&mesh_desc);
           const bool same_mesh = std::ranges::all_of(std::views::iota(size_t{0}, at), [&](size_t other) {
-            const bool same = drawn_soldiers[other].mesh == truth.mesh;
-            return (soldiers.draws[other].mesh == entry.mesh) == same && (soldiers.draws[other].material == entry.material) == same;
+            return (soldiers.draws[other].mesh == entry.mesh) == (drawn_soldiers[other].mesh == truth.mesh)
+                   && (soldiers.draws[other].material == entry.material) == (drawn_soldiers[other].material == truth.material);
           });
           const bool right = entry.records == truth.places.size() && entry.first_index == truth.first_index && entry.index_count == 6 && entry.base_vertex == truth.base_vertex
-                             && entry.index_buffer == indices && entry.index_format == DXGI_FORMAT_R16_UINT && entry.index_offset == INDEX_OFFSET && entry.vertex_buffer == mesh
-                             && entry.vertex_offset == sizeof(Vertex) && entry.vertex_stride == sizeof(Vertex) && entry.layout.position == 0 && entry.layout.bones == 8 && entry.layout.weights == 12
-                             && !entry.four_bones && entry.page_width == PAGE && entry.cull == (truth.mesh == 0 ? D3D11_CULL_NONE : D3D11_CULL_FRONT) && (mesh_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && same_mesh;
+                             && entry.index_buffer == indices && entry.index_format == DXGI_FORMAT_R16_UINT && entry.index_offset == INDEX_OFFSET && entry.vertex_buffer.Get() == truth.vertices
+                             && entry.vertex_offset == truth.stride && entry.vertex_stride == truth.stride && entry.layout.position == 0 && entry.layout.bones == 8 && entry.layout.weights == 12
+                             && entry.four_bones == (truth.stride == sizeof(FourBonesVertex)) && entry.page_width == PAGE && entry.cull == (truth.material == 0 ? D3D11_CULL_NONE : D3D11_CULL_FRONT) && (mesh_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && same_mesh;
           seen.wrong_entries += (right ? 0u : 1u);
           if (entry.page == twattila::soldier_motion::NO_SLOT) {
             ++seen.wrong_pages;
@@ -3619,6 +3702,16 @@ static void TestSoldierNumbers() {
                                   : 0u);
       }
       Sleep(20);  // the trimmed versions
+      const auto checked = [] {
+        const std::shared_lock lock(fast::internal::asked.mutex);
+        const auto& state = fast::internal::state;
+        return state.phase == fast::internal::Phase::STOPPED || (!fast::internal::asked.patterns.empty() && state.pattern_of.size() == fast::internal::asked.patterns.size()
+                                                                 && std::ranges::all_of(state.pattern_of, [&](uint32_t at) { return state.patterns[at].checked; }));
+      };
+      for (int present = 0; arm.wait_checked && frame < FRAMES - 2 && present < 1000 && !checked(); ++present) {
+        om::ClearMotionTargets();
+        Sleep(2);
+      }
     }
     om::SetActive(false);
     om::ClearMotionTargets();
@@ -3641,6 +3734,8 @@ static void TestSoldierNumbers() {
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
                                  {.name = "behind a geometry shader", .soldiers = by_card},
                                  {.name = "by SV_PrimitiveID", .soldiers = by_primitive_id},
+                                 {.name = "behind NVIDIA's fast geometry shader", .soldiers = with_nvidia, .wait_checked = true},
+                                 {.name = "behind NVIDIA's fast geometry shader, the vertices read by the shader", .soldiers = with_nvidia, .fetch = true, .wait_checked = true},
                                  {.name = "by SV_PrimitiveID, the vertices read by the shader", .soldiers = by_primitive_id, .fetch = true},
                                  {.name = "another card's: SV_PrimitiveID, the vertices the game's way", .soldiers = by_card, .fetch = true, .vendor = 0x1002},
                                  {.name = "the vertices read by the shader", .soldiers = by_vertex, .fetch = true},
@@ -3665,13 +3760,16 @@ static void TestSoldierNumbers() {
     const bool by_geometry = arm.soldiers->find != nullptr && arm.vendor == 0;
     const bool picture = seen.digests == game.digests;
     const bool numbers = seen.pixels != 0 && seen.wrong_record == 0 && seen.wrong_triangle == 0 && seen.wrong_mark == 0 && seen.instances_seen == seen.instances && seen.largest_record > 100000.f;
-    const bool draws = seen.numbered == frames * 9 && seen.early == 0 && seen.with_geometry == (by_geometry ? seen.numbered : 0) && seen.trimmed != 0 && seen.wrong_bindings == 0
+    // NVIDIA's: every draw of the last frame behind it, by the name it gives itself (B-FORM of brief 6).
+    const bool geometry = (arm.wait_checked ? seen.last_with_geometry == NUMBERED && fast::Name().starts_with("NVIDIA's fast geometry shader") : seen.with_geometry == (by_geometry ? seen.numbered : 0));
+    if (arm.wait_checked) std::printf("     %s\n", fast::Name().c_str());
+    const bool draws = seen.numbered == frames * NUMBERED && seen.early == 0 && geometry && seen.trimmed != 0 && seen.wrong_bindings == 0
                        && seen.left == 0 && seen.kept_wrong == 0;
     const bool entries = seen.wrong_entries == 0 && seen.wrong_pages == 0 && seen.page_slots == 3 && seen.pages_held == (arm.device_goes_after < 0) && seen.pages_let_go && seen.copied == 0 && seen.grown == 1
                          && growth_lines == (arm.device_goes_after < 0 ? 1u : 2u);  // a new device begins again
     const bool price = seen.calls.maps == 0 && seen.calls.binds <= today.calls.binds && seen.calls.draws <= today.calls.draws;
     const bool rest = others != 0 && (!compared || others_apart == 0) && seen.format == DXGI_FORMAT_R32G32_FLOAT && seen.objects_left == 0
-                      && seen.wrong_layouts == 0 && seen.fetched == (arm.fetch && arm.vendor == 0 ? 9u : 0u);
+                      && seen.wrong_layouts == 0 && seen.fetched == (arm.fetch && arm.vendor == 0 ? NUMBERED : 0u);
     Check(picture && numbers && draws && entries && rest, std::string(TITLE) + arm.name,
           std::format("picture {}; {} pixels: {} of a wrong record, {} of a wrong triangle, {} of a wrong mark; {} of {} soldiers seen, records up to {}; {} draws with numbers ({} trimmed, {} by geometry, "
                       "{} too early), {} wrong bindings, {} left bound, {} kept slots wrong; {} wrong entries, {} wrong pages in {} slots (held {}, let go {}), {} meshes copied, grown {} times ({} lines); other pixels {}, {} apart from "
@@ -3697,6 +3795,8 @@ static void TestSoldierNumbers() {
     const twattila::soldier_motion::PassShaders passes = {.lists = codes[0], .past = codes[1], .corners = codes[2], .pixels = codes[3]};
     auto passes_by_geometry = with_geometry;
     passes_by_geometry.passes = passes;
+    auto passes_by_nvidia = with_nvidia;
+    passes_by_nvidia.passes = passes;
     const twattila::soldier_motion::GeometryNumbers passes_by_vertex = {.passes = passes};
     constexpr float STEP = 1.f / 60.f;
     const Seen game = run({.name = "the game's own draws", .motion = false, .step = STEP});
@@ -3705,6 +3805,7 @@ static void TestSoldierNumbers() {
     constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
     for (Run arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
                            Run{.name = "the upscaler alone reads, by SV_PrimitiveID", .soldiers = twattila::soldier_motion::GeometryNumbers{.primitive_id = twattila::soldier_motion::PrimitiveId::EVERY_CARD, .passes = passes}},
+                           Run{.name = "the upscaler alone reads, behind NVIDIA's fast geometry shader", .soldiers = passes_by_nvidia, .wait_checked = true},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
@@ -3753,7 +3854,7 @@ static void TestSoldierNumbers() {
       }
       const size_t resolves = (arm.readers == Run::Readers::MIDDLE ? 2 : 1);
       Check(seen.digests == game.digests && pixels != 0 && not_known == 0 && untrue * 1000 <= pixels && today_unknown * 2 < pixels && apart * 1000 <= pixels && marks == 0 && others_apart == 0 && seen.bindings_apart == 0 && seen.resolves == resolves
-                && seen.views_apart == 0 && seen.wrong_bindings == 0 && seen.left == 0 && seen.kept_wrong == 0 && seen.objects_left == 0,
+                && (!arm.wait_checked || seen.last_with_geometry == NUMBERED) && seen.views_apart == 0 && seen.wrong_bindings == 0 && seen.left == 0 && seen.kept_wrong == 0 && seen.objects_left == 0,
             "T-PASSES " + arm.name,
             std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from the scene's (worst {:.2e}), {} from today's (worst {:.2e}; {} today's does not know), {} marks left; {} others, {} apart; {} compute slots changed, {} resolves (of {}), {} targets unknown, "
                         "{} wrong bindings, {} left bound, {} kept slots wrong, {} objects left",
@@ -3762,6 +3863,18 @@ static void TestSoldierNumbers() {
       if (!control_header.empty() && failures != failures_before) break;
     }
   }
+  // Without NVIDIA's functions the row of its name fails (B-FORM's planted fault): the vertex number draws, all else as it was.
+  fast::Uninstall();
+  if (control_header.empty()) {
+    DeleteFileW(fast::internal::MarkPath().c_str());
+    fast::nvapi_function = [](uint32_t) -> void* { return nullptr; };
+    const Seen seen = run({.name = "NVIDIA's functions missing", .soldiers = with_nvidia, .wait_checked = true});
+    Check(seen.digests == game.digests && seen.numbered == size_t{FRAMES} * NUMBERED && seen.with_geometry == 0 && seen.wrong_triangle == 0 && seen.wrong_record == 0 && seen.wrong_bindings == 0
+              && fast::Name().starts_with("our vertex number"), "T-NUMBERS NVIDIA's functions missing: the vertex number", fast::Name());
+    fast::Uninstall();
+    fast::nvapi_function = &twattila::nvapi::Function;
+  }
+  DeleteFileW(fast::internal::MarkPath().c_str());
   // The calls say nothing of the time (reviewed 12-22, a null device: 0.32 ms a stress frame today, 0.61 with numbers).
   std::printf("OPEN B-CPU (R-2397 brief 6): the soldiers' draws' processor time against today's, part cpu, timed alone\n");
   if (!control_header.empty()) {
