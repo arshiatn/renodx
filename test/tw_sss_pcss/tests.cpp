@@ -21,8 +21,8 @@
 // R1 the light view's axes (basis.cso: the shipped pass with an entry that writes them) mapped back to world with each
 //    pose's view = the CPU's lookAt axes within 1e-5, suns 40 / 60 / 70 / 88 degrees x 8 yaws x pitch 25 / 45;
 //    R1c CONTROL (must fail R1): basis_control.cso, the same entry on 50a59ee90's files.
-// The CPU's steps run on the judged pixels (JudgedPixels: every 8th row's and column's crossing and every depth or
-// occlusion step, ~140 k of 8.3 M), the GPU draws whole pictures. B2 and B3 since 12-22, on the card (bars.md's own, "within
+// The CPU's steps run on the judged pixels (JudgedPixels: every 7th row's and column's crossing and every depth or
+// occlusion step, ~180 k of 8.3 M), the GPU draws whole pictures. B2 and B3 since 12-22, on the card (bars.md's own, "within
 // 1 code on >= 99.9 % of the pixels, <= 16 codes everywhere" and "bit for bit", held on a software device, which rounds as
 // the CPU does; the steps leave themselves by up to 203 codes, and by up to 5 pixels in B3, when only their reciprocals move
 // by the 1 ULP D3D11 allows: a tap's place or a blocker's sign on the edge falls the other way):
@@ -41,7 +41,7 @@
 // B5 Softness 0: the mean |v - truth| over the pixels where the truth, the pass or the form before is in (0.02, 0.98):
 //    below the march's own (hard) and at most 1.10 x the form before's, each scene and disk.
 //    Both count the pixels PenumbraPixels finds (the same counts as every pixel, checked 12-22); nine cells of B4 / B5 are
-//    known to fail (KNOWN_FAILS). They are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else
+//    known to fail, each at its own number (KNOWN_FAILS). They are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else
 //    printed "not judged".
 //    After data (K9, the coordinator's ruling 12-21 05:3x): both skip the receivers with |n.L| under sin(half the disk),
 //    the count printed (the truth there holds the attached shadow, the game's n.L, which no shadow-map form computes; the
@@ -113,11 +113,24 @@ void Check(bool passed, const char* bar, const std::string& detail, bool known =
   if (!passed) ++(known ? known_failures : failures);
 }
 
-// The cells whose B4 or B5 fails since 12-21, on the software device and on the card alike, the bars unchanged and the
-// maintainer's to decide (the coordinator's ruling 12-21: Q2 the 32 px cap, Q3 the box under a high sun, Q4 B5's own bar
-// under a wall, where the paper on a real map fails harder): sun, camera, scene, bar; all at 2.0 degrees, Softness 0.
-constexpr std::array<const char*, 9> KNOWN_FAILS = {"S88 C0 B B4", "S88 C2 B B4", "S5 C0 L B4", "S5 C1 L B4", "S5 C2 L B4", "S5 C3 P B4",
-                                                    "S88 C0 E B5", "S88 C1 E B5", "S88 C2 E B5"};
+// The cells whose B4 or B5 fails since 12-21, on the software device and on the card alike, the bars unchanged. The
+// maintainer's answers 12-21: Q2 the 32 px cap stays, Q3 the box under a high sun waits for the march's own lane, Q4 B5
+// under a wall is a known limit (the paper on a real map fails harder). Each: sun, camera, scene, bar (all at 2.0 degrees,
+// Softness 0) and its number on 12-22, B4's ratio or B5's error over the form before's: KNOWN_DRIFT off it is a new FAIL.
+struct KnownFail {
+  const char* cell;
+  double number;
+};
+constexpr std::array<KnownFail, 9> KNOWN_FAILS = {{{"S88 C0 B B4", 0.590},
+                                                   {"S88 C2 B B4", 0.594},
+                                                   {"S5 C0 L B4", 0.594},
+                                                   {"S5 C1 L B4", 0.546},
+                                                   {"S5 C2 L B4", 0.527},
+                                                   {"S5 C3 P B4", 0.518},
+                                                   {"S88 C0 E B5", 1.158},
+                                                   {"S88 C1 E B5", 1.281},
+                                                   {"S88 C2 E B5", 1.417}}};
+constexpr double KNOWN_DRIFT = 0.02;
 
 Vector Add(const Vector& a, const Vector& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
 Vector Sub(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
@@ -133,12 +146,15 @@ using Matrix = std::array<std::array<float, 4>, 4>;
 
 // The arithmetic of the CPU's steps. Seed 0: every operation rounded to the nearest, a mad and a dot product as a
 // multiply and an add each. Any other seed: one a D3D11 GPU may have by the functional spec:
-// - 3.1.3: a divide may be x * (1 / y) with the reciprocal 1 ULP off;
+// - 3.1.3.2: a divide may be x * (1 / y) with the reciprocal 1 ULP off, counted from the exact result (3.1.2): one of the
+//   two floats beside it;
 // - 22.10.19: rsq (normalize, rsqrt) may be 2^-21 of itself off (4 ULP or more);
 //   both moved by a hash of the operand and the seed (the same operand always gives the same result, as in hardware);
 // - 3.1.3: mad and dp2 / dp3 / dp4 are fused: any order, the steps between not rounded (bits 0 and 1 of the seed);
-// - so is a subtraction from the multiply its divide ends with (bit 4: x / w - c as fma(x, 1 / w, -c), which the RTX 5090
-//   does: a level plane's normal leans by the unrounded rest).
+// - 22.3.2, REFACTORING_ALLOWED (the pass's bytes have the flag, and no `precise`): a subtraction may be merged with the
+//   multiply its divide ends with (bit 4: x / w - c as fma(x, 1 / w, -c), which the RTX 5090 does: a level plane's normal
+//   leans by the unrounded rest). Proof 12-22: the pass built with /Gis, whose bytes allow no merge, judged without this
+//   entry leaves no pixel in 148 cells; the shipped bytes judged without it leave 1 to 16 in 48.
 // Bits 2 and 3: how many of the reciprocals are moved, all, half, an eighth or none.
 struct Arithmetic {
   uint32_t seed = 0;
@@ -149,7 +165,14 @@ struct Arithmetic {
     if ((hash & 7u) < std::array<uint32_t, 4>{0, 4, 7, 8}[(seed >> 2) & 3u]) return value;
     return std::bit_cast<float>(std::bit_cast<int32_t>(value) + int32_t((hash >> 16) % (2u * most + 1u)) - int32_t(most));
   }
-  float Reciprocal(float value) const { return Moved(1.f / value, value, 1); }
+  // The float nearest 1 / value, or the one on the true value's other side.
+  float Reciprocal(float value) const {
+    const float nearest = 1.f / value;
+    if (Moved(nearest, value, 1) == nearest) return nearest;
+    const double exact = 1.0 / double(value);
+    if (double(nearest) == exact) return nearest;
+    return std::nextafter(nearest, (double(nearest) > exact) ? -INF : INF);
+  }
   float Divide(float a, float b) const { return (seed == 0) ? a / b : a * Reciprocal(b); }
   float InverseRoot(float value) const { return (seed == 0) ? 1.f / std::sqrt(value) : Moved(1.f / std::sqrt(value), value, 4); }
   bool Fused() const { return (seed & 1u) != 0; }
@@ -418,10 +441,11 @@ void TraceTruth(const Scene& scene, const Pose& pose, const Vector& sun, float d
   });
 }
 
-// The pixels the CPU's steps are compared on: every 8th row's and column's crossing, and every pixel at a step of the
+// The pixels the CPU's steps are compared on: every 7th row's and column's crossing (every thread of the pass's 8 x 8
+// groups comes up), and every pixel at a step of the
 // march's occlusion to a neighbour or of the depth (1 / z, a line over any plane on the screen, bends by over 2 % of itself
 // between the two neighbours; 2 % is NRD's plane weight's size). `all`: every pixel.
-constexpr int LATTICE = 8;
+constexpr int LATTICE = 7;
 Pixels JudgedPixels(const Frame& frame, bool all) {
   Pixels pixels;
   const auto step = [&](size_t index, size_t offset) {
@@ -1314,9 +1338,11 @@ int main(int argc, char** argv) {
           for (const uint32_t index : penumbra) {
             truth_in_view += (frame.surface[index] != 0 && frame.grazed[index] == 0 && InPenumbra(frame.truth[index])) ? 1 : 0;
           }
-          const auto known = [&](const char* bar) {
+          const auto known = [&](const char* bar, double number) {
             const std::string cell = std::string(sun_name) + " " + std::string(pose.name).substr(0, 2) + " " + scene.name[0] + " " + bar;
-            return disk == 2.f && std::ranges::any_of(KNOWN_FAILS, [&](const char* fail) { return cell == fail; });
+            return disk == 2.f && std::ranges::any_of(KNOWN_FAILS, [&](const KnownFail& fail) {
+                     return cell == fail.cell && std::fabs(number - fail.number) <= KNOWN_DRIFT;
+                   });
           };
           for (const int soft : {0, 1}) {
             const float softness = SOFTNESS[soft];
@@ -1380,17 +1406,17 @@ int main(int argc, char** argv) {
                 std::snprintf(detail, sizeof(detail), "penumbra pixels %zu, the truth's %zu: ratio %.3f (0.6-1.6; K9: %zu grazed pixels skipped)",
                               pass_penumbra, truth_in_view, ratio, skipped);
                 if (judged) {
-                  Check(ratio >= 0.6 && ratio <= 1.6, "B4", detail, known("B4"));
+                  Check(ratio >= 0.6 && ratio <= 1.6, "B4", detail, known("B4", ratio));
                 } else {
                   std::printf("  not judged B4 (under 1000 truth penumbra pixels): %s\n", detail);
                 }
               }
               const double mean = 1.0 / double(std::max<size_t>(counted, 1));
               std::snprintf(detail, sizeof(detail),
-                            "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f, the march's own %.4f (K9: %zu grazed pixels skipped)",
-                            counted, pass_error * mean, before_error * mean, hard_error * mean, skipped);
+                            "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f (%.3f x it), the march's own %.4f (K9: %zu grazed pixels skipped)",
+                            counted, pass_error * mean, before_error * mean, pass_error / before_error, hard_error * mean, skipped);
               if (judged) {
-                Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail, known("B5"));
+                Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail, known("B5", pass_error / before_error));
               } else {
                 std::printf("  not judged B5 (under 1000 truth penumbra pixels): %s\n", detail);
               }

@@ -26,8 +26,11 @@
 # the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). 2.1 GB of RAM at its peak, all
 # processes (12-22): the run stops below 3.5 GB free RAM. The past hosts' row (ruling V31) and its control print
 # before the build.
+# -Step build (through tools\tw\lab\build_lock.py): the build, byte gate H and the past hosts; -Step run: the rows of the last
+# build that passed them (no build slot is held while they wait for the card); all: both.
+# RENODX_TW_TEST_PARTS=<digits>: some of the rows alone; the verdict names them.
 # -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
-param([switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
+param([ValidateSet('build', 'run', 'all')][string]$Step = 'all', [switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)  # git show's bytes as they are
@@ -52,6 +55,28 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $repairRoot
+$baseRoot = Join-Path $testBuild 'base_src'
+$taaBaseRoot = Join-Path $testBuild 'taa_base_src'
+$dumps = @(Get-ChildItem -LiteralPath 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16' -Directory -Filter 'dump_shader_*_pack' | ForEach-Object { $_.FullName })
+$builtStamp = Join-Path $testBuild 'gates_passed.txt'  # written when byte gate H and the past hosts passed on this build
+$rows = if ($env:RENODX_TW_TEST_PARTS) { "the rows of parts $env:RENODX_TW_TEST_PARTS ALONE (RENODX_TW_TEST_PARTS)" } else { 'every row' }
+
+# The rows, on the card; the exe's exit code in $LASTEXITCODE.
+function Invoke-Rows {
+  $folders = @($repairRoot, $baseRoot, $taaBaseRoot) | ForEach-Object { Join-Path $_ 'src\games\twattila' }
+  $env:RENODX_TW_TEST_MAX_PRIVATE_GB = '6'  # past it the exe stops (it took 33 GB before 12-22)
+  "tw_motion_guard: $rows, expected 1.6 min on the card, stopped after 240 s"
+  Invoke-OnCard (Join-Path $testBuild 'motion_guard.exe') ($folders + $dumps) -Minutes 4 -VramGb 3 -RamGb 3 -NoLock:$NoLock
+}
+
+if ($Step -eq 'run') {
+  if (-not (Test-Path -LiteralPath $builtStamp)) { throw "no build in $testBuild that passed byte gate H and the past hosts: -Step build first" }
+  Invoke-Rows
+  if ($LASTEXITCODE -ne 0) { throw "motion guard test failed (exe exit $LASTEXITCODE)" }
+  "MOTION GUARD: $rows PASS (byte gate H and the past hosts passed with the build of $(Get-Content -Raw -LiteralPath $builtStamp))"
+  return
+}
+if (Test-Path -LiteralPath $builtStamp) { Remove-Item -LiteralPath $builtStamp -Force -Confirm:$false }
 # A _past wrapper for every vertex shader of the base that draws motion (not those that record), three pixel shaders (the
 # deformed meshes' capture since ruling V22) and the past's compute shader.
 $NewShaders = @('motion_past.cs_5_0.hlsl', 'motion_wind_past.ps_5_0.hlsl', 'motion_unit_recorded_past.ps_5_0.hlsl', 'motion_capture_past.ps_5_0.hlsl') +
@@ -160,7 +185,6 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot /I $testBuild "$PSScriptRoot\tests.cpp" /Fe:motion_guard.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'motion guard test compile failed' }
-$dumps = @(Get-ChildItem -LiteralPath 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16' -Directory -Filter 'dump_shader_*_pack' | ForEach-Object { $_.FullName })
 if ($DryRun) {
   $units | ForEach-Object { "  $($_.File.Substring($repairRoot.Length + 1)) ($($_.Target))" }
   "DRY RUN: byte gate H ($($units.Count) shaders x 2 fxc compiles), the dxbc byte gate over $($dumps.Count) dumps, R-1965's rows A-E and smoke x ps_4_0 / ps_4_1 / ps_5_0, R-1969's camera rows A-E (3 shaders x 2 bindings), redraw rows A-E (3 shaders) and redraw smoke (3 shaders x 4 rows x 2 bindings), R-1973's TAA rows T-A..T-F (5 shaders), ramp rows and smoke (6 cases x 3 frames x 2 chains) on the graphics card at 3840 x 2160 (~5-10 CPU min, ~2 GB RAM, < 0.1 GB written); exit 0"
@@ -173,8 +197,6 @@ if ($free -lt 3584) { throw "only $free MB free RAM (3584 needed)" }
 # Byte gate H's base side: every file its shaders reach there, from $GateBase where the scope changed it, else this tree's.
 $gateSource = Join-Path $testBuild 'gate_src'
 $gateRoot = Join-Path $testBuild 'gate_cso'
-$baseRoot = Join-Path $testBuild 'base_src'
-$taaBaseRoot = Join-Path $testBuild 'taa_base_src'
 foreach ($folder in @($gateSource, $gateRoot, $baseRoot, $taaBaseRoot)) {
   if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
@@ -268,16 +290,13 @@ $gatePassed = -not $failedCompiles.Count -and $intended.Count -and -not $uninten
 "  $(if ($gatePassed) { 'PASS' } else { 'FAIL' }) byte gate H: $($units.Count) shaders, $($differ.Count) differ (intended $($intended.Count)), $equal byte-equal, $($noBase.Count) without a comparable base (named $($NoBaseShaders.Count)), $($failedCompiles.Count) compiles failed"
 Remove-Item -LiteralPath $gateRoot -Recurse -Force
 
-$folders = @($repairRoot, $baseRoot, $taaBaseRoot) | ForEach-Object { Join-Path $_ 'src\games\twattila' }
-$env:RENODX_TW_TEST_MAX_PRIVATE_GB = '6'  # past it the exe stops (it took 33 GB before 12-22)
-'tw_motion_guard: expected 1.6 min on the card, stopped after 240 s'
-Invoke-OnCard (Join-Path $testBuild 'motion_guard.exe') ($folders + $dumps) -Minutes 4 -VramGb 3 -RamGb 3 -NoLock:$NoLock
-$exeExit = $LASTEXITCODE
-if ($exeExit -ne 0 -or -not $gatePassed -or -not $pastPassed) {
-  throw "motion guard test failed (exe exit $exeExit, byte gate H $(if ($gatePassed) { 'PASS' } else { 'FAIL' }), past hosts $(if ($pastPassed) { 'PASS' } else { 'FAIL' }))"
+$gates = "byte gate H $(if ($gatePassed) { 'PASS' } else { 'FAIL' }), past hosts $(if ($pastPassed) { 'PASS' } else { 'FAIL' })"
+if ($gatePassed -and $pastPassed) { [IO.File]::WriteAllText($builtStamp, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $(& git -C $repairRoot rev-parse --short=9 HEAD)") }
+if ($Step -eq 'build' -or $env:RENODX_TW_TEST_STEP -eq 'build') {
+  if (-not $gatePassed -or -not $pastPassed) { throw "motion guard test failed ($gates)" }
+  "MOTION GUARD: $gates; the rows did not run (-Step run)"
+  return
 }
-if ($env:RENODX_TW_TEST_STEP -eq 'build') {
-  'MOTION GUARD: byte gate H and the past hosts PASS; the rows did not run (RENODX_TW_TEST_STEP=build)'
-} else {
-  'MOTION GUARD: byte gate H, the past hosts and every row PASS'
-}
+Invoke-Rows
+if ($LASTEXITCODE -ne 0 -or -not $gatePassed -or -not $pastPassed) { throw "motion guard test failed (exe exit $LASTEXITCODE, $gates)" }
+"MOTION GUARD: $gates, $rows PASS"

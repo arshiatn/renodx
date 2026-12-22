@@ -14,7 +14,7 @@
 # -Step time -DryRun: tests.exe --time-dry (a shared ticket, numbers meaningless), log time_dry.log.
 param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = '51e0417d7', [string]$ControlBase = '50a59ee90',
       [switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
-$ExpectedMinutes, $LimitSeconds = 1.5, 300
+$ExpectedMinutes, $LimitSeconds = 2, 300
 $GateFiles = '^src/games/twattila/sss_(soft|view|sun|setup|upsample)[^/]*\.hlsli?$'
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
@@ -176,7 +176,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   }
   "built: $testBuild\tests.exe"
   if ($DryRun) {
-    "DRY RUN: tests.exe on the graphics card at 3840 x 2160: R1 (4 suns x 16 poses, two probes), 3 suns x 3 cameras x 4 scenes x 2 disks traced where a penumbra may lie (256 rays a pixel), 148 settings x 2 passes, the CPU's steps on ~130 k pixels a frame x 5 roundings, $($faults.Count) planted faults (~$ExpectedMinutes min, ~45 MB of crops)"
+    "DRY RUN: tests.exe on the graphics card at 3840 x 2160: R1 (4 suns x 16 poses, two probes), 3 suns x 3 cameras x 4 scenes x 2 disks traced where a penumbra may lie (256 rays a pixel), 148 settings x 2 passes, the CPU's steps on ~180 k pixels a frame x 5 roundings, $($faults.Count) planted faults (~$ExpectedMinutes min, ~45 MB of crops)"
     return
   }
 }
@@ -196,7 +196,7 @@ if ($Step -eq 'run' -or $Step -eq 'all') {
     if ($record) { Exit-GpuLock -Record $record }
   }
   if ($code -ne 0) { throw "tw_sss_pcss failed (exit $code)" }
-  'TW_SSS_PCSS: every bar PASS'
+  "TW_SSS_PCSS: PASS, $(@($lines | Where-Object { $_ -match 'FAIL \(known\)' }).Count) known fails (tests.cpp KNOWN_FAILS, each at its number)"
 }
 
 if ($Step -eq 'time') {
