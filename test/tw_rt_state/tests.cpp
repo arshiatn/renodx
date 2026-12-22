@@ -34,7 +34,9 @@
 //    set of those; h. a dynamic index buffer: no draw for corners; i. nothing left out: 200 frames as before (a digest);
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
-//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone.
+//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone;
+//    p. swaying trunks (R-2602) beside what the two fullest recorded frames hold, more of them than their room: no other draw is left out
+//    that is in without them (bar written before any data).
 //    CONTROLS (run.ps1): a wrong rt_core.hpp for each.
 // tests.exe [left_out: part 10 alone] [control: its difference must be found]; small [letters: those cases must fail]; or cpu (R-2372:
 // the left-out draws' CPU time, a number; and draws that all fit)
@@ -361,7 +363,8 @@ static LeftOutRun RunLeftOut(ID3D11Device* device, ID3D11DeviceContext* immediat
 
 // Part 11's scene shaders, by their place in the list.
 enum SmallShader : size_t {
-  SOLDIERS_AT, SPRITES_AT, DRAWN_GRASS_AT, TERRAIN_AT, SHEETS_AT, NO_MASK_AT, STATIC_AT, PATCHES_AT, PLACED_GRASS_AT, PLACED_LEAVES_AT, SMALL_SHADERS
+  SOLDIERS_AT, SPRITES_AT, DRAWN_GRASS_AT, TERRAIN_AT, SHEETS_AT, NO_MASK_AT, STATIC_AT, PATCHES_AT, PLACED_GRASS_AT, PLACED_LEAVES_AT,
+  PLACED_TRUNKS_AT, STILL_TRUNKS_AT, SMALL_SHADERS
 };
 
 // 11. The small forms of draws left out, and what is asked of the rays. The cases that failed, by their letters.
@@ -389,10 +392,14 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
                                     "  o = 0.f; w = float4(p.xyz + float3(1000.f * i, 0.f, 0.f), 1.f); }", "vs_5_0");
   const auto rows_blob = Compile("void main(float4 p : POSITION, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 r[4] : TEXCOORD0) {\n"
                                  "  o = 0.f; r[0] = float4(1.f, 0.f, 0.f, 1000.f * i); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = p; }", "vs_5_0");
+  // A trunk's facts (rt_plant_facts_*): upright, its sway weight half.
+  const auto facts_blob = Compile("void main(float4 p : POSITION, out float4 o : SV_Position, out float4 w : TEXCOORD0) {\n"
+                                  "  o = 0.f; w = float4(p.xyz, (4095.f * 4096.f) + 2048.f); }", "vs_5_0");
   const auto pixel_blob = Compile("float4 main() : SV_Target { return 0.f; }", "ps_5_0");
   const auto span_of = [](ID3DBlob* blob) { return std::span(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize()); };
   const auto capture = span_of(capture_blob.Get());
   const auto rows = span_of(rows_blob.Get());
+  const auto facts = span_of(facts_blob.Get());
   const std::array<core::SceneShader, SMALL_SHADERS> shaders = {{
       {.hash = 0x5EED0020, .capture_shader = capture, .dynamic = true},
       {.hash = 0x5EED0021, .capture_shader = capture, .dynamic = true, .sun_facing = true},
@@ -404,6 +411,8 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       {.hash = 0x5EED0027, .terrain = true, .dynamic = true, .tessellated = true},
       {.hash = 0x5EED0028, .capture_shader = capture, .rows_shader = rows, .foliage = true, .grass = true},
       {.hash = 0x5EED0029, .capture_shader = capture, .rows_shader = rows, .foliage = true},
+      {.hash = 0x5EED002A, .capture_shader = capture, .rows_shader = rows, .upright_rows_shader = rows, .rest_shaders = {capture, capture}, .plant_facts_shader = facts, .sways = true},
+      {.hash = 0x5EED002B, .capture_shader = capture, .rows_shader = rows, .upright_rows_shader = rows, .rest_shaders = {capture, capture}, .plant_facts_shader = facts},
   }};
   scene_shaders = shaders;
   core::Settings settings = {.sun_shadows = true, .grass_sway = true, .debug_log = true, .sprite_shadows = true};
@@ -967,6 +976,11 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         Full{"list of compact draws", PLACED_GRASS_AT, [] { runtime.compact.assign(bridge_api::RT_COMPACT_DRAWS, {}); }, MISSING_COMPACT_LIST},
         Full{"list of placements", PLACED_GRASS_AT, [] { runtime.placements.assign(bridge_api::RT_PLACEMENTS, {}); }, MISSING_PLACEMENT_LIST},
         Full{"no opacity mask's slice", PLACED_GRASS_AT, [] { runtime.atlas_slices.clear(); runtime.free_slices.clear(); }, MISSING_MASK},
+        Full{"room (trunks), no opacity mask's slice", PLACED_TRUNKS_AT, [] { runtime.atlas_slices.clear(); runtime.free_slices.clear(); }, SCENE_IN},
+        Full{"the trunks' room", PLACED_TRUNKS_AT, [] { runtime.trunk_vertices = MAX_TRUNK_VERTICES; }, MISSING_TREE_SHARE},
+        Full{"the leaves' share, a trunk", PLACED_TRUNKS_AT, [] { runtime.tree_vertices = MAX_TREE_VERTICES; runtime.tree_corners = runtime.alpha_corners; }, SCENE_IN},
+        Full{"the trunks' room, a leaf", PLACED_LEAVES_AT, [] { runtime.trunk_vertices = MAX_TRUNK_VERTICES; }, SCENE_IN},
+        Full{"dynamic texels, a trunk", PLACED_TRUNKS_AT, [] { runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES; }, MISSING_TEXELS},
     };
     for (const Full& full : CASES) {
       fresh();
@@ -1004,6 +1018,131 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       expect('l', good, std::format("placed plants, {}: {} triangles asked of {}, {} so answered; its set made {}, swaying {}", full.name, asked.triangles, planted.triangles,
                                     answer.triangles, ready, swayed));
     }
+  }
+
+  // l, too: trunks the wind does not move, and ones whose facts are not read, ask for nothing.
+  for (const bool read : {true, false}) {
+    fresh();
+    const Mesh trunk = make_mesh(100, 63);
+    for (uint32_t frame = 0; frame < PLACE_TURNS * 8; ++frame) {
+      draw(PLACED_TRUNKS_AT, trunk, 6);
+      runtime.known[runtime.last_key].frame = runtime.frame;
+      present();
+    }
+    for (auto& [key, plant] : runtime.plants) {
+      plant.sway = read ? 0.f : plant.sway;
+      plant.read = read;
+    }
+    draw(PLACED_TRUNKS_AT, trunk, 6);
+    const auto* entry = held(trunk);
+    expect('l', entry != nullptr && entry->remap && runtime.plants.size() == 1 && runtime.compact.empty() && runtime.placements.size() == 1
+                    && runtime.scene.asked[SCENE_REST].draws == 0,
+           std::format("a trunk {}: {} swaying copies, {} placed", read ? "no wind moves" : "whose facts are not read", runtime.compact.size(), runtime.placements.size()));
+  }
+
+  // p. The recorded frames' loads (coord_1218/night_1221/branch_motion/loads.txt: a frame's texels, triangles and clusters by kind) put into the
+  // frame's counts in four parts a kind, a small draw of its own at the end of each part asking whether it is in; all the trunks first.
+  {
+    struct Load {
+      const char* name;
+      size_t shader;
+      uint32_t texels;
+      uint32_t triangles;
+      uint32_t clusters;
+    };
+    struct Recorded {
+      const char* name;
+      std::array<Load, 5> loads;
+    };
+    constexpr std::array FRAMES = {
+        Recorded{"stress_test_log2_battle", {{{"terrain", SHEETS_AT, 309000, 370000, 3064}, {"leaves", PLACED_LEAVES_AT, 463000, 182000, 4891},
+                                              {"grass", DRAWN_GRASS_AT, 525000, 175000, 6044}, {"soldiers", SOLDIERS_AT, 21549000, 25153000, 243546},
+                                              {"the rest", SHEETS_AT, 1610000, 536000, 6347}}}},
+        Recorded{"grass_ground", {{{"terrain", SHEETS_AT, 1206000, 1351000, 11045}, {"leaves", PLACED_LEAVES_AT, 1227000, 469000, 12460},
+                                   {"grass", DRAWN_GRASS_AT, 16628000, 5543000, 169888}, {"soldiers", SOLDIERS_AT, 5060000, 5715000, 64110},
+                                   {"the rest", SHEETS_AT, 710000, 240000, 2913}}}},
+    };
+    constexpr UINT PARTS = 4;
+    constexpr UINT TRUNK_DRAWS = 48;
+    constexpr UINT TRUNK_INSTANCES = 100;
+    const Mesh trunk = make_mesh(1500, 70);
+    std::vector<Mesh> asking;
+    for (uint32_t mesh = 0; mesh < std::size(FRAMES[0].loads) * PARTS; ++mesh) asking.push_back(make_mesh(20 + mesh, 71 + mesh));
+    ComPtr<ID3D11Resource> mask_resource;
+    mask.srv->GetResource(&mask_resource);
+    const uint32_t uvs_before = std::exchange(shared->rt_dynamic_uvs, bridge_api::RT_DYNAMIC_UVS);  // as on a card of over 20 GB
+    for (const Recorded& recorded : FRAMES) {
+      std::array<std::vector<bool>, 2> in;  // without swaying trunks, with them
+      std::array<uint32_t, 2> trunk_texels = {};
+      uint64_t trunks_missing = 0;
+      uint64_t offered = 0;
+      for (const size_t arm : {size_t{0}, size_t{1}}) {
+        const size_t trunk_shader = (arm == 0) ? STILL_TRUNKS_AT : PLACED_TRUNKS_AT;
+        fresh();
+        for (uint32_t frame = 0; frame <= PLACE_TURNS * 8; ++frame) {
+          const bool judged = frame == PLACE_TURNS * 8;
+          runtime.atlas_generation = bridge_api::bridge.rt_atlas_generation;
+          runtime.free_slices.clear();
+          runtime.atlas_slices.clear();
+          runtime.atlas_slices.emplace(mask_resource.Get(), std::pair{mask_resource, 5u});
+          for (UINT each = 0; each < (judged ? TRUNK_DRAWS : 1u); ++each) {
+            draw(trunk_shader, trunk, TRUNK_INSTANCES);
+            runtime.known[runtime.last_key].frame = runtime.frame;
+          }
+          if (judged) {
+            trunk_texels[arm] = runtime.trunk_vertices;
+            if (arm == 1) {
+              trunks_missing = runtime.scene.missing[MISSING_TREE_SHARE][SCENE_REST].draws;
+              offered = uint64_t{held(trunk)->vertices} * TRUNK_INSTANCES * TRUNK_DRAWS;
+            }
+          }
+          for (size_t kind = 0; kind < recorded.loads.size(); ++kind) {
+            const Load& load = recorded.loads[kind];
+            for (UINT part = 0; part < PARTS; ++part) {
+              const Mesh& mesh = asking[(kind * PARTS) + part];
+              if (judged) {
+                const auto triangles = static_cast<uint32_t>(mesh.indices.size() / 3);
+                const uint32_t part_texels = (load.texels / PARTS) - (triangles * 3);  // the draw's own at most
+                const uint32_t part_triangles = (load.triangles / PARTS) - triangles;
+                const uint32_t part_clusters = (load.clusters / PARTS) - 2;
+                runtime.captured_vertices += part_texels;
+                runtime.dynamic_vertices += part_texels;
+                runtime.dynamic_triangles += part_triangles;
+                runtime.dynamic_clusters += part_clusters;
+                if (load.shader == SOLDIERS_AT) {
+                  runtime.unit_vertices += part_texels;
+                  runtime.unit_triangles += part_triangles;
+                  runtime.unit_clusters += part_clusters;
+                } else if (load.shader == DRAWN_GRASS_AT) {
+                  runtime.grass_vertices += part_triangles * 3;
+                } else if (load.shader == PLACED_LEAVES_AT) {
+                  runtime.tree_vertices += part_texels;
+                  runtime.tree_corners += part_triangles * 3;
+                }
+              }
+              const auto draws_in = [] {
+                uint64_t draws = 0;
+                for (const auto& sum : runtime.scene.in) draws += sum.draws;
+                return draws;
+              };
+              const uint64_t before = draws_in();
+              draw(load.shader, mesh, 1);
+              if (load.shader == PLACED_LEAVES_AT) runtime.known[runtime.last_key].frame = runtime.frame;
+              if (judged) in[arm].push_back(draws_in() == before + 1);
+            }
+          }
+          present();
+        }
+      }
+      const auto lost = std::ranges::count(in[1], false);
+      const auto lost_before = std::ranges::count(in[0], false);
+      const bool room = trunk_texels[0] == 0 && trunk_texels[1] <= MAX_TRUNK_VERTICES && trunk_texels[1] + (offered / TRUNK_DRAWS) > MAX_TRUNK_VERTICES && trunks_missing != 0;
+      expect('p', lost_before == 0 && lost == 0 && trunk_texels[1] != 0,
+             std::format("{}: of {} draws of the others {} left out without swaying trunks, {} with them; trunks {:.2f} M texels in of {:.2f} M, {} trunk draws stand still", recorded.name,
+                         in[1].size(), lost_before, lost, trunk_texels[1] / 1e6, offered / 1e6, trunks_missing));
+      expect('l', room, std::format("{}: the trunks fill their room and no more", recorded.name));
+    }
+    shared->rt_dynamic_uvs = uvs_before;
   }
 
   // m. A mesh whose set takes 5 frames (its making held back to the third), the report's lines and the profile's row.

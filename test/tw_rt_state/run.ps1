@@ -52,7 +52,9 @@ $Controls = @(
   @{ Name = 'counts_move'; Cases = 'ikl'; Texts = @(
     'runtime.scene.Count(scene_kind, answer, set_state, sum);', 'runtime.scene.Count(scene_kind, answer, set_state, sum); runtime.captured_vertices += 3;',
     '} else if (compactable && !(mesh != runtime.cluster_meshes.end() && mesh->second.failed && mesh->second.rewritten_frame == 0)) {', '} else if (compactable) {',
-    'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') }
+    'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') },
+  # p: a room for swaying trunks past what the others leave.
+  @{ Name = 'trunks_take_all'; Cases = 'lp'; Texts = @('MAX_TRUNK_VERTICES = 2u << 20;', 'MAX_TRUNK_VERTICES = 30u << 20;') }
 )
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
 if ($NoControls) { $Controls = @() }
