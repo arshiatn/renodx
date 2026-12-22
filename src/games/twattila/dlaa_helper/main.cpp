@@ -1871,7 +1871,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     constexpr uint64_t COMMIT_WITH_RAYS = COMMIT + (uint64_t{3} << 29);
     const auto low_memory = [&](uint64_t needed, const char* what) {
       MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
-      if (!GlobalMemoryStatusEx(&system) || system.ullAvailPageFile >= needed) return false;
+      if (!GlobalMemoryStatusEx(&system)) return false;
+      // RENODX_TW_TEST_FREE_COMMIT_GB=<n> (tests only, tw_battle_start): as if that much were left; unset (players): none.
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_FREE_COMMIT_GB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        system.ullAvailPageFile = uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 30;
+      }
+      if (system.ullAvailPageFile >= needed) return false;
       if (std::exchange(warm_low_said, asked) != asked) {
         LogWithTime(std::format("[TW DLAA helper] Low memory: {:.1f} GB of commit left: {} not made ahead (tried again).",
                                 static_cast<double>(system.ullAvailPageFile) / twattila::dlaa_helper::GB, what)
