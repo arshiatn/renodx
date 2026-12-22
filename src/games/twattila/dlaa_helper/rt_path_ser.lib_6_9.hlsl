@@ -9,6 +9,7 @@
 // keep their compute builds (one mirror or lobe ray a pixel: nothing to regroup).
 // Build (build.ps1): dxc -T lib_6_9 -D OPACITY_MICROMAPS -D PATH_REORDER [-D PATH_ONE_SAMPLE] -Fh rt_path_ser[_one].h
 // -Vn RT_PATH_SER[_ONE].
+#define PATH_ROULETTE  // rt_path.hlsli RouletteEnds
 #include "./rt_path.hlsli"
 
 [shader("raygeneration")]

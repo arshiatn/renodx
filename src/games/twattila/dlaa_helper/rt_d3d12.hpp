@@ -250,7 +250,11 @@
 #include "rt_gi_final.h"
 #include "rt_gi_final_omm.h"
 #include "rt_gi_spatial.h"
+#include "rt_gi_spatial_raytraced.h"
+#include "rt_gi_spatial_raytraced_omm.h"
 #include "rt_gi_temporal.h"
+#include "rt_gi_temporal_raytraced.h"
+#include "rt_gi_temporal_raytraced_omm.h"
 // Its ReGIR for Torch Light in Path-Traced GI (PT DI step 3, T2; build.ps1 adds the copy's C++ with the build): the lights'
 // powers and the picks by them (rt_light_pdf), the cells' build (rt_regir_presample) and the onion's parameters
 // (ReGIR.cpp); rt_lights' twins with T1 (TORCH_IRRADIANCE).
@@ -1388,8 +1392,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 16, .OffsetInDescriptorsFromTableStart = RENDER_MOTION},
         // SIGMA's sun-disk masks (R-1819 #5): t17.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = SUN_BLUE_NOISE},
-        // The game's environment and the lobes' mean weight: t19, t20 (t18 is the position pool's root SRV).
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = ENVIRONMENT},
+        // The game's environment, the lobes' mean weight and the specular albedo guide: t19-t21 (t18 is the position pool's root SRV).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 3, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = ENVIRONMENT},
         // The local lights' powers (R-2379): t23 as read, u114-u118 as written; u113 the last DI trace's lights.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 23, .OffsetInDescriptorsFromTableStart = LIGHT_PDF},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - DI_LAST_LIGHTS, .BaseShaderRegister = 113,
@@ -1761,6 +1765,14 @@ class RtScene12 {
           && (dxr12_ ? MakePso(RT_GI_FINAL_OMM, sizeof(RT_GI_FINAL_OMM), &gi_final_pipeline_)
                      : MakePso(RT_GI_FINAL, sizeof(RT_GI_FINAL), &gi_final_pipeline_)))) {
       path_gi_pipeline_.Reset();
+    }
+    // Its passes with RTXDI's ray-traced bias correction, both or neither (none: Balanced ReSTIR Light Ray Traced runs the fused
+    // reuse's).
+    if (!((dxr12_ ? MakePso(RT_GI_TEMPORAL_RAYTRACED_OMM, sizeof(RT_GI_TEMPORAL_RAYTRACED_OMM), &gi_temporal_raytraced_pipeline_)
+                  : MakePso(RT_GI_TEMPORAL_RAYTRACED, sizeof(RT_GI_TEMPORAL_RAYTRACED), &gi_temporal_raytraced_pipeline_))
+          && (dxr12_ ? MakePso(RT_GI_SPATIAL_RAYTRACED_OMM, sizeof(RT_GI_SPATIAL_RAYTRACED_OMM), &gi_spatial_raytraced_pipeline_)
+                     : MakePso(RT_GI_SPATIAL_RAYTRACED, sizeof(RT_GI_SPATIAL_RAYTRACED), &gi_spatial_raytraced_pipeline_)))) {
+      gi_spatial_raytraced_pipeline_.Reset();
     }
     clusters_ = clusters_ && MakePso(RT_COMPACT, sizeof(RT_COMPACT), &compact_pipeline_);
     // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders).
@@ -2184,14 +2196,15 @@ class RtScene12 {
         guide_albedo_.Reset();
         guide_roughness_.Reset();
       }
-#if defined(RENODX_RECORDER)
       // Ray Reconstruction's specular albedo guide (the addon's guides pass writes the split-sum specular albedo,
-      // rr_specular.hlsli): opened only to record it (a recording's request inputs; older recordings have none, their
-      // player block's handle 0).
-      if (shared.specular_albedo == 0 || !open(shared.specular_albedo, &guide_specular_albedo_)) {
+      // rr_specular.hlsli) for ReSTIR GI's test of like materials, and to record it (older recordings have none, their player
+      // block's handle 0).
+      if (shared.specular_albedo != 0 && open(shared.specular_albedo, &guide_specular_albedo_)) {
+        const auto specular_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
+        device_->CreateShaderResourceView(guide_specular_albedo_.Get(), &specular_view, Descriptor(GUIDE_SPECULAR_ALBEDO));
+      } else {
         guide_specular_albedo_.Reset();
       }
-#endif
       if (shared.rt_reflection != 0 && shared.rt_specular != 0 && open(shared.rt_reflection, &reflection_) && open(shared.rt_specular, &specular_)) {
         Written(reflection_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, REFLECTION);
         // R16_FLOAT from a host with the environment: one frame's weighted share can read above 1.
@@ -2276,9 +2289,7 @@ class RtScene12 {
     guide_normals_.Reset();
     guide_albedo_.Reset();
     guide_roughness_.Reset();
-#if defined(RENODX_RECORDER)
     guide_specular_albedo_.Reset();
-#endif
     motion_.Reset();
     kept_positions_.Reset();
     trace_positions_slice_ = NO_SLICE;
@@ -2296,6 +2307,8 @@ class RtScene12 {
     gi_surfaces_ = {};
     gi_reservoirs_.Reset();
     gi_offsets_.Reset();
+    gi_refused_bytes_ = UINT64_MAX;
+    gi_views_written_ = false;
     gi_frame_ = UINT32_MAX;
     own_sky_ = {};
     light_ratio_ = {};
@@ -2697,6 +2710,7 @@ class RtScene12 {
         UseName{"guide_normals", GUIDE_NORMALS, [](RtScene12* scene) { return std::addressof(scene->guide_normals_); }},
         UseName{"guide_albedo", GUIDE_ALBEDO, [](RtScene12* scene) { return std::addressof(scene->guide_albedo_); }},
         UseName{"guide_roughness", GUIDE_ROUGHNESS, [](RtScene12* scene) { return std::addressof(scene->guide_roughness_); }},
+        UseName{"guide_specular_albedo", GUIDE_SPECULAR_ALBEDO, [](RtScene12* scene) { return std::addressof(scene->guide_specular_albedo_); }},
         UseName{"cache_keys", CACHE_KEYS, [](RtScene12* scene) { return std::addressof(scene->cache_keys_); }},
         UseName{"cache_radiance", CACHE_RADIANCE, [](RtScene12* scene) { return std::addressof(scene->cache_radiance_); }},
         UseName{"cache_sums", CACHE_SUMS, [](RtScene12* scene) { return std::addressof(scene->cache_sums_); }},
@@ -6059,6 +6073,7 @@ class RtScene12 {
           for (ID3D12Resource* guide : {guide_normals_.Get(), guide_albedo_.Get(), guide_roughness_.Get()}) {
             textures.emplace_back(guide, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
           }
+          if (guide_specular_albedo_) textures.emplace_back(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         if (reflections) {
           textures.emplace_back(reflection_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -6113,6 +6128,15 @@ class RtScene12 {
       }
 #endif
 #endif
+      // The objects' motion for ReSTIR GI's history (rt_gi_bridge.hlsli GiMotion), whichever denoiser runs: t16 as above.
+      ID3D12Resource* const gi_motion = ((uses_paths && !reflections) ? NrdMotion(shared) : nullptr);
+      if (gi_motion != nullptr && std::ranges::find(textures, gi_motion, &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
+        textures.emplace_back(gi_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
+      if (gi_motion != nullptr && bounce_motion_views_[0] != gi_motion && WaitFor(own_value_)) {
+        device_->CreateShaderResourceView(gi_motion, nullptr, Descriptor(RENDER_MOTION));
+        bounce_motion_views_[0] = gi_motion;
+      }
       std::vector<D3D12_RESOURCE_BARRIER> barriers;
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -6931,17 +6955,19 @@ class RtScene12 {
         const bool compatible = reuse && reuse_compatible_pipeline_
                                 && ((version >= 32 && (shared.rt_restir_flags & dlaa_bridge::RT_RESTIR_COMPATIBLE) != 0) || compatible_test);
         // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli) at the ReSTIR rows' defaults: Lean, Near and Balanced ReSTIR
-        // Light (Basic) on, Matched ReSTIR Neighbours off, Bounce History Check not kajiya's (ATN Q43). Any other pick keeps
-        // rt_path.hlsli's fused reuse, as does what RTXDI's form has no place for: the lights the reuse carries, the unified mode, the
-        // probe, a swapped stem and the reuse's test switches (but ContactShade's, which both read, and the mode's arms).
+        // Light on (Basic, or Ray Traced: RTXDI's two bias corrections), Matched ReSTIR Neighbours off, Bounce History Check not
+        // kajiya's (ATN Q43). Any other pick keeps rt_path.hlsli's fused reuse, as does what RTXDI's form has no place for: the lights
+        // the reuse carries, the unified mode, the probe, a swapped stem and the reuse's test switches (but the mode's arms, and
+        // ContactShade's: this form has none, only the reflections' copy of its samples).
         constexpr uint32_t GI_ROWS = dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
         constexpr uint32_t GI_OTHER_TESTS = (REUSE_TEST_NO_SPATIAL | REUSE_TEST_NO_VALIDATE | REUSE_TEST_NO_SKY | REUSE_TEST_SEEN_LIGHTS_FRAME | REUSE_SUSPECT_BITS
                                              | REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT | REUSE_TEST_RTXDI);
         const RTXDI_ReservoirBufferParameters gi_layout =
             rtxdi::CalculateReservoirBufferParameters(shared.rt_bounce_width, shared.rt_bounce_height, rtxdi::CheckerboardMode::Off);
-        const bool gi_rtxdi = reuse && path_gi_pipeline_ && version >= 31 && (requested & (GI_ROWS | dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED)) == GI_ROWS
+        const bool gi_raytraced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0;
+        const bool gi_rtxdi = reuse && path_gi_pipeline_ && version >= 31 && (requested & GI_ROWS) == GI_ROWS && (!gi_raytraced || gi_spatial_raytraced_pipeline_)
                               && !compatible && !history_kajiya && carried_mode == 0 && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
-                              && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, frame);
+                              && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
         // 2 the boiling filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation.
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -6956,13 +6982,18 @@ class RtScene12 {
         if (gi_rtxdi) {
           constants.flags &= ~PATH_SKY_APART;  // the sky's samples are in the reservoirs [REF RTXPT PathTracer.hlsli:256-266]
         }
-        // The two forms keep different histories: none after a frame of the other.
-        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && (gi_off & 1u) != 0)) {
+        // The two forms keep different histories: none after a frame of the other, nor across Path-Traced Ambient's switch (the sky's
+        // samples kept from before it would fail the final ray, a darker bounce for up to their age limit).
+        const bool gi_ambient = (constants.flags & PATH_AMBIENT) != 0;
+        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_))) {
           constants.flags &= ~PATH_REUSE_HISTORY;
         }
-        if (path_traced && gi_rtxdi != gi_logged_) {
-          gi_logged_ = gi_rtxdi;
-          slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI in RTXDI's passes: {}.", (slow_report_.empty() ? "" : "\n"), (gi_rtxdi ? "on" : "off"));
+        gi_ambient_ = gi_ambient;
+        const uint32_t gi_mode = (gi_rtxdi ? (gi_raytraced ? 2u : 1u) : 0u);
+        if (path_traced && gi_mode != gi_logged_) {
+          gi_logged_ = gi_mode;
+          constexpr std::array<const char*, 3> GI_MODES = {"off", "on", "on, ray-traced bias correction"};
+          slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI in RTXDI's passes: {}.", (slow_report_.empty() ? "" : "\n"), GI_MODES[gi_mode]);
         }
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
@@ -7534,6 +7565,7 @@ class RtScene12 {
         if (gi_rtxdi) {
           // RTXPT's settings [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], each one set here, whatever the library's own
           // defaults; the spatial radius, 32 render pixels, in bounce texels.
+          const RTXDI_GIBiasCorrectionMode bias_correction = (gi_raytraced ? RTXDI_GIBiasCorrectionMode::Raytraced : RTXDI_GIBiasCorrectionMode::Basic);
           rtxdi::ReSTIRGIContext gi({.RenderWidth = shared.rt_bounce_width, .RenderHeight = shared.rt_bounce_height});
           gi.SetFrameIndex(frame);
           gi.SetResamplingMode(rtxdi::ReSTIRGI_ResamplingMode::TemporalAndSpatial);
@@ -7541,16 +7573,17 @@ class RtScene12 {
                                               .normalThreshold = 0.6f,
                                               .maxHistoryLength = 10,
                                               .enableFallbackSampling = 1,
-                                              .biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Basic,
+                                              .biasCorrectionMode = bias_correction,
                                               .maxReservoirAge = 50,
                                               .enablePermutationSampling = ((gi_off & 32u) == 0) ? 1u : 0u});
           gi.SetSpatialResamplingParameters({.depthThreshold = 0.1f,
                                              .normalThreshold = 0.5f,
                                              .numSamples = ((gi_off & 4u) == 0) ? 2u : 0u,
                                              .samplingRadius = 32.f / static_cast<float>(constants.bounce_scale),
-                                             .biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Basic});
+                                             .biasCorrectionMode = bias_correction});
           const RTXDI_GIBufferIndices indices = gi.GetBufferIndices();
-          uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u);
+          uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u)
+                           | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? GI_OBJECT_MOTION : 0u);
           for (const auto& [index, role] : {std::pair{indices.temporalResamplingInputBufferIndex, GI_TEMPORAL_INPUT},
                                             std::pair{indices.temporalResamplingOutputBufferIndex, GI_TEMPORAL_OUTPUT},
                                             std::pair{indices.spatialResamplingInputBufferIndex, GI_SPATIAL_INPUT},
@@ -7565,6 +7598,8 @@ class RtScene12 {
                                   .boil_strength = ((gi_off & 2u) == 0) ? 0.35f : 0.f,
                                   .roles = roles};
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, sizeof(gi_pass) / sizeof(uint32_t), &gi_pass, 0);
+          const ComPtr<ID3D12PipelineState>& gi_temporal = (gi_raytraced ? gi_temporal_raytraced_pipeline_ : gi_temporal_pipeline_);
+          const ComPtr<ID3D12PipelineState>& gi_spatial = (gi_raytraced ? gi_spatial_raytraced_pipeline_ : gi_spatial_pipeline_);
           ID3D12PipelineState* final_pipeline = gi_final_pipeline_.Get();
 #if defined(RENODX_NRD)
           // The final shading that also writes where its light comes from (rt_gi_final.hlsl NRD_SH), made at its first use;
@@ -7578,7 +7613,7 @@ class RtScene12 {
             if (nrd_gi_final_pipeline_) final_pipeline = nrd_gi_final_pipeline_.Get();
           }
 #endif
-          for (const auto& [name, pipeline] : {std::pair{L"reuse temporal", gi_temporal_pipeline_.Get()}, std::pair{L"reuse spatial", gi_spatial_pipeline_.Get()},
+          for (const auto& [name, pipeline] : {std::pair{L"reuse temporal", gi_temporal.Get()}, std::pair{L"reuse spatial", gi_spatial.Get()},
                                                std::pair{L"reuse final", final_pipeline}}) {
             list->ResourceBarrier(1, &uav_barrier);
             Mark(list, name);
@@ -8694,7 +8729,9 @@ class RtScene12 {
     // (rt_path.hlsli environment, reflect_lobe_weight).
     ENVIRONMENT,
     LOBE_WEIGHT,
-    // t23, an SRV range of its own (other passes under way take t21, t22 and u104-u112): the local lights' powers (R-2379,
+    // t21: Ray Reconstruction's specular albedo guide (rt_gi_bridge.hlsli RAB_AreMaterialsSimilar; null from an add-on without it).
+    GUIDE_SPECULAR_ALBEDO,
+    // t23, an SRV range of its own (other passes under way take t22 and u104-u112): the local lights' powers (R-2379,
     // rt_light_pdf.hlsl light_pdf; null without a request with Torch Light in Path-Traced GI).
     LIGHT_PDF,
     // u113-u118, the last UAV range: the last DI trace's lights (rt_di_surface.hlsli di_last_lights) and light_pdf's MIPs
@@ -8721,8 +8758,8 @@ class RtScene12 {
   static_assert(AO_HALF_RAW - CACHE_KEYS + 10 == 90 && AO_HALF_VIEW_Z - CACHE_KEYS + 10 == 94 && SPECULAR_OPEN - CACHE_KEYS + 10 == 96);
   static_assert(NRD_OCCLUSION_SIGNAL - CACHE_KEYS + 10 == 99 && GI_SURFACES - CACHE_KEYS + 10 == 100);
   static_assert(GI_RESERVOIRS - CACHE_KEYS + 10 == 102 && GI_OFFSETS - CACHE_KEYS + 10 == 103 && RENDER_MOTION == GI_OFFSETS + 1);
-  static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1 && LIGHT_PDF == LOBE_WEIGHT + 1);
-  static_assert(DI_LAST_LIGHTS == LIGHT_PDF + 1 && LIGHT_PDF_WRITTEN - DI_LAST_LIGHTS + 113 == 114);
+  static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1 && GUIDE_SPECULAR_ALBEDO == ENVIRONMENT + 2);
+  static_assert(LIGHT_PDF == GUIDE_SPECULAR_ALBEDO + 1 && DI_LAST_LIGHTS == LIGHT_PDF + 1 && LIGHT_PDF_WRITTEN - DI_LAST_LIGHTS + 113 == 114);
   // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F, or RGBA32F with xy
   // used: the add-on's Motion Vector Precision, read here and by NRD as it is [NV: NRDDescs.h IN_MV "2D screen-space motion
   // (RG16f+)"]; nrd_bounce_motion_ RG16F or RG32F).
@@ -10027,7 +10064,7 @@ class RtScene12 {
     const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                           .Texture2D = {.MipLevels = 1}};
-    for (const auto descriptor : {PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS}) {
+    for (const auto descriptor : {PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO}) {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
@@ -10071,6 +10108,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
     device_->CreateShaderResourceView(nullptr, &RENDER_MOTION_VIEW, Descriptor(RENDER_MOTION));
     bounce_motion_views_ = {};
+    gi_views_written_ = false;
 #if defined(RENODX_RTXDI_DI)
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
@@ -11307,25 +11345,41 @@ class RtScene12 {
     return true;
   }
 
-  // ReSTIR GI's own resources in RTXDI's form (rt_gi_bridge.hlsli) for `layout`'s texels, with their views; `frame` their last use
-  // (ExpireHistory). A larger bounce makes larger reservoirs: its size changed, so the frame has no history. False: none.
-  bool EnsureGi(ID3D12GraphicsCommandList4* list, const RTXDI_ReservoirBufferParameters& layout, uint32_t frame) {
-    if (gi_failed_) return false;
+  // ReSTIR GI's own resources in RTXDI's form (rt_gi_bridge.hlsli) for `layout`'s texels, the shared textures' over `scale`, with
+  // their views; `frame` their last use (ExpireHistory). Made again for another scale and for more texels: the frame then has no
+  // history. False: none (no memory: said, tried again for fewer texels or a new set).
+  bool EnsureGi(ID3D12GraphicsCommandList4* list, const RTXDI_ReservoirBufferParameters& layout, uint32_t scale, uint32_t frame) {
+    const uint64_t bytes = uint64_t{layout.reservoirArrayPitch} * rtxdi::c_NumReSTIRGIReservoirBuffers * sizeof(RTXDI_PackedGIReservoir);
+    if (bytes >= gi_refused_bytes_) return false;
     gi_used_ = frame;
-    const uint64_t reservoirs = uint64_t{layout.reservoirArrayPitch} * rtxdi::c_NumReSTIRGIReservoirBuffers;
-    if (!gi_surfaces_[0]) {
-      gi_offsets_ = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-      gi_failed_ = !Texture(DXGI_FORMAT_R32G32_UINT, &gi_surfaces_[0]) || !Texture(DXGI_FORMAT_R32G32_UINT, &gi_surfaces_[1]) || !gi_offsets_
-                   || !UploadNeighborOffsets(list, gi_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::LowDiscrepancy);
+    const bool sized = gi_surfaces_[0] && gi_scale_ == scale;
+    if (gi_views_written_ && sized && gi_reservoirs_->GetDesc().Width >= bytes) return true;
+    // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
+    if (!WaitFor(own_value_)) return false;
+    gi_views_written_ = false;
+    gi_frame_ = UINT32_MAX;
+    gi_reservoirs_.Reset();
+    if (!sized) gi_surfaces_ = {};
+    bool made = GrowBuffer(std::addressof(gi_reservoirs_), bytes);
+    for (auto& surfaces : gi_surfaces_) {
+      made = made && (surfaces || Texture(DXGI_FORMAT_R32G32_UINT, std::addressof(surfaces), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale));
     }
-    gi_failed_ = gi_failed_ || !GrowBuffer(std::addressof(gi_reservoirs_), reservoirs * sizeof(RTXDI_PackedGIReservoir));
-    if (gi_failed_) {
+    // Last, for its copy is in the list then: nothing after it can fail and free what the list names.
+    if (made && !gi_offsets_) {
+      gi_offsets_ = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      made = gi_offsets_ && UploadNeighborOffsets(list, gi_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::LowDiscrepancy);
+    }
+    if (!made) {
+      gi_refused_bytes_ = bytes;
+      gi_surfaces_ = {};
+      gi_reservoirs_.Reset();
+      gi_offsets_.Reset();
       slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI: RTXDI's passes have no memory ({} MB of reservoirs): the reuse before them runs.",
-                                  (slow_report_.empty() ? "" : "\n"), (reservoirs * sizeof(RTXDI_PackedGIReservoir)) >> 20);
+                                  (slow_report_.empty() ? "" : "\n"), bytes >> 20);
       return false;
     }
     D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = NO_GI_RESERVOIRS;
-    reservoirs_view.Buffer.NumElements = static_cast<UINT>(reservoirs);
+    reservoirs_view.Buffer.NumElements = static_cast<UINT>(gi_reservoirs_->GetDesc().Width / sizeof(RTXDI_PackedGIReservoir));
     D3D12_UNORDERED_ACCESS_VIEW_DESC offsets_view = NO_GI_OFFSETS;
     offsets_view.Buffer.NumElements = NEIGHBOR_OFFSETS;
     for (UINT set = 0; set < 2; ++set) {
@@ -11333,6 +11387,8 @@ class RtScene12 {
     }
     device_->CreateUnorderedAccessView(gi_reservoirs_.Get(), nullptr, &reservoirs_view, Descriptor(GI_RESERVOIRS));
     device_->CreateUnorderedAccessView(gi_offsets_.Get(), nullptr, &offsets_view, Descriptor(GI_OFFSETS));
+    gi_scale_ = scale;
+    gi_views_written_ = true;
     return true;
   }
 
@@ -11398,6 +11454,7 @@ class RtScene12 {
               {GI_SURFACES, GI_SURFACES + 1});
       device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
       device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_OFFSETS, Descriptor(GI_OFFSETS));
+      gi_views_written_ = false;
       gi_frame_ = UINT32_MAX;
     }
     if (own_sky_[0] && unused(HISTORY_SKY)) release("own sky's", {std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
@@ -14222,8 +14279,6 @@ class RtScene12 {
       const char* failed = nullptr;
       if (!di_reservoirs_) {
         failed = "reservoirs";
-      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)) {
-        failed = "neighbour offsets";
       } else if (!di_last_lights_) {
         failed = "last trace's lights";
       } else if (!Texture(DXGI_FORMAT_R32G32B32A32_UINT, &di_members_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dlaa_bridge::RT_LIGHT_TILE)) {
@@ -14233,6 +14288,8 @@ class RtScene12 {
       } else if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &surface_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
                                                          IID_PPV_ARGS(light_surface_previous_.GetAddressOf())))) {
         failed = "light surface's copy";
+      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)) {
+        failed = "neighbour offsets";  // the last piece: its copy is in the list then, which a later failure's reset would free
       }
       if (failed != nullptr) {
         slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light: its {} could not be made ({} MB of reservoirs): off for this set",
@@ -18004,7 +18061,7 @@ class RtScene12 {
   std::array<float, 3> sun_toward_ = {};  // the last sun direction read back (Slot::sun_readback; 0: none yet)
 #endif
   // What t16 / u89 name now (RENDER_MOTION, BOUNCE_MOTION): the bounce front's pair (NRD_BOUNCE_MOTION builds), t16 also
-  // RT AO at Half Resolution (NVIDIA)'s.
+  // RT AO at Half Resolution (NVIDIA)'s and ReSTIR GI's (rt_gi_bridge.hlsli GiMotion).
   std::array<ID3D12Resource*, 2> bounce_motion_views_ = {};
   ComPtr<ID3D12PipelineState> scene_data_pipeline_;
   ComPtr<ID3D12DescriptorHeap> descriptors_;
@@ -18077,6 +18134,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> guide_normals_;
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
+  ComPtr<ID3D12Resource> guide_specular_albedo_;  // Ray Reconstruction's (none from an add-on without it)
   ComPtr<ID3D12Resource> reflection_;
   ComPtr<ID3D12Resource> specular_;
   ComPtr<ID3D12Resource> hit_distance_;  // Ray Reconstruction's specular hit distance (v17; u31)
@@ -18112,12 +18170,15 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> path_pipeline_;
   ComPtr<ID3D12PipelineState> path_one_pipeline_;  // its build for one ray a texel (PATH_ONE_SAMPLE)
   // ReSTIR GI in RTXDI's own form (R-2377, rt_gi_bridge.hlsli): the paths' build that stores their sample alone (GI_RTXDI; null:
-  // the form is not there), its passes, their constants (b2, ROOT_BOUNCE's 20 values), its resources (EnsureGi), the frame
-  // they were last asked for and the one its reservoirs were last made in (UINT32_MAX: no history).
+  // the form is not there), its passes, the first two with the ray-traced bias correction (the spatial one null: not there), their
+  // constants (b2, ROOT_BOUNCE's 20 values), its resources (EnsureGi), the frame they were last asked for and the one its
+  // reservoirs were last made in (UINT32_MAX: no history).
   ComPtr<ID3D12PipelineState> path_gi_pipeline_;
   ComPtr<ID3D12PipelineState> gi_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> gi_spatial_pipeline_;
   ComPtr<ID3D12PipelineState> gi_final_pipeline_;
+  ComPtr<ID3D12PipelineState> gi_temporal_raytraced_pipeline_;
+  ComPtr<ID3D12PipelineState> gi_spatial_raytraced_pipeline_;
   struct GiPass {
     RTXDI_GITemporalResamplingParameters temporal;
     RTXDI_GISpatialResamplingParameters spatial;
@@ -18130,10 +18191,13 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, 2> gi_surfaces_;
   ComPtr<ID3D12Resource> gi_reservoirs_;
   ComPtr<ID3D12Resource> gi_offsets_;
-  bool gi_failed_ = false;
-  bool gi_logged_ = false;  // whether it ran at the last log line
+  uint32_t gi_scale_ = 0;                   // the bounce's scale gi_surfaces_ were made for
+  bool gi_views_written_ = false;           // the table names these resources
+  uint64_t gi_refused_bytes_ = UINT64_MAX;  // the reservoirs there was no memory for (Close: tried again)
+  uint32_t gi_logged_ = 0;                  // how it ran at the last log line (GI_MODES)
   uint32_t gi_used_ = 0;
   uint32_t gi_frame_ = UINT32_MAX;
+  bool gi_ambient_ = false;  // the last paths' PATH_AMBIENT
 #if defined(RENODX_PATH_PROBE)
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
 #if defined(RENODX_PATH_PROBE_UNIFIED)
@@ -18779,7 +18843,6 @@ class RtScene12 {
   std::unordered_map<const void*, std::pair<uint64_t, std::future<ComPtr<ID3D12PipelineState>>>> pipelines_ahead_;
   bool pipeline_list_open_ = true;
   std::optional<std::string> restored_stamps_;  // RestoredStamps (engaged: RestoreResources reads the stamps back for it)
-  ComPtr<ID3D12Resource> guide_specular_albedo_;  // Ray Reconstruction's specular albedo guide, opened to record it (Open)
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,
