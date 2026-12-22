@@ -11,13 +11,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -30,8 +30,10 @@
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
+#include "../twattila/texture_lod_bias.hpp"
 
 // The helper's upscalers at 100% (Experimental): DLAA, FSR or XeSS (renodx-tw-dlaa64.exe next to the add-on, its own
 // D3D12 device; twattila/dlaa_bridge.hpp) in place of the game's FXAA / SMAA, which run on the tone-mapped picture. The
@@ -42,6 +44,8 @@
 // draw (0x30A1D40D) its Base (t0: the exposed scene, bloom and god rays in, linear) goes through the upscaler and the
 // result is written back into it (d1_upscale_output) before the tone mapper reads it: everything after it (fog of war,
 // outlines, the UI) is the game's. Frame generation's HUD-less image is the back buffer before CombineUI (0x20163A55).
+// A camera that jumped (twattila/camera_cut.hpp) starts every history again. While results come, the materials' textures
+// are sampled one level sharper (twattila/texture_lod_bias.hpp; NVIDIA's bias at DLAA).
 // Every view's upload is kept (as uploaded, the jitter in) for the rays' capture camera (ray_tracing.hpp). The device is
 // single-threaded (D3D11_CREATE_DEVICE_SINGLETHREADED): everything here runs on the game's thread, in its callbacks.
 namespace divinity::upscaling {
@@ -59,6 +63,9 @@ struct Settings {
   uint32_t ray_reconstruction_preset = 0;
   bool debug_view = false;    // the Upscaling Debug View: the motion the upscaler gets
   float fsr_sharpness = 0.f;  // FSR's RCAS, 0-1 (0: off)
+  // The materials' texture levels while results come: log2(render / display), 0 here, minus the Texture LOD Bias row's
+  // steps [NV: DLSS Programming Guide 310.9.16 3.5: log2(render / display) - 1, so -1 at DLAA]; 0: the game's own.
+  float texture_lod_bias = 0.f;
 };
 
 // The main view's camera as the game uploaded it, without the jitter (b12's rows, column vectors).
@@ -109,6 +116,10 @@ struct State {
   uint32_t phase = 0;
   Camera camera;
   uint64_t camera_frame = UINT64_MAX;  // the frame `camera` was uploaded in
+  // The main view at its first upload of `camera_frame`, and when: the camera cut's test.
+  twattila::camera_cut::Pose pose;
+  twattila::camera_cut::Tracker cut_tracker;
+  std::chrono::steady_clock::time_point pose_time;
   std::vector<Upload> uploads;
   // The last evaluation's frame and camera (this frame's motion goes from it); a frame without one restarts the history.
   uint64_t evaluated_frame = UINT64_MAX;
@@ -128,15 +139,19 @@ struct State {
   ComPtr<ID3D11PixelShader> output;
   ComPtr<ID3D11Buffer> input_constants;
   ComPtr<ID3D11Buffer> output_constants;
-  std::unordered_map<ID3D11Resource*, ComPtr<ID3D11RenderTargetView>> scene_targets;
+  // The tone mapper's Base and its render target (a new one when the game's texture changes).
+  ComPtr<ID3D11Resource> scene;
+  ComPtr<ID3D11RenderTargetView> scene_target;
   bool failed = false;
 };
 static State state;
 // Upload hooks act only while the upscaler or the rays want the cameras (one atomic on every Map of every buffer).
 static std::atomic_bool watching = false;
-// Map's pointer until its Unmap (the game's thread).
-static ID3D11Buffer* mapped_buffer = nullptr;
-static std::byte* mapped_data = nullptr;
+// Map's pointer until its Unmap, on the thread that mapped it.
+static thread_local ID3D11Buffer* mapped_buffer = nullptr;
+static thread_local std::byte* mapped_data = nullptr;
+// The scene's own targets are bound (OnBindTargets): where texture_lod_bias.hpp may bias.
+static std::atomic_bool scene_bound = false;
 
 inline float Halton(uint32_t index, uint32_t base) {
   float result = 0.f;
@@ -168,6 +183,26 @@ inline bool OnPerView(ID3D11Buffer* buffer, std::byte* data) {
                          && reg(VIEW_INFO, 3) == static_cast<float>(state.display[1]);
   bool jittered = false;
   if (main_view) {
+    // The frame's first sight of the main view: whether it jumped from the last frame's, told before any pass that keeps a
+    // history runs [NV: DLSS Programming Guide 310.9.16 3.13: InReset on a transition's first frame] (Attila's NoteCamera,
+    // twattila/anti_aliasing.hpp). A frame without the view starts the test from rest.
+    if (state.camera_frame != state.frame) {
+      const auto now = std::chrono::steady_clock::now();
+      const twattila::camera_cut::Pose pose = {
+          .position = {reg(VIEW_POSITION, 0), reg(VIEW_POSITION, 1), reg(VIEW_POSITION, 2)},
+          .axes = {{{reg(0, 0), reg(0, 1), reg(0, 2)}, {reg(1, 0), reg(1, 1), reg(1, 2)}, {reg(2, 0), reg(2, 1), reg(2, 2)}}},
+      };
+      if (state.camera_frame != UINT64_MAX && state.camera_frame + 1 == state.frame) {
+        const float seconds = std::max(std::chrono::duration<float>(now - state.pose_time).count(), 1e-6f);
+        const auto measure = twattila::camera_cut::Test(state.pose, pose, seconds, twattila::camera_cut::move_limit.load(std::memory_order_relaxed),
+                                                        &state.cut_tracker);
+        twattila::camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);
+      } else {
+        state.cut_tracker = {};
+      }
+      state.pose = pose;
+      state.pose_time = now;
+    }
     std::copy_n(c.begin(), 16, state.camera.view.begin());
     std::copy_n(c.begin() + (PROJECTION * 4), 16, state.camera.projection.begin());
     std::copy_n(c.begin() + (VIEW_PROJECTION * 4), 16, state.camera.view_projection.begin());
@@ -236,11 +271,32 @@ inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
   return true;
 }
 
+// Render targets bound: the scene's (the G-buffer and the forward surfaces: a float colour target at the display's size;
+// the shadow atlas and the half-size passes have another size, the UI's layer and everything from the tone mapper on are
+// RGBA8) take the biased samplers, everything else the game's own.
+inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::resource_view* targets,
+                          reshade::api::resource_view) {
+  if (twattila::texture_lod_bias::Bias() == 0.f) return;
+  bool scene = false;
+  if (count != 0 && targets[0].handle != 0) {
+    auto* device = cmd_list->get_device();
+    const auto format = device->get_resource_view_desc(targets[0]).format;
+    if (format == reshade::api::format::r11g11b10_float || format == reshade::api::format::r16g16b16a16_float) {
+      const auto texture = device->get_resource_desc(device->get_resource_from_view(targets[0])).texture;
+      const std::unique_lock lock(state.mutex);
+      scene = texture.width == state.display[0] && texture.height == state.display[1];
+    }
+  }
+  scene_bound.store(scene, std::memory_order_relaxed);
+  twattila::texture_lod_bias::OnBindViewports(cmd_list, 0, 0, nullptr);
+}
+
 // The device's own objects (once a device); false: not available.
 inline bool PrepareDevice(ID3D11Device* device) {
   if (state.device.Get() == device) return !state.failed;
   state.device = device;
-  state.scene_targets.clear();
+  state.scene.Reset();
+  state.scene_target.Reset();
   const D3D11_BUFFER_DESC input_desc = {.ByteWidth = sizeof(InputConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC output_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   state.failed = !talesofarise::dlss::MakeContextState(device, &state.private_state)
@@ -265,21 +321,37 @@ inline void LogChange(const std::string& change) {
 
 }  // namespace internal
 
-// Every present (addon.cpp): the page's settings, a new frame and its jitter (none while no result comes).
-inline void Update(const Settings& settings, bool cameras_wanted) {
+// Every present (addon.cpp): the page's settings, a new frame and its jitter (none while no result comes), the textures'
+// bias (0 while none comes).
+inline void Update(reshade::api::command_queue* queue, const Settings& settings, bool cameras_wanted) {
   auto& state = internal::state;
-  const std::unique_lock lock(state.mutex);
-  state.settings = settings;
-  const bool resulted = settings.upscaling && state.evaluated_frame != UINT64_MAX && state.evaluated_frame + 1 >= state.frame;
-  if (resulted) {
-    state.phase = (state.phase + 1) % (settings.ray_reconstruction ? internal::RR_PHASES : internal::JITTER_PHASES);
-    state.jitter = {internal::Halton(state.phase + 1, 2) - 0.5f, internal::Halton(state.phase + 1, 3) - 0.5f};
-  } else {
-    state.jitter = {};
+  float texture_lod_bias = 0.f;
+  {
+    const std::unique_lock lock(state.mutex);
+    state.settings = settings;
+    const bool resulted = settings.upscaling && state.evaluated_frame != UINT64_MAX && state.evaluated_frame + 1 >= state.frame;
+    if (resulted) {
+      state.phase = (state.phase + 1) % (settings.ray_reconstruction ? internal::RR_PHASES : internal::JITTER_PHASES);
+      state.jitter = {internal::Halton(state.phase + 1, 2) - 0.5f, internal::Halton(state.phase + 1, 3) - 0.5f};
+      texture_lod_bias = settings.texture_lod_bias;
+    } else {
+      state.jitter = {};
+    }
+    if (!settings.upscaling) {
+      state.status = "Upscaling off";
+      // The game's textures go with their views.
+      state.linear_depth.Reset();
+      state.scene.Reset();
+      state.scene_target.Reset();
+    }
+    ++state.frame;
+    internal::watching.store(settings.upscaling || cameras_wanted, std::memory_order_relaxed);
   }
-  if (!settings.upscaling) state.status = "Upscaling off";
-  ++state.frame;
-  internal::watching.store(settings.upscaling || cameras_wanted, std::memory_order_relaxed);
+  twattila::camera_cut::frame_cut.store(false, std::memory_order_relaxed);
+  // The materials sample through _DefaultWrapSampler, whose filter is the game's Texture Filtering setting: anisotropic or
+  // trilinear, both biased.
+  twattila::texture_lod_bias::SetTracking(queue, texture_lod_bias != 0.f);
+  twattila::texture_lod_bias::SetBias(texture_lod_bias);
 }
 
 inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
@@ -290,7 +362,8 @@ inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   internal::state.evaluated_frame = UINT64_MAX;
   // The game's textures at the old size go with their views.
   internal::state.linear_depth.Reset();
-  internal::state.scene_targets.clear();
+  internal::state.scene.Reset();
+  internal::state.scene_target.Reset();
 }
 
 // The main view's camera of this frame, without the jitter, and its jitter in NDC; false: none uploaded this frame.
@@ -344,7 +417,7 @@ inline void OnTonemap(ID3D11DeviceContext* context) {
   std::array<UINT, 2> display;
   std::array<float, 16> previous_view_projection;
   uint64_t frame = 0;
-  bool reset = true;
+  bool starting = true;  // no result last frame
   {
     const std::unique_lock lock(state.mutex);
     if (!state.settings.upscaling || state.camera_frame != state.frame || state.linear_depth_frame != state.frame) return;
@@ -355,8 +428,9 @@ inline void OnTonemap(ID3D11DeviceContext* context) {
     display = state.display;
     previous_view_projection = state.previous_view_projection;
     frame = state.frame;
-    reset = state.evaluated_frame == UINT64_MAX || state.evaluated_frame + 1 != state.frame;
+    starting = state.evaluated_frame == UINT64_MAX || state.evaluated_frame + 1 != state.frame;
   }
+  const bool reset = starting || twattila::camera_cut::frame_cut.load(std::memory_order_relaxed);
   ComPtr<ID3D11ShaderResourceView> scene_view;
   context->PSGetShaderResources(0, 1, scene_view.GetAddressOf());
   if (!scene_view) return;
@@ -380,11 +454,11 @@ inline void OnTonemap(ID3D11DeviceContext* context) {
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
   if (bridge.width < display[0] || bridge.height < display[1]) return;
-  auto& target = state.scene_targets[scene.Get()];
-  if (!target) {
+  if (state.scene != scene) {
+    state.scene = scene;
     const D3D11_RENDER_TARGET_VIEW_DESC target_desc = {.Format = scene_desc.Format, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D};
-    if (FAILED(device->CreateRenderTargetView(scene.Get(), &target_desc, target.GetAddressOf()))) {
-      state.scene_targets.erase(scene.Get());
+    if (FAILED(device->CreateRenderTargetView(scene.Get(), &target_desc, state.scene_target.ReleaseAndGetAddressOf()))) {
+      state.scene.Reset();
       return;
     }
   }
@@ -453,7 +527,7 @@ inline void OnTonemap(ID3D11DeviceContext* context) {
     const std::array<float, 4> output_settings = {settings.square_root ? 1.f : 0.f, settings.debug_view ? 1.f : 0.f, 0.f, 0.f};
     context->UpdateSubresource(state.output_constants.Get(), 0, nullptr, output_settings.data(), 0, 0);
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(display[0]), .Height = static_cast<float>(display[1]), .MaxDepth = 1.f};
-    ID3D11RenderTargetView* targets[] = {target.Get()};
+    ID3D11RenderTargetView* targets[] = {state.scene_target.Get()};
     ID3D11ShaderResourceView* views[] = {bridge.output.srv.Get(), bridge.motion.srv.Get(), bridge.color.srv.Get()};
     context->OMSetRenderTargets(1, targets, nullptr);
     context->RSSetViewports(1, &viewport);
@@ -477,7 +551,7 @@ inline void OnTonemap(ID3D11DeviceContext* context) {
                                         reset ? camera.view_projection : previous_view_projection,
                                         {camera.position[0], camera.position[1], camera.position[2]});
   const std::unique_lock lock(state.mutex);
-  if (evaluated == reset) {
+  if (evaluated == starting) {
     internal::LogChange(evaluated ? "applied (its result written back into the scene before the tone mapper)"
                                   : "gave no result: the game's picture until one comes");
   }
@@ -525,6 +599,13 @@ inline void Install() {
   reshade::register_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::register_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
+  twattila::texture_lod_bias::SetMainView([] { return internal::scene_bound.load(std::memory_order_relaxed); });
+  twattila::texture_lod_bias::SetWrappingTrilinear(true);
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindTargets);
+  reshade::register_event<reshade::addon_event::init_sampler>(twattila::texture_lod_bias::OnInitSampler);
+  reshade::register_event<reshade::addon_event::destroy_sampler>(twattila::texture_lod_bias::OnDestroySampler);
+  reshade::register_event<reshade::addon_event::push_descriptors>(twattila::texture_lod_bias::OnPushDescriptors);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::texture_lod_bias::OnDestroyDevice);
   renodx::utils::command_action::Register(internal::OnSunLight, {.shader_hash = 0xCCCB7253,
                                                                  .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
 }
@@ -535,6 +616,12 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
+  reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindTargets);
+  reshade::unregister_event<reshade::addon_event::init_sampler>(twattila::texture_lod_bias::OnInitSampler);
+  reshade::unregister_event<reshade::addon_event::destroy_sampler>(twattila::texture_lod_bias::OnDestroySampler);
+  reshade::unregister_event<reshade::addon_event::push_descriptors>(twattila::texture_lod_bias::OnPushDescriptors);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::texture_lod_bias::OnDestroyDevice);
+  twattila::texture_lod_bias::Shutdown();
   internal::watching.store(false);
 }
 
@@ -555,7 +642,8 @@ inline void Release(ID3D11Device* device) {
     state.output.Reset();
     state.input_constants.Reset();
     state.output_constants.Reset();
-    state.scene_targets.clear();
+    state.scene.Reset();
+    state.scene_target.Reset();
     state.failed = false;
   }
   twattila::dlaa_bridge::OnDestroyDevice(device);

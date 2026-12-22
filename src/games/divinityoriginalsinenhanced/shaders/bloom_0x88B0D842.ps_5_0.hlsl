@@ -46,8 +46,8 @@ void main(
 
   // Stock adds the 4-tap average at full strength (asm 24: mad o0, r0, 0.25, r1).
   // SI.bloom: 1 = stock, HDR modes only. SDR stays stock.
-  float4 custom_bloor = r0.xyzw * float4(0.25, 0.25, 0.25, 0.25);
-  custom_bloor *= (HDR == 1.f ? SI.bloom : 1.f);
-  o0.xyzw = custom_bloor + r1.xyzw;
+  float4 custom_bloom = r0.xyzw * float4(0.25, 0.25, 0.25, 0.25);
+  custom_bloom *= (HDR == 1.f ? SI.bloom : 1.f);
+  o0.xyzw = custom_bloom + r1.xyzw;
   return;
 }

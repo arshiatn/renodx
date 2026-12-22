@@ -70,7 +70,7 @@ void main(
     float c2 = 0.0664021164021f;
     float c1 = -0.5810582010582f;
     float c0 = 2.4171075837743f;
-    float p = HDR_PEAK;
+    float p = DIVINITY_PEAK;
     float x = ((c3 * p + c2) * p + c1) * p + c0;
     x = clamp(x, 0.5f, 3.0f);
     o0.rgb *= p * x * SI.firehighlightmultiplier;

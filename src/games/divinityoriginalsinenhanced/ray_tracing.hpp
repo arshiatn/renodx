@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 
 #include <include/reshade.hpp>
@@ -25,6 +26,7 @@
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/rt_core.hpp"
 #include "./upscaling.hpp"
 
@@ -39,8 +41,8 @@
 // positions and the sun (d1_rt_inputs, b13 PerFrame bound there) and the trace; the G-buffer guides when Ray
 // Reconstruction or the paths want them (d1_rt_guides, at the sun pass). Ray-Traced Shadows replace the
 // filter's mask (the filter left out; d1_rt_shadow): the sun pass and the forward materials that read it get the rays
-// alone. Ray-Traced AO is drawn over the SSAO chain's result at the sun pass (its Base, t5; d1_rt_ambient): the sun pass
-// and the forward materials (t3 in R1's trace) read the rays' AO alone. Global Illumination (the rays' One Bounce or the
+// alone. Ray-Traced AO is drawn over the SSAO chain's half-size result at the sun pass (its Base, t5; d1_rt_ambient) for
+// the forward materials (t3 in R1's trace); the sun pass itself reads the rays' full-size AO in its place. Global Illumination (the rays' One Bounce or the
 // paths' ReSTIR GI; Expeditions' route, as Divinity 2's): the scene before DeferredFog (0xEDA7F8A1, its t1: the sun and
 // every local light in) prepared, traced, resolved over frames and added to it times each pixel's diffuse colour
 // (d1_rt_bounce_apply). Path-Traced Ambient (Divinity 2's route for a host without rt_core's ambient cube): the sun pass's
@@ -78,7 +80,7 @@ constexpr uint32_t FOG_SHADER = 0xEDA7F8A1;
 
 namespace internal {
 
-// The most frames the bounce's resolve averages (Expeditions' value).
+// The most frames the bounce's resolve averages without a denoiser (Expeditions' value).
 constexpr float BOUNCE_FRAMES = 24.f;
 // b13 PerFrame (R1: 128 bytes; the sun pass reads its first 4 registers).
 constexpr UINT PER_FRAME_BYTES = 128;
@@ -95,6 +97,8 @@ struct InputConstants {
 struct GuideConstants {
   std::array<std::array<float, 4>, 3> view;
   std::array<float, 4> size;
+  std::array<float, 4> lens;
+  std::array<float, 4> jitter;
 };
 
 // The light bounce's textures (the game's thread).
@@ -126,8 +130,10 @@ struct State {
   // The G-buffer the sun pass read (gBuffer1 linear depth, gBuffer2 normals, gBuffer3 diffuse), the bounce's at the fog.
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
   uint64_t gbuffer_frame = UINT64_MAX;
-  // The game's b13 while the sun pass draws with PerFrame without its ambient (Path-Traced Ambient).
+  // The game's own while the sun pass draws with ours: b13 (PerFrame without its ambient: Path-Traced Ambient) and t5
+  // (SSAO's result: the rays' full-size AO).
   ComPtr<ID3D11Buffer> kept_frame;
+  ComPtr<ID3D11ShaderResourceView> kept_occlusion;
   Bounce bounce;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3DDeviceContextState> private_state;
@@ -331,17 +337,12 @@ inline bool MakeTexture(ID3D11Device* device, std::array<UINT, 2> size, DXGI_FOR
                             : SUCCEEDED(device->CreateUnorderedAccessView(texture->texture.Get(), nullptr, texture->uav.GetAddressOf())));
 }
 
-// The paths bring the sky this frame: Path-Traced Ambient on, the last light bounce's paths had learned the game's light
-// (rt_core's path_ambient_on) and this frame was traced (at DownsampleDepth, before SSAO and the sun pass).
+// The paths bring the sky this frame: rt_core's own answer (Path-Traced Ambient on, the paths warmed up, their light
+// applied this frame or the last) and this frame was traced (at DownsampleDepth, before SSAO and the sun pass).
 inline bool PathsBringSky() {
   {
-    const std::unique_lock lock(state.mutex);
-    if (!state.settings.path_ambient) return false;
-  }
-  {
-    auto& runtime = twattila::rt_scene::internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
-    if (!runtime.path_ambient_on) return false;
+    const std::shared_lock lock(twattila::rt_scene::internal::runtime.mutex);
+    if (!twattila::rt_scene::internal::PathsReplaceAmbientNow()) return false;
   }
   return twattila::rt_scene::Visibilities()[0] != nullptr;
 }
@@ -504,8 +505,9 @@ constexpr auto OnShadowFilter = []<typename Context>(Context& command) -> renodx
 // The sun's light pass: this frame's trace if not yet (DownsampleDepth and the shadow filter not drawn); the G-buffer
 // guides (its t1-t4) when Ray Reconstruction or the paths want them (read at the tone mapper and the bounce); with Global
 // Illumination its G-buffer kept for the bounce and Path-Traced Ambient's sky (d1_rt_sky), this draw without the game's
-// ambient while the paths bring the sky (PerFrame's copy at b13, the game's bound again after the draw); the traced
-// ambient over the SSAO chain's result it reads (t5; only while the game's SSAO is on: its shaderProperties.x samples it).
+// ambient while the paths bring the sky (PerFrame's copy at b13); the traced ambient over the SSAO chain's result it reads
+// (t5; only while the game's SSAO is on: its shaderProperties.x samples it) and itself at t5 for this draw. The game's own
+// b13 and t5 are bound again when the draw is over, whether it was drawn or left out.
 constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   ID3D11DeviceContext* context = nullptr;
   ComPtr<ID3D11DeviceContext1> context1;
@@ -526,6 +528,20 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   }
   if (size[0] == 0 || !state.private_state) return {};
   renodx::utils::command_action::CallbackResult<Context> result = {};
+  const auto put_back = [](Context& drawn, const void*) {
+    ID3D11DeviceContext* drawn_context = nullptr;
+    ComPtr<ID3D11DeviceContext1> drawn_context1;
+    if (NativeContext(drawn.cmd_list, &drawn_context, &drawn_context1)) {
+      if (state.kept_frame) {
+        drawn_context->PSSetConstantBuffers(13, 1, state.kept_frame.GetAddressOf());
+      }
+      if (state.kept_occlusion) {
+        drawn_context->PSSetShaderResources(5, 1, state.kept_occlusion.GetAddressOf());
+      }
+    }
+    state.kept_frame.Reset();
+    state.kept_occlusion.Reset();
+  };
   auto& bridge = twattila::dlaa_bridge::bridge;
   ComPtr<ID3D11Buffer> per_frame;
   context->PSGetConstantBuffers(13, 1, per_frame.GetAddressOf());
@@ -554,12 +570,7 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
       context->CopyResource(state.frame_without_ambient.Get(), state.without_ambient.Get());
       state.kept_frame = per_frame;
       context->PSSetConstantBuffers(13, 1, state.frame_without_ambient.GetAddressOf());
-      result.post_callback = [](Context& drawn, const void*) {
-        ID3D11DeviceContext* drawn_context = nullptr;
-        ComPtr<ID3D11DeviceContext1> drawn_context1;
-        if (NativeContext(drawn.cmd_list, &drawn_context, &drawn_context1)) drawn_context->PSSetConstantBuffers(13, 1, state.kept_frame.GetAddressOf());
-        state.kept_frame.Reset();
-      };
+      result.finalize_callback = put_back;
     }
   }
   upscaling::Camera camera;
@@ -572,7 +583,9 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
           .view = {{{camera.view[0], camera.view[1], camera.view[2], 0.f},
                     {camera.view[4], camera.view[5], camera.view[6], 0.f},
                     {camera.view[8], camera.view[9], camera.view[10], 0.f}}},
-          .size = {static_cast<float>(size[0]), static_cast<float>(size[1]), 0.f, 0.f},
+          .size = {static_cast<float>(size[0]), static_cast<float>(size[1]), 1.f / static_cast<float>(size[0]), 1.f / static_cast<float>(size[1])},
+          .lens = {camera.projection[0], camera.projection[5], camera.projection[2], camera.projection[6]},
+          .jitter = {jitter_ndc[0], jitter_ndc[1], 0.f, 0.f},
       };
       twattila::dlaa_bridge::BeforeSharedWrites(context);
       {
@@ -620,6 +633,12 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   context->UpdateSubresource(state.ambient_constants.Get(), 0, nullptr, texel.data(), 0, 0);
   FullScreen(context1.Get(), state.occlusion_target.Get(), {desc.Width, desc.Height}, state.ambient.Get(), std::span(&ambient, 1),
              state.ambient_constants.Get());
+  // The pass samples t5 over the whole screen: the rays' AO itself where its texture is the render's size.
+  if (bridge.width == size[0] && bridge.height == size[1]) {
+    state.kept_occlusion = occlusion_view;
+    context->PSSetShaderResources(5, 1, &ambient);
+    result.finalize_callback = put_back;
+  }
   return result;
 };
 
@@ -721,6 +740,10 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
     return {};
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
+  // One denoiser a signal: under Ray Reconstruction the raw rays, under NRD its result, nothing of ours over either [NV:
+  // DLSS-RR Integration Guide 310.9.16 3.5 Sampling and Noise: samples independent spatially and temporally, the other
+  // denoising passes off] (Attila's rule, twattila/light_bounce.hpp).
+  const bool denoised = bridge.reconstructing || bridge.nrd_bounce;
   const uint32_t previous = bounce.resolved_index;
   const uint32_t current = previous ^ 1u;
   {
@@ -730,12 +753,11 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
-    // Under Ray Reconstruction this frame's bounce alone (1 frame), as the GT-VBGI resolve's: RR takes it raw [NV: DLSS-RR
-    // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally].
     const ResolveConstants constants = {
         .previous_view_projection = bounce.previous_view_projection,
         .sizes = sizes,
-        .settings = {(bridge.reconstructing ? 1.f : BOUNCE_FRAMES), (bounce.resolved_frame + 1 == frame) ? 1.f : 0.f,
+        .settings = {(denoised ? 1.f : BOUNCE_FRAMES),
+                     (bounce.resolved_frame + 1 == frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed) ? 1.f : 0.f),
                      static_cast<float>(scale)},
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
@@ -754,7 +776,7 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
   bounce.previous_view_projection = camera.view_projection;
   const Constants apply_constants = {
       .sizes = sizes,
-      .settings = {light_bounce_strength, static_cast<float>(scale)},
+      .settings = {light_bounce_strength, static_cast<float>(scale), (denoised ? 1.f : 0.f)},
       .rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8],
                camera.view[9], camera.view[10], 0.f},
   };
@@ -862,11 +884,13 @@ inline void Release(reshade::api::device* device) {
     state.occlusion_target.Reset();
     state.gbuffer = {};
     state.kept_frame.Reset();
+    state.kept_occlusion.Reset();
     state.bounce = {};
     state.failed = false;
-    internal::shadow_atlas_address.store(0, std::memory_order_relaxed);
-    internal::shadow_atlas.Reset();
   }
+  // Learned at the shadow filter, also where nothing was traced and no device was prepared.
+  internal::shadow_atlas_address.store(0, std::memory_order_relaxed);
+  internal::shadow_atlas.Reset();
   twattila::rt_scene::OnDestroyDevice(device);
 }
 
