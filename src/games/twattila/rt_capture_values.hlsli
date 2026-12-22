@@ -1,0 +1,81 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Ray tracing's values versions (rt_material_inputs.hpp, the table of every word): a capture version that includes this
+// first also streams out 8 words a vertex beside its position, what the game's pixel shaders read of its vertex shader. The
+// words are integers all the way (a packed colour or a pair of 16-bit numbers can be a NaN's bits, which a float path may
+// change).
+#ifndef SRC_GAMES_TWATTILA_RT_CAPTURE_VALUES_HLSLI_
+#define SRC_GAMES_TWATTILA_RT_CAPTURE_VALUES_HLSLI_
+
+#define RT_CAPTURE_VALUES
+
+struct RtValues
+{
+  uint4 low : RT_VALUES0;
+  uint4 high : RT_VALUES1;
+};
+
+// An instance's 16 words (the *_values rows versions).
+struct RtInstanceValues
+{
+  uint4 words0 : RT_VALUES0;
+  uint4 words4 : RT_VALUES1;
+  uint4 words8 : RT_VALUES2;
+  uint4 words12 : RT_VALUES3;
+};
+
+// A direction as an octahedral pair of signed 16-bit numbers (Cigolle et al. 2014, "A Survey of Efficient Representations for
+// Independent Unit Vectors"; the bits of the helper's OctahedralEncode, dlaa_helper/rt_scene.hlsli): at most 0.0037 degrees
+// off.
+uint RtDirectionBits(float3 v)
+{
+  const float2 p = v.xy / max(abs(v.x) + abs(v.y) + abs(v.z), 1e-30f);
+  const float2 folded = (1.f - abs(p.yx)) * float2(p.x >= 0.f ? 1.f : -1.f, p.y >= 0.f ? 1.f : -1.f);
+  const int2 codes = int2(round((v.z >= 0.f ? p : folded) * 32767.f));
+  return (uint(codes.x) & 0xFFFF) | (uint(codes.y) << 16);
+}
+
+// A length in 21 bits: a float without its sign and its lowest 10 bits, rounded (2^-14 of it at most).
+uint RtLengthBits(float3 v)
+{
+  return (asuint(length(v)) + 0x200) >> 10;
+}
+
+// Four 8-bit codes the input assembler made floats of.
+uint RtColourBits(float4 colour)
+{
+  const uint4 codes = uint4(saturate(colour) * 255.f + 0.5f);
+  return codes.x | (codes.y << 8) | (codes.z << 16) | (codes.w << 24);
+}
+
+// A vector of 8-bit codes turned by an instance's rows and normalized, as the game's rigid vertex shaders do.
+float3 RtTurnedUnit(float3 codes, float4 row0, float4 row1, float4 row2)
+{
+  const float3 v = codes * 2.f - 1.f;
+  return normalize(float3(dot(v, row0.xyz), dot(v, row1.xyz), dot(v, row2.xyz)));
+}
+
+// Two UV sets, the vertex colour and the three vectors the game's vertex shader normalized.
+RtValues RtUnitFrameValues(float2 uv, float2 second_uv, uint word, float3 x, float3 y, float3 z)
+{
+  RtValues values;
+  values.low = uint4(asuint(uv), asuint(second_uv));
+  values.high = uint4(word, RtDirectionBits(x), RtDirectionBits(y), RtDirectionBits(z));
+  return values;
+}
+
+// A UV, a word of the family's own and three vectors with their lengths (the game's pixel shader normalizes them after the
+// interpolation).
+RtValues RtFrameValues(float2 uv, uint word, float3 x, float3 y, float3 z)
+{
+  const uint3 lengths = uint3(RtLengthBits(x), RtLengthBits(y), RtLengthBits(z));
+  RtValues values;
+  values.low = uint4(asuint(uv), lengths.x | (lengths.y << 21), (lengths.y >> 11) | (lengths.z << 10));
+  values.high = uint4(word, RtDirectionBits(x), RtDirectionBits(y), RtDirectionBits(z));
+  return values;
+}
+
+#endif  // SRC_GAMES_TWATTILA_RT_CAPTURE_VALUES_HLSLI_

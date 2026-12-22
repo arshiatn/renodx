@@ -179,7 +179,11 @@ void main(
   float4 v8 : POSITION3,
   float4 v9 : TEXCOORD1,
   out float4 motion_position : SV_Position0,
-  out float4 motion_world : TEXCOORD0)
+  out float4 motion_world : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -201,5 +205,8 @@ void main(
   GameMain(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10);
   const float4 world = o0;
   motion_world = world;
+#if defined(RT_CAPTURE_VALUES)
+  rt_values = RtUnitFrameValues(o5.xy, 0.f, RtColourBits(v5), o2.xyz, o3.xyz, o4.xyz);
+#endif
   motion_position = 0.f;
 }
