@@ -585,6 +585,18 @@ struct Wanted {
   size_t turned_away = 0;
 };
 
+// Where the game's lighting takes a pixel (0x897232B5: the frustum's corners at x / width, y / height, no half pixel).
+Float3 GamePlace(const Scene& scene, UINT x, UINT y) {
+  const double u = double(x) / scene.width;
+  const double v = double(y) / scene.height;
+  const double depth = scene.depth[(size_t{y} * scene.width) + x];
+  Float3 place = scene.camera;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    place[axis] += (((1.0 - u - v) * scene.per_batch[axis]) + (v * scene.per_batch[4 + axis]) + (u * scene.per_batch[24 + axis])) * depth;
+  }
+  return place;
+}
+
 Wanted WantedMask(const Scene& scene, const std::vector<MadeLamp>& lamps, const PlayedHelper& helper, UINT slices, const std::set<uint32_t>& undrawn = {}) {
   Wanted wanted;
   const size_t pixels = size_t{scene.width} * scene.height;
@@ -619,14 +631,15 @@ Wanted WantedMask(const Scene& scene, const std::vector<MadeLamp>& lamps, const 
         if (!rule(lamp.reach - distance - surface.offset)) continue;
         const double facing = Dot(surface.normal, to_lamp) - surface.offset - (0.02 * distance);
         const bool away = surface.planar && !rule(facing);
+        const Float3 game_way = Minus({float(lamp.place[0]), float(lamp.place[1]), float(lamp.place[2])}, GamePlace(scene, x, y));
         bool inside = true;
         uint32_t face = 0;
         if (lamp.clipped) {
-          inside = rule(to_lamp[0]) && rule((2.0 * lamp.reach) - to_lamp[0]) && rule(lamp.reach - std::abs(to_lamp[1])) && rule(lamp.reach - std::abs(to_lamp[2]));
+          inside = rule(game_way[0]) && rule((2.0 * lamp.reach) - game_way[0]) && rule(lamp.reach - std::abs(game_way[1])) && rule(lamp.reach - std::abs(game_way[2]));
         }
         if (inside && lamp.type == torch::internal::PROJECTOR) {
           // The cone: along the axis, both other directions within its tangent.
-          const Float3 from_lamp = {-to_lamp[0], -to_lamp[1], -to_lamp[2]};
+          const Float3 from_lamp = {-game_way[0], -game_way[1], -game_way[2]};
           const double along = Dot(from_lamp, lamp.axis);
           const Float3 side = (std::abs(lamp.axis[2]) < 0.9) ? Float3{-lamp.axis[1], lamp.axis[0], 0.0} : Float3{1.0, 0.0, 0.0};
           const Float3 x_axis = {side[0] / Length(side), side[1] / Length(side), side[2] / Length(side)};
@@ -634,7 +647,7 @@ Wanted WantedMask(const Scene& scene, const std::vector<MadeLamp>& lamps, const 
                                  (lamp.axis[0] * x_axis[1]) - (lamp.axis[1] * x_axis[0])};
           inside = rule(along) && rule((lamp.half_tangent * along) - std::abs(Dot(from_lamp, x_axis))) && rule((lamp.half_tangent * along) - std::abs(Dot(from_lamp, y_axis)));
         } else if (inside) {
-          const Float3 size = {std::abs(to_lamp[0]), std::abs(to_lamp[1]), std::abs(to_lamp[2])};
+          const Float3 size = {std::abs(game_way[0]), std::abs(game_way[1]), std::abs(game_way[2])};
           size_t largest = 2;
           if (size[1] < size[0]) {
             largest = (size[2] < size[0]) ? 0 : 2;
@@ -644,7 +657,7 @@ Wanted WantedMask(const Scene& scene, const std::vector<MadeLamp>& lamps, const 
           for (size_t axis = 0; axis < 3; ++axis) {
             if (axis != largest) edge = std::min(edge, std::abs(size[axis] - size[largest]));
           }
-          face = uint32_t(largest * 2) + (to_lamp[largest] < 0.0 ? 0u : 1u);
+          face = uint32_t(largest * 2) + (game_way[largest] < 0.0 ? 0u : 1u);
           inside = ((lamp.faces >> face) & 1u) != 0;
         }
         const uint32_t place = lamp.mask_places[face];
@@ -946,6 +959,7 @@ void TestFaces() {
   constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
   Scene scene = {.width = WIDTH, .height = HEIGHT, .camera = {0.0, 0.0, 0.0}};
   scene.per_batch[8 + 0] = 50.f;  // the camera away from the lamp
+  for (const size_t corner : {0, 4, 24}) scene.per_batch[corner + 1] = FAR_PLANE;  // no pixel wide: the places as they are
   scene.camera = {50.0, 0.0, 0.0};
   scene.per_batch_buffer = MakeBuffer(scene.per_batch.data(), sizeof(scene.per_batch), D3D11_BIND_CONSTANT_BUFFER);
   for (UINT pixel = 0; pixel < PIXELS; ++pixel) {
@@ -1393,6 +1407,7 @@ void TestCasterShaders(const std::filesystem::path& packs) {
   size_t shaders = 0;
   size_t without_position = 0;
   size_t with_uv = 0;
+  size_t decals = 0;
   for (const auto& file : std::filesystem::directory_iterator(packs)) {
     const std::string name = file.path().filename().string();
     if (name.find(".vs_") == std::string::npos) continue;
@@ -1416,6 +1431,13 @@ void TestCasterShaders(const std::filesystem::path& packs) {
       continue;
     }
     ++shaders;
+    // A decal's shader ends with position x DecalZFightingRemedy.x + its (w, w, y, w): all 0.7 here (`other_values`).
+    bool decal = false;
+    if (auto* batch = reflection->GetConstantBufferByName("PER_BATCH"); batch != nullptr) {
+      D3D11_SHADER_VARIABLE_DESC variable = {};
+      decal = SUCCEEDED(batch->GetVariableByName("DecalZFightingRemedy")->GetDesc(&variable)) && (variable.uFlags & D3D_SVF_USED) != 0;
+    }
+    decals += decal ? 1 : 0;
     std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
     std::vector<std::string> names;
     names.reserve(shader_desc.InputParameters);
@@ -1502,10 +1524,12 @@ void TestCasterShaders(const std::filesystem::path& packs) {
       std::array<double, 4> expected = {};
       for (size_t row = 0; row < 4; ++row) {
         for (size_t column = 0; column < 4; ++column) {
-          const double term = double(view[(row * 4) + column]) * world[(corner * 4) + column];
+          const double place = decal ? (world[(corner * 4) + column] - other_values[0]) / other_values[0] : world[(corner * 4) + column];
+          const double term = double(view[(row * 4) + column]) * place;
           expected[row] += term;
           largest = std::max(largest, std::abs(term));
         }
+        if (decal) expected[row] = (expected[row] * other_values[0]) + other_values[0];
       }
       spread = std::max(spread, std::abs(double(world[corner * 4]) - world[0]));
       bool here = false;
@@ -1522,8 +1546,8 @@ void TestCasterShaders(const std::filesystem::path& packs) {
     if (off != 0 || not_kept != 0 || spread < 0.1) std::printf("  %s: %zu corners off the main view, %zu not kept, spread %.3f\n", name.c_str(), off, not_kept, spread);
     CHECK(off == 0 && not_kept == 0 && spread > 0.1);
   }
-  std::printf("  %zu shaders checked (%zu with a texture coordinate), %zu feed a hull shader\n", shaders, with_uv, without_position);
-  CHECK(shaders == 46 && without_position == 2);
+  std::printf("  %zu shaders checked (%zu with a texture coordinate, %zu of decals), %zu feed a hull shader\n", shaders, with_uv, decals, without_position);
+  CHECK(shaders == 46 && decals == 5 && without_position == 2);
 }
 
 // ---- T8
@@ -1758,16 +1782,18 @@ int main(int argc, char** argv) {
     const size_t wrong_slice = TestMask(odd, 3, atlas, [](std::vector<MadeLamp>* lamps) { for (auto& place : (*lamps)[2].mask_places) place = (place + 4) % 12; }, false);
     const auto mask_wrong = [&] { return TestMask(odd, 3, atlas, {}, false); };
     const size_t no_face = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];", mask_wrong);
-    const size_t world_metres = WithShader(repository, "position.xyz - camera_position.xyz, 1.f)", "position.xyz, 1.f)", mask_wrong);
+    const size_t world_metres = WithShader(repository, "game_place - camera_position.xyz, 1.f)", "game_place, 1.f)", mask_wrong);
     const std::string away = "if (planar && dot(normal, to_lamp) <= start_offset + (TURNED_AWAY_MARGIN * lamp_distance)) continue;";
     const size_t no_away = WithShader(repository, away, "", mask_wrong);
     const size_t undrawn = WithShader(repository, "if ((face_word & FACE_TRACED) == 0u) continue;", "", mask_wrong);
+    const size_t middle = WithShader(repository, "(0.5f * (across + down) * depth)", "0.f", mask_wrong);
     const double away_light = WithShader(repository, away, "", [&] { return TestLighting(odd, game, "", atlas, false); });
-    const double metres_light = WithShader(repository, "position.xyz - camera_position.xyz, 1.f)", "position.xyz, 1.f)", [&] { return TestLighting(odd, game, "", atlas, false); });
+    const double metres_light = WithShader(repository, "game_place - camera_position.xyz, 1.f)", "game_place, 1.f)", [&] { return TestLighting(odd, game, "", atlas, false); });
     const double face_light = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];",
                                          [&] { return TestLighting(odd, game, "", atlas, false); });
     quiet = false;
     caught("a wrong channel", wrong_channel > 0);
+    caught("the lamp's cuts at the pixel's middle", middle > 0);
     caught("the slice after", wrong_slice > 0);
     caught("no face rule", no_face > 0 && face_light > 1e-4);
     caught("the projector in world metres", world_metres > 0 && metres_light > 1e-4);

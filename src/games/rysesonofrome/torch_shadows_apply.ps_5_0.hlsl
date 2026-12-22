@@ -36,6 +36,11 @@ cbuffer PerBatch : register(b0) {
   float4 frustum_top_left;
   float4 frustum_bottom_left;
   float4 camera_position;
+  float4 projection_parameters;
+  float4 toward_sun;
+  float4 ssdo_parameters;
+  float4 frustum_top_right;
+  float4 screen_size;  // width, height, 1 / width, 1 / height
 };
 
 cbuffer Records : register(b1) {
@@ -85,6 +90,12 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
     const float3 to_side = sides[side].xyz - position.xyz;
     if (sides[side].w <= 0.f || abs(dot(to_side, normal)) > PLANAR_SHARE * length(to_side)) planar = false;
   }
+  // The game's lighting takes a pixel's place at its top-left corner (0x897232B5: x / width, no half), the rays at its middle:
+  // the lamp's own cuts below are made where the game makes them, or a cone's and a face's last pixels differ.
+  const float3 across = (frustum_top_right.xyz - frustum_top_left.xyz) * screen_size.z;
+  const float3 down = (frustum_bottom_left.xyz - frustum_top_left.xyz) * screen_size.w;
+  const float depth = position.w / length(frustum_top_left.xyz + (at.x * across) + (at.y * down));
+  const float3 game_place = position.xyz - (0.5f * (across + down) * depth);
   // How far off the surface its rays start (rt_scene.hlsli SurfaceOffset).
   const float start_offset = 0.0029994224f + (position.w * 0.001f);
 
@@ -110,22 +121,23 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
       // The game's own cuts (0x897232B5): the clip volume, then the projector's cone or the point light's face.
       const float4 clip_x = lamps[index].clip_rows[0];
       if (clip_x.x != 0.f) {
-        const float3 clipped = float3(dot(clip_x, float4(position.xyz, 1.f)), dot(lamps[index].clip_rows[1], float4(position.xyz, 1.f)),
-                                      dot(lamps[index].clip_rows[2], float4(position.xyz, 1.f)));
+        const float3 clipped = float3(dot(clip_x, float4(game_place, 1.f)), dot(lamps[index].clip_rows[1], float4(game_place, 1.f)),
+                                      dot(lamps[index].clip_rows[2], float4(game_place, 1.f)));
         if (any(abs((clipped * 2.f) - 1.f) > 1.f)) continue;
       }
       uint face = 0u;
       if (lamps[index].type == PROJECTOR) {
-        const float4 from_camera = float4(position.xyz - camera_position.xyz, 1.f);
+        const float4 from_camera = float4(game_place - camera_position.xyz, 1.f);
         const float projected_w = dot(lamps[index].projector_rows[2], from_camera);
         const float2 projected = float2(dot(lamps[index].projector_rows[0], from_camera), dot(lamps[index].projector_rows[1], from_camera)) / projected_w;
         if (!(projected_w >= 0.f) || any(abs((projected * 2.f) - 1.f) > 1.f)) continue;
       } else {
-        const float3 size = abs(to_lamp);
+        const float3 game_way = place_reach.xyz - game_place;
+        const float3 size = abs(game_way);
         if (size.y < size.x) {
-          face = (size.z < size.x) ? ((to_lamp.x < 0.f) ? 0u : 1u) : ((to_lamp.z < 0.f) ? 4u : 5u);
+          face = (size.z < size.x) ? ((game_way.x < 0.f) ? 0u : 1u) : ((game_way.z < 0.f) ? 4u : 5u);
         } else {
-          face = (size.z < size.y) ? ((to_lamp.y < 0.f) ? 2u : 3u) : ((to_lamp.z < 0.f) ? 4u : 5u);
+          face = (size.z < size.y) ? ((game_way.y < 0.f) ? 2u : 3u) : ((game_way.z < 0.f) ? 4u : 5u);
         }
       }
       const uint face_word = lamps[index].faces[face];
