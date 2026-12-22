@@ -6,11 +6,11 @@
 # lock (-Lock: another lock file; '' = the default gpu_job.lock); Tales' sdr_ramp runs its WARP arm and, with --gpu,
 # its GPU arm (R-368) under that ticket. Rome's tests that judge no shader (addon_*, constant_readback*, performance,
 # temporal_capture_smoke) still make a WARP device themselves. -CompileOnly / -RunOnly: the two halves apart (the first
-# inside the build lock, which must not wait for the GPU's). -Warp (or RENODX_TW_TEST_WARP=1): on WARP
+# inside the build lock, which must not wait for the GPU's). -Extra: more arguments for the tests (A,B). -Warp (or RENODX_TW_TEST_WARP=1): on WARP
 # (CPU), no lock, sdr_ramp's WARP arm only. -NoLock: the caller already holds the GPU lock (gpu_lock.py has no
 # re-entry: it would wait on itself).
 param([string]$OutDir = '', [string]$Tests = '', [string]$Game = 'expeditionsrome', [string]$Lock = '', [switch]$Warp,
-      [switch]$NoLock, [switch]$CompileOnly, [switch]$RunOnly)
+      [switch]$NoLock, [switch]$CompileOnly, [switch]$RunOnly, [string]$Extra = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $source = Join-Path $repairRoot "src\games\$Game"
@@ -46,7 +46,7 @@ foreach ($name in $names) {
   }
   if ($CompileOnly) { "Compiled $name"; continue }
   $record = $null
-  $arguments = @($source)
+  $arguments = @($source) + @($Extra -split ',' | Where-Object { $_ })
   if ($Warp) {
     $env:RENODX_TW_TEST_WARP = '1'
   } elseif ($NoLock) {
