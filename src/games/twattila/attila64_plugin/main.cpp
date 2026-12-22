@@ -3265,7 +3265,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       effect_calls::add_without_lock.store(true, std::memory_order_relaxed);
       loader->log("renodx_attila64: effect calls: particle add: on (no lock)");
       if (std::ranges::all_of(particle_number_sites, &AppliedSite::applied)) {
-        bool unchanged = true;
+        // The row's own site too: the walk's hook moves the game's word on.
+        bool unchanged = (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_PARALLEL_EFFECTS)) == 0;
         for (size_t index = 0; index < particle_number_sites.size(); ++index) {
           unchanged = unchanged && SiteUnchanged(effect_random::PATCHES[index].site, particle_number_sites[index]);
         }

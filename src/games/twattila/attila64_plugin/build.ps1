@@ -325,7 +325,8 @@ $calls_skipped = $false
 foreach ($variant in @('', 'on', 'keys-on', 'keys-0', 'add-0', 'limit-0', 'limit-0-times', 'limit-2', 'limit-most',
                        'limit-1', 'limit-past', 'limit-minus', 'add-minus', 'row-off', 'add-foreign', 'add-window',
                        'add-code', 'add-reader', 'add-word', 'type-foreign', 'type-code', 'add-late', 'type-late', 'sites-late',
-                       'numbers-0', 'numbers-minus', 'numbers-foreign', 'numbers-code', 'numbers-late', 'numbers-site-late')) {
+                       'numbers-0', 'numbers-minus', 'numbers-foreign', 'numbers-code', 'numbers-late', 'numbers-site-late',
+                       'numbers-late-last', 'numbers-site-late-first', 'numbers-walk-late')) {
   if ($variant -and -not $Elf) { continue }
   $call_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $call_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }

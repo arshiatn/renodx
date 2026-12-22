@@ -29,12 +29,18 @@
 // block handed out once: block splitting (P. L'Ecuyer, D. Munger, B. Oreshkin, R. Simard, "Random numbers for parallel
 // computers: Requirements and methods, with emphasis on GPUs", Mathematics and Computers in Simulation 135, 2017). All
 // threads together so draw what one thread would, no number twice before the generator's own period of 2^32 ends, and two
-// blocks have no more in common than chance gives [measured, up to 4,096 blocks apart; only from 2^18 on they do].
+// blocks are on the whole no more alike than chance makes them [measured, up to 4,096 blocks apart; from 2^18 on they are].
 //
 // The game's draws that new particles take while the update runs on several threads are two: three numbers at once
 // (DrawThree), and the piece of an effect's shape with a place on it, which the compiler wrote into its one function
-// (PieceNumbers). The word itself stays the game's for what else draws from it, on the main thread: new effects' and
-// emitters' start values and the wind. None of it reaches the battle itself, a replay or the sound.
+// (PieceNumbers). The word itself stays the game's for what else draws from it: the wind, and new effects' and emitters'
+// start values, on the main thread or on the one whose particle starts the effect. The battle itself and a replay read
+// none of it.
+//
+// An emitter has numbers of its own as well (its particles' life, direction and speed): the same generator, from where the
+// word stands when it is made. In the game the particles' draws carry the word on from frame to frame; here only the few
+// other draws would, and emitters made one after the other would run through the same numbers a few places apart. So each
+// walk over the effects (hooks.hpp EffectWalkEntry) puts the word in front of WALK_BLOCKS blocks that are the walk's own.
 namespace twattila::attila64_plugin::effect_random {
 
 inline constexpr uintptr_t GAME_WORD = 0x5261150;
@@ -42,6 +48,7 @@ inline constexpr uintptr_t GAME_WORD = 0x5261150;
 inline constexpr uint32_t MULTIPLIER = 0x343fd;
 inline constexpr uint32_t INCREMENT = 0x269ec3;
 inline constexpr float NUMBER_RANGE = 65535.f;
+inline constexpr uint32_t GAME_START = 0x11333;  // the word when a scene's effects are made
 
 // Several steps of the generator in one: word x multiplier + increment.
 struct Stride {
@@ -60,25 +67,55 @@ struct Stride {
   }
   return stride;
 }
+// How many steps lead from one word to another: 2^n of them change bit n and none below it.
+[[nodiscard]] constexpr uint32_t StepsBetween(uint32_t from, uint32_t to) {
+  uint32_t steps = 0;
+  Stride power = {.multiplier = MULTIPLIER, .increment = INCREMENT};
+  for (uint32_t bit = 1; bit != 0; bit <<= 1) {
+    if (((from ^ to) & bit) != 0) {
+      from = power.From(from);
+      steps |= bit;
+    }
+    power = {.multiplier = power.multiplier * power.multiplier, .increment = power.From(power.increment)};
+  }
+  return steps;
+}
 
 inline constexpr uint32_t BLOCK_NUMBERS = 4096;
+// Threads meet where the blocks are handed out: a small block would bring the wait for that cache line back.
+static_assert(BLOCK_NUMBERS >= 4096);
 // A shape's piece takes one number, again while it falls into the last incomplete run of the pieces, then two for the
 // place on it: this many are set aside, so that a thread's next draw starts behind them. More in a row than that (below
 // one in 10,000 for the worst number of pieces, else never) are drawn again by the next one.
 inline constexpr uint32_t PIECE_NUMBERS = 16;
 static_assert(BLOCK_NUMBERS % PIECE_NUMBERS == 0);
+// The blocks of a walk: with up to BLOCK_NUMBERS draws from the game's word behind it, two walks' emitters start more than
+// BLOCK_NUMBERS steps apart.
+inline constexpr uint32_t WALK_BLOCKS = 2;
 // The first block: far from both sides of where the game's word starts a battle (2^32 / the golden ratio).
-inline constexpr uint32_t FIRST_BLOCK = StrideOf(0x9e3779b9).From(0x11333);
+inline constexpr uint32_t FIRST_BLOCK = StrideOf(0x9e3779b9).From(GAME_START);
+static_assert(StepsBetween(GAME_START, FIRST_BLOCK) >= 1u << 30 && StepsBetween(FIRST_BLOCK, GAME_START) >= 1u << 30);
 
 // The word in front of the next block nobody has.
 alignas(64) static std::atomic<uint32_t> next_block = FIRST_BLOCK;
+// The word in front of the next `BLOCKS` blocks, from then on the caller's alone.
+template <uint32_t BLOCKS>
+[[nodiscard]] static uint32_t NextBlocks() noexcept {
+  static constexpr Stride OVER = StrideOf(BLOCKS * BLOCK_NUMBERS);
+  // Relaxed: the word only hands out blocks, nothing is published with it.
+  uint32_t first = next_block.load(std::memory_order_relaxed);
+  while (!next_block.compare_exchange_weak(first, OVER.From(first), std::memory_order_relaxed)) {
+  }
+  return first;
+}
 // A thread's word, and how many numbers of its block are left behind it.
 struct ThreadNumbers {
   uint32_t word = 0;
   uint32_t left = 0;
 };
 static thread_local ThreadNumbers thread_numbers;
-// Set at the game's start with the particle add; until then, and without it, both draws take the game's word.
+// Set at the game's start with the particle add; until then, and without it, both draws take the game's word and no walk
+// moves it.
 static std::atomic<bool> own_numbers = false;
 
 // The word in front of `COUNT` numbers for the calling thread.
@@ -93,12 +130,7 @@ template <uint32_t COUNT>
   }
   ThreadNumbers& own = thread_numbers;
   if (own.left < COUNT) {
-    static constexpr Stride OVER_BLOCK = StrideOf(BLOCK_NUMBERS);
-    // Relaxed: the word only hands out blocks, nothing is published with it.
-    uint32_t block = next_block.load(std::memory_order_relaxed);
-    while (!next_block.compare_exchange_weak(block, OVER_BLOCK.From(block), std::memory_order_relaxed)) {
-    }
-    own = {.word = block, .left = BLOCK_NUMBERS};
+    own = {.word = NextBlocks<1>(), .left = BLOCK_NUMBERS};
   }
   const uint32_t word = own.word;
   own.word = OVER.From(word);

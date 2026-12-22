@@ -15,8 +15,10 @@
 //   changes while a walk runs; a walk on another thread; the test key's second line.
 // - The same particles: one effect after the other, all types on all cores with the loader's lock (the row as it was),
 //   and by type with ours: the same rows and the same effects behind every walk, whatever the order.
-// - The plugin DLL's own init and start on the mapped game, by variant; the particles' random numbers (effect_random.hpp,
-//   whose own test is effect_random_test) there too: which word the game's two draws take.
+// - The particles' random numbers (effect_random.hpp, whose own test is effect_random_test), where they need the walk: the
+//   emitters that the game's own constructor makes behind one walk and behind the next start far apart.
+// - The plugin DLL's own init and start on the mapped game, by variant; the random numbers there too: which word the game's
+//   draw of three takes, on two threads.
 // effect_calls_test.exe [<the game's Linux executable> [rounds | dll <the plugin DLL> <variant>]]; exit code = failures.
 
 #include <windows.h>
@@ -604,6 +606,67 @@ bool Walk(const World& world) {
   run_started = 0;
   return uploads == 1 && wrong_arguments == 0;
 }
+
+// ---- The random numbers.
+
+uint32_t& GameWord() { return *reinterpret_cast<uint32_t*>(effect_random::GAME_WORD); }
+// Where a new emitter's own numbers start, by the game's constructor of every emitter.
+uint32_t NewEmitterStart() {
+  alignas(16) std::array<uint8_t, 0x200> emitter = {};
+  alignas(16) std::array<uint8_t, 0x80> controller = {};
+  alignas(16) std::array<uint8_t, 0x20> group = {};
+  At<void*>(controller.data(), 0x60) = group.data();
+  reinterpret_cast<void(ATTILA64_GAME_CALL*)(uint8_t*, uint8_t*, void*) noexcept>(uintptr_t{0x3498810})(emitter.data(), controller.data(),
+                                                                                                       nullptr);
+  return At<uint32_t>(emitter.data(), 0xd8);
+}
+// Up to 300 new emitters behind each of many walks. `own`: each walk on blocks of its own; else one start after the other.
+void TestEmitterStarts(bool own) {
+  const World world({}, 3);
+  std::mt19937 random(9);
+  const uint32_t before = GameWord();
+  std::vector<std::pair<uint32_t, uint32_t>> starts;  // the steps from `before`, the walk
+  bool walked = true;
+  for (uint32_t walk = 0; walk < 300; ++walk) {
+    walked = walked && Walk(world);
+    for (uint32_t emitters = ((walk % 3 == 0) ? 1 : random() % 300); emitters != 0; --emitters) {
+      starts.emplace_back(effect_random::StepsBetween(before, NewEmitterStart()), walk);
+    }
+  }
+  Expect(walked, "emitters: the walks run");
+  if (own) {
+    std::ranges::sort(starts);
+    uint32_t nearest = starts.front().first - starts.back().first;  // all the way round
+    for (size_t index = 1; index < starts.size(); ++index) {
+      if (starts[index].second != starts[index - 1].second) {
+        nearest = std::min(nearest, starts[index].first - starts[index - 1].first);
+      }
+    }
+    std::printf("  %zu new emitters: two walks' start at least %u steps apart\n", starts.size(), nearest);
+    Expect(nearest >= effect_random::BLOCK_NUMBERS + 1, "emitters: two with a walk between them start at least 4,097 steps apart");
+  } else {
+    bool in_a_row = true;
+    for (size_t index = 0; index < starts.size(); ++index) {
+      in_a_row = in_a_row && starts[index].first == index;
+    }
+    Expect(in_a_row, "emitters: with the numbers off no walk moves the game's word");
+  }
+}
+
+// Whether `next` holds the three numbers behind `first`'s.
+bool Follows(const std::array<float, 3>& first, const std::array<float, 3>& next) {
+  for (uint32_t low = 0; low < 65536; ++low) {
+    uint32_t word = (static_cast<uint32_t>((first[0] * effect_random::NUMBER_RANGE) + 0.5f) << 16) | low;
+    bool same = true;
+    for (const float number : {first[1], first[2], next[0], next[1], next[2]}) {
+      word = effect_random::StrideOf(1).From(word);
+      same = same && static_cast<float>(word >> 16) / effect_random::NUMBER_RANGE == number;
+    }
+    if (same) return true;
+  }
+  return false;
+}
+
 // Whether most of eight effects, evenly over the type's list, are alone.
 bool MostlyAlone(uint8_t* type) {
   const uint32_t effects = At<uint32_t>(type, EFFECT_TYPE_COUNT);
@@ -922,7 +985,7 @@ struct Variant {
 };
 constexpr uint32_t ADD_SITE = effect_calls::ADD_CALL.site.address;
 constexpr uint32_t TYPE_SITE = effect_calls::TYPE_CALL.site.address;
-constexpr std::array<Variant, 29> VARIANTS = {{
+constexpr std::array<Variant, 32> VARIANTS = {{
     {.name = L"on"},
     {.name = L"keys-on", .add_key = 1, .limit_key = 128},
     {.name = L"keys-0", .add_key = 0, .limit_key = 0, .add_in = false, .type_in = false, .add_on = false, .limit = 0, .line = "effect calls: effect type: off (EffectKindLimit 0)"},
@@ -952,6 +1015,9 @@ constexpr std::array<Variant, 29> VARIANTS = {{
     {.name = L"numbers-code", .flip_before_init = 0x349b8a0, .numbers_in = false, .line = "effect calls: particle numbers: game code differs (0x349b890+0x84)"},
     {.name = L"numbers-late", .flip_before_start = 0x32fe740, .numbers_on = false, .line = "effect calls: particle numbers: game code differs (0x32fe735+0x62)"},
     {.name = L"numbers-site-late", .flip_before_start = 0x349bae2, .numbers_on = false, .line = "effect calls: particle numbers: off (site changed after we patched it)"},
+    {.name = L"numbers-late-last", .flip_before_start = 0x349baea, .numbers_on = false, .line = "effect calls: particle numbers: game code differs (0x349bae6+0xc)"},
+    {.name = L"numbers-site-late-first", .flip_before_start = 0x32fe731, .numbers_on = false, .line = "effect calls: particle numbers: off (site changed after we patched it)"},
+    {.name = L"numbers-walk-late", .flip_before_start = GAME_WALK + 1, .numbers_on = false, .line = "effect calls: particle numbers: off (site changed after we patched it)"},
 }};
 
 int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view name) {
@@ -992,16 +1058,18 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
              == 0;
     });
   };
-  const auto draws_on_game_word = [] {
-    constexpr uint32_t WORD = 0x11333;
-    auto& word = At<uint32_t>(reinterpret_cast<uint8_t*>(effect_random::GAME_WORD), 0);
-    word = WORD;
+  const auto draw_three = [] {
     std::array<float, 3> numbers = {-1.f, -1.f, -1.f};
     reinterpret_cast<float*(ATTILA64_GAME_CALL*)(float*) noexcept>(uintptr_t{0x32fe730})(numbers.data());
-    Expect(std::ranges::all_of(numbers, [](float number) { return number >= 0.f && number <= 1.f; })
-               && (word == WORD || word == effect_random::StrideOf(3).From(WORD)),
+    return numbers;
+  };
+  const auto draws_on_game_word = [&] {
+    GameWord() = effect_random::GAME_START;
+    const std::array<float, 3> numbers = draw_three();
+    const uint32_t steps = effect_random::StepsBetween(effect_random::GAME_START, GameWord());
+    Expect(std::ranges::all_of(numbers, [](float number) { return number >= 0.f && number <= 1.f; }) && (steps == 0 || steps == 3),
            "DLL: a draw of three numbers from 0 to 1");
-    return word != WORD;
+    return steps == 3;
   };
   WriteTweakObjects();
   flip(variant.flip_before_init);
@@ -1066,6 +1134,14 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
   Expect(LoggedCount("effect calls: particle numbers: on (each thread its own)") == (numbers_on ? 1u : 0u)
              && draws_on_game_word() != numbers_on,
          "DLL: from the start each thread draws on its own word");
+  // Another thread draws between two draws of this one.
+  const std::array<float, 3> first = draw_three();
+  std::array<float, 3> other = {};
+  std::jthread([&] { other = draw_three(); }).join();
+  const std::array<float, 3> second = draw_three();
+  Expect(Follows(first, second) == numbers_on && Follows(first, other) != numbers_on,
+         "DLL: two threads' draws are two rows of numbers, or one on the game's word");
+  TestEmitterStarts(numbers_on);
 
   // Automatic, Off and On on the shipped hooks, against the walks before the start.
   for (const uint32_t bits : {AUTOMATIC_BITS, 0u, CORE_EFFECTS}) {
@@ -1170,6 +1246,10 @@ int wmain(int argc, wchar_t** argv) {
     TestChoice();
     TestModeChange();
     TestOtherThread();
+    TestEmitterStarts(false);
+    effect_random::own_numbers = true;
+    TestEmitterStarts(true);
+    effect_random::own_numbers = false;
     TestTimes();
     TestSameParticles(rounds);
     std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);

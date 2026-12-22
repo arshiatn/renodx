@@ -11,9 +11,9 @@
 //   what was written before it goes out again.
 // - The draws through the patches: from the same word the same numbers bit by bit, on the game's word and on a thread's
 //   own; the game's word stays as it is with the latter.
-// - Many threads at once, some of them new ones: each block has one thread, no number is handed out twice and none is
-//   skipped but for the ends of the blocks; the numbers of all of them are spread as one thread's are, and two threads'
-//   have nothing to do with each other. The game's shared word has to fail this.
+// - Many threads at once, some of them new ones: each block has one thread, or is a walk's, no number is handed out twice
+//   and none is skipped but for the ends of the blocks; the numbers of all of them are spread as one thread's are, and two
+//   threads' have nothing to do with each other. The game's shared word has to fail this.
 // - One thread and many in turns, and the switch itself turned while threads draw.
 // effect_random_test.exe [<the game's Linux executable> [rounds]]; exit code = failures.
 
@@ -96,24 +96,21 @@ Numbers PlaceFrom(uint32_t word, uint32_t pieces) {
 }
 bool Same(const Numbers& one, const Numbers& other) { return std::memcmp(one.data(), other.data(), sizeof(one)) == 0; }
 
-// How many steps lead from the first block's word to `word`: 2^n steps change bit n and none below it.
-uint32_t StepsTo(uint32_t word) {
-  static const std::array<effect_random::Stride, 32> POWERS = [] {
-    std::array<effect_random::Stride, 32> powers;
-    for (uint32_t bit = 0; bit < powers.size(); ++bit) {
-      powers[bit] = StrideOf(1u << bit);
-    }
-    return powers;
-  }();
-  uint32_t at = FIRST_BLOCK;
-  uint32_t steps = 0;
-  for (uint32_t bit = 0; bit < POWERS.size(); ++bit) {
-    if ((((at ^ word) >> bit) & 1) != 0) {
-      at = POWERS[bit].From(at);
-      steps |= 1u << bit;
+// How many steps lead from the first block's word to `word`.
+uint32_t StepsTo(uint32_t word) { return effect_random::StepsBetween(FIRST_BLOCK, word); }
+void TestSteps() {
+  std::mt19937 random(3);
+  bool right = true;
+  for (uint32_t start = 0; start < 20; ++start) {
+    const uint32_t from = random();
+    uint32_t to = from;
+    for (uint32_t steps = 0; steps < 20000; ++steps) {
+      right = right && effect_random::StepsBetween(from, to) == steps && effect_random::StepsBetween(to, from) == 0u - steps
+              && StrideOf(steps).From(from) == to;
+      Next(&to);
     }
   }
-  return steps;
+  Expect(right, "steps: counted, and gone in one, as one after the other");
 }
 
 // An emitter with a shape of `pieces` pieces, in the first or the second of the two forms the game keeps them in; with
@@ -344,14 +341,20 @@ ThreadDraws DrawOnThreads(uint32_t threads, const std::function<void(uint32_t th
   return draws;
 }
 // Every draw right, every number once, each block one thread's from its first number on, and every block handed out used.
-// `first_block`: the blocks handed out before.
-void ExpectEachOnce(const ThreadDraws& draws, uint32_t first_block, const char* what) {
+// `walks`: the words the walks got, each in front of blocks of its own. `first_block`: the blocks handed out before.
+void ExpectEachOnce(const ThreadDraws& draws, std::span<const uint32_t> walks, uint32_t first_block, const char* what) {
   std::map<uint32_t, size_t> owners;
   std::map<uint32_t, uint32_t> ends;  // of a block's numbers so far
   uint64_t wrong = 0;
   uint64_t out_of_line = 0;
   uint64_t shared = 0;
   uint64_t numbers = 0;
+  for (const uint32_t walk : walks) {
+    out_of_line += ((StepsTo(walk) % BLOCK_NUMBERS == 0) ? 0 : 1);
+    for (uint32_t block = 0; block < effect_random::WALK_BLOCKS; ++block) {
+      shared += (owners.try_emplace((StepsTo(walk) / BLOCK_NUMBERS) + block, draws.size()).second ? 0 : 1);
+    }
+  }
   for (size_t thread = 0; thread < draws.size(); ++thread) {
     for (const Draw& draw : draws[thread]) {
       const uint32_t block = draw.start / BLOCK_NUMBERS;
@@ -378,9 +381,9 @@ void ExpectEachOnce(const ThreadDraws& draws, uint32_t first_block, const char* 
                   : 0);
     }
   }
-  std::printf("  %s: %llu numbers of %u blocks\n", what, numbers, blocks);
+  std::printf("  %s: %llu numbers of %u blocks, %zu walks\n", what, numbers, blocks, walks.size());
   Expect(wrong == 0, "threads: every draw is the generator's from its thread's word");
-  Expect(shared == 0, "threads: a block has one thread");
+  Expect(shared == 0, "threads: a block has one thread, or one walk");
   Expect(out_of_line == 0, "threads: a block's numbers go one after the other, none twice");
   Expect(all_used && cut == 0, "threads: every block is used, to its end");
 }
@@ -474,10 +477,20 @@ void TestThreads(std::span<const std::unique_ptr<Emitter>> emitters, uint32_t ro
     Expect(Repeats(shared) != 0, "threads: the test sees the repeats of the game's shared word");
     Expect(std::abs(SpreadError(one)) < 5. && std::abs(SpreadError(own)) < 5., "threads: spread as one thread's");
     Expect(PairError(own) < 5., "threads: two threads' numbers have nothing to do with each other");
-    ExpectEachOnce(own, blocks, "draws of three");
+    ExpectEachOnce(own, {}, blocks, "draws of three");
     const uint32_t mixed_blocks = StepsTo(effect_random::next_block.load()) / BLOCK_NUMBERS;
-    ExpectEachOnce(DrawOnThreads(THREADS, [&](uint32_t thread, std::vector<Draw>* out) { DrawMany(emitters, each, thread % 5, out); }),
-                   mixed_blocks, "both draws");
+    std::vector<uint32_t> walks;
+    const ThreadDraws mixed = DrawOnThreads(THREADS + 1, [&](uint32_t thread, std::vector<Draw>* out) {
+      if (thread < THREADS) {
+        DrawMany(emitters, each, thread % 5, out);
+        return;
+      }
+      for (uint32_t walk = 0; walk < 2000; ++walk) {
+        walks.push_back(effect_random::NextBlocks<effect_random::WALK_BLOCKS>());
+        SwitchToThread();
+      }
+    });
+    ExpectEachOnce(mixed, walks, mixed_blocks, "both draws, and walks beside them");
     Expect(GameWord() == GAME_WORD_MARK, "threads: the game's word stays as it is");
   }
 }
@@ -487,8 +500,10 @@ void TestTurns(std::span<const std::unique_ptr<Emitter>> emitters) {
   thread_numbers = {};
   const uint32_t blocks = StepsTo(effect_random::next_block.load()) / BLOCK_NUMBERS;
   ThreadDraws all(1);
+  std::vector<uint32_t> walks;
   uint64_t asked = 0;
   for (uint32_t frame = 0; frame < 200; ++frame) {
+    walks.push_back(effect_random::NextBlocks<effect_random::WALK_BLOCKS>());
     const uint32_t draws = 20 + (frame * 7 % 400);
     if (frame % 3 == 0) {
       DrawMany(emitters, draws, 2, all.data());
@@ -506,7 +521,7 @@ void TestTurns(std::span<const std::unique_ptr<Emitter>> emitters) {
     made += thread.size();
   }
   Expect(made == asked, "turns: as many draws as asked for");
-  ExpectEachOnce(all, blocks, "one thread and many in turns");
+  ExpectEachOnce(all, walks, blocks, "one thread and many in turns");
 }
 
 // The switch itself is set once, before the game's threads run; turned under them it may still only give the generator's
@@ -574,6 +589,7 @@ int wmain(int argc, wchar_t** argv) {
   }).detach();
   WriteJump(0x3499000, reinterpret_cast<void*>(&Direction));
 
+  TestSteps();
   const std::vector<std::unique_ptr<Emitter>> emitters = AllEmitters();
   TestDraws(emitters, false, 0, "the game's two draws");
   TestInstall();

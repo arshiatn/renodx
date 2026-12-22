@@ -31,6 +31,7 @@
 #include "battle_step.hpp"
 #include "early_sort.hpp"
 #include "effect_calls.hpp"
+#include "effect_random.hpp"
 #include "effect_times.hpp"
 #include "formation_sort.hpp"
 #include "game_code.hpp"
@@ -1869,6 +1870,11 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
   // epoch.
   particle_ahead::Close();
   particle_generation.fetch_add(1, std::memory_order_relaxed);
+  // Emitters made from here to the next walk start their own numbers on this walk's blocks. A plain store, as the game's
+  // draws have: another thread's draw in between may take it back, for this one walk.
+  if (effect_random::own_numbers.load(std::memory_order_relaxed)) {
+    *reinterpret_cast<uint32_t*>(effect_random::GAME_WORD) = effect_random::NextBlocks<effect_random::WALK_BLOCKS>();
+  }
   bool on_walk_thread = false;
   if (effects_offered.load(std::memory_order_acquire)) {
     const DWORD thread = GetCurrentThreadId();
