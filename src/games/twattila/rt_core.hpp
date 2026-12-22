@@ -1088,8 +1088,8 @@ struct PositionConstants {
 };
 
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
-// of its own; cold, tens of seconds), not as fallen back to ReSTIR GI. Ours: the page's line alone reads it.
-constexpr uint64_t UNIFIED_READY_MS = 60000;
+// of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
+constexpr uint64_t UNIFIED_READY_MS = 120000;
 
 struct Runtime {
   std::shared_mutex mutex;
@@ -1100,10 +1100,11 @@ struct Runtime {
   bool di_ok = false;
   // The frame whose trace request carried RT_DI_UNIFIED (its Light Bounce request asks ReSTIR PT too); UINT64_MAX: none.
   // Whether ReSTIR PT ran at the last answer read (each change logged once), and the tick until which it counts as getting
-  // ready (0: not asked; UNIFIED_READY_MS).
+  // ready (0: not asked; UNIFIED_READY_MS). Whether the log has that it does not run after all.
   uint64_t unified_ask_frame = UINT64_MAX;
   bool unified_runs = false;
   uint64_t unified_ready_tick = 0;
+  bool unified_late_logged = false;
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
   uint64_t lights_back_frame = UINT64_MAX;
   // This frame's trace's depth (Trace's view's resource; the row on, null else): at the ambient occlusion pass the
@@ -4663,13 +4664,19 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                 & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
   if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
     renodx::utils::log::i("[Total War] Unified Path Tracing (ReSTIR PT): ", (unified_runs ? "running." : "not running."));
+    runtime.unified_late_logged = !unified_runs;
   }
   if (!unified_ask) {
     runtime.unified_ready_tick = 0;
+    runtime.unified_late_logged = false;
   } else if (unified_runs) {
     runtime.unified_ready_tick = GetTickCount64();
   } else if (runtime.unified_ready_tick == 0) {
     runtime.unified_ready_tick = GetTickCount64() + UNIFIED_READY_MS;
+  } else if (!runtime.unified_late_logged && GetTickCount64() >= runtime.unified_ready_tick) {
+    renodx::utils::log::w(std::format("[Total War] Unified Path Tracing (ReSTIR PT): not running {} s after it was chosen, ReSTIR GI runs in its place.",
+                                      UNIFIED_READY_MS / 1000));
+    runtime.unified_late_logged = true;
   }
   const bool traced = dlaa_bridge::TraceScene(native, request);
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;

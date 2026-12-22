@@ -9,7 +9,8 @@
 //    without the paths' sky unless they were before it; frames without Ray Reconstruction inside it keep the game's cube.
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
 //    once; none in steady frames; with the mode and the torch light off nothing notes the camera there.
-// T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked.
+// T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked; and the log's one line once its
+//    time to get ready is over.
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
 // T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
@@ -53,11 +54,15 @@ using Draw = action::CommandContext<action::DrawArguments>;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 #define EXPECT(x) do { if (!(x)) { if (tw_unified_mutant == 0) std::printf("  line %d: %s\n", __LINE__, #x); return false; } } while (false)
 
+static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
+
 extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
 extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
-__declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
+  late_lines += (std::string_view(text).find("ReSTIR GI runs in its place") != std::string_view::npos ? 1 : 0);
+}
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
 __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
@@ -198,6 +203,7 @@ static void Restart(Scene* scene) {
     runtime.plain_resolves = UINT64_MAX;
     runtime.unified_ask_frame = UINT64_MAX;
     runtime.unified_ready_tick = 0;
+    runtime.unified_late_logged = false;
     runtime.unified_runs = false;
     runtime.frame += 1000;
   }
@@ -418,7 +424,17 @@ static bool State(Scene* scene) {
   BounceFrame(scene, {.reconstructing = false});
   EXPECT(core::UnifiedStateNow() == NOT_ASKED);
   BounceFrame(scene, {});
-  return core::UnifiedStateNow() == GETTING_READY;
+  EXPECT(core::UnifiedStateNow() == GETTING_READY);
+  // Its time over without an answer: one line in the log.
+  late_lines.store(0);
+  BounceFrame(scene, {});
+  EXPECT(late_lines.load() == 0);
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.unified_ready_tick = GetTickCount64() - 1;
+  }
+  for (int frame = 0; frame < 5; ++frame) BounceFrame(scene, {});
+  return core::UnifiedStateNow() == FALLS_BACK && late_lines.load() == 1;
 }
 
 // The page's settings over sliders of its own (Page::Apply, as an add-on with every place).
