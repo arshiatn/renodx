@@ -188,17 +188,17 @@ static bool MotionPlants(const Judged& judged, const Given& recorded, const Scen
     for (size_t at = 0; at < truth.instance.size(); ++at) {
       if (truth.instance[at] != 0 && truth.word[at] == 2.f) ++pixels[truth.instance[at]];
     }
-    Pairs small = pairs;
+    Pairs split = pairs;
     size_t together = 0;
     for (const auto& [instance, count] : pixels) {
       if (count >= 500) continue;
-      small.shaders[instance - 1] = 0xF0000000u + instance;
+      split.shaders[instance - 1] = 0xF0000000u + instance;
       together += count;
     }
     std::printf("small shaders: %zu pixels together\n", together);
     right = right && together >= 2000;
-    show("finished, nonsense on many small shaders", truth, change(finished, [&](size_t at) { return truth.instance[at] != 0 && small.shaders[truth.instance[at] - 1] >= 0xF0000000u; }, nonsense),
-         posts, "G3 the small ones", small);
+    show("finished, nonsense on many small shaders", truth, change(finished, [&](size_t at) { return truth.instance[at] != 0 && split.shaders[truth.instance[at] - 1] >= 0xF0000000u; }, nonsense),
+         posts, "G3 the small ones", split);
   }
   // The truth itself moved by `more` for one kind.
   const auto moved = [&](size_t kind, float more) {

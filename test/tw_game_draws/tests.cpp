@@ -10,6 +10,7 @@
 // is found in the first by its places alone, and the second frame's triangles are drawn with both: per pixel, where the game
 // itself had that point of the surface a frame earlier. No motion shader of the add-on takes part in the truth.
 //   game_draws.exe --self-test <source folder> <twattila folder> <work folder>
+//   game_draws.exe --crowds                     the self test's part that needs no card (plants.hpp)
 //   game_draws.exe --judge <frame N> <frame N + 1> <source folder> <twattila folder> [--motion <file>] [--allow <hash,...>]
 //                  [--truth <file>] [--speed <m/s>]
 // Exit 0: every bar holds; 1: a bar fails, or the frames can't be judged; 2: the arguments, the files' form, the device or the memory.
@@ -1584,6 +1585,7 @@ int main(int argc, char** argv) try {
     const auto found = std::ranges::find(arguments, name);
     return (found == arguments.end() || found + 1 == arguments.end()) ? std::string() : *(found + 1);
   };
+  if (arguments.size() == 1 && arguments[0] == "--crowds") return judge::Crowds() ? 0 : 1;
   const bool self_test = arguments.size() >= 4 && arguments[0] == "--self-test";
   if (!self_test && (arguments.size() < 5 || arguments[0] != "--judge")) {
     std::printf("game_draws.exe --self-test <source> <twattila> <work> | --judge <frame N> <frame N + 1> <source> <twattila> [...]\n");
