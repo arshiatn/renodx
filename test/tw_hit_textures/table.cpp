@@ -15,7 +15,7 @@
 //           kind; every mip a row names has the bytes of the texture's version, no descriptor is written while a list may read
 //           it; nothing destroyed early, no place given twice or not at its alignment, no wrong barrier or copy; at the end every
 //           texture that is drawn has its newest bytes; memory short: at most one chunk of each kind an event goes unused.
-//   probes  no memory for a probe of kind 0 or 1 in any of 6 lists: none that is answered is awaited, the probing ends.
+//   probes  no memory for a probe of kind 0 or 1 in any of the 6 lists that send them: none that is answered is awaited, the probing ends.
 //   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none of them let go of without a
 //           texture ever in it, none made or let go of in the last 40.
 //   jitter  the same, and the game's use goes up and down by 512 KiB every five lists: no chunk made in the last 200.
@@ -890,7 +890,8 @@ std::string Judge(uint32_t number, uint32_t process, bool trace) {
   return "";
 }
 
-// No memory for the probes' textures of kind 0 and 1, in every order over so many lists.
+// No memory for the probes' textures of kind 0 and 1, in every order over so many of the lists that have them: every second one,
+// since a list is written before the answer to the last one is read, from the one that finds their first chunk.
 constexpr uint32_t PROBE_LISTS = 6;
 constexpr uint32_t PROBE_ROWS = 3u << (2 * PROBE_LISTS);
 std::string Probes(uint32_t number, uint32_t process, bool trace) {
@@ -899,8 +900,9 @@ std::string Probes(uint32_t number, uint32_t process, bool trace) {
   world.behind = 1 + (number % 3);
   world.probing = true;
   world.trace = trace;
-  for (uint32_t list = 0; list < PROBE_LISTS + 16; ++list) {
-    world.card.no_place = (list < PROBE_LISTS ? ((number / 3) >> (2 * list)) & 3u : 0u);
+  constexpr uint32_t FIRST_WITH_ROOM = 4;
+  for (uint32_t list = 0; list < FIRST_WITH_ROOM + (2 * PROBE_LISTS) + 16; ++list) {
+    world.card.no_place = (list >= FIRST_WITH_ROOM && list < FIRST_WITH_ROOM + (2 * PROBE_LISTS)) ? ((number / 3) >> ((list - FIRST_WITH_ROOM) / 2 * 2)) & 3u : 0u;
     world.Step();
   }
   if (world.probing) world.Broke("the probing did not end");
