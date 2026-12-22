@@ -62,6 +62,8 @@ $Controls = @(
   @{ Name = 'numbers_one_material'; Part = 'numbers'; From = '.material = fold(material)};'; To = '.material = 0};' },
   @{ Name = 'numbers_front_unread'; Part = 'numbers'; From = 'rasterizer_desc.FrontCounterClockwise == FALSE || '; To = 'true || ' },
   @{ Name = 'passes_no_swap'; Part = 'numbers'; From = '    drawn.swap(resolved);'; To = '' },
+  @{ Name = 'passes_no_keys'; Part = 'numbers'; From = 'soldiers.keys.assign(keys.begin(), keys.end());'; To = '' },
+  @{ Name = 'passes_keys_kept'; Part = 'numbers'; From = "  soldiers.keys.clear();`n  soldiers.moves.clear();`n"; To = '' },
   @{ Name = 'passes_mesh_written'; Part = 'numbers'; From = '  Target(native.Get(), frame);'; To = '' },
   @{ Name = 'passes_waiting_left'; Part = 'numbers'; From = '  internal::LookUpSoldiers(native.Get());'; To = '' },
   @{ Name = 'passes_slots_left'; Part = 'numbers'; From = "soldier_motion::RestoreComputeState(native, game);`n    if (FAILED"; To = 'if (FAILED' },

@@ -3241,6 +3241,8 @@ static void TestSoldierNumbers() {
     int resized_before = -1;    // the frame whose first moving draw finds the targets of another size
     int off_after = -1;         // the frame after which the add-on's anti-aliasing is off for a present (anti_aliasing.hpp)
     bool no_pair = false;       // the soldiers' second pair of targets can not be made
+    bool keys = false;          // the plugin's table of who each soldier is, handed in before the frame's first draw
+    bool last_at_rest = false;  // in the last frame everybody stands, and it has no table
     bool mesh_written = false;  // the game writes the soldiers' mesh between their draws and the frame's reader
     uint32_t vendor = 0;  // another card's than this one
     bool wait_checked = false;  // presents after the first frames until NVIDIA's shaders are checked
@@ -3459,7 +3461,7 @@ static void TestSoldierNumbers() {
       };
       std::vector<Drawn> drawn_soldiers;  // those with numbers, as soldiers.draws
       size_t thing = 0;
-      const auto place_of = [&](size_t of) { return std::array<double, 2>{-9.0 + (static_cast<double>(of % 18) * 1.0) + (0.02 * frame), -3.5 + (1.6 * static_cast<double>(of / 18))}; };
+      const auto place_of = [&](size_t of) { return std::array<double, 2>{-9.0 + (static_cast<double>(of % 18) * 1.0) + (0.02 * (arm.last_at_rest ? (std::min)(frame, FRAMES - 2) : frame)), -3.5 + (1.6 * static_cast<double>(of / 18))}; };
       const auto draw_other = [&](size_t kind) {
         const Host& host = hosts[kind];
         const auto [x, y] = place_of(thing++);
@@ -3595,6 +3597,27 @@ static void TestSoldierNumbers() {
         context->DrawIndexedInstanced(6, instances, first_index, base_vertex, first_instance);
         if (by_the_games) context->GSSetShader(nullptr, nullptr, 0);
       };
+      if (arm.keys && !(arm.last_at_rest && last_frame)) {
+        namespace plugin = twattila::attila64_plugin;
+        constexpr uint32_t WHO = 512;  // more than the frame's things
+        constexpr uint32_t SLOTS = 65536;
+        const auto table_frame = static_cast<uint32_t>(frame + 1);
+        std::vector<plugin::SoldierKeySlot> keys(SLOTS);
+        for (uint32_t who = 0; who < WHO; ++who) {
+          const auto [x, y] = place_of(who);
+          const auto bits = std::bit_cast<std::array<uint32_t, 12>>(At(x, y, 0.0));
+          std::array<uint32_t, 12> words = {};
+          std::ranges::transform(bits, words.begin(), [](uint32_t word) { return plugin::SoldierKeyWord(word); });
+          const plugin::SoldierKey row_key = plugin::SoldierKeyOf(words.data());
+          uint32_t place = row_key.low & (SLOTS - 1);
+          for (uint32_t probe = 1; keys[place].frame != 0; ++probe) {
+            Require(probe != plugin::SOLDIER_KEY_PROBES, "room in the table");
+            place = (place + probe) & (SLOTS - 1);
+          }
+          keys[place] = {.key_low = row_key.low, .key_high_frame = plugin::SoldierKeyHighFrame(row_key, table_frame), .who = who + 1, .frame = table_frame};
+        }
+        om::SetSoldierKeys(table_frame, keys, std::vector<std::array<float, 4>>(WHO, {-0.02f, 0.f, 0.f, (frame == 0 ? 0.f : 1.f)}));
+      }
       write_page(0, 1.f + static_cast<float>(frame));
       if (frame == 0) write_page(1, 100.f);  // rests from here on
       draw_other(RIGID);
@@ -3894,13 +3917,17 @@ static void TestSoldierNumbers() {
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
                            Run{.name = "targets of another size in the 4th frame", .soldiers = passes_by_vertex, .resized_before = 3},
                            Run{.name = "anti-aliasing off after the 3rd frame, then on", .soldiers = passes_by_vertex, .off_after = 2},
+                           Run{.name = "by the plugin's numbers, at 0.1 s a frame", .soldiers = passes_by_primitive, .keys = true},
+                           Run{.name = "by the plugin's numbers, none for the last frame, all at rest in it", .soldiers = passes_by_primitive, .keys = true, .last_at_rest = true},
                            Run{.name = "their mesh written before the reader", .soldiers = passes_by_primitive, .mesh_written = true},
                            Run{.name = "no room for the second pair of targets", .soldiers = passes_by_vertex, .no_pair = true},
                            Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
-      arm.step = STEP;
+      // Beside each other at 0.1 s a frame nobody can be told apart by place (above): the plugin's numbers alone do it.
+      arm.step = (arm.keys && !arm.last_at_rest ? 0.1f : STEP);
+      const double true_x = (arm.last_at_rest ? 0.05 * WIDTH / (2.0 * -EYE_Z) : TRUE_X);
       const Seen seen = run(arm);
       const Seen& today = (arm.device_goes_after < 0 && arm.off_after < 0 ? today_kept : today_gone);
-      const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .step = STEP});
+      const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .last_at_rest = arm.last_at_rest, .step = STEP});
       size_t pixels = 0;
       size_t not_known = 0;
       size_t apart = 0;
@@ -3924,7 +3951,7 @@ static void TestSoldierNumbers() {
           not_known += (word <= 0.f ? 1u : 0u);
           const auto motion = at_pixel(seen.pictures[4], 8, at);
           const auto as_today = at_pixel(today.pictures[4], 8, at);
-          const double off_truth = std::hypot(motion[0] - TRUE_X, motion[1]);
+          const double off_truth = std::hypot(motion[0] - true_x, motion[1]);
           untrue += (off_truth > 1e-3 ? 1u : 0u);
           most_untrue = std::max(most_untrue, off_truth);
           if (at_pixel(today.pictures[5], 4, at)[0] <= 0.f) {
@@ -3938,6 +3965,14 @@ static void TestSoldierNumbers() {
           ++others;
           others_apart += (std::memcmp(&seen.pictures[5][at * 4], &today.pictures[5][at * 4], 4) != 0 || std::memcmp(&seen.pictures[4][at * 8], &today.pictures[4][at * 8], 8) != 0 ? 1u : 0u);
         }
+      }
+      if (arm.keys) {
+        const Seen drawn = run({.name = "the game's own draws", .motion = false, .last_at_rest = arm.last_at_rest, .step = STEP});
+        Check(seen.digests == drawn.digests && pixels != 0 && not_known == 0 && untrue * 1000 <= pixels && marks == 0 && seen.resolves == 1 && seen.wrong_bindings == 0 && seen.left == 0 && seen.objects_left == 0,
+              "T-PASSES " + arm.name, std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from the scene's (worst {:.2e}), {} marks left", picture_text(seen, drawn), pixels, not_known, untrue,
+                                                  most_untrue, marks));
+        if (!control_header.empty() && failures != failures_before) break;
+        continue;
       }
       if (arm.no_pair) {  // today's path, to the last byte (both without the draw behind the game's own geometry shader)
         const size_t said = pair_lines;
