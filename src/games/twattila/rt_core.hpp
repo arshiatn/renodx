@@ -547,7 +547,7 @@ struct Host {
   // stay out of the scene, as before.
   bool mask_uv_scales = false;
   // The pixel shaders' masks followed through their program (TraceMask): a mask read where the shader shifts an input's UV
-  // along the view (parallax) is taken at that input, and a discard no texture reaches (a fade between detail levels)
+  // along the view (parallax) is taken at that input, and a discard no surface texture reaches (a fade between detail levels)
   // makes no mask. False: such masks stay out of the scene, such fades are masks (every other game, unchanged).
   bool trace_masks = false;
   // Whether a vertex shader's code has bone inputs (null: BLENDINDICES in its input signature).
@@ -5015,6 +5015,14 @@ inline std::optional<MaskTrace> TraceMask(const std::vector<uint32_t>& tokens) {
   if (start == 0) return {};
   const uint32_t temp_count = (temps_at == 0) ? 0 : tokens[temps_at];
   if (temp_count > MAX_TEMPS) return {};
+  // The pixel's place on the screen: another texture read there alone (a fade's noise) is no cut-out's.
+  uint64_t screen_position = 0;
+  for (size_t at = 2; at < start; at += dxbc::Length(tokens, at)) {
+    dxbc::Operand operand;
+    if ((tokens[at] & 0x7FF) != dxbc::OP_DCL_INPUT_PS_SIV) continue;
+    const size_t name = at + 1 + dxbc::ParseOperand(tokens, at + 1, start, &operand);
+    if (name < start && (tokens[name] & 0xFFFF) == dxbc::internal::VALUE_POSITION) screen_position |= 1ull << (operand.index[0] & 63);
+  }
   std::vector<std::array<Value, 4>> temps(temp_count);
   Value indexable;                   // every indexable temporary as one
   std::vector<uint32_t> conditions;  // what each open branch's or loop's condition reads
@@ -5158,7 +5166,8 @@ inline std::optional<MaskTrace> TraceMask(const std::vector<uint32_t>& tokens) {
       const bool sampled = (opcode >= dxbc::OP_SAMPLE && opcode <= dxbc::OP_SAMPLE_B);
       if (first) {
         value.textures |= READS_T0;
-      } else if (sampled || opcode == dxbc::OP_LD || opcode == dxbc::OP_LD_MS || opcode == dxbc::OP_GATHER4) {
+      } else if ((value.inputs & ~screen_position) != 0
+                 && (sampled || opcode == dxbc::OP_LD || opcode == dxbc::OP_LD_MS || opcode == dxbc::OP_GATHER4)) {
         value.textures |= READS_OTHER;
       }
       if (first && sampled) {

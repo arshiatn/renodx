@@ -157,6 +157,16 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0, float fade : T
   if ((abs(dot(float2(pixel), float2(0.76f, -0.5f))) - fade) < 0.f) discard;
   return colour;
 })";
+// The same fade by a noise texture over the screen (Ryse's 86B290DE).
+constexpr const char* NOISE_FADE = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float> noise : register(t3);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[10]; }
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0, float fade : TEXCOORD1) : SV_Target0 {
+  if (noise.Sample(s0, position.xy / material[1].xy) < fade) discard;
+  return t0.Sample(s0, uv);
+})";
 constexpr const char* FADE_AND_CUT = R"(
 Texture2D<float4> t0 : register(t0);
 SamplerState s0 : register(s0);
@@ -484,9 +494,10 @@ int main(int argc, char** argv) {
     core::Coverage before;
     core::Coverage followed;
   };
-  const std::array<Followed, 9> followed_shapes = {{
+  const std::array<Followed, 10> followed_shapes = {{
       {"parallax cut-out", PARALLAX, core::Coverage::LEFT_OUT, core::Coverage::MASKED},
       {"fade", FADE, core::Coverage::MASKED, core::Coverage::SOLID},
+      {"fade by a noise texture", NOISE_FADE, core::Coverage::MASKED, core::Coverage::SOLID},
       {"fade and cut-out", FADE_AND_CUT, core::Coverage::MASKED, core::Coverage::MASKED},
       {"cut in a branch", BRANCH, core::Coverage::MASKED, core::Coverage::MASKED},
       {"cut by another texture", OTHER_TEXTURE, core::Coverage::MASKED, core::Coverage::LEFT_OUT},
