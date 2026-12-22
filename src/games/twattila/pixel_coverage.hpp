@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <bitset>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -34,23 +35,45 @@
 // state and texture stages; D3D11 has neither, the test is code in the pixel shader. So each discard is followed back through the code.]
 namespace twattila::rt_scene {
 
-constexpr UINT NO_UV_REGISTER = UINT_MAX;
-
-// A mask's UV as its pixel shader makes it of an input's: u and v each `input x scale + offset`. A scale is a number, times a
-// component of `scale_register` if there is one; an offset a number, plus `offset_factor` times a component of `offset_register`.
+// A mask's UV as its pixel shader makes it of an input's two components, NVIDIA's texture transform (dxvk-remix: the surface's
+// textureTransform, a matrix): u' and v' each `factor x u + factor x v + offset`. The six numbers are worked out from constants the
+// game sets at the draw, so they are steps for rt_vertices.cs_5_0.hlsl to take, not values.
 struct MaskTransform {
-  // A pixel shader constant buffer register, its components for u and v.
+  static constexpr size_t MAX_REGISTERS = 6;
+  static constexpr size_t MAX_STEPS = 24;
+  // The steps' operations, rt_vertices.cs_5_0.hlsl's numbers.
+  enum class Operation : uint8_t {
+    NUMBER,
+    CONSTANT,  // component `left` % 4 of register `left` / 4
+    ADD,
+    MULTIPLY,
+    DIVIDE,
+    MINIMUM,
+    MAXIMUM,
+    FRACTION,
+    ROUND_EVEN,
+    ROUND_DOWN,
+    SINE,
+    COSINE,
+  };
+  // `left` and `right`: earlier steps.
+  struct Step {
+    Operation operation = Operation::NUMBER;
+    uint8_t left = 0;
+    uint8_t right = 0;
+    uint32_t number = 0;  // a float's bits
+    bool operator==(const Step&) const = default;
+  };
+  // A pixel shader constant buffer's register.
   struct Register {
-    UINT slot = NO_UV_REGISTER;
+    UINT slot = 0;
     UINT index = 0;
-    std::array<uint32_t, 2> components = {};
     bool operator==(const Register&) const = default;
   };
-  std::array<float, 2> scale = {1.f, 1.f};
-  std::array<float, 2> offset = {};
-  std::array<float, 2> offset_factor = {};
-  Register scale_register;
-  Register offset_register;
+  std::vector<Register> registers;
+  std::vector<Step> steps;  // none: the UV as it comes
+  // The steps that give u's factor for u', v's for u', the offset; the same for v'.
+  std::array<uint8_t, 6> matrix = {};
   bool operator==(const MaskTransform&) const = default;
 };
 
@@ -78,6 +101,15 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   constexpr uint32_t MAX_TEMPS = 4096;
   constexpr size_t MAX_READS = 256;
   constexpr uint32_t ALPHA = 3;
+  // What a UV's constants are worked out with besides add, mul, mad and div.
+  constexpr std::pair<uint32_t, MaskTransform::Operation> CONSTANT_OPERATIONS[] = {
+      {dxbc::OP_MIN, MaskTransform::Operation::MINIMUM},
+      {dxbc::OP_MAX, MaskTransform::Operation::MAXIMUM},
+      {dxbc::OP_FRC, MaskTransform::Operation::FRACTION},
+      {dxbc::OP_ROUND_NE, MaskTransform::Operation::ROUND_EVEN},
+      {dxbc::OP_ROUND_NI, MaskTransform::Operation::ROUND_DOWN},
+      {dxbc::OP_SINCOS, MaskTransform::Operation::SINE},
+  };
 
   const dxbc::Program program = dxbc::Read(code);
   const auto& tokens = program.tokens;
@@ -92,22 +124,55 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   }
   if (!discards) return {};
 
-  // `add + factor x register component` (-1: none), the component as slot << 16 | register << 2 | component.
-  struct Uniform {
-    float add = 0.f;
-    float factor = 0.f;
-    int64_t component = -1;
-    bool operator==(const Uniform&) const = default;
+  // What the shader works out from numbers and constants alone, each expression once: MaskTransform's steps, a constant's as slot << 16
+  // | register << 2 | component. The first two are 0 and 1.
+  using Operation = MaskTransform::Operation;
+  struct Expression {
+    Operation operation = Operation::NUMBER;
+    uint32_t left = 0;
+    uint32_t right = 0;
+    auto operator<=>(const Expression&) const = default;
   };
-  // One component of a value: `input x scale + offset` (input: register x 4 + component; -1: none, the offset alone).
+  constexpr uint32_t ZERO = 0, ONE = 1;
+  std::vector<Expression> expressions;
+  std::map<Expression, uint32_t> known_expressions;
+  const auto express = [&](Operation operation, uint32_t left, uint32_t right = 0) {
+    if (operation == Operation::ADD && (left == ZERO || right == ZERO)) return (left == ZERO) ? right : left;
+    if (operation == Operation::MULTIPLY && (left == ZERO || right == ZERO)) return ZERO;
+    if (operation == Operation::MULTIPLY && (left == ONE || right == ONE)) return (left == ONE) ? right : left;
+    Expression expression = {.operation = operation, .left = left, .right = right};
+    if ((operation == Operation::ADD || operation == Operation::MULTIPLY || operation == Operation::DIVIDE)
+        && expressions[left].operation == Operation::NUMBER && expressions[right].operation == Operation::NUMBER) {
+      const float first = std::bit_cast<float>(expressions[left].left);
+      const float second = std::bit_cast<float>(expressions[right].left);
+      const float number = (operation == Operation::ADD) ? (first + second) : ((operation == Operation::MULTIPLY) ? (first * second) : (first / second));
+      expression = {.left = std::bit_cast<uint32_t>(number)};
+    }
+    const auto [known, added] = known_expressions.try_emplace(expression, static_cast<uint32_t>(expressions.size()));
+    if (added) {
+      expressions.push_back(expression);
+    }
+    return known->second;
+  };
+  for (const float number : {0.f, 1.f}) express(Operation::NUMBER, std::bit_cast<uint32_t>(number));
+
+  // One component of a value: a sum of at most two inputs (register x 4 + component, -1: none; the lower first), each times an
+  // expression, and an expression.
+  struct Affine {
+    bool known = false;
+    std::array<int, 2> inputs = {-1, -1};
+    std::array<uint32_t, 2> factors = {};
+    uint32_t offset = 0;
+    bool operator==(const Affine&) const = default;
+    [[nodiscard]] bool Constant() const { return known && inputs[0] < 0; }
+    [[nodiscard]] bool Moving() const { return known && inputs[0] >= 0; }
+  };
   struct Value {
     bool written = false;
-    bool linear = false;
-    int input = -1;
-    Uniform scale;
-    Uniform offset;
-    uint64_t inputs = 0;     // the input registers it depends on
-    bool constants = false;  // and whether on a constant buffer
+    Affine affine;
+    uint64_t inputs = 0;           // the input registers it depends on
+    uint64_t scaled_by = 0;        // those of them a texture's value was multiplied by
+    bool constants = false;        // whether it depends on a constant buffer
     std::bitset<MAX_READS> masks;  // the texture reads (`reads`) it depends on
     std::bitset<MAX_READS> fades;  // those of them met by a changing threshold
     bool operator==(const Value&) const = default;
@@ -158,71 +223,68 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     if (!right.written) return left;
     Value joined = left;
     joined.inputs |= right.inputs;
+    joined.scaled_by |= right.scaled_by;
     joined.constants = left.constants || right.constants;
     joined.masks |= right.masks;
     joined.fades |= right.fades;
-    if (!right.linear || left.input != right.input || left.scale != right.scale || left.offset != right.offset) {
-      joined.linear = false;
+    if (left.affine != right.affine) {
+      joined.affine = {};
     }
     return joined;
   };
-  const auto uniform_product = [](const Uniform& left, const Uniform& right) -> std::optional<Uniform> {
-    if (left.component >= 0 && right.component >= 0) return {};
-    const Uniform& number = (left.component < 0) ? left : right;
-    const Uniform& other = (left.component < 0) ? right : left;
-    return Uniform{.add = number.add * other.add, .factor = number.add * other.factor, .component = other.component};
+  const auto affine_product = [&](const Affine& left, const Affine& right) -> Affine {
+    if (!left.known || !right.known || (left.Moving() && right.Moving())) return {};
+    Affine product = left.Moving() ? left : right;
+    const uint32_t factor = left.Moving() ? right.offset : left.offset;
+    for (size_t term = 0; term < 2 && product.inputs[term] >= 0; ++term) product.factors[term] = express(Operation::MULTIPLY, product.factors[term], factor);
+    product.offset = express(Operation::MULTIPLY, product.offset, factor);
+    return product;
   };
-  const auto uniform_sum = [](const Uniform& left, const Uniform& right) -> std::optional<Uniform> {
-    if (left.component >= 0 && right.component >= 0 && left.component != right.component) return {};
-    return Uniform{.add = left.add + right.add, .factor = left.factor + right.factor, .component = std::max(left.component, right.component)};
+  const auto affine_sum = [&](const Affine& left, const Affine& right) -> Affine {
+    if (!left.known || !right.known) return {};
+    Affine sum = {.known = true, .offset = express(Operation::ADD, left.offset, right.offset)};
+    size_t terms = 0;
+    size_t first = 0;
+    size_t second = 0;
+    while (true) {
+      const int from_left = (first < 2) ? left.inputs[first] : -1;
+      const int from_right = (second < 2) ? right.inputs[second] : -1;
+      if (from_left < 0 && from_right < 0) return sum;
+      if (terms == 2) return {};
+      const bool take_left = from_left >= 0 && (from_right < 0 || from_left <= from_right);
+      const bool take_right = from_right >= 0 && (from_left < 0 || from_right <= from_left);
+      sum.inputs[terms] = take_left ? from_left : from_right;
+      sum.factors[terms] = express(Operation::ADD, take_left ? left.factors[first] : ZERO, take_right ? right.factors[second] : ZERO);
+      ++terms;
+      first += take_left ? 1 : 0;
+      second += take_right ? 1 : 0;
+    }
   };
   const auto product = [&](const Value& left, const Value& right) {
     Value value = join(left, right);
-    value.linear = false;
-    if (!left.linear || !right.linear || (left.input >= 0 && right.input >= 0)) return value;
-    const Value& moving = (left.input >= 0) ? left : right;
-    const Value& factor = (left.input >= 0) ? right : left;
-    const auto scale = uniform_product(moving.scale, factor.offset);
-    const auto offset = uniform_product(moving.offset, factor.offset);
-    if (scale.has_value() && offset.has_value()) {
-      value.linear = true;
-      value.input = moving.input;
-      value.scale = *scale;
-      value.offset = *offset;
+    value.affine = affine_product(left.affine, right.affine);
+    if (left.masks.any() != right.masks.any()) {
+      value.scaled_by |= (left.masks.any() ? right : left).inputs;
     }
     return value;
   };
   const auto sum = [&](const Value& left, const Value& right) {
     Value value = join(left, right);
-    value.linear = false;
+    value.affine = affine_sum(left.affine, right.affine);
     // A texture's value against something else that changes over the surface or by a constant buffer (a dissolve's or a
-    // see-through hole's threshold), not against a number.
+    // see-through hole's threshold), not against a number, nor in a blend (`a x (1 - b) + b`).
     for (const auto& [texture, threshold] : {std::pair{&left, &right}, std::pair{&right, &left}}) {
-      if (texture->masks.any() && threshold->masks.none() && (threshold->constants || threshold->inputs != 0)) {
+      if (texture->masks.any() && threshold->masks.none() && (threshold->constants || (threshold->inputs & ~texture->scaled_by) != 0)) {
         value.fades |= texture->masks;
       }
     }
-    if (left.linear && right.linear && (left.input < 0 || right.input < 0 || left.input == right.input)) {
-      const auto scale = uniform_sum(left.scale, right.scale);
-      const auto offset = uniform_sum(left.offset, right.offset);
-      if (scale.has_value() && offset.has_value()) {
-        value.linear = true;
-        value.input = std::max(left.input, right.input);
-        value.scale = *scale;
-        value.offset = *offset;
-      }
-      return value;
-    }
     // A UV shifted by what is no number and no constant (parallax: along the view, as far as a height map says): the UV before the
     // shift, NVIDIA's form for the mask of such a surface.
-    if ((left.linear && left.input >= 0) != (right.linear && right.input >= 0)) {
-      const Value& base = (left.linear && left.input >= 0) ? left : right;
-      const Value& shift = (left.linear && left.input >= 0) ? right : left;
-      if (shift.masks.any() || (shift.inputs & ~(1ull << ((base.input / 4) & 63))) != 0) {
-        value.linear = true;
-        value.input = base.input;
-        value.scale = base.scale;
-        value.offset = base.offset;
+    if (left.affine.Moving() != right.affine.Moving() && !value.affine.known) {
+      const Value& base = left.affine.Moving() ? left : right;
+      const Value& shift = left.affine.Moving() ? right : left;
+      if (shift.masks.any() || (shift.inputs & ~(1ull << ((base.affine.inputs[0] / 4) & 63))) != 0) {
+        value.affine = base.affine;
       }
     }
     return value;
@@ -244,30 +306,30 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       case OPERAND_INDEXABLE_TEMP:
         value = indexable;
         value.written = true;
-        value.linear = false;
+        value.affine = {};
         break;
       case OPERAND_INPUT:
-        value.linear = !operand.relative;
         value.inputs = operand.relative ? UINT64_MAX : (1ull << (operand.index[0] & 63));
-        value.input = static_cast<int>((operand.index[0] * 4) + from);
-        value.scale.add = 1.f;
+        if (!operand.relative) {
+          value.affine = {.known = true, .inputs = {static_cast<int>((operand.index[0] * 4) + from), -1}, .factors = {ONE, ZERO}};
+        }
         break;
       case OPERAND_CONSTANT_BUFFER:
-        value.linear = !operand.relative;
         value.constants = true;
-        value.offset = {.factor = 1.f, .component = (int64_t{operand.index[0]} << 16) | (operand.index[1] << 2) | from};
+        if (!operand.relative && operand.index[1] < 0x4000) {
+          value.affine = {.known = true, .offset = express(Operation::CONSTANT, (operand.index[0] << 16) | (operand.index[1] << 2) | from)};
+        }
         break;
       case dxbc::OPERAND_IMMEDIATE:
-        value.linear = true;
-        value.offset.add = std::bit_cast<float>(operand.values[from]);
+        value.affine = {.known = true, .offset = express(Operation::NUMBER, operand.values[from])};
         break;
       default:
         break;
     }
     if (operand.negated) {
-      value = product(value, Value{.written = true, .linear = true, .offset = {.add = -1.f}});
+      value.affine = affine_product(value.affine, {.known = true, .offset = express(Operation::NUMBER, std::bit_cast<uint32_t>(-1.f))});
     } else if (operand.modified) {
-      value.linear = false;
+      value.affine = {};
     }
     return value;
   };
@@ -403,7 +465,13 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       for (const dxbc::Operand& source : sources) {
         for (uint32_t component = 0; component < components; ++component) value = join(value, read(source, component));
       }
-      value.linear = false;
+      value.affine = {};
+      if (resource == sources.end() && sources.size() == 2) {
+        value.affine = {.known = true};
+        for (uint32_t component = 0; component < components; ++component) {
+          value.affine = affine_sum(value.affine, affine_product(read(sources[0], component).affine, read(sources[1], component).affine));
+        }
+      }
       results.fill(value);
       const bool sampled = opcode == dxbc::OP_SAMPLE || opcode == dxbc::OP_SAMPLE_L || opcode == dxbc::OP_SAMPLE_D || opcode == dxbc::OP_SAMPLE_B;
       if (resource != sources.end() && sampled && !resource->relative) {
@@ -432,9 +500,18 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       for (uint32_t component = 0; component < 4; ++component) {
         Value value = read(sources[0], component);
         for (const dxbc::Operand& source : sources.subspan(1)) value = join(value, read(source, component));
-        value.linear = false;
+        const Affine first = read(sources[0], component).affine;
+        const Affine second = (sources.size() == 2) ? read(sources[1], component).affine : Affine{};
+        value.affine = {};
+        // A constant's: a step of its own.
+        const auto worked_out = std::ranges::find(CONSTANT_OPERATIONS, opcode, &std::pair<uint32_t, Operation>::first);
+        if (worked_out != std::end(CONSTANT_OPERATIONS) && first.Constant() && (sources.size() == 1 || second.Constant())) {
+          value.affine = {.known = true, .offset = express(worked_out->second, first.offset, second.offset)};
+        }
         if (opcode == dxbc::OP_MOV) {
           value = read(sources[0], component);
+        } else if (opcode == dxbc::OP_DIV && second.Constant()) {
+          value.affine = affine_product(first, {.known = true, .offset = express(Operation::DIVIDE, ONE, second.offset)});
         } else if (opcode == dxbc::OP_ADD && sources.size() == 2) {
           value = sum(read(sources[0], component), read(sources[1], component));
         } else if (opcode == dxbc::OP_MUL && sources.size() == 2) {
@@ -450,7 +527,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
           value.fades |= condition_value.fades;
         }
         if (((tokens[at] >> 13) & 1) != 0) {
-          value.linear = false;
+          value.affine = {};
         }
         results[component] = value;
       }
@@ -458,6 +535,10 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     for (const dxbc::Operand& destination : std::span(operands).first(destinations)) {
       for (uint32_t component = 0; component < 4; ++component) {
         if (((destination.select >> component) & 1) == 0) continue;
+        // The cosine is sincos' second.
+        if (opcode == dxbc::OP_SINCOS && &destination == &operands[1] && results[component].affine.known) {
+          results[component].affine.offset = express(Operation::COSINE, expressions[results[component].affine.offset].left);
+        }
         if (destination.type == OPERAND_INDEXABLE_TEMP) {
           const Value joined = join(indexable, results[component]);
           changed = changed || joined != indexable;
@@ -490,38 +571,76 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   if (masks.empty()) return {};
   std::ranges::stable_sort(masks, {}, [](const Read* mask) { return std::pair{mask->channel != ALPHA, mask->slot}; });
   for (const Read* mask : masks) {
-    const auto& [u, v] = mask->uv;
-    if (!u.linear || !v.linear || u.input < 0 || v.input != u.input + 1 || u.input / 4 != v.input / 4) continue;
-    PixelCoverage found = {.coverage = Coverage::MASKED, .mask_slot = mask->slot, .mask_channel = mask->channel};
-    bool fits = true;
-    for (size_t axis = 0; axis < 2; ++axis) {
-      const Uniform& scale = mask->uv[axis].scale;
-      const Uniform& offset = mask->uv[axis].offset;
-      // A register for both axes, or for neither; a scale is no sum of a number and a register.
-      fits = fits && (scale.component < 0 || scale.add == 0.f);
-      found.transform.scale[axis] = (scale.component < 0) ? scale.add : scale.factor;
-      found.transform.offset[axis] = offset.add;
-      found.transform.offset_factor[axis] = offset.factor;
-      for (const auto& [component, constant] : {std::pair{scale.component, &found.transform.scale_register},
-                                                std::pair{offset.component, &found.transform.offset_register}}) {
-        const auto slot = (component < 0) ? NO_UV_REGISTER : static_cast<UINT>(component >> 16);
-        const auto index = (component < 0) ? 0u : static_cast<UINT>((component >> 2) & 0x3FFF);
-        fits = fits && (axis == 0 || (constant->slot == slot && constant->index == index));
-        constant->slot = slot;
-        constant->index = index;
-        constant->components[axis] = (component < 0) ? 0u : static_cast<uint32_t>(component & 3);
+    // The two components both are made of, next to each other in one register.
+    int lowest = INT_MAX;
+    int highest = -1;
+    for (const Value& axis : mask->uv) {
+      for (const int input : axis.affine.inputs) {
+        if (input < 0) continue;
+        lowest = std::min(lowest, input);
+        highest = std::max(highest, input);
       }
     }
+    if (lowest == highest) {
+      lowest &= ~1;
+    }
+    const auto uv_register = static_cast<uint32_t>(lowest / 4);
+    if (!mask->uv[0].affine.known || !mask->uv[1].affine.known || highest < 0 || highest > lowest + 1 || lowest % 4 == 3) continue;
     dxbc::SignatureElement element;
-    if (!fits
-        || !dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& candidate, uint32_t at) {
-             return at == static_cast<uint32_t>(u.input / 4) && ((candidate.mask >> (u.input % 4)) & 3) == 3;
-           }, &element)) {
+    if (!dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& candidate, uint32_t at) {
+          return at == uv_register && ((candidate.mask >> (lowest % 4)) & 3) == 3;
+        }, &element)) {
       continue;
     }
-    found.uv_semantic = std::string(element.name);
-    found.uv_index = element.index;
-    found.uv_component = static_cast<UINT>(u.input % 4) - static_cast<UINT>(std::countr_zero(element.mask));
+    PixelCoverage found = {
+        .coverage = Coverage::MASKED,
+        .mask_slot = mask->slot,
+        .mask_channel = mask->channel,
+        .uv_semantic = std::string(element.name),
+        .uv_index = element.index,
+        .uv_component = static_cast<UINT>(lowest % 4) - static_cast<UINT>(std::countr_zero(element.mask)),
+    };
+    std::array<uint32_t, 6> matrix = {};
+    for (size_t axis = 0; axis < 2; ++axis) {
+      const Affine& affine = mask->uv[axis].affine;
+      for (size_t term = 0; term < 2 && affine.inputs[term] >= 0; ++term) matrix[(axis * 3) + (affine.inputs[term] - lowest)] = affine.factors[term];
+      matrix[(axis * 3) + 2] = affine.offset;
+    }
+    if (matrix == std::array<uint32_t, 6>{ONE, ZERO, ZERO, ZERO, ONE, ZERO}) return found;
+    // The expressions they need, in their order: what one is made of is before it.
+    std::vector<bool> needed(expressions.size());
+    for (const uint32_t entry : matrix) needed[entry] = true;
+    for (size_t index = expressions.size(); index-- > 0;) {
+      const Expression& expression = expressions[index];
+      if (!needed[index] || expression.operation == Operation::NUMBER || expression.operation == Operation::CONSTANT) continue;
+      needed[expression.left] = true;
+      needed[expression.right] = true;
+    }
+    MaskTransform& transform = found.transform;
+    std::vector<uint8_t> step_of(expressions.size());
+    for (size_t index = 0; index < expressions.size(); ++index) {
+      if (!needed[index]) continue;
+      const Expression& expression = expressions[index];
+      MaskTransform::Step step = {.operation = expression.operation};
+      if (expression.operation == Operation::NUMBER) {
+        step.number = expression.left;
+      } else if (expression.operation == Operation::CONSTANT) {
+        const MaskTransform::Register constant = {.slot = expression.left >> 16, .index = (expression.left >> 2) & 0x3FFF};
+        auto known = std::ranges::find(transform.registers, constant);
+        if (known == transform.registers.end()) {
+          known = transform.registers.insert(known, constant);
+        }
+        step.left = static_cast<uint8_t>(((known - transform.registers.begin()) * 4) + (expression.left & 3));
+      } else {
+        step.left = step_of[expression.left];
+        step.right = step_of[expression.right];
+      }
+      step_of[index] = static_cast<uint8_t>(transform.steps.size());
+      transform.steps.push_back(step);
+      if (transform.steps.size() > MaskTransform::MAX_STEPS || transform.registers.size() > MaskTransform::MAX_REGISTERS) break;
+    }
+    if (transform.steps.size() > MaskTransform::MAX_STEPS || transform.registers.size() > MaskTransform::MAX_REGISTERS) continue;
+    for (size_t entry = 0; entry < matrix.size(); ++entry) transform.matrix[entry] = step_of[matrix[entry]];
     return found;
   }
   return {.coverage = Coverage::LEFT_OUT, .mask_slot = masks.front()->slot, .mask_channel = masks.front()->channel};

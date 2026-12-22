@@ -10,10 +10,14 @@ Buffer<float4> captured : register(t0);
 Buffer<float2> captured_uv : register(t1);
 RWTexture2D<float4> vertices : register(u0);
 #if defined(RT_VERTICES_UV_SCALES)
-// rt_core Host::mask_uv_scales: the frame's masks read at a scaled or moved UV, by first vertex (Runtime::UvScale, 3 texels a
-// mask), and each one's two material registers (its scale's, its offset's) as its draw had them.
+// rt_core Host::mask_uv_scales: the frame's masks read at a moved UV, by first vertex (Runtime::UvScale), and each one's constants
+// as its draw had them.
 Buffer<uint4> uv_scale_ranges : register(t2);
 Buffer<float4> uv_scales : register(t3);
+// MaskTransform's.
+static const uint MAX_REGISTERS = 6u;
+static const uint MAX_STEPS = 24u;
+static const uint RANGE_TEXELS = 1u + MAX_STEPS / 2u;
 #endif
 
 cbuffer rt_vertices : register(b0)
@@ -21,12 +25,12 @@ cbuffer rt_vertices : register(b0)
   uint4 rt_vertices;  // x the vertices, y the texture's width, z 1: clip-space positions (the game's own shaders)
   float4 inverse_view_projection[4];  // their camera's (rows acting on column vectors)
 #if defined(RT_VERTICES_WORLD_AFTER) || defined(RT_VERTICES_UV_SCALES)
-  uint4 rt_vertices_world;  // x where the world-space part lies in the captured buffer; y the scaled masks (RT_VERTICES_UV_SCALES)
+  uint4 rt_vertices_world;  // x where the world-space part lies in the captured buffer; y the masks at a moved UV (RT_VERTICES_UV_SCALES)
 #endif
 }
 
-// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES scaled and moved as its draw's
-// pixel shader does where it is a scaled mask's.
+// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES moved as its draw's
+// pixel shader does (MaskTransform: its steps, then its matrix).
 float2 CapturedUv(uint id)
 {
   float2 uv = captured_uv[id];
@@ -36,28 +40,45 @@ float2 CapturedUv(uint id)
   [loop]
   while (low < high) {
     const uint middle = (low + high) / 2u;
-    if (uv_scale_ranges[middle * 3u].x <= id) {
+    if (uv_scale_ranges[middle * RANGE_TEXELS].x <= id) {
       low = middle + 1u;
     } else {
       high = middle;
     }
   }
   if (low != 0u) {
-    const uint first = (low - 1u) * 3u;
-    const uint4 range = uv_scale_ranges[first];  // first vertex, vertices, the registers there are, their components
+    const uint first = (low - 1u) * RANGE_TEXELS;
+    const uint4 range = uv_scale_ranges[first];  // first vertex, vertices, the matrix (from bit 24 on: the steps)
     if (id - range.x < range.y) {
-      const float4 numbers = asfloat(uv_scale_ranges[first + 1u]);  // the scale, the offset
-      float2 scale = numbers.xy;
-      float2 offset = numbers.zw;
-      if ((range.z & 1u) != 0u) {
-        const float4 material = uv_scales[(low - 1u) * 2u];
-        scale *= float2(material[range.w & 3u], material[(range.w >> 2u) & 3u]);
+      float values[MAX_STEPS];
+      const uint steps = min(range.z >> 24u, MAX_STEPS);
+      [loop]
+      for (uint index = 0u; index < steps; ++index) {
+        const uint4 pair = uv_scale_ranges[first + 1u + index / 2u];
+        const uint2 step = (index & 1u) != 0u ? pair.zw : pair.xy;
+        const uint2 from = (step.xx >> uint2(8u, 16u)) & 0xFFu;
+        const float left = values[min(from.x, MAX_STEPS - 1u)];
+        const float right = values[min(from.y, MAX_STEPS - 1u)];
+        float value = asfloat(step.y);
+        switch (step.x & 0xFFu) {
+          case 1u: value = uv_scales[(low - 1u) * MAX_REGISTERS + from.x / 4u][from.x & 3u]; break;
+          case 2u: value = left + right; break;
+          case 3u: value = left * right; break;
+          case 4u: value = left / right; break;
+          case 5u: value = min(left, right); break;
+          case 6u: value = max(left, right); break;
+          case 7u: value = frac(left); break;
+          case 8u: value = round(left); break;
+          case 9u: value = floor(left); break;
+          case 10u: value = sin(left); break;
+          case 11u: value = cos(left); break;
+          default: break;
+        }
+        values[index] = value;
       }
-      if ((range.z & 2u) != 0u) {
-        const float4 material = uv_scales[(low - 1u) * 2u + 1u];
-        offset += asfloat(uv_scale_ranges[first + 2u].xy) * float2(material[(range.w >> 4u) & 3u], material[(range.w >> 6u) & 3u]);
-      }
-      uv = uv * scale + offset;
+      const uint3 u = (range.zzz >> uint3(0u, 8u, 16u)) & 0xFFu;
+      const uint3 v = (range.www >> uint3(0u, 8u, 16u)) & 0xFFu;
+      uv = float2(values[u.x] * uv.x + values[u.y] * uv.y + values[u.z], values[v.x] * uv.x + values[v.y] * uv.y + values[v.z]);
     }
   }
 #endif

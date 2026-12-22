@@ -6,10 +6,10 @@
 //    InstallReplayedScene (R.U.S.E.). Default (every current host): alpha_cutoff left as scene_draw set it (0, or a value
 //    of its own) and the bridge's 0 (the helper's 0.5), as before; listed shaders' own cut-off still taken. CONTROL: the
 //    rule before (the listed shaders' largest, 0 for a scene_draw host) gives 0 for the 0.333 host.
-// 2. ClassifyCoverage follows each discard to its texture, channel and UV: scaled and moved UVs with their registers, other
-//    slots and channels, parallax (the UV before the shift), and what makes no mask: a dissolve's noise, a see-through hole, a
+// 2. ClassifyCoverage follows each discard to its texture, channel and UV: scaled, moved and turned UVs worked out from their
+//    registers (the matrix against the same sum written by hand), other slots and channels, parallax (the UV before the shift), and what makes no mask: a dissolve's noise, a see-through hole, a
 //    fade between detail levels, a dither over the screen. CONTROL: a UV scaled by a computed value: left out.
-// 3. SceneCoverage: a scaled mask stays out of the scene unless Host::mask_uv_scales; then in, with its registers.
+// 3. SceneCoverage: a mask at a moved UV stays out of the scene unless Host::mask_uv_scales; then in, with its transform.
 // 4. rt_vertices on the GPU: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
 // 5. Capture's copy of the register from a dynamic constant buffer (as the game's) into the registers' buffer.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
@@ -84,6 +84,54 @@ ComPtr<ID3D11PixelShader> Bind(const char* source, core::PixelCoverage* coverage
 
 bool NoDraw(ID3D11DeviceContext*, SceneShader*) { return false; }
 
+using twattila::rt_scene::MaskTransform;
+
+// The value the tests give a constant: another one for each.
+float Constant(UINT slot, UINT index, UINT component) {
+  return 0.75f + (0.0625f * static_cast<float>(((slot * 5) + (index * 3) + component) % 11));
+}
+
+// A transform's constants as Capture copies them.
+std::array<std::array<float, 4>, MaskTransform::MAX_REGISTERS> Registers(const MaskTransform& transform) {
+  std::array<std::array<float, 4>, MaskTransform::MAX_REGISTERS> registers = {};
+  for (size_t at = 0; at < transform.registers.size(); ++at) {
+    for (UINT component = 0; component < 4; ++component) registers[at][component] = Constant(transform.registers[at].slot, transform.registers[at].index, component);
+  }
+  return registers;
+}
+
+// Its matrix, worked out on the CPU.
+std::array<float, 6> Matrix(const MaskTransform& transform) {
+  if (transform.steps.empty()) return {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+  const auto registers = Registers(transform);
+  std::vector<float> values;
+  for (const MaskTransform::Step& step : transform.steps) {
+    const auto left = [&] { return values.at(step.left); };
+    const auto right = [&] { return values.at(step.right); };
+    switch (step.operation) {
+      case MaskTransform::Operation::NUMBER: values.push_back(std::bit_cast<float>(step.number)); break;
+      case MaskTransform::Operation::CONSTANT: values.push_back(registers.at(step.left / 4)[step.left % 4]); break;
+      case MaskTransform::Operation::ADD: values.push_back(left() + right()); break;
+      case MaskTransform::Operation::MULTIPLY: values.push_back(left() * right()); break;
+      case MaskTransform::Operation::DIVIDE: values.push_back(left() / right()); break;
+      case MaskTransform::Operation::MINIMUM: values.push_back(std::min(left(), right())); break;
+      case MaskTransform::Operation::MAXIMUM: values.push_back(std::max(left(), right())); break;
+      case MaskTransform::Operation::FRACTION: values.push_back(left() - std::floor(left())); break;
+      case MaskTransform::Operation::ROUND_EVEN: values.push_back(std::nearbyint(left())); break;
+      case MaskTransform::Operation::ROUND_DOWN: values.push_back(std::floor(left())); break;
+      case MaskTransform::Operation::SINE: values.push_back(std::sin(left())); break;
+      case MaskTransform::Operation::COSINE: values.push_back(std::cos(left())); break;
+    }
+  }
+  std::array<float, 6> matrix = {};
+  for (size_t entry = 0; entry < matrix.size(); ++entry) matrix[entry] = values.at(transform.matrix[entry]);
+  return matrix;
+}
+
+bool Near(const std::array<float, 6>& left, const std::array<float, 6>& right) {
+  return std::ranges::equal(left, right, [](float a, float b) { return std::abs(a - b) <= 2e-6f * std::max(1.f, std::abs(b)); });
+}
+
 // Tales' masked prepass shape: t0's alpha at TEXCOORD0, biased, x a material factor, discarded below 0.3333.
 constexpr const char* MASKED = R"(
 Texture2D<float4> t0 : register(t0);
@@ -114,6 +162,60 @@ SamplerState s0 : register(s0);
 cbuffer cb1 : register(b1) { float4 material[10]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if (t0.SampleBias(s0, uv * material[1].xy + material[2].zw, -1.f).w - 0.3333f < 0.f) discard;
+})";
+// Moved, then scaled (Expeditions' lit materials); the second UV the other way round (Tales); turned about its middle, then scaled
+// (Tales); turned by an angle (Divinity 2); one of ten places by the object's own (Expeditions).
+constexpr const char* MOVED_THEN_SCALED = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 material[10]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  if (pow(max(t0.Sample(s0, (uv + material[1].xy) * material[2].xy).w, 0.f), material[3].x) * material[3].y - 0.3333f < 0.f) discard;
+})";
+constexpr const char* OTHER_WAY_ROUND = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float4 uv : TEXCOORD0) {
+  if (t0.Sample(s0, uv.wz).w - 0.3333f < 0.f) discard;
+})";
+constexpr const char* TURNED = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t1 : register(t1);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[52]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  const float2 middle = uv - 0.5f;
+  const float2 turned = float2(dot(material[1].xy, middle), dot(material[2].xy, middle)) + 0.5f;
+  const float noise = t1.Sample(s0, uv * 10.f).x + 0.1f - material[51].w;
+  if (noise * t0.Sample(s0, turned * material[3].xy).w - 0.3333f < 0.f) discard;
+})";
+constexpr const char* TURNED_BY_ANGLE = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 material[4]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  float s, c;
+  sincos(material[0].z, s, c);
+  const float2 middle = uv * material[0].xy - 0.5f;
+  if (t0.Sample(s0, float2(dot(middle, float2(c, s)), dot(middle, float2(-s, c))) + 0.5f).w - 0.3333f < 0.f) discard;
+})";
+constexpr const char* OBJECTS_PLACE = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 object[6]; }
+cbuffer cb3 : register(b3) { float4 material[10]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  const float2 at = object[5].xy + material[8].x + object[5].z + material[8].x;
+  const float2 place = round(frac(at / material[8].x) * 10.f) * float2(material[8].w, material[9].z) + float2(material[8].w, material[9].z);
+  if (t0.Sample(s0, uv * material[1].xy + place).w - 0.3333f < 0.f) discard;
+})";
+// A mask blended with what a vertex says (Expeditions): no threshold.
+constexpr const char* BLENDED = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float blend : TEXCOORD1, float4 colour : COLOR0) {
+  const float mask = t0.Sample(s0, uv).x;
+  if (saturate(lerp(blend, 1.f, mask) * mask * colour.w) - 0.3333f < 0.f) discard;
 })";
 // The mask in another slot's red, at the second UV of one input, tiled by a number.
 constexpr const char* OTHER_CHANNEL = R"(
@@ -246,14 +348,12 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     return false;
   }
 
-  // Every constant 1, the mask's registers 2 (its scale) and 0.25 (its offset).
+  // Every constant 1, the UV's Constant().
   std::array<std::vector<std::array<float, 4>>, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> constants;
   constants.fill(std::vector<std::array<float, 4>>(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT, {1.f, 1.f, 1.f, 1.f}));
   const auto& transform = coverage.transform;
-  for (const auto& [asked, value] : {std::pair{&transform.offset_register, 0.25f}, std::pair{&transform.scale_register, 2.f}}) {
-    if (asked->slot == twattila::rt_scene::NO_UV_REGISTER) continue;
-    for (const uint32_t component : asked->components) constants[asked->slot][asked->index][component] = value;
-  }
+  const auto registers = Registers(transform);
+  for (size_t at = 0; at < transform.registers.size(); ++at) constants[transform.registers[at].slot][transform.registers[at].index] = registers[at];
   context->ClearState();
   for (UINT slot = 0; slot < constants.size(); ++slot) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(constants[slot].size() * 16), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -387,25 +487,11 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     const auto atlas = dispatch(__rt_atlas, mask_view, sampler.Get(), atlas_constants.data(), sizeof(atlas_constants), atlas_desc, ATLAS / 8);
     const std::array<std::array<float, 4>, 3> positions = {{{-1.f, 1.f, 0.5f, 1.f}, {3.f, 1.f, 0.5f, 1.f}, {-1.f, -3.f, 0.5f, 1.f}}};
     const std::array<std::array<float, 2>, 3> uvs = {{{0.f, 0.f}, {2.f, 0.f}, {0.f, 2.f}}};
-    const bool scale_register = transform.scale_register.slot != twattila::rt_scene::NO_UV_REGISTER;
-    const bool offset_register = transform.offset_register.slot != twattila::rt_scene::NO_UV_REGISTER;
-    const core::Runtime::UvScale range = {
-        .first_vertex = 0,
-        .vertices = 3,
-        .registers = (scale_register ? 1u : 0u) | (offset_register ? 2u : 0u),
-        .components = transform.scale_register.components[0] | (transform.scale_register.components[1] << 2) | (transform.offset_register.components[0] << 4)
-                      | (transform.offset_register.components[1] << 6),
-        .scale = transform.scale,
-        .offset = transform.offset,
-        .offset_factor = transform.offset_factor,
-    };
-    std::array<std::array<float, 4>, 2> registers = {};
-    if (scale_register) registers[0] = constants[transform.scale_register.slot][transform.scale_register.index];
-    if (offset_register) registers[1] = constants[transform.offset_register.slot][transform.offset_register.index];
+    const core::Runtime::UvScale range(transform, 0, 3);
     const auto position_view = buffer_view(positions.data(), sizeof(positions), DXGI_FORMAT_R32G32B32A32_FLOAT, 3);
     const auto uv_view = buffer_view(uvs.data(), sizeof(uvs), DXGI_FORMAT_R32G32_FLOAT, 3);
-    const auto range_view = buffer_view(&range, sizeof(range), DXGI_FORMAT_R32G32B32A32_UINT, 3);
-    const auto register_view = buffer_view(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_FLOAT, 2);
+    const auto range_view = buffer_view(&range, sizeof(range), DXGI_FORMAT_R32G32B32A32_UINT, sizeof(range) / 16);
+    const auto register_view = buffer_view(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(registers.size()));
     const std::array<ID3D11ShaderResourceView*, 4> views = {position_view.Get(), uv_view.Get(), range_view.Get(), register_view.Get()};
     struct VertexConstants {
       std::array<uint32_t, 4> counts;
@@ -445,7 +531,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
   };
   const double agree = agreement(coverage.mask_channel, true);
   const double other_channel = agreement((coverage.mask_channel == 3) ? 0 : 3, true);
-  const double as_it_comes = (transform == twattila::rt_scene::MaskTransform{}) ? 0. : agreement(coverage.mask_channel, false);
+  const double as_it_comes = transform.steps.empty() ? 0. : agreement(coverage.mask_channel, false);
   const double holes = 100. - (100. * static_cast<double>(shown) / (SIZE * SIZE));
   const bool good = holes > 5. && holes < 95. && agree > 0.98 && other_channel < 0.9 && as_it_comes < 0.95;
   std::printf(" t%u.%c: %.1f %% holes, the rays' card agrees at %.2f %% (CONTROLS: another channel %.1f %%, the UV as it comes %s)%s\n", coverage.mask_slot,
@@ -519,50 +605,70 @@ int main(int argc, char** argv) {
   std::printf("part 1: listed shaders 0.01 -> bridge %.3f as before; with the host's 0.333 the larger\n", 0.01f);
 
   // 2. ClassifyCoverage.
-  using twattila::rt_scene::MaskTransform;
   struct Shape {
     const char* name;
     const char* source;
-    core::PixelCoverage expected;
+    core::Coverage coverage;
+    UINT slot = 0;
+    UINT channel = 3;
+    UINT uv_index = 0;
+    UINT uv_component = 0;
+    std::array<float, 6> matrix = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
   };
-  const auto masked_at = [](UINT slot, UINT channel, UINT uv_index, UINT uv_component, const MaskTransform& transform) {
-    return core::PixelCoverage{.coverage = core::Coverage::MASKED, .mask_slot = slot, .mask_channel = channel, .uv_semantic = "TEXCOORD",
-                               .uv_index = uv_index, .uv_component = uv_component, .transform = transform};
+  constexpr auto SOLID = core::Coverage::SOLID, LEFT_OUT = core::Coverage::LEFT_OUT;
+  const auto place = [](UINT component, UINT step_slot, UINT step) {
+    const float at = Constant(1, 5, component) + Constant(3, 8, 0) + Constant(1, 5, 2) + Constant(3, 8, 0);
+    const float share = at / Constant(3, 8, 0);
+    const float size = Constant(3, step_slot, step);
+    return (std::nearbyint((share - std::floor(share)) * 10.f) * size) + size;
   };
-  const std::array<Shape, 11> shapes = {{
-      {"unscaled", MASKED, masked_at(0, 3, 0, 0, {})},
-      {"x cb1[1].xy", SCALED_XY, masked_at(0, 3, 0, 0, {.scale_register = {.slot = 1, .index = 1, .components = {0, 1}}})},
-      {"x cb1[11].zz", SCALED_ZZ, masked_at(0, 3, 0, 0, {.scale_register = {.slot = 1, .index = 11, .components = {2, 2}}})},
-      {"x cb1[1].xy + cb1[2].zw", MOVED,
-       masked_at(0, 3, 0, 0, {.offset_factor = {1.f, 1.f}, .scale_register = {.slot = 1, .index = 1, .components = {0, 1}},
-                              .offset_register = {.slot = 1, .index = 2, .components = {2, 3}}})},
-      {"t2's red at zw x 3", OTHER_CHANNEL, masked_at(2, 0, 1, 2, {.scale = {3.f, 3.f}})},
-      {"parallax", PARALLAX, masked_at(0, 3, 0, 0, {})},
-      {"a dissolve", DISSOLVE, {}},
-      {"a see-through hole", SEE_THROUGH, {}},
-      {"a detail level's fade", DETAIL_FADE, {}},
-      {"a dither over the screen", DITHER, {}},
-      {"CONTROL x frac(computed)", COMPUTED, {.coverage = core::Coverage::LEFT_OUT}},
+  const float sine = std::sin(Constant(0, 0, 2)), cosine = std::cos(Constant(0, 0, 2));
+  const std::array<Shape, 17> shapes = {{
+      {"unscaled", MASKED, core::Coverage::MASKED},
+      {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}},
+      {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}},
+      {"x cb1[1].xy + cb1[2].zw", MOVED, core::Coverage::MASKED, 0, 3, 0, 0,
+       {Constant(1, 1, 0), 0.f, Constant(1, 2, 2), 0.f, Constant(1, 1, 1), Constant(1, 2, 3)}},
+      {"t2's red at zw x 3", OTHER_CHANNEL, core::Coverage::MASKED, 2, 0, 1, 2, {3.f, 0.f, 0.f, 0.f, 3.f, 0.f}},
+      {"parallax", PARALLAX, core::Coverage::MASKED},
+      {"moved, then scaled", MOVED_THEN_SCALED, core::Coverage::MASKED, 0, 3, 0, 0,
+       {Constant(0, 2, 0), 0.f, Constant(0, 1, 0) * Constant(0, 2, 0), 0.f, Constant(0, 2, 1), Constant(0, 1, 1) * Constant(0, 2, 1)}},
+      {"at wz", OTHER_WAY_ROUND, core::Coverage::MASKED, 0, 3, 0, 2, {0.f, 1.f, 0.f, 1.f, 0.f, 0.f}},
+      {"turned", TURNED, core::Coverage::MASKED, 0, 3, 0, 0,
+       {Constant(1, 3, 0) * Constant(1, 1, 0), Constant(1, 3, 0) * Constant(1, 1, 1),
+        Constant(1, 3, 0) * (0.5f - (0.5f * (Constant(1, 1, 0) + Constant(1, 1, 1)))), Constant(1, 3, 1) * Constant(1, 2, 0),
+        Constant(1, 3, 1) * Constant(1, 2, 1), Constant(1, 3, 1) * (0.5f - (0.5f * (Constant(1, 2, 0) + Constant(1, 2, 1))))}},
+      {"turned by an angle", TURNED_BY_ANGLE, core::Coverage::MASKED, 0, 3, 0, 0,
+       {Constant(0, 0, 0) * cosine, Constant(0, 0, 1) * sine, 0.5f - (0.5f * (cosine + sine)), -Constant(0, 0, 0) * sine, Constant(0, 0, 1) * cosine,
+        0.5f - (0.5f * (cosine - sine))}},
+      {"one of ten places", OBJECTS_PLACE, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(3, 1, 0), 0.f, place(0, 8, 3), 0.f, Constant(3, 1, 1), place(1, 9, 2)}},
+      {"blended by a vertex", BLENDED, core::Coverage::MASKED, 0, 0},
+      {"a dissolve", DISSOLVE, SOLID},
+      {"a see-through hole", SEE_THROUGH, SOLID},
+      {"a detail level's fade", DETAIL_FADE, SOLID},
+      {"a dither over the screen", DITHER, SOLID},
+      {"CONTROL x frac(computed)", COMPUTED, LEFT_OUT},
   }};
   std::array<ComPtr<ID3D11PixelShader>, shapes.size()> bound;
+  std::array<core::PixelCoverage, shapes.size()> coverages;
   bool all_as_expected = true;
   for (size_t i = 0; i < shapes.size(); ++i) {
-    core::PixelCoverage found;
-    bound[i] = Bind(shapes[i].source, &found);
+    const Shape& expected = shapes[i];
+    core::PixelCoverage& found = coverages[i];
+    bound[i] = Bind(expected.source, &found);
     CHECK(bound[i]);
-    const core::PixelCoverage& expected = shapes[i].expected;
     const bool same = found.coverage == expected.coverage
                       && (found.coverage != core::Coverage::MASKED
-                          || (found.mask_slot == expected.mask_slot && found.mask_channel == expected.mask_channel && found.uv_semantic == expected.uv_semantic
-                              && found.uv_index == expected.uv_index && found.uv_component == expected.uv_component && found.transform == expected.transform));
+                          || (found.mask_slot == expected.slot && found.mask_channel == expected.channel && found.uv_semantic == "TEXCOORD"
+                              && found.uv_index == expected.uv_index && found.uv_component == expected.uv_component && Near(Matrix(found.transform), expected.matrix)));
     all_as_expected = all_as_expected && same;
-    std::printf("part 2: %-26s %s %s\n", shapes[i].name,
-                found.coverage == core::Coverage::MASKED ? "masked" : (found.coverage == core::Coverage::LEFT_OUT ? "left out" : "solid"),
-                same ? "" : "NOT AS EXPECTED");
+    std::printf("part 2: %-26s %s, %zu registers, %zu steps %s\n", expected.name,
+                found.coverage == core::Coverage::MASKED ? "masked" : (found.coverage == LEFT_OUT ? "left out" : "solid"), found.transform.registers.size(),
+                found.transform.steps.size(), same ? "" : "NOT AS EXPECTED");
   }
   CHECK(all_as_expected);
 
-  // 3. SceneCoverage: a scaled mask stays out unless the host scales UVs; then in, with its registers.
+  // 3. SceneCoverage: a mask at a moved UV stays out unless the host moves UVs; then in, with its transform.
   context->PSSetShader(bound[3].Get(), nullptr, 0);
   twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f});
   SceneShader out;
@@ -570,20 +676,20 @@ int main(int argc, char** argv) {
   twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f, .mask_uv_scales = true});
   SceneShader in;
   CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &in));
-  CHECK(in.foliage && in.mask_transform == shapes[3].expected.transform && in.alpha_cutoff == 0.333f);
+  CHECK(in.foliage && in.mask_transform != nullptr && *in.mask_transform == coverages[3].transform && in.alpha_cutoff == 0.333f);
   context->PSSetShader(bound[4].Get(), nullptr, 0);
   SceneShader other;
   CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &other) && other.mask_slot == 2 && other.mask_channel == 0 && other.uv_component == 2);
   context->PSSetShader(bound[0].Get(), nullptr, 0);
   SceneShader unscaled;
-  CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &unscaled) && unscaled.mask_transform == MaskTransform{} && unscaled.mask_channel == 3);
+  CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &unscaled) && unscaled.mask_transform == nullptr && unscaled.mask_channel == 3);
   std::printf("part 3: scaled mask: left out by default, in with Host::mask_uv_scales; slot, channel and UV handed on\n");
 
   // 4. rt_vertices on the GPU, this add-on's (RT_VERTICES_UV_SCALES) against the plain build (the include before): 4096
-  //    clip-space vertices (identity camera), UVs 0.1 .. 1.1; ranges [100, 400) x a register's .xy, [1000, 1003) x 2 x .zz
-  //    + 0.5, [4000, 4096) x 3 + 2 x another register's .xw. Expected: the plain build's output with those UVs scaled on the CPU (the
-  //    same float products), bit for bit. No ranges: the plain build's bits. CONTROL: the plain build with the ranges
-  //    bound leaves them unscaled.
+  //    clip-space vertices (identity camera), UVs 0.1 .. 1.1; ranges [100, 400), [1000, 1003), [4000, 4096) and more with part 2's
+  //    transforms. Expected: the plain build's output with those UVs moved on the CPU, the packed halves at most one step apart (the
+  //    card's sums and sines are not the CPU's). No ranges: the plain build's bits. CONTROL: the plain build with the ranges bound
+  //    leaves them.
   {
     constexpr UINT VERTICES = 4096;
     constexpr UINT WIDTH = 1024;
@@ -593,24 +699,19 @@ int main(int argc, char** argv) {
       positions[i] = {(i % 64) / 32.f - 1.f, (i / 64) / 32.f - 1.f, 0.5f, 1.f};
       uvs[i] = {0.1f + (0.001f * static_cast<float>(i % 1000)), 1.1f - (0.0007f * static_cast<float>(i % 1300))};
     }
-    using UvScale = core::Runtime::UvScale;
-    const std::array<UvScale, 3> ranges = {{
-        {.first_vertex = 100, .vertices = 300, .registers = 1, .components = 0 | (1 << 2), .scale = {1.f, 1.f}},
-        {.first_vertex = 1000, .vertices = 3, .registers = 1, .components = 2 | (2 << 2), .scale = {2.f, 2.f}, .offset = {0.5f, 0.5f}},
-        {.first_vertex = 4000, .vertices = 96, .registers = 2, .components = (0 << 4) | (3 << 6), .scale = {3.f, 3.f}, .offset_factor = {2.f, 2.f}},
-    }};
-    // Each range's scale register and offset register.
-    const std::array<std::array<float, 4>, 6> registers = {{{4.f, 2.5f, 7.f, 9.f}, {}, {1.f, 1.f, 3.25f, 1.f}, {}, {}, {0.5f, 6.f, 6.f, 0.75f}}};
+    std::vector<core::Runtime::UvScale> ranges;
+    std::vector<std::array<float, 4>> registers;
     std::vector<std::array<float, 2>> scaled_uvs = uvs;
-    for (size_t r = 0; r < ranges.size(); ++r) {
-      const UvScale& range = ranges[r];
-      for (uint32_t i = range.first_vertex; i < range.first_vertex + range.vertices; ++i) {
-        for (uint32_t axis = 0; axis < 2; ++axis) {
-          const float scale = range.scale[axis] * ((range.registers & 1) != 0 ? registers[r * 2][(range.components >> (2 * axis)) & 3] : 1.f);
-          const float offset = range.offset[axis]
-                               + ((range.registers & 2) != 0 ? range.offset_factor[axis] * registers[(r * 2) + 1][(range.components >> (4 + (2 * axis))) & 3] : 0.f);
-          scaled_uvs[i][axis] = (uvs[i][axis] * scale) + offset;
-        }
+    uint32_t moved_vertices = 0;
+    for (const auto& [shape, first, count] : {std::array<uint32_t, 3>{1, 100, 300}, {4, 1000, 3}, {8, 1500, 256}, {9, 2000, 30}, {10, 3001, 513}, {7, 4000, 96}}) {
+      const MaskTransform& transform = coverages[shape].transform;
+      ranges.emplace_back(transform, first, count);
+      std::ranges::copy(Registers(transform), std::back_inserter(registers));
+      const auto matrix = Matrix(transform);
+      moved_vertices += count;
+      for (uint32_t i = first; i < first + count; ++i) {
+        const auto [u, v] = uvs[i];
+        scaled_uvs[i] = {(matrix[0] * u) + (matrix[1] * v) + matrix[2], (matrix[3] * u) + (matrix[4] * v) + matrix[5]};
       }
     }
     const auto buffer = [&](const void* data, UINT bytes, DXGI_FORMAT format, UINT elements) {
@@ -627,8 +728,10 @@ int main(int argc, char** argv) {
     const auto captured = buffer(positions.data(), VERTICES * 16, DXGI_FORMAT_R32G32B32A32_FLOAT, VERTICES);
     const auto captured_uv = buffer(uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
     const auto scaled_uv = buffer(scaled_uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
-    const auto range_view = buffer(ranges.data(), sizeof(ranges), DXGI_FORMAT_R32G32B32A32_UINT, 9);
-    const auto register_view = buffer(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_FLOAT, 6);
+    const auto range_view = buffer(ranges.data(), static_cast<UINT>(ranges.size() * sizeof(ranges[0])), DXGI_FORMAT_R32G32B32A32_UINT,
+                                   static_cast<UINT>(ranges.size() * sizeof(ranges[0]) / 16));
+    const auto register_view = buffer(registers.data(), static_cast<UINT>(registers.size() * 16), DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                      static_cast<UINT>(registers.size()));
     const D3D11_TEXTURE2D_DESC out_desc = {WIDTH, VERTICES / WIDTH, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                            D3D11_BIND_UNORDERED_ACCESS, 0, 0};
     ComPtr<ID3D11Texture2D> out;
@@ -685,18 +788,33 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < left.size(); ++i) count += left[i] != right[i] ? 1 : 0;
       return count;
     };
+    // The same but for the UVs' halves, one step apart at most.
+    const auto far_apart = [](const std::vector<uint32_t>& left, const std::vector<uint32_t>& right) {
+      size_t count = 0;
+      for (size_t i = 0; i < left.size(); ++i) {
+        const auto half_apart = [&](uint32_t shift) { return std::abs(static_cast<int>((left[i] >> shift) & 0xFFFF) - static_cast<int>((right[i] >> shift) & 0xFFFF)); };
+        // Next to 0 the steps are finer than the sums' own error.
+        const auto value_apart = [&](uint32_t shift) {
+          return std::abs(DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(left[i] >> shift))
+                          - DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(right[i] >> shift)));
+        };
+        const bool uv_near = i % 4 == 3 && (half_apart(0) <= 1 || value_apart(0) < 1e-5f) && (half_apart(16) <= 1 || value_apart(16) < 1e-5f);
+        count += (left[i] != right[i] && !uv_near) ? 1 : 0;
+      }
+      return count;
+    };
     const auto expected = run(plain.Get(), scaled_uv.Get(), 0);
     const auto none = run(built.Get(), captured_uv.Get(), 0);
     const auto plain_none = run(plain.Get(), captured_uv.Get(), 0);
-    const auto scaled = run(built.Get(), captured_uv.Get(), 3);
-    const auto control = run(plain.Get(), captured_uv.Get(), 3);
+    const auto scaled = run(built.Get(), captured_uv.Get(), static_cast<uint32_t>(ranges.size()));
+    const auto control = run(plain.Get(), captured_uv.Get(), static_cast<uint32_t>(ranges.size()));
     const size_t none_apart = differing(none, plain_none);
-    const size_t scaled_apart = differing(scaled, expected);
-    const size_t control_apart = differing(control, expected);
-    std::printf("part 4: rt_vertices, no ranges: %zu of %u values apart from the plain build; ranges: %zu apart from the CPU's products "
-                "(CONTROL the plain build with them: %zu apart, %u vertices scaled)\n",
-                none_apart, VERTICES * 4, scaled_apart, control_apart, 300 + 3 + 96);
-    CHECK(none_apart == 0 && scaled_apart == 0 && control_apart > 0);
+    const size_t scaled_apart = far_apart(scaled, expected);
+    const size_t control_apart = far_apart(control, expected);
+    std::printf("part 4: rt_vertices, no ranges: %zu of %u values apart from the plain build; %zu ranges: %zu apart from the CPU's sums "
+                "(CONTROL the plain build with them: %zu apart, %u vertices moved)\n",
+                none_apart, VERTICES * 4, ranges.size(), scaled_apart, control_apart, moved_vertices);
+    CHECK(none_apart == 0 && scaled_apart == 0 && control_apart > moved_vertices / 2);
   }
 
   // 5. Capture's copy of the register: 16 bytes of a dynamic constant buffer (as the game's) at (first constant + register) x 16
@@ -747,25 +865,25 @@ int main(int argc, char** argv) {
       if (code.empty()) continue;
       ++masks;
       const core::PixelCoverage found = core::ClassifyCoverage(code);
-      MaskTransform expected;
+      std::array<float, 6> expected = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
       if (fields[2] != "None") {
         ++scaled_table;
         unsigned table_slot = 0, table_register = 0;
         char u = 'x', v = 'y';
         std::sscanf(fields[2].c_str(), "(%u, %u, '%c%c')", &table_slot, &table_register, &u, &v);
         const auto component = [](char c) { return static_cast<UINT>(c == 'w' ? 3 : c - 'x'); };
-        expected.scale_register = {.slot = table_slot, .index = table_register, .components = {component(u), component(v)}};
+        expected[0] = Constant(table_slot, table_register, component(u));
+        expected[4] = Constant(table_slot, table_register, component(v));
       }
       if (found.coverage != core::Coverage::MASKED) {
         ++left_out;
         std::printf("part 6: %s left out (table: %s)\n", fields[0].c_str(), fields[2].c_str());
         continue;
       }
-      if (found.transform != expected) {
+      if (!Near(Matrix(found.transform), expected)) {
         ++wrong;
-        std::printf("part 6: %s at cb%u[%u], the table's %s\n", fields[0].c_str(), found.transform.scale_register.slot,
-                    found.transform.scale_register.index, fields[2].c_str());
-      } else if (expected != MaskTransform{}) {
+        std::printf("part 6: %s: %zu registers, the table's %s\n", fields[0].c_str(), found.transform.registers.size(), fields[2].c_str());
+      } else if (fields[2] != "None") {
         ++scaled_found;
       } else {
         ++unscaled_kept;

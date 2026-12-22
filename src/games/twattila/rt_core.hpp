@@ -462,9 +462,9 @@ struct SceneShader {
   bool indirect = false;  // its indirect draws too (the game's GPU-culled grass): CaptureIndirect
   const char* uv_semantic = nullptr;
   UINT uv_semantic_index = 0;
-  // The mask's UV as the pixel shader makes it of `uv_semantic`'s (SceneCoverage with Host::mask_uv_scales), that UV's first
-  // component there, and the mask's channel.
-  MaskTransform mask_transform;
+  // The mask's UV as the pixel shader makes it of `uv_semantic`'s (SceneCoverage with Host::mask_uv_scales; null: as it comes), that
+  // UV's first component there, and the mask's channel.
+  const MaskTransform* mask_transform = nullptr;
   UINT uv_component = 0;
   UINT mask_channel = 3;
   UINT mask_slot = 0;
@@ -538,7 +538,7 @@ struct Host {
   // The alpha test's cut-off of the masked draws SceneCoverage finds (their SceneShader::alpha_cutoff, the bridge's
   // rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
   float leaf_cutoff = 0.f;
-  // SceneCoverage also takes masks read at the UV scaled or moved (MaskTransform; Tales' masked prepass): its material registers
+  // SceneCoverage also takes masks read at the UV scaled, turned or moved (MaskTransform; Tales' masked prepass): its constants
   // copied at each draw, the UVs made in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such
   // draws stay out of the scene.
   bool mask_uv_scales = false;
@@ -639,7 +639,7 @@ constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
 constexpr UINT WORLD_TEXELS = 8u << 20;
 constexpr UINT WORLD_BASE = MAX_VERTICES - WORLD_TEXELS;
 constexpr UINT MAX_TREE_VERTICES = 3u << 20;
-// Host::mask_uv_scales: a frame's scaled masks at most (past them, such draws stay out of that frame's scene).
+// Host::mask_uv_scales: a frame's masks at a moved UV at most (past them, such draws stay out of that frame's scene).
 constexpr UINT MAX_UV_SCALES = 16384;
 // As the helper's: meshes unseen this long are released there, and forgotten here.
 constexpr uint64_t RELEASE_FRAMES = 3600;
@@ -787,8 +787,8 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> indirect_probe;  // the indirect draws' numbers of an earlier frame (CaptureIndirect)
   ComPtr<ID3D11Buffer> indirect_probe_source;  // and the game's buffer they are copied from (let go with the scene: ForgetScene)
   ComPtr<ID3D11ShaderResourceView> captured_uv_srv;
-  // Host::mask_uv_scales: the frame's scaled masks (Runtime::uv_scales) and each one's two material registers (its scale's, its
-  // offset's), for rt_vertices.
+  // Host::mask_uv_scales: the frame's masks at a moved UV (Runtime::uv_scales) and each one's MaskTransform::MAX_REGISTERS constants,
+  // for rt_vertices.
   ComPtr<ID3D11Buffer> uv_scale_ranges;
   ComPtr<ID3D11ShaderResourceView> uv_scale_ranges_srv;
   ComPtr<ID3D11Buffer> uv_scales;
@@ -1122,17 +1122,26 @@ struct Runtime {
   std::vector<dlaa_bridge::RtCapture> captures;
   // Flat: its clear keeps its room, so a frame's inserts allocate nothing once a frame as large was seen.
   gtl::flat_hash_set<uint64_t> captured_keys;
-  // Host::mask_uv_scales: this frame's scaled masks by first captured vertex, as rt_vertices reads them (its registers in
+  // Host::mask_uv_scales: this frame's masks at a moved UV by first captured vertex, as rt_vertices reads them (their constants in
   // DeviceObjects::uv_scales in this order).
   struct UvScale {
+    struct Step {
+      uint32_t operation = 0;  // and its left step << 8, its right << 16
+      uint32_t number = 0;
+    };
     uint32_t first_vertex = 0;
     uint32_t vertices = 0;
-    uint32_t registers = 0;   // bit 0: the scale's, bit 1: the offset's
-    uint32_t components = 0;  // the scale's for u and v, the offset's for u and v: 2 bits each
-    std::array<float, 2> scale = {};
-    std::array<float, 2> offset = {};
-    std::array<float, 2> offset_factor = {};
-    std::array<uint32_t, 2> padding = {};
+    std::array<uint32_t, 2> matrix = {};  // MaskTransform::matrix, 8 bits each: u' and v'
+    std::array<Step, MaskTransform::MAX_STEPS> steps = {};
+    UvScale() = default;
+    UvScale(const MaskTransform& transform, uint32_t first_vertex, uint32_t vertices) : first_vertex(first_vertex), vertices(vertices) {
+      for (size_t entry = 0; entry < transform.matrix.size(); ++entry) matrix[entry / 3] |= uint32_t{transform.matrix[entry]} << (8 * (entry % 3));
+      matrix[0] |= static_cast<uint32_t>(transform.steps.size()) << 24;
+      for (size_t index = 0; index < transform.steps.size(); ++index) {
+        const MaskTransform::Step& step = transform.steps[index];
+        steps[index] = {.operation = static_cast<uint32_t>(step.operation) | (uint32_t{step.left} << 8) | (uint32_t{step.right} << 16), .number = step.number};
+      }
+    }
   };
   std::vector<UvScale> uv_scales;
   std::array<float, 16> main_view_projection = {};  // from this frame's main-view captures, for the cascades' (they come later)
@@ -1981,16 +1990,16 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && created(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()), "the sun's constants");
   if (made && host.mask_uv_scales) {
     const D3D11_BUFFER_DESC ranges_desc = {.ByteWidth = MAX_UV_SCALES * sizeof(Runtime::UvScale), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = MAX_UV_SCALES * 2 * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     D3D11_SHADER_RESOURCE_VIEW_DESC ranges_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
     ranges_view.Buffer.NumElements = MAX_UV_SCALES * (sizeof(Runtime::UvScale) / 16);
     D3D11_SHADER_RESOURCE_VIEW_DESC registers_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-    registers_view.Buffer.NumElements = MAX_UV_SCALES * 2;
+    registers_view.Buffer.NumElements = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS;
     if (FAILED(device->CreateBuffer(&ranges_desc, nullptr, objects.uv_scale_ranges.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(objects.uv_scale_ranges.Get(), &ranges_view, objects.uv_scale_ranges_srv.GetAddressOf()))
         || FAILED(device->CreateBuffer(&registers_desc, nullptr, objects.uv_scales.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(objects.uv_scales.Get(), &registers_view, objects.uv_scales_srv.GetAddressOf()))) {
-      objects.uv_scales.Reset();  // the scaled masks then stay out of the scene
+      objects.uv_scales.Reset();  // the masks at a moved UV then stay out of the scene
     }
   }
   if (std::ranges::any_of(scene_shaders, &SceneShader::tessellated)) {
@@ -3213,31 +3222,30 @@ void Capture(Context& command, const SceneShader& shader) {
   // (clip-space games take that path already).
   const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed);
   const bool clip_uv = clip_space && foliage && shader.uv_semantic != nullptr;
-  // SceneShader::mask_transform: its material registers (16 bytes of a bound buffer each) copied beside its vertices for
+  // SceneShader::mask_transform: its constants (16 bytes of a bound buffer each) copied beside its vertices for
   // rt_vertices. Out of this frame's scene when one isn't bound or the frame's room is full.
   struct MaterialRegister {
     ComPtr<ID3D11Buffer> buffer;
     D3D11_BOX bytes = {};
   };
-  std::array<MaterialRegister, 2> material_registers;  // the scale's, the offset's
-  const bool uv_scaled = clip_uv && shader.mask_transform != MaskTransform{};
+  std::array<MaterialRegister, MaskTransform::MAX_REGISTERS> material_registers;
+  const bool uv_scaled = clip_uv && shader.mask_transform != nullptr;
   if (uv_scaled) {
     if (!objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
-    const std::array<const MaskTransform::Register*, 2> asked = {&shader.mask_transform.scale_register, &shader.mask_transform.offset_register};
+    const std::vector<MaskTransform::Register>& asked = shader.mask_transform->registers;
     for (size_t index = 0; index < asked.size(); ++index) {
-      if (asked[index]->slot == NO_UV_REGISTER) continue;
       auto& [buffer, bytes] = material_registers[index];
       UINT first_constant = 0;
       UINT constant_count = 0;
       if (auto* context1 = Context1(native, shader.hash); context1 != nullptr) {
-        context1->PSGetConstantBuffers1(asked[index]->slot, 1, buffer.GetAddressOf(), &first_constant, &constant_count);
+        context1->PSGetConstantBuffers1(asked[index].slot, 1, buffer.GetAddressOf(), &first_constant, &constant_count);
       } else {
-        native->PSGetConstantBuffers(asked[index]->slot, 1, buffer.GetAddressOf());
+        native->PSGetConstantBuffers(asked[index].slot, 1, buffer.GetAddressOf());
       }
       if (!buffer) return;
       D3D11_BUFFER_DESC desc = {};
       buffer->GetDesc(&desc);
-      const UINT at = (first_constant + asked[index]->index) * 16;
+      const UINT at = (first_constant + asked[index].index) * 16;
       if (at + 16 > desc.ByteWidth) return;
       bytes = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
     }
@@ -3867,23 +3875,12 @@ void Capture(Context& command, const SceneShader& shader) {
     Count(CENSUS_SUN_KEPT);
   }
   if (uv_scaled) {
-    const MaskTransform& transform = shader.mask_transform;
-    Runtime::UvScale range = {
-        .first_vertex = next_vertex,
-        .vertices = texels,
-        .components = transform.scale_register.components[0] | (transform.scale_register.components[1] << 2)
-                      | (transform.offset_register.components[0] << 4) | (transform.offset_register.components[1] << 6),
-        .scale = transform.scale,
-        .offset = transform.offset,
-        .offset_factor = transform.offset_factor,
-    };
-    for (uint32_t index = 0; index < material_registers.size(); ++index) {
+    for (size_t index = 0; index < shader.mask_transform->registers.size(); ++index) {
       const auto& [buffer, bytes] = material_registers[index];
-      if (!buffer) continue;
-      range.registers |= 1u << index;
-      native->CopySubresourceRegion(objects.uv_scales.Get(), 0, ((static_cast<UINT>(runtime.uv_scales.size()) * 2) + index) * 16, 0, 0, buffer.Get(), 0, &bytes);
+      const auto to = static_cast<UINT>(((runtime.uv_scales.size() * MaskTransform::MAX_REGISTERS) + index) * 16);
+      native->CopySubresourceRegion(objects.uv_scales.Get(), 0, to, 0, 0, buffer.Get(), 0, &bytes);
     }
-    runtime.uv_scales.push_back(range);
+    runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);
   }
   next_vertex += texels + row_texels;
   if (dynamic) {
@@ -4385,7 +4382,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
           .world_part = {WORLD_BASE, static_cast<uint32_t>(runtime.uv_scales.size()), 0, 0},
       };
       const UINT vertex_groups = (runtime.captured_vertices + 255) / 256;
-      // Host::mask_uv_scales: the frame's scaled masks at t2 / t3 (the game's views there put back).
+      // Host::mask_uv_scales: the frame's masks at a moved UV at t2 / t3 (the game's views there put back).
       BoundSlots<ID3D11ShaderResourceView, 2> game_views;
       if (!runtime.uv_scales.empty()) {
         const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size() * sizeof(Runtime::UvScale)), .bottom = 1, .back = 1};
@@ -6397,8 +6394,8 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
   const std::shared_lock lock(internal::pixel_coverage_mutex);
   const auto found = internal::pixel_coverage.find(reinterpret_cast<uint64_t>(pixel_shader.Get()));
   if (found == internal::pixel_coverage.end() || found->second.coverage == internal::Coverage::LEFT_OUT) return false;
-  // A mask at a scaled or moved UV: in the scene only where the host's rt_vertices makes it.
-  if (found->second.transform != MaskTransform{} && !internal::host.mask_uv_scales) return false;
+  // A mask at a moved UV: in the scene only where the host's rt_vertices makes it.
+  if (!found->second.transform.steps.empty() && !internal::host.mask_uv_scales) return false;
   if (found->second.coverage == internal::Coverage::MASKED) {
     shader->foliage = true;
     shader->uv_semantic = found->second.uv_semantic.c_str();
@@ -6406,7 +6403,7 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
     shader->uv_component = found->second.uv_component;
     shader->mask_slot = found->second.mask_slot;
     shader->mask_channel = found->second.mask_channel;
-    shader->mask_transform = found->second.transform;
+    shader->mask_transform = found->second.transform.steps.empty() ? nullptr : &found->second.transform;
     if (internal::host.leaf_cutoff != 0.f) shader->alpha_cutoff = internal::host.leaf_cutoff;
   }
   return true;

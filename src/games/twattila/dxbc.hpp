@@ -70,6 +70,7 @@ constexpr uint32_t OP_MUL = 56;
 constexpr uint32_t OP_RESINFO = 61;
 constexpr uint32_t OP_RET = 62;
 constexpr uint32_t OP_RETC = 63;
+constexpr uint32_t OP_ROUND_NE = 64;
 constexpr uint32_t OP_ROUND_NI = 65;
 constexpr uint32_t OP_SAMPLE = 69;
 constexpr uint32_t OP_SAMPLE_C = 70;
@@ -624,7 +625,7 @@ inline size_t FirstInstruction(const std::vector<uint32_t>& tokens, size_t* temp
   while (first_instruction < tokens.size()) {
     const uint32_t opcode = tokens[first_instruction] & 0x7FF;
     const bool declaration = (opcode >= 88 && opcode <= 106) || (opcode >= 143 && opcode <= 162) || opcode == 206
-                             || (opcode == OP_CUSTOMDATA && (tokens[first_instruction] >> 11) == 3);
+                             || opcode == OP_CUSTOMDATA;  // an immediate constant buffer; a comment or debug data (Divinity 2's)
     if (!declaration) break;
     const size_t length = Length(tokens, first_instruction);
     if (length == 0) return 0;
