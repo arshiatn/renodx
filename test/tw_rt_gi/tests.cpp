@@ -35,11 +35,14 @@
 //    material, from the history or a neighbour.
 // 13. A kept sample's age: every one lives to 25 frames, none past 50, between them each texel its own limit.
 // 14. A black plate 0.3 m over half the ground: RTXDI's ray-traced bias correction gives the light its closed form has within 2 %, at the
-//    edge too, under a still camera and one that moves (Basic, the default, is said beside it: it loses a fifth there). The first
-//    band, 0.64 to 1.28 m under the plate, is said and not judged: 0.93 of a light that is itself 2 to 4 % of the open sky's.
+//    edge too, under a still camera (Basic, the default, is said beside it: it loses a fifth there). The first band, 0.64 to 1.28 m
+//    under the plate, is said and not judged: 0.92 of a light that is itself 2 to 4 % of the open sky's. The second band's light is
+//    0.9811, close to the bar, and 24 frames of it have a standard error of 0.008: 6144 are judged (0.0005; eight starting frames
+//    gave 0.9803 to 0.9818).
 // 15. A body that comes toward the camera, by 5, 20 and 100 mm a frame at 10 m, its scene the rays' offset under its rays' starts: with the
 //    ray-traced bias correction the even sky's light stays 1 and even (deviation at most 0.01).
-// 16. Where the light comes from, for NRD's SH mode: the light times its direction over the light, summed, is the closed form of the uneven
+// 16. Part 14's plate under a camera that moves, the same bar and frames (eight starting frames: 0.9801 to 0.9820).
+// 17. Where the light comes from, for NRD's SH mode: the light times its direction over the light, summed, is the closed form of the uneven
 //    ambient cube at the surface's own face, from the final shading's NRD_SH build on two faces and from the paths' NRD_HIT_CLAMP build.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
@@ -64,6 +67,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -253,25 +257,31 @@ int main(int argc, char** argv) {
     device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
     return resource;
   };
+  ComPtr<ID3D12Resource> staging;  // fill's, kept: each copy from it has ended when fill returns
   const auto fill = [&](ID3D12Resource* target, const void* data, uint32_t texel_size) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
     device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    std::vector<uint8_t> rows(total);
-    for (uint32_t y = 0; y < desc.Height; ++y) {
-      std::memcpy(rows.data() + y * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
+    if (staging == nullptr || staging->GetDesc().Width < total) {
+      staging = buffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
     }
-    const ComPtr<ID3D12Resource> staging = upload(rows.data(), rows.size());
+    uint8_t* mapped = nullptr;
+    staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
+    for (uint32_t y = 0; y < desc.Height; ++y) {
+      std::memcpy(mapped + size_t{y} * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
+    }
+    staging->Unmap(0, nullptr);
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     execute();
   };
-  // A texture's or a buffer's content as Ts, rows packed, after the work recorded so far.
-  const auto read = [&]<typename T>(ID3D12Resource* source, std::vector<T>* values) {
-    const D3D12_RESOURCE_DESC desc = source->GetDesc();
+  // A texture's or a buffer's content as Ts, rows packed, after the work recorded so far; a texture's `columns` from `left` alone (0: all).
+  const auto read = [&]<typename T>(ID3D12Resource* source, std::vector<T>* values, uint32_t left = 0, uint32_t columns = 0) {
+    D3D12_RESOURCE_DESC desc = source->GetDesc();
     const bool flat = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+    if (columns != 0) desc.Width = columns;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
     uint64_t total = desc.Width;
     if (!flat) device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
@@ -281,7 +291,8 @@ int main(int argc, char** argv) {
     } else {
       const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
       const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
-      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+      const D3D12_BOX box = {.left = left, .top = 0, .front = 0, .right = left + static_cast<UINT>(desc.Width), .bottom = desc.Height, .back = 1};
+      list->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
     }
     execute();
     const size_t row_size = (flat ? size_t{desc.Width} : size_t{desc.Width} * sizeof(T));
@@ -526,13 +537,13 @@ int main(int argc, char** argv) {
     }
     std::memcpy(pass->mapped[cbuffer] + variable.StartOffset, &value, std::min<size_t>(sizeof(value), variable.Size));
   };
-  const auto dispatch = [&](Pass* pass) {
+  const auto dispatch = [&](Pass* pass, uint32_t width = BOUNCE_WIDTH, uint32_t height = BOUNCE_HEIGHT) {
     ID3D12DescriptorHeap* heaps[] = {pass->heap.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(pass->root.Get());
     list->SetPipelineState(pass->pipeline.Get());
     list->SetComputeRootDescriptorTable(0, pass->heap->GetGPUDescriptorHandleForHeapStart());
-    list->Dispatch((BOUNCE_WIDTH + 7) / 8, (BOUNCE_HEIGHT + 7) / 8, 1);
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     execute();
   };
 
@@ -660,6 +671,7 @@ int main(int argc, char** argv) {
            {"nrd_direction", {nrd_direction.Get()}},
            {"nrd_hit_distance", {nrd_hit_distance.Get()}},
            {"positions", {positions.Get()}},
+           {"made_positions", {positions.Get()}},
            {"previous_positions", {previous_positions.Get()}},
            {"guide_normals", {guide_normals.Get()}},
            {"guide_albedo", {guide_albedo.Get()}},
@@ -707,6 +719,7 @@ int main(int argc, char** argv) {
   fill_material({});
 
   Pass made;
+  Pass made_positions;
   Pass temporal_pass;
   Pass spatial_pass;
   Pass temporal_raytraced;
@@ -715,14 +728,15 @@ int main(int argc, char** argv) {
   Pass paths;
   Pass final_nrd;
   Pass paths_nrd;
-  const std::array<Pass*, 7> passes = {&made, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd};
+  const std::array<Pass*, 8> passes = {&made, &made_positions, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd};
   struct PassSource {
     std::string file;
     std::vector<std::wstring> defines;
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 9> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 10> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+                                              {"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {L"POSITIONS"}, &made_positions},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
                                               {helper + "rt_gi_spatial.hlsl", {}, &spatial_pass},
                                               {helper + "rt_gi_temporal.hlsl", {L"GI_BIAS_RAYTRACED"}, &temporal_raytraced},
@@ -781,6 +795,7 @@ int main(int argc, char** argv) {
   uint32_t frame = 0;
   std::array<float, 4> positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
   bool positions_moved = false;
+  std::optional<std::array<float, 2>> even_motion;  // what render_motion holds everywhere
   const Scene* bound_scene = nullptr;
   const auto run_frame = [&](const Scene& scene, const Step& step) {
     if (&scene != bound_scene) {
@@ -802,15 +817,15 @@ int main(int argc, char** argv) {
     positions_moved = positions_view != view;
     if (positions_moved) {
       positions_view = view;
-      std::vector<Float4> points(size_t{WIDTH} * HEIGHT);
-      for (uint32_t y = 0; y < HEIGHT; ++y) {
-        for (uint32_t x = 0; x < WIDTH; ++x) {
-          points[size_t{y} * WIDTH + x] = {ground_left + (x + 0.5f) * texel / SCALE, step.body, ground_top + (y + 0.5f) * texel / SCALE, step.height - step.body};
-        }
-      }
-      fill(positions.Get(), points.data(), sizeof(Float4));
+      set(&made_positions, "Samples", "ground_left", ground_left);
+      set(&made_positions, "Samples", "ground_top", ground_top);
+      set(&made_positions, "Samples", "ground_height", step.body);
+      set(&made_positions, "Samples", "texel_size", texel / SCALE);
+      set(&made_positions, "Samples", "view_distance", step.height - step.body);
+      dispatch(&made_positions, WIDTH, HEIGHT);
     }
-    if (step.moved) {
+    if (step.moved && (step.body_speed > 0.f || even_motion != step.object_motion)) {
+      even_motion = (step.body_speed > 0.f) ? std::nullopt : std::optional(step.object_motion);
       std::vector<std::array<float, 2>> motion(size_t{WIDTH} * HEIGHT, step.object_motion);
       if (step.body_speed > 0.f) {
         const float distance = step.height - step.body;
@@ -1179,38 +1194,43 @@ int main(int argc, char** argv) {
     return broken == 0 && broken_stored == 0 && std::abs(mean - 1.0) <= FURNACE_TOLERANCE;
   };
 
-  // The mean of the bounce's green over the inner rows, by column.
-  const auto add_columns = [&](std::vector<double>* columns) {
-    std::vector<Float4> texels;
-    read(bounce.Get(), &texels);
-    for (uint32_t y = 40; y < BOUNCE_HEIGHT - 40; ++y) {
-      for (uint32_t x = 0; x < BOUNCE_WIDTH; ++x) (*columns)[x] += texels[size_t{y} * BOUNCE_WIDTH + x].y / (BOUNCE_HEIGHT - 80.0);
-    }
-  };
-  // 48 frames of `step`, the last 24's columns against `truth` (by column) in bands of texels from the picture's middle.
+  // 24 frames of `step` and `judged` more (a multiple of 24), the mean of the bounce's green over these and the inner rows against `truth`
+  // (by column), in bands of texels from the picture's middle. Over 24: the first judged band's standard error too, from the means of
+  // each 24 frames (frames beside each other share their history).
   constexpr std::array<int, 11> BANDS = {-64, -32, -16, -8, -3, 0, 3, 8, 16, 32, 64};
-  const auto by_band = [&](const Scene& scene, const Step& step, const char* name, const std::function<double(uint32_t)>& truth) {
-    std::vector<double> columns(BOUNCE_WIDTH);
-    for (int index = 0; index < 48; ++index) {
+  const auto by_band = [&](const Scene& scene, const Step& step, const char* name, const std::function<double(uint32_t)>& truth, int judged = 24) {
+    constexpr uint32_t FIRST = BOUNCE_WIDTH / 2 + BANDS.front();
+    constexpr uint32_t COLUMNS = BANDS.back() - BANDS.front();
+    std::vector<std::array<double, BANDS.size() - 1>> blocks(judged / 24);
+    std::vector<Float4> texels;
+    for (int index = 0; index < 24 + judged; ++index) {
       Step now = step;
       now.history = index > 0;
       now.top = index * step.drift;
       now.previous_top = (index - 1) * step.drift;
       run_frame(scene, now);
-      if (index >= 24) add_columns(&columns);
+      if (index < 24) continue;
+      read(bounce.Get(), &texels, FIRST, COLUMNS);
+      for (size_t band = 0; band < blocks[0].size(); ++band) {
+        double light = 0.0;
+        double right = 0.0;
+        for (int x = BANDS[band] - BANDS.front(); x < BANDS[band + 1] - BANDS.front(); ++x) {
+          for (uint32_t y = 40; y < BOUNCE_HEIGHT - 40; ++y) light += texels[size_t{y} * COLUMNS + x].y;
+          right += truth(FIRST + x) * (BOUNCE_HEIGHT - 80);
+        }
+        blocks[(index / 24) - 1][band] += light / right / 24.0;
+      }
     }
     std::array<double, BANDS.size() - 1> shares = {};
+    for (const auto& block : blocks) {
+      for (size_t band = 0; band < shares.size(); ++band) shares[band] += block[band] / blocks.size();
+    }
     std::printf("   %s:", name);
-    for (size_t band = 0; band < shares.size(); ++band) {
-      double light = 0.0;
-      double right = 0.0;
-      for (int x = BANDS[band]; x < BANDS[band + 1]; ++x) {
-        const uint32_t column = BOUNCE_WIDTH / 2 + x;
-        light += columns[column] / 24.0;
-        right += truth(column);
-      }
-      shares[band] = light / right;
-      std::printf(" %.3f", shares[band]);
+    for (const double share : shares) std::printf(" %.4f", share);
+    if (blocks.size() > 1) {
+      double squares = 0.0;
+      for (const auto& block : blocks) squares += (block[1] - shares[1]) * (block[1] - shares[1]);
+      std::printf(" (%d frames, the second +- %.4f)", judged, std::sqrt(squares / (blocks.size() - 1) / blocks.size()));
     }
     std::printf("\n");
     return shares;
@@ -1359,25 +1379,29 @@ int main(int argc, char** argv) {
     std::printf("   alive after 25 frames %.4f (1), 34 %.4f (some), 51 %.4f (0)\n", alive[25], alive[34], alive[51]);
     return alive[25] > 0.999 && alive[34] > 0.01 && alive[34] < 0.7 && alive[51] == 0.0;
   };
-  const auto part_plate = [&]() {
-    // The sky past the plate's edge (x 0): half of 1 plus its direction's sine.
-    const auto truth = [](uint32_t column) {
-      const double x = LEFT + ((column + 0.5) * TEXEL);
-      return 0.5 * (1.0 + (x / std::hypot(x, 0.3)));
+  // The sky past the plate's edge (x 0): half of 1 plus its direction's sine.
+  const auto plate_truth = [](uint32_t column) {
+    const double x = LEFT + ((column + 0.5) * TEXEL);
+    return 0.5 * (1.0 + (x / std::hypot(x, 0.3)));
+  };
+  constexpr int PLATE_FRAMES = 6144;
+  // Beside the plate with RTXDI's ray-traced bias correction, every band but the first within 2 % over `judged` frames; a wrong shader's
+  // rows are far off (0.88) and end with 24 frames.
+  const auto plate_right = [&](const Step& step, const char* name, int judged) {
+    const auto within = [](const auto& shares, double tolerance) {
+      return std::all_of(shares.begin() + 1, shares.end(), [&](double share) { return std::abs(share - 1.0) <= tolerance; });
     };
-    const Step step = {.sample = Sample::Plate, .ceiling = 0.3f};
-    Step traced = step;
-    traced.ray_traced = true;
-    const auto basic = by_band(plate, step, "Basic (NVIDIA's default)", truth);
-    const auto corrected = by_band(plate, traced, "the ray-traced correction", truth);
-    const auto right = [](double share) { return std::abs(share - 1.0) <= 0.02; };
-    if (!std::ranges::all_of(corrected.begin() + 1, corrected.end(), right) || basic[4] >= 0.85 || basic[5] >= 0.85) return false;
+    return within(by_band(plate, step, name, plate_truth), 0.07) && within(by_band(plate, step, name, plate_truth, judged), 0.02);
+  };
+  const auto part_plate = [&]() {
+    const auto basic = by_band(plate, {.sample = Sample::Plate, .ceiling = 0.3f}, "Basic (NVIDIA's default)", plate_truth);
+    return basic[4] < 0.85 && basic[5] < 0.85
+           && plate_right({.sample = Sample::Plate, .ray_traced = true, .ceiling = 0.3f}, "the ray-traced correction", PLATE_FRAMES);
+  };
+  const auto part_plate_drift = [&]() {
     // The ground's shared motion is the camera's: 2.7 texels a frame.
-    traced.drift = 2.7f * TEXEL;
-    traced.object_motion = {0.f, 2.7f * SCALE};
-    traced.moved = true;
-    const auto drifting = by_band(plate, traced, "the same, the camera moving", truth);
-    return std::ranges::all_of(drifting.begin() + 1, drifting.end(), right);
+    return plate_right({.sample = Sample::Plate, .object_motion = {0.f, 2.7f * SCALE}, .moved = true, .drift = 2.7f * TEXEL, .ray_traced = true, .ceiling = 0.3f},
+                       "the same, the camera moving", PLATE_FRAMES);
   };
   const auto part_body = [&]() {
     constexpr int FRAMES = 16;
@@ -1488,7 +1512,7 @@ int main(int argc, char** argv) {
     return apart <= 1e-5 && chosen && chosen_under && own;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 17> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 18> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1504,7 +1528,8 @@ int main(int argc, char** argv) {
                                                                                {"13 the age", part_age},
                                                                                {"14 beside a plate", part_plate},
                                                                                {"15 a body that comes nearer", part_body},
-                                                                               {"16 where the light comes from", part_directions}}};
+                                                                               {"16 beside a plate, the camera moving", part_plate_drift},
+                                                                               {"17 where the light comes from", part_directions}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1533,7 +1558,7 @@ int main(int argc, char** argv) {
       {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli", "if (surface.moved) return GiSampleVisible(surface, sample_position);", "", 15},
       {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));",
        "return false;", 15},
-      {"2b the camera's motion taken for the ground's own", "rt_gi_bridge.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 14},
+      {"2b the camera's motion taken for the ground's own", "rt_gi_bridge.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength, reservoir);",
        "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength * 0.5714f, reservoir);", 5},
       {"2d the radius in render pixels", "rt_gi_spatial.hlsl", "    RTXDI_RandomSamplerState rng",
@@ -1553,10 +1578,10 @@ int main(int argc, char** argv) {
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",
        "initial_distance) * pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
       {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
-       "coming = initial_direction;", 16},
+       "coming = initial_direction;", 17},
       {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
-       "coming = surface.normal;", 16},
-      {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 16},
+       "coming = surface.normal;", 17},
+      {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 17},
   });
   // Every shader the parts and the mutants run, made ahead.
   for (const PassSource& source : sources) {
