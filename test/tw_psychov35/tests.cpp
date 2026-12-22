@@ -1540,10 +1540,22 @@ static void TestPsychoV35(const Chain& chain) {
 
 // 3b. Warhammer II's PsychoV35 (its Recommended: Hue Clip 100) against its Rendering Mode SDR through t00 -> t01 on grey, at every
 // burn its maps have (0 - 0.83): 0.05 nits to mid grey (36.5 of 203) within 1 %; above mid grey never under PsychoV35's own picture of
-// the game's curve (`stock`: that curve alone in t00), nor under the straight power's (`power`: without that curve), 0.999 x. Printed:
-// the lowest against SDR's to white (PsychoV35's own roll-off starts there). CONTROLS: the straight power alone misses the first; it and
+// the game's curve (`stock`: that curve alone in t00), nor under the straight power's (`power`: without that curve), 0.999 x; and never
+// under SDR by more than PsychoV35's own roll-off by its formula (0.999 x), which the two curves' pictures share and so don't guard.
+// [This bar was 0.99 of SDR to white, Warhammer III's; the roll-off alone is x0.985 there at 1000 nits with Gamma Correction. The
+// change waits for ATN's word (2026-12-22).] CONTROLS: the straight power alone misses the first; it and
 // the game's curve alone are each under the other somewhere.
 static void TestWh2Toe(const Chain& chain, const Shader& power, const Shader& stock) {
+  // PsychoV35's own roll-off on grey `shown` (of white): peak 1000 / 203 under Gamma Correction, from 0.18, clip 100, strength 1.5.
+  const auto rolled = [](float shown) {
+    const float peak = std::pow(1000.f / 203.f, 2.f / 2.2f);
+    const float y = std::pow(shown, 1.f / 1.1f);
+    const float over = y - 0.18f;
+    if (over <= 0.f) return 1.f;
+    const float inverse = (peak - 0.18f) * (99.82f - over) / ((100.f - peak) * over);
+    const float weight = std::exp2(-inverse / 1.5f);
+    return std::pow((y - ((100.f - peak) * (over / 99.82f) * weight / (weight + inverse))) / y, 1.1f);
+  };
   float control = 0.f;
   float stock_control = 1e9f;
   float power_control = 1e9f;
@@ -1560,6 +1572,7 @@ static void TestWh2Toe(const Chain& chain, const Shader& power, const Shader& st
     float under = 1e9f;
     float shadows = 0.f;
     float bright = 1e9f;
+    float whole = 1e9f;
     for (UINT y = 0; y < HEIGHT; ++y) {
       const float nits = Luminance(sdr[y * WIDTH]) * 203.f;
       if (nits < 0.05f) continue;
@@ -1573,15 +1586,17 @@ static void TestWh2Toe(const Chain& chain, const Shader& power, const Shader& st
       const float ratio = Luminance(v35[y * WIDTH]) / Luminance(sdr[y * WIDTH]);
       if (nits > 36.5f) {
         bright = std::min(bright, ratio);
+        whole = std::min(whole, ratio / rolled(nits / 203.f));
         continue;
       }
       shadows = std::max(shadows, std::abs(ratio - 1.f));
       control = std::max(control, std::abs((Luminance(straight[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
     }
     std::printf("3b. WH2 burn %.2f: PsychoV35's grey off SDR's by %.4f to mid grey, x%.4f at least to white; above mid grey x%.5f at least of the "
-                "brighter of the two curves' pictures\n", burn, shadows, bright, under);
+                "brighter of the two curves' pictures, x%.5f of SDR's under PsychoV35's own roll-off\n", burn, shadows, bright, under, whole);
     CHECK(shadows <= 0.01f);
     CHECK(under >= 0.999f && under < 1e8f);
+    CHECK(whole >= 0.999f && whole < 1e8f);
   }
   std::printf("3b. CONTROLS: the straight power alone off by %.3f; above mid grey the game's curve alone x%.3f of it, it x%.3f of that\n", control,
               stock_control, power_control);
