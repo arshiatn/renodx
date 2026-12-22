@@ -33,8 +33,7 @@
 
 // What the naked functions below read and write: outside the unnamed namespace, so that the compiler keeps them.
 extern "C" {
-void* draw_walk_call = nullptr;       // the next Call
-uint64_t* draw_walk_probe = nullptr;  // the address probe's next pair
+void* draw_walk_call = nullptr;  // the next Call
 uint64_t draw_walk_rsp = 0;
 uint64_t draw_walk_rax = 0;
 uint64_t draw_walk_target = 0;
@@ -242,7 +241,7 @@ std::vector<Call> Walk(World* world, uint32_t begin, uint32_t end, const SiteByt
   return {calls.begin(), calls.begin() + static_cast<ptrdiff_t>(std::min(made, calls.size()))};
 }
 
-// Where the stub's prefetches are, and what each must name: the soldier `ahead` places on, his `part`, a byte of it.
+// What each prefetch of the stub must name: the soldier `ahead` places on, his `part`, a byte of it.
 enum Part : uint8_t { OBJECT, RECORD, BODY, MODEL, MODEL_LIST_0, MODEL_LIST_1 };
 struct Named {
   uint32_t ahead;
@@ -256,65 +255,60 @@ constexpr std::array<Named, 14> NAMED = {{
     {3, OBJECT, 0x2a8},
 }};
 
-void TestNamed(std::span<const uint8_t> code, std::mt19937* random) {
-  std::vector<size_t> prefetches;
-  for (size_t offset = 0; offset + 3 < code.size(); ++offset) {
-    if (code[offset] == 0x0f && code[offset + 1] == 0x18) prefetches.push_back(offset);
+// The prefetches of the code under test, each made an illegal instruction of the same length: the handler notes which
+// one it was, the address it names and the running index, and goes on behind it.
+struct Seen {
+  size_t prefetch;
+  uint64_t address;
+  uint64_t index;
+  auto operator<=>(const Seen&) const = default;
+};
+const uint8_t* probed_code = nullptr;
+std::vector<size_t> probed_offsets;
+std::vector<Seen> probed;
+LONG CALLBACK OnPrefetch(EXCEPTION_POINTERS* error) {
+  CONTEXT* context = error->ContextRecord;
+  const auto found = std::ranges::find(probed_offsets, context->Rip - reinterpret_cast<uintptr_t>(probed_code));
+  if (error->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION || found == probed_offsets.end()) {
+    return EXCEPTION_CONTINUE_SEARCH;
   }
-  Expect(prefetches.size() == NAMED.size(), "soldiers ahead: the stub has the table's number of prefetches");
-  if (prefetches.size() != NAMED.size()) return;
-  // One prefetch at a time as `lea rcx, [the same address]` (the same length: no prefix on any of them), and right
-  // behind it a jump to a probe that keeps rcx and the index and goes on as the stub's end does.
-  auto* copy = static_cast<uint8_t*>(FakeCodeNearGame(code.size() + 64));
-  auto* probe = static_cast<uint8_t*>(FakeCodeNearGame(128));
-  {
-    std::vector<uint8_t> bytes = {0x48, 0xba};  // mov rdx, imm64: &draw_walk_probe
-    const auto cursor = reinterpret_cast<uintptr_t>(&draw_walk_probe);
-    bytes.insert(bytes.end(), reinterpret_cast<const uint8_t*>(&cursor), reinterpret_cast<const uint8_t*>(&cursor) + 8);
-    for (const uint8_t byte : {0x4c, 0x8b, 0x02,                    // mov r8, [rdx]
-                               0x49, 0x89, 0x08,                    // mov [r8], rcx
-                               0x49, 0x89, 0x68, 0x08,              // mov [r8 + 8], rbp
-                               0x49, 0x83, 0xc0, 0x10,              // add r8, 16
-                               0x4c, 0x89, 0x02,                    // mov [rdx], r8
-                               0x89, 0xe9, 0xe9, 0, 0, 0, 0}) {     // mov ecx, ebp; jmp behind the site
-      bytes.push_back(byte);
+  // [rsi] or [rdx], with no distance, one byte's or four bytes'.
+  const auto* instruction = reinterpret_cast<const uint8_t*>(context->Rip);
+  const uint8_t mode = instruction[2] >> 6;
+  int32_t distance = 0;
+  if (mode == 1) distance = static_cast<int8_t>(instruction[3]);
+  if (mode == 2) std::memcpy(&distance, instruction + 3, sizeof(distance));
+  probed.push_back({.prefetch = static_cast<size_t>(found - probed_offsets.begin()),
+                    .address = (((instruction[2] & 7) == 6) ? context->Rsi : context->Rdx) + distance,
+                    .index = context->Rbp});
+  context->Rip += (mode == 0) ? 3 : ((mode == 1) ? 4 : 7);
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+void TestNamed(uint8_t* stub, size_t bytes, std::mt19937* random) {
+  probed_code = stub;
+  for (size_t offset = 0; offset + 3 < bytes; ++offset) {
+    if (stub[offset] == 0x0f && (stub[offset + 1] == 0x18 || stub[offset + 1] == 0x0d)) {
+      probed_offsets.push_back(offset);
+      stub[offset + 1] = 0x0b;
     }
-    std::ranges::copy(bytes, probe);
-    Put(probe, bytes.size() - 4,
-        static_cast<int32_t>(static_cast<intptr_t>(LOOP.address + LOOP.length) - reinterpret_cast<intptr_t>(probe + bytes.size())));
   }
+  FlushInstructionCache(GetCurrentProcess(), stub, bytes);
+  Expect(probed_offsets.size() == NAMED.size(), "soldiers ahead: the stub has the table's number of prefetches");
+  if (probed_offsets.size() != NAMED.size()) return;
+  void* const handler = AddVectoredExceptionHandler(1, &OnPrefetch);
   uint32_t wrong = 0;
-  uint32_t seen = 0;
-  for (uint32_t round = 0; round < 60; ++round) {
+  size_t seen = 0;
+  for (uint32_t round = 0; round < 400; ++round) {
     World world = MakeWorld(40, 24, false, random);
     const uint32_t begin = (*random)() % 8;
     const uint32_t end = begin + (*random)() % 17;
-    for (size_t index = 0; index < NAMED.size(); ++index) {
-      const Named& named = NAMED[index];
-      std::ranges::copy(code, copy);
-      Put(copy, code.size() - 4,
-          static_cast<int32_t>(static_cast<intptr_t>(LOOP.address + LOOP.length) - reinterpret_cast<intptr_t>(copy + code.size())));
-      const size_t at = prefetches[index];
-      const size_t length = 3 + ((copy[at + 2] >> 6 == 1) ? 1 : ((copy[at + 2] >> 6 == 2) ? 4 : 0));
-      copy[at] = 0x48;
-      copy[at + 1] = 0x8d;
-      copy[at + length] = 0xe9;
-      Put(copy, at + length + 1, static_cast<int32_t>(probe - (copy + at + length + 5)));
-      FlushInstructionCache(GetCurrentProcess(), copy, code.size());
-      std::vector<uint64_t> found(64);
-      draw_walk_probe = found.data();
-      Walk(&world, begin, end, JumpTo(LOOP, copy));
-      found.resize(static_cast<size_t>(draw_walk_probe - found.data()));
-      // A branch over the prefetch to the byte behind it meets the jump too, with the index still in rcx.
-      for (size_t pair = 0; pair < found.size();) {
-        if (found[pair] == found[pair + 1]) {
-          found.erase(found.begin() + static_cast<ptrdiff_t>(pair), found.begin() + static_cast<ptrdiff_t>(pair + 2));
-        } else {
-          pair += 2;
-        }
-      }
-      std::vector<uint64_t> expected;
-      for (uint32_t place = begin; place < end; ++place) {
+    probed.clear();
+    Walk(&world, begin, end, JumpTo(LOOP, stub));
+    std::vector<Seen> expected;
+    for (uint32_t place = begin; place < end; ++place) {
+      for (size_t index = 0; index < NAMED.size(); ++index) {
+        const Named& named = NAMED[index];
         if (end - place <= named.ahead) continue;
         const uint32_t soldier = world.indices[place + named.ahead];
         const bool model = world.modes[soldier] == AS_MODEL && world.models[soldier] != nullptr;
@@ -328,15 +322,17 @@ void TestNamed(std::span<const uint8_t> code, std::mt19937* random) {
           case MODEL_LIST_1: base = (model ? world.model_lists[soldier][1] : nullptr); break;
         }
         if (base == nullptr) continue;
-        expected.push_back(reinterpret_cast<uintptr_t>(base) + named.offset);
-        expected.push_back(place);
+        expected.push_back(
+            {.prefetch = index, .address = reinterpret_cast<uintptr_t>(base) + named.offset, .index = place});
       }
-      wrong += ((found == expected) ? 0 : 1);
-      seen += static_cast<uint32_t>(expected.size() / 2);
     }
+    wrong += ((probed == expected) ? 0 : 1);
+    seen += expected.size();
   }
-  Expect(wrong == 0 && seen > 1000, "soldiers ahead: each prefetch names the table's byte of the right soldier, and only "
-                                    "where there is one");
+  RemoveVectoredExceptionHandler(handler);
+  Expect(wrong == 0 && seen > 10000, "soldiers ahead: each prefetch names the table's byte of the right soldier, and only "
+                                     "where there is one");
+  std::printf("  prefetches looked at: %zu, rounds that differ: %u\n", seen, wrong);
 }
 
 void TestWalk(const SiteBytes& ours, uint64_t soldiers, std::mt19937* random) {
@@ -653,8 +649,9 @@ int wmain(int argc, wchar_t** argv) {
                && game_code::PART_COPY_AVX_EXITS[0].rel32_offset == game_code::PART_COPY_AVX.size() - 4,
            "both stubs end with a jump behind the code they stand for");
     const std::vector<uint8_t> walk = code_of(3, game_code::SOLDIERS_AHEAD);
-    TestWalk(JumpTo(LOOP, place(walk, LOOP.address + LOOP.length)), rounds, &random);
-    TestNamed(walk, &random);
+    uint8_t* const walk_stub = place(walk, LOOP.address + LOOP.length);
+    TestWalk(JumpTo(LOOP, walk_stub), rounds, &random);
+    TestNamed(walk_stub, walk.size(), &random);
     SetSite(LOOP, GameBytes(LOOP));
     if (IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != FALSE) {
       TestCopy(JumpTo(COPY, place(code_of(4, game_code::PART_COPY_AVX), COPY_END)), rounds, &random64);
