@@ -1,5 +1,31 @@
 # Total War: ROME II - Emperor Edition (RenoDX HDR, ATN)
 
+### Review fixes (2026-12-22; built only, not run in game)
+
+Changed:
+- **Ray-traced sun shadows replace the game's shadow maps** (they were multiplied): Softness shows in full, no blocky second
+  shadow. The baked far shadows from about 200 m, smoke, clouds and the water's shadows stay the game's.
+- A new install starts in **HDR (PsychoV35)**, as Reset and Recommended set it. A saved mode stays.
+- One big fire (fire_5s_timed) is drawn at the game's brightness at VFX Fire Brightness 1; it was at a fifth.
+- Peak goes down to 100 nits. Preset **Off** shows the game's own look.
+- More Tests: no rows that change the game's rules (fog of war, unit sight, animals, fire durations) and none that a slider of
+  Graphics already moves.
+
+Fixed:
+- Ray tracing: a black circle on the ground under the camera, and ground shadows that changed while the camera moved.
+- Skin under Ray-Traced Global Illumination and Light Bounce was too dark.
+- VFX Brightness reaches 15 more kinds of fire, smoke, blood and arrows (shader model 3.0 / 4.1 and lower qualities); the
+  Lens Flare slider reaches the ghosts of the game's HDR flare.
+- Below 100 % render scale the bloom sits on its light and the vignette on the middle of the screen.
+- Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early.
+- PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
+- The memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer computed.
+
+Checked: the 16 newly replaced effect shaders against the game's own bytes on the card (equal at slider 1, all different at 0.99).
+
+In game: a battle with RT shadows at each in-game Shadows setting (no lit band where the shadow maps ended, far shadows from about
+200 m as before); a burning siege with VFX Brightness 1 and 2; two battles in a row with ray tracing (memory falls between them).
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's

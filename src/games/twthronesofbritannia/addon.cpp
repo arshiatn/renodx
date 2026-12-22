@@ -2423,7 +2423,8 @@ bool AttachAddon() {
     reshade::set_config_value(nullptr, "renodx", "SettingsRevision", SETTINGS_REVISION);
   }
 
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  // Preset "Off": the game's own look (Rendering Mode SDR, every look slider at the game's value).
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, &ApplySdrPreset);
 
   // The at-start tests (audio memory): written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

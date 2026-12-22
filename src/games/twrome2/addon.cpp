@@ -2036,8 +2036,6 @@ bool configured = false;
 bool attached = false;
 bool addon_registered = false;
 
-}  // namespace
-
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
@@ -2143,6 +2141,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
       &graphics_hooks_installed, graphics_status, twattila::graphics_hooks::Game::ROME2);
   twattila::shadow_pass::Update(shadow_pass_row != 0.f, twattila::rt_scene::CastersSkipped());
 }
+
+}  // namespace
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
 extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: Rome 2 by ATN";
@@ -2778,7 +2778,8 @@ bool AttachAddon() {
     reshade::set_config_value(nullptr, "renodx", "SettingsRevision", SETTINGS_REVISION);
   }
 
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  // Preset "Off": the game's own look (Rendering Mode SDR, every look slider at the game's value).
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, &ApplySdrPreset);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();
