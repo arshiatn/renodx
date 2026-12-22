@@ -2,7 +2,7 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * The trace at Unreal's AO passes (ray_tracing.hpp OnGameAo / OnBasePassAo) on WARP: the traced ambient written into the
+ * The trace at Unreal's AO passes (ray_tracing.hpp OnGameAo / OnBasePassAo) on the graphics card: the traced ambient written into the
  * AO (0x7A1E0D46) before the game's own base pass AO (0x192686A0 from the shader dump, its blend: the scene colour times
  * its alpha) makes the baked light take ours: the scene colour x lerp(1, ours, the static fraction) where a shading
  * model is set, unchanged where none. Control: the base pass AO on the game's AO (the order before, ours went in only at
@@ -204,7 +204,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::vector<char> base_pass_ao((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                             context.GetAddressOf()));
     // Half floats of 0.25 - 2: 1 / 1024 a step at most.
     constexpr float TOLERANCE = 0.002f;

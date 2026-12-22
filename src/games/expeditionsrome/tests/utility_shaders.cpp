@@ -141,10 +141,10 @@ int wmain(int argc, wchar_t** argv) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const bool debug_available = SUCCEEDED(D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION,
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION,
         device.GetAddressOf(), nullptr, context.GetAddressOf()));
     if (!debug_available) {
-      Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+      Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                               device.ReleaseAndGetAddressOf(), nullptr, context.ReleaseAndGetAddressOf()));
     }
     const auto prepare = CompileShader(device.Get(), shader_folder / "0xB69D8215.cs_5_0.hlsl");
@@ -212,29 +212,20 @@ int wmain(int argc, wchar_t** argv) {
     depths[CENTER - WIDTH - 1] = 0.9f;
     velocities[CENTER - WIDTH - 1] = encode_velocity(-4.f / WIDTH, 2.f / HEIGHT);
     motion = run_preparation(constants);
-    expected = expected_motion(velocities[CENTER - WIDTH - 1]);
-    ExpectMotion(motion[CENTER], expected[0], expected[1], "reverse-Z nearest diagonal");
+    ExpectMotion(motion[CENTER], expected[0], expected[1], "a nearer neighbour's motion is not taken (DLSS dilates)");
     ExpectNear(ReadTexture<float>(device.Get(), context.Get(), output_depth.resource.Get())[CENTER], 1.f - 0.2f,
                "depth is not dilated", 0.f);
-
-    depths[CENTER - WIDTH + 1] = 0.9f;
-    depths[CENTER + WIDTH - 1] = 0.9f;
-    depths[CENTER + WIDTH + 1] = 0.9f;
-    velocities[CENTER + WIDTH + 1] = encode_velocity(6.f / WIDTH, -6.f / HEIGHT);
+    // One channel of a velocity at 0: none was drawn there, the camera's.
+    velocities[CENTER] = {encode_velocity(2.f / WIDTH, 0.f)[0], 0};
     motion = run_preparation(constants);
-    expected = expected_motion(velocities[CENTER + WIDTH + 1]);
-    ExpectMotion(motion[CENTER], expected[0], expected[1], "diagonal tie chooses bottom right");
-    depths[CENTER] = 0.9f;
-    motion = run_preparation(constants);
-    expected = expected_motion(velocities[CENTER]);
-    ExpectMotion(motion[CENTER], expected[0], expected[1], "equal foreground keeps center");
+    ExpectMotion(motion[CENTER], 1.f, 2.f, "a velocity needs both channels");
 
     std::fill(velocities.begin(), velocities.end(), std::array<uint16_t, 2>{0, 0});
     depths[CENTER] = 0.2f;
     constants = {};
     constants.clip_to_previous[2][0] = 2.f / WIDTH;
     motion = run_preparation(constants);
-    ExpectMotion(motion[CENTER], 0.9f, 0.f, "camera fallback uses selected depth");
+    ExpectMotion(motion[CENTER], 0.2f, 0.f, "camera fallback uses the pixel's own depth");
     constants = {};
     constants.clip_to_previous[0][3] = 0.25f;
     motion = run_preparation(constants);
@@ -273,6 +264,9 @@ int wmain(int argc, wchar_t** argv) {
     constants.clip_to_previous[3][3] = 0.f;
     motion = run_preparation(constants);
     ExpectMotion(motion[CENTER], 0.f, 0.f, "zero clip w guard");
+    constants.clip_to_previous[3][3] = -1.f;
+    motion = run_preparation(constants);
+    ExpectMotion(motion[CENTER], 0.f, 0.f, "behind the last camera");
     constants.clip_to_previous[3][0] = std::numeric_limits<float>::quiet_NaN();
     motion = run_preparation(constants);
     ExpectMotion(motion[CENTER], 0.f, 0.f, "nonfinite matrix guard");
@@ -488,8 +482,8 @@ int wmain(int argc, wchar_t** argv) {
         }
       }
     }
-    std::cout << "PASS: utility shaders compile and execute on D3D11 WARP; 13x9 bounds, stationary/camera/object motion, "
-                 "reverse-Z dilation/ties, center-depth preservation, nonfinite guards, half range, "
+    std::cout << "PASS: utility shaders compile and execute on the graphics card; 13x9 bounds, stationary/camera/object motion, "
+                 "motion and depth of the pixel itself, nonfinite guards, half range, "
                  "fractional jitter/projective reprojection, 16-wide poison padding excluded from 13-wide inputs, "
                  "31x17 finite HDR RGB/stock-alpha merge and invalid DLAA RGB fallback at every output pixel, "
                  "native shader/SRV/UAV/ranged-CB/RTV/blend/viewport/scissor/predication restoration.\n"
