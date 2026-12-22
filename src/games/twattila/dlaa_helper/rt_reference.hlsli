@@ -218,7 +218,11 @@ uint RefMask() {
 // The instances a slice's rays meet: `helper`'s without a mask of the run's own.
 uint RefInstances(uint helper) {
   switch (RefMask()) {
+#if defined(MUTANT_REF_MASK_ALL)  // tests only (test/tw_rt_reference): another set under the name
+    case REF_MASK_ALL: return MUTANT_REF_MASK_ALL;
+#else
     case REF_MASK_ALL: return ALL_INSTANCES & ~(SMOKE | GRASS_STILL_COPIES);
+#endif
     case REF_MASK_ALL_STILL: return ALL_INSTANCES & ~SMOKE;
     default: return helper;
   }
