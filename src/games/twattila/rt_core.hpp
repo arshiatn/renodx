@@ -6342,7 +6342,7 @@ inline void Update(const Settings& settings) {
   if (!runtime.keep_seen) {
     runtime.kept_slices.reset();
   } else if ((runtime.frame % 64) == 0) {
-    HoldKeptSlices();
+    internal::HoldKeptSlices();
   }
 }
 

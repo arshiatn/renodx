@@ -46,6 +46,8 @@
 #include "src/games/twattila/rt_core.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
+extern "C" __declspec(dllexport) constexpr const char* NAME = "kept casters test";  // the add-on's (settings.hpp)
+
 namespace core = twattila::rt_scene;
 namespace kept = twattila::kept_casters;
 namespace bridge = twattila::dlaa_bridge;
