@@ -1367,6 +1367,7 @@
 - [x] 12-22 04:1x: R-2386: hit materials S1 + S2: every review point worked in (grass normals, cut-outs, emblem sails); being joined with the upright trees, then one last review; the emblem on sails is missing at ray hits until its own step (13 words) Owner: coord.
 - [x] 12-22 04:2x: R-2397: NVIDIA's fast geometry shader for all 44 soldier shaders: the game's picture bit for bit, 2 to 10 percent faster than the game's own at 4K; two reviews running Owner: coord.
 - [x] 12-22 04:2x: R-2378: NVIDIA's denoiser in its whole form: two reviews found small faults (light direction, a missing step of NVIDIA's resolve), fix running; R-536: ReShade 6.9.1 branch finished and checked, goes in last, together with the next Attila build Owner: coord.
+- [x] 12-22 04:3x: R-2386: ground for ray hits: both reviews found faults in the parts around the redraw (one lock order, freeing, one TDD shader), fix running; memory may drop from 3.5 to about 3.3 GB; R-2385: ambient light steps: fixes done, 24 of 24 rows pass on the card, last review running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
