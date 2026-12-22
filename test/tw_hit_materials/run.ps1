@@ -8,7 +8,7 @@
 # caller already holds the GPU lock. Always on the card, never on WARP.
 # -Step build: the exe alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the exe -Step build
 # made, run alone; default both.
-# -LimitS: a part that runs longer on the card is stopped and fails (each took under a minute on 12-22, the wait for the card apart).
+# -LimitS: a part that runs longer on the card is stopped and fails (each took under two minutes on 12-22, the wait for the card apart).
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [string]$Lock = '', [switch]$NoLock,
       [string]$Parts = 'RVBP', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 180)

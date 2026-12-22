@@ -258,8 +258,8 @@ void main(uint id : SV_VertexID, out Output o)
             if (semantic == "TEXCOORD" && element.SemanticIndex >= 2 && element.SemanticIndex <= 4) value = Random(-1.f, 1.f);
             // A projected decal's box (its size's root) round what the random camera makes of the depth.
             if (decal && semantic == "TEXCOORD" && element.SemanticIndex == 3 && component < 3) value = Random(40.f, 60.f);
-            // The rigid objects' fade in thousandths: 0, nothing dissolved.
-            if (semantic == "TEXCOORD" && element.SemanticIndex == 5 && component == 3 && element.Mask == 0xF) value = Random(0.f, 0.9f);
+            // The rigid objects' fade, its whole part in thousandths (it multiplies the diffuse map's alpha): 1000, all of the object.
+            if (semantic == "TEXCOORD" && element.SemanticIndex == 5 && component == 3 && element.Mask == 0xF) value = 1000.f + Random(0.f, 0.9f);
             if ((semantic == "NORMAL" || (semantic == "POSITION" && element.SemanticIndex == 1)) && component == 3) value = replaced;
             values[(vertex * 32) + index][component] = value;
           }
