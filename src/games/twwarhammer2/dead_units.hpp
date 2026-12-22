@@ -94,41 +94,43 @@ inline std::array<renodx::utils::detour::Function, 1> Hook() {
   return {renodx::utils::detour::Function(reinterpret_cast<void**>(stub + TRAMPOLINE_OFFSET), static_cast<void*>(stub))};
 }
 
+inline std::string Install(const tw::engine_tweaks::Sections& sections, const Game& game) {
+  uint8_t* match = tw::engine_tweaks::FindPattern(sections.code, game.pattern);
+  if (match == nullptr) return "dead units: the game's code was not found";
+  uint8_t* place = match + game.place;
+  DWORD size = 0;
+  auto* memory = static_cast<uint8_t*>(DetourAllocateRegionWithinJumpBounds(place, &size));
+  if (memory == nullptr) return "dead units: no memory near the game's code";
+  std::memcpy(memory, game.stub.data(), game.stub.size());
+  std::memcpy(memory + TRAMPOLINE_OFFSET, &place, sizeof(place));
+  if (game.call) {
+    uint8_t* behind = place + 5;
+    int32_t distance = 0;
+    std::memcpy(&distance, place + 1, sizeof(distance));
+    uint8_t* function = behind + distance;
+    std::memcpy(memory + FUNCTION_OFFSET, &function, sizeof(function));
+    std::memcpy(memory + BEHIND_OFFSET, &behind, sizeof(behind));
+  }
+  scale = new (memory + SCALE_OFFSET) std::atomic<float>(1.f);
+  FlushInstructionCache(GetCurrentProcess(), memory, BEHIND_OFFSET + sizeof(place));
+  stub = memory;
+  try {
+    renodx::utils::detour::Install(Hook());
+  } catch (const std::exception& error) {
+    stub = nullptr;
+    scale = nullptr;
+    return std::string("dead units: the game's code could not be patched (") + error.what() + ")";
+  }
+  return "dead units patched";
+}
+
 }  // namespace internal
 
 // Every present: patches the game once (the result appended to `status`), then the slider.
 inline void Update(const Game& game, float dead_scale, renodx::utils::settings::Setting* status) {
   if (!internal::searched) {
     internal::searched = true;
-    const std::string result = [&game]() -> std::string {
-      uint8_t* match = tw::engine_tweaks::FindPattern(tw::engine_tweaks::ModuleSections(GetModuleHandleW(nullptr)).code, game.pattern);
-      if (match == nullptr) return "dead units: the game's code was not found";
-      uint8_t* place = match + game.place;
-      DWORD size = 0;
-      auto* memory = static_cast<uint8_t*>(DetourAllocateRegionWithinJumpBounds(place, &size));
-      if (memory == nullptr) return "dead units: no memory near the game's code";
-      std::memcpy(memory, game.stub.data(), game.stub.size());
-      std::memcpy(memory + TRAMPOLINE_OFFSET, &place, sizeof(place));
-      if (game.call) {
-        uint8_t* behind = place + 5;
-        int32_t distance = 0;
-        std::memcpy(&distance, place + 1, sizeof(distance));
-        uint8_t* function = behind + distance;
-        std::memcpy(memory + FUNCTION_OFFSET, &function, sizeof(function));
-        std::memcpy(memory + BEHIND_OFFSET, &behind, sizeof(behind));
-      }
-      internal::scale = new (memory + SCALE_OFFSET) std::atomic<float>(1.f);
-      FlushInstructionCache(GetCurrentProcess(), memory, BEHIND_OFFSET + sizeof(place));
-      internal::stub = memory;
-      try {
-        renodx::utils::detour::Install(internal::Hook());
-      } catch (const std::exception& error) {
-        internal::stub = nullptr;
-        internal::scale = nullptr;
-        return std::string("dead units: the game's code could not be patched (") + error.what() + ")";
-      }
-      return "dead units patched";
-    }();
+    const std::string result = internal::Install(tw::engine_tweaks::ModuleSections(GetModuleHandleW(nullptr)), game);
     status->label += "; " + result;
     renodx::utils::log::i("[Total War] Graphics: ", result);
   }
