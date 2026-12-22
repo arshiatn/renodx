@@ -24,13 +24,25 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
   through leaves comes from the rays too, as NVIDIA's RTXCR does it: a ray from the leaf's shaded side starts past the leaf
   (all 971 of the dumped shaders with Unreal's two-sided foliage model are cut out by a mask, none is solid). The baked shadows far
   away, cloud shadows (the light function) and light through skin, wax, hair and eyes stay the game's: its shadow maps hold how
-  thick a body is, a ray does not. What the rays do not have (masks read another way than the first texture, particles) casts
-  no sun shadow under them. **Shadow Map Size** stays on the page under the rays for what still uses the maps.
+  thick a body is, a ray does not. What the rays do not have (masks read another way than the first texture at a plain or tiled
+  UV, particles) casts no sun shadow under them. **Shadow Map Size** stays on the page under the rays for what still uses the maps.
 - Fixed: under both kinds of sun shadows, light through leaves, skin and hair no longer goes out in a line where the game's
   shadow maps start to fade with the distance: the written shadows hold the fade, the sun's draw gets none.
 - Fixed: **NRD** (the rays' denoiser without Ray Reconstruction) now runs in this game: the rays' camera gave its view depth in
   centimetres while the scene is in metres, so NRD refused it and the add-on's older filters stood in. Shadows, ambient
   occlusion, light bounce and reflections of the rays look different: look at them.
+- Fixed: soldiers' **shields, swords and helmets** move in the rays (before, each stayed where it was first drawn: its shadow
+  hung in the air and the walking soldier had none for it). A mesh the game's velocity pass draws is captured every frame: 22 to
+  71 draws and 12,000 to 40,000 triangles a frame in the menu's camp (its soldiers: 296,000 to 754,000).
+- Fixed: **cut-out surfaces with a tiled texture** are in the rays (19 % of the camp's triangles; before, no sun shadow at all under
+  them), and leaves are cut where the game cuts them (alpha 0.42 on average, not 0.5).
+- Fixed: **ray-traced reflections** at each of the game's four reflection qualities (before, at one).
+- Fixed: **GT-VBAO** also where a level asks for a lower ambient occlusion quality (r.AmbientOcclusionMaxQuality -100 and one level
+  meanwhile, the game's values back after); the rays' ambient occlusion leaves the lower qualities' passes out too.
+- Changed: the sun's soft round **capsule shadows** under characters are left out while the rays shadow the sun (they could darken a
+  second time); torches keep theirs.
+- Fixed (Path-Traced Ambient, Experimental): no second sky on maps whose sky light uses another shader. **Volumetric Fog**
+  also works in the third form of the game's fog shader (6F6AF864).
 - Changed: **Ray-traced light bounce under NRD**: NRD's result as it is, without our average over 24 frames after it (less
   trailing), and at Full without our 3 x 3 filter, under Ray Reconstruction too.
 - Changed: **Bend's screen-space shadows** darken by the rule Unreal's light has for its own contact shadows: skin and leaves lit
@@ -1016,9 +1028,9 @@ addon; restart the game after turning on the first effect (ray_tracing.hpp, twat
 - The scene: Unreal 4.23's depth prepass into the scene depth, streamed out through the game's own vertex shaders (the
   shadow maps' and custom depth's other depth buffers stay out), in metres. Alpha-tested materials (a prepass pixel
   shader that discards and samples t0 at a texture coordinate: foliage, cloth, fences) stream out their UV too and are
-  alpha-tested in the rays against t0's alpha; masks read another way (tiled) stay out. Characters (bone indices, or
+  alpha-tested in the rays against t0's alpha; masks read another way stay out (tiled ones are in since 2026-12-22). Characters (bone indices, or
   the skin cache's vertex buffers) every frame. Checked offline on the game's dumped shaders (tools\expeditions\
-  classify_test.cpp): masks found in TEXCOORD0, tiled masks left out, characters solid and skinned.
+  classify_test.cpp): masks found in TEXCOORD0, tiled masks left out (then), characters solid and skinned.
 - Ray-traced sun shadows (since 2026-12-22 in place of the game's, see the fix round above; then): the darker of the game's (its whole-scene shadows faded to the static ones with distance, as
   its light shader does) and the rays', put into the light attenuation before the sun's deferred light draw: also past
   the shadow maps' range. The Contact shadows step aside while it runs (no double work). Shadow softness 0-3 degrees.

@@ -218,6 +218,7 @@ void BuildRuntimeData() {
       CustomShaderEntry(0x1E796BD3),         // godrays01
       CustomShaderEntry(0xCDCA640F),         // fog07 (height + volumetric fog)
       CustomShaderEntry(0xBCD37CAF),         // fog08 (height + volumetric fog, directional)
+      CustomShaderEntry(0x6F6AF864),         // fog09 (height + volumetric fog, the fog's colour from a cube map)
       CustomShaderEntry(0x31A1C68C),         // ao00 (ambient occlusion, last level: GT-VBAO)
       CustomShaderEntry(0xBD381E21),         // ao01
       CustomShaderEntry(0x6C9A1DD0),         // skylight00 (sky light, distance field AO: Path-Traced Ambient's switch)

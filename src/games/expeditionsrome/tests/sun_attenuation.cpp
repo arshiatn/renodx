@@ -15,6 +15,10 @@
  * every pixel's light within 0.02 of its material's brightest at every fade.
  * Controls, each must miss it by 0.1: the forms before (z x sqrt(min(1, rays / the game's)); z x sqrt(s)); inside the fade the
  * light constants as the game made them (the fade counted twice) and red and blue alone written.
+ * And Unreal's capsule shadows (0.3 left of the light over every pixel; one value in all four channels, which of them its blend state
+ * lets through no trace has shown), under the rays' shadows in the attenuation's x and y or in its z and w, against the rays
+ * alone: in x and y the rays' write covers them on every surface and in leaves (within the bar), in z and w they darken a
+ * second time (planted fault: 0.1 off or more). So left out is right in either place.
  * And the guides (0x7A1E0D44): sky and unlit 0.5 / 0 / 0 / 0; else the specular albedo is EnvBRDFApprox2 of F0 at N.V (the
  * DLSS-RR integration guide's appendix, written out here) within 2 / 255; control: the bare F0 misses it.
  * Built and run by test/tw_expeditions_unit/run.ps1 (after the expeditionsrome target); -Tests sun_attenuation.
@@ -464,6 +468,44 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << (is_rays ? "rays" : "Bend") << ", fade " << fade << ": error " << worst[0] << " / " << worst[1] << " / " << worst[2] << " / "
                   << worst[3] << " / " << worst[4] << " (lit, subsurface, leaves, hair, eye; limit " << BAR << "); controls: the form before "
                   << control << ", the fade twice " << twice << ", red and blue alone " << half << (good ? "" : "  MISSED") << "\n";
+      }
+    }
+    // The capsule shadows under the rays' (ray_tracing.hpp OnSunCapsules leaves them out).
+    {
+      for (size_t index = 0; index < PIXELS; ++index) shadow[index] = {pixels[index].shadow, 0.f, 0.f, 0.f};
+      const auto shadows = Floats(shadow);
+      const auto light = light_buffer(0.0, true);
+      const auto light_without_fade = fade_taken_out(light.Get());
+      const auto lit_through = [&](const std::vector<std::array<uint8_t, 4>>& attenuation) {
+        const auto game_attenuation = Texture(DXGI_FORMAT_B8G8R8A8_UNORM, 4, attenuation.data(), 0);
+        const auto written = Texture(DXGI_FORMAT_B8G8R8A8_UNORM, 4, attenuation.data(), D3D11_BIND_RENDER_TARGET);
+        const std::array<ID3D11ShaderResourceView*, 5> views = {game_attenuation.source.Get(), depths.source.Get(), materials.source.Get(),
+                                                                baked_shadows.source.Get(), shadows.source.Get()};
+        const std::array<ID3D11Buffer*, 2> constants = {view_buffer.Get(), light.Get()};
+        Draw(rays.Get(), views, constants, written.texture.Get(), replace.Get());
+        return lit(written.source.Get(), light_without_fade.Get());
+      };
+      const auto alone = lit_through(stored);
+      for (const bool per_object : {false, true}) {
+        const std::array<size_t, 2> channels = (per_object ? std::array<size_t, 2>{0, 3} : std::array<size_t, 2>{2, 1});  // B, G, R, A: z and w, x and y
+        auto capsules = stored;
+        for (auto& texel : capsules) {
+          for (const size_t channel : channels) texel[channel] = static_cast<uint8_t>(std::lround(texel[channel] * std::sqrt(0.3)));
+        }
+        const auto drawn = lit_through(capsules);
+        std::array<double, MODELS.size()> largest = {};
+        std::array<double, MODELS.size()> off = {};
+        for (size_t index = 0; index < PIXELS; ++index) largest[index % MODELS.size()] = std::max<double>(largest[index % MODELS.size()], alone[index][0]);
+        for (size_t index = 0; index < PIXELS; ++index) {
+          const size_t model = index % MODELS.size();
+          // The skin's light from behind keeps the game's y: its surface alone here.
+          if (!(largest[model] > 0.0) || (!per_object && pixels[index].away && model != 2)) continue;
+          off[model] = std::max(off[model], std::abs(static_cast<double>(drawn[index][0]) - alone[index][0]) / largest[model]);
+        }
+        const bool good = per_object ? (off[0] > CONTROL && off[2] > CONTROL) : (off[0] <= BAR && off[2] <= BAR);
+        passed = passed && good;
+        std::cout << "capsule shadows under the rays, in " << (per_object ? "z and w" : "x and y") << ": " << off[0] << " / " << off[1] << " / " << off[2] << " / "
+                  << off[3] << " / " << off[4] << " off the rays alone (lit, subsurface, leaves, hair, eye)" << (good ? "" : "  MISSED") << "\n";
       }
     }
     CheckGuides();

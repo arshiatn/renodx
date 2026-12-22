@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include <include/reshade.hpp>
@@ -39,9 +40,10 @@
 // renodx-tw-dlaa64.exe next to the addon, its own D3D12 device with DXR), in metres (Unreal's centimetres / 100).
 // The scene: Unreal 4.23's depth prepass into the scene depth (no target, depth written; the shadow maps' and custom
 // depth's buffers stay out), streamed out through the game's own vertex shaders (those with bone indices, ATTRIBUTE3
-// uint4, or a vertex buffer compute writes, the skin cache's: every frame). Alpha-tested materials (rt_core's
-// SceneCoverage: a prepass pixel shader that discards and samples t0 at a texture coordinate, its alpha the mask) stream
-// out that coordinate too; those that sample t0 otherwise (tiled masks) stay out. At the sun's deferred light draw (the light rectangle vs
+// uint4, or a vertex buffer compute writes, the skin cache's, and the rigid meshes the velocity pass draws, soldiers'
+// shields and weapons: every frame). Alpha-tested materials (rt_core's SceneCoverage: a prepass pixel shader that discards
+// and samples t0 at a texture coordinate, or at one times a material register (tiled), its alpha the mask) stream out that
+// coordinate too; those that sample t0 otherwise stay out. At the sun's deferred light draw (the light rectangle vs
 // 0x7C21DA11, FDeferredLightUniformStruct at ps b1, View at ps b0, both read from the game's uploads:
 // constant_mirror.hpp): the G-buffer guides (0x7A1E0D44), the trace (the scene depth at t1, the sun's direction), then
 // the traced sun into the light attenuation (t8, 0x7A1E0D45: in place of the game's shadow maps) and the traced
@@ -60,8 +62,9 @@ namespace expeditionsrome::dlss::ray_tracing {
 
 using Microsoft::WRL::ComPtr;
 
-// The screen-space reflections' pixel shader (the game's SSR quality).
-constexpr uint32_t REFLECTION_SHADER = 0xE36ED33E;
+// The screen-space reflections' pixel shader, one a quality (8 and 16 steps; two that march several rays): the same seven
+// textures and constants, the same one target.
+constexpr std::array<uint32_t, 4> REFLECTION_SHADERS = {0x4CCD02E0, 0xE36ED33E, 0x6C3D599C, 0xE2036976};
 
 namespace internal {
 
@@ -81,15 +84,25 @@ constexpr uint32_t VIEW_ROWS = VIEW_SKY_IRRADIANCE + 7;
 // The sky light passes and the slot their Path-Traced Ambient switch reads (shared.h ExrPathAmbient).
 constexpr std::array<uint32_t, 3> SKY_LIGHT_SHADERS = {0x6C9A1DD0, 0x62008428, 0x5E77BB26};
 constexpr UINT PATH_AMBIENT_SLOT = 120;
+// Unreal's velocity target (its pass follows the prepass).
+constexpr DXGI_FORMAT VELOCITY_FORMAT = DXGI_FORMAT_R16G16_UNORM;
 // FDeferredLightUniformStruct: ShadowedBits (c2.x), the light's colour (c4.xyz), the direction toward the light (c5.xyz).
 constexpr uint32_t LIGHT_SHADOWED_BITS = 2;
 constexpr uint32_t LIGHT_COLOR = 4;
 constexpr uint32_t LIGHT_DIRECTION = 5;
 // The base pass AO (BasePassAO, ps 192686A0: the scene colour so far, emissive and the baked light, x lerp(1, AO, the
 // static fraction)), the first reader of the AO; Unreal's AO passes before it: the setups 73FDC01C / FB43A251, the levels
-// 2491478D / A45907DE, the final pass ao00 31A1C68C / ao01 BD381E21 (run_epic_173834: 0.97 ms at 4K DLAA with the rays).
+// 2491478D / A45907DE, the final pass ao00 31A1C68C / ao01 BD381E21 (run_epic_173834: 0.97 ms at 4K DLAA with the rays);
+// then the same passes with fewer samples, for levels that ask for a lower quality: 79A13949 / 55663184, the final one with
+// levels 0D066F00 / EBACB737 and without B8250076 / 4A442C07.
 constexpr uint32_t BASE_PASS_AO_SHADER = 0x192686A0;
-constexpr std::array<uint32_t, 6> GAME_AO_SHADERS = {0x73FDC01C, 0xFB43A251, 0x2491478D, 0xA45907DE, 0x31A1C68C, 0xBD381E21};
+constexpr std::array<uint32_t, 12> GAME_AO_SHADERS = {0x73FDC01C, 0xFB43A251, 0x2491478D, 0xA45907DE, 0x31A1C68C, 0xBD381E21,
+                                                      0x79A13949, 0x55663184, 0x0D066F00, 0xEBACB737, 0xB8250076, 0x4A442C07};
+// Unreal's capsule shadows (the soft round ones under characters) of a directional light: the compute pass that finds them
+// (its rays go along one direction, cb0[9]; a torch's, 5825A4C5, go toward a position, cb0[10]), then their tiles' draw into
+// the light attenuation (its vertex shader: the pixel shader is another one at half resolution).
+constexpr uint32_t SUN_CAPSULES_SHADER = 0xFC2FB49F;
+constexpr uint32_t CAPSULE_TILES_SHADER = 0xFE1C7B9B;
 // The light bounce: the most frames its resolve averages (its texels: Ray-Traced Light Bounce Resolution's 1, 2 or 4
 // render pixels each way).
 constexpr float BOUNCE_FRAMES = 24.f;
@@ -98,6 +111,13 @@ constexpr float BOUNCE_FRAMES = 24.f;
 struct Sun {
   std::array<float, 3> toward = {};
   std::array<float, 4> light = {};
+};
+
+// A rigid mesh of the prepass (by its position buffer, which the velocity pass draws it from too).
+struct RigidMesh {
+  uint64_t first_frame = 0;
+  uint64_t drawn_frame = 0;
+  bool moves = false;
 };
 
 // 0x7A1E0D44's constants.
@@ -156,8 +176,33 @@ struct State {
   uint64_t early_tried_frame = UINT64_MAX;
   uint64_t early_frame = UINT64_MAX;
   uint64_t ambient_frame = UINT64_MAX;
+  std::unordered_map<ID3D11Buffer*, RigidMesh> rigid_meshes;
+  bool sun_capsules_left_out = false;  // the compute pass was: its tiles' draw to come too
+  // The last frame one of SKY_LIGHT_SHADERS drew, and whether this frame's trace got the sky (TraceScene).
+  uint64_t sky_light_frame = UINT64_MAX;
+  bool sky_given = false;
 };
 static State state;
+
+}  // namespace internal
+
+enum class Traced : uint8_t {
+  SUN_SHADOWS,
+  LIGHT_BOUNCE,  // path traced or not
+};
+
+constexpr uint64_t RECENT_FRAMES = 30;
+
+// Whether the rays' `effect` reached the scene within the last half second: the game's own method stays off meanwhile
+// (Unreal's screen-space GI under the light bounce; under the sun shadows its capsule shadows and, with Two Shadow Cascades
+// Under Rays, its far sun cascades).
+inline bool TracedRecently(Traced effect) {
+  const std::unique_lock lock(internal::state.mutex);
+  const uint64_t traced = (effect == Traced::SUN_SHADOWS ? internal::state.shadowed_frame : internal::state.resolved_frame);
+  return traced != UINT64_MAX && traced + RECENT_FRAMES >= internal::state.frame;
+}
+
+namespace internal {
 
 // A vertex shader's code: Unreal's bone indices (ATTRIBUTE3, uint) in its input signature.
 inline bool Skinned(std::span<const uint8_t> code) {
@@ -171,12 +216,30 @@ inline bool Skinned(std::span<const uint8_t> code) {
 }
 
 // A prepass draw into the scene depth (no target, depth written): its pixel shader's coverage (rt_core's
-// SceneCoverage) and its vertex shader's skinning; false: not in the scene.
+// SceneCoverage) and whether it is captured every frame: its vertex shader's skinning, or a rigid mesh that moves; false: not
+// in the scene.
+// [OURS] Which rigid meshes move: those the velocity pass draws (Unreal draws there only what moved since the last frame),
+// all their objects together. NVIDIA's form (one BLAS a mesh, an instance's transform an object: DXR's
+// D3D12_RAYTRACING_INSTANCE_DESC) needs the object's place, which Unreal 4.23 keeps in a buffer on the GPU (the vertex
+// shader's t0), so the capture has the mesh where it was drawn and no place of its own.
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   ComPtr<ID3D11RenderTargetView> target;
   ComPtr<ID3D11DepthStencilView> depth_view;
   native->OMGetRenderTargets(1, target.GetAddressOf(), depth_view.GetAddressOf());
-  if (target || !depth_view) return false;
+  if (!depth_view) return false;
+  if (target) {
+    D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
+    target->GetDesc(&target_desc);
+    if (target_desc.Format == VELOCITY_FORMAT) {
+      ComPtr<ID3D11Buffer> positions;
+      UINT stride = 0;
+      UINT offset = 0;
+      native->IAGetVertexBuffers(0, 1, positions.GetAddressOf(), &stride, &offset);
+      const std::unique_lock lock(state.mutex);
+      if (const auto mesh = state.rigid_meshes.find(positions.Get()); mesh != state.rigid_meshes.end()) mesh->second.moves = true;
+    }
+    return false;
+  }
   ComPtr<ID3D11Resource> depth_resource;
   depth_view->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11DepthStencilState> depth_state;
@@ -198,7 +261,17 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   D3D11_BUFFER_DESC vertices_desc = {};
   if (vertices) vertices->GetDesc(&vertices_desc);
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash) || (vertices_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) != 0;
-  return true;
+  if (shader->dynamic) return true;
+  // A rigid mesh waits for the frame's velocity pass (after the prepass) the first time it is drawn: captured as a still one
+  // before that, a copy of a moving mesh would hang in the scene for 300 frames. Seen moving it stays so while it is drawn:
+  // a still capture's key could be known from before, with an old place, until rt_core forgets it.
+  const std::unique_lock lock(state.mutex);
+  const auto [entry, added] = state.rigid_meshes.try_emplace(vertices.Get());
+  RigidMesh& mesh = entry->second;
+  if (added || mesh.drawn_frame + twattila::rt_scene::internal::RELEASE_FRAMES < state.frame) mesh = {.first_frame = state.frame};
+  mesh.drawn_frame = state.frame;
+  shader->dynamic = mesh.moves;
+  return mesh.moves || mesh.first_frame != state.frame;
 }
 
 // The device's own objects (once); false: not available.
@@ -322,9 +395,16 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
   // Path-Traced Ambient's sky (dlaa_helper/rt_path.hlsli SkyLight, OpenSky): Unreal's sky light toward +x, -x, +y, -y,
   // +z, -z (GetSkySHDiffuse x SkyLightColor x View 129.y, as skylight00-02 light the diffuse colour) into the sun
   // texture's texels 3-8, w 1 (texel 4's: the sky's scale, the game's units), texel 6's w 0 (Unreal's up is z: no
-  // stretch of y, which Attila's sun light shaders have). Without it, or without the View's sky rows: zeros (no sky).
+  // stretch of y, which Attila's sun light shaders have). Without it, without the View's sky rows, or on a map whose sky
+  // light pass is none of SKY_LIGHT_SHADERS (Unreal's sky stays there: twice otherwise): zeros (no sky).
   std::array<std::array<float, 4>, 6> sky = {};
-  if (settings.path_ambient && view.size() == VIEW_ROWS && bridge.rt_sun.texture) {
+  bool replaceable_sky = false;
+  {
+    const std::unique_lock lock(state.mutex);
+    replaceable_sky = state.sky_light_frame != UINT64_MAX && state.sky_light_frame + RECENT_FRAMES >= frame;
+  }
+  state.sky_given = settings.path_ambient && replaceable_sky && view.size() == VIEW_ROWS && bridge.rt_sun.texture;
+  if (state.sky_given) {
     for (size_t side = 0; side < sky.size(); ++side) {
       std::array<float, 3> normal = {};
       normal[side / 2] = (side % 2 == 0) ? 1.f : -1.f;
@@ -482,7 +562,7 @@ void OnSunLit(Context& command, const void*) {
   // Path-Traced Ambient: this bounce brought the paths' sky (rt_core's path_ambient_on, once they learned the game's
   // light): this frame's sky light passes leave Unreal's diffuse sky light out (OnSkyLight).
   bool paths_sky = false;
-  {
+  if (state.sky_given) {
     auto& runtime = twattila::rt_scene::internal::runtime;
     const std::unique_lock runtime_lock(runtime.mutex);
     paths_sky = runtime.path_ambient_on;
@@ -750,12 +830,27 @@ constexpr auto OnReflection = []<typename Context>(Context& command) -> renodx::
   return {.bypass = true};
 };
 
+// The sun's capsule shadows left out while the rays shadow the sun: characters are in the rays, and what of these shadows
+// lies in the attenuation's per-object channels would darken them a second time (sun_attenuation.hlsli keeps those). A
+// torch's stay.
+constexpr auto OnSunCapsules = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  const bool traced = TracedRecently(Traced::SUN_SHADOWS);
+  const std::unique_lock lock(state.mutex);
+  state.sun_capsules_left_out = traced && state.settings.sun_shadows;
+  return {.bypass = state.sun_capsules_left_out};
+};
+constexpr auto OnCapsuleTiles = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  const std::unique_lock lock(state.mutex);
+  return {.bypass = std::exchange(state.sun_capsules_left_out, false)};
+};
+
 // The sky light passes (shaders/skylight00-02): Path-Traced Ambient's switch at t120 while this frame's light bounce
 // brought the paths' sky (OnSunLit; a frame without it keeps Unreal's diffuse sky light), unbound in a finalize callback.
 constexpr auto OnSkyLight = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   ComPtr<ID3D11ShaderResourceView> path_ambient_switch;
   {
     const std::unique_lock lock(state.mutex);
+    state.sky_light_frame = state.frame;
     if (state.sky_frame != state.frame) return {};
     path_ambient_switch = state.path_ambient_switch;
   }
@@ -785,6 +880,10 @@ inline const twattila::rt_scene::Host HOST = {
     },
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
+    // The masked prepass discards where alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered
+    // at this alpha, its mean. Masks at a tiled UV (465 of the packs' 1,535 masked prepass shaders) are in the scene.
+    .leaf_cutoff = 0.4167f,
+    .mask_uv_scales = true,
     .skinned_code = internal::Skinned,
     .characters_dynamic = true,
 };
@@ -798,21 +897,6 @@ inline void Update(const twattila::rt_scene::Settings& settings, float bounce_st
     ++internal::state.frame;
   }
   twattila::rt_scene::Update(settings);
-}
-
-enum class Traced : uint8_t {
-  SUN_SHADOWS,
-  LIGHT_BOUNCE,  // path traced or not
-};
-
-// Whether the rays' `effect` reached the scene within the last half second: the game's own method stays off meanwhile
-// (Unreal's screen-space GI under the light bounce; its far sun cascades under the sun shadows with Two Shadow Cascades
-// Under Rays).
-inline bool TracedRecently(Traced effect) {
-  constexpr uint64_t RECENT_FRAMES = 30;
-  const std::unique_lock lock(internal::state.mutex);
-  const uint64_t traced = (effect == Traced::SUN_SHADOWS ? internal::state.shadowed_frame : internal::state.resolved_frame);
-  return traced != UINT64_MAX && traced + RECENT_FRAMES >= internal::state.frame;
 }
 
 // At the temporal pass: its scene colour (`color`, the render pixels at its top-left) is the helper's last frame's
@@ -844,8 +928,14 @@ inline void Install() {
     renodx::utils::command_action::Register(internal::OnGameAo, {.shader_hash = game_ao_shader,
                                                                  .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
-  renodx::utils::command_action::Register(internal::OnReflection, {.shader_hash = REFLECTION_SHADER,
-                                                                   .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t reflection_shader : REFLECTION_SHADERS) {
+    renodx::utils::command_action::Register(internal::OnReflection, {.shader_hash = reflection_shader,
+                                                                     .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  renodx::utils::command_action::Register(internal::OnSunCapsules, {.shader_hash = internal::SUN_CAPSULES_SHADER,
+                                                                    .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
+  renodx::utils::command_action::Register(internal::OnCapsuleTiles, {.shader_hash = internal::CAPSULE_TILES_SHADER,
+                                                                     .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   for (const uint32_t sky_light_shader : internal::SKY_LIGHT_SHADERS) {
     renodx::utils::command_action::Register(internal::OnSkyLight, {.shader_hash = sky_light_shader,
                                                                    .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -857,6 +947,8 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnBasePassAo);
   renodx::utils::command_action::Unregister(internal::OnGameAo);
   renodx::utils::command_action::Unregister(internal::OnReflection);
+  renodx::utils::command_action::Unregister(internal::OnSunCapsules);
+  renodx::utils::command_action::Unregister(internal::OnCapsuleTiles);
   renodx::utils::command_action::Unregister(internal::OnSkyLight);
   twattila::rt_scene::UninstallScene();
 }
@@ -869,6 +961,7 @@ inline void Release(reshade::api::device* device) {
   {
     const std::unique_lock lock(state.mutex);
     state.scene_depth = nullptr;
+    state.rigid_meshes.clear();
     dropped_inputs.swap(state.kept_inputs);
   }
   if (state.device.Get() == reinterpret_cast<ID3D11Device*>(device->get_native())) {

@@ -417,14 +417,17 @@ constexpr size_t VOLUMETRIC_FOG = SettingIndex(L"r.VolumetricFog");
 // Unreal's own screen-space GI: 0 while ours replaces it (one GI method, ATN 2026-11-16).
 constexpr size_t SSGI_QUALITY = SettingIndex(L"r.SSGI.Quality");
 // Unreal's AO levels: 1 under GT-VBAO (the lower levels, 0.57 ms at 4K, feed only the levels' result GT-VBAO
-// replaces; the one-level pass ao01 has the same GT-VBAO as ao00).
+// replaces; the one-level pass ao01 has the same GT-VBAO as ao00). The game's -1 lets the quality choose, up to 3; 0 is off.
 constexpr size_t AO_LEVELS = SettingIndex(L"r.AmbientOcclusionLevels");
+// Unreal's AO quality: its highest (-100) under GT-VBAO, which stands in for that quality's final pass alone (ao00, ao01):
+// where a level asks for less, Unreal draws another shader. Costs nothing: GT-VBAO is drawn in its place.
+constexpr size_t AO_MAX_QUALITY = SettingIndex(L"r.AmbientOcclusionMaxQuality");
 // Unreal's distance field AO (the sky light's large-scale occlusion, 0.30 ms at 4K): 0 while ours runs (one AO method,
 // ATN 2026-11-16: never the game's on top of ours).
 constexpr size_t AO_QUALITY = SettingIndex(L"r.AOQuality");
 static_assert(SUN_SHADOW_CASCADES < SUN_SHADOW_RESOLUTION && SUN_SHADOW_RESOLUTION < GRAPHICS_SETTINGS.size());
 static_assert(VOLUMETRIC_FOG < GRAPHICS_SETTINGS.size() && SSGI_QUALITY < GRAPHICS_SETTINGS.size() && AO_LEVELS < GRAPHICS_SETTINGS.size()
-              && AO_QUALITY < GRAPHICS_SETTINGS.size());
+              && AO_QUALITY < GRAPHICS_SETTINGS.size() && AO_MAX_QUALITY < GRAPHICS_SETTINGS.size());
 // "Effects at output resolution" (on by default, as Tales): while DLSS renders below 100%, settings sized in render
 // pixels follow the render scale s (render / output), so these effects keep the detail they have at 100%: cell sizes
 // and resolution divisors x s (nearest, at least 1), shadow texels per pixel / s (Unreal sizes object, spot, point and
@@ -1599,7 +1602,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     const OutputScaling scaling = ((effects_at_output && upscaling) ? OUTPUT_SCALING[index] : OutputScaling::NONE);
     const float current = entry.cvar.Get();
     const bool replaced = (index == SSGI_QUALITY && our_gi) || (index == SUN_SHADOW_CASCADES && two_cascades)
-                          || (index == AO_LEVELS && gtvbao) || (index == AO_QUALITY && our_ao);
+                          || ((index == AO_LEVELS || index == AO_MAX_QUALITY) && gtvbao) || (index == AO_QUALITY && our_ao);
     if (std::isnan(preset_value) && scaling == OutputScaling::NONE && !replaced) {
       if (entry.controlling) {
         entry.cvar.Set(entry.game_value);
@@ -1616,7 +1619,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     if (index == SUN_SHADOW_CASCADES && replaced) {
       desired = std::min(desired, 2.f);
     } else if (index == AO_LEVELS && replaced) {
-      desired = std::min(desired, 1.f);
+      desired = (desired == 0.f ? 0.f : 1.f);
+    } else if (index == AO_MAX_QUALITY && replaced) {
+      desired = -100.f;
     } else if (replaced) {
       desired = 0.f;
     }
