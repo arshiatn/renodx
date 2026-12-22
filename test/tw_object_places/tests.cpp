@@ -391,6 +391,12 @@ class Game {
   }
 
   // Every object drawn, the trace, the present; judged with `judge`.
+  // Whether the last frame's rays have object `index` whole, with its own mesh or its shadow's.
+  [[nodiscard]] bool Holds(size_t index, bool shadow) const {
+    std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
+    return std::ranges::all_of(Triangles(objects[index], shadow), [&](const TestScene::Triangle& triangle) { return Take(&scene, triangle); });
+  }
+
   Counts Frame(bool judge = true) {
     const Matrix full = ViewProjection(eye, yaw);
     const Matrix zero = ViewProjection({}, yaw);
@@ -865,32 +871,33 @@ class Game {
     }
   }
 
+  static bool Take(std::vector<TestScene::Triangle>* scene, const TestScene::Triangle& triangle) {
+    const auto found = std::ranges::find_if(*scene, [&](const TestScene::Triangle& other) {
+      for (size_t corner = 0; corner < 3; ++corner) {
+        for (size_t axis = 0; axis < 3; ++axis) {
+          if (!(std::abs(triangle[corner][axis] - other[corner][axis]) < 0.005f)) return false;
+        }
+      }
+      return true;
+    });
+    if (found == scene->end()) return false;
+    *found = scene->back();
+    scene->pop_back();
+    return true;
+  }
+
   void Judge(const std::vector<TestScene::Triangle>& wanted, const std::vector<size_t>& owners, Counts* counts) {
     std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
-    const auto take = [&](const TestScene::Triangle& triangle) {
-      const auto found = std::ranges::find_if(scene, [&](const TestScene::Triangle& other) {
-        for (size_t corner = 0; corner < 3; ++corner) {
-          for (size_t axis = 0; axis < 3; ++axis) {
-            if (!(std::abs(triangle[corner][axis] - other[corner][axis]) < 0.005f)) return false;
-          }
-        }
-        return true;
-      });
-      if (found == scene.end()) return false;
-      *found = scene.back();
-      scene.pop_back();
-      return true;
-    };
     missing_names.clear();
     for (size_t index = 0; index < wanted.size(); ++index) {
-      if (take(wanted[index])) continue;
+      if (Take(&scene, wanted[index])) continue;
       ++counts->missing;
       const std::string name = objects[owners[index]].name;
       if (missing_names.find(name) == std::string::npos) missing_names += (missing_names.empty() ? "" : ", ") + name;
     }
     for (const Object& object : objects) {
       if (object.drawn) continue;
-      for (const auto& triangle : object.last) take(triangle);
+      for (const auto& triangle : object.last) Take(&scene, triangle);
     }
     counts->extra = static_cast<uint32_t>(scene.size());
   }
@@ -1244,7 +1251,22 @@ void PlayCasters(Game* game, Style style) {
     for (const size_t index : {crate, statue}) game->objects[index].drawn = true;
     for (const size_t index : {wall, far_wall}) game->objects[index].drawn = false;
   });
-  frames("the third wall is taken away", static_cast<uint32_t>(places::KEPT_FRAMES) + 2, 0, TRIANGLES, [&] { game->objects[later].exists = false; });
+  // The main view leaves out what stands behind a wall, the shadow maps don't.
+  constexpr uint32_t HIDDEN_FRAMES = static_cast<uint32_t>(places::KEPT_FRAMES + (2 * places::ViewPlaces::NOTE_FRAMES)) + 2;
+  frames("the third wall is taken away, the crate goes behind another", HIDDEN_FRAMES, 0, TRIANGLES, [&] {
+    game->objects[later].exists = false;
+    game->objects[crate].drawn = false;
+  });
+  // The statue's shadow has a mesh of its own: from one frame to the next that one is there.
+  uint32_t neither = 0;
+  game->objects[statue].drawn = false;
+  for (uint32_t frame = 0; frame < HIDDEN_FRAMES; ++frame) {
+    game->Frame(false);
+    neither += (game->Holds(statue, false) || game->Holds(statue, true)) ? 0 : 1;
+  }
+  CHECK(neither == 0);
+  CHECK(game->Holds(statue, true) && !game->Holds(statue, false));
+  std::printf("the statue goes behind a wall: %u of %u frames without it or its shadow's mesh\n", neither, HIDDEN_FRAMES);
 }
 #endif
 

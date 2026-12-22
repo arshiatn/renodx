@@ -2962,7 +2962,7 @@ void Capture(Context& command, const SceneShader& shader) {
       mix(world_object.place.shape);
       object_places::Copy* copy = object_places::FindPlace(&copies, world_object.place);
       // The main view's own: whole in the rays already.
-      if (cascade_draw && copy != nullptr && copy->view_frame != 0 && copy->view_frame + object_places::KEPT_FRAMES >= runtime.frame) {
+      if (cascade_draw && copy != nullptr && object_places::InView(*copy, runtime.frame)) {
         copy->drawn_frame = runtime.frame;
         return;
       }
@@ -2984,14 +2984,12 @@ void Capture(Context& command, const SceneShader& shader) {
         if (copy == nullptr) {
           copy = &copies.list.emplace_back(object_places::Copy{.place = world_object.place, .mesh = key, .first_frame = runtime.frame});
         }
-        copy->view_frame = (cascade_draw ? 0 : runtime.frame);
-        if (!cascade_draw && runtime.settings.casters_out_of_view
-            && (copy->noted_frame == 0 || copy->noted_frame + object_places::ViewPlaces::NOTE_FRAMES <= runtime.frame)) {
-          copy->noted_frame = runtime.frame;
-          runtime.view_places.Note(world_object.place, runtime.frame);
+        if (!cascade_draw && runtime.settings.casters_out_of_view && copy->noted_until < runtime.frame) {
+          copy->noted_until = runtime.view_places.Note(world_object.place, runtime.frame);
           runtime.view_meshes[geometry()] = {.key = mesh_key, .frame = runtime.frame};
         }
-        if (copy->drawn_frame == runtime.frame) return;  // the same object again
+        const bool known_mesh = runtime.known.contains(key) || runtime.captured_keys.contains(key);
+        if (copy->drawn_frame == runtime.frame && known_mesh) return;  // the same object again
         copy->drawn_frame = runtime.frame;
         if (runtime.settings.debug_log) {
           ++runtime.object_report.read;
@@ -3003,7 +3001,7 @@ void Capture(Context& command, const SceneShader& shader) {
           world_object.read = false;
           row_texels = 0;
           ++runtime.object_report.changing;
-        } else if (!runtime.known.contains(key) && !runtime.captured_keys.contains(key) && runtime.mesh_budget.Full()) {
+        } else if (!known_mesh && runtime.mesh_budget.Full()) {
           ++runtime.object_report.waited;
           return;
         }
@@ -4453,7 +4451,11 @@ inline void PlaceObjects(ID3D11DeviceContext* native) {
     runtime.objects_ended.clear();
   }
   const bool sure = !std::exchange(runtime.objects_unsure, false);
-  runtime.view_places.EndFrame(runtime.frame);
+  if (runtime.settings.casters_out_of_view) {
+    runtime.view_places.EndFrame(runtime.frame);
+  } else {
+    runtime.view_places.Clear();
+  }
   if (runtime.frame % 64 == 0) {
     std::erase_if(runtime.view_meshes, [](const auto& mesh) { return mesh.second.frame + object_places::KEPT_FRAMES < runtime.frame; });
   }
@@ -4478,7 +4480,7 @@ inline void PlaceObjects(ID3D11DeviceContext* native) {
       }
       before = &copy;
       // A shadow's alone, where the main view draws now: Capture takes its triangles outside the view.
-      if (copy.view_frame == 0 && runtime.view_places.Near(copy.place, runtime.frame)) continue;
+      if (!object_places::InView(copy, runtime.frame) && runtime.view_places.Near(copy.place, runtime.frame)) continue;
       const bool changes = object_places::ChangesShape(copy, runtime.frame);
       if (changes ? captured : there) {
         placed.push_back(copy.mesh);

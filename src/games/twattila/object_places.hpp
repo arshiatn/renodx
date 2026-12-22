@@ -126,8 +126,7 @@ struct Copy {
   uint64_t mesh = 0;           // its mesh's key in the rays' scene
   uint64_t first_frame = 0;    // drawn first
   uint64_t drawn_frame = 0;    // drawn last
-  uint64_t view_frame = 0;     // by the main view (0: only its shadow is, SceneShader::cascade_keep)
-  uint64_t noted_frame = 0;    // told to ViewPlaces last
+  uint64_t noted_until = 0;    // drawn by the main view: ViewPlaces::Note's (0: only its shadow was, SceneShader::cascade_keep)
   uint64_t moved_frame = 0;    // came to another place last (0: never)
   uint64_t changed_frame = 0;  // came in another shape last
   uint32_t changes = 0;        // in a row
@@ -152,6 +151,9 @@ constexpr uint64_t KEPT_FRAMES = 300;
 // until its shape held for SHAPE_FRAMES: it is a new mesh each time, Remix's input has no such thing.
 constexpr uint32_t SHAPE_CHANGES = 4;
 constexpr uint64_t SHAPE_FRAMES = 64;
+
+// Whether the main view draws it, or did as long as ViewPlaces tells of it: to its shadow maps' draws it is whole in the rays.
+inline bool InView(const Copy& copy, uint64_t frame) { return copy.noted_until != 0 && copy.noted_until + KEPT_FRAMES >= frame; }
 
 inline bool ChangesShape(const Copy& copy, uint64_t frame) {
   return copy.changes >= SHAPE_CHANGES && copy.changed_frame + SHAPE_FRAMES > frame;
@@ -202,7 +204,12 @@ class ViewPlaces {
  public:
   static constexpr uint64_t NOTE_FRAMES = 16;  // an object that stands is noted again after so many
 
-  void Note(const Place& place, uint64_t frame) { cells_[Cell(place, 0)] = frame; }
+  // Until which frame it stands for one drawn there: the same one for all at a place, so an object's parts and levels of detail go together.
+  uint64_t Note(const Place& place, uint64_t frame) {
+    const uint64_t cell = Cell(place, 0);
+    const uint64_t phase = cell % NOTE_FRAMES;
+    return cells_[cell] = ((frame + phase) | (NOTE_FRAMES - 1)) - phase;
+  }
   // Whether one stands within ROOM of `place` (more often than not, within the same cell), or did while its shadow stays.
   [[nodiscard]] bool Near(const Place& place, uint64_t frame) const {
     uint64_t before = 0;
@@ -211,13 +218,13 @@ class ViewPlaces {
       if (cell == before) continue;
       before = cell;
       const auto found = cells_.find(cell);
-      if (found != cells_.end() && found->second + KEPT_FRAMES + NOTE_FRAMES >= frame) return true;
+      if (found != cells_.end() && found->second + KEPT_FRAMES >= frame) return true;
     }
     return false;
   }
   void EndFrame(uint64_t frame) {
     if (frame % 64 != 0) return;
-    std::erase_if(cells_, [&](const auto& cell) { return cell.second + KEPT_FRAMES + NOTE_FRAMES < frame; });
+    std::erase_if(cells_, [&](const auto& cell) { return cell.second + KEPT_FRAMES < frame; });
   }
   void Clear() { cells_.clear(); }
 
@@ -235,7 +242,7 @@ class ViewPlaces {
     return cell;
   }
 
-  std::unordered_map<uint64_t, uint64_t> cells_;  // the frame one was noted there last
+  std::unordered_map<uint64_t, uint64_t> cells_;  // Note's last
 };
 
 // A frame's draws are all known: the objects drawn for the first time in `frame` that are ones that went (FindMoved) take their history,
@@ -260,7 +267,7 @@ inline uint32_t EndFrame(Copies* copies, uint64_t frame, uint64_t last_frame) {
       --index;
     }
   }
-  std::erase_if(copies->list, [&](const Copy& copy) { return (copy.view_frame != 0 ? copy.view_frame : copy.drawn_frame) + KEPT_FRAMES < frame; });
+  std::erase_if(copies->list, [&](const Copy& copy) { return std::max(copy.drawn_frame, copy.noted_until) + KEPT_FRAMES < frame; });
   return moved;
 }
 
