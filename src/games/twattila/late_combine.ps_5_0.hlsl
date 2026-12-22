@@ -5,14 +5,15 @@
 
 // The late surfaces' sunlight put on (late_light.hpp's resolve): the light buffer holds them fully lit, `dark` in full shadow, and
 // the sun enters their shaders as light = A + visibility x B, so
-//   light = dark x (1 - visibility) + lit x visibility, blended into the light buffer (ONE, SRC1_COLOR).
-// While the game blends at the light its layers were each rounded down as they were stored, lit and dark: the mix is then written
-// whole, from a copy of the light, as the nearest of the format's codes [OURS: rounded down once more, two layers were 3 codes off].
-// One visibility on the whole of the sun's light, as NVIDIA's (RTXPT PathTracerNEE.hlsli:200-206, Remix
+//   light = dark x (1 - visibility) + lit x visibility,
+// written whole from a copy of the light, as NVIDIA writes a see-through surface's colour (RTXDI GlassPass.hlsl:300-312).
+// [OURS, ATN 12-17 (R-970)] stored as the nearest of the format's codes, as rt_di_shade.hlsl's DiStore does: the store alone
+// cuts, and the mix of two pictures that were cut already came out half a code darker than the game's own draw.
+// One visibility on the whole of the sun's light, as NVIDIA's (RTXPT PathTracerNEE.hlsli:200-216, Remix
 // integrator_direct.slangh:234-237).
 #include "./late_light.hlsli"
 
-Texture2D<float3> lit : register(t47);              // the light buffer, while the game blends at it
+Texture2D<float3> lit : register(t47);              // the light buffer
 Texture2D<float> bed_occlusion : register(t48);     // what the game's draw reads at t49 and t50 without the late light
 Texture2D<float4> bed_tint : register(t49);
 Texture2D<float4> surfaces : register(t50);         // xyz the triangle's normal, w 1: a late surface was drawn here
@@ -22,7 +23,7 @@ Texture2D<float3> dark : register(t53);             // the late surfaces in full
 Texture2D<float> late_visibility : register(t54);   // the sun that arrives (1: all)
 Texture2D<float4> late_tint : register(t55);        // rgb 1 - the light's colour filter, a 1: traced in this frame
 
-void main(float4 position : SV_Position, out float4 shadowed : SV_Target0, out float4 lit_share : SV_Target1)
+float4 main(float4 position : SV_Position) : SV_Target0
 {
   const int3 pixel = int3(position.xy, 0);
   const float drawn = surfaces.Load(pixel).w;
@@ -40,13 +41,8 @@ void main(float4 position : SV_Position, out float4 shadowed : SV_Target0, out f
     // No answer: the bed's shadow, on the whole light, for this frame alone.
     visibility = (1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb);
   }
-  shadowed = float4((1.f - visibility) * shadow, 0.f);
-  lit_share = float4(visibility, 0.f);
-  if (blended != 0u) {
-    // 6, 6 and 5 bits of mantissa.
-    const float3 mixed = shadowed.rgb + (visibility * lit.Load(pixel));
-    const float3 half_code = asfloat(asuint(mixed) & 0x7F800000u) * float3(1.f / 128.f, 1.f / 128.f, 1.f / 64.f);
-    shadowed = float4(asfloat(asuint(mixed + half_code) & uint3(0xFFFE0000u, 0xFFFE0000u, 0xFFFC0000u)), 0.f);
-    lit_share = 0.f;
-  }
+  const float3 mixed = ((1.f - visibility) * shadow) + (visibility * lit.Load(pixel));
+  // 6, 6 and 5 bits of mantissa; under 2^-14, both formats' smallest normal, the codes lie as far apart as at it.
+  const float3 half_code = asfloat(asuint(max(mixed, 6.103515625e-5f)) & 0x7F800000u) * float3(1.f / 128.f, 1.f / 128.f, 1.f / 64.f);
+  return float4(mixed + half_code, 0.f);
 }

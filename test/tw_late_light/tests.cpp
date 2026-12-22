@@ -7,7 +7,7 @@
  * add-on's own functions), drawn over a scene of this test's; the helper's answer is a texture of this test's. The bars were
  * written before the first run (R-2409 A4 section 5: C1 to C7, S1, S2); "2" runs in a full view and in Quality, 2560 x 1440 in
  * the top-left corner. Each has planted faults that must fail it.
- *   tests.exe <the game's shader files> <src/games/twattila> bars | faults
+ *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -31,6 +31,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -38,7 +39,7 @@
 #include <vector>
 
 // The faults late_light.hpp's changed copy plays, a bit each.
-inline uint32_t planted = 0;
+inline uint64_t planted = 0;
 inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 
 #include "../../src/games/twattila/late_light.hpp"
@@ -84,9 +85,10 @@ struct Water {
   const char* name = "";
   uint32_t pixel_hash = 0;
   uint32_t vertex_hash = 0;
-  std::vector<uint8_t> whole_light_code;
+  std::vector<uint8_t> whole_light_code;  // the module's dark draw
+  std::vector<uint8_t> caustics_code;     // a fault's: that one with our Water Caustics
   ComPtr<ID3D11PixelShader> today;        // what the game's draw has
-  ComPtr<ID3D11PixelShader> whole_light;  // the reference's
+  ComPtr<ID3D11PixelShader> whole_light;  // the reference's, with our Water Caustics
   std::vector<uint8_t> today_code;
   ComPtr<ID3D11VertexShader> vertex_shader;
 };
@@ -289,11 +291,12 @@ struct Scene {
   ComPtr<ID3D11Buffer> vertex_camera, camera_constants, shadow_constants, lighting, fog, wind, view_share;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;  // normal map, sky cube, refraction
   ComPtr<ID3D11ShaderResourceView> caustics;
+  bool caustics_bound = false;  // they fade in the late shadow: a single draw can not show that, so the references go without them
   ComPtr<ID3D11SamplerState> linear, comparison;
   ComPtr<ID3D11InputLayout> layout;
   ComPtr<ID3D11DepthStencilState> game_depth;
-  ComPtr<ID3D11RasterizerState> rasterizer;
-  ComPtr<ID3D11BlendState> blend;  // null: off
+  ComPtr<ID3D11RasterizerState> rasterizer, cull_back;  // the river's and the plane's, as recorded
+  ComPtr<ID3D11BlendState> blend;                       // null: off
 };
 Scene scene;
 constexpr UINT STENCIL_REFERENCE = 5;
@@ -304,20 +307,26 @@ struct HostState {
   late_light::Frame frame;
   uint32_t requests = 0;
   std::array<UINT, 2> requested_size = {};
-  bool today_in_dark = false;  // a fault: the dark draw with today's build
+  uint32_t waits = 0;
+  enum : uint8_t { GIVEN,
+                   ALPHA_0,
+                   NONE } answer = GIVEN;
+  bool today_in_dark = false;     // a fault: the dark draw with today's build
+  bool caustics_in_dark = false;  // a fault: with the caustics
 };
 HostState host_state;
 late_light::Frame HostFrame() { return host_state.frame; }
 std::span<const uint8_t> HostWholeLight(uint32_t pixel_shader) {
   const auto& water = *std::ranges::find(waters, pixel_shader, &Water::pixel_hash);
-  return host_state.today_in_dark ? water.today_code : water.whole_light_code;
+  return host_state.today_in_dark ? water.today_code : (host_state.caustics_in_dark ? water.caustics_code : water.whole_light_code);
 }
-void HostBeforeSharedWrites(ID3D11DeviceContext*) {}
+void HostBeforeSharedWrites(ID3D11DeviceContext*) { ++host_state.waits; }
 bool HostTrace(ID3D11DeviceContext* native) {
   ++host_state.requests;
   host_state.requested_size = host_state.frame.render_size;
+  if (host_state.answer == HostState::NONE) return false;
   native->CopyResource(scene.visibility.texture.Get(), scene.answer_visibility.texture.Get());
-  native->CopyResource(scene.tint.texture.Get(), scene.answer_tint.texture.Get());
+  if (host_state.answer == HostState::GIVEN) native->CopyResource(scene.tint.texture.Get(), scene.answer_tint.texture.Get());
   return true;
 }
 
@@ -371,7 +380,7 @@ void SetCamera(const Camera& camera) {
 void BindGame(const Water& water) {
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(scene.view.width), .Height = static_cast<float>(scene.view.height), .MaxDepth = 1.f};
   context->RSSetViewports(1, &viewport);
-  context->RSSetState(scene.rasterizer.Get());
+  context->RSSetState((water.pixel_hash == waters[RIVER].pixel_hash ? scene.rasterizer : scene.cull_back).Get());
   const std::array<ID3D11RenderTargetView*, 4> targets = {scene.gbuffer[0].rtv.Get(), scene.gbuffer[1].rtv.Get(), scene.gbuffer[2].rtv.Get(), scene.light.rtv.Get()};
   context->OMSetRenderTargets(4, targets.data(), scene.depth.dsv.Get());
   context->OMSetDepthStencilState(scene.game_depth.Get(), STENCIL_REFERENCE);
@@ -430,7 +439,7 @@ uint32_t DrawLate(std::span<const WaterDraw> draws, const Hooks& hooks = {}) {
     BindMesh(*mesh);
     context->PSSetShader(waters[index].today.Get(), nullptr, 0);
     BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
-    context->PSSetShaderResources(51, 1, scene.caustics.GetAddressOf());
+    if (scene.caustics_bound) context->PSSetShaderResources(51, 1, scene.caustics.GetAddressOf());
     const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[index].pixel_hash, waters[index].vertex_hash);
     if (taken && hooks.taken) hooks.taken(at);
     const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(mesh->indices.size()), .instance_count = 1};
@@ -453,7 +462,8 @@ std::vector<uint32_t> Reference(std::span<const WaterDraw> draws, bool whole_lig
     BindMesh(*mesh);
     context->PSSetShader((whole_light ? waters[index].whole_light : waters[index].today).Get(), nullptr, 0);
     BindShadow(occlusion, tint);
-    context->PSSetShaderResources(51, 1, scene.caustics.GetAddressOf());
+    ID3D11ShaderResourceView* const caustics = scene.caustics_bound ? scene.caustics.Get() : nullptr;
+    context->PSSetShaderResources(51, 1, &caustics);
     context->DrawIndexedInstanced(static_cast<UINT>(mesh->indices.size()), 1, 0, 0, 0);
   }
   return Read<uint32_t>(scene.light.texture.Get());
@@ -522,6 +532,8 @@ void MakeScene(const View& view) {
     device->CreateDepthStencilState(&game_depth, &scene.game_depth);
     const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
     device->CreateRasterizerState(&rasterizer, &scene.rasterizer);
+    const D3D11_RASTERIZER_DESC cull_back = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_BACK, .DepthClipEnable = TRUE};
+    device->CreateRasterizerState(&cull_back, &scene.cull_back);
 
     // The captured battle's light with a sun ahead of the camera; no shadow map (its split count 0); a light fog.
     std::array<float, 12 * 4> lighting = {};
@@ -578,9 +590,11 @@ struct Result {
 
 Mesh sea, sea_above, raft, box;  // y about 0; 0.4; 1 (12 m x 24 m ahead); a solid thing at 2
 
-// C1: v 0 and v 1 are the whole-light build at t49 = 1 and the game's draw lit, bit for bit; at least 10 % of the pixels sun-lit.
+// C1: v 0 and v 1 are the whole-light build at t49 = 1 without caustics and the game's draw lit with them, bit for bit; at least
+// 10 % of the pixels sun-lit.
 Result Ends(const View& view, size_t water, const Hooks& hooks = {}) {
   MakeScene(view);
+  scene.caustics_bound = true;
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto shadowed = Late(draws, AllShadow, hooks);
   const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
@@ -589,6 +603,7 @@ Result Ends(const View& view, size_t water, const Hooks& hooks = {}) {
   const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
   constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
   context->ClearRenderTargetView(black.rtv.Get(), ONE.data());
+  scene.caustics_bound = false;
   const auto dark_reference = Reference(draws, true, black.srv.Get(), nullptr);
   size_t wrong_dark = 0, wrong_lit = 0, water_pixels = 0, sun_lit = 0;
   for (size_t at = 0; at < PIXELS; ++at) {
@@ -618,12 +633,73 @@ std::vector<uint32_t> BetweenReference(std::span<const WaterDraw> draws, Pattern
   return Reference(draws, true, occlusion.srv.Get(), tint.srv.Get());
 }
 
-// C2: v 1/255 to 254/255 and a coloured filter: at most 2 codes from the whole-light build drawn once with that t49 / t50.
+// C2: v 1/255 to 254/255 and a coloured filter: at most 2 codes from the whole-light build drawn once with that t49 / t50, and in
+// each channel at most 0.15 codes in the mean (what the mix alone darkens or lightens).
+Result Close(const std::vector<uint32_t>& got, const std::vector<uint32_t>& want, const std::vector<uint32_t>& dark) {
+  std::array<double, 3> sums = {};
+  size_t pixels = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    if (!Drawn(dark[at])) continue;
+    ++pixels;
+    const auto apart = [&](int shift, uint32_t mask) { return static_cast<double>((got[at] >> shift) & mask) - static_cast<double>((want[at] >> shift) & mask); };
+    sums[0] += apart(0, 0x7FFu), sums[1] += apart(11, 0x7FFu), sums[2] += apart(22, 0x3FFu);
+  }
+  auto result = Within(got, want, 2);
+  for (auto& sum : sums) {
+    sum /= static_cast<double>(std::max<size_t>(pixels, 1));
+    result.pass = result.pass && std::abs(sum) <= 0.15;
+  }
+  result.text += std::format("; mean {:+.3f} {:+.3f} {:+.3f} codes", sums[0], sums[1], sums[2]);
+  return result;
+}
 Result Middle(size_t water, const Hooks& hooks = {}) {
   MakeScene(FULL);
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto got = Late(draws, Between, hooks);
-  return Within(got, BetweenReference(draws, Between), 2);
+  const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  return Close(got, BetweenReference(draws, Between), dark);
+}
+// The same with our Water Caustics, which fade with the visibility: against the two ends drawn into 32-bit floats and mixed there,
+// cut to the light's format as a draw's store is.
+Result Caustics(size_t water) {
+  MakeScene(FULL);
+  scene.caustics_bound = true;
+  const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
+  const auto got = Late(draws, Between);
+  const auto dark_codes = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  const Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
+  context->ClearRenderTargetView(black.rtv.Get(), ONE.data());
+  const auto draw = [&](ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* caustics) {
+    Clear();
+    BindGame(waters[water]);
+    BindMesh(sea);
+    const std::array<ID3D11RenderTargetView*, 4> targets = {nullptr, nullptr, nullptr, wide.rtv.Get()};
+    context->OMSetRenderTargets(4, targets.data(), scene.depth.dsv.Get());
+    context->PSSetShader(waters[water].whole_light.Get(), nullptr, 0);
+    BindShadow(occlusion, nullptr);
+    context->PSSetShaderResources(51, 1, &caustics);
+    context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
+    return Read<std::array<float, 4>>(wide.texture.Get());
+  };
+  const auto lit = draw(nullptr, scene.caustics.Get());
+  const auto dark = draw(black.srv.Get(), nullptr);
+  auto want = got;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    if (!Drawn(dark_codes[at])) continue;
+    const auto shares = Between(static_cast<UINT>(at % WIDTH), static_cast<UINT>(at / WIDTH));
+    std::array<uint32_t, 3> codes = {};
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const double visibility = (shares[0] / 255.0) * (1.0 - (shares[channel + 1] / 255.0));
+      const auto mixed = static_cast<float>((dark[at][channel] * (1.0 - visibility)) + (lit[at][channel] * visibility));
+      // The float's exponent from 127 to 15, its mantissa cut to 6 or 5 bits; no light here is below 2^-14.
+      const uint32_t mantissa = channel == 2 ? 5u : 6u;
+      codes[channel] = (std::bit_cast<uint32_t>(mixed) >> (23u - mantissa)) - ((127u - 15u) << mantissa);
+    }
+    want[at] = codes[0] | (codes[1] << 11) | (codes[2] << 22);
+  }
+  return Close(got, want, dark_codes);
 }
 
 // C3: overlapping waters in three orders, both waters in one frame: each pixel the nearer one's, the late depth its depth. A solid
@@ -666,6 +742,43 @@ Result Over(const View& view, const Hooks& hooks = {}, bool readable = true) {
   }
   scene.depth = kept_depth;
   return {wrong == 0 && wrong_depth == 0 && solid_changed == 0 && solid_pixels > 100000, std::format("{} wrong, {} wrong depths; {} solid pixels, {} changed", wrong, wrong_depth, solid_pixels, solid_changed)};
+}
+
+// C3 too: a solid sheet 8 steps of the 24-bit depth before the water (the game's planes, 1 m and 12987 m) keeps its light.
+Result Thin(const Hooks& hooks = {}) {
+  MakeScene(FULL);
+  constexpr double NEAR_PLANE = 1.0, FAR_PLANE = 12987.0;
+  Camera camera = MakeCamera({0.0, 3.0, 0.0}, 0.2);
+  camera.projection[2] = {0, 0, FAR_PLANE / (FAR_PLANE - NEAR_PLANE), -NEAR_PLANE * FAR_PLANE / (FAR_PLANE - NEAR_PLANE)};
+  camera.view_projection = Multiply(camera.projection, camera.view);
+  SetCamera(camera);
+  static const auto solid = PixelShader(
+      "struct Out { float4 a : SV_Target0; float4 b : SV_Target1; float4 c : SV_Target2; float4 light : SV_Target3; };\n"
+      "Out main(float4 p : SV_Position) { Out o; o.a = o.b = o.c = 0.25; o.light = float4(3, 2, 1, 1); return o; }");
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  Hooks with_solid = hooks;
+  std::vector<uint32_t> before, stencil;
+  with_solid.before_mix = [&] {
+    // The water's own triangles, moved nearer by the depth bias.
+    BindMesh(sea);
+    const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthBias = -8, .DepthClipEnable = TRUE};
+    ComPtr<ID3D11RasterizerState> biased;
+    device->CreateRasterizerState(&rasterizer, &biased);
+    context->RSSetState(biased.Get());
+    context->PSSetShader(solid.Get(), nullptr, 0);
+    context->OMSetDepthStencilState(scene.game_depth.Get(), 9);
+    context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
+    before = Read<uint32_t>(scene.light.texture.Get());
+    stencil = Read<uint32_t>(scene.depth.texture.Get());
+  };
+  const auto after = Late(draws, AllShadow, with_solid);
+  size_t pixels = 0, changed = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    if ((stencil[at] >> 24) != 9) continue;
+    ++pixels;
+    changed += before[at] != after[at] ? 1 : 0;
+  }
+  return {changed == 0 && pixels > 100000, std::format("{} solid pixels, {} changed", pixels, changed)};
 }
 
 // C4: the game blends at the light (0.7): as C2 against one blended draw; `layers` 2: a second water blended over the first.
@@ -778,6 +891,17 @@ Result Holes(const View& view, Hooks hooks = {}) {
     over += codes > 2 ? 1 : 0;
   }
   return {over == 0 && pixels > 5000, std::format("{} holes, {} over 2 codes, at most {}", pixels, over, most)};
+}
+
+// C6 too: no answer in this frame, or none at any pixel (alpha 0): the bed's shadow, never the last frame's answer (all lit).
+Result NoAnswer(decltype(HostState::answer) answer, const Hooks& hooks = {}) {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  Late(draws, AllLit, hooks);
+  host_state.answer = answer;
+  const auto got = Late(draws, AllLit, hooks);
+  host_state.answer = HostState::GIVEN;
+  return Within(got, Reference(draws, true, scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get()), 2);
 }
 
 // C7: every draw taken, one request with the render size, every water pixel of the view mixed, none outside it written.
@@ -962,6 +1086,162 @@ Result Kept(const View& view) {
   return {differences == 0, text + "words differ"};
 }
 
+// S2 too: the game's own sample mask and geometry shader stand after a draw.
+Result KeptShader() {
+  MakeScene(FULL);
+  const auto pass_on = Compile(
+      "struct V { float4 p : SV_Position; float4 w : TEXCOORD0; float3 a : TEXCOORD2; float4 b : TEXCOORD4; float4 c : TEXCOORD5; float4 d : TEXCOORD6; float4 e : TEXCOORD1; float2 f : TEXCOORD7; };\n"
+      "[maxvertexcount(3)] void main(triangle V v[3], inout TriangleStream<V> s) { for (uint i = 0; i < 3; ++i) s.Append(v[i]); }",
+      "gs_5_0");
+  ComPtr<ID3D11GeometryShader> games;
+  device->CreateGeometryShader(pass_on->GetBufferPointer(), pass_on->GetBufferSize(), nullptr, &games);
+  Clear();
+  BindGame(waters[RIVER]);
+  BindMesh(sea);
+  context->PSSetShader(waters[RIVER].today.Get(), nullptr, 0);
+  context->GSSetShader(games.Get(), nullptr, 0);
+  context->OMSetBlendState(nullptr, BLEND_FACTOR.data(), 0xFFFF0001);
+  const auto before = State();
+  const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[RIVER].pixel_hash, waters[RIVER].vertex_hash);
+  context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
+  if (taken) late_light::internal::AfterDraw(DrawIndexedArguments{.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1});
+  const auto after = State();
+  size_t apart = 0;
+  for (size_t at = 0; at < before.size(); ++at) apart += before[at] != after[at] ? 1 : 0;
+  late_light::OnReader(context.Get());
+  context->ClearState();
+  return {taken && apart == 0, std::format("{} words differ", apart)};
+}
+
+// S3, a frame's course. A second group of water after the mix stays today's.
+Result SecondGroup() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> first = {{{RIVER, &sea}}}, second = {{{PLANE, &raft}}};
+  Fill(scene.answer_visibility, scene.answer_tint, AllShadow, false);
+  Clear();
+  host_state.requests = 0;
+  DrawLate(first);
+  late_light::OnReader(context.Get());
+  const auto one = Read<uint32_t>(scene.light.texture.Get());
+  const uint32_t taken = DrawLate(second);
+  const auto two = Read<uint32_t>(scene.light.texture.Get());
+  late_light::OnReader(context.Get());
+  const bool same = two == Read<uint32_t>(scene.light.texture.Get());
+  return {taken == 0 && one != two && same && host_state.requests == 1 && late_light::LastReport().second_group == 1,
+          std::format("taken {}, {} requests, counted {}", taken, host_state.requests, late_light::LastReport().second_group)};
+}
+// Which copies and binds end the late draws.
+Result Triggers() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  Clear();
+  DrawLate(draws);
+  BindGame(waters[RIVER]);
+  late_light::OnBind(context.Get());
+  const bool bind_ignored = late_light::Waiting();
+  late_light::OnCopy(context.Get(), scene.gbuffer[0].texture.Get());
+  const bool copy_ignored = late_light::Waiting();
+  late_light::OnCopy(context.Get(), scene.light.texture.Get());
+  const bool mixed = !late_light::Waiting() && late_light::LastReport().trigger == late_light::Trigger::COPY;
+  Clear();
+  DrawLate(draws);
+  late_light::OnPresent();
+  const bool dropped = !late_light::Waiting();
+  late_light::Release();
+  return {bind_ignored && copy_ignored && mixed && dropped, std::format("the same targets ignored {}, another copy ignored {}, the light's copy mixes {}, dropped at the present {}", bind_ignored, copy_ignored, mixed, dropped)};
+}
+void BlendAt(size_t target, bool independent) {
+  D3D11_BLEND_DESC desc = {.IndependentBlendEnable = independent};
+  for (auto& rule : desc.RenderTarget) rule.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  desc.RenderTarget[target] = {TRUE, D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+  device->CreateBlendState(&desc, scene.blend.ReleaseAndGetAddressOf());
+}
+// A draw with another blending than the frame's first stays today's.
+Result OtherBlend() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> first = {{{RIVER, &sea}}}, second = {{{PLANE, &raft}}};
+  Clear();
+  const uint32_t one = DrawLate(first);
+  BlendAt(3, true);
+  const uint32_t two = DrawLate(second);
+  late_light::OnReader(context.Get());
+  return {one == 1 && two == 0 && late_light::LastReport().other_blend == 1, std::format("taken {} then {}, counted {}", one, two, late_light::LastReport().other_blend)};
+}
+// Without independent rules target 0's blending is the light's too.
+Result SharedBlend() {
+  MakeScene(FULL);
+  BlendAt(0, false);
+  D3D11_BLEND_DESC desc = {};
+  scene.blend->GetDesc(&desc);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  const auto got = Late(draws, Between);
+  auto result = Within(got, BetweenReference(draws, Between), 2);
+  result.pass = result.pass && late_light::LastReport().blended;
+  result.text += std::format("; the runtime tells target 3's blending as {}", desc.RenderTarget[3].BlendEnable != FALSE ? "on" : "off");
+  return result;
+}
+// The game's GPU waits before each of our two writes into the shared textures.
+Result Waits() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 2> draws = {{{RIVER, &sea}, {PLANE, &raft}}};
+  host_state.waits = 0;
+  Late(draws, AllShadow);
+  return {host_state.waits == 2, std::format("{} waits", host_state.waits)};
+}
+// A new resolution: all targets of the new size, then the bed's shadow mixed in them.
+Result NewSize() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  Late(draws, AllShadow);
+  const Scene kept = scene;
+  const HostState kept_host = host_state;
+  constexpr UINT SMALL_WIDTH = 1920, SMALL_HEIGHT = 1080, TARGET = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  for (auto& target : scene.gbuffer) target = Make(SMALL_WIDTH, SMALL_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+  scene.light = Make(SMALL_WIDTH, SMALL_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, TARGET);
+  scene.depth = MakeDepth(SMALL_WIDTH, SMALL_HEIGHT, true);
+  scene.late_depth = Make(SMALL_WIDTH, SMALL_HEIGHT, DXGI_FORMAT_R32_FLOAT, TARGET);
+  scene.late_surface = Make(SMALL_WIDTH, SMALL_HEIGHT, DXGI_FORMAT_R16G16B16A16_SNORM, TARGET);
+  scene.visibility = Make(SMALL_WIDTH, SMALL_HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  scene.tint = Make(SMALL_WIDTH, SMALL_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  scene.view = {"small", SMALL_WIDTH, SMALL_HEIGHT};
+  twattila::frame_history::render_width = SMALL_WIDTH;
+  twattila::frame_history::render_height = SMALL_HEIGHT;
+  host_state.frame.render_size = {SMALL_WIDTH, SMALL_HEIGHT};
+  host_state.frame.textures = {.depth_target = scene.late_depth.rtv.Get(), .depth = scene.late_depth.srv.Get(), .surface_target = scene.late_surface.rtv.Get(), .surface = scene.late_surface.srv.Get(), .visibility = scene.visibility.srv.Get(), .tint = scene.tint.srv.Get(), .tint_target = scene.tint.uav.Get(), .width = SMALL_WIDTH, .height = SMALL_HEIGHT};
+  Clear();
+  const uint32_t taken = DrawLate(draws);
+  const auto lit = Read<uint32_t>(scene.light.texture.Get());
+  host_state.answer = HostState::NONE;
+  late_light::OnReader(context.Get());
+  const auto got = Read<uint32_t>(scene.light.texture.Get());
+  D3D11_TEXTURE2D_DESC desc = {};
+  late_light::internal::objects.dark.texture->GetDesc(&desc);
+  const auto want = Reference(draws, true, scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+  int most = 0;
+  size_t mixed = 0;
+  for (size_t at = 0; at < got.size(); ++at) {
+    most = std::max(most, Codes(got[at], want[at]));
+    mixed += got[at] != lit[at] ? 1 : 0;
+  }
+  scene = kept;
+  host_state = kept_host;
+  late_light::Release();
+  return {taken == 1 && desc.Width == SMALL_WIDTH && most <= 2 && mixed > 100000, std::format("taken {}, `dark` {} wide, at most {} codes from the bed's shadow, {} pixels mixed", taken, desc.Width, most, mixed)};
+}
+// A new resolution, or ray tracing off, and no water since: the present lets the old size's textures go; at the same size it keeps them.
+Result OldSize() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  Late(draws, AllShadow);
+  late_light::OnPresent();
+  const bool kept = late_light::internal::objects.device != nullptr;
+  host_state.frame.textures = {};
+  late_light::OnPresent();
+  const bool gone = !late_light::internal::objects.device && !late_light::internal::objects.depth_source;
+  late_light::Release();
+  return {kept && gone, std::format("kept at the same size {}, let go at another {}", kept, gone)};
+}
+
 // S1: with one condition missing the draw is today's: t49 and t50 as they were, one draw, no request, none of our passes.
 struct Condition {
   const char* name;
@@ -974,6 +1254,7 @@ std::vector<Condition> Conditions() {
   static Texture kept_light;
   static std::array<Texture, 3> kept_gbuffer;
   static Depth kept_depth;
+  static ComPtr<ID3D11DepthStencilState> kept_state;
   constexpr UINT TARGET = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
   const auto keep = [] { kept_light = scene.light, kept_gbuffer = scene.gbuffer, kept_depth = scene.depth; };
   const auto put_back = [] { scene.light = kept_light, scene.gbuffer = kept_gbuffer, scene.depth = kept_depth; };
@@ -984,6 +1265,12 @@ std::vector<Condition> Conditions() {
       {"no occlusion this frame", {3}, [] { host_state.frame.occluded = false; }},
       {"campaign", {4}, [] { twattila::frame_history::campaign_frames = 3; }, [] { twattila::frame_history::campaign_frames = 0; }},
       {"outside the main view", {5}, [] { twattila::frame_history::render_width = 1280; }, [] { twattila::frame_history::render_width = FULL.width; }},
+      {"no depth write", {12}, [] {
+         kept_state = scene.game_depth;
+         D3D11_DEPTH_STENCIL_DESC desc = {};
+         kept_state->GetDesc(&desc);
+         desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+         device->CreateDepthStencilState(&desc, scene.game_depth.ReleaseAndGetAddressOf()); }, [] { scene.game_depth = kept_state; }},
       {"4 samples", {7}, [=] {
          keep();
          for (auto& target : scene.gbuffer) target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET, 4);
@@ -1021,20 +1308,22 @@ Result Unchanged(const Condition& condition) {
   while (context->GetData(query.Get(), &statistics, sizeof(statistics), 0) == S_FALSE) Sleep(1);
   const double draws = static_cast<double>(statistics.IAPrimitives) / (static_cast<double>(sea.indices.size()) / 3.0);
   if (condition.put_back) condition.put_back();
-  late_light::OnDestroyDevice();
+  late_light::Release();
   context->ClearState();
   return {!taken && bound_as_before && host_state.requests == 0 && draws == 1.0, std::format("{}, {} draws, {} requests, t49 and all else {}", taken ? "TAKEN" : "today's", draws, host_state.requests, bound_as_before ? "as bound" : "CHANGED")};
 }
 
 // The game's own vertex shaders give the geometry shaders what they read: each input at the output's register, by name.
-Result Signatures(const std::filesystem::path& dumps) {
+Result Signatures(std::span<const std::filesystem::path> dumps) {
   size_t inputs = 0, wrong = 0;
   for (const auto& known : late_light::internal::VERTEX_SHADERS) {
     std::vector<uint8_t> code;
-    for (const auto& entry : std::filesystem::directory_iterator(dumps)) {
-      if (entry.path().extension() != ".cso" || !entry.path().filename().string().starts_with(std::format("0x{:08X}.", known.hash))) continue;
-      std::ifstream file(entry.path(), std::ios::binary);
-      code.assign(std::istreambuf_iterator<char>(file), {});
+    for (const auto& folder : dumps) {
+      for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() != ".cso" || !entry.path().filename().string().starts_with(std::format("0x{:08X}.", known.hash))) continue;
+        std::ifstream file(entry.path(), std::ios::binary);
+        code.assign(std::istreambuf_iterator<char>(file), {});
+      }
     }
     const std::span<const BYTE> surface = known.plane ? std::span<const BYTE>(__late_surface_plane_gs) : std::span<const BYTE>(__late_surface_river_gs);
     ComPtr<ID3D11ShaderReflection> vertex, geometry;
@@ -1048,7 +1337,7 @@ Result Signatures(const std::filesystem::path& dumps) {
       wrong += same ? 0 : 1;
     }
   }
-  return {wrong == 0 && inputs == 12, std::format("{} inputs of 4 vertex shaders, {} wrong", inputs, wrong)};
+  return {wrong == 0 && inputs == 16, std::format("{} inputs of {} vertex shaders, {} wrong", inputs, late_light::internal::VERTEX_SHADERS.size(), wrong)};
 }
 
 bool MakeWaters(const std::filesystem::path& dumps) {
@@ -1067,14 +1356,15 @@ bool MakeWaters(const std::filesystem::path& dumps) {
       // The dark draw has no target for the wave's normal.
       if (!last.empty() && !whole_light) last = twattila::water_effects::PatchWaveNormal(last, row.bend);
       if (last.empty() || FAILED(device->CreatePixelShader(last.data(), last.size(), nullptr, whole_light ? &water.whole_light : &water.today))) return false;
-      (whole_light ? water.whole_light_code : water.today_code) = std::move(last);
+      (whole_light ? water.caustics_code : water.today_code) = std::move(last);
+      if (whole_light) water.whole_light_code = shadowed;
     }
   }
   return true;
 }
 
 std::filesystem::path shader_folder;
-// late_combine.ps's or late_surface.ps's source with one place changed.
+// One of the module's shaders' source with one place changed.
 std::string Changed(const char* file, std::string_view from, std::string_view to) {
   const auto read = [](const std::filesystem::path& path) {
     std::ifstream stream(path, std::ios::binary);
@@ -1084,7 +1374,7 @@ std::string Changed(const char* file, std::string_view from, std::string_view to
   };
   std::string text = read(shader_folder / file);
   constexpr std::string_view INCLUDE = "#include \"./late_light.hlsli\"";
-  text.replace(text.find(INCLUDE), INCLUDE.size(), read(shader_folder / "late_light.hlsli"));
+  if (const size_t include = text.find(INCLUDE); include != std::string::npos) text.replace(include, INCLUDE.size(), read(shader_folder / "late_light.hlsli"));
   const size_t at = text.find(from);
   if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) {
     std::printf("SETUP: a planted fault's place in %s changed: %.*s\n", file, static_cast<int>(from.size()), from.data());
@@ -1100,14 +1390,16 @@ void Report(const char* bar, const std::string& cell, const Result& result, bool
   failures += right ? 0 : 1;
 }
 
-void Bars(const std::filesystem::path& dumps) {
+void Bars(std::span<const std::filesystem::path> dumps) {
   Report("SIG", "the game's vertex shaders", Signatures(dumps), false);
   for (const View& view : VIEWS) {
     for (const size_t water : {RIVER, PLANE}) Report("C1", std::format("{}, {}", view.name, waters[water].name), Ends(view, water), false);
   }
   for (const size_t water : {RIVER, PLANE}) Report("C2", waters[water].name, Middle(water), false);
+  for (const size_t water : {RIVER, PLANE}) Report("C2", std::format("{}, with caustics", waters[water].name), Caustics(water), false);
   for (const View& view : VIEWS) Report("C3", view.name, Over(view), false);
   Report("C3", "a depth that takes no view", Over(FULL, {}, false), false);
+  Report("C3", "a solid sheet 8 depth steps before the water", Thin(), false);
   Report("C4", "blending 0.7", Blending(), false);
   Report("C4", "blending 0.7, one water", Blending({}, 1), false);
   for (const View& view : VIEWS) {
@@ -1117,9 +1409,59 @@ void Bars(const std::filesystem::path& dumps) {
     }
   }
   for (const View& view : VIEWS) Report("C6", view.name, Holes(view), false);
+  Report("C6", "no answer in this frame", NoAnswer(HostState::NONE), false);
+  Report("C6", "an answer without a traced pixel", NoAnswer(HostState::ALPHA_0), false);
   for (const View& view : VIEWS) Report("C7", view.name, RenderScale(view), false);
   for (const auto& condition : Conditions()) Report("S1", condition.name, Unchanged(condition), false);
   for (const View& view : VIEWS) Report("S2", view.name, Kept(view), false);
+  Report("S2", "the game's sample mask and geometry shader", KeptShader(), false);
+  Report("S3", "a second group after the mix", SecondGroup(), false);
+  Report("S3", "which copies and binds end the late draws", Triggers(), false);
+  Report("S3", "another blending in one frame", OtherBlend(), false);
+  Report("S3", "blending without independent rules", SharedBlend(), false);
+  Report("S3", "waits before the shared writes", Waits(), false);
+  Report("S3", "a new resolution", NewSize(), false);
+  Report("S3", "a new resolution and no water since", OldSize(), false);
+}
+
+// The card's time for the mix with all it needs (the waits' and the helper's stand-ins do nothing), and for its copy of the light alone.
+void Time() {
+  MakeScene(FULL);
+  host_state.answer = HostState::NONE;
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  constexpr size_t FRAMES = 300, WARM = 50;
+  constexpr D3D11_QUERY_DESC STAMP = {.Query = D3D11_QUERY_TIMESTAMP}, CLOCK = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+  std::array<ComPtr<ID3D11Query>, 3> stamps;
+  ComPtr<ID3D11Query> clock;
+  for (auto& stamp : stamps) device->CreateQuery(&STAMP, &stamp);
+  device->CreateQuery(&CLOCK, &clock);
+  std::array<std::vector<double>, 2> times;
+  for (size_t frame = 0; frame < FRAMES; ++frame) {
+    Clear();
+    DrawLate(draws);
+    // The draws' targets are let go outside the measured part.
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->Begin(clock.Get());
+    context->End(stamps[0].Get());
+    late_light::OnReader(context.Get());
+    context->End(stamps[1].Get());
+    context->CopyResource(late_light::internal::objects.light_copy.texture.Get(), scene.light.texture.Get());
+    context->End(stamps[2].Get());
+    context->End(clock.Get());
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT rate = {};
+    while (context->GetData(clock.Get(), &rate, sizeof(rate), 0) == S_FALSE) Sleep(0);
+    std::array<UINT64, 3> ticks = {};
+    for (size_t at = 0; at < ticks.size(); ++at) context->GetData(stamps[at].Get(), &ticks[at], sizeof(UINT64), 0);
+    if (frame < WARM || rate.Disjoint != FALSE) continue;
+    for (size_t at = 0; at < times.size(); ++at) times[at].push_back(static_cast<double>(ticks[at + 1] - ticks[at]) * 1000.0 / static_cast<double>(rate.Frequency));
+  }
+  for (size_t at = 0; at < times.size(); ++at) {
+    std::ranges::sort(times[at]);
+    if (times[at].empty()) times[at].push_back(-1.0);
+    const auto part = [&](size_t percent) { return times[at][(times[at].size() - 1) * percent / 100]; };
+    std::printf("TIME %s: median %.4f ms, 10 %% %.4f, 90 %% %.4f (%zu frames, 3840 x 2160)\n", at == 0 ? "the mix, its copy in it" : "that copy alone", part(50), part(10), part(90), times[at].size());
+    failures += part(50) > 0.0 ? 0 : 1;
+  }
 }
 
 #if defined(PLANTED)
@@ -1128,48 +1470,54 @@ void Faults() {
   // One object of the module's changed at each taken draw; made anew after the fault.
   const auto with = [&](const char* bar, const std::string& cell, const std::function<void(size_t)>& change, const std::function<Result(const Hooks&)>& run) {
     Report(bar, cell, run({.taken = change}), true);
-    late_light::OnDestroyDevice();
+    late_light::Release();
   };
   const auto combine = [&](const char* bar, const std::string& cell, std::string_view from, std::string_view to, const std::function<Result(const Hooks&)>& run) {
     const auto shader = PixelShader(Changed("late_combine.ps_5_0.hlsl", from, to));
     with(bar, cell, [&objects, shader](size_t) { objects.combine = shader; }, run);
   };
   const auto plant = [](const char* bar, const std::string& cell, uint32_t fault, const std::function<Result()>& run) {
-    planted = 1u << fault;
+    planted = uint64_t{1} << fault;
     Report(bar, cell, run(), true);
     planted = 0;
-    late_light::OnDestroyDevice();
+    late_light::Release();
   };
   const auto ends = [](const Hooks& hooks) { return Ends(FULL, RIVER, hooks); };
-  plant("C1", "the dark draw without the caustics", 20, [] { return Ends(FULL, RIVER); });
-  combine("C1", "dark and lit exchanged", "shadowed = float4((1.f - visibility) * shadow, 0.f);\n  lit_share = float4(visibility, 0.f);", "shadowed = float4(visibility * shadow, 0.f);\n  lit_share = float4(1.f - visibility, 0.f);", ends);
+  for (const auto& [cell, run] : {std::pair<const char*, Result (*)()>{"C1", [] { return Ends(FULL, RIVER); }}, {"C2", [] { return Caustics(RIVER); }}}) {
+    late_light::Release();
+    host_state.caustics_in_dark = true;
+    Report(cell, "the dark draw with the caustics", run(), true);
+    host_state.caustics_in_dark = false;
+    late_light::Release();
+  }
+  plant("C1", "the dark draw in the bed's shadow", 29, [] { return Ends(FULL, RIVER); });
+  combine("C1", "dark and lit exchanged", "((1.f - visibility) * shadow) + (visibility * lit.Load(pixel))", "(visibility * shadow) + ((1.f - visibility) * lit.Load(pixel))", ends);
   for (const size_t water : {RIVER, PLANE}) {
-    late_light::OnDestroyDevice();
+    late_light::Release();
     host_state.today_in_dark = true;
     Report("C1", std::format("the dark draw with today's build, {}", waters[water].name), Ends(FULL, water), true);
     host_state.today_in_dark = false;
-    late_light::OnDestroyDevice();
+    late_light::Release();
   }
   const auto middle = [](const Hooks& hooks) { return Middle(RIVER, hooks); };
   combine("C2", "without the filter", "late_visibility.Load(pixel) * (1.f - tint.rgb)", "late_visibility.Load(pixel)", middle);
-  D3D11_BLEND_DESC alpha = {};
-  alpha.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_SRC1_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
-  ComPtr<ID3D11BlendState> by_alpha;
-  device->CreateBlendState(&alpha, &by_alpha);
-  with("C2", "the blend factor SRC1_ALPHA", [&](size_t) { objects.mix = by_alpha; }, middle);
+  combine("C2", "blue rounded with red's half code", "1.f / 64.f)", "1.f / 128.f)", middle);
+  combine("C2", "the mix rounded down", "mixed + half_code", "mixed", middle);
   const D3D11_DEPTH_STENCIL_DESC always = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_ALWAYS};
   ComPtr<ID3D11DepthStencilState> any_depth;
   device->CreateDepthStencilState(&always, &any_depth);
   const auto over = [](const Hooks& hooks) { return Over(FULL, hooks); };
   with("C3", "the extra draws at any depth", [&](size_t) { objects.same_depth = any_depth; }, over);
   combine("C3", "the mix without its depth test", "> 2.f / 16777216.f) discard;", "> 2.f) discard;", over);
+  combine("C3", "the mix's depth test 200 steps wide", "> 2.f / 16777216.f) discard;", "> 200.f / 16777216.f) discard;", [](const Hooks& hooks) { return Thin(hooks); });
+  plant("C3", "the copy of the depth not made again", 28, [] { return Over(FULL, {}, false); });
   with("C4", "a clear in place of the copy", [&](size_t draw) {
     constexpr float FARTHEST = std::numeric_limits<float>::infinity();
     constexpr std::array<float, 4> NOT_DRAWN = {FARTHEST, FARTHEST, FARTHEST, FARTHEST};
     if (draw == 0) context->ClearRenderTargetView(objects.dark.rtv.Get(), NOT_DRAWN.data()); }, [](const Hooks& hooks) { return Blending(hooks, 1); });
-  combine("C4", "the whole mix rounded down, two waters", "asuint(mixed + half_code)", "asuint(mixed)", [](const Hooks& hooks) { return Blending(hooks); });
+  combine("C4", "the whole mix rounded down, two waters", "mixed + half_code", "mixed", [](const Hooks& hooks) { return Blending(hooks); });
   Report("C4", "the copy after the game's draw", Blending({.drawn = [&](size_t draw) { if (draw == 0) context->CopyResource(objects.dark.texture.Get(), scene.light.texture.Get()); }}, 1), true);
-  late_light::OnDestroyDevice();
+  late_light::Release();
   ComPtr<ID3D11PixelShader> surface_shader;
   with("C5", "one water draw without its surface draw", [&](size_t draw) {
     if (draw == 0) surface_shader = objects.surface;
@@ -1186,6 +1534,17 @@ void Faults() {
       "void main(float4 position : SV_Position, float3 world : TEXCOORD0, out float depth : SV_Target0, out float4 surface : SV_Target1) { depth = position.z;\n"
       "const float3 normal = normalize(cross(ddx(world), ddy(world))); surface = float4(dot(normal, camera_position - world) < 0 ? -normal : normal, 1); }");
   with("C5", "the normal by ddx / ddy, 1500 m from the origin", [&](size_t) { objects.river_surface = hand_on, objects.surface = by_derivatives; }, [](const Hooks& hooks) { return Surface(FULL, RIVER, {1060.66, 1060.66}, hooks); });
+  plant("C5", "the camera of no frame", 32, [] { return Surface(FULL, RIVER, {1060.66, 1060.66}); });
+  plant("C5", "the plane with the river's geometry shader", 33, [] { return Surface(FULL, PLANE, {0.0, 0.0}); });
+  const auto away = PixelShader(Changed("late_surface.ps_5_0.hlsl", "< 0.f ? -normal", "> 0.f ? -normal"));
+  with("C5", "the normal turned away from the camera", [&](size_t) { objects.surface = away; }, [](const Hooks& hooks) { return Surface(FULL, RIVER, {0.0, 0.0}, hooks); });
+  const auto reversed = Compile("#define LATE_PLANE 1\n" + Changed("late_surface.gs_5_0.hlsl", "surface.position = drawn[index].position;", "surface.position = drawn[2 - index].position;"), "gs_5_0");
+  ComPtr<ID3D11GeometryShader> other_side;
+  device->CreateGeometryShader(reversed->GetBufferPointer(), reversed->GetBufferSize(), nullptr, &other_side);
+  with("C5", "the triangle's corners in reverse, the plane", [&](size_t) { objects.plane_surface = other_side; }, [](const Hooks& hooks) { return Surface(FULL, PLANE, {0.0, 0.0}, hooks); });
+  combine("C6", "the bed's shadow without its filter", "(1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb)", "(1.f - bed_occlusion.Load(pixel))", [](const Hooks& hooks) { return Holes(FULL, hooks); });
+  combine("C6", "an answer used where nothing was traced", "drawn > 0.f && tint.a > 0.5f", "drawn > 0.f", [](const Hooks& hooks) { return NoAnswer(HostState::ALPHA_0, hooks); });
+  plant("C6", "the last frame's answer not cleared", 13, [] { return NoAnswer(HostState::NONE); });
   combine("C6", "the +INF test left out", "(blended != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f)", "drawn <= 0.f", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   plant("C7", "the size test against the render size, Quality", 21, [] { return RenderScale(QUALITY); });
   twattila::frame_history::Target quality_size;
@@ -1195,12 +1554,23 @@ void Faults() {
   for (const auto& condition : Conditions()) {
     // Each condition's own; a row that several carry falls only when all of them are gone.
     planted = 0;
-    for (const uint32_t fault : condition.faults) planted |= 1u << fault;
+    for (const uint32_t fault : condition.faults) planted |= uint64_t{1} << fault;
     Report("S1", std::format("{}: not asked", condition.name), Unchanged(condition), true);
     planted = 0;
   }
   plant("S2", "the stencil reference not put back", 22, [] { return Kept(FULL); });
   plant("S2", "t6 not put back", 23, [] { return Kept(FULL); });
+  plant("S2", "the constant buffer b8 not put back", 30, [] { return Kept(FULL); });
+  plant("S2", "the sample mask not put back", 24, KeptShader);
+  plant("S2", "the game's geometry shader not put back", 27, KeptShader);
+  plant("S3", "a second group starts anew", 15, SecondGroup);
+  plant("S3", "every bind ends the late draws", 17, Triggers);
+  plant("S3", "the light's copy does not", 18, Triggers);
+  plant("S3", "the present drops nothing", 26, Triggers);
+  plant("S3", "another blending taken", 16, OtherBlend);
+  plant("S3", "no wait before the shared writes", 14, Waits);
+  plant("S3", "our textures stay at the old size", 25, NewSize);
+  plant("S3", "the old size's textures wait for the next water", 31, OldSize);
 }
 #endif
 
@@ -1208,7 +1578,8 @@ void Faults() {
 
 int main(int argc, char** argv) {
   if (argc != 4) return 2;
-  const std::filesystem::path dumps = argv[1];
+  std::vector<std::filesystem::path> dumps;
+  for (const auto folder : std::views::split(std::string_view(argv[1]), ';')) dumps.emplace_back(std::string_view(folder));
   shader_folder = argv[2];
   const auto adapter = tw_test::Adapter();
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
@@ -1219,7 +1590,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   late_light::internal::host = {.frame = HostFrame, .whole_light = HostWholeLight, .before_shared_writes = HostBeforeSharedWrites, .trace = HostTrace};
-  if (!MakeWaters(dumps)) {
+  if (!MakeWaters(dumps.front())) {
     std::printf("SETUP: the two water shaders are not read, patched or made\n");
     return 2;
   }
@@ -1228,6 +1599,7 @@ int main(int argc, char** argv) {
   raft = Grid({0, 0}, 1.0, 0.0, 6.0, 30.0, 0.25);
   box = Grid({0, 0}, 1.6, 0.0, 5.0, 12.0, 0.2);
   if (std::string_view(argv[3]) == "bars") Bars(dumps);
+  if (std::string_view(argv[3]) == "time") Time();
 #if defined(PLANTED)
   if (std::string_view(argv[3]) == "faults") Faults();
 #endif

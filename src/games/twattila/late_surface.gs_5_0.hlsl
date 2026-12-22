@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-// A late surface's own triangle normal (late_light.hpp's surface draw), behind the game's vertex shader: the triangle's, as
-// NVIDIA's rays take it at their hit (Remix integrator_direct.slangh:142, minimalSurfaceInteraction). [OURS] from the drawn
-// triangle: the surface is in no ray structure, so no hit has it. By ddx / ddy it would be noise near the camera: float32
-// positions 1500 m from the origin step by 0.12 mm.
+// A late surface's own triangle normal (late_light.hpp's surface draw), behind the game's vertex shader: the cross product of the
+// triangle's edges, as NVIDIA's rasterised first surface takes it (RTXDI FullSample RasterizedGBuffer.hlsl:141, by
+// SV_PrimitiveID; SceneGeometry.hlsli:131-135) and her rays at their hit (Remix surface_interaction.slangh:410-426, turned to the
+// viewer there too). [OURS] the corners come from the geometry stage: they stand in the game's own vertex buffers, before its own
+// vertex shader. Not by ddx / ddy, NVIDIA's workaround for Vulkan (RasterizedGBuffer.hlsl:39, :146-148): float32 positions 1500 m
+// from the origin step by 0.12 mm, and 37.6 % of the pixels nearer than 15 m were over 0.1 degree off.
 // Its input is the head of the game's vertex shaders' output, in their registers:
 //   the river's (07E1944B, BD34B0B5): SV_Position, TEXCOORD0 (xyz the world position);
 //   LATE_PLANE, the plane's (AFFFF9EC, 50CBD3EA): SV_Position, TEXCOORD0, TEXCOORD1, TEXCOORD3 (xyz the world position).

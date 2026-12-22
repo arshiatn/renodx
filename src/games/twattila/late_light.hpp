@@ -16,8 +16,8 @@
 //    that draw alone and which can not trace. Its light is A + visibility x B, so the two draws hold all of it.
 // 3. The same draw with our geometry and pixel shader: the surface's depth and its triangle's normal, for the helper.
 // 4. At the first copy of the depth or the light, bind of other targets, or reader of the light: the helper's request (the
-//    rays from that surface), then one full-screen pass mixes lit and dark by its visibility: the card's blend does it, or, while
-//    the game itself blends at the light, the shader on a copy (its layers were each rounded down as they were stored).
+//    rays from that surface), then one full-screen pass mixes lit and dark by its visibility, written whole from a copy of the
+//    light, as NVIDIA writes a see-through surface's colour (GlassPass.hlsl:300-312).
 // The host's functions (Install) carry what the add-on's other modules know; a frame that misses one condition is today's.
 
 #pragma once
@@ -84,7 +84,8 @@ struct Frame {
 struct Host {
   Frame (*frame)() = nullptr;
   // The whole-light build of a late pixel shader (the game's hash): the bytes the add-on gives the game, with the shadow on the
-  // whole of the sun's light. Empty: none, the draw is today's.
+  // whole of the sun's light and without our Water Caustics (t51). Those are sun light too, so they fade in the water's own shadow:
+  // sun light x visibility, as NVIDIA's (Remix integrator_direct.slangh:234-237). Empty: none, the draw is today's.
   std::span<const uint8_t> (*whole_light)(uint32_t pixel_shader) = nullptr;
   // Before a write into the bridge's textures: the game's GPU waits for a request whose answer it let go.
   void (*before_shared_writes)(ID3D11DeviceContext* native) = nullptr;
@@ -121,7 +122,8 @@ struct LateVertexShader {
   uint32_t hash = 0;
   bool plane = false;
 };
-constexpr std::array<LateVertexShader, 4> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xAFFFF9EC, .plane = true}, {.hash = 0x50CBD3EA, .plane = true}}};
+// The Dawnless Days ships the river's two under hashes of its own (the same code).
+constexpr std::array<LateVertexShader, 6> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .plane = true}, {.hash = 0x50CBD3EA, .plane = true}}};
 // The battle's plane (Water Quality Ultra) and its river.
 constexpr std::array<uint32_t, 2> PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935};
 
@@ -138,7 +140,7 @@ struct Objects {
   bool refused = false;  // not all made for this device and size
   frame_history::Target dark;
   frame_history::Target all_shadow;
-  frame_history::Target light_copy;  // made when the game blends at the light
+  frame_history::Target light_copy;  // the light buffer as the mix reads it
   ComPtr<ID3D11GeometryShader> river_surface;
   ComPtr<ID3D11GeometryShader> plane_surface;
   ComPtr<ID3D11PixelShader> surface;
@@ -147,7 +149,6 @@ struct Objects {
   ComPtr<ID3D11Buffer> constants;
   ComPtr<ID3D11DepthStencilState> same_depth;  // EQUAL, nothing written
   ComPtr<ID3D11DepthStencilState> no_depth;
-  ComPtr<ID3D11BlendState> mix;
   ComPtr<ID3D11RasterizerState> rasterizer;
   std::map<uint32_t, ComPtr<ID3D11PixelShader>> whole_light;  // by the game's hash; null: refused
   // The game's depth as the mix reads it: a view of its own texture, or of a copy where that one takes no view.
@@ -201,6 +202,12 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     ++report.second_group;
     return false;
   }
+  // The dark and surface draws find this draw by its own depth: without a depth write the lit water would stay as it is.
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  native->OMGetDepthStencilState(depth_state.GetAddressOf(), nullptr);
+  D3D11_DEPTH_STENCIL_DESC depth_state_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
+  if (depth_state) depth_state->GetDesc(&depth_state_desc);
+  if (depth_state_desc.DepthEnable == FALSE || depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL) return false;
 
   std::array<ComPtr<ID3D11RenderTargetView>, LIGHT_TARGET + 1> targets;
   ComPtr<ID3D11DepthStencilView> depth_target;
@@ -231,11 +238,10 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_DEPTH_STENCIL_DESC same_depth = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
     const D3D11_DEPTH_STENCIL_DESC no_depth = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_ALWAYS};
-    D3D11_BLEND_DESC mix = {};
-    mix.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_SRC1_COLOR, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
     const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
     objects.refused =
         !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R11G11B10_FLOAT, &objects.dark)
+        || !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R11G11B10_FLOAT, &objects.light_copy)
         || !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R8_UNORM, &objects.all_shadow)
         || FAILED(device->CreateGeometryShader(__late_surface_river_gs, std::size(__late_surface_river_gs), nullptr, objects.river_surface.GetAddressOf()))
         || FAILED(device->CreateGeometryShader(__late_surface_plane_gs, std::size(__late_surface_plane_gs), nullptr, objects.plane_surface.GetAddressOf()))
@@ -245,7 +251,6 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
         || FAILED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()))
         || FAILED(device->CreateDepthStencilState(&same_depth, objects.same_depth.GetAddressOf()))
         || FAILED(device->CreateDepthStencilState(&no_depth, objects.no_depth.GetAddressOf()))
-        || FAILED(device->CreateBlendState(&mix, objects.mix.GetAddressOf()))
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()));
     if (objects.refused) {
       renodx::utils::log::e("[Total War] Late light: its textures or shaders could not be made at ", light_desc.Width, " x ", light_desc.Height,
@@ -291,10 +296,6 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   D3D11_BLEND_DESC blend_desc = {};
   if (blend) blend->GetDesc(&blend_desc);
   const bool blended = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? LIGHT_TARGET : 0].BlendEnable != FALSE;
-  if (blended && !objects.light_copy.srv
-      && !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R11G11B10_FLOAT, &objects.light_copy)) {
-    return false;
-  }
   if (pending.frame != frame.number) {
     pending = {.frame = frame.number, .light = light, .light_target = light_target, .depth = depth};
     report.blended = blended;
@@ -407,10 +408,10 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());
   report.answered = host.trace(native);
   if (objects.depth_copy) native->CopyResource(objects.depth_copy.Get(), late.depth.Get());
-  if (report.blended) native->CopyResource(objects.light_copy.texture.Get(), late.light.Get());
+  native->CopyResource(objects.light_copy.texture.Get(), late.light.Get());
 
   const std::array<ID3D11ShaderResourceView*, 9> views = {
-      report.blended ? objects.light_copy.srv.Get() : nullptr, frame.occlusion, frame.tint, textures.surface, textures.depth,
+      objects.light_copy.srv.Get(), frame.occlusion, frame.tint, textures.surface, textures.depth,
       objects.depth_view.Get(), objects.dark.srv.Get(), textures.visibility, textures.tint};
   static_assert(COMBINE_VIEWS_SLOT + std::tuple_size_v<decltype(views)> == particle_history::KEPT_VIEWS, "the views DrawState puts back");
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(frame.render_size[0]), .Height = static_cast<float>(frame.render_size[1]), .MaxDepth = 1.f};
@@ -426,7 +427,7 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   native->PSSetShaderResources(COMBINE_VIEWS_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
   native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
-  native->OMSetBlendState(objects.mix.Get(), nullptr, UINT_MAX);
+  native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
   native->OMSetRenderTargets(1, late.light_target.GetAddressOf(), nullptr);
   native->Draw(3, 0);
 }
@@ -486,6 +487,11 @@ inline void OnReader(ID3D11DeviceContext* native) {
 
 // At each present: late light still waiting was never mixed, which no known frame does.
 inline void OnPresent() {
+  if (internal::objects.device) {
+    // Another size of the bridge's textures, or none: nothing of the old size, the game's depth buffer among it, waits for the next water.
+    const Textures textures = internal::host.frame().textures;
+    if (textures.width != internal::objects.width || textures.height != internal::objects.height) internal::objects = {};
+  }
   if (!internal::waiting.exchange(false, std::memory_order_relaxed)) return;
   internal::pending = {};
   if (!std::exchange(internal::unresolved_logged, true)) {
@@ -493,14 +499,22 @@ inline void OnPresent() {
   }
 }
 
-// The frame's draws, trigger and answer, for the frame trace.
+// The draws, trigger and answer of the last frame with a late draw (`frame`), for the frame trace.
 inline const Report& LastReport() { return internal::report; }
 
-inline void OnDestroyDevice() {
+inline void Release() {
   internal::waiting.store(false, std::memory_order_relaxed);
   internal::pending = {};
   internal::drawn = {};
   internal::objects = {};
+}
+
+// The game's device is going away: the module's objects on it with it.
+inline void OnDestroyDevice(reshade::api::device* device) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (internal::objects.device.Get() == native) Release();
 }
 
 // After every other callback of the late draws (rt_scene::InstallShadowReaders, water_effects::OnWaterDraw, OnWaterBed). Test
@@ -516,7 +530,7 @@ inline void Install(const Host& host) {
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnLateDraw);
-  OnDestroyDevice();
+  Release();
 }
 
 }  // namespace twattila::late_light

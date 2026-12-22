@@ -1,14 +1,16 @@
 # Late light (src\games\twattila\late_light.hpp, R-2409 A4) on the card: tests.cpp's bars, then its planted faults.
 # Needs a twattila build's include folder (the embedded shaders): -Include, by default build\twattila.include; the module's own
-# shaders are compiled here from the tree. -Dumps: the game's shader files (0x<hash>.<target>.cso). -Fxc: the shader compiler, by
-# default the build's. -OutDir: where the programs are built and run.
+# shaders are compiled here from the tree. -Dumps: the game's shader files (0x<hash>.<target>.cso). -DumpsTdd: The Dawnless Days'.
+# -Fxc: the shader compiler, by default the build's. -OutDir: where the programs are built and run.
 # -Step build / run: one half (the build queue's part, the GPU lock's part). -Which bars / faults: one of the two programs.
+# -Which time: the bars' program measures the card's time for the mix; a number only with -Quiet (the card alone, no other work on the PC).
 # faults is built with a changed copy of late_light.hpp (clang's file overlay; no file of this tree is written) whose places play
 # a fault while tests.cpp asks for it.
 # The run holds a shared ticket of tools\tw's GPU lock (small-job lane); never on the processor.
-param([string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [string]$Fxc = '',
-      [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults')][string]$Which = 'both',
-      [int]$LimitS = 240)
+param([string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
+      [string]$DumpsTdd = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso'), [string]$Fxc = '',
+      [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time')][string]$Which = 'both',
+      [switch]$Quiet, [int]$LimitS = 240)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $twattila = Join-Path $repairRoot 'src\games\twattila'
@@ -16,7 +18,7 @@ $external = Join-Path $repairRoot 'external'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_late_light' }
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
-$programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -ne 'bars') { 'faults' })
+$programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
 
 if ($Step -ne 'run') {
   # tests.cpp's two rows of WATER_SHADERS, and no region reads of theirs.
@@ -67,11 +69,28 @@ if ($Step -ne 'run') {
     @(10, 'if (light_desc.Format != DXGI_FORMAT_R11G11B10_FLOAT) return false;', 'if (!Planted(10) && light_desc.Format != DXGI_FORMAT_R11G11B10_FLOAT) return false;'),
     @(11, 'if (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height) return false;',
       'if (!Planted(11) && (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height)) return false;'),
-    @(20, 'native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf());',
-      'native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf()); if (Planted(20)) { ID3D11ShaderResourceView* const none = nullptr; native->PSSetShaderResources(51, 1, &none); }'),
+    @(12, 'if (depth_state_desc.DepthEnable == FALSE ||', 'if (!Planted(12) && depth_state_desc.DepthEnable == FALSE ||'),
+    @(12, 'depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL) return false;', '(!Planted(12) && depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL)) return false;'),
+    @(13, 'native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());', 'if (!Planted(13)) native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());'),
+    @(14, "report.blended = blended;`n    host.before_shared_writes(native);", "report.blended = blended;`n    if (!Planted(14)) host.before_shared_writes(native);"),
+    @(14, "host.before_shared_writes(native);`n  // An old answer", "if (!Planted(14)) host.before_shared_writes(native);`n  // An old answer"),
+    @(15, 'if (resolved_frame == frame.number) {', 'if (!Planted(15) && resolved_frame == frame.number) {'),
+    @(16, '} else if (report.blended != blended) {', '} else if (!Planted(16) && report.blended != blended) {'),
+    @(17, 'if (light != internal::pending.light || depth != internal::pending.depth) {', 'if (Planted(17) || light != internal::pending.light || depth != internal::pending.depth) {'),
+    @(18, '|| source == internal::pending.light.Get()) {', '|| (!Planted(18) && source == internal::pending.light.Get())) {'),
     @(21, 'if (light_desc.Width != textures.width || light_desc.Height != textures.height) return false;',
       'if (light_desc.Width != (Planted(21) ? frame.render_size[0] : textures.width) || light_desc.Height != textures.height) return false;'),
     @(22, 'native->OMSetDepthStencilState(depth_state.Get(), stencil_reference);', 'native->OMSetDepthStencilState(depth_state.Get(), Planted(22) ? 0 : stencil_reference);'),
+    @(24, 'native->OMSetBlendState(blend.Get(), blend_factor.data(), sample_mask);', 'native->OMSetBlendState(blend.Get(), blend_factor.data(), Planted(24) ? UINT_MAX : sample_mask);'),
+    @(25, '|| objects.width != light_desc.Width || objects.height != light_desc.Height) {', '|| (!Planted(25) && (objects.width != light_desc.Width || objects.height != light_desc.Height))) {'),
+    @(26, 'inline void OnPresent() {', 'inline void OnPresent() { if (Planted(26)) return;'),
+    @(27, 'native->GSSetShader(geometry_shader.Get(), nullptr, 0);', 'native->GSSetShader(Planted(27) ? nullptr : geometry_shader.Get(), nullptr, 0);'),
+    @(28, 'if (objects.depth_copy) native->CopyResource(', 'if (objects.depth_copy && !Planted(28)) native->CopyResource('),
+    @(29, 'native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf());', 'native->PSSetShaderResources(OCCLUSION_SLOT, 1, (Planted(29) ? drawn.shadow_views[0] : objects.all_shadow.srv).GetAddressOf());'),
+    @(30, 'native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());', 'if (!Planted(30)) native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());'),
+    @(31, 'if (textures.width != internal::objects.width ||', 'if (Planted(31)) {} else if (textures.width != internal::objects.width ||'),
+    @(32, '.camera = frame.camera, .blended', '.camera = (Planted(32) ? std::array<float, 3>{} : frame.camera), .blended'),
+    @(33, '(drawn.plane ? objects.plane_surface', '((drawn.plane && !Planted(33)) ? objects.plane_surface'),
     @(23, 'const particle_history::DrawState kept(native);',
       'particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
   foreach ($place in $places) {
@@ -105,18 +124,19 @@ if ($Step -ne 'run') {
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $failed = 0
 foreach ($program in $programs) {
-  $log = Join-Path $OutDir "$program.log"
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $program" -Kind shared -NeedVramGb 2 -NeedRamGb 3 -SettleS 0
+  $mode = if ($Which -eq 'time') { 'time' } else { $program }
+  $log = Join-Path $OutDir "$mode.log"
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $mode" -Kind $(if ($Quiet) { 'exclusive' } else { 'shared' }) -NeedVramGb 2 -NeedRamGb 3 -SettleS 0
   try {
     $started = Get-Date
-    $test = Start-Process -FilePath (Join-Path $OutDir "late_light_$program.exe") -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList "`"$Dumps`"", "`"$twattila`"", $program
+    $test = Start-Process -FilePath (Join-Path $OutDir "late_light_$program.exe") -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList "`"$Dumps;$DumpsTdd`"", "`"$twattila`"", $mode
     $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
     if (-not $test.WaitForExit($LimitS * 1000)) {
       Stop-Process -Id $test.Id -Force -Confirm:$false
-      throw "$program`: stopped after $LimitS s (-LimitS)"
+      throw "$mode`: stopped after $LimitS s (-LimitS)"
     }
     $failed += [Math]::Abs($test.ExitCode)
-    $line = "$program`: $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s on the card, exit code $($test.ExitCode)"
+    $line = "$mode`: $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s on the card, exit code $($test.ExitCode)"
     $line
     Add-Content -LiteralPath $log -Value $line
   } finally {
