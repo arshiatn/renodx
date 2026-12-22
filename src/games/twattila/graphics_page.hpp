@@ -1501,16 +1501,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // What ReSTIR PT does now: the first of these lines that holds.
       const auto chosen = [b] { return GiMethodOf(b) == GI_UNIFIED && feature_settings::Upscaling(*b.aa); };
       const auto reconstructs = [ray_reconstruction] { return ray_reconstruction() && !dlaa_bridge::bridge.rr_refused; };
-      const auto able = [chosen, reconstructs] { return chosen() && rt_scene::internal::unified_installed && reconstructs(); };
+      const auto able = [chosen, reconstructs] { return chosen() && reconstructs(); };
       const auto status = [&](const char* text, rt_scene::UnifiedState state) {
         page.Add(Note(text, section, MORE_TINT, [able, state] {
           return able() && !screen_space_shadows::AmbientNotAsExpected() && rt_scene::UnifiedStateNow() == state;
         }));
       };
-      page.Add(Note("ReSTIR PT is not in this version yet: ReSTIR GI runs.", section, WARNING_TINT,
-                    [chosen] { return chosen() && !rt_scene::internal::unified_installed; }));
       page.Add(Note("ReSTIR PT needs Ray Reconstruction (Anti-Aliasing above). ReSTIR GI runs until then.", section, WARNING_TINT,
-                    [chosen, reconstructs] { return chosen() && rt_scene::internal::unified_installed && !reconstructs(); }));
+                    [chosen, reconstructs] { return chosen() && !reconstructs(); }));
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);

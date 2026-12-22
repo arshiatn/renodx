@@ -3554,7 +3554,9 @@ void ConfigureAddon() {
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
-                                             .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64, .unified = ATTILA64,
+                                             .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
+                                             // The slider's place only with a helper that has ReSTIR PT.
+                                             .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
@@ -4683,7 +4685,7 @@ bool AttachAddon() {
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
-    // With the page's `.unified = ATTILA64` (the slider's place): it runs only where the helper has ReSTIR PT.
+    // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;
   } else {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
