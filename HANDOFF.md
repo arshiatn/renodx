@@ -1407,6 +1407,7 @@
 - [x] 12-22 07:3x: R-2386: S3 TEXTURES AT RAY HITS 12-22: the two card resets of this night cannot come back: no memory is freed under a trace in 87,000 random lists, planted faults caught. One point left: big textures must come out of ready heaps as in RTX Remix, else frames get 1 to 10 ms longer while textures stream in. The game does not use the part yet. Owner: coord.
 - [x] 12-22 07:3x: R-2511: MERGED 12-22 (add-on half) into the joint build with add-on round 2; the helper half goes in with the next helper step. Owner: coord.
 - [x] 12-22 07:3x: R-2558: FIX ROUND DONE 12-22: Ray Reconstruction now gets the water's own wave normals for rivers, lakes and seas (11 water shaders), half-size reflections start on a real pixel as in RTXPT, 121 of 121 checks pass. One review next; one campaign frame trace is owed in the final ride. Owner: coord.
+- [x] 12-22 07:3x: R-1865: FIX ROUND DONE 12-22: path reuse (ReSTIR PT) uses NVIDIA's own neighbour rule by default; freshly uncovered places then read 0.87 / 0.97 / 0.99 of the light in the first three frames with Ray Reconstruction (four neighbours where history is lost: 1.00, test arm). Paths across thin sheets 0, whole light 1.002 to 1.003. Long paths lose about 4 percent by the paper's own history cut. One review next; one comparison cell and five edge cells stay open as written. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
