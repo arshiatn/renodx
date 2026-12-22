@@ -142,6 +142,12 @@
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
 
+## Dev, Ray Reconstruction behind smoke and fire (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- New: **Picture Before Particles (Experimental)**, on by default, in Ray Reconstruction's options: **Ray Reconstruction** also
+  gets the picture without smoke, fire and the other see-through things (NVIDIA's input for it), for less ghosting behind
+  them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes about 100 MB of video memory at 4K.
+
 ## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
