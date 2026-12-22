@@ -1,0 +1,1375 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The add-on's motion against the true move of every vertex, in the game's own recorded frames: two "draws" frames of the
+// pass dump in a row (pass_dump.hpp, "2 <label> draws"; test\tw_d3d11_replay\replay_draws.hpp reads them) hold every buffer,
+// texture and constant each game draw read. Each draw that wrote the scene's depth runs its OWN vertex shader (hull, domain
+// and geometry shaders too) again in both frames with its places written out (stream output), an instance of the second frame
+// is found in the first by its places alone, and the second frame's triangles are drawn with both: per pixel, where the game
+// itself had that point of the surface a frame earlier. No motion shader of the add-on takes part in the truth.
+//   game_draws.exe --self-test <source folder> <twattila folder> <work folder>
+//   game_draws.exe --judge <frame N> <frame N + 1> <source folder> <twattila folder> [--motion <file>] [--allow <hash,...>]
+//                  [--truth <file>] [--speed <m/s>]
+// The motion under test: what the second frame's "ao.draw" event holds (object_motion.hpp's targets, read by motion.hlsli's
+// ObjectMotionAt; the camera's where they have none), or --motion: a finished one, two floats a pixel in render pixels, x
+// right, y down, to where the pixel was (new motion code run anywhere). --truth: the truth written out, four floats a pixel
+// (the motion, w then less w now, 2 sure / 1 not / 0 nothing). --allow: vertex shaders known to have no motion yet: G3 names
+// them and goes on.
+// The bars, written before any run. A pixel is right within max(0.1 px, the float32 floor of the game's own places:
+// 8 x 2^-24 x (the eye's largest coordinate + w) metres there). Per vertex shader:
+//   G1  where the add-on says it knows the motion (1,000 pixels or more): >= 99.9 % right.
+//   G2  surfaces that stand (their motion is the camera's; 1,000 or more): >= 99.9 % right.
+//   G3  surfaces that move on their own (500 or more): >= 95 % right; else the shader is named.
+//   G4  the truth covers >= 90 % of the pixels with a depth, and no draw has more triangles than the game counted; else
+//       the frame can't be judged. A pixel has no truth where its instance is not sure (none or several of its equals
+//       within --speed, 12 m/s by default, and their shapes don't tell), where two surfaces with other motions lie in one
+//       place, or where no recorded draw has its depth.
+// The self test: a small "game" recorded by the dump's own code (men who walk and bend, in another order each frame; standing
+// and sliding things; a strip; holes; equal posts closer than a step), its own motion pass knowing who was who: PASS wanted, the truth
+// within 0.02 px of it. CONTROLS, each must fail its bar: the camera's motion alone (G3), the motion turned round (G1), the
+// neighbour's earlier place (G1), one shader's motion left out (G3, that one named), another earlier camera (G1), a finished
+// motion from a camera that stood still (G2), the same frame given twice (G1), a draw's instances from the draw before it
+// (G4), a frame whose draws are half lost (G4).
+#define main replay_main
+#include "test/tw_d3d11_replay/replay.cpp"
+#undef main
+
+#include <DirectXMath.h>
+#include <bit>
+#include <cfloat>
+#include <set>
+
+namespace judge {
+
+using Float4 = DirectX::XMFLOAT4;
+using Double3 = std::array<double, 3>;
+
+constexpr double PIXEL_BAR = 0.1;
+constexpr double FLOOR_STEPS = 8.0 / 16777216.0;
+constexpr size_t SAMPLES = 8;  // places an instance is found by
+constexpr UINT CHUNK_BYTES = 256u << 20;
+
+static fs::path source_folder;
+static fs::path twattila_folder;
+static double most_speed = 12.0;
+
+struct Camera {
+  std::array<float, 120> c = {};
+  bool valid = false;
+
+  [[nodiscard]] double Row(size_t row, size_t column) const { return double(c[((9 + row) * 4) + column]); }
+  // The row's last term with places taken from the eye.
+  [[nodiscard]] double AtEye(size_t row) const {
+    return (Row(row, 0) * double(c[0])) + (Row(row, 1) * double(c[1])) + (Row(row, 2) * double(c[2])) + Row(row, 3);
+  }
+  [[nodiscard]] double Dot(size_t a, size_t b) const { return (Row(a, 0) * Row(b, 0)) + (Row(a, 1) * Row(b, 1)) + (Row(a, 2) * Row(b, 2)); }
+  [[nodiscard]] double Jitter(size_t axis) const { return Dot(axis, 3) / Dot(3, 3); }
+  // The place from the eye that has this clip x, y and w.
+  [[nodiscard]] Double3 FromClip(double x, double y, double w) const {
+    const std::array<double, 3> right = {x - AtEye(0), y - AtEye(1), w - AtEye(3)};
+    constexpr std::array<size_t, 3> ROWS = {0, 1, 3};
+    const auto determinant = [](const std::array<std::array<double, 3>, 3>& m) {
+      return (m[0][0] * ((m[1][1] * m[2][2]) - (m[1][2] * m[2][1]))) - (m[0][1] * ((m[1][0] * m[2][2]) - (m[1][2] * m[2][0])))
+             + (m[0][2] * ((m[1][0] * m[2][1]) - (m[1][1] * m[2][0])));
+    };
+    std::array<std::array<double, 3>, 3> m = {};
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t column = 0; column < 3; ++column) m[row][column] = Row(ROWS[row], column);
+    }
+    const double whole = determinant(m);
+    Double3 place = {};
+    for (size_t column = 0; column < 3; ++column) {
+      auto with = m;
+      for (size_t row = 0; row < 3; ++row) with[row][column] = right[row];
+      place[column] = determinant(with) / whole;
+    }
+    return place;
+  }
+};
+
+struct Draw {
+  int event = 0;
+  uint32_t shader = 0;
+  std::string key;  // the mesh and how it is drawn: the same in both frames
+  size_t first = 0;  // of its places
+  size_t vertices = 0;
+  size_t instances = 0;
+  std::array<float, 6> viewport = {};
+  json raster;
+};
+
+struct Shot {
+  std::vector<Draw> draws;
+  std::vector<Float4> clip;
+  Camera camera;
+  size_t other_cameras = 0;
+  size_t left_out = 0;      // draws of the scene's depth that could not be run
+  size_t counts_apart = 0;  // with more triangles than the game counted
+  size_t drawn_again = 0;   // with fewer: the add-on drew them again
+  std::map<std::string, size_t> why;
+  UINT width = 0;
+  UINT height = 0;
+  std::vector<float> depth;
+};
+
+struct Given {
+  std::vector<Float4> motion;  // xy, z the word
+  bool finished = false;       // its pixels without a word are final too
+};
+
+static ComPtr<ID3DBlob> CompileFile(const fs::path& file, const char* entry, const char* target, const std::vector<D3D_SHADER_MACRO>& defines,
+                                    const fs::path& include) {
+  // The kernel's own include is of the tree under test, not of this folder.
+  struct Includes : ID3DInclude {
+    fs::path folder;
+    std::vector<uint8_t> data;
+    HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE /*type*/, LPCSTR name, LPCVOID /*parent*/, LPCVOID* out, UINT* bytes) override {
+      data = ReadFile(folder / name);
+      if (data.empty()) return E_FAIL;
+      *out = data.data();
+      *bytes = static_cast<UINT>(data.size());
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Close(LPCVOID /*data*/) override { return S_OK; }
+  } includes;
+  includes.folder = include;
+  auto macros = defines;
+  macros.push_back({});
+  const auto text = ReadFile(file);
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(text.data(), text.size(), file.filename().string().c_str(), macros.data(), &includes, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                        code.GetAddressOf(), errors.GetAddressOf()))) {
+    std::printf("%s %s: %s\n", file.string().c_str(), entry, (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?"));
+    std::exit(2);
+  }
+  return code;
+}
+
+static bool WritesDepth(const json& host) {
+  const json& words = host["om"]["depth_stencil"];
+  if (words.is_null()) return true;
+  D3D11_DEPTH_STENCIL_DESC desc = {};
+  const auto raw = words.get<std::vector<uint32_t>>();
+  if (raw.size() * 4 != sizeof(desc)) return false;
+  std::memcpy(&desc, raw.data(), sizeof(desc));
+  return desc.DepthEnable != FALSE && desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL;
+}
+
+static bool FillCopy(const Frame& frame, Copy* copy) {
+  return std::ranges::all_of(copy->subresources, [&](auto& subresource) { return !subresource.data.empty() || ReadBlob(frame.folder, &subresource); });
+}
+
+// The scene's depth: the depth most draws with three targets or more (the G-buffer's) are drawn with.
+static std::string SceneDepth(const Frame& frame) {
+  std::map<std::string, size_t> draws;
+  for (const auto& event : frame.manifest["events"]) {
+    if (event["name"] != "draw" || event["host"]["om"]["dsv"].is_null() || event["host"]["om"]["rtv"].size() < 3) continue;
+    ++draws[frame.copies[event["host"]["om"]["dsv"][0].get<size_t>()].id];
+  }
+  const auto most = std::ranges::max_element(draws, {}, [](const auto& entry) { return entry.second; });
+  return (most == draws.end()) ? std::string() : most->first;
+}
+
+// The event that holds the motion under test (none: the frame's end).
+static const json* MotionEvent(const Frame& frame) {
+  for (const auto& event : frame.manifest["events"]) {
+    if (event["before"].contains("ao.drawn_depth") || event["before"].contains("ao.redrawn")) return &event;
+  }
+  return nullptr;
+}
+
+// A frame's draws of the scene's depth up to its motion's event (else all), their places and the depth they left.
+static bool Take(Frame* frame, Shot* shot) {
+  const std::string depth_id = SceneDepth(*frame);
+  if (depth_id.empty()) {
+    std::printf("%s: no draw with three targets and a depth\n", frame->folder.string().c_str());
+    return false;
+  }
+  const json* const motion_event = MotionEvent(*frame);
+  const int end = (motion_event == nullptr) ? INT_MAX : (*motion_event)["index"].get<int>();
+  std::map<int, std::vector<uint64_t>> statistics;
+  for (const auto& row : frame->manifest["stats"]) {
+    auto& counts = statistics[row[0].get<int>()];
+    for (size_t index = 1; index < row.size(); ++index) counts.push_back(row[index].is_null() ? UINT64_MAX : row[index].get<uint64_t>());
+  }
+  struct Live {
+    ComPtr<ID3D11Resource> resource;
+    size_t holds = SIZE_MAX;
+  };
+  std::map<std::string, Live> live;
+  std::map<std::string, size_t> latest;  // by native id: its last copy so far
+  const auto of_frame = [&](const Copy& named) -> ID3D11Resource* {
+    const auto found = latest.find(named.id);
+    const size_t index = (found == latest.end()) ? static_cast<size_t>(&named - frame->copies.data()) : found->second;
+    Live& own = live[named.id];
+    if (own.holds == index) return own.resource.Get();
+    Copy copy = frame->copies[index];
+    if (copy.multisampled || !FillCopy(*frame, &copy)) return nullptr;
+    if (!own.resource) {
+      own.resource = Make(copy);
+    } else {
+      Upload(own.resource.Get(), copy);
+    }
+    own.holds = index;
+    return own.resource.Get();
+  };
+  const auto leave_out = [&](const std::string& why) {
+    ++shot->left_out;
+    ++shot->why[why];
+  };
+  // Places leave the card in chunks.
+  ComPtr<ID3D11Buffer> chunk;
+  UINT chunk_size = 0;
+  UINT chunk_used = 0;
+  const auto empty_chunk = [&] {
+    if (chunk_used == 0) return;
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = chunk_used, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    if (const HRESULT result = device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()); FAILED(result)) GpuStop("the places' staging buffer", result);
+    const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = chunk_used, .bottom = 1, .back = 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, chunk.Get(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (const HRESULT result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(result)) GpuStop("the places' readback", result);
+    const auto* places = static_cast<const Float4*>(mapped.pData);
+    shot->clip.insert(shot->clip.end(), places, places + (chunk_used / sizeof(Float4)));
+    context->Unmap(staging.Get(), 0);
+    chunk_used = 0;
+  };
+  constexpr D3D11_QUERY_DESC WRITTEN = {.Query = D3D11_QUERY_SO_STATISTICS};
+  ComPtr<ID3D11Query> query;
+  device->CreateQuery(&WRITTEN, query.GetAddressOf());
+  std::map<int, uint32_t> hashes;  // by the shader's copy
+  std::map<int, ComPtr<ID3D11GeometryShader>> outputs;
+  std::map<std::array<float, 20>, std::pair<size_t, Camera>> cameras;
+  size_t taken = 0;
+  size_t last_owner_copies = 0;
+  for (const auto& event : frame->manifest["events"]) {
+    for (const size_t copies = event["copies"]; taken < copies; ++taken) latest[frame->copies[taken].id] = taken;
+    const int index = event["index"];
+    if (index >= end) break;
+    const json& game = event["host"];
+    if (event["name"] != "draw" || game["om"]["dsv"].is_null() || frame->copies[game["om"]["dsv"][0].get<size_t>()].id != depth_id || !WritesDepth(game)) continue;
+    const auto found = statistics.find(index);
+    if (found == statistics.end() || found->second.size() != 11 || found->second[5] == UINT64_MAX) {
+      leave_out("no recorded counts");
+      continue;
+    }
+    if (found->second[5] == 0) continue;  // no triangle of it: skipped by the add-on, or empty
+    last_owner_copies = taken;
+    const std::array<int, 3> stages = {game["gs"]["shader"], game["ds"]["shader"], game["vs"]["shader"]};
+    if (stages[2] < 0) {
+      leave_out("its vertex shader is not in the dump");
+      continue;
+    }
+    const auto topology = static_cast<D3D11_PRIMITIVE_TOPOLOGY>(game["ia"]["topology"].get<int>());
+    if (stages[0] < 0 && stages[1] < 0 && topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP) {
+      leave_out("lines or points");
+      continue;
+    }
+    json own = event;
+    json& host = own["host"];
+    const json nothing = {{"shader", -1}, {"srv", json::array()}, {"cb", json::array()}, {"sampler", json::array()}, {"uav", json::array()}};
+    host["ps"] = nothing;
+    host["cs"] = nothing;
+    host["om"]["rtv"] = json::array();
+    host["om"]["uav"] = json::array();
+    host["om"]["dsv"] = nullptr;
+    host["om"]["blend"] = nullptr;
+    host["om"]["depth_stencil"] = nullptr;
+    HostResources unused;
+    if (const auto why = BindHost(*frame, own, &unused, of_frame); !why.empty()) {
+      leave_out(why);
+      continue;
+    }
+    const int last_stage = (stages[0] >= 0) ? stages[0] : ((stages[1] >= 0) ? stages[1] : stages[2]);
+    auto& output = outputs[last_stage];
+    if (!output) {
+      const auto& code = frame->copies[static_cast<size_t>(last_stage)].subresources[0].data;
+      constexpr D3D11_SO_DECLARATION_ENTRY PLACE = {.SemanticName = "SV_Position", .ComponentCount = 4};
+      constexpr UINT STRIDE = sizeof(Float4);
+      if (FAILED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &PLACE, 1, &STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
+                                                             output.GetAddressOf()))) {
+        leave_out("no stream output of its shader");
+        continue;
+      }
+    }
+    uint64_t triangles = found->second[5];
+    if (triangles * 3 * sizeof(Float4) > UINT_MAX / 2) {
+      leave_out("too many triangles");
+      continue;
+    }
+    const UINT bytes = static_cast<UINT>(triangles * 3 * sizeof(Float4));
+    if (chunk_used + bytes > chunk_size) {
+      empty_chunk();
+      if (bytes > chunk_size) {
+        chunk_size = std::max(bytes, CHUNK_BYTES);
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = chunk_size, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
+        if (const HRESULT result = device->CreateBuffer(&desc, nullptr, chunk.ReleaseAndGetAddressOf()); FAILED(result)) GpuStop("the places' buffer", result);
+      }
+    }
+    context->GSSetShader(output.Get(), nullptr, 0);
+    context->SOSetTargets(1, chunk.GetAddressOf(), &chunk_used);
+    const json& draw = game["draw"];
+    const std::string kind = draw["kind"];
+    size_t instances = 1;
+    std::string counts;
+    context->Begin(query.Get());
+    if (kind == "draw") {
+      instances = draw["instance_count"];
+      counts = std::format("{} {}", draw["vertex_count"].get<UINT>(), draw["first_vertex"].get<UINT>());
+      context->DrawInstanced(draw["vertex_count"], draw["instance_count"], draw["first_vertex"], draw["first_instance"]);
+    } else if (kind == "indexed") {
+      instances = draw["instance_count"];
+      counts = std::format("{} {} {}", draw["index_count"].get<UINT>(), draw["first_index"].get<UINT>(), draw["vertex_offset"].get<int>());
+      context->DrawIndexedInstanced(draw["index_count"], draw["instance_count"], draw["first_index"], draw["vertex_offset"], draw["first_instance"]);
+    }
+    context->End(query.Get());
+    ID3D11Buffer* const no_buffer = nullptr;
+    context->SOSetTargets(1, &no_buffer, &chunk_used);
+    D3D11_QUERY_DATA_SO_STATISTICS written = {};
+    while (context->GetData(query.Get(), &written, sizeof(written), 0) == S_FALSE) std::this_thread::yield();
+    if (counts.empty()) {
+      leave_out("an indirect draw");
+      continue;
+    }
+    // More than the game's own draw had: the add-on drew it again before the next event (the counts go up to there).
+    if (written.PrimitivesStorageNeeded > triangles) {
+      ++shot->counts_apart;
+      leave_out("more triangles than the game counted");
+      continue;
+    }
+    shot->drawn_again += (written.PrimitivesStorageNeeded < triangles) ? 1 : 0;
+    triangles = written.PrimitivesStorageNeeded;
+    if (triangles == 0) continue;
+    const size_t vertices = static_cast<size_t>(triangles * 3);
+    if (instances == 0 || vertices % instances != 0) {
+      leave_out("its instances have other counts each");
+      continue;
+    }
+    if (!hashes.contains(stages[2])) {
+      const auto& code = frame->copies[static_cast<size_t>(stages[2])].subresources[0].data;
+      hashes[stages[2]] = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
+    }
+    Draw made = {.event = index, .shader = hashes[stages[2]], .first = shot->clip.size() + (chunk_used / sizeof(Float4)), .vertices = vertices / instances,
+                 .instances = instances, .raster = game["rs"]["state"]};
+    made.key = std::format("{:08X} {} {}", made.shader, static_cast<int>(topology), counts);
+    if (!game["ia"]["ib"].is_null()) {
+      made.key += std::format(" ib {} {}", frame->copies[game["ia"]["ib"][0].get<size_t>()].id, game["ia"]["ib"][2].get<UINT>());
+    }
+    for (const auto& buffer : game["ia"]["vb"]) {
+      if (buffer[0].get<UINT>() == 0) made.key += std::format(" vb {} {}", frame->copies[buffer[1].get<size_t>()].id, buffer[3].get<UINT>());
+    }
+    if (!game["rs"]["viewports"].empty()) made.viewport = game["rs"]["viewports"][0].get<std::array<float, 6>>();
+    shot->draws.push_back(std::move(made));
+    chunk_used += static_cast<UINT>(vertices * sizeof(Float4));
+    // The camera most of them read.
+    for (const auto& constants : game["vs"]["cb"]) {
+      if (constants[0].get<UINT>() != 0) continue;
+      const Copy& named = frame->copies[constants[1].get<size_t>()];
+      Copy copy = frame->copies[latest.contains(named.id) ? latest[named.id] : constants[1].get<size_t>()];
+      const size_t from = constants[2].get<size_t>() * 16;
+      Camera camera;
+      if (!FillCopy(*frame, &copy) || copy.subresources[0].data.size() < from + sizeof(camera.c)) break;
+      std::memcpy(camera.c.data(), copy.subresources[0].data.data() + from, sizeof(camera.c));
+      camera.valid = camera.c[32] == 0.f && camera.c[33] == 0.f && camera.c[34] == 1.f && camera.c[35] == 0.f;
+      if (!camera.valid) break;
+      std::array<float, 20> name = {};
+      std::copy_n(camera.c.begin(), 4, name.begin());
+      std::copy_n(camera.c.begin() + 36, 16, name.begin() + 4);
+      auto& votes = cameras[name];
+      ++votes.first;
+      votes.second = camera;
+      break;
+    }
+  }
+  empty_chunk();
+  context->ClearState();
+  size_t most = 0;
+  for (const auto& [name, votes] : cameras) {
+    shot->other_cameras += votes.first;
+    if (votes.first > most) {
+      most = votes.first;
+      shot->camera = votes.second;
+    }
+  }
+  shot->other_cameras -= most;
+  // The depth they left: its first copy after the last of them, else the frame's end.
+  size_t depth_copy = SIZE_MAX;
+  for (size_t index = last_owner_copies; index < frame->copies.size() && depth_copy == SIZE_MAX; ++index) {
+    if (frame->copies[index].id == depth_id) {
+      depth_copy = index;
+    }
+  }
+  if (depth_copy == SIZE_MAX || !shot->camera.valid || shot->draws.empty()) {
+    std::printf("%s: %s\n", frame->folder.string().c_str(),
+                (depth_copy == SIZE_MAX ? "no copy of the scene's depth after its draws" : (shot->draws.empty() ? "no draw of it could be run" : "no camera at the vertex shaders' b0")));
+    return false;
+  }
+  Copy depth = frame->copies[depth_copy];
+  if (depth.multisampled || !FillCopy(*frame, &depth)) return false;
+  const auto& level = depth.subresources[0];
+  shot->width = level.width;
+  shot->height = level.height;
+  shot->depth.resize(size_t{level.width} * level.height);
+  const int format = depth.desc["Format"];
+  const bool bits24 = format >= DXGI_FORMAT_R24G8_TYPELESS && format <= DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+  const size_t step = (format >= DXGI_FORMAT_R32G8X24_TYPELESS && format <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) ? 8 : 4;
+  for (UINT y = 0; y < level.height; ++y) {
+    for (UINT x = 0; x < level.width; ++x) {
+      uint32_t word = 0;
+      std::memcpy(&word, level.data.data() + (size_t{y} * level.row_bytes) + (x * step), 4);
+      shot->depth[(size_t{y} * level.width) + x] = bits24 ? static_cast<float>(double(word & 0xFFFFFFu) / 16777215.0) : std::bit_cast<float>(word);
+    }
+  }
+  return true;
+}
+
+struct Instance {
+  size_t draw = 0;
+  size_t first = 0;  // of its places
+  std::array<Double3, SAMPLES> places = {};
+  Double3 middle = {};
+};
+
+struct Pairs {
+  std::vector<Float4> before;    // the second frame's vertices a frame earlier
+  std::vector<uint32_t> words;   // its instances: 2 sure, 1 not
+  std::vector<uint32_t> shaders;
+  std::vector<size_t> draw_rows;  // each draw's first instance
+  size_t sure = 0;
+  size_t alone = 0;    // none of its equals within reach
+  size_t several = 0;  // more than one, and their shapes don't tell
+};
+
+// The second frame's instances found in the first one by their places alone.
+static Pairs Pair(const Shot& a, const Shot& b) {
+  double step = double(b.camera.c[26 * 4]) - double(a.camera.c[26 * 4]);
+  if (!(step >= 0.0 && step <= 0.5)) {
+    std::printf("the time between the frames is %.4f s: 1/30 s taken\n", step);
+    step = 1.0 / 30.0;
+  }
+  const double reach = (most_speed * step) + 0.02;
+  std::printf("time between the frames %.4f s: an instance is looked for within %.3f m\n", step, reach);
+  using Key = std::pair<std::string, size_t>;
+  const auto list = [](const Shot& shot, std::map<Key, std::vector<Instance>>* instances) {
+    for (size_t draw = 0; draw < shot.draws.size(); ++draw) {
+      const Draw& of = shot.draws[draw];
+      auto& same = (*instances)[{of.key, of.vertices}];
+      for (size_t number = 0; number < of.instances; ++number) {
+        Instance instance = {.draw = draw, .first = of.first + (number * of.vertices)};
+        for (size_t sample = 0; sample < SAMPLES; ++sample) {
+          const Float4& clip = shot.clip[instance.first + (sample * (of.vertices - 1) / (SAMPLES - 1))];
+          instance.places[sample] = shot.camera.FromClip(clip.x, clip.y, clip.w);
+          for (size_t axis = 0; axis < 3; ++axis) {
+            instance.places[sample][axis] += double(shot.camera.c[axis]);
+            instance.middle[axis] += instance.places[sample][axis] / double(SAMPLES);
+          }
+        }
+        same.push_back(instance);
+      }
+    }
+  };
+  std::map<Key, std::vector<Instance>> first;
+  std::map<Key, std::vector<Instance>> second;
+  list(a, &first);
+  list(b, &second);
+  Pairs pairs = {.before = b.clip};
+  for (const Draw& draw : b.draws) {
+    pairs.draw_rows.push_back(pairs.words.size());
+    pairs.words.insert(pairs.words.end(), draw.instances, 1u);
+    pairs.shaders.insert(pairs.shaders.end(), draw.instances, draw.shader);
+  }
+  // Apart: as whole things, and as shapes with their middles on each other.
+  const auto apart = [](const Instance& x, const Instance& y, bool shape) {
+    double sum = 0.0;
+    for (size_t sample = 0; sample < SAMPLES; ++sample) {
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double distance = (x.places[sample][axis] - y.places[sample][axis]) - (shape ? x.middle[axis] - y.middle[axis] : 0.0);
+        sum += distance * distance;
+      }
+    }
+    return std::sqrt(sum / double(SAMPLES));
+  };
+  using Cell = std::array<int64_t, 3>;
+  const auto cell_of = [reach](const Double3& place) {
+    Cell cell = {};
+    for (size_t axis = 0; axis < 3; ++axis) cell[axis] = static_cast<int64_t>(std::floor(place[axis] / reach));
+    return cell;
+  };
+  for (const auto& [key, wanted] : second) {
+    const auto found = first.find(key);
+    std::map<Cell, std::vector<size_t>> cells;
+    if (found != first.end()) {
+      for (size_t index = 0; index < found->second.size(); ++index) cells[cell_of(found->second[index].middle)].push_back(index);
+    }
+    std::vector<std::pair<size_t, size_t>> chosen;  // of the first frame, of the second
+    for (size_t index = 0; index < wanted.size(); ++index) {
+      const Instance& instance = wanted[index];
+      std::vector<size_t> near_ones;
+      const Cell cell = cell_of(instance.middle);
+      for (int64_t neighbour = 0; neighbour < 27; ++neighbour) {
+        const auto there = cells.find({cell[0] + (neighbour % 3) - 1, cell[1] + (neighbour / 3 % 3) - 1, cell[2] + (neighbour / 9) - 1});
+        if (there == cells.end()) continue;
+        for (const size_t one : there->second) {
+          if (apart(instance, found->second[one], false) > reach) continue;
+          // The same thing drawn twice is one.
+          if (std::ranges::none_of(near_ones, [&](size_t other) { return apart(found->second[one], found->second[other], false) < 1e-4; })) near_ones.push_back(one);
+        }
+      }
+      if (near_ones.empty()) {
+        ++pairs.alone;
+        continue;
+      }
+      if (near_ones.size() > 1) {
+        std::ranges::sort(near_ones, {}, [&](size_t one) { return apart(instance, found->second[one], true); });
+        const double best = apart(instance, found->second[near_ones[0]], true);
+        if (apart(instance, found->second[near_ones[1]], true) < (3.0 * best) + 0.02) {
+          ++pairs.several;
+          continue;
+        }
+      }
+      chosen.emplace_back(near_ones[0], index);
+    }
+    // One earlier thing for two things now: neither is sure (but for a thing drawn twice).
+    std::map<size_t, std::vector<size_t>> takers;
+    for (const auto& [earlier, now] : chosen) takers[earlier].push_back(now);
+    for (const auto& [earlier, now] : chosen) {
+      if (std::ranges::any_of(takers[earlier], [&](size_t other) { return apart(wanted[now], wanted[other], false) > 1e-4; })) {
+        ++pairs.several;
+        continue;
+      }
+      ++pairs.sure;
+      const Instance& instance = wanted[now];
+      const Draw& draw = b.draws[instance.draw];
+      std::copy_n(a.clip.begin() + static_cast<ptrdiff_t>(found->second[earlier].first), draw.vertices, pairs.before.begin() + static_cast<ptrdiff_t>(instance.first));
+      pairs.words[pairs.draw_rows[instance.draw] + ((instance.first - draw.first) / draw.vertices)] = 2;
+    }
+  }
+  return pairs;
+}
+
+template <typename T>
+static ComPtr<ID3D11ShaderResourceView> BufferView(const std::vector<T>& values, DXGI_FORMAT format) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size() * sizeof(T)), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA initial = {values.data(), 0, 0};
+  const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER,
+                                                     .Buffer = {.FirstElement = 0, .NumElements = static_cast<UINT>(values.size())}};
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (const HRESULT result = device->CreateBuffer(&desc, &initial, buffer.GetAddressOf()); FAILED(result)) GpuStop("the judge's buffer", result);
+  if (const HRESULT result = device->CreateShaderResourceView(buffer.Get(), &view_desc, view.GetAddressOf()); FAILED(result)) GpuStop("the judge's view", result);
+  return view;
+}
+
+static ComPtr<ID3D11Texture2D> Picture(UINT width, UINT height, DXGI_FORMAT format, UINT bind, const void* data = nullptr, UINT row_bytes = 0) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                     .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+  const D3D11_SUBRESOURCE_DATA initial = {data, row_bytes, 0};
+  ComPtr<ID3D11Texture2D> texture;
+  if (const HRESULT result = device->CreateTexture2D(&desc, (data == nullptr) ? nullptr : &initial, texture.GetAddressOf()); FAILED(result)) GpuStop("a picture", result);
+  return texture;
+}
+
+template <typename T>
+static std::vector<T> ReadPicture(ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  if (const HRESULT result = device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()); FAILED(result)) GpuStop("a picture's staging", result);
+  context->CopyResource(staging.Get(), texture);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (const HRESULT result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(result)) GpuStop("a picture's readback", result);
+  std::vector<T> out(size_t{desc.Width} * desc.Height);
+  for (UINT y = 0; y < desc.Height; ++y) std::memcpy(&out[size_t{y} * desc.Width], static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), desc.Width * sizeof(T));
+  context->Unmap(staging.Get(), 0);
+  return out;
+}
+
+struct Truth {
+  std::vector<Float4> motion;  // the least and, negative, the most of the motions there
+  std::vector<Float4> place;   // w now, w then less it
+  std::vector<uint32_t> instance;
+  std::vector<float> word;
+};
+
+static ComPtr<ID3D11ShaderResourceView> SceneView(const Shot& shot) {
+  const auto texture = Picture(shot.width, shot.height, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, shot.depth.data(), shot.width * 4);
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf());
+  return view;
+}
+
+// The second frame's triangles drawn with their earlier places, where the recorded depth is theirs.
+static Truth DrawTruth(const Shot& a, const Shot& b, const Pairs& pairs) {
+  static ComPtr<ID3D11VertexShader> vertex;
+  static ComPtr<ID3D11PixelShader> pixel;
+  if (!vertex) {
+    const auto vs = CompileFile(source_folder / "judge.hlsl", "vertex_main", "vs_5_0", {{"RASTER", "1"}}, twattila_folder);
+    const auto ps = CompileFile(source_folder / "judge.hlsl", "pixel_main", "ps_5_0", {{"RASTER", "1"}}, twattila_folder);
+    device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, vertex.GetAddressOf());
+    device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, pixel.GetAddressOf());
+  }
+  constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_FLOAT};
+  std::array<ComPtr<ID3D11Texture2D>, 4> pictures;
+  std::array<ComPtr<ID3D11RenderTargetView>, 4> targets;
+  std::array<ID3D11RenderTargetView*, 4> bound = {};
+  context->ClearState();
+  for (size_t index = 0; index < FORMATS.size(); ++index) {
+    pictures[index] = Picture(b.width, b.height, FORMATS[index], D3D11_BIND_RENDER_TARGET);
+    device->CreateRenderTargetView(pictures[index].Get(), nullptr, targets[index].GetAddressOf());
+    bound[index] = targets[index].Get();
+    const float clear = (index == 0 || index == 3) ? 1e30f : 0.f;
+    const std::array<float, 4> colour = {clear, clear, clear, clear};
+    context->ClearRenderTargetView(bound[index], colour.data());
+  }
+  D3D11_BLEND_DESC blend_desc = {.IndependentBlendEnable = TRUE};
+  for (size_t index = 0; index < FORMATS.size(); ++index) {
+    blend_desc.RenderTarget[index] = {.BlendEnable = (index == 0 || index == 3), .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_MIN,
+                                      .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_MIN,
+                                      .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+  }
+  ComPtr<ID3D11BlendState> blend;
+  if (const HRESULT result = device->CreateBlendState(&blend_desc, blend.GetAddressOf()); FAILED(result)) GpuStop("the judge's blend state", result);
+  struct Constants {
+    std::array<uint32_t, 4> draw;
+    std::array<float, 4> viewport;
+    std::array<float, 4> jitter;
+  };
+  ComPtr<ID3D11Buffer> constants;
+  constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = sizeof(Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  device->CreateBuffer(&CONSTANTS, nullptr, constants.GetAddressOf());
+  const auto now_view = BufferView(b.clip, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const auto before_view = BufferView(pairs.before, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const auto words_view = BufferView(pairs.words, DXGI_FORMAT_R32_UINT);
+  const auto scene = SceneView(b);
+  const std::array<ID3D11ShaderResourceView*, 4> views = {now_view.Get(), before_view.Get(), words_view.Get(), scene.Get()};
+  context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), nullptr);
+  context->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(vertex.Get(), nullptr, 0);
+  context->PSSetShader(pixel.Get(), nullptr, 0);
+  context->VSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
+  context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+  std::map<std::string, ComPtr<ID3D11RasterizerState>> states;
+  for (size_t index = 0; index < b.draws.size(); ++index) {
+    const Draw& draw = b.draws[index];
+    ComPtr<ID3D11RasterizerState>& state = states[draw.raster.dump()];
+    if (!state && !draw.raster.is_null()) {
+      D3D11_RASTERIZER_DESC desc = {};
+      const auto raw = draw.raster.get<std::vector<uint32_t>>();
+      if (raw.size() * 4 == sizeof(desc)) std::memcpy(&desc, raw.data(), sizeof(desc));
+      desc.ScissorEnable = FALSE;
+      device->CreateRasterizerState(&desc, state.GetAddressOf());
+    }
+    context->RSSetState(state.Get());
+    const auto& v = draw.viewport;
+    const D3D11_VIEWPORT viewport = {.TopLeftX = v[0], .TopLeftY = v[1], .Width = v[2], .Height = v[3], .MinDepth = v[4], .MaxDepth = v[5]};
+    context->RSSetViewports(1, &viewport);
+    const Constants values = {.draw = {static_cast<uint32_t>(draw.first), static_cast<uint32_t>(draw.vertices), static_cast<uint32_t>(pairs.draw_rows[index]), 0},
+                              .viewport = {v[0], v[1], v[2], v[3]},
+                              .jitter = {static_cast<float>(b.camera.Jitter(0)), static_cast<float>(b.camera.Jitter(1)), static_cast<float>(a.camera.Jitter(0)),
+                                         static_cast<float>(a.camera.Jitter(1))}};
+    context->UpdateSubresource(constants.Get(), 0, nullptr, &values, 0, 0);
+    context->Draw(static_cast<UINT>(draw.vertices * draw.instances), 0);
+  }
+  context->ClearState();
+  return {.motion = ReadPicture<Float4>(pictures[0].Get()), .place = ReadPicture<Float4>(pictures[1].Get()), .instance = ReadPicture<uint32_t>(pictures[2].Get()),
+          .word = ReadPicture<float>(pictures[3].Get())};
+}
+
+// Motion targets (null: none) as the add-on reads them.
+static Given Resolve(const Shot& shot, const std::array<ID3D11Resource*, 3>& textures) {
+  static ComPtr<ID3D11ComputeShader> kernel;
+  if (!kernel) {
+    const auto code = CompileFile(source_folder / "judge.hlsl", "compute_main", "cs_5_0", {}, twattila_folder);
+    device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, kernel.GetAddressOf());
+  }
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+  for (size_t index = 0; index < textures.size(); ++index) {
+    if (textures[index] == nullptr) continue;
+    if (const HRESULT result = device->CreateShaderResourceView(textures[index], nullptr, views[index].GetAddressOf()); FAILED(result)) GpuStop("a motion target's view", result);
+  }
+  views[3] = SceneView(shot);
+  const auto out = Picture(shot.width, shot.height, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11UnorderedAccessView> out_view;
+  device->CreateUnorderedAccessView(out.Get(), nullptr, out_view.GetAddressOf());
+  context->ClearState();
+  context->CSSetShader(kernel.Get(), nullptr, 0);
+  for (UINT index = 0; index < views.size(); ++index) context->CSSetShaderResources(index, 1, views[index].GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, out_view.GetAddressOf(), nullptr);
+  context->Dispatch((shot.width + 7) / 8, (shot.height + 7) / 8, 1);
+  context->ClearState();
+  return {.motion = ReadPicture<Float4>(out.Get())};
+}
+
+// The recorded motion targets of a frame's motion event.
+static std::optional<Given> Recorded(const Frame& frame, const Shot& shot) {
+  const json* const event = MotionEvent(frame);
+  if (event == nullptr) return std::nullopt;
+  std::array<ComPtr<ID3D11Resource>, 3> textures;
+  constexpr std::array<const char*, 3> NAMES = {"ao.redrawn", "ao.drawn_motion", "ao.drawn_depth"};
+  for (size_t index = 0; index < NAMES.size(); ++index) {
+    if (!(*event)["before"].contains(NAMES[index])) continue;
+    Copy copy = frame.copies[(*event)["before"][NAMES[index]].get<size_t>()];
+    if (FillCopy(frame, &copy)) textures[index] = Make(copy);
+    if (!textures[index]) {
+      std::printf("%s could not be made\n", NAMES[index]);
+      return std::nullopt;
+    }
+  }
+  return Resolve(shot, {textures[0].Get(), textures[1].Get(), textures[2].Get()});
+}
+
+struct Counts {
+  size_t known = 0;
+  size_t known_right = 0;
+  size_t standing = 0;
+  size_t standing_right = 0;
+  size_t moving = 0;
+  size_t moving_right = 0;
+  size_t moving_unnamed = 0;  // moving, and the add-on has nothing there
+  size_t not_sure = 0;
+  double worst = 0.0;  // of the known ones
+};
+
+struct Verdict {
+  std::map<uint32_t, Counts> shaders;
+  size_t surface = 0;
+  size_t judged = 0;
+  size_t two_motions = 0;
+  size_t no_owner = 0;
+  double worst_floor = 0.0;
+  double largest_known_error = 0.0;
+  std::set<std::string> failed;  // bars, and "G3 <shader>"
+};
+
+static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Truth& truth, const Given& given, const std::set<uint32_t>& allowed, bool print) {
+  Verdict verdict;
+  const double jitter_x = b.camera.Jitter(0);
+  const double jitter_y = b.camera.Jitter(1);
+  const double before_jitter_x = a.camera.Jitter(0);
+  const double before_jitter_y = a.camera.Jitter(1);
+  const double reach = std::max({std::abs(double(b.camera.c[0])), std::abs(double(b.camera.c[1])), std::abs(double(b.camera.c[2]))});
+  const double pixels_a_metre = double(b.camera.c[20]) * 0.5 * b.width;  // at w = 1
+  std::array<double, 4> earlier_eye = {};  // the last camera's rows with places from this frame's eye
+  for (size_t row = 0; row < 4; ++row) {
+    earlier_eye[row] = (a.camera.Row(row, 0) * double(b.camera.c[0])) + (a.camera.Row(row, 1) * double(b.camera.c[1])) + (a.camera.Row(row, 2) * double(b.camera.c[2])) + a.camera.Row(row, 3);
+  }
+  for (UINT y = 0; y < b.height; ++y) {
+    for (UINT x = 0; x < b.width; ++x) {
+      const size_t at = (size_t{y} * b.width) + x;
+      if (b.depth[at] >= 1.f) continue;
+      ++verdict.surface;
+      if (truth.instance[at] == 0) {
+        ++verdict.no_owner;
+        continue;
+      }
+      Counts& counts = verdict.shaders[pairs.shaders[truth.instance[at] - 1]];
+      if (truth.word[at] != 2.f) {
+        ++counts.not_sure;
+        continue;
+      }
+      const double w = truth.place[at].x;
+      const double bar = std::max(PIXEL_BAR, FLOOR_STEPS * (reach + w) * pixels_a_metre / w);
+      const Float4& motions = truth.motion[at];
+      if (-double(motions.z) - double(motions.x) > bar || -double(motions.w) - double(motions.y) > bar) {
+        ++verdict.two_motions;
+        continue;
+      }
+      ++verdict.judged;
+      verdict.worst_floor = std::max(verdict.worst_floor, bar);
+      // The camera's motion of that place, in doubles.
+      const double ndc_x = ((double(x) + 0.5) / b.width * 2.0) - 1.0;
+      const double ndc_y = 1.0 - ((double(y) + 0.5) / b.height * 2.0);
+      const Double3 place = b.camera.FromClip(ndc_x * w, ndc_y * w, w);
+      std::array<double, 4> clip = {};
+      for (size_t row = 0; row < 4; ++row) clip[row] = (a.camera.Row(row, 0) * place[0]) + (a.camera.Row(row, 1) * place[1]) + (a.camera.Row(row, 2) * place[2]) + earlier_eye[row];
+      const double camera_x = (((clip[0] / clip[3]) - before_jitter_x) - (ndc_x - jitter_x)) * 0.5 * b.width;
+      const double camera_y = (((clip[1] / clip[3]) - before_jitter_y) - (ndc_y - jitter_y)) * -0.5 * b.height;
+      const Float4& own = given.motion[at];
+      const bool known = own.z == 2.f;
+      const bool final_one = known || given.finished;
+      const double error = std::hypot((final_one ? double(own.x) : camera_x) - motions.x, (final_one ? double(own.y) : camera_y) - motions.y);
+      const bool right = error <= bar;
+      if (known) {
+        ++counts.known;
+        counts.known_right += right ? 1 : 0;
+        counts.worst = std::max(counts.worst, error);
+      }
+      if (std::hypot(camera_x - motions.x, camera_y - motions.y) > (2.0 * bar) + 0.1) {
+        ++counts.moving;
+        counts.moving_right += right ? 1 : 0;
+        counts.moving_unnamed += (own.z == 0.f) ? 1 : 0;
+      } else {
+        ++counts.standing;
+        counts.standing_right += right ? 1 : 0;
+      }
+    }
+  }
+  const auto below = [](size_t right, size_t all, size_t least, double share) { return all >= least && double(right) < share * double(all); };
+  for (const auto& [shader, counts] : verdict.shaders) {
+    const bool g1 = below(counts.known_right, counts.known, 1000, 0.999);
+    const bool g2 = below(counts.standing_right, counts.standing, 1000, 0.999);
+    const bool g3 = below(counts.moving_right, counts.moving, 500, 0.95);
+    verdict.largest_known_error = std::max(verdict.largest_known_error, counts.worst);
+    if (g1) verdict.failed.insert("G1");
+    if (g2) verdict.failed.insert("G2");
+    if (g3 && !allowed.contains(shader)) {
+      verdict.failed.insert("G3");
+      verdict.failed.insert(std::format("G3 {:08X}", shader));
+    }
+    if (print) {
+      std::printf("  %08X known %zu (%zu right, worst %.3f px), standing %zu (%zu), moving %zu (%zu, nothing written at %zu), no sure pair %zu%s%s%s\n", shader, counts.known,
+                  counts.known_right, counts.worst, counts.standing, counts.standing_right, counts.moving, counts.moving_right, counts.moving_unnamed, counts.not_sure,
+                  (g1 ? "  G1" : ""), (g2 ? "  G2" : ""), (g3 ? (allowed.contains(shader) ? "  MISSING (allowed)" : "  G3 MISSING") : ""));
+    }
+  }
+  if (verdict.surface == 0 || double(verdict.judged) < 0.9 * double(verdict.surface) || a.counts_apart != 0 || b.counts_apart != 0) verdict.failed.insert("G4");
+  return verdict;
+}
+
+static void PrintVerdict(const std::string& what, const Verdict& verdict) {
+  std::string failed;
+  for (const auto& bar : verdict.failed) failed += std::format("{}{}", (failed.empty() ? "" : ", "), bar);
+  std::printf("%s: %zu pixels with a depth, %zu judged, %zu two motions in one place, %zu no draw's; largest bar %.3f px; %s\n", what.c_str(), verdict.surface, verdict.judged,
+              verdict.two_motions, verdict.no_owner, verdict.worst_floor, (failed.empty() ? "PASS" : ("fails " + failed).c_str()));
+}
+
+static void PrintShot(const char* name, const Shot& shot) {
+  size_t instances = 0;
+  for (const auto& draw : shot.draws) instances += draw.instances;
+  std::printf("%s: %u x %u, %zu draws, %zu instances, %zu vertices; %zu with another camera, %zu drawn again by the add-on, %zu left out\n", name, shot.width, shot.height, shot.draws.size(), instances,
+              shot.clip.size(), shot.other_cameras, shot.drawn_again, shot.left_out);
+  for (const auto& [why, count] : shot.why) std::printf("  left out, %s: %zu\n", why.c_str(), count);
+}
+
+struct Judged {
+  Shot a;
+  Shot b;
+  Pairs pairs;
+  Truth truth;
+};
+
+static bool Load(const fs::path& path, Frame* frame) {
+  if (!LoadFrame(path, frame, true)) return false;
+  if (frame->manifest.value("draws", false)) return true;
+  std::printf("%s: not a \"draws\" frame\n", path.string().c_str());
+  return false;
+}
+
+static bool Prepare(Frame* first, Frame* second, Judged* judged) {
+  if (!Take(first, &judged->a) || !Take(second, &judged->b)) return false;
+  PrintShot("the frame before", judged->a);
+  PrintShot("the frame", judged->b);
+  if (judged->b.clip.size() >= (size_t{1} << D3D11_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP)) {
+    std::printf("more places than a buffer's view holds\n");
+    return false;
+  }
+  judged->pairs = Pair(judged->a, judged->b);
+  std::printf("instances: %zu sure, %zu with none of their equals near, %zu with several\n", judged->pairs.sure, judged->pairs.alone, judged->pairs.several);
+  judged->truth = DrawTruth(judged->a, judged->b, judged->pairs);
+  return true;
+}
+
+// ---- The self test ---------------------------------------------------------------------------------------------------
+
+// What the motion pass is told wrong.
+enum class Fault : uint8_t { NONE, NOTHING, TURNED, NEIGHBOUR, ONE_LEFT_OUT, OTHER_CAMERA };
+
+struct Scene {
+  static constexpr UINT WIDTH = 1920;
+  static constexpr UINT HEIGHT = 1080;
+  static constexpr size_t KINDS = 5;  // standing, men, a strip, leaves with holes, posts
+  struct Kind {
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
+    ComPtr<ID3D11VertexShader> motion_vertex;
+    ComPtr<ID3D11PixelShader> motion_pixel;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11InputLayout> motion_layout;
+    uint32_t hash = 0;
+  };
+  std::array<Kind, KINDS> kinds;
+  ComPtr<ID3D11Buffer> corners;
+  ComPtr<ID3D11Buffer> indices;
+  ComPtr<ID3D11Buffer> places;
+  ComPtr<ID3D11Buffer> before_places;
+  ComPtr<ID3D11Buffer> camera;
+  ComPtr<ID3D11Buffer> before_camera;
+  std::array<ComPtr<ID3D11Texture2D>, 3> pictures;
+  std::array<ComPtr<ID3D11RenderTargetView>, 3> targets;
+  ComPtr<ID3D11Texture2D> depth;
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  ComPtr<ID3D11DepthStencilState> depth_kept;
+  ComPtr<ID3D11RasterizerState> two_sided;
+};
+
+// A set of equal things: the mesh's part, and who stands where at a frame.
+struct Things {
+  size_t kind = 0;
+  UINT first_index = 0;
+  UINT index_count = 0;
+  bool strip = false;
+  bool moves = false;
+  std::vector<Float4> places;         // in the frame's own order
+  std::vector<Float4> before_places;  // the same things' a frame earlier
+};
+
+constexpr UINT MOST_PLACES = 256;
+
+static std::vector<Things> ThingsAt(int frame) {
+  std::vector<Things> all(6);
+  const auto where = [](size_t index, double time) -> Float4 { return {static_cast<float>(292.0 + (1.5 * double(index % 10)) + (1.2 * time)), 0.f, static_cast<float>(207.0 + (1.6 * double(index / 10))), static_cast<float>(double(index) + (5.0 * time))}; };
+  const double now = double(frame) / 30.0;
+  const double before = double(frame - 1) / 30.0;
+  all[0] = {.kind = 0, .first_index = 46, .index_count = 6, .places = {{300.f, 0.f, 260.f, 0.f}}};
+  all[1] = {.kind = 0, .first_index = 0, .index_count = 36};
+  for (int index = 0; index < 40; ++index) all[1].places.push_back({286.f + (3.f * float(index % 10)), 0.f, 222.f + (5.f * float(index / 10)), 0.f});
+  all[2] = {.kind = 1, .first_index = 0, .index_count = 36, .moves = true};
+  std::vector<size_t> order(60);
+  for (size_t index = 0; index < order.size(); ++index) order[index] = index;
+  std::shuffle(order.begin(), order.end(), std::mt19937(static_cast<uint32_t>(frame)));
+  for (const size_t index : order) {
+    all[2].places.push_back(where(index, now));
+    all[2].before_places.push_back(where(index, before));
+  }
+  all[3] = {.kind = 2, .first_index = 42, .index_count = 4, .strip = true, .moves = true};
+  all[4] = {.kind = 3, .first_index = 36, .index_count = 6, .moves = true};
+  all[5] = {.kind = 4, .first_index = 0, .index_count = 36, .moves = true};
+  for (int index = 0; index < 6; ++index) {
+    const float x = 293.f + (2.5f * float(index));
+    all[3].places.push_back({x + static_cast<float>(3.0 * now), 2.5f, 206.f, static_cast<float>(4.0 * now)});
+    all[3].before_places.push_back({x + static_cast<float>(3.0 * before), 2.5f, 206.f, static_cast<float>(4.0 * before)});
+    all[4].places.push_back({x, 4.f + static_cast<float>(2.0 * now), 206.5f, static_cast<float>(3.0 * now)});
+    all[4].before_places.push_back({x, 4.f + static_cast<float>(2.0 * before), 206.5f, static_cast<float>(3.0 * before)});
+  }
+  for (int index = 0; index < 10; ++index) {
+    all[5].places.push_back({296.f + (0.3f * float(index)) + static_cast<float>(3.0 * now), 0.f, 204.5f, 0.f});
+    all[5].before_places.push_back({296.f + (0.3f * float(index)) + static_cast<float>(3.0 * before), 0.f, 204.5f, 0.f});
+  }
+  for (auto& things : all) {
+    if (!things.moves) things.before_places = things.places;
+  }
+  return all;
+}
+
+static std::array<float, 120> CameraAt(int frame) {
+  std::array<float, 120> c = {};
+  const auto row = [&](size_t at, double x, double y, double z, double w) {
+    c[at * 4] = static_cast<float>(x);
+    c[(at * 4) + 1] = static_cast<float>(y);
+    c[(at * 4) + 2] = static_cast<float>(z);
+    c[(at * 4) + 3] = static_cast<float>(w);
+  };
+  const double time = double(frame) / 30.0;
+  const std::array<double, 3> eye = {300.0 + (2.0 * time), 4.5, 196.0 + (1.0 * time)};
+  const double yaw = 0.05 + (0.15 * time);
+  const double pitch = -0.12;
+  const std::array<double, 3> forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
+  const std::array<double, 3> right = {std::cos(yaw), 0.0, -std::sin(yaw)};
+  const std::array<double, 3> up = {-std::sin(yaw) * std::sin(pitch), std::cos(pitch), -std::cos(yaw) * std::sin(pitch)};
+  constexpr double SCALE_Y = 1.7;
+  constexpr double SCALE_X = SCALE_Y * Scene::HEIGHT / Scene::WIDTH;
+  constexpr double NEAR_PLANE = 0.3;
+  constexpr double FAR_PLANE = 2000.0;
+  constexpr double DEPTH_SCALE = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+  const double jitter_x = ((frame % 2 == 0) ? 0.35 : -0.2) * 2.0 / Scene::WIDTH;
+  const double jitter_y = ((frame % 3 == 0) ? 0.4 : -0.3) * 2.0 / Scene::HEIGHT;
+  const auto from_eye = [&](const std::array<double, 3>& axis) { return -((axis[0] * eye[0]) + (axis[1] * eye[1]) + (axis[2] * eye[2])); };
+  row(0, eye[0], eye[1], eye[2], 0.0);
+  row(5, SCALE_X, 0.0, jitter_x, 0.0);
+  row(6, 0.0, SCALE_Y, jitter_y, 0.0);
+  row(7, 0.0, 0.0, DEPTH_SCALE, -DEPTH_SCALE * NEAR_PLANE);
+  row(8, 0.0, 0.0, 1.0, 0.0);
+  const double w = from_eye(forward);
+  row(9, (SCALE_X * right[0]) + (jitter_x * forward[0]), (SCALE_X * right[1]) + (jitter_x * forward[1]), (SCALE_X * right[2]) + (jitter_x * forward[2]),
+      (SCALE_X * from_eye(right)) + (jitter_x * w));
+  row(10, (SCALE_Y * up[0]) + (jitter_y * forward[0]), (SCALE_Y * up[1]) + (jitter_y * forward[1]), (SCALE_Y * up[2]) + (jitter_y * forward[2]),
+      (SCALE_Y * from_eye(up)) + (jitter_y * w));
+  row(11, DEPTH_SCALE * forward[0], DEPTH_SCALE * forward[1], DEPTH_SCALE * forward[2], (DEPTH_SCALE * w) - (DEPTH_SCALE * NEAR_PLANE));
+  row(12, forward[0], forward[1], forward[2], w);
+  c[26 * 4] = static_cast<float>(time);
+  row(27, Scene::WIDTH, Scene::HEIGHT, 0.0, 0.0);
+  row(29, Scene::WIDTH, Scene::HEIGHT, 1.0 / Scene::WIDTH, 1.0 / Scene::HEIGHT);
+  return c;
+}
+
+static Scene MakeScene() {
+  Scene s;
+  constexpr std::array<const char*, Scene::KINDS> NUMBERS = {"0", "1", "2", "3", "4"};
+  constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 3> ELEMENTS = {{
+      {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32B32_FLOAT, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
+      {.SemanticName = "PLACE", .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .InputSlot = 1, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = 1},
+      {.SemanticName = "BEFORE_PLACE", .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .InputSlot = 2, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = 1},
+  }};
+  const fs::path file = source_folder / "scene.hlsl";
+  for (size_t index = 0; index < Scene::KINDS; ++index) {
+    auto& kind = s.kinds[index];
+    const D3D_SHADER_MACRO number = {"KIND", NUMBERS[index]};
+    const auto vs = CompileFile(file, "vertex_main", "vs_5_0", {number}, source_folder);
+    const auto ps = CompileFile(file, "pixel_main", "ps_5_0", {number}, source_folder);
+    const auto motion_vs = CompileFile(file, "vertex_main", "vs_5_0", {number, {"MOTION", "1"}}, source_folder);
+    const auto motion_ps = CompileFile(file, "pixel_main", "ps_5_0", {number, {"MOTION", "1"}}, source_folder);
+    device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, kind.vertex.GetAddressOf());
+    device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, kind.pixel.GetAddressOf());
+    device->CreateVertexShader(motion_vs->GetBufferPointer(), motion_vs->GetBufferSize(), nullptr, kind.motion_vertex.GetAddressOf());
+    device->CreatePixelShader(motion_ps->GetBufferPointer(), motion_ps->GetBufferSize(), nullptr, kind.motion_pixel.GetAddressOf());
+    device->CreateInputLayout(ELEMENTS.data(), 2, vs->GetBufferPointer(), vs->GetBufferSize(), kind.layout.GetAddressOf());
+    device->CreateInputLayout(ELEMENTS.data(), 3, motion_vs->GetBufferPointer(), motion_vs->GetBufferSize(), kind.motion_layout.GetAddressOf());
+    const auto bytes = [](const ComPtr<ID3DBlob>& blob) {
+      const auto* data = static_cast<const uint8_t*>(blob->GetBufferPointer());
+      return std::vector<uint8_t>(data, data + blob->GetBufferSize());
+    };
+    const auto code = bytes(vs);
+    kind.hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
+    auto& dump_state = dump::internal::state;
+    const std::unique_lock lock(dump_state.mutex);
+    dump_state.shaders[reinterpret_cast<uintptr_t>(kind.vertex.Get())] = code;
+    dump_state.shaders[reinterpret_cast<uintptr_t>(kind.pixel.Get())] = bytes(ps);
+    dump_state.layouts[reinterpret_cast<uintptr_t>(kind.layout.Get())] =
+        std::format(R"([{{"semantic":"POSITION","index":0,"format":{},"slot":0,"offset":0,"stride":12,"step_rate":0}},)"
+                    R"({{"semantic":"PLACE","index":0,"format":{},"slot":1,"offset":0,"stride":16,"step_rate":1}}])",
+                    static_cast<int>(DXGI_FORMAT_R32G32B32_FLOAT), static_cast<int>(DXGI_FORMAT_R32G32B32A32_FLOAT));
+  }
+  const auto buffer = [](const void* data, size_t bytes, UINT bind, ComPtr<ID3D11Buffer>* made) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+    const D3D11_SUBRESOURCE_DATA initial = {data, 0, 0};
+    device->CreateBuffer(&desc, (data == nullptr) ? nullptr : &initial, made->GetAddressOf());
+  };
+  // A box 0.4 wide and 1.7 high, the ground, a leaf / sign.
+  std::vector<float> corners;
+  for (int corner = 0; corner < 8; ++corner) {
+    for (const float value : {((corner & 1) != 0) ? 0.2f : -0.2f, ((corner & 2) != 0) ? 1.7f : 0.f, ((corner & 4) != 0) ? 0.2f : -0.2f}) corners.push_back(value);
+  }
+  corners.insert(corners.end(), {-0.8f, -0.5f, 0.f, 0.8f, -0.5f, 0.f, -0.8f, 0.5f, 0.f, 0.8f, 0.5f, 0.f});
+  corners.insert(corners.end(), {-90.f, 0.f, -90.f, 90.f, 0.f, -90.f, -90.f, 0.f, 90.f, 90.f, 0.f, 90.f});
+  constexpr std::array<uint16_t, 52> INDICES = {0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6,
+                                                1, 3, 5, 3, 7, 5, 8, 9, 10, 9, 11, 10, 8, 9, 10, 11, 12, 13, 14, 13, 15, 14};
+  buffer(corners.data(), corners.size() * 4, D3D11_BIND_VERTEX_BUFFER, &s.corners);
+  buffer(INDICES.data(), sizeof(INDICES), D3D11_BIND_INDEX_BUFFER, &s.indices);
+  buffer(nullptr, MOST_PLACES * sizeof(Float4), D3D11_BIND_VERTEX_BUFFER, &s.places);
+  buffer(nullptr, MOST_PLACES * sizeof(Float4), D3D11_BIND_VERTEX_BUFFER, &s.before_places);
+  buffer(nullptr, 480, D3D11_BIND_CONSTANT_BUFFER, &s.camera);
+  buffer(nullptr, 480, D3D11_BIND_CONSTANT_BUFFER, &s.before_camera);
+  for (size_t index = 0; index < s.pictures.size(); ++index) {
+    s.pictures[index] = Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    device->CreateRenderTargetView(s.pictures[index].Get(), nullptr, s.targets[index].GetAddressOf());
+  }
+  s.depth = Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
+  device->CreateDepthStencilView(s.depth.Get(), nullptr, s.depth_view.GetAddressOf());
+  constexpr D3D11_DEPTH_STENCIL_DESC KEPT = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
+  device->CreateDepthStencilState(&KEPT, s.depth_kept.GetAddressOf());
+  constexpr D3D11_RASTERIZER_DESC TWO_SIDED = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  device->CreateRasterizerState(&TWO_SIDED, s.two_sided.GetAddressOf());
+  return s;
+}
+
+using MotionTargets = std::array<ComPtr<ID3D11Texture2D>, 2>;
+
+// One frame's state for a draw of `things`.
+static void BindThings(const Scene& s, const Things& things, bool motion) {
+  constexpr std::array<UINT, 3> STRIDES = {12, 16, 16};
+  constexpr std::array<UINT, 3> OFFSETS = {};
+  constexpr D3D11_VIEWPORT VIEWPORT = {.Width = Scene::WIDTH, .Height = Scene::HEIGHT, .MaxDepth = 1.f};
+  const auto& kind = s.kinds[things.kind];
+  const std::array<ID3D11Buffer*, 3> buffers = {s.corners.Get(), s.places.Get(), s.before_places.Get()};
+  const std::array<ID3D11Buffer*, 2> cameras = {s.camera.Get(), s.before_camera.Get()};
+  context->RSSetViewports(1, &VIEWPORT);
+  context->RSSetState(s.two_sided.Get());
+  context->IASetPrimitiveTopology(things.strip ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->IASetVertexBuffers(0, motion ? 3 : 2, buffers.data(), STRIDES.data(), OFFSETS.data());
+  context->IASetIndexBuffer(s.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+  context->IASetInputLayout(motion ? kind.motion_layout.Get() : kind.layout.Get());
+  context->VSSetShader(motion ? kind.motion_vertex.Get() : kind.vertex.Get(), nullptr, 0);
+  context->PSSetShader(motion ? kind.motion_pixel.Get() : kind.pixel.Get(), nullptr, 0);
+  context->VSSetConstantBuffers(0, motion ? 2 : 1, cameras.data());
+  context->PSSetConstantBuffers(0, motion ? 2 : 1, cameras.data());
+}
+
+static void SetPlaces(ID3D11Buffer* buffer, std::vector<Float4> places) {
+  places.resize(MOST_PLACES);
+  context->UpdateSubresource(buffer, 0, nullptr, places.data(), 0, 0);
+}
+
+// The "add-on's" motion pass over the depth its game left.
+static MotionTargets DrawMotion(const Scene& s, int frame, Fault fault) {
+  MotionTargets made = {Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE),
+                        Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)};
+  std::array<ComPtr<ID3D11RenderTargetView>, 2> views;
+  constexpr std::array<float, 4> NOTHING = {};
+  context->ClearState();
+  for (size_t index = 0; index < made.size(); ++index) {
+    device->CreateRenderTargetView(made[index].Get(), nullptr, views[index].GetAddressOf());
+    context->ClearRenderTargetView(views[index].Get(), NOTHING.data());
+  }
+  if (fault == Fault::NOTHING) return made;
+  const auto camera = CameraAt(frame);
+  const auto before_camera = CameraAt((fault == Fault::OTHER_CAMERA) ? frame - 2 : frame - 1);
+  context->UpdateSubresource(s.camera.Get(), 0, nullptr, camera.data(), 0, 0);
+  context->UpdateSubresource(s.before_camera.Get(), 0, nullptr, before_camera.data(), 0, 0);
+  for (const auto& things : ThingsAt(frame)) {
+    if (!things.moves || (fault == Fault::ONE_LEFT_OUT && things.kind == 2)) continue;
+    auto before = things.before_places;
+    if (fault == Fault::NEIGHBOUR) std::ranges::rotate(before, before.begin() + 1);
+    if (fault == Fault::TURNED) {
+      for (size_t index = 0; index < before.size(); ++index) {
+        before[index].x = (2.f * things.places[index].x) - before[index].x;
+        before[index].y = (2.f * things.places[index].y) - before[index].y;
+      }
+    }
+    SetPlaces(s.places.Get(), things.places);
+    SetPlaces(s.before_places.Get(), before);
+    BindThings(s, things, true);
+    const std::array<ID3D11RenderTargetView*, 2> targets = {views[0].Get(), views[1].Get()};
+    context->OMSetRenderTargets(2, targets.data(), s.depth_view.Get());
+    context->OMSetDepthStencilState(s.depth_kept.Get(), 0);
+    context->DrawIndexedInstanced(things.index_count, static_cast<UINT>(things.places.size()), things.first_index, 0, 0);
+  }
+  context->ClearState();
+  return made;
+}
+
+// The "game's" frame as the dump sees it: each write and draw told of as ReShade's events would.
+static void DrawFrame(const Scene& s, int frame) {
+  namespace dumped = dump::internal;
+  const auto written = [](ID3D11Resource* resource) { dumped::NoteWritten({reinterpret_cast<uintptr_t>(resource)}); };
+  constexpr std::array<float, 4> CLEAR = {};
+  context->ClearState();
+  for (size_t index = 0; index < s.targets.size(); ++index) {
+    context->ClearRenderTargetView(s.targets[index].Get(), CLEAR.data());
+    written(s.pictures[index].Get());
+  }
+  context->ClearDepthStencilView(s.depth_view.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+  written(s.depth.Get());
+  const auto camera = CameraAt(frame);
+  context->UpdateSubresource(s.camera.Get(), 0, nullptr, camera.data(), 0, 0);
+  written(s.camera.Get());
+  for (const auto& things : ThingsAt(frame)) {
+    SetPlaces(s.places.Get(), things.places);
+    written(s.places.Get());
+    BindThings(s, things, false);
+    const std::array<ID3D11RenderTargetView*, 3> targets = {s.targets[0].Get(), s.targets[1].Get(), s.targets[2].Get()};
+    context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), s.depth_view.Get());
+    if (dumped::tracking.load()) {
+      {
+        const std::unique_lock lock(dumped::state.mutex);
+        dumped::state.draw = std::format(R"({{"kind":"indexed","index_count":{},"instance_count":{},"first_index":{},"vertex_offset":0,"first_instance":0}})", things.index_count,
+                                         things.places.size(), things.first_index);
+      }
+      dumped::DrawEvent(context.Get(), "draw");
+    }
+    context->DrawIndexedInstanced(things.index_count, static_cast<UINT>(things.places.size()), things.first_index, 0, 0);
+  }
+  const MotionTargets motion = DrawMotion(s, frame, Fault::NONE);
+  {
+    const dump::Pass pass(context.Get(), "ao.draw");
+    dump::Resource(context.Get(), "ao.depth", s.depth.Get());
+    dump::Resource(context.Get(), "ao.drawn_motion", motion[0].Get());
+    dump::Resource(context.Get(), "ao.drawn_depth", motion[1].Get());
+  }
+}
+
+static bool SelfTest(const fs::path& folder) {
+  namespace dumped = dump::internal;
+  std::error_code ignored;
+  fs::remove_all(folder / "pair", ignored);
+  const Scene scene = MakeScene();
+  dumped::Start(folder);
+  {
+    const std::unique_lock lock(dumped::state.mutex);
+    dumped::Arm("2 pair draws");
+  }
+  std::vector<int> recorded;
+  for (int frame = 10; frame < 13; ++frame) {
+    dumped::Present(context.Get());
+    if (dumped::tracking.load()) recorded.push_back(frame);
+    DrawFrame(scene, frame);
+  }
+  for (int present = 0; present < 3; ++present) dumped::Present(context.Get());
+  CHECK(dumped::Stop(60000));
+  std::vector<fs::path> folders;
+  for (const auto& entry : fs::directory_iterator(folder / "pair", ignored)) folders.push_back(entry.path());
+  std::ranges::sort(folders, {}, [](const fs::path& path) { return std::stoull(path.filename().string().substr(6)); });
+  CHECK(folders.size() == 2 && recorded.size() == 2);
+  if (failures != 0) return false;
+  const int last = recorded[1];
+  std::array<Frame, 2> frames;
+  Judged judged;
+  if (!Load(folders[0], &frames[0]) || !Load(folders[1], &frames[1]) || !Prepare(&frames[0], &frames[1], &judged)) return false;
+  const auto& [a, b, pairs, truth] = judged;
+  const std::set<uint32_t> none;
+
+  // The recorded motion is right: PASS, and the truth is the scene's own motion.
+  const auto recorded_motion = Recorded(frames[1], b);
+  CHECK(recorded_motion.has_value());
+  if (!recorded_motion) return false;
+  const Verdict good = Judge(a, b, pairs, truth, *recorded_motion, none, true);
+  PrintVerdict("the recorded motion", good);
+  CHECK(good.failed.empty());
+  CHECK(good.largest_known_error <= 0.02);
+  size_t moving = 0;
+  for (const size_t kind : {1, 2, 3}) {
+    const auto found = good.shaders.find(scene.kinds[kind].hash);
+    CHECK(found != good.shaders.end() && found->second.moving >= 500 && found->second.not_sure == 0);
+    moving += (found == good.shaders.end()) ? 0 : found->second.moving;
+  }
+  // The posts 0.3 m apart are nobody's for sure; the rest is.
+  CHECK(pairs.several == 10 && pairs.alone == 0 && pairs.sure == 113);
+  CHECK(a.left_out == 0 && b.left_out == 0 && moving > 20000);
+
+  // CONTROLS.
+  struct Control {
+    const char* what;
+    Fault fault;
+    std::string bar;
+  };
+  const std::vector<Control> controls = {
+      {"the camera's motion alone", Fault::NOTHING, "G3"},
+      {"the motion turned round", Fault::TURNED, "G1"},
+      {"the neighbour's earlier place", Fault::NEIGHBOUR, "G1"},
+      {"the strip's motion left out", Fault::ONE_LEFT_OUT, std::format("G3 {:08X}", scene.kinds[2].hash)},
+      {"the camera of two frames ago", Fault::OTHER_CAMERA, "G1"},
+  };
+  for (const auto& control : controls) {
+    const MotionTargets targets = DrawMotion(scene, last, control.fault);
+    const Verdict verdict = Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), none, false);
+    PrintVerdict(std::string("CONTROL ") + control.what, verdict);
+    CHECK(verdict.failed.contains(control.bar));
+    if (control.fault == Fault::ONE_LEFT_OUT) {
+      CHECK(verdict.failed.size() == 2);  // that one alone
+      CHECK(Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), {scene.kinds[2].hash}, false).failed.empty());
+    }
+  }
+  // A finished motion: the truth itself passes, no motion at all does not.
+  Given finished = {.motion = truth.motion, .finished = true};
+  for (auto& texel : finished.motion) texel.z = 0.f;
+  CHECK(Judge(a, b, pairs, truth, finished, none, false).failed.empty());
+  std::ranges::fill(finished.motion, Float4{});
+  const Verdict still = Judge(a, b, pairs, truth, finished, none, false);
+  PrintVerdict("CONTROL a finished motion of a camera that stood still", still);
+  CHECK(still.failed.contains("G2"));
+  // Judged again after a change to a frame's record.
+  const auto again = [&](const char* what, Frame* first, Frame* second) {
+    Judged other;
+    std::set<std::string> failed = {"not judged"};
+    if (Prepare(first, second, &other)) {
+      if (const auto given = Recorded(*second, other.b)) {
+        const Verdict verdict = Judge(other.a, other.b, other.pairs, other.truth, *given, none, false);
+        PrintVerdict(std::string("CONTROL ") + what, verdict);
+        failed = verdict.failed;
+      }
+    }
+    return failed;
+  };
+  {
+    Frame first;
+    Frame second;
+    CHECK(Load(folders[1], &first) && Load(folders[1], &second));
+    CHECK(again("the same frame given twice", &first, &second).contains("G1"));
+  }
+  {
+    // Every draw's instances from the draw before: a record that lost the writes in between.
+    Frame first;
+    Frame second;
+    CHECK(Load(folders[0], &first) && Load(folders[1], &second));
+    const std::string id = std::format("{:#x}", reinterpret_cast<uintptr_t>(scene.places.Get()));
+    std::vector<size_t> copies;
+    for (size_t copy = 0; copy < second.copies.size(); ++copy) {
+      if (second.copies[copy].id == id) copies.push_back(copy);
+    }
+    CHECK(copies.size() >= 6);
+    for (size_t index = std::min(copies.size(), size_t{6}); index-- > 1;) second.copies[copies[index]].subresources = second.copies[copies[index - 1]].subresources;
+    CHECK(again("each draw with the instances of the one before", &first, &second).contains("G4"));
+  }
+  {
+    // The ground's draw lost: its pixels are nobody's.
+    Frame first;
+    Frame second;
+    CHECK(Load(folders[0], &first) && Load(folders[1], &second));
+    second.manifest["events"][0]["name"] = "left out";
+    CHECK(again("the ground's draw lost", &first, &second).contains("G4"));
+  }
+  return failures == 0;
+}
+
+}  // namespace judge
+
+int main(int argc, char** argv) {
+  const std::vector<std::string> arguments(argv + 1, argv + argc);
+  const auto option = [&](const char* name) -> std::string {
+    const auto found = std::ranges::find(arguments, name);
+    return (found == arguments.end() || found + 1 == arguments.end()) ? std::string() : *(found + 1);
+  };
+  const bool self_test = arguments.size() >= 4 && arguments[0] == "--self-test";
+  if (!self_test && (arguments.size() < 5 || arguments[0] != "--judge")) {
+    std::printf("game_draws.exe --self-test <source> <twattila> <work> | --judge <frame N> <frame N + 1> <source> <twattila> [...]\n");
+    return 2;
+  }
+  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+                               context.GetAddressOf()))) {
+    std::printf("no D3D11 device\n");
+    return 2;
+  }
+  judge::source_folder = arguments[self_test ? 1 : 3];
+  judge::twattila_folder = arguments[self_test ? 2 : 4];
+  if (self_test) {
+    const bool passed = judge::SelfTest(arguments[3]);
+    std::printf("TW GAME DRAWS self test: %s (%d failures, %.1f GB at most)\n", (passed ? "PASS" : "FAILED"), failures, tw_test::PrivateGb(true));
+    return passed ? 0 : 1;
+  }
+  if (const auto speed = option("--speed"); !speed.empty()) judge::most_speed = std::stod(speed);
+  std::set<uint32_t> allowed;
+  for (std::string list = option("--allow"); !list.empty();) {
+    const size_t comma = list.find(',');
+    allowed.insert(static_cast<uint32_t>(std::stoul(list.substr(0, comma), nullptr, 16)));
+    list = (comma == std::string::npos) ? std::string() : list.substr(comma + 1);
+  }
+  Frame first;
+  Frame second;
+  judge::Judged judged;
+  if (!judge::Load(arguments[1], &first) || !judge::Load(arguments[2], &second)) return 1;
+  if (first.manifest["present"].get<uint64_t>() + 1 != second.manifest["present"].get<uint64_t>()) {
+    std::printf("the two frames are not one after the other\n");
+    return 1;
+  }
+  if (!judge::Prepare(&first, &second, &judged)) return 1;
+  const auto& b = judged.b;
+  if (const auto path = option("--truth"); !path.empty()) {
+    std::vector<judge::Float4> out(judged.truth.word.size());
+    for (size_t at = 0; at < out.size(); ++at) {
+      const bool there = judged.truth.instance[at] != 0;
+      out[at] = there ? judge::Float4{judged.truth.motion[at].x, judged.truth.motion[at].y, judged.truth.place[at].y, judged.truth.word[at]} : judge::Float4{};
+    }
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(out[0])));
+  }
+  std::optional<judge::Given> given;
+  if (const auto path = option("--motion"); !path.empty()) {
+    const auto bytes = ReadFile(path);
+    const size_t texels = size_t{b.width} * b.height;
+    if (bytes.size() != texels * 8) {
+      std::printf("%s is %zu bytes, %u x %u pixels of two floats are %zu\n", path.c_str(), bytes.size(), b.width, b.height, texels * 8);
+      return 1;
+    }
+    given = judge::Given{.motion = std::vector<judge::Float4>(texels), .finished = true};
+    for (size_t at = 0; at < texels; ++at) std::memcpy(&given->motion[at], &bytes[at * 8], 8);
+  } else {
+    given = judge::Recorded(second, b);
+  }
+  if (!given) {
+    std::printf("the frame holds no motion (no \"ao.draw\" event with it): give one with --motion\n");
+    return 1;
+  }
+  const judge::Verdict verdict = judge::Judge(judged.a, b, judged.pairs, judged.truth, *given, allowed, true);
+  judge::PrintVerdict("TW GAME DRAWS", verdict);
+  std::printf("%.1f GB at most\n", tw_test::PrivateGb(true));
+  return verdict.failed.empty() ? 0 : 1;
+}
