@@ -49,8 +49,8 @@ function Test-StaticBars([string]$Root) {
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
     $argument = & $count $lines 'objects\.traced_rays, &held\);'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
-    # Attila's fifth: Shown()'s one-texel read of NRD's bounce.
-    $known = $(if ($file -like 'twattila*') { 5 } else { 4 })
+    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays).
+    $known = $(if ($file -like 'twattila*') { 7 } else { 4 })
     if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne $known) {
       $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, $known lines)"
     }
@@ -180,8 +180,8 @@ $mutantList = @(
      Old = 'const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
   @{ Name = 'M28'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = "        runtime.settings.texel_centre = objects.held_texel_centre;`n"; New = '' },
   @{ Name = 'M29'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
-     Old = "const bool smoothed = runtime.denoise`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
-     New = 'const bool smoothed = runtime.denoise;' },
+     Old = "const bool smoothed = internal::DenoiserSmooths()`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
+     New = 'const bool smoothed = internal::DenoiserSmooths();' },
   @{ Name = 'M30'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);'; New = 'const bool shown_sh = objects.sh_traced;' },
   @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX);'; New = 'bool held = true;' },
