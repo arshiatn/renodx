@@ -15,6 +15,8 @@ if (-not $RunOnly) {
   Set-Location -LiteralPath $testBuild
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot "$PSScriptRoot\tests.cpp" /Fe:troy_mask.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'Troy mask test compile failed' }
+  & (Join-Path $repairRoot 'bin\fxc.exe') "$PSScriptRoot\mask.ps_5_0.hlsl" -T ps_5_0 -E main /O3 /nologo /Fo (Join-Path $testBuild 'mask.cso')
+  if ($LASTEXITCODE -ne 0) { throw 'Troy mask shader compile failed' }
 }
 if ($BuildOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
@@ -24,7 +26,7 @@ if (-not $NoLock -and (Test-Path -LiteralPath $lockModule)) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_troy_mask (GPU)' -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 1 -Lock $Lock
 }
 try {
-  & (Join-Path $testBuild 'troy_mask.exe') $Built $repairRoot | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+  & (Join-Path $testBuild 'troy_mask.exe') $Built (Join-Path $testBuild 'mask.cso') | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'Troy mask test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

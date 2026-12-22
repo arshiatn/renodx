@@ -6,7 +6,7 @@
 //    the game's 1 - dot(frame, weights) (1e-6), the HDR modes SDR's mask: Extended within 1 / 255, PsychoV30 / V31 / V35
 //    within 5e-4 (V35 without Hue Clip Emulation; with it reported: its hue stays in the frame, display_mask.hlsli).
 //    CONTROLs: the game's formula on the HDR frame (the mask before) and the tone mapper's constants not bound (burn 0) are off.
-// tests <t00 cso> <repository root>
+// tests <t00 cso> <mask.ps_5_0.hlsl's cso>
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -20,7 +20,6 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -89,41 +88,28 @@ static float GameMask(const Float4& c) { return std::clamp(1.f - ((c[0] * 0.33f)
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("tests <t00 cso> <repository root>\n");
+    std::printf("tests <t00 cso> <mask cso>\n");
     return 2;
   }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     return 2;
   }
-  std::ifstream file(argv[1], std::ios::binary);
-  const std::vector<char> t00((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  ComPtr<ID3D11PixelShader> tone_mapper;
-  if (t00.empty() || FAILED(device->CreatePixelShader(t00.data(), t00.size(), nullptr, tone_mapper.GetAddressOf()))) {
-    std::printf("no t00 at %s\n", argv[1]);
-    return 2;
-  }
-  const auto compile = [](const std::string& source, const std::string& name, const char* target) {
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(source.data(), source.size(), name.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target,
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
-      std::printf("%s: %s\n", name.c_str(), errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no code");
-      std::exit(2);
+  std::array<ComPtr<ID3D11PixelShader>, 2> shaders;
+  for (int i = 0; i < 2; ++i) {
+    std::ifstream file(argv[1 + i], std::ios::binary);
+    const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shaders[i].GetAddressOf()))) {
+      std::printf("no pixel shader at %s\n", argv[1 + i]);
+      return 2;
     }
-    return code;
-  };
-  const std::string root = argv[2];
-  const auto vertex = compile("float4 main(uint id : SV_VertexID) : SV_Position { const float2 uv = float2((id << 1) & 2, id & 2);"
-                              " return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }", "triangle", "vs_5_0");
+  }
+  const auto& [tone_mapper, mask_shader] = shaders;
+  constexpr char TRIANGLE[] = "float4 main(uint id : SV_VertexID) : SV_Position { const float2 uv = float2((id << 1) & 2, id & 2);"
+                              " return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
+  ComPtr<ID3DBlob> vertex;
+  D3DCompile(TRIANGLE, sizeof(TRIANGLE) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, vertex.GetAddressOf(), nullptr);
   device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, screen_triangle.GetAddressOf());
-  const auto pixel = compile("#include \"display_mask.hlsli\"\n"
-                             "Texture2D<float4> frame : register(t0);\n"
-                             "float4 main(float4 position : SV_Position) : SV_Target {"
-                             " return float4(TroyDisplayMask(frame.Load(int3(position.xy, 0)).xyz).xxx, 1.f); }",
-                             root + "\\src\\games\\twtroy\\mask_test.hlsl", "ps_5_0");
-  ComPtr<ID3D11PixelShader> mask_shader;
-  device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, mask_shader.GetAddressOf());
 
   // The scene: each column's colour, its brightest channel 2^-8 .. 2^8 (exposed: x 0.25, brightness 1 and exposure 2).
   std::vector<Float4> chart(size_t{WIDTH} * HEIGHT);
