@@ -26,8 +26,10 @@
 // radius is wider on screen. Without it: at most a quarter of the view's height, nothing farther than the radius.
 // There the texel's own normal is the prepared geometry's at t48; the samples' come with their places at t47: with LB.backface
 // light_bounce_planes' output (light_bounce_levels_texel its levels), the direction of the depth buffer's own surface. The rule is
-// NVIDIA's (a sample lights only what its normal faces: DeepGBufferRadiosity.pix:264), that direction [OURS, R-1959]: NVIDIA takes
-// the G-buffer's normal, but Attila gives every blade of grass the ground's, so a field's own light would not reach its ground.
+// NVIDIA's (a sample lights only what its surface faces: Mara, McGuire, Nowrouzezahrai and Luebke 2016, equation 5, the second test,
+// optional there; DeepGBufferRadiosity.pix:264). NVIDIA reads that direction from the G-buffer's normal, which its own G-buffers turn to
+// the side seen (Donut's gbuffer_ps.hlsl:73); Attila gives every blade of grass the ground's, whichever way it stands, so a field's own
+// light would not reach its ground. So the direction is taken from the depth, as NVIDIA's ambient occlusion takes it (light_bounce_planes).
 // SSRT3 has a switch for a normal from the depth too (NORMAL_APPROXIMATION, sample to sample): farther from the exact light here.
 // The test arm binds the prepared geometry at both: NVIDIA's own form (light_bounce.hpp, RENODX_TW_BOUNCE_STORED_FACES).
 // LIGHT_BOUNCE_PLANES (beside it; the same views, the planes always) [OURS, R-1959]: the published sample is a point with a

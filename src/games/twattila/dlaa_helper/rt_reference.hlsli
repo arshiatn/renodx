@@ -501,9 +501,9 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   return true;
 }
 
-// A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre past it,
+// A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre (or 8 depth steps) past it,
 // against the solids (the G-buffer's surface): its exact point and geometric normal facing the camera (false: nothing
-// there within the half metre either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
+// there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
 // point without a triangle, PathTracerHelpers.hlsli:34-38).
 bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
@@ -514,8 +514,12 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   float hit_distance;
   uint record_index;
   float3 hit_normal;
-  const bool met = RefNearest(camera + direction * max(distance_to - 0.5f, 0.f), direction, (distance_to > 0.5f) ? 1.f : distance_to + 0.5f, NO_GRASS_SMOKE,
-                              hit_distance, record_index, hit_normal, surface_point, inside, overflow);
+  // The camera's ray meets the drawn surface first, so a longer look before and behind the stored place finds the same one. That place lies
+  // some steps of the 24-bit depth off (t^2 / 2^24 at Attila's near plane of 1 m; night1's far water 2.7 behind its plane, 99 % within 5.2).
+  const float window = max(0.5f, distance_to * distance_to * (8.f / 16777216.f));
+  const float before = min(distance_to, window);
+  const bool met = RefNearest(camera + direction * (distance_to - before), direction, before + window, NO_GRASS_SMOKE, hit_distance, record_index,
+                              hit_normal, surface_point, inside, overflow);
   surface = position.xyz;
   normal = SurfaceNormal(int2(pixel), position);
   if (!met) {
@@ -524,7 +528,7 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
     surface_point.face_normal = normal;
     return false;
   }
-  surface = camera + direction * (max(distance_to - 0.5f, 0.f) + hit_distance);
+  surface = camera + direction * (distance_to - before + hit_distance);
   normal = hit_normal;
   return true;
 }

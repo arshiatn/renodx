@@ -8,8 +8,11 @@
 // light_bounce_levels_texel its levels): the G-buffer's normal bends with the normal map, a piece of a plane along it would
 // lie beside the surface. Drawn between the prepare and the levels when the screen-space trace follows. Game-neutral: the
 // includer's light_bounce.hlsli first (BounceDepth, BounceViewPositionAt, BounceViewportSize).
-// [OURS, R-1959: normals from depth are common; the choice of the side per axis below is ours, no source gives one that is
-// exact on a plane and never crosses an edge.]
+// NVIDIA's view normals from depth (nvpro-samples vk_animated_clusters, hbao_viewnormal.comp.glsl, after atyuwen 2017): five taps an
+// axis, the side whose two pixels go on to this pixel's depth, turned to the camera; both sides in line: the step between their ends.
+// [OURS, R-1959: a side counts only within 5% of its step, else the direction is the camera's; NVIDIA always takes the better side.
+// Where both find a plane they agree. In deep grass four of five texels have none: there the bounce is 4.1 times the right light, 6.1
+// with NVIDIA's, 8.8 without the rejection. The camera sees the side that faces it.]
 #include "./light_bounce.h"
 
 // Along one screen axis five taps of the depth buffer's value, which is affine on screen over a plane: a side is in line
