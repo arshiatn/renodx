@@ -6360,8 +6360,8 @@ class RtScene12 {
     uint32_t requested = (version >= 8) ? shared.rt_path_flags : 0u;
     uint32_t restir_flags = ((version >= 32) ? shared.rt_restir_flags : 0u);
 #if defined(RENODX_UNIFIED_PT_MODULE)
-    // ReSTIR PT asked (R-1865). Where it can not run, NVIDIA's ReSTIR GI runs at NVIDIA's settings, whatever the player's rows of
-    // the hybrid's say.
+    // ReSTIR PT asked (R-1865). Where it can not run, each pixel's own paths under Ray Reconstruction (pt_alone below), else NVIDIA's
+    // ReSTIR GI at NVIDIA's settings, whatever the player's rows of the hybrid's say.
     const bool pt_asked = !reflections && AsksPt(restir_flags);
     if (!reflections) {
       pt_bounce_asked_ = pt_asked;
@@ -6984,6 +6984,8 @@ class RtScene12 {
         const RTXDI_ReservoirBufferParameters gi_layout =
             rtxdi::CalculateReservoirBufferParameters(shared.rt_bounce_width, shared.rt_bounce_height, rtxdi::CheckerboardMode::Off);
 #if defined(RENODX_UNIFIED_PT_MODULE)
+        // Lamps the game's trace left dark for the bounce this frame, or their shadow ratio: only the reuse gives them.
+        const bool lights_need_reuse = light_count != 0 && (lights_asked >= 2u || (lights_asked == 1u && lights_dark_frame_ == frame));
         // ReSTIR PT (R-1865, NVIDIA RTXDI's): decided before the reuse, for on its frames no part of the other GI runs, nor does its
         // memory stay. The terms that keep it out, each with its word in the log.
         PtFrame pt_frame = {.width = width,
@@ -7031,8 +7033,7 @@ class RtScene12 {
                    {shared.rt_bounce_scale > 1 || shared.rt_bounce_width != width || shared.rt_bounce_height != height, " scale"},
                    {!guides, " guides"},
                    {(requested & dlaa_bridge::RT_PATH_NRD) != 0, " NRD"},
-                   // Lamps the game's trace left dark for the bounce this frame, or their shadow ratio, which only the reuse gives.
-                   {light_count != 0 && (lights_asked >= 2u || (lights_asked == 1u && lights_dark_frame_ == frame)), " lights"},
+                   {lights_need_reuse, " lights"},
                    {pt_probe, " probe"},
                    {test_rows, " rows"},
                    // The sky's light on what the camera sees is the direct light's in NVIDIA's split (spec:rtxdi@fdbd9b3:Samples/FullSample/
@@ -7064,17 +7065,22 @@ class RtScene12 {
             pt_said_ = std::move(words);
           }
         }
-        // Where the mode is asked and ReSTIR PT can not run: ReSTIR GI in RTXDI's form or, without its memory, one path a pixel for the
-        // denoiser alone, NVIDIA's "BRDF" mode (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:962-967).
-        const bool gi_memory = !pt_asked || pt_module || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
+        // Where the mode is asked and ReSTIR PT can not run: under Ray Reconstruction each pixel's own paths for the denoiser alone, as the
+        // hybrid there (R-2614) and NVIDIA's "BRDF" mode (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:962-967),
+        // but for the lamps above, as the hybrid's (rt_core.hpp SharesSamples); else ReSTIR GI in RTXDI's form, without its memory the own
+        // paths too.
+        const bool pt_alone = pt_asked && !pt_module && !lights_need_reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
+        const bool gi_memory = !pt_asked || pt_module || pt_alone || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
         if (!gi_memory && !std::exchange(pt_no_gi_said_, true)) {
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI has no memory: paths without reuse.", (slow_report_.empty() ? "" : "\n"));
         }
 #else
         constexpr bool pt_module = false;
+        constexpr bool pt_alone = false;
         constexpr bool gi_memory = true;
 #endif
-        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && gi_memory && EnsureHistory(HISTORY_REUSE, frame);
+        const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && !pt_alone && gi_memory
+                           && EnsureHistory(HISTORY_REUSE, frame);
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
@@ -7409,6 +7415,9 @@ class RtScene12 {
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
                            // A texel's own paths under Ray Reconstruction (nothing shared, RTXPT's form there): their light whole, also
                            // from right beside their start (no ContactShade, as RTXPT and rt_gi_bridge.hlsli; R-2614 measured this form).
+                           // ReSTIR PT's frames under Ray Reconstruction too, on purpose (rt_rtxdi_pt_bridge.hlsli: its target and its first
+                           // bounce): RTXDI's Full Sample has no such factor. Its light gates (G-6, G-8) run again in this form before
+                           // the mode is switched on; G-3 (a) and G-5 ran in it (RENODX_TW_REUSE_NO_CONTACT=1).
                            | ((path_traced && !reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? REUSE_TEST_NO_CONTACT : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
@@ -12691,7 +12700,7 @@ class RtScene12 {
     } else {
       DropPt();
       pt_refused_bytes_ = bytes;
-      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory ({} MB of reservoirs): ReSTIR GI runs in its place.",
+      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory ({} MB of reservoirs): path tracing goes on without it.",
                                   (slow_report_.empty() ? "" : "\n"), bytes >> 20);
     }
     WritePtViews();

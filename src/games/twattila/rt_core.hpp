@@ -1724,8 +1724,8 @@ inline bool CheapFogAlone(const Settings& settings) {
               || settings.local_lights);
 }
 
-// Ray Reconstruction denoises the frame. Until an evaluation since the set was made (Release / Prepare) answers, the choice
-// of it stands for it (as Configure: not with the fog's shadows alone).
+// Ray Reconstruction denoises the frame: the last evaluation's answer. Until the first one the choice of it stands for it
+// (as Configure: not with the fog's shadows alone).
 inline bool ReconstructionExpected(const Settings& settings) {
   return (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
                                                       : (settings.ray_reconstruction && !CheapFogAlone(settings)));
@@ -1744,7 +1744,8 @@ inline bool UnifiedAsked() {
 // The path-traced Light Bounce shares its samples over the frames and between pixels (ReSTIR GI, bridge RT_PATH_REUSE).
 // `reconstructed`: Ray Reconstruction denoises it; it then takes every pixel's own paths alone, as RTXPT [NV: RTXPT 1.9.0
 // Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
-// battles (R-2614). ReSTIR PT brings its own reuse, and the Experimental rows that read the shared samples keep them.
+// battles (R-2614). ReSTIR PT brings its own reuse (where it can not run the helper leaves the bit out: rt_d3d12.hpp pt_alone), and
+// the Experimental rows that read the shared samples keep them.
 // Not RTXPT whole yet: its firefly filter is missing (on there, threshold 0.10: SampleUI.h:272-273, PathTracerHelpers.hlsli:187-205;
 // R-2780), it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from low-discrepancy
 // numbers (SampleUI.h:241; ours are white, R-1819).
@@ -4996,7 +4997,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   } else if (runtime.unified_ready_tick == 0) {
     runtime.unified_ready_tick = GetTickCount64() + UNIFIED_READY_MS;
   } else if (!runtime.unified_late_logged && GetTickCount64() >= runtime.unified_ready_tick) {
-    renodx::utils::log::w(std::format("[Total War] Unified Path Tracing (ReSTIR PT): not running {} s after it was chosen, ReSTIR GI runs in its place.",
+    renodx::utils::log::w(std::format("[Total War] Unified Path Tracing (ReSTIR PT): not running {} s after it was chosen, path tracing goes on without it.",
                                       UNIFIED_READY_MS / 1000));
     runtime.unified_late_logged = true;
   }
@@ -6238,7 +6239,7 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
 }
 
 // What Path-Traced (ReSTIR PT) does now, for its line on the page: not asked in the last frame (a menu, no Ray
-// Reconstruction), its pipelines on their way, running, or ReSTIR GI in its place.
+// Reconstruction), its pipelines on their way, running, or path tracing without it.
 enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, FALLS_BACK };
 inline UnifiedState UnifiedStateNow() {
   const auto& runtime = internal::runtime;

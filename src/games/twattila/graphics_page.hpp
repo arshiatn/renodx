@@ -1553,8 +1553,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
-      status("ReSTIR PT is getting ready, ReSTIR GI runs until then.", rt_scene::UnifiedState::GETTING_READY);
-      status("ReSTIR GI runs (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
+      status("ReSTIR PT is getting ready.", rt_scene::UnifiedState::GETTING_READY);
+      status("ReSTIR PT does not run (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
       page.Add(Note("Torches keep the game's light: Shadows is not Ray-Traced.", section, MORE_TINT,
                     [able, b] { return able() && ShadowMethodOf(b) != SHADOW_RAYS; }));
       settings->push_back(new Setting{

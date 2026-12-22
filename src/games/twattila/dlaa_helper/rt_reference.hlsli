@@ -503,7 +503,8 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
 
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position,
 // to half a metre (or 8 depth steps) past it, against the solids (the G-buffer's surface): its exact point
-// and geometric normal facing the camera (false: nothing there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
+// and geometric normal facing the camera (false: nothing there within the half metre, or 8 depth steps, either side, a
+// coverage gap: the position and its depth normal then); `inside`: RefNearest's.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
 // point without a triangle, PathTracerHelpers.hlsli:34-38).
 bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
