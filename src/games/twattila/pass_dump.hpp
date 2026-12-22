@@ -49,6 +49,14 @@
 // pulled in from here.
 // - Trigger: the file renodx_pass_dump_now next to the exe ("<n>[ <label>]", test_hooks' set key pass_dump writes it),
 //   read every 30 presents and deleted: the next n frames with an own-pass event go to <folder>\<label>\frame_<present>\.
+//   "<n>[ <label>] draws" (64-bit only): n frames in a row, each with an event at every draw and dispatch of the game too
+//   (named draw / dispatch), for a replay of the whole frame. There a draw copies a resource only when it is new in the
+//   frame or a ReShade event wrote it since (its copy's "reason": first, changed); constant buffers up to 64 KB at every
+//   draw (the add-on's own writes raise no event). What the draws themselves make is not copied at each draw: an own
+//   pass's event and the frame's end ("finals") copy it, to check a replay against ("drawn"; "again": nothing known wrote
+//   it since its last copy). "stats": each such event's D3D11_QUERY_DATA_PIPELINE_STATISTICS up to the next event (all 0:
+//   the add-on skipped the draw). A copy goes to the worker as soon as it is read; the second frame's equal blobs are
+//   hard links to the first's.
 // - Each event (a pass site's Begin / Pass, at a game command or our own) keeps the game state bound on the native
 //   context then (every stage's shader bytes, views, constant buffers with their D3D11.1 offsets, samplers, UAVs; OM,
 //   RS, IA and the host draw's arguments), each resource it reads copied then: our passes write through the native
@@ -81,7 +89,10 @@ constexpr size_t STRIP_BYTES = size_t{16} << 20;
 constexpr size_t BACKLOG_BYTES = size_t{2} << 30;
 constexpr uint64_t FREE_DISK_BYTES = uint64_t{50} << 30;
 constexpr uint64_t VIDEO_MEMORY_MARGIN = uint64_t{2} << 30;
+constexpr size_t MAX_IN_FLIGHT = 4096;  // staging copies not read yet ("draws": thousands of small constant buffers)
+constexpr UINT CONSTANTS_BYTES = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16;
 constexpr const wchar_t* MARKER = L"renodx_pass_dump_now";
+constexpr std::string_view DRAWS_WORD = " draws";
 
 // One subresource's bytes, rows packed (row_bytes each: a block row for compressed formats).
 struct Subresource {
@@ -100,6 +111,7 @@ struct Copy {
   uint64_t id = 0;   // the native resource (the same at every copy of it in the frame)
   std::string kind;  // buffer, texture1d / 2d / 3d, bytes, shader
   std::string desc;  // JSON: the resource's desc fields
+  std::string_view reason;  // a "draws" frame's: why it was copied
   ComPtr<ID3D11Resource> staging;
   std::string staging_key;
   size_t staging_bytes = 0;
@@ -117,6 +129,12 @@ struct Frame {
   std::string values;                         // frame-level Values (outside any event)
   std::string settings;                       // every setting's key and value at the frame's end (render thread)
   std::string uses;                           // uses.tsv rows
+  bool draws = false;                         // an event at every draw and dispatch too
+  std::string finals;                         // draws: the copies of what the frame drew at its end, by resource (JSON)
+  std::string stats;                          // draws: [event index, the eleven pipeline statistics] (JSON)
+  std::vector<std::pair<size_t, ComPtr<ID3D11Query>>> queries;  // draws: each draw event's pipeline statistics
+  std::string failed;                         // the worker's: the first thing that went wrong
+  std::unordered_set<std::string> written;    // the worker's: the blobs in the folder
   std::unordered_map<uint64_t, size_t> shaders;  // copy index of each shader's code by its native object
   size_t event_count = 0;
   uint32_t spans = 0;
@@ -130,6 +148,21 @@ struct OpenEvent {
   std::string before;
   std::string values;
   std::string bytes;
+  std::vector<ComPtr<ID3D11Resource>> outputs;  // a "draws" frame's: what was bound to be written at its Begin
+};
+
+// A resource of the "draws" frame being recorded.
+struct Tracked {
+  ComPtr<ID3D11Resource> resource;  // held: its address stays its own over the frame
+  size_t copy = SIZE_MAX;           // the newest
+  bool changed = false;             // written since then by a call a replay does not make
+  bool drawn = false;               // bound as an output of a game draw since then
+};
+
+// The worker's: a read copy of a "draws" frame, or (null) a whole frame to finish.
+struct Job {
+  std::shared_ptr<Frame> frame;
+  Copy* copy = nullptr;
 };
 
 struct State {
@@ -138,13 +171,17 @@ struct State {
   std::filesystem::path exe_folder;
   uint64_t presents = 0;
   uint32_t armed = 0;
+  bool armed_draws = false;
   std::string label = "dump";
   std::shared_ptr<Frame> frame;      // being recorded
   std::shared_ptr<Frame> finishing;  // recorded, read at the next present
   bool open = false;
   OpenEvent event;
   std::unordered_map<ID3D11Resource*, size_t> captured;  // this capture's copies (an event's begin, its end)
-  std::deque<Copy*> in_flight;
+  std::unordered_map<ID3D11Resource*, Tracked> tracked;  // a "draws" frame's resources
+  bool game_draw = false;                                // a draw's or dispatch's own event is being recorded
+  ComPtr<ID3D11Query> open_query;                        // the last draw event's statistics, still counting
+  std::deque<Job> in_flight;
   size_t in_flight_bytes = 0;
   std::unordered_map<std::string, std::vector<ComPtr<ID3D11Resource>>> free_staging;
   size_t free_staging_bytes = 0;
@@ -163,7 +200,8 @@ struct State {
   // The worker.
   std::mutex queue_mutex;
   std::condition_variable queue_wake;
-  std::deque<std::shared_ptr<Frame>> queue;
+  std::condition_variable queue_room;  // the worker finished a job (a "draws" frame waits for it above BACKLOG_BYTES)
+  std::deque<Job> queue;
   size_t queued_bytes = 0;
   bool stopping = false;
   std::atomic_bool worker_idle_exit = false;  // the worker is detached (a joinable thread in a static ends the process at exit)
@@ -171,6 +209,7 @@ struct State {
 static State state;
 static std::atomic_bool enabled = false;    // RENODX_TW_PASS_DUMP set (Install)
 static std::atomic_bool recording = false;  // a frame is being recorded: every site and event tests this first
+static std::atomic_bool tracking = false;   // a "draws" frame is being recorded: the events that write a resource test this
 static std::atomic_bool checking = false;   // the replay's expected bytes are set
 static std::atomic_bool camera_due = false;
 
@@ -215,8 +254,10 @@ inline uint64_t Hash(std::span<const uint8_t> bytes) {
 
 inline void Log(const std::string& text) { renodx::utils::log::i(std::format("[Total War] pass_dump: {}", text)); }
 
-// `copy`'s staging read: its subresources' rows packed into their data; the staging back to the free pool.
-inline bool Read(ID3D11DeviceContext* native, Copy* copy) {
+// A copy's staging read: its subresources' rows packed into their data; the staging back to the free pool. A "draws"
+// frame's goes to the worker at once (its frame's copies together are more than the memory should hold).
+inline bool Read(ID3D11DeviceContext* native, const Job& job) {
+  Copy* const copy = job.copy;
   bool read = true;
   for (auto& subresource : copy->subresources) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -241,6 +282,15 @@ inline bool Read(ID3D11DeviceContext* native, Copy* copy) {
   }
   copy->staging.Reset();
   state.in_flight_bytes -= copy->staging_bytes;
+  if (job.frame->draws) {
+    {
+      std::unique_lock lock(state.queue_mutex);
+      state.queue_room.wait(lock, [] { return state.stopping || state.queued_bytes <= BACKLOG_BYTES; });
+      state.queued_bytes += copy->staging_bytes;
+      state.queue.push_back(job);
+    }
+    state.queue_wake.notify_one();
+  }
   return read;
 }
 
@@ -319,12 +369,27 @@ inline bool ReadNow(ID3D11DeviceContext* native, ID3D11Resource* resource, D3D11
   return true;
 }
 
-// `resource` copied now (once per capture): its index in the frame's copies, SIZE_MAX: none.
-inline size_t Snapshot(ID3D11DeviceContext* native, ID3D11Resource* resource) {
+// `resource` copied now (once per capture): its index in the frame's copies, SIZE_MAX: none. A game draw's (a "draws"
+// frame) takes the newest copy while nothing but draws wrote the resource since, except its `constants`.
+inline size_t Snapshot(ID3D11DeviceContext* native, ID3D11Resource* resource, bool constants = false) {
   if (resource == nullptr) return SIZE_MAX;
   if (const auto found = state.captured.find(resource); found != state.captured.end()) return found->second;
   auto& frame = *state.frame;
   auto copy = std::make_unique<Copy>();
+  Tracked* tracked = nullptr;
+  if (frame.draws) {
+    tracked = &state.tracked[resource];
+    if (tracked->copy == SIZE_MAX) {
+      tracked->resource = resource;
+      copy->reason = "first";
+    } else if (tracked->changed) {
+      copy->reason = "changed";
+    } else if (state.game_draw && !constants) {
+      return tracked->copy;
+    } else {
+      copy->reason = (tracked->drawn ? "drawn" : "again");
+    }
+  }
   copy->id = reinterpret_cast<uintptr_t>(resource);
   D3D11_RESOURCE_DIMENSION dimension = D3D11_RESOURCE_DIMENSION_UNKNOWN;
   resource->GetType(&dimension);
@@ -433,11 +498,12 @@ inline size_t Snapshot(ID3D11DeviceContext* native, ID3D11Resource* resource) {
     }
   } else if (!copied) {
     // The oldest copies read first while the in-flight pool is full.
-    while (!state.in_flight.empty() && state.in_flight_bytes + copy->staging_bytes > POOL_BYTES) {
-      Copy* oldest = state.in_flight.front();
+    while (!state.in_flight.empty()
+           && (state.in_flight_bytes + copy->staging_bytes > POOL_BYTES || (frame.draws && state.in_flight.size() >= MAX_IN_FLIGHT))) {
+      const Job oldest = state.in_flight.front();
       state.in_flight.pop_front();
       if (!Read(native, oldest)) {
-        Log(std::format("a copy of {:#x} could not be read", oldest->id));
+        Log(std::format("a copy of {:#x} could not be read", oldest.copy->id));
       }
     }
     auto& pool = state.free_staging[copy->staging_key];
@@ -494,7 +560,7 @@ inline size_t Snapshot(ID3D11DeviceContext* native, ID3D11Resource* resource) {
     }
     if (copy->staging) {
       native->CopyResource(copy->staging.Get(), resource);
-      state.in_flight.push_back(copy.get());
+      state.in_flight.push_back({.frame = state.frame, .copy = copy.get()});
       state.in_flight_bytes += copy->staging_bytes;
       copied = true;
     }
@@ -505,6 +571,11 @@ inline size_t Snapshot(ID3D11DeviceContext* native, ID3D11Resource* resource) {
   }
   frame.copies.push_back(std::move(copy));
   state.captured[resource] = frame.copies.size() - 1;
+  if (tracked != nullptr) {
+    tracked->copy = frame.copies.size() - 1;
+    tracked->changed = false;
+    tracked->drawn = false;
+  }
   return frame.copies.size() - 1;
 }
 
@@ -568,7 +639,10 @@ inline std::string HostState(ID3D11DeviceContext* native) {
     first = true;
     for (UINT slot = 0; slot < buffers.size(); ++slot) {
       if (buffers[slot] == nullptr) continue;
-      text += std::format("{}[{},{},{},{}]", (first ? "" : ","), slot, Index(Snapshot(native, buffers[slot])), first_constants[slot], constant_counts[slot]);
+      D3D11_BUFFER_DESC desc = {};
+      buffers[slot]->GetDesc(&desc);
+      text += std::format("{}[{},{},{},{}]", (first ? "" : ","), slot, Index(Snapshot(native, buffers[slot], desc.ByteWidth <= CONSTANTS_BYTES)),
+                          first_constants[slot], constant_counts[slot]);
       buffers[slot]->Release();
       first = false;
     }
@@ -747,39 +821,131 @@ inline std::string HostState(ID3D11DeviceContext* native) {
   return text + R"(,"draw":)" + state.draw + "}";
 }
 
+// The resources bound on `native` to be written now: the OM stage's targets, depth and UAVs, the compute stage's UAVs.
+inline std::vector<ComPtr<ID3D11Resource>> Outputs(ID3D11DeviceContext* native) {
+  std::vector<ComPtr<ID3D11Resource>> outputs;
+  const auto add = [&](ID3D11View* view) {
+    if (view == nullptr) return;
+    view->GetResource(outputs.emplace_back().GetAddressOf());
+    view->Release();
+  };
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+  ID3D11DepthStencilView* depth = nullptr;
+  std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> uavs = {};
+  native->OMGetRenderTargetsAndUnorderedAccessViews(static_cast<UINT>(targets.size()), targets.data(), &depth, 0, static_cast<UINT>(uavs.size()),
+                                                    uavs.data());
+  std::ranges::for_each(targets, add);
+  add(depth);
+  std::ranges::for_each(uavs, add);
+  uavs = {};
+  native->CSGetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data());
+  std::ranges::for_each(uavs, add);
+  return outputs;
+}
+
+// A "draws" frame's resource written by something a replay does not run (state.mutex held).
+inline void MarkChanged(ID3D11Resource* resource) {
+  if (const auto found = state.tracked.find(resource); found != state.tracked.end()) {
+    found->second.changed = true;
+  }
+}
+
+// The last draw event's statistics end: at the next event's start, at the frame's end.
+inline void EndStatistics(ID3D11DeviceContext* native) {
+  if (state.open_query == nullptr) return;
+  native->End(state.open_query.Get());
+  state.open_query.Reset();
+}
+
+inline void AddEvent(const OpenEvent& event, std::string_view after) {
+  auto& frame = *state.frame;
+  frame.events += std::format(R"({}{{"index":{},"name":{},"host":{},"before":{{{}}},"after":{{{}}},"values":{{{}}},"bytes":{{{}}}}})",
+                              (frame.event_count == 0 ? "" : ",\n"), frame.event_count, Quoted(event.name), event.host, event.before, after, event.values,
+                              event.bytes);
+  ++frame.event_count;
+}
+
 // The open event's end: its resources copied again, its JSON added to the frame.
 inline void CloseEvent(ID3D11DeviceContext* native) {
   if (!state.open) return;
   state.open = false;
   state.captured.clear();
+  if (state.frame->draws) {
+    for (const auto& output : state.event.outputs) MarkChanged(output.Get());
+    for (const auto& output : Outputs(native)) MarkChanged(output.Get());
+  }
   std::string after;
   for (const auto& [name, resource] : state.event.resources) {
     after += std::format("{}{}:{}", (after.empty() ? "" : ","), Quoted(name), Index(Snapshot(native, resource.Get())));
   }
   state.captured.clear();
-  auto& frame = *state.frame;
-  frame.events += std::format(R"({}{{"index":{},"name":{},"host":{},"before":{{{}}},"after":{{{}}},"values":{{{}}},"bytes":{{{}}}}})",
-                              (frame.event_count == 0 ? "" : ",\n"), frame.event_count, Quoted(state.event.name), state.event.host, state.event.before,
-                              after, state.event.values, state.event.bytes);
-  ++frame.event_count;
+  AddEvent(state.event, after);
   state.event = {};
 }
 
+// A game draw's or dispatch's own event in a "draws" frame, before the call: the state bound now and its arguments
+// (state.draw; `arguments`: an indirect call's buffer).
+inline void DrawEvent(ID3D11DeviceContext* native, const char* name, ID3D11Resource* arguments = nullptr) {
+  const std::unique_lock lock(state.mutex);
+  if (state.frame == nullptr || !state.frame->draws || !recording.load()) return;
+  if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    if (!state.logged_deferred) {
+      Log("a deferred context's draw skipped");
+    }
+    state.logged_deferred = true;
+    return;
+  }
+  CloseEvent(native);
+  EndStatistics(native);
+  state.captured.clear();
+  state.game_draw = true;
+  OpenEvent event = {.name = name, .host = HostState(native)};
+  if (arguments != nullptr) {
+    event.before = std::format(R"("arguments":{})", Index(Snapshot(native, arguments)));
+  }
+  state.game_draw = false;
+  state.captured.clear();
+  for (const auto& output : Outputs(native)) {
+    if (const auto found = state.tracked.find(output.Get()); found != state.tracked.end()) {
+      found->second.drawn = true;
+    }
+  }
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  constexpr D3D11_QUERY_DESC STATISTICS = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
+  if (SUCCEEDED(device->CreateQuery(&STATISTICS, state.open_query.GetAddressOf()))) {
+    native->Begin(state.open_query.Get());
+    state.frame->queries.emplace_back(state.frame->event_count, state.open_query);
+  }
+  AddEvent(event, "");
+}
+
 // The worker: each frame's blobs (once per hash), manifest.json, uses.tsv, then done.txt and the log line only when
-// every copy was read and every file written (else "frame N FAILED": the folder stays without done.txt).
+// every copy was read and every file written (else "frame N FAILED": the folder stays without done.txt). A "draws"
+// frame's copies come one by one before it.
 inline void Work() {
+  std::shared_ptr<Frame> draws_frame;       // the "draws" frame whose copies come now
+  std::shared_ptr<Frame> last_draws_frame;  // the one before it
   while (true) {
-    std::shared_ptr<Frame> frame;
+    Job job;
     {
       std::unique_lock lock(state.queue_mutex);
       state.queue_wake.wait(lock, [] { return state.stopping || !state.queue.empty(); });
       if (state.queue.empty()) break;
-      frame = state.queue.front();
+      job = state.queue.front();
       state.queue.pop_front();
+    }
+    const auto& frame = job.frame;
+    if (frame->draws && job.copy != nullptr && frame != draws_frame) {
+      last_draws_frame = draws_frame;
+      draws_frame = frame;
     }
     std::error_code error;
     std::filesystem::create_directories(frame->folder / "blobs", error);
-    std::string failed = (error ? std::format("blobs folder: {}", error.message()) : "");
+    std::string& failed = frame->failed;
+    if (error && failed.empty()) {
+      failed = std::format("blobs folder: {}", error.message());
+    }
     const auto write_file = [&](const std::filesystem::path& path, std::string_view bytes) {
       std::ofstream file(path, std::ios::binary | std::ios::trunc);
       file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -788,21 +954,36 @@ inline void Work() {
         failed = std::format("{} not written", path.filename().string());
       }
     };
-    std::unordered_set<std::string> written;
-    for (const auto& copy : frame->copies) {
+    const auto write_blobs = [&](Copy* copy) {
       if (copy->read_failed && failed.empty()) {
         failed = std::format("a copy of {:#x} not read", copy->id);
       }
       for (auto& subresource : copy->subresources) {
         if (subresource.data.empty() && subresource.row_bytes != 0) continue;
         subresource.blob = std::format("{:016x}_{}.bin", Hash(subresource.data), subresource.data.size());
-        if (written.insert(subresource.blob).second) {
-          write_file(frame->folder / "blobs" / subresource.blob,
-                     {reinterpret_cast<const char*>(subresource.data.data()), subresource.data.size()});
+        if (frame->written.insert(subresource.blob).second) {
+          const auto path = frame->folder / "blobs" / subresource.blob;
+          std::error_code not_linked = std::make_error_code(std::errc::no_such_file_or_directory);
+          if (frame->draws && last_draws_frame != nullptr && last_draws_frame->written.contains(subresource.blob)) {
+            std::filesystem::create_hard_link(last_draws_frame->folder / "blobs" / subresource.blob, path, not_linked);
+          }
+          if (not_linked) {
+            write_file(path, {reinterpret_cast<const char*>(subresource.data.data()), subresource.data.size()});
+          }
         }
         std::vector<uint8_t>().swap(subresource.data);
       }
+    };
+    if (job.copy != nullptr) {
+      write_blobs(job.copy);
+      {
+        const std::unique_lock lock(state.queue_mutex);
+        state.queued_bytes -= job.copy->staging_bytes;
+      }
+      state.queue_room.notify_one();
+      continue;
     }
+    for (const auto& copy : frame->copies) write_blobs(copy.get());
     std::string copies;
     for (size_t index = 0; index < frame->copies.size(); ++index) {
       const auto& copy = *frame->copies[index];
@@ -812,12 +993,14 @@ inline void Work() {
                                     (subresources.empty() ? "" : ","), subresource.index, subresource.width, subresource.height, subresource.depth,
                                     subresource.row_bytes, subresource.rows, Quoted(subresource.blob));
       }
-      copies += std::format(R"({}{{"id":"{:#x}","kind":"{}","desc":{},"multisampled":{},"subresources":[{}]}})", (index == 0 ? "" : ",\n"), copy.id, copy.kind,
-                            copy.desc, (copy.multisampled ? "true" : "false"), subresources);
+      copies += std::format(R"({}{{"id":"{:#x}","kind":"{}","desc":{},"multisampled":{},{}"subresources":[{}]}})", (index == 0 ? "" : ",\n"), copy.id, copy.kind,
+                            copy.desc, (copy.multisampled ? "true" : "false"), (copy.reason.empty() ? "" : std::format(R"("reason":"{}",)", copy.reason)),
+                            subresources);
     }
     const std::string manifest = std::format(
-        "{{\"version\":1,\"present\":{},\"label\":{},\"pointer_bits\":{},\"settings\":{{{}}},\"values\":{{{}}},\n\"copies\":[\n{}\n],\n\"events\":[\n{}\n]}}\n",
-        frame->present, Quoted(frame->label), sizeof(void*) * 8, frame->settings, frame->values, copies, frame->events);
+        "{{\"version\":1,\"present\":{},\"label\":{},\"pointer_bits\":{},\"settings\":{{{}}},\"values\":{{{}}},\n{}\"copies\":[\n{}\n],\n\"events\":[\n{}\n]}}\n",
+        frame->present, Quoted(frame->label), sizeof(void*) * 8, frame->settings, frame->values,
+        (frame->draws ? std::format("\"draws\":true,\n\"finals\":{{{}}},\n\"stats\":[{}],\n", frame->finals, frame->stats) : ""), copies, frame->events);
     write_file(frame->folder / "manifest.json.tmp", manifest);
     std::filesystem::rename(frame->folder / "manifest.json.tmp", frame->folder / "manifest.json", error);
     if (error && failed.empty()) {
@@ -830,8 +1013,10 @@ inline void Work() {
       write_file(frame->folder / "done.txt", std::format("{} events, {} copies\n", frame->event_count, frame->copies.size()));
       Log(std::format("frame {} done ({} events, {} copies, {})", frame->present, frame->event_count, frame->copies.size(), frame->folder.string()));
     }
-    const std::unique_lock lock(state.queue_mutex);
-    state.queued_bytes -= frame->bytes;
+    if (!frame->draws) {
+      const std::unique_lock lock(state.queue_mutex);
+      state.queued_bytes -= frame->bytes;
+    }
   }
   state.worker_idle_exit.store(true);
 }
@@ -861,14 +1046,22 @@ inline bool VideoMemoryRoom(ID3D11DeviceContext* native, std::string* why) {
   return true;
 }
 
-// Arming: `text` "<n>[ <label>]".
+// Arming: `text` "<n>[ <label>][ draws]".
 inline void Arm(std::string_view text) {
   uint32_t frames = 0;
   size_t at = 0;
   while (at < text.size() && text[at] >= '0' && text[at] <= '9') frames = (frames * 10) + static_cast<uint32_t>(text[at++] - '0');
   std::string label(text.substr(std::min(at, text.size())));
-  label.erase(0, label.find_first_not_of(" \t"));
   while (!label.empty() && (label.back() == '\r' || label.back() == '\n' || label.back() == ' ')) label.pop_back();
+  const bool draws = label.ends_with(DRAWS_WORD);
+  if (draws) {
+    if constexpr (sizeof(void*) == 4) {
+      Log("\"draws\" needs a 64-bit game: not armed");
+      return;
+    }
+    label.resize(label.size() - DRAWS_WORD.size());
+  }
+  label.erase(0, label.find_first_not_of(" \t"));
   const bool plain = std::ranges::all_of(label, [](char character) {
     return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9')
            || character == '_' || character == '-';
@@ -877,7 +1070,9 @@ inline void Arm(std::string_view text) {
     state.label = label;
   }
   state.armed += frames;
-  Log(std::format("armed {} frames (label {}){}", frames, state.label, (plain ? "" : "; the label is not plain, the last one kept")));
+  state.armed_draws = draws;
+  Log(std::format("armed {} frames (label {}){}{}", frames, state.label, (draws ? " with every draw" : ""),
+                  (plain ? "" : "; the label is not plain, the last one kept")));
 }
 
 // Each present (before the add-on's other present work): the recorded frame closed (read at the next present, then
@@ -887,28 +1082,53 @@ inline void Present(ID3D11DeviceContext* native) {
   ++state.presents;
   // Copies of a frame (read now) leave the in-flight list; a later frame's stay in it.
   const auto drop_in_flight = [](const Frame& frame) {
-    std::erase_if(state.in_flight, [&](const Copy* copy) {
-      return std::ranges::any_of(frame.copies, [&](const auto& owned) { return owned.get() == copy; });
-    });
+    std::erase_if(state.in_flight, [&](const Job& job) { return job.frame.get() == &frame; });
   };
   if (state.finishing) {
     for (const auto& copy : state.finishing->copies) {
       if (copy->staging) {
-        Read(native, copy.get());
+        Read(native, {.frame = state.finishing, .copy = copy.get()});
       }
     }
     drop_in_flight(*state.finishing);
+    for (const auto& [event, query] : state.finishing->queries) {
+      std::array<UINT64, sizeof(D3D11_QUERY_DATA_PIPELINE_STATISTICS) / sizeof(UINT64)> counts = {};
+      HRESULT got = S_FALSE;
+      while (got == S_FALSE) got = native->GetData(query.Get(), counts.data(), sizeof(counts), 0);
+      std::string row = std::format("{}", event);
+      for (const UINT64 count : counts) row += (got == S_OK ? std::format(",{}", count) : std::string(",null"));
+      state.finishing->stats += std::format("{}[{}]", (state.finishing->stats.empty() ? "" : ","), row);
+    }
+    state.finishing->queries.clear();
     Log(std::format("frame {} copied ({} MB)", state.finishing->present, state.finishing->bytes >> 20));
     {
       const std::unique_lock queue_lock(state.queue_mutex);
-      state.queued_bytes += state.finishing->bytes;
-      state.queue.push_back(state.finishing);
+      if (!state.finishing->draws) {
+        state.queued_bytes += state.finishing->bytes;
+      }
+      state.queue.push_back({.frame = state.finishing});
     }
     state.queue_wake.notify_one();
     state.finishing.reset();
   }
   if (state.frame) {
     CloseEvent(native);
+    if (state.frame->draws) {
+      tracking.store(false);
+      EndStatistics(native);
+      std::vector<ID3D11Resource*> drawn;
+      for (const auto& [resource, tracked] : state.tracked) {
+        if (tracked.drawn && !tracked.changed) {
+          drawn.push_back(resource);
+        }
+      }
+      for (ID3D11Resource* resource : drawn) {
+        state.frame->finals += std::format(R"({}"{:#x}":{})", (state.frame->finals.empty() ? "" : ","), reinterpret_cast<uintptr_t>(resource),
+                                           Index(Snapshot(native, resource)));
+      }
+      state.captured.clear();
+      state.tracked.clear();
+    }
     if (recording.load() && state.frame->event_count != 0) {
       if (renodx::utils::settings::settings != nullptr) {
         for (const auto* setting : *renodx::utils::settings::settings) {
@@ -977,7 +1197,7 @@ inline void Present(ID3D11DeviceContext* native) {
   }
   {
     const std::unique_lock queue_lock(state.queue_mutex);
-    if (state.queued_bytes > BACKLOG_BYTES) return;
+    if (state.queued_bytes > BACKLOG_BYTES && !state.armed_draws) return;  // "draws": in a row, each copy waits instead
   }
   if (std::string why; !VideoMemoryRoom(native, &why)) {
     Log(std::format("frame {} skipped: {}", state.presents, why));
@@ -987,8 +1207,10 @@ inline void Present(ID3D11DeviceContext* native) {
   state.frame->present = state.presents;
   state.frame->label = state.label;
   state.frame->folder = state.root / state.label / std::format("frame_{}", state.presents);
+  state.frame->draws = state.armed_draws;
   state.draw = "null";
   recording.store(true);
+  tracking.store(state.frame->draws);
 }
 
 inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain*, const reshade::api::rect*, const reshade::api::rect*, uint32_t,
@@ -1000,10 +1222,17 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   Present(native);
 }
 
-inline void KeepDraw(reshade::api::command_list* cmd_list, std::string text) {
+inline void KeepDraw(reshade::api::command_list* cmd_list, std::string text, ID3D11Resource* arguments = nullptr) {
   if (!recording.load(std::memory_order_relaxed) || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
-  const std::unique_lock lock(state.mutex);
-  state.draw = std::move(text);
+  const bool dispatch = text.starts_with(R"({"kind":"dispatch")");
+  {
+    const std::unique_lock lock(state.mutex);
+    state.draw = std::move(text);
+  }
+  if (!tracking.load(std::memory_order_relaxed)) return;
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  DrawEvent(native, (dispatch ? "dispatch" : "draw"), arguments);
 }
 
 inline bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {
@@ -1029,6 +1258,139 @@ inline bool OnDispatch(reshade::api::command_list* cmd_list, uint32_t x, uint32_
     KeepDraw(cmd_list, std::format(R"({{"kind":"dispatch","x":{},"y":{},"z":{}}})", x, y, z));
   }
   return false;
+}
+
+// "draws": the calls that write a resource without a draw (tracking tested first, so nothing outside such a frame).
+inline bool OnIndirect(reshade::api::command_list* cmd_list, reshade::api::indirect_command type, reshade::api::resource buffer, uint64_t offset,
+                       uint32_t draw_count, uint32_t stride) {
+  if (tracking.load(std::memory_order_relaxed)) {
+    KeepDraw(cmd_list,
+             std::format(R"({{"kind":"{}","type":{},"offset":{},"count":{},"stride":{}}})",
+                         (type == reshade::api::indirect_command::dispatch ? "dispatch_indirect" : "indirect"), static_cast<int>(type), offset, draw_count, stride),
+             reinterpret_cast<ID3D11Resource*>(buffer.handle));
+  }
+  return false;
+}
+
+inline void NoteWritten(reshade::api::resource resource) {
+  if (!tracking.load(std::memory_order_relaxed)) return;
+  const std::unique_lock lock(state.mutex);
+  MarkChanged(reinterpret_cast<ID3D11Resource*>(resource.handle));
+}
+
+inline void OnMapBuffer(reshade::api::device*, reshade::api::resource resource, uint64_t, uint64_t, reshade::api::map_access access, void**) {
+  if (access != reshade::api::map_access::read_only) {
+    NoteWritten(resource);
+  }
+}
+
+inline void OnMapTexture(reshade::api::device*, reshade::api::resource resource, uint32_t, const reshade::api::subresource_box*, reshade::api::map_access access,
+                         reshade::api::subresource_data*) {
+  if (access != reshade::api::map_access::read_only) {
+    NoteWritten(resource);
+  }
+}
+
+inline bool OnUpdateBuffer(reshade::api::device*, const void*, reshade::api::resource dest, uint64_t, uint64_t) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline bool OnUpdateTexture(reshade::api::device*, const reshade::api::subresource_data&, reshade::api::resource dest, uint32_t,
+                            const reshade::api::subresource_box*) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline bool OnUpdateBufferCommand(reshade::api::command_list*, const void*, reshade::api::resource dest, uint64_t, uint64_t) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline bool OnUpdateTextureCommand(reshade::api::command_list*, const reshade::api::subresource_data&, reshade::api::resource dest, uint32_t,
+                                   const reshade::api::subresource_box*) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline bool OnCopyResource(reshade::api::command_list*, reshade::api::resource, reshade::api::resource dest) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline bool OnCopyBuffer(reshade::api::command_list*, reshade::api::resource, uint64_t, reshade::api::resource dest, uint64_t, uint64_t) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline bool OnCopyTexture(reshade::api::command_list*, reshade::api::resource, uint32_t, const reshade::api::subresource_box*, reshade::api::resource dest,
+                          uint32_t, const reshade::api::subresource_box*, reshade::api::filter_mode) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline bool OnResolve(reshade::api::command_list*, reshade::api::resource, uint32_t, const reshade::api::subresource_box*, reshade::api::resource dest, uint32_t,
+                      uint32_t, uint32_t, uint32_t, reshade::api::format) {
+  NoteWritten(dest);
+  return false;
+}
+
+inline void NoteWrittenView(reshade::api::command_list* cmd_list, reshade::api::resource_view view) {
+  if (!tracking.load(std::memory_order_relaxed)) return;
+  NoteWritten(cmd_list->get_device()->get_resource_from_view(view));
+}
+
+inline bool OnClearDepth(reshade::api::command_list* cmd_list, reshade::api::resource_view view, const float*, const uint8_t*, uint32_t,
+                         const reshade::api::rect*) {
+  NoteWrittenView(cmd_list, view);
+  return false;
+}
+
+template <typename T>
+bool OnClearView(reshade::api::command_list* cmd_list, reshade::api::resource_view view, const T*, uint32_t, const reshade::api::rect*) {
+  NoteWrittenView(cmd_list, view);
+  return false;
+}
+
+inline bool OnGenerateMipmaps(reshade::api::command_list* cmd_list, reshade::api::resource_view view) {
+  NoteWrittenView(cmd_list, view);
+  return false;
+}
+
+// A command list made on another context: what it writes is not known, so everything is copied again.
+inline void OnExecuteCommandList(reshade::api::command_list*, reshade::api::command_list*) {
+  if (!tracking.load(std::memory_order_relaxed)) return;
+  const std::unique_lock lock(state.mutex);
+  for (auto& [resource, tracked] : state.tracked) tracked.changed = true;
+  Log("a command list ran in a \"draws\" frame: its draws are not in the dump");
+}
+
+// The events a "draws" frame needs, registered or not.
+inline void UseDrawsEvents(bool use) {
+  const auto set = [use]<reshade::addon_event EVENT>(auto callback) {
+    if (use) {
+      reshade::register_event<EVENT>(callback);
+    } else {
+      reshade::unregister_event<EVENT>(callback);
+    }
+  };
+  set.operator()<reshade::addon_event::draw_or_dispatch_indirect>(OnIndirect);
+  set.operator()<reshade::addon_event::map_buffer_region>(OnMapBuffer);
+  set.operator()<reshade::addon_event::map_texture_region>(OnMapTexture);
+  set.operator()<reshade::addon_event::update_buffer_region>(OnUpdateBuffer);
+  set.operator()<reshade::addon_event::update_texture_region>(OnUpdateTexture);
+  set.operator()<reshade::addon_event::update_buffer_region_command>(OnUpdateBufferCommand);
+  set.operator()<reshade::addon_event::update_texture_region_command>(OnUpdateTextureCommand);
+  set.operator()<reshade::addon_event::copy_resource>(OnCopyResource);
+  set.operator()<reshade::addon_event::copy_buffer_region>(OnCopyBuffer);
+  set.operator()<reshade::addon_event::copy_texture_region>(OnCopyTexture);
+  set.operator()<reshade::addon_event::resolve_texture_region>(OnResolve);
+  set.operator()<reshade::addon_event::clear_depth_stencil_view>(OnClearDepth);
+  set.operator()<reshade::addon_event::clear_render_target_view>(OnClearView<float>);
+  set.operator()<reshade::addon_event::clear_unordered_access_view_uint>(OnClearView<uint32_t>);
+  set.operator()<reshade::addon_event::clear_unordered_access_view_float>(OnClearView<float>);
+  set.operator()<reshade::addon_event::generate_mipmaps>(OnGenerateMipmaps);
+  set.operator()<reshade::addon_event::execute_secondary_command_list>(OnExecuteCommandList);
 }
 
 // The code each pipeline was made with (a replacement's or a patch's: what runs), the input layouts' elements.
@@ -1126,10 +1488,14 @@ inline void Begin(ID3D11DeviceContext* native, const char* name) {
     return;
   }
   CloseEvent(native);
+  EndStatistics(native);
   state.captured.clear();
   state.open = true;
   state.event = {.name = name};
   state.event.host = HostState(native);
+  if (state.frame->draws) {
+    state.event.outputs = Outputs(native);
+  }
 }
 
 inline void End(ID3D11DeviceContext* native) {
@@ -1262,6 +1628,9 @@ inline void OwnPassDone(ID3D11DeviceContext* native, const char* name, bool comp
   const std::unique_lock lock(state.mutex);
   if (state.frame == nullptr) return;
   auto& frame = *state.frame;
+  if (frame.draws) {
+    for (const auto& output : Outputs(native)) MarkChanged(output.Get());
+  }
   const uint32_t span = frame.spans++;
   const auto row = [&](std::string_view kind, std::string_view slot, ID3D11View* view) {
     ComPtr<ID3D11Resource> resource;
@@ -1346,6 +1715,9 @@ inline void Install() {
   reshade::register_event<reshade::addon_event::dispatch>(internal::OnDispatch);
   reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
+  if constexpr (sizeof(void*) == 8) {
+    internal::UseDrawsEvents(true);
+  }
   internal::Log(std::format("on: {} ({}-bit), marker {}", internal::state.root.string(), sizeof(void*) * 8,
                             (internal::state.exe_folder / internal::MARKER).string()));
 }
@@ -1359,6 +1731,9 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::dispatch>(internal::OnDispatch);
   reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   reshade::unregister_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
+  if constexpr (sizeof(void*) == 8) {
+    internal::UseDrawsEvents(false);
+  }
   if (!internal::Stop(2000)) {
     internal::Log("the worker had not finished after 2 s: queued frames have no done.txt");
   }
