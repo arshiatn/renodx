@@ -4,22 +4,24 @@
 
 - New: **Dead Unit Detail Distance** (after Unit Detail Distance): how far dead soldiers keep their full model; 1 is the
   game's. Only units with a flat far model change. `test/tw_warhammer3_dead_units` runs it on the shipped game code.
-- Fixed: **PsychoV35's shadows** follow the game's at every map's tone mapping burn (Warhammer II's table, both games have the
-  same curve): at burn 0.02 - 0.2 greys of 1 - 15 nits were up to 1.5 x the game's, now within 5 % (`test/tw_psychov35` part 8).
+- Fixed: **PsychoV35's shadows** are the game's own at every map's tone mapping burn: below mid grey its curve is used as it is
+  (greys of 1 - 15 nits were up to 1.5 x the game's at burn 0.02 - 0.2, down to 0.6 x at 0.83). Bright parts are as bright as
+  before or brighter (`test/tw_psychov35` part 8b).
 - Fixed: **below 100 % render scale with Gamma Correction off** the upscalers' passes decode and encode the picture at
   gamma 2.0, as it is (they used 2.2).
-- Fixed: a camera cut (minimap click, cutscene) resets the upscaler's history: no smear of the old picture.
+- Fixed: a camera cut (minimap click, cutscene) resets the upscaler's history: no smear of the old picture. The add-on's own
+  ambient occlusion, bounced light and particle smoothing start again there too, also under the game's TAA.
 - Fixed: the textures' LOD bias at 100 % (DLAA) is NVIDIA's.
 - Changed: **Ray Reconstruction gets the depth of field's guide** by default (less smear where it blurs).
 - Changed: ray-traced reflections use the game's highlight shape by default; the Faster Reflections row is gone.
 - Fixed: the depth of field's tilt shift and focus cross are the game's at 4K (they were half); the Depth of Field slider
   leaves the blur behind panels alone.
-- Fixed: GI and Shadow Blur at Scale is on by default (with `graphics_page.hpp`'s part of the fix round).
+- Fixed: GI and Shadow Blur at Scale is on by default.
 - Fixed: Gamut Compression between 0 and 1 scales (it was a switch); videos in SDR; Ambient Occlusion = Game's costs what the
   game's does; the fog after a failed shader creation; the render scale after a crash.
 - Removed: the other DLSS mod's own depth of field shaders.
-- Far Tree Shadows (off by default) flicker and swing with the view because the rays meet the game's flat trees turned to the
-  camera; the fix is in the shared `rt_core.hpp` (cards turned to the sun, as Attila's).
+- Fixed: Far Tree Shadows (off by default) no longer flicker and swing with the view: the rays meet the flat trees turned to the
+  sun, not to the camera.
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 

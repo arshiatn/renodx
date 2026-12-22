@@ -6,7 +6,7 @@
 # before PsychoV35, only Output SDR in Attila's V30 and WH3's V30 / V31 differ (2026-11-16: 30604 pixels, all there).
 # Part 9's control is -Before's PsychoV35 (before its edge-input fix, 2026-11-17): keep -Before older than that fix.
 # -AllShaders also compiles every shader of both add-ons on both sides and lists the ones whose bytes changed; -ReportOnly
-# runs part 4 alone. R.U.S.E.'s post (parts 3, 4, 6) is compiled from this tree alone, as ps_5_0 /Gec; its 25 D3D9
+# runs parts 4, 8, 8b and 1c alone. R.U.S.E.'s post (parts 3, 4, 6) is compiled from this tree alone, as ps_5_0 /Gec; its 25 D3D9
 # replacements are compiled as ps_3_0 with their instruction slots listed. WH1's and WH2's t00 (parts 3, 4, 8, into part
 # 7's t01) too.
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
@@ -42,7 +42,7 @@ if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
 # The build's flags (CMakeLists.txt): fxc with the target's major / minor, NDEBUG, /Gec, /O3; /Qstrip_reflect only for the
 # byte list (tests.cpp binds by the reflection's names; the code is the same).
-function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip) {
+function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip, [string]$Include = '') {
   $target = [IO.Path]::GetFileNameWithoutExtension($Source) -replace '^.*\.', ''
   $match = [regex]::Match($target, '^(\w+)_(\d)_(\d|x)$')
   $minor = if ($match.Groups[3].Value -eq 'x') { '0' } else { $match.Groups[3].Value }
@@ -58,6 +58,7 @@ function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip) {
                    '/DNDEBUG', '/Gec', '/nologo', '/O3', '/E', 'main', '/Fo', $Output)
   }
   if ($Strip) { $arguments += '/Qstrip_reflect' }
+  if ($Include) { $arguments += @('/I', $Include) }
   # The compilers' warnings go to stderr, which Windows PowerShell would turn into errors here.
   $ErrorActionPreference = 'Continue'
   & $compiler @arguments 2>$null | Out-Null
@@ -112,6 +113,20 @@ $gammaShaders = [ordered]@{
 foreach ($name in $gammaShaders.Keys) {
   Compile-Shader (Join-Path $gammaTree "src\games\$($gammaShaders[$name])") (Join-Path $beforeShaders "$name.cso") $false
   Compile-Shader (Join-Path $repairRoot "src\games\$($gammaShaders[$name])") (Join-Path $afterShaders "$name.cso") $false
+}
+# Warhammer III's t00 twice more from this tree, one line changed each (tests.cpp 8b's planted fault, 1c's picture without the fit).
+# The copy stands in the test's folder: its includes are found from the shader's own (/I).
+$wh3Shaders = Join-Path $repairRoot 'src\games\twwarhammer3\shaders'
+$wh3Text = [IO.File]::ReadAllText((Join-Path $wh3Shaders 't00_0xE2EE82F8.ps_5_0.hlsl'))
+$variants = @(
+  @{ Name = 'w_t00_dimmed'; Old = 'max(handoff_y, stock_y)'; New = 'stock_y' }
+  @{ Name = 'w_t00_without_fit'; Old = 'FitToTargetGamut(result, target_gamut), SI.v31_gamut_compression)'; New = 'FitToTargetGamut(result, target_gamut), 0.f)' }
+)
+foreach ($variant in $variants) {
+  if ($wh3Text.Split([string[]]@($variant.Old), [StringSplitOptions]::None).Count -ne 2) { throw "$($variant.Name): its line is not in t00 once" }
+  $variantSource = Join-Path $testBuild "$($variant.Name).ps_5_0.hlsl"
+  [IO.File]::WriteAllText($variantSource, $wh3Text.Replace($variant.Old, $variant.New))
+  Compile-Shader $variantSource (Join-Path $afterShaders "$($variant.Name).cso") $false $wh3Shaders
 }
 # Warhammer's and Warhammer II's t00, this tree alone: with part 7's t01 (g_wh1, g_wh2) their real chain in parts 3, 4, 8.
 $warhammerToneMappers = [ordered]@{ 'w1_t00' = 'twwarhammer\shaders\t00_0xD275C403.ps_4_0.hlsl'; 'w2_t00' = 'twwarhammer2\shaders\t00_0x2333E142.ps_5_0.hlsl' }

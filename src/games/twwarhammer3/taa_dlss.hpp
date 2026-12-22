@@ -233,7 +233,8 @@ struct State {
 };
 static State state;
 
-// An upscaler on, or a frame trace to come: the camera's uploads are read. The buffer events' first test, before any lookup or lock.
+// An upscaler or one of our own histories on (Settings::camera_cut), or a frame trace to come: the camera's uploads are read. The
+// buffer events' first test, before any lookup or lock.
 static std::atomic_bool uploads_wanted = false;
 
 // The main view is bound now: its render size, before the 3D's tone mapper (texture_lod_bias: shadow maps and other views keep the game's levels).
@@ -1285,7 +1286,8 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     view_3d = state.camera_seen || state.taa_frame == state.frame;
     ++state.frame;
     state.camera_seen = false;
-    uploads_wanted.store(twattila::anti_aliasing::Upscales(state.settings.method) || twattila::frame_trace::Wanted(), std::memory_order_relaxed);
+    uploads_wanted.store(twattila::anti_aliasing::Upscales(state.settings.method) || state.settings.camera_cut || twattila::frame_trace::Wanted(),
+                         std::memory_order_relaxed);
     twattila::camera_cut::frame_cut.store(false, std::memory_order_relaxed);
     twattila::camera_cut::move_limit.store(twattila::camera_cut::MOVE_LIMIT / twattila::dlaa_bridge::bridge.metres_per_unit, std::memory_order_relaxed);
     // The addon's passes follow the game's size (without an upscaler: 0, 1, never set).
@@ -1381,18 +1383,22 @@ inline std::string Status() {
   return "Not running: keep in-game Anti-aliasing on TAA or TAA High (menus have none).";
 }
 
-// The main view's camera constants as uploaded this frame when `buffer` holds them (ray tracing's camera); false: not.
+// The main view's camera constants as uploaded this frame when `buffer` holds them (ray tracing's camera); false: not, or no
+// upscaler (the camera is then read for its cuts alone).
 inline bool MainCamera(ID3D11Buffer* buffer, std::array<float, internal::CAMERA_BYTES / 4>* camera) {
   const std::unique_lock lock(internal::state.mutex);
-  if (!internal::state.camera_seen || reinterpret_cast<uint64_t>(buffer) != internal::state.camera_buffer) return false;
+  if (!internal::state.camera_seen || !twattila::anti_aliasing::Upscales(internal::state.settings.method)
+      || reinterpret_cast<uint64_t>(buffer) != internal::state.camera_buffer) {
+    return false;
+  }
   *camera = internal::state.camera;
   return true;
 }
 
-// The main view's size this frame (its viewport); none yet: zero.
+// The main view's size this frame (its viewport); none yet, or no upscaler: zero.
 inline std::array<UINT, 2> RenderSize() {
   const std::unique_lock lock(internal::state.mutex);
-  if (!internal::state.camera_seen) return {};
+  if (!internal::state.camera_seen || !twattila::anti_aliasing::Upscales(internal::state.settings.method)) return {};
   return {static_cast<UINT>(internal::state.camera[internal::VIEWPORT]), static_cast<UINT>(internal::state.camera[internal::VIEWPORT + 1])};
 }
 

@@ -31,6 +31,7 @@ namespace internal {
 
 constexpr const char* CONFIG_SECTION = "renodx";
 constexpr const char* CONFIG_KEY = "UpscalingGameScale";
+constexpr const char* WRITTEN_KEY = "UpscalingWrittenScale";  // our last write, to know it again after a crash
 
 static uint8_t** renderer_global = nullptr;
 static size_t getter_offset = 0;
@@ -192,6 +193,7 @@ inline bool Drive(float wanted) {
     *value = kept;
     has_kept = false;
     reshade::set_config_value(nullptr, CONFIG_SECTION, CONFIG_KEY, static_cast<const char*>(nullptr));
+    reshade::set_config_value(nullptr, CONFIG_SECTION, WRITTEN_KEY, static_cast<const char*>(nullptr));
     renodx::utils::log::i(std::format("[Warhammer III] Resolution Scale: back to the game's {}.", kept));
     return changed;
   }
@@ -199,7 +201,10 @@ inline bool Drive(float wanted) {
     has_kept = true;
     kept = *value;
     // The last session ended with our scale in the game's file (a crash, a preference it could not put back): the game's own is the key's.
-    if (float saved = 0.f; std::abs(*value - wanted) < 0.001f && reshade::get_config_value(nullptr, CONFIG_SECTION, CONFIG_KEY, saved) && saved > 0.f && saved <= 1.f) {
+    // The mode may have changed since: compared with the last write, not with `wanted` (only an older version's file has no such key).
+    float written = wanted;
+    reshade::get_config_value(nullptr, CONFIG_SECTION, WRITTEN_KEY, written);
+    if (float saved = 0.f; std::abs(*value - written) < 0.001f && reshade::get_config_value(nullptr, CONFIG_SECTION, CONFIG_KEY, saved) && saved > 0.f && saved <= 1.f) {
       kept = saved;
     }
     reshade::set_config_value(nullptr, CONFIG_SECTION, CONFIG_KEY, kept);
@@ -207,6 +212,7 @@ inline bool Drive(float wanted) {
   }
   if (*value == wanted) return false;
   *value = wanted;
+  reshade::set_config_value(nullptr, CONFIG_SECTION, WRITTEN_KEY, wanted);
   return true;
 }
 

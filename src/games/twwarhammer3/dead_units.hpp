@@ -27,7 +27,8 @@
 // (+0x30473ee: they follow the unit's alpha, the dead fade by themselves, as in Pharaoh and Warhammer II). Its imposter
 // distance is in xmm0 (the display's for its size, +0x460, plus (random - 0.5) x the fade width, +0x474; a mounted
 // soldier's from its mount), then comiss xmm0, xmm9 (the camera's distance); jae: the full model. Below it the soldier
-// takes its imposter model, where its unit has one (the game's variant packs hold them, the game's newer units too). That
+// takes its imposter model, where its unit has one (the game's variant packs hold them, the game's newer units too). A third
+// way in (file +0x306576f) brings a constant 1000000 instead: the full model at any slider. That
 // comiss and jae go through Detours to a stub that first multiplies a dead soldier's distance by the slider, then runs
 // them. The game's threads are stopped while the 6 bytes change, and one inside them is moved out (renodx::utils::detour).
 // Another build or another mod's bytes: nothing found, nothing written.
@@ -94,7 +95,8 @@ inline void Update(float dead_scale, bool* installed, renodx::utils::settings::S
     status->label += "; " + result;
     renodx::utils::log::i("[Total War] Graphics: ", result);
   }
-  if (internal::scale != nullptr) {
+  // Beside running code: written only when it changed.
+  if (internal::scale != nullptr && internal::scale->load(std::memory_order_relaxed) != dead_scale) {
     internal::scale->store(dead_scale, std::memory_order_relaxed);
   }
 }

@@ -205,18 +205,6 @@ float3 ApplyPsychoV31(float3 color)
   return result;
 }
 
-// PsychoV35's game response at a map's burn (Contrast, Shadows, Saturation, Highlight Contrast x the rows): the game's
-// Reinhard bends shadows and colour differently at each burn, the straight handoff below doesn't. Warhammer II's table
-// (twwarhammer2/shared.h WH2_V35_*, fitted against that game's SDR): both games have the same Reinhard and the same handoff,
-// 0.5 is Musa's own; linear between its burns, clamped at both ends. test/tw_psychov35 part 8 measures it here.
-static const uint V35_KNOTS = 11;
-static const float V35_BURNS[V35_KNOTS] = {0.f, 0.02f, 0.05f, 0.1f, 0.15f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.83f};
-static const float4 V35_RESPONSES[V35_KNOTS] = {
-    float4(1.09f, 0.52f, 0.84f, 0.87f), float4(1.10f, 0.58f, 0.87f, 0.87f), float4(1.10f, 0.62f, 0.87f, 0.87f),
-    float4(1.10f, 0.69f, 0.87f, 0.87f), float4(1.10f, 0.79f, 0.87f, 0.87f), float4(1.10f, 0.95f, 0.90f, 0.90f),
-    float4(1.01f, 0.57f, 0.91f, 0.93f), float4(1.00f, 0.69f, 0.97f, 0.97f), float4(1.00f, 1.00f, 1.00f, 1.00f),
-    float4(0.99f, 1.27f, 1.01f, 0.97f), float4(0.90f, 1.34f, 0.99f, 1.07f)};
-
 // The Psycho modes: PsychoV30 (Rendering Mode 2), PsychoV31 (3) or PsychoV35 (4).
 float3 ApplyWH3Psycho(float3 color)
 {
@@ -224,12 +212,6 @@ float3 ApplyWH3Psycho(float3 color)
   if (HDR >= 3.5f) {
     // PsychoV35 (twattila/psycho35.hlsli; the handoff carries the game's exposure, the Hue Clip Emulation before the
     // grade replaces V31's highlight shifts).
-    const float burn = clamp(g_tone_mapping_burn, V35_BURNS[0], V35_BURNS[V35_KNOTS - 1]);
-    wh3_v35_response = V35_RESPONSES[0];
-    [unroll]
-    for (uint i = 1; i < V35_KNOTS; ++i) {
-      wh3_v35_response = lerp(wh3_v35_response, V35_RESPONSES[i], saturate((burn - V35_BURNS[i - 1]) / (V35_BURNS[i] - V35_BURNS[i - 1])));
-    }
     return ApplyPsychoV35(color, WH3_TONE_MAP_PEAK, SI.swap_chain_encoding == 2.f);
   }
   [branch]
@@ -396,12 +378,17 @@ void main(
     float x_mid = 0.36f / (0.82f + sqrt(0.6724f + 0.72f * inv_w));
     float slope = 1.f + (x_mid * inv_w) / (1.f + x_mid * inv_w) - x_mid / (1.f + x_mid);
     float handoff_y = 0.18f * pow(max(exposure * y / x_mid, 0.f), slope);
+    // PsychoV35: the game's own curve below mid grey (its shadows at every burn), above it the larger of the two: never
+    // darker than SDR, the highlights as open as the power (test/tw_psychov35 part 8). Y <= 0 stays black.
+    const float stock_x = max(exposure * y, 0.f);
+    const float stock_y = stock_x * (1.f + stock_x * inv_w) / (1.f + stock_x);
+    if (HDR >= 3.5f) {
+      handoff_y = (stock_x < x_mid) ? stock_y : max(handoff_y, stock_y);
+    }
     hdr_color = (y == 0.f) ? 0.f : color * (handoff_y / y);
     // PsychoV35: Hue Clip toward the hue the stock Reinhard's per-channel clip, saturate(g_brightness * x), gives.
     [branch]
     if (HDR >= 3.5f && SI.hue_clip > 0.f && handoff_y > 0.f) {
-      float stock_x = exposure * y;
-      float stock_y = stock_x * (1 + stock_x / white_sq) / (stock_x + 1);
       hdr_color = renodx::tonemap::psychov::HueClip(hdr_color, g_brightness * stock_y / handoff_y, SI.hue_clip);
     }
   }
