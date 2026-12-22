@@ -118,7 +118,7 @@ struct PixelCoverage {
 inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_INDEXABLE_TEMP = 3, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8;
   constexpr uint32_t VALUE_POSITION = 1;
-  constexpr uint32_t TEXTURE_2D = 3;
+  constexpr uint32_t TEXTURE_2D = 3, TEXTURE_2D_ARRAY = 8;
   constexpr uint32_t INTERPOLATION_CONSTANT = 1;
   constexpr uint32_t MAX_TEMPS = 4096;
   constexpr size_t MAX_READS = 256;
@@ -133,20 +133,24 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       {dxbc::OP_ROUND_NI, MaskTransform::Operation::ROUND_DOWN},
       {dxbc::OP_SINCOS, MaskTransform::Operation::SINE},
   };
+  constexpr uint32_t CUT_TO_STEPS[] = {dxbc::OP_FRC, dxbc::OP_FTOI, dxbc::OP_FTOU, dxbc::OP_ROUND_NE, dxbc::OP_ROUND_NI};
 
   const dxbc::Program program = dxbc::Read(code);
   const auto& tokens = program.tokens;
   if (tokens.empty()) return {.coverage = Coverage::LEFT_OUT};
   // Most shaders have no discard: nothing to follow.
   bool discards = false;
-  std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> flat;  // the slots of 2D textures: no other is a mask
+  std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> flat;     // the slots of 2D textures: no other is a mask
+  std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> layered;  // and of their arrays: masks the atlas can't take, left out
   uint64_t place_registers = 0;  // the inputs that say where the pixel is, not where on the surface: its position, what a triangle has once
   for (size_t at = 2; at < tokens.size() && !discards;) {
     const size_t length = dxbc::Length(tokens, at);
     if (length == 0) return {.coverage = Coverage::LEFT_OUT};
     discards = (tokens[at] & 0x7FF) == dxbc::OP_DISCARD;
-    if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_RESOURCE && ((tokens[at] >> 11) & 0x1F) == TEXTURE_2D && length > 2 && tokens[at + 2] < flat.size()) {
-      flat.set(tokens[at + 2]);
+    if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_RESOURCE && length > 2 && tokens[at + 2] < flat.size()) {
+      const uint32_t dimension = (tokens[at] >> 11) & 0x1F;
+      flat[tokens[at + 2]] = dimension == TEXTURE_2D;
+      layered[tokens[at + 2]] = dimension == TEXTURE_2D_ARRAY;
     }
     if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_INPUT_PS && ((tokens[at] >> 11) & 0xF) == INTERPOLATION_CONSTANT && length > 2) {
       place_registers |= 1ull << (tokens[at + 2] & 63);
@@ -254,7 +258,12 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   std::bitset<MAX_READS> cut_by_effects;
   std::vector<Affine> limits;  // each discard's level
 
-  const auto join = [](const Value& left, const Value& right) {
+  // Whether two levels are the same line of the same texture's channel (read in both parts of an `if`).
+  const auto same_line = [&](const Affine& left, const Affine& right) {
+    return left.Moving() && right.Moving() && left.inputs[1] < 0 && right.inputs[1] < 0 && left.factors[0] == right.factors[0] && left.offset == right.offset
+           && reads[left.inputs[0]].slot == reads[right.inputs[0]].slot && reads[left.inputs[0]].channel == reads[right.inputs[0]].channel;
+  };
+  const auto join = [&](const Value& left, const Value& right) {
     if (!left.written) return right;
     if (!right.written) return left;
     Value joined = left;
@@ -269,7 +278,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     if (left.affine != right.affine) {
       joined.affine = {};
     }
-    if (left.level != right.level) {
+    if (left.level != right.level && !same_line(left.level, right.level)) {
       joined.level = {};
     }
     return joined;
@@ -331,7 +340,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     }
     // A UV shifted by what is no number and no constant (parallax: along the view, as far as a height map says; step by step along a
     // view that is an input as it comes): the UV before the shift, NVIDIA's form for the mask of such a surface. Not by a cell of a
-    // sheet its particle picks.
+    // sheet its particle picks. [OURS: by a place the object has once, read from the instances' buffer (Expeditions: one of ten places
+    // of a leaf texture that repeats): the texture's first place, no transform holds an instance's own.]
     if (joining != 0 && left.affine.Moving() && right.affine.Moving() && left.affine.inputs[0] / 4 != right.affine.inputs[0] / 4
         && (left.affine.factors[0] == ONE) != (right.affine.factors[0] == ONE)) {
       value.affine = (left.affine.factors[0] == ONE) ? left.affine : right.affine;
@@ -339,7 +349,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     if (left.affine.Moving() != right.affine.Moving() && !value.affine.known) {
       const Value& base = left.affine.Moving() ? left : right;
       const Value& shift = left.affine.Moving() ? right : left;
-      if (shift.masks.any() || (!shift.stepped && (shift.inputs & ~(1ull << ((base.affine.inputs[0] / 4) & 63))) != 0)) {
+      const uint64_t others = shift.inputs & ~(1ull << ((base.affine.inputs[0] / 4) & 63));
+      if (shift.masks.any() || (others != 0 && (!shift.stepped || (others & ~place_registers) == 0))) {
         value.affine = base.affine;
       }
     }
@@ -545,7 +556,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       }
       results.fill(value);
       const bool sampled = opcode == dxbc::OP_SAMPLE || opcode == dxbc::OP_SAMPLE_L || opcode == dxbc::OP_SAMPLE_D || opcode == dxbc::OP_SAMPLE_B;
-      if (resource != sources.end() && sampled && !resource->relative && resource->index[0] < flat.size() && flat[resource->index[0]]) {
+      if (resource != sources.end() && sampled && !resource->relative && resource->index[0] < flat.size()
+          && (flat[resource->index[0]] || layered[resource->index[0]])) {
         const std::array<Value, 2> uv = {read(sources[0], 0), read(sources[0], 1)};
         // At the pixel's place (a dither's noise, a depth) or at one place: no mask.
         const uint64_t uv_inputs = uv[0].inputs | uv[1].inputs;
@@ -596,7 +608,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
             value.level = affine_product(left, {.known = true, .offset = express(Operation::DIVIDE, ONE, right.offset)});
           }
         }
-        value.stepped = value.stepped || ((opcode == dxbc::OP_FRC || opcode == dxbc::OP_FTOI || opcode == dxbc::OP_FTOU || opcode == dxbc::OP_ROUND_NE || opcode == dxbc::OP_ROUND_NI) && !first.Constant());
+        value.stepped = value.stepped || (std::ranges::find(CUT_TO_STEPS, opcode) != std::end(CUT_TO_STEPS) && !first.Constant());
         if (opcode == dxbc::OP_MOV) {
           value = read(sources[0], component);
         } else if (opcode == dxbc::OP_DIV && first.Moving() && second.Constant()) {
@@ -710,7 +722,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     // The two components both are made of, next to each other in one register.
     // [OURS: a component of another register is an offset its vertices carry (the damage of a sail as its place in the mask's texture):
     // left out of the matrix, which has no room for a third input.]
-    if (!mask->uv[0].affine.known || !mask->uv[1].affine.known) continue;
+    if (layered[mask->slot] || !mask->uv[0].affine.known || !mask->uv[1].affine.known) continue;
     std::map<int, uint32_t> used;  // by register: its components
     for (const Value& axis : mask->uv) {
       for (const int input : axis.affine.inputs) {
@@ -754,7 +766,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     // Its cut-off: of several tests the one that drops most, where they are numbers.
     float highest = -1.f;
     for (const Affine& level : limits) {
-      if (&reads[level.inputs[0]] != mask) continue;
+      const Read& tested = reads[level.inputs[0]];
+      if (tested.slot != mask->slot || tested.channel != mask->channel) continue;
       const std::array<uint32_t, 2> line = {level.factors[0], level.offset};
       const auto number = [&](uint32_t index) {
         return (expressions[index].operation == Operation::NUMBER) ? std::optional(std::bit_cast<float>(expressions[index].left)) : std::nullopt;
