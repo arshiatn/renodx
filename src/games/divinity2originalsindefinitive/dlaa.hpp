@@ -602,8 +602,9 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
   // Ray Reconstruction only on the guides the rays wrote this frame (ray_tracing.hpp).
   const bool reconstructing = aa.ray_reconstruction && guides_written && bridge.guides;
   // Before the tone mapper every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]. DLSS Square
-  // Root, off [OURS: ATN's choice to compare, as in Divinity: Original Sin; this game's tone mapper takes no black point off,
-  // so its deepest blacks reach DLSS as they are]: the shared rule's root for L and M, never under Ray Reconstruction.
+  // Root, off [OURS: to compare, as in Divinity: Original Sin; on a chart of the deepest blacks through this game's curve the
+  // root was up to 0.11 Delta E ITP nearer the truth with L and M, and softer (measured 12-22)]: the shared rule's root for L
+  // and M, never under Ray Reconstruction.
   const auto color_stage = ((dlss_square_root != 0.f && !reconstructing) ? twattila::upscaler_feed::ColorStage::TONE_MAPPED
                                                                          : twattila::upscaler_feed::ColorStage::SCENE_LINEAR);
   const bool square_root = twattila::upscaler_feed::SquareRootFeed(color_stage, twattila::upscaler_feed::NamedPreset(preset, 1.f),
