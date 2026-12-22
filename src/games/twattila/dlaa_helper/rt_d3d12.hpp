@@ -422,7 +422,14 @@ class RtScene12 {
     // for fast builds (nvapi.h: FAST_BUILD "for fast update/build performance"). RENODX_TW_TEST_PTLAS_PARTITION=<n>:
     // n instances a partition, a power of two from 256 to 65536 (fewer, larger partitions, as the uniform grid of
     // NVIDIA's vk_partitioned_tlas sample); anything else is refused.
-    ptlas_fast_build_ = ptlas_asked && GetEnvironmentVariableW(L"RENODX_TW_TEST_PTLAS_FAST_BUILD", nullptr, 0) != 0;
+    // RENODX_TW_TEST_PTLAS_IN_PLACE (R-934, a test path): NVIDIA's forest demo's form. One PTLAS, each build's source and
+    // destination (dx12_forest_ray_tracing accel_partitioned.hpp:61-67 and cmdBuild; nvapi.h: a destination that overlaps the
+    // source makes the previous PTLAS invalid), built for fast builds (acceleration_structures.hpp:198), whole instances
+    // written only (accel_partitioned.hpp:69-83). RENODX_TW_TEST_PTLAS_STALE_UNITS: the planted fault of its hit check,
+    // the units' and clusters' places written once only, their later BLASes at the first one's bounds.
+    ptlas_in_place_ = ptlas_asked && GetEnvironmentVariableW(L"RENODX_TW_TEST_PTLAS_IN_PLACE", nullptr, 0) != 0;
+    ptlas_stale_units_ = ptlas_asked && GetEnvironmentVariableW(L"RENODX_TW_TEST_PTLAS_STALE_UNITS", nullptr, 0) != 0;
+    ptlas_fast_build_ = ptlas_in_place_ || (ptlas_asked && GetEnvironmentVariableW(L"RENODX_TW_TEST_PTLAS_FAST_BUILD", nullptr, 0) != 0);
     std::array<wchar_t, 16> partition_size = {};
     if (const DWORD length = ptlas_asked ? GetEnvironmentVariableW(L"RENODX_TW_TEST_PTLAS_PARTITION", partition_size.data(), static_cast<DWORD>(partition_size.size())) : 0;
         length != 0 && length < partition_size.size()) {
@@ -5637,6 +5644,9 @@ class RtScene12 {
   }
 #endif
 
+  // The PTLASes of a room: two in turn, or one built in place.
+  uint32_t PtlasBuffers() const { return ptlas_in_place_ ? 1u : 2u; }
+
   // A room's placed slots in the PTLAS: all of them, or RENODX_TW_TEST_PTLAS_ROOM's cap (a timing test).
   uint32_t PtlasPlacedPart(uint32_t capacity) const { return std::min(capacity, ptlas_room_limit_); }
 
@@ -5687,12 +5697,12 @@ class RtScene12 {
     if (!made->instances[0] || !made->instances[1] || !made->state || !made->scratch || !made->tlas || !made->tlas_scratch) return false;
     if (!ptlas_sizes) return true;
     if (ptlas_sizes->result == 0) return false;
-    // The PTLAS part: two PTLASes in turn (each build reads the last one, never in place: ours, unmeasured; nvapi.h:21364
-    // allows a build in place, the old PTLAS then invalid), their scratch, the operations (the CPU's part copied in, then
+    // The PTLAS part: two PTLASes in turn (each build reads the last one: ours), or one built in place
+    // (RENODX_TW_TEST_PTLAS_IN_PLACE), their scratch, the operations (the CPU's part copied in, then
     // rt_ptlas's writes: unordered access, read by the build in NON_PIXEL_SHADER_RESOURCE, :21366-21367; resting in
     // COPY_DEST) and rt_ptlas's state (16 bytes, then 16 a group of 64 slots).
     made->ptlas_sizes = *ptlas_sizes;
-    for (auto& ptlas : made->ptlas) {
+    for (auto& ptlas : std::span(made->ptlas).first(PtlasBuffers())) {
       ptlas = Buffer(ptlas_sizes->result, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     }
@@ -5702,7 +5712,7 @@ class RtScene12 {
                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
     made->ptlas_diff = Buffer(16 + ((uint64_t{capacity} / 64 + 1) * 16), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    return made->ptlas[0] && made->ptlas[1] && made->ptlas_scratch && made->ptlas_ops && made->ptlas_diff;
+    return made->ptlas[0] && (made->ptlas[1] || ptlas_in_place_) && made->ptlas_scratch && made->ptlas_ops && made->ptlas_diff;
   }
 
   // In place of the room before (released once the GPU is past this request).
@@ -5740,10 +5750,10 @@ class RtScene12 {
       ptlas_restart_ = true;
       ptlas_written_.assign(PTLAS_INSTANCES, {});
       ptlas_wanted_.resize(PTLAS_INSTANCES);
-      slow_report_ += std::format("{}[TW ray tracing] Partitioned TLAS: {} instances ({} for placed ones) in {} partitions of {} (fast {}), {} MB x 2 + {} "
+      slow_report_ += std::format("{}[TW ray tracing] Partitioned TLAS: {} instances ({} for placed ones) in {} partitions of {} (fast {}), {} MB x {} + {} "
                                   "MB scratch, operations {} MB.",
                                   (slow_report_.empty() ? "" : "\n"), ptlas_placed_base_ + PtlasPlacedPart(placed_capacity_), PtlasPlacedPart(placed_capacity_),
-                                  (ptlas_placed_base_ + PtlasPlacedPart(placed_capacity_) + ptlas_partition_size_ - 1) / ptlas_partition_size_, ptlas_partition_size_, (ptlas_fast_build_ ? "build" : "trace"), made->ptlas_sizes.result >> 20,
+                                  (ptlas_placed_base_ + PtlasPlacedPart(placed_capacity_) + ptlas_partition_size_ - 1) / ptlas_partition_size_, ptlas_partition_size_, (ptlas_fast_build_ ? "build" : "trace"), made->ptlas_sizes.result >> 20, PtlasBuffers(),
                                   made->ptlas_sizes.scratch >> 20, ptlas_ops_->GetDesc().Width >> 20);
     }
   }
@@ -8687,7 +8697,8 @@ class RtScene12 {
         // missing from the PTLAS). So every request with units or clusters builds the PTLAS (P2 measures that cost). A
         // BLAS built this request goes the same way (M5a). Once a build: `places` can list a place twice (X18's one write a
         // place, nvapi.h:21321; rb23d_ S12).
-        const bool rewrite = (at >= MAX_INSTANCES || std::ranges::binary_search(rebuilt_records, want.id)) && written.stamp != stamp;
+        const bool rewrite = (at >= MAX_INSTANCES || std::ranges::binary_search(rebuilt_records, want.id)) && written.stamp != stamp
+                             && !(ptlas_stale_units_ && at >= MAX_INSTANCES);
         const bool changed = active ? (written.blas != want.blas || written.flags != want.flags || written.id != want.id
                                        || written.mask != want.mask || written.transform != want.transform || rewrite)
                                     : (written.flags != UINT32_MAX && written.blas != 0);
@@ -8799,7 +8810,13 @@ class RtScene12 {
         }
         // An op count of 0 with src set (no writes at all): read as a valid empty build (ours, E: nvapi.h:21363 says only
         // that a src's content is inherited; the first build already sends 0 with no CPU instance).
-        ID3D12Resource* next = ptlas_buffers_[1 - ptlas_current_].Get();
+        const uint32_t next_buffer = (ptlas_current_ + 1) % PtlasBuffers();
+        ID3D12Resource* next = ptlas_buffers_[next_buffer].Get();
+        if (ptlas_in_place_) {
+          // Before and after the build, as the demo (renderer.cpp:1099, :2070): the last request's rays are done with it (one
+          // queue). After it: the barrier before this request's traces, as for two in turn.
+          list->ResourceBarrier(1, &uav_barrier);
+        }
         const NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_DESC desc = {
             .inputs = ptlas_inputs_,
             .srcAccelerationStructureData = ptlas_built_ ? ptlas_->GetGPUVirtualAddress() : 0,
@@ -8816,7 +8833,7 @@ class RtScene12 {
         }
         const auto to_copy = Transition(ptlas_ops_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         list->ResourceBarrier(1, &to_copy);
-        ptlas_current_ = 1 - ptlas_current_;
+        ptlas_current_ = next_buffer;
         ptlas_ = next;
         ptlas_built_ = true;
         ptlas_restart_ = false;
@@ -11344,6 +11361,10 @@ class RtScene12 {
   // T1's layout tests (RENODX_TW_TEST_PTLAS_FAST_BUILD, RENODX_TW_TEST_PTLAS_PARTITION): the build's flag and the
   // instances a partition (the PTLAS's prebuild and builds both take them, nvapi.h:21362).
   bool ptlas_fast_build_ = false;
+  // R-934 (RENODX_TW_TEST_PTLAS_IN_PLACE, RENODX_TW_TEST_PTLAS_STALE_UNITS): one PTLAS built in place, for fast builds; its
+  // hit check's planted fault.
+  bool ptlas_in_place_ = false;
+  bool ptlas_stale_units_ = false;
   uint32_t ptlas_partition_size_ = PTLAS_PARTITION_SIZE;
   // T1's capacity tests (RENODX_TW_TEST_PTLAS_CPU_PLACES, RENODX_TW_TEST_PTLAS_ROOM): the CPU's places (the units' at
   // its end), the placed slots' first place (past them and the spare place, whole partitions) and the placed part's cap.
@@ -11362,7 +11383,7 @@ class RtScene12 {
   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS tlas_build_flags_ = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
   // The first-hit probe (RENODX_TW_PROBE): its file prefix, its rays' labels, their rays (32 bytes each, rt_probe.cs_6_5.hlsl)
   // and the dispatch's answers (32 bytes each) before a slot's copy.
-  static constexpr size_t PROBE_RAYS = 256;
+  static constexpr size_t PROBE_RAYS = 131072;
   static constexpr uint64_t PROBE_RAY_BYTES = 32;  // a ray's two float4 and an answer's two uint4 (rt_probe.cs_6_5.hlsl)
   std::string probe_prefix_;
   std::vector<std::string> probe_labels_;
