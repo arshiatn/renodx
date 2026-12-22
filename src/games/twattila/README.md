@@ -6,7 +6,7 @@
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
-  Rays on (64-bit).
+  Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
@@ -93,6 +93,24 @@
 - Works with TAA or an upscaler only: they tell which things move. Without them things leave after 300 frames.
 - Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
 - Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
+
+## Dev, NVIDIA's forms as defaults (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+| Row | Before | Now |
+|---|---|---|
+| SHaRC Radiance Cache | Off | On, also in **RT/PT** (NVIDIA's path tracer and RTX Remix) |
+| Path-Traced AO: Own Sky Rays | On in **RT/PT** | not in **RT/PT**: the paths bring the sky's light themselves |
+| Ray-Traced AO Rays | 2 | 1 |
+| Ray-Traced AO Rate | Every pixel | Half Resolution (NVIDIA) |
+
+- Changed: Own Sky Rays is greyed with **Ray Reconstruction**, where each frame's own paths go to the denoiser.
+- Two differences to NVIDIA's path tracer stay there: it traces three quarters of the pixels in turns and stops after two
+  matte bounces, here every pixel is traced.
+- Rows that still had the old standard values follow NVIDIA's now. What you chose yourself stays. A value you chose that is
+  the same as the old standard one can't be told apart: 2 AO rays at every pixel, SHaRC off, Radiance Cache Detail 35 and
+  Own Sky Rays on move too. Set them again if you liked them better.
+- Manual check: `renodx-twattila.addon64`, press **RT/PT**: under Global Illumination's More Options SHaRC Radiance Cache is
+  On; with Ray-Traced AO, Rays is 1 and Rate is Half Resolution (NVIDIA).
 
 ## Dev, bounce light in big battles (2026-12-22; 64-bit; built only, not installed, not run in game)
 

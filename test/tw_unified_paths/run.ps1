@@ -2,6 +2,8 @@
 # Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
 # The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
 # it ships unless tw_unified_mutant names that mutant, so one program holds them all.
+# Two programs: unified_paths.exe as the other games share the headers, unified_paths_attila64.exe with RENODX_TW_TRACED_GI_FORM; in
+# the second addon.cpp's own chain of 64-bit settings revisions runs, cut out of the file (attila64_revisions.hpp).
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device. -BuildOnly: compile, do not run. -OutDir: the program's folder (two runs beside each other).
 param([string]$Include = '', [switch]$NoLock, [switch]$BuildOnly, [string]$OutDir = '')
@@ -129,31 +131,64 @@ $mutants = @(
   @{ N = 52; Gate = 9; File = 'rt_scene.hpp'; What = 'the sharing''s rows clickable under Ray Reconstruction'; Anchor = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified)'
      Edit = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused && tw_unified_mutant != 52, asked.unified)' },
   @{ N = 54; Gate = 12; File = 'dlaa_bridge.hpp'; What = 'a missed evaluation leaves its answer standing'; Anchor = 'bridge.reconstruction_answered = evaluated;'
-     Edit = 'bridge.reconstruction_answered = (tw_unified_mutant == 54 && bridge.reconstruction_answered) || evaluated;' }
+     Edit = 'bridge.reconstruction_answered = (tw_unified_mutant == 54 && bridge.reconstruction_answered) || evaluated;' },
+  # Gates 13, 14 and 16: Attila 64's program alone; 15: the other games'.
+  @{ N = 55; Gate = 16; File = 'rt_core.hpp'; What = 'the row''s own sky rays with nothing shared'; Anchor = 'own_sky_rays = runtime.settings.path_sky_apart && shares;'
+     Edit = 'own_sky_rays = runtime.settings.path_sky_apart && (shares || tw_unified_mutant == 55);' },
+  @{ N = 56; Gate = 13; File = 'rt_scene.hpp'; What = 'the cache''s row at the other games'' default'; Anchor = '.default_value = SHARC_DEFAULT,'
+     Edit = '.default_value = (tw_unified_mutant == 56 ? 0.f : SHARC_DEFAULT),' },
+  @{ N = 57; Gate = 13; File = 'rt_scene.hpp'; What = 'the ambient rays'' row at the other games'' default'; Anchor = '.default_value = AMBIENT_RAYS_DEFAULT,'
+     Edit = '.default_value = (tw_unified_mutant == 57 ? 2.f : AMBIENT_RAYS_DEFAULT),' },
+  @{ N = 58; Gate = 13; File = 'rt_scene.hpp'; What = 'the slider starts with the cache off'; Anchor = 'float sharc = SHARC_DEFAULT;'
+     Edit = 'float sharc = (tw_unified_mutant == 58 ? 0.f : SHARC_DEFAULT);' },
+  @{ N = 59; Gate = 15; File = 'rt_scene.hpp'; What = 'half resolution in the other games too'; Anchor = '.default_value = AMBIENT_RATE_DEFAULT,'
+     Edit = '.default_value = (tw_unified_mutant == 59 ? 2.f : AMBIENT_RATE_DEFAULT),' },
+  @{ N = 60; Gate = 14; File = 'addon.cpp'; What = 'the cache''s detail forgotten'; Anchor = 'if (at_old(key, old_value)) {'
+     Edit = 'if (at_old(key, old_value) && !(tw_unified_mutant == 60 && std::string_view(key) == "RayTracedSharcDetail")) {' },
+  @{ N = 61; Gate = 14; File = 'addon.cpp'; What = 'one half of the ambient pair enough'; Anchor = 'if (old_rays && old_size) {'
+     Edit = 'if (tw_unified_mutant == 61 ? (old_rays || old_size) : (old_rays && old_size)) {' },
+  @{ N = 62; Gate = 14; File = 'addon.cpp'; What = 'a missing half not written down'; Anchor = '} else if (old_size) {'
+     Edit = '} else if (old_size && tw_unified_mutant != 62) {' },
+  @{ N = 63; Gate = 14; File = 'addon.cpp'; What = 'this block''s number below its neighbour''s'; Anchor = 'saved) || saved < 13) {'
+     Edit = 'saved) || saved < (tw_unified_mutant == 63 ? 10 : 13)) {' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
-foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
-  $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
+function Edit-Lines([string]$text, [string]$file) {
   foreach ($mutant in $mutants) {
-    if ($mutant.File -ne $file.Name) { continue }
+    if ($mutant.File -ne $file) { continue }
     $count = ([regex]::Matches($text, [regex]::Escape($mutant.Anchor))).Count
-    if ($count -ne 1) { throw "mutant $($mutant.N): its line in $($file.Name) found $count times (want 1): $($mutant.Anchor)" }
+    if ($count -ne 1) { throw "mutant $($mutant.N): its line in $file found $count times (want 1): $($mutant.Anchor)" }
     $text = $text.Replace($mutant.Anchor, $mutant.Edit)
   }
+  return $text
+}
+foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
+  $text = Edit-Lines ([IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")) $file.Name
   # The copies' includes: the headers beside them, everything else from the repository.
   $text = $text.Replace('#include "../../../external/', '#include "external/').Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/')
   $text = [regex]::Replace($text, '#include "\./([^"/]+/)', '#include "src/games/twattila/$1')
   $copy = Join-Path $copies $file.Name
   if (-not (Test-Path -LiteralPath $copy) -or [IO.File]::ReadAllText($copy) -cne $text) { [IO.File]::WriteAllText($copy, $text, $utf8) }
 }
+# The 64-bit add-on's revisions, from its first one to the settings' load, and their numbers in the chain's order.
+$addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')).Replace("`r`n", "`n")
+$first = $addon.IndexOf('    twattila::graphics_page::ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
+$last = $addon.IndexOf("  }`n`n  renodx::utils::settings::Use(DLL_PROCESS_ATTACH", [StringComparison]::Ordinal)
+if ($first -lt 0 -or $last -le $first) { throw 'addon.cpp: the chain of Attila64SettingsRevision not found' }
+$chain = $addon.Substring($first, $last - $first)
+$numbers = [regex]::Matches($chain, 'ClearSavedRows\((\d+), \{[^}]*\}, "Attila64SettingsRevision"|"Attila64SettingsRevision", (\d+)\);') | ForEach-Object { $_.Groups[1].Value + $_.Groups[2].Value }
+[IO.File]::WriteAllText((Join-Path $testBuild 'attila64_revisions.hpp'), (Edit-Lines $chain 'addon.cpp'), $utf8)
 $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
-[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`n#define UNIFIED_MUTANTS(X) $list`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`n#define UNIFIED_MUTANTS(X) $list`ninline constexpr int ATTILA64_REVISIONS[] = {$($numbers -join ', ')};`n", $utf8)
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /FImutants.hpp /I $testBuild /I "$testBuild\copies" /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:unified_paths.exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'ReSTIR PT request test compile failed' }
+foreach ($program in @{ Name = 'unified_paths'; Form = @() }, @{ Name = 'unified_paths_attila64'; Form = @('/DRENODX_TW_TRACED_GI_FORM') }) {
+  $form = $program.Form
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @form --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /FImutants.hpp /I $testBuild /I "$testBuild\copies" /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:"$($program.Name).exe" /Fo:"$($program.Name).obj" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw "ReSTIR PT request test compile failed: $($program.Name)" }
+}
 if ($BuildOnly) { return }
 $record = $null
 if (-not $NoLock) {
@@ -161,8 +196,13 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_unified_paths (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
 }
 try {
-  & (Join-Path $testBuild 'unified_paths.exe')
-  if ($LASTEXITCODE -ne 0) { throw 'ReSTIR PT request test failed' }
+  $wrong = @()
+  foreach ($name in 'unified_paths', 'unified_paths_attila64') {
+    "== $name"
+    & (Join-Path $testBuild "$name.exe")
+    if ($LASTEXITCODE -ne 0) { $wrong += $name }
+  }
+  if ($wrong.Count -ne 0) { throw "ReSTIR PT request test failed: $($wrong -join ', ')" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }
