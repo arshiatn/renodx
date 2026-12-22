@@ -5,8 +5,11 @@
 
 // What moves in Ryse, in the rays' scene: the add-on's own SceneDraw (rysesonofrome/ray_tracing.hpp), Capture and Trace
 // (twattila/rt_core.hpp) on the graphics card over a small scene drawn as the game draws it: three RGBA16F targets and the
-// depth, a moving object with its R8G8 motion as a fourth; each mesh at its own offset of one vertex buffer, each object with its
-// own matrix at VS b1. The helper is a stand-in with its two rules (dlaa_helper/rt_d3d12.hpp): a still mesh stays until it is
+// depth, a moving object with its R8G8 motion as a fourth; each mesh at its own offset of one vertex buffer. Two cells:
+//   one_buffer (an argument)  every object's matrix in ONE buffer at VS b1, written again (discard) before each draw, as the game
+//      does it (its table of one vertex constant buffer a slot and size): nothing in rt_core's key tells two objects of a mesh apart;
+//   without it  each object with a buffer of its own.
+// The helper is a stand-in with its two rules (dlaa_helper/rt_d3d12.hpp): a still mesh stays until it is
 // not drawn for RECENT_FRAMES (300) frames, one captured again under its key is replaced; dynamic ones are the frame's alone.
 // Judged each frame: the triangles in the rays' scene against those drawn (world corners within 5 mm).
 //   A  every drawn triangle is in the scene once, in every frame (none missing);
@@ -15,10 +18,13 @@
 //   D  RELEASE_FRAMES after its last motion a mesh is a still one again, where it stands now;
 //   E  WavingVertexShader over the game's dumped vertex shaders: as the disassembly says which constants are read (<list>: hash and
 //      0 or 1 a line, made by the lane's waves.py from the disassembly's "[unused]" marks). Without the arguments: left out.
+// In one_buffer A leaves out, and tells, one thing: of still objects with one mesh only the first drawn is captured. That needs the
+// object's place in the key (capture_key_1222, Host::object_engine): with it the exception (still_copy) goes and A holds for all.
 // Faults to plant (run.ps1 -Tree <a tree with the old file>; each must FAIL): the G-buffer's three targets alone (A), the fourth
-// target taken but its meshes forgotten when they stop (B), rt_core without the leaving copies (B), waves not looked for (A and B).
+// target taken but its meshes forgotten when they stop (B), rt_core without the leaving copies (B), waves not looked for (A and B),
+// SceneDraw without every_draw (A, in one_buffer alone).
 // Told, no bar: an object that comes into view after another one with the same mesh was captured alone (rt_core's short key).
-// tests.exe [<dump folder> <list>]
+// tests.exe [one_buffer] [<dump folder> <list>]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -179,6 +185,9 @@ std::array<float, 3> Corner(UINT mesh, UINT corner) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  const bool one_buffer = argc > 1 && std::strcmp(argv[1], "one_buffer") == 0;
+  const std::span<char*> game_files = std::span(argv, argc).subspan(one_buffer ? 2 : 1);  // E's
+  std::printf("every object's matrix in %s\n", one_buffer ? "one buffer, written again for each draw" : "a buffer of its own");
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   mock::Device device;
   mock::CommandList cmd_list;
@@ -274,7 +283,7 @@ int main(int argc, char** argv) {
   ComPtr<ID3D11DepthStencilView> depth_view;
   device.native->CreateDepthStencilView(make_texture(TARGET_SIZE, TARGET_SIZE, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr, depth_view.GetAddressOf());
 
-  std::array<Object, 9> objects = {{
+  std::array<Object, 12> objects = {{
       {.name = "a column", .mesh = 0, .shader = RIGID, .place = {-6.f, 0.f, 0.f}},
       {.name = "a crate that stands", .mesh = 1, .shader = RIGID, .place = {-3.f, 2.f, 0.f}},
       {.name = "a crate of the same mesh, pushed later", .mesh = 1, .shader = RIGID, .place = {0.f, 2.f, 0.f}, .turn = 0.4f},
@@ -284,6 +293,9 @@ int main(int argc, char** argv) {
       {.name = "a soldier", .mesh = 5, .shader = SKINNED, .place = {0.f, 8.f, 0.f}},
       {.name = "a wall", .mesh = 6, .shader = RIGID, .place = {6.f, 9.f, 0.f}},
       {.name = "a wall of the same mesh, seen later", .mesh = 6, .shader = RIGID, .place = {-3.f, 9.f, 0.f}, .drawn = false},
+      {.name = "a second flag", .mesh = 4, .shader = WAVING, .place = {-2.f, 6.f, 3.f}},
+      {.name = "a second soldier", .mesh = 5, .shader = SKINNED, .place = {3.f, 8.f, 0.f}},
+      {.name = "a second cart", .mesh = 2, .shader = RIGID, .place = {8.f, 5.f, 0.f}},
   }};
   std::vector<std::array<uint32_t, 5>> vertices;
   for (UINT mesh = 0; mesh < 7; ++mesh) {
@@ -313,13 +325,21 @@ int main(int argc, char** argv) {
     object.matrix = make_buffer(&constants, sizeof(constants), D3D11_BIND_CONSTANT_BUFFER);
   }
 
+  ComPtr<ID3D11Buffer> shared_matrix;
+  {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
+    if (FAILED(device.native->CreateBuffer(&desc, nullptr, shared_matrix.GetAddressOf()))) return 2;
+  }
+
   const core::Settings settings = {.sun_shadows = true};
   rays::Update(settings);
 
   struct Counts {
     uint32_t missing = 0;
     uint32_t extra = 0;
+    uint32_t still_copies = 0;  // missing too, one_buffer's told ones
   };
+  std::array<bool, 7> moved_meshes = {};  // moving, or not yet still ones again (D)
   float time = 0.f;
   bool traced_all = true;
   std::string missing_names;
@@ -332,11 +352,20 @@ int main(int argc, char** argv) {
     for (size_t bone = 0; bone < bones.size(); ++bone) bones[bone] = {0.4f * std::sin(time + static_cast<float>(bone)), 0.f, 0.3f * std::cos(time), 0.f};
     context->UpdateSubresource(bone_buffer.Get(), 0, nullptr, bones.data(), 0, 0);
     std::vector<TestScene::Triangle> wanted;
-    std::vector<const char*> names;
+    std::vector<const Object*> owners;
+    for (const auto& object : objects) moved_meshes[object.mesh] = moved_meshes[object.mesh] || object.moves;
     for (const auto& object : objects) {
       if (!object.drawn) continue;
       const Constants constants = matrix_of(object);
-      context->UpdateSubresource(object.matrix.Get(), 0, nullptr, &constants, 0, 0);
+      ID3D11Buffer* const matrix = (one_buffer ? shared_matrix.Get() : object.matrix.Get());
+      if (one_buffer) {
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(context->Map(matrix, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) std::exit(2);
+        std::memcpy(mapped.pData, &constants, sizeof(constants));
+        context->Unmap(matrix, 0);
+      } else {
+        context->UpdateSubresource(matrix, 0, nullptr, &constants, 0, 0);
+      }
       const size_t vertex_shader = (object.shader == RIGID && object.moves) ? static_cast<size_t>(RIGID_MOVING) : object.shader;
       const UINT stride = STRIDE;
       const UINT offset = object.mesh * CORNERS * STRIDE;
@@ -346,7 +375,7 @@ int main(int argc, char** argv) {
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->VSSetShader(vertex_shaders[vertex_shader].Get(), nullptr, 0);
       context->PSSetShader(pixel_shader.Get(), nullptr, 0);
-      const std::array<ID3D11Buffer*, 5> constant_buffers = {batch_buffer.Get(), object.matrix.Get(), frame_buffer.Get(), nullptr, bone_buffer.Get()};
+      const std::array<ID3D11Buffer*, 5> constant_buffers = {batch_buffer.Get(), matrix, frame_buffer.Get(), nullptr, bone_buffer.Get()};
       context->VSSetConstantBuffers(0, 5, constant_buffers.data());
       std::array<ID3D11RenderTargetView*, 4> targets = {target_views[0].Get(), target_views[1].Get(), target_views[2].Get(),
                                                         object.moves ? target_views[3].Get() : nullptr};
@@ -358,7 +387,7 @@ int main(int argc, char** argv) {
       }
       for (UINT triangle = 0; triangle < TRIANGLES; ++triangle) {
         auto& corners = wanted.emplace_back();
-        names.push_back(object.name);
+        owners.push_back(&object);
         for (UINT corner = 0; corner < 3; ++corner) {
           const UINT index = (triangle * 3) + corner;
           auto local = Corner(object.mesh, index);
@@ -390,10 +419,17 @@ int main(int argc, char** argv) {
       if (found != scene.end()) {
         *found = scene.back();
         scene.pop_back();
+        continue;
+      }
+      const Object& owner = *owners[index];
+      const bool still_copy = one_buffer && owner.shader == RIGID && !moved_meshes[owner.mesh]
+                              && std::ranges::any_of(objects, [&](const Object& other) { return &other < &owner && other.drawn && other.mesh == owner.mesh; });
+      if (still_copy) {
+        ++counts.still_copies;
       } else {
         ++counts.missing;
-        if (missing_names.find(names[index]) == std::string::npos) missing_names += std::string(missing_names.empty() ? "" : ", ") + names[index];
       }
+      if (missing_names.find(owner.name) == std::string::npos) missing_names += std::string(missing_names.empty() ? "" : ", ") + owner.name;
     }
     counts.extra = static_cast<uint32_t>(scene.size());
     context->ClearState();
@@ -408,15 +444,16 @@ int main(int argc, char** argv) {
     for (uint32_t index = 0; index < count; ++index) {
       move();
       const Counts counts = frame();
-      if (counts.missing > worst.missing) names = missing_names;
+      if (counts.missing + counts.still_copies > worst.missing + worst.still_copies) names = missing_names;
       worst.missing = std::max(worst.missing, counts.missing);
+      worst.still_copies = std::max(worst.still_copies, counts.still_copies);
       if (index == 0) {
         first_extra = counts.extra;
       } else {
         worst.extra = std::max(worst.extra, counts.extra);
       }
     }
-    std::printf("%-58s missing %3u, extra %3u (first frame %u)%s%s\n", what, worst.missing, worst.extra, first_extra, names.empty() ? "" : "; missing: ", names.c_str());
+    std::printf("%-58s missing %3u (TOLD: still copies %2u), extra %3u (first frame %u)%s%s\n", what, worst.missing, worst.still_copies, worst.extra, first_extra, names.empty() ? "" : "; missing: ", names.c_str());
     CHECK(worst.missing == 0);  // A
     CHECK(worst.extra == 0);    // B
     CHECK(first_extra <= first_may_double);
@@ -430,20 +467,25 @@ int main(int argc, char** argv) {
   auto& cart = objects[3];
   auto& door = objects[4];
   auto& soldier = objects[6];
-  frames("a cart and a soldier move, the rest stands", 5, 0, [&] {
+  auto& second_soldier = objects[10];
+  auto& second_cart = objects[11];
+  frames("two carts and two soldiers move, the rest stands", 5, 0, [&] {
     step(&cart, 0.3f);
+    step(&second_cart, 0.2f);
     step(&soldier, 0.1f);
+    step(&second_soldier, 0.1f);
   });
   const uint32_t captured_once = test_scene.still_captures;
-  std::printf("still captures so far %u (column, two crates, door, wall)\n", captured_once);
-  CHECK(captured_once == 5);  // C
+  std::printf("still captures so far %u (column, %s, door, wall)\n", captured_once, one_buffer ? "one crate" : "two crates");
+  CHECK(captured_once == (one_buffer ? 4u : 5u));  // C
   frames("the crate is pushed, the door opens", 6, TRIANGLES * 3, [&] {
     step(&cart, 0.3f);
+    step(&second_cart, 0.2f);
     step(&crate, 0.2f);
     step(&door, 0.f);
   });
-  frames("the cart, the crate, the door and the soldier stopped", 6, 0, [&] {
-    for (auto* object : {&cart, &crate, &door, &soldier}) object->moves = false;
+  frames("the carts, the crate, the door and the soldiers stopped", 6, 0, [&] {
+    for (auto* object : {&cart, &second_cart, &crate, &door, &soldier, &second_soldier}) object->moves = false;
   });
   frames("the door again", 4, 0, [&] { step(&door, 0.f); });
   door.moves = false;
@@ -455,26 +497,27 @@ int main(int argc, char** argv) {
     rays::internal::state.frame += core::internal::RELEASE_FRAMES + 1;
   }
   rays::Update(settings);
+  moved_meshes = {};
   frames("a minute later", 5, 0, [] {});
   const uint32_t moving_before = test_scene.moving_captures;
   const uint32_t still_again = test_scene.still_captures - captured_once;
   frame();
-  std::printf("captured as still ones again: %u (two crates, cart, door); captures a frame after: %u (flag, soldier)\n", still_again,
+  std::printf("captured as still ones again: %u (crates, carts, door); captures a frame after: %u (two flags, two soldiers)\n", still_again,
               test_scene.moving_captures - moving_before);
-  CHECK(still_again == 4);
-  CHECK(test_scene.moving_captures - moving_before <= 2);
+  CHECK(still_again == (one_buffer ? 3u : 5u));
+  CHECK(test_scene.moving_captures - moving_before == 4);
   CHECK(traced_all);
 
   // Told: a second object with a mesh of which one was captured alone.
   objects[8].drawn = true;
   frame();
   const Counts late = frame();
-  std::printf("TOLD: a second wall of one mesh comes into view: %u of its %u triangles missing from the rays\n", late.missing, TRIANGLES);
+  std::printf("TOLD: a second wall of one mesh comes into view: %u triangles missing from the rays (%s)\n", late.missing + late.still_copies, missing_names.c_str());
 
 #ifndef MOVERS_BASE
-  if (argc > 2) {
+  if (game_files.size() > 1) {
     // E.
-    std::ifstream list(argv[2]);
+    std::ifstream list(game_files[1]);
     std::map<std::string, bool> expected;
     std::string hash;
     int reads = 0;
@@ -483,7 +526,7 @@ int main(int argc, char** argv) {
     uint32_t waves = 0;
     uint32_t wrong = 0;
     uint32_t named = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(argv[1])) {
+    for (const auto& entry : std::filesystem::directory_iterator(game_files[0])) {
       const std::string name = entry.path().filename().string();
       if (name.find(".vs_") == std::string::npos || entry.path().extension() != ".cso") continue;
       const auto found = expected.find(name.substr(2, 8));

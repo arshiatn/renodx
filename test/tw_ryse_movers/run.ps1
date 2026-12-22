@@ -1,4 +1,4 @@
-# What moves in Ryse, in the rays' scene (tests.cpp), on the graphics card through the add-on's own code. Needs the add-on built
+# What moves in Ryse, in the rays' scene (tests.cpp, both its cells), on the graphics card through the add-on's own code. Needs the add-on built
 # (build\rysesonofrome.include). -GameShaders and -Waves: the folder with the game's dumped vertex shaders and the list of those
 # that read the wave constants (tests.cpp E; left out without both). -Tree: another tree whose src is tested (a planted fault), with
 # -Base when it has no WavingVertexShader. -OutDir: where the exe goes. The run holds a shared ticket of tools/tw's GPU lock
@@ -19,5 +19,9 @@ if ($Base) { $defines = @('/DMOVERS_BASE') }
 if ($LASTEXITCODE -ne 0) { throw 'Ryse movers test compile failed' }
 $arguments = @()
 if ($GameShaders -ne '' -and $Waves -ne '') { $arguments = @($GameShaders, $Waves) }
-Invoke-OnCard -Exe (Join-Path $build 'ryse_movers.exe') -Arguments $arguments -Minutes 1 -VramGb 2 -RamGb 1 -NoLock:$NoLock
-if ($LASTEXITCODE -ne 0) { throw 'Ryse movers test failed' }
+$failed = @()
+foreach ($cell in 'one_buffer', '') {
+  Invoke-OnCard -Exe (Join-Path $build 'ryse_movers.exe') -Arguments (@($cell) + $arguments | Where-Object { $_ -ne '' }) -Minutes 1 -VramGb 2 -RamGb 1 -NoLock:$NoLock
+  if ($LASTEXITCODE -ne 0) { $failed += $(if ($cell -eq '') { 'a buffer an object' } else { $cell }) }
+}
+if ($failed.Count -ne 0) { throw "Ryse movers test failed: $($failed -join ', ')" }

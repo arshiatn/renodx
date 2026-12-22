@@ -252,6 +252,8 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
       || !twattila::rt_scene::SceneCoverage(native, shader)) {
     return false;
   }
+  // The game writes every object's matrix into one buffer, again for each draw: nothing in the capture's key tells the copies of a mesh apart.
+  shader->every_draw = true;
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
   if (shader->dynamic) return true;
   shader->mesh = RigidMesh(native);

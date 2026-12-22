@@ -199,7 +199,7 @@ inline void KeepClouds(ID3D11DeviceContext* context, bool wanted) {
       objects.clouds_target.Reset();
       return;
     }
-    // Once a texture: how the game puts them together (Apply: the darker of the two).
+    // Once a texture: how the game puts them together (its own code: the darker of the two, as Apply does).
     ComPtr<ID3D11BlendState> blend_state;
     std::array<float, 4> blend_factor = {};
     UINT sample_mask = 0;
