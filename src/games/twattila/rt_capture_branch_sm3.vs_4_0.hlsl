@@ -176,7 +176,11 @@ void main(
   float3 v14 : TEXCOORD6,
   uint v15 : SV_InstanceID0,
   out float4 motion_position : SV_Position0,
-  out float4 motion_world : TEXCOORD0)
+  out float4 motion_world : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -214,6 +218,9 @@ void main(
   motion_world = float4(world.xyz / world.w, 1.f);
 #else
   motion_world = world;
+#endif
+#if defined(RT_CAPTURE_VALUES)
+  rt_values = RtMeshFrameValues(v5, 0.f, v2, v3, v4);
 #endif
   motion_position = 0.f;
 }

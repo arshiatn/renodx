@@ -24,6 +24,7 @@
 
 #include <dxgiformat.h>
 
+#include "../dlaa_bridge.h"
 #include "./rt_light_list.hpp"
 
 // NVIDIA's headers with its vector types, inside a namespace of ours: they include nothing but each other.
@@ -61,17 +62,27 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // RENDER_SIZES_*' order: DLAA, Quality, Balanced, Performance, Ultra Performance, Ultra Quality) [NV: SampleUI.cpp:54-83, its
 // presets for the same modes; its plain defaults, SampleUI.h:208-209 and :273, are Balanced's]. The counts are compiled in:
 // each pair here is a build of every shader that picks (rt_neeat.hlsli).
-// The filter takes light away: a sample brighter than NeeatFrame::firefly_threshold is cut down to it. Of 1,000 torches' light
-// at one frame of picks a trace, as in the game, about 1.0 % at DLAA, 1.5 %, 1.7 %, 3.5 % and 9 % at Ultra Performance
-// (test/tw_rt_neeat).
+// The row of a frame: ngx_mode.hpp ChooseNgxMode's for its size, also for a Custom scale (the nearest mode); DLAA's for a frame
+// at full size without DLSS and where NGX has given no sizes.
+// The filter takes light away: a sample brighter than NeeatFrame::firefly_threshold is cut down to it. How much hangs on the
+// middle grey (NeeatView), so on the scene and its exposure, not on the mode alone. test/tw_rt_neeat's town of 1,000 torches,
+// one frame of picks a trace, loses (DLAA / Quality / Balanced / Performance / Ultra Performance) 1.0 / 1.5 / 1.7 / 3.5 / 9.2 %
+// with its mean light as the grey, 0.2 / 0.7 / 0.8 / 2.6 / 3.2 % with ten times that, 1.9 / 4.0 / 19 / 37 / 76 % with RTXPT's
+// automatic exposure, whose grey is 0.044 of it there (much of that floor is black).
+// SHaRC's training paths take none of these rows: strength 0.50 and 1 ray in every mode [NV: SharcIntegration.h:56-58].
 // [OURS: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
 // the output's width is nearer to Quality's 67 % than to 100 %.]
+// [OURS: every pixel traces. NVIDIA's presets trace 3 of 4 (Performance and Ultra Performance: 1 of 2), the others get no
+// noisy light and the traced ones more by as much (SampleUI.cpp:54-83 SubSamp, Shaders/Misc/SubSampling.h), but only without
+// ReSTIR (SampleUI.h:165). There the path is skipped with its torches; here the first surface's torches are a pass of their
+// own beside paths that trace every pixel. So our rows have less noise and take longer than NVIDIA's.]
 struct NeeatPickCounts {
   uint32_t candidates;
   uint32_t rays;
   float firefly_filter;
 };
 inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f}, {3, 2, 0.2f}, {5, 1, 0.1f}, {3, 1, 0.05f}, {3, 1, 0.01f}, {3, 2, 0.2f}}};
+static_assert(NEEAT_PICKS.size() == dlaa_bridge::RENDER_SIZES_MODES);
 
 // RTXPT's settings, all of them its defaults with a slider or a checkbox, none a limit.
 struct NeeatSettings {
