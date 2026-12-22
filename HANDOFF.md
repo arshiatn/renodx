@@ -1633,6 +1633,7 @@
 - [x] 12-22 23:4x: R-2801: designed (hybrid_pt, briefs P1 to P4): RTXDI FullSample's own default, same kernels as unified; two readers next, then P1 Owner: coord.
 - [x] 12-22 23:4x: R-1979: falls (12-22 23:5x, both fog readers): NVIDIA's particles have no lit and dark side Owner: coord.
 - [x] 12-22 23:4x: R-2797: both readers in: Falcor 2's rule after the sort, vertex bytes copied as RTX Remix does, the range asked before a vertex is made; coder next Owner: coord.
+- [x] 12-22 23:4x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
