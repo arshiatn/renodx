@@ -13,6 +13,28 @@
 - Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 
+## Dev, review fixes (2026-12-22; built only, not run in game)
+
+- Changed: a new install starts in **HDR (PsychoV35)**, as Reset and Recommended set it. A saved mode stays.
+- Changed: Peak goes down to 100 nits. Preset **Off** shows the game's own look on the HDR & Effects page; ray tracing, DLSS and
+  the Graphics pages stay as set.
+- Fixed: **the flat far trees and far soldiers had no sun shadow under Ray-Traced Shadows**: Far Tree Shadows and Sprite Soldier
+  Shadows are on by default now, and so is Rarer Objects in the Rays (ropes, objects under the game's Tessellation). A saved Off is
+  cleared once.
+- Fixed: Fog Shadows and Specular Occlusion saved at their old defaults are cleared once; a value chosen later stays.
+- Fixed: ray tracing: a black circle on the ground under the camera, and ground shadows that changed while the camera moved.
+- Fixed: skin under Ray-Traced Global Illumination and Light Bounce was too dark.
+- Fixed: below 100 % render scale the bloom sits on its light, and no thin wrong band at the right and bottom edge.
+- Fixed: **Ray-Traced AO and GT-VBAO work with the in-game SSAO off** (every graphics preset but the top one); they did nothing
+  there. The reflections of armour and metal take them too.
+- Fixed: fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections also where the game draws no
+  shadow of them (they were solid boards).
+- Fixed: PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
+- Fixed: the memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer
+  computed.
+- Test (ATN): a battle at DLSS Performance with Depth of Field and heat haze: clean edges, bloom on its light; far trees and far soldiers
+  cast shadows under Ray-Traced Shadows; two battles in a row with ray tracing: memory falls between them.
+
 ## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's

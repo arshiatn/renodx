@@ -87,7 +87,10 @@ void main(
       r0.zzz
       * (float3(0.100000001,0.100000001,0.100000001) * god_rays_multiplier)
       + r1.xyz;
-  r3.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, (r0.xy) * FrameRenderShare(), r0.y).x;
+  // Below 100% render scale: held on the 3D's last texel, not read from beyond it.
+  float2 depth_size;
+  gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
+  r3.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, RenderShareUv(r0.xy, depth_size), r0.y).x;
   r3.xy = r0.xy * float2(2,-2) + float2(-1,1);
   r3.w = 1;
   r0.x = dot(r3.xyzw, inv_view_projection._m00_m10_m20_m30);

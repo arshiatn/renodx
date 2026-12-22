@@ -58,7 +58,7 @@ void main(
   {
     r0.xy = g_vpos_texel_offset + v0.xy;
     r0.xy = g_screen_size.zw * r0.xy;
-    r1.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, (r0.xy) / DrawRenderShare()).xyzw;
+    r1.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, r0.xy / CameraRenderShare(g_screen_size, g_viewport_dimensions)).xyzw;
     r0.xyzw = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, r0.xy, 0).xyzw;
     r1.w = dot(r0.xyz, float3(0.212599993,0.715200007,0.0722000003));
     r2.xyzw = g_black_and_white_points_sampler.SampleLevel(g_black_and_white_points_sampler_s, float2(0.5,0.5), 0).xyzw;
@@ -102,7 +102,7 @@ void main(
   // HDR: tone_mapper.hlsli.
   const float2 texcoord = g_screen_size.zw * (g_vpos_texel_offset + v0.xy);
   o0 = ToneMapperHdr(g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0),
-                     SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, (texcoord) / DrawRenderShare()),
+                     SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, texcoord / CameraRenderShare(g_screen_size, g_viewport_dimensions)),
                      g_black_and_white_points_sampler.SampleLevel(g_black_and_white_points_sampler_s, float2(0.5f, 0.5f), 0).xy);
   return;
 }
