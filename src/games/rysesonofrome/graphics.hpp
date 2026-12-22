@@ -48,9 +48,12 @@
 #include "../../utils/png.hpp"
 #include "../../utils/state.hpp"
 #include "./attack_patterns.hpp"
+#include "./camera_zoom.hpp"
 #include "./constant_mirror.hpp"
 #include "./dlss_capture.hpp"
 #include "./engine_memory.hpp"
+#include "./hair_motion.hpp"
+#include "./hair_motion_code.hpp"
 #include "./particle_counts.hpp"
 #include "./performance.hpp"
 #include "./pixel_trace.hpp"
@@ -265,13 +268,15 @@ struct PassConstants {
   uint32_t color_encoding;  // 0: the view decodes sRGB, 1: stored values are encoded (gamma 2.2 round trip)
   uint32_t has_camera;      // the current camera below (else motion from the TAA's texture coordinates)
   uint32_t depth_reversed;  // its clip z / w falls with distance (reverse-Z)
-  uint32_t padding;
+  uint32_t has_hair;        // the blended hair's motion and depth are bound (hair_motion.hpp)
   // This frame's camera (g_VS_ViewProjMatr) as world -> uv: x, y and w coefficients (world x, y, z, 1), then its clip
   // z (the DLSS depth).
   std::array<std::array<float, 4>, 3> current_uv;
   std::array<float, 4> current_z;
+  std::array<float, 2> zoom = {1.f, 1.f};  // camera_zoom.hpp
+  std::array<float, 2> padding = {};
 };
-static_assert(sizeof(PassConstants) == 80);
+static_assert(sizeof(PassConstants) == 96);
 
 // Must match ReflectionConstants (b12) in 0x52594506.
 struct ReflectionConstants {
@@ -335,8 +340,10 @@ struct Runtime {
   ComPtr<ID3D11Buffer> upscale_settings;
   Texture depth;
   Texture motion;
+  DXGI_FORMAT motion_format = DXGI_FORMAT_UNKNOWN;  // of `motion` (upscaling.hpp BridgeUse's)
   Texture color;
   Texture output;  // the helper's result: render size (DLAA) or the display size (upscaling)
+  rysesonofrome::hair_motion::HairMotion hair;
   // Upscaling, at the display size: the helper's result encoded like the game's TAA target (its format and view; the
   // view the post pass reads), and the post pass drawn from it (its target's format) for the native upscale.
   Texture taa_full;
@@ -374,6 +381,8 @@ std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_L;  // every ga
 std::atomic<int> upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;     // UPSCALERS' item
 std::atomic<int> ray_reconstruction = 0;                              // RAY_RECONSTRUCTION_CHOICES' item
 std::atomic_bool reflection_distance_hint = true;                     // upscaling.hpp BridgeUse's
+std::atomic<int> motion_precision = 0;                                // MOTION_PRECISIONS' item, as every add-on's row (R-2396)
+constexpr std::array<const char*, 2> MOTION_PRECISIONS = {"32-bit", "16-bit"};
 std::atomic<int> upscaling_debug_view = 0;                            // 1: the motion the upscaler gets (upscale_output)
 
 // The upscaler that runs: the item, with FSR in DLSS's place when DLSS could not start on this GPU (the helper's answer,
@@ -1159,6 +1168,10 @@ std::atomic_bool main_view_bound = false;
 // Reconstruction and frame generation took everything farther as still. NVIDIA: "Motion vectors for all scenes, materials
 // and objects are accurate" (DLSS Programming Guide 3.6). The game's own motion blur keeps its limit: mb00 takes the
 // camera's motion past motion_blur_range, as the game does. Frame generation needs an AA mode, so it is covered.
+// r_MotionBlurThreshold 0 (the game's: 0.0001): an object whose matrix changed by no more than this in a frame gets no motion
+// of its own, 6 mm/s at 60 frames a second, 24 at 240. A helmet's plume on a breathing soldier then changed between its own
+// motion and that of what is behind it from frame to frame (hair_motion.hpp). At 0 all that moves has its own (the same rule
+// of NVIDIA's); what stands still keeps the camera's exact motion. Neither is an option of the game's menu.
 std::atomic<float> motion_blur_range = 0.f;  // the game's limit in metres while it is raised, else 0 (addon.cpp, mb00)
 std::atomic_bool gbuffer_filter = false;  // the game's G-buffer filter kept with DLSS / DLAA (ReShade.ini)
 struct RendererPin {
@@ -1172,11 +1185,16 @@ struct RendererPin {
   bool set = false;
   int game_value = 0;
 };
-std::array<RendererPin, 3> renderer_pins = {{
+std::atomic<float> motion_blur_threshold = 0.f;  // the game's while ours is set, else 0 (its pin's `game_float`)
+std::array<RendererPin, 4> renderer_pins = {{
     {.name = "r_TexNoAnisoAlphaTest", .value = 0},
     {.name = "r_DeferredShadingFilterGBuffer", .value = 0, .keep_game = &gbuffer_filter},
     {.name = "r_MotionBlurMaxViewDist", .value = std::bit_cast<int>(100000.f), .game_float = &motion_blur_range},
+    {.name = "r_MotionBlurThreshold", .value = std::bit_cast<int>(0.f), .game_float = &motion_blur_threshold},
 }};  // Present thread
+// The motion draws of the game's blended hair at every Motion Blur setting (hair_motion_code.hpp), while an AA mode is on.
+rysesonofrome::hair_motion::GameCode hair_motion_code;  // Present thread
+std::atomic<int*> motion_blur_setting = nullptr;  // the player's r_MotionBlur (GameCode::motion_blur); null: not found
 bool attached = false;
 
 // The game's projection jitter (r_PostAAMode): whether it was found, pattern length (frames until the first offset
@@ -1633,7 +1651,7 @@ void CaptureTexture(ID3D11DeviceContext1* context, ID3D11Resource* resource, DXG
   }
   // An sRGB view decodes: linear.
   const bool srgb = format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-  const std::array<float, 4> values = {scale, bias, (srgb ? 1.f / 2.2f : gamma), 0.f};
+  const std::array<float, sizeof(PassConstants) / sizeof(float)> values = {scale, bias, (srgb ? 1.f / 2.2f : gamma)};  // the buffer's size
   context->UpdateSubresource(runtime.capture_constants.Get(), 0, nullptr, values.data(), 0, 0);
   const talesofarise::dlss::ContextStateScope scope(context, runtime.private_state.Get());
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(desc.Width), .Height = static_cast<float>(desc.Height), .MaxDepth = 1.f};
@@ -1942,10 +1960,12 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
 
     ComPtr<ID3D11Device> device;
     context->GetDevice(device.GetAddressOf());
+    const DXGI_FORMAT motion_format = upscaling::CurrentUse().motion_format;
     if (runtime.device != device || runtime.width != width || runtime.height != height || runtime.output_width != output_width
-        || runtime.output_height != output_height) {
+        || runtime.output_height != output_height || runtime.motion_format != motion_format) {
       renodx::utils::log::i("[Ryse DLSS] TAA input ", width, "x", height, ", output ", output_width, "x", output_height, ", color view format ",
-                            static_cast<uint32_t>(color_view.Format), ", target format ", static_cast<uint32_t>(target_desc.Format));
+                            static_cast<uint32_t>(color_view.Format), ", target format ", static_cast<uint32_t>(target_desc.Format), ", motion ",
+                            (motion_format == DXGI_FORMAT_R32G32_FLOAT ? "32-bit" : "16-bit"));
       auto performance = std::move(runtime.performance);
       runtime = {};
       runtime.performance = std::move(performance);
@@ -1974,7 +1994,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
           || FAILED(device->CreateBuffer(&buffer_desc, nullptr, runtime.capture_constants.GetAddressOf()))
           || FAILED(device->CreateBuffer(&settings_desc, nullptr, runtime.upscale_settings.GetAddressOf()))
           || !CreateTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.depth)
-          || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.motion)
+          || !CreateTexture(device.Get(), motion_format, D3D11_BIND_RENDER_TARGET, width, height, &runtime.motion)
           || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.color)
           || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, output_width, output_height,
                             &runtime.output)) {
@@ -1987,6 +2007,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       runtime.height = height;
       runtime.output_width = output_width;
       runtime.output_height = output_height;
+      runtime.motion_format = motion_format;
     }
     upscaling::SetOutputSize(output_width, output_height);
     auto& bridge = twattila::dlaa_bridge::bridge;
@@ -1997,7 +2018,21 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
 
     // The sRGB view decodes; other views (8-bit UNORM, or FP16 from the HDR addon) hold encoded values.
     const bool srgb_view = color_view.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || color_view.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    PassConstants constants = {.color_encoding = (srgb_view ? 0u : 1u), .has_camera = (current_camera ? 1u : 0u)};
+    const bool has_hair = runtime.hair.frame == frame && runtime.hair.device == device && runtime.hair.width == width && runtime.hair.height == height;
+    // Said once when no such hair came at first (OnHairMotionDraw says when it comes).
+    static uint32_t frames_without_hair = 0;
+    constexpr uint32_t FRAMES_WITHOUT_HAIR = 600;
+    if (has_hair) {
+      frames_without_hair = FRAMES_WITHOUT_HAIR + 1;
+    } else if (frames_without_hair <= FRAMES_WITHOUT_HAIR && ++frames_without_hair == FRAMES_WITHOUT_HAIR) {
+      renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": no motion of blended hair in the first ", FRAMES_WITHOUT_HAIR,
+                            " frames: none was near, or the game does not draw it.");
+    }
+    PassConstants constants = {
+        .color_encoding = (srgb_view ? 0u : 1u),
+        .has_camera = (current_camera ? 1u : 0u),
+        .has_hair = (has_hair ? 1u : 0u),
+    };
     if (current_camera) {
       // uv = (0.5 x + 0.5 w, -0.5 y + 0.5 w) / w, as the game's mViewProjPrev.
       const auto& rows = current_camera->view_projection;
@@ -2021,7 +2056,6 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       };
       constants.depth_reversed = (depth_at(1.f) > depth_at(1000.f) ? 1u : 0u);
     }
-    context->UpdateSubresource(runtime.constants.Get(), 0, nullptr, &constants, 0, 0);
 
     // The camera without its jitter (Ray Reconstruction's, FSR's, XeSS's and frame generation's; column vectors, row by
     // row, scaled so that row 3, view forward, has unit length; a symmetric projection): the view (its rows the axes
@@ -2066,14 +2100,26 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       for (uint32_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
       near_plane = -z_offset / z_scale;
       far_plane = (std::abs(1.f - z_scale) > 1e-6f) ? z_offset / (1.f - z_scale) : 10001.542f;
+      if (runtime.previous_kept && runtime.last_frame != UINT64_MAX && frame == runtime.last_frame + 1) {
+        constants.zoom = rysesonofrome::CameraZoom(runtime.previous_view_projection, view_projection);
+        // Once: the first zoom (over a tenth of a pixel at 4K's edge), the log's proof.
+        static bool logged_zoom = false;
+        if (std::abs(constants.zoom[0] - 1.f) > 5e-5f && !std::exchange(logged_zoom, true)) {
+          renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the camera zooms, and its motion is in the upscaler's (last frame's scale ",
+                                constants.zoom[0], " of this one's).");
+        }
+      }
     }
+    context->UpdateSubresource(runtime.constants.Get(), 0, nullptr, &constants, 0, 0);
 
+    constexpr UINT HAIR_SLOT = 8;  // 0x52594501's t8, t9
     // The game's pixel-stage and output state this pass changes, restored on every exit (CryEngine caches
     // its bindings).
     struct SavedState {
       ID3D11DeviceContext1* context;
       ComPtr<ID3D11PixelShader> shader;
       ComPtr<ID3D11ShaderResourceView> srv;
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> hair_srvs;
       ComPtr<ID3D11Buffer> constants;
       ComPtr<ID3D11BlendState> blend;
       std::array<float, 4> blend_factor = {};
@@ -2089,12 +2135,17 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
         context->PSSetShader(shader.Get(), nullptr, 0);
         ID3D11ShaderResourceView* srvs[] = {srv.Get()};
         context->PSSetShaderResources(0, 1, srvs);
+        const std::array<ID3D11ShaderResourceView*, 2> hair_pointers = {hair_srvs[0].Get(), hair_srvs[1].Get()};
+        context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair_pointers.size()), hair_pointers.data());
         ID3D11Buffer* buffers[] = {constants.Get()};
         context->PSSetConstantBuffers(12, 1, buffers);
       }
     } saved = {.context = context.Get(), .targets = &targets, .depth_stencil = depth_stencil.Get()};
     context->PSGetShader(saved.shader.GetAddressOf(), nullptr, nullptr);
     context->PSGetShaderResources(0, 1, saved.srv.GetAddressOf());
+    for (UINT index = 0; index < saved.hair_srvs.size(); ++index) {
+      context->PSGetShaderResources(HAIR_SLOT + index, 1, saved.hair_srvs[index].GetAddressOf());
+    }
     context->PSGetConstantBuffers(12, 1, saved.constants.GetAddressOf());
     context->OMGetBlendState(saved.blend.GetAddressOf(), saved.blend_factor.data(), &saved.sample_mask);
 
@@ -2113,6 +2164,9 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       ID3D11RenderTargetView* outputs[] = {runtime.depth.rtv.Get(), runtime.motion.rtv.Get(), runtime.color.rtv.Get()};
       context->PSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
       context->PSSetConstantBuffers(12, 1, buffers);
+      // Also without hair (then not used): the shader reads them, and a view of the game's may be of another kind.
+      const std::array<ID3D11ShaderResourceView*, 2> hair = {runtime.hair.motion.srv.Get(), runtime.hair.depth.srv.Get()};
+      context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair.size()), hair.data());
       context->OMSetRenderTargets(3, outputs, nullptr);
       context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
       DrawAgain(context.Get(), command.arguments);
@@ -2284,8 +2338,8 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
                          1.f, 0.f, 1.f / 2.2f);
           if (captured == frame) {
             // Pixels / 32 around gray, and fine: -0.5 to 0.5 pixels (still camera: gray).
-            CaptureTexture(context.Get(), runtime.motion.resource.Get(), DXGI_FORMAT_R16G16_FLOAT, "dlss_motion", 1.f / 32.f, .5f, 1.f);
-            CaptureTexture(context.Get(), runtime.motion.resource.Get(), DXGI_FORMAT_R16G16_FLOAT, "dlss_motion_fine", 1.f, .5f, 1.f);
+            CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion", 1.f / 32.f, .5f, 1.f);
+            CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion_fine", 1.f, .5f, 1.f);
           }
           CaptureTexture(context.Get(), runtime.output.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("dlss_output{}", next),
                          1.f, 0.f, 1.f / 2.2f);
@@ -2315,6 +2369,47 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     if (!jitter_found) status += ", but the game's jitter was not found (see below)";
     SetStatus(status);
     return {.bypass = !upscaling};
+  }
+};
+
+// The game's motion draws of its blended objects, before its TAA: the hair's first into the upscalers' motion
+// (hair_motion.hpp). The draw itself is for the game's motion blur of objects: left out while the player has that off.
+constexpr auto OnHairMotionDraw = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, command_action::DrawArguments>
+                && !std::is_same_v<Arguments, command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    using rysesonofrome::hair_motion::SHADERS;
+    int* const setting = motion_blur_setting.load();
+    const command_action::CallbackResult<Context> result = {
+        .bypass = setting != nullptr
+                  && std::atomic_ref<int>(*setting).load(std::memory_order_relaxed) < rysesonofrome::hair_motion::MOTION_BLUR_OBJECTS,
+    };
+    const auto shader = std::ranges::find(SHADERS, command.matched_shader_hash);
+    if (shader == SHADERS.end() || requested_mode.load() == AAMode::OFF
+        || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) {
+      return result;
+    }
+    uint64_t frame;
+    {
+      const std::shared_lock lock(state.mutex);
+      if (state.device != command.cmd_list->get_device()) return result;
+      frame = state.frame;
+    }
+    const auto context = ImmediateContext(command.cmd_list);
+    if (!context) return result;
+    const std::lock_guard runtime_lock(runtime_mutex);
+    const std::string_view missed = rysesonofrome::hair_motion::DrawHair(
+        context.Get(), &runtime.hair, {__0x52594507, __0x52594508}, static_cast<size_t>(shader - SHADERS.begin()), frame,
+        [&] { DrawAgain(context.Get(), command.arguments); });
+    static std::vector<std::string_view> logged;  // each answer once
+    if (std::ranges::find(logged, missed) == logged.end()) {
+      logged.push_back(missed);
+      renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the blended hair's motion ",
+                            (missed.empty() ? "goes to the upscaler" : "is left out: "), missed);
+    }
+    return result;
   }
 };
 
@@ -2931,6 +3026,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
         pin.game_float->store(pin.set ? std::bit_cast<float>(pin.game_value) : 0.f, std::memory_order_relaxed);
       }
     }
+    if (mode != AAMode::OFF && !hair_motion_code.searched) {
+      rysesonofrome::hair_motion::Find(&hair_motion_code);
+      motion_blur_setting.store(hair_motion_code.motion_blur);
+      renodx::utils::log::i("[Ryse DLSS] The game's code of its blended hair's motion: ", hair_motion_code.details);
+    }
+    if (const std::string became = rysesonofrome::hair_motion::Use(&hair_motion_code, mode != AAMode::OFF); !became.empty()) {
+      renodx::utils::log::i("[Ryse DLSS] The game draws its blended hair's motion ", became,
+                            (hair_motion_code.motion_blur != nullptr ? std::format(" (its Motion Blur is {})", *hair_motion_code.motion_blur) : ""));
+    }
   }
 
   // Options the addon applies itself: screen-space reflections (the item, for the render thread: OnReflectionDraw) and
@@ -3472,6 +3576,8 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
   use.reflection_distance_hint = reflection_distance_hint.load();
   use.guides = use.guides || reconstruct;
   use.upscaler = active ? static_cast<uint32_t>(chosen) + 1 : 0u;
+  const bool precise = active && chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS) && motion_precision.load() == 0;
+  use.motion_format = precise ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
   // FrameGenerationMultiplier 2-6, 0 Dynamic (frame_generation.hpp's 1), 1 off (Reflex alone).
   const bool generation = active && frame_generation.load();
   const uint32_t multiplier = frame_multiplier.load();
@@ -3551,6 +3657,9 @@ inline void DrawAntiAliasing(bool advanced) {
       ImGui::EndCombo();
     }
     if (nvidia_model) {
+      combo("Motion Vector Precision", "MotionPrecision", &motion_precision, MOTION_PRECISIONS,
+            "32-bit: more precise for fast motion; uses more video memory at 4K.\n"
+            "16-bit: less video memory; fast motion is a little less precise.");
       combo("Ray Reconstruction (Experimental)", "RayReconstructionPreset", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES,
             "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: less noise in everything ray-traced.\n"
             "Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll.");
@@ -4222,6 +4331,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   load_choice("RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_OLD.size());
   ray_reconstruction.store(RAY_RECONSTRUCTION_OLD[ray_reconstruction.load()]);
   load_choice("RayReconstructionPreset", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES.size());
+  load_choice("MotionPrecision", &motion_precision, MOTION_PRECISIONS.size());
   load_choice("UpscalingDebugView", &upscaling_debug_view, 2);
   load_choice("FrameGenerationMethod", &frame_method, FRAME_METHODS.size());
   load_choice("FrameGenerationHudRecomposition", &hud_recomposition, 2);
@@ -4263,6 +4373,10 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   reshade::register_event<reshade::addon_event::push_descriptors>(twattila::texture_lod_bias::OnPushDescriptors);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::texture_lod_bias::OnDestroyDevice);
   command_action::Register(OnTaaDraw, {.shader_hash = TAA_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t shader_hash : {rysesonofrome::hair_motion::SHADERS[0], rysesonofrome::hair_motion::SHADERS[1],
+                                     rysesonofrome::hair_motion::OTHER_BLENDED_SHADER}) {
+    command_action::Register(OnHairMotionDraw, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   for (const uint32_t shader_hash : {SMAA_EDGES_SHADER, SMAA_WEIGHTS_SHADER, SMAA_BLEND_SHADER}) {
     command_action::Register(OnSmaaDraw, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
@@ -4283,6 +4397,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
 inline void Uninstall() {
   if (!attached) return;
   command_action::Unregister(OnTaaDraw);
+  command_action::Unregister(OnHairMotionDraw);
   command_action::Unregister(OnSmaaDraw);
   command_action::Unregister(OnPostDraw);
   command_action::Unregister(OnUpscaleDraw);
@@ -4324,6 +4439,7 @@ inline void Uninstall() {
   rysesonofrome::engine_memory::ApplyCodePatch(&jitter_control.jitter_setup, false);
   rysesonofrome::engine_memory::ApplyCodePatch(&jitter_control.pause_flag_check, false);
   rysesonofrome::engine_memory::ApplyCodePatch(&character_animation.lod_lists, false);
+  rysesonofrome::hair_motion::Use(&hair_motion_code, false);
   rysesonofrome::particle_counts::Uninstall();
   rysesonofrome::attack_patterns::Uninstall();
   Reset();

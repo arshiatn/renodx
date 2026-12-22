@@ -68,8 +68,7 @@ struct TestScene {
 };
 static TestScene test_scene;
 
-template <typename... Rest>
-bool PrepareForTest(ID3D11Device*, UINT, UINT, Rest...) {
+inline bool PrepareForTest(ID3D11Device*, UINT, UINT, bool, bool, DXGI_FORMAT, bool, uint32_t, uint32_t, uint32_t, bool, const PrepareOptions&) {
   return true;
 }
 

@@ -19,7 +19,6 @@
 #include <format>
 #include <memory>
 #include <mutex>
-#include <cmath>
 #include <string>
 #include <utility>
 
@@ -60,18 +59,21 @@
 #include "../twattila/water_effects.hpp"
 #include "./building_masks.hpp"
 #include "./cut_out_masks.hpp"
+#include "./dead_units.hpp"
 #include "./faded_pixel_shaders.hpp"
 #include "./game_gi.hpp"
 #include "./shadow_map_size.hpp"
 #include "./object_motion.hpp"
 #include "./vfx_particles.hpp"
 #include "./resolution_scale.hpp"
+#include "./sun_shadows.hpp"
 #include "./taa_dlss.hpp"
-#include "./more_tests.h"
+#include "./more_tests.hpp"
 #include "../twrome2/engine_tweaks.hpp"
 #include "../twwarhammer2/ao_trace.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "./shared.h"
+#include "../twattila/frame_gamma.hlsli"
 
 constexpr char BUILD_DATE[] = __DATE__;
 constexpr char BUILD_TIME[] = __TIME__;
@@ -913,8 +915,9 @@ Copy mip_down;
 Copy mip_blur_x;
 Copy mip_blur_y;
 Copy depth_step;
-// The GI voxels' relevance and the shadow blur map a screen uv as if the picture filled its texture (Experimental row).
-float scale_fix_row = 0.f;
+// The GI voxels' relevance and the shadow blur map a screen uv as if the picture filled its texture (GI and Shadow Blur at Scale).
+// The copies read the game's own sizes alone, so they stand at every row of the addon's.
+float scale_fix_row = 1.f;
 Copy gi_relevance;
 Copy shadow_blur;
 enum class MipChain : uint8_t { NONE, RADIANCE, HIT };
@@ -947,7 +950,7 @@ float light_row = 1.f;
 Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frame_light;
 // Fog in Reflections (row): the game's fog numbers and its fog's light, measured after its light draw (rt_fog_learn), for the
 // helper's reflections one frame on (twattila/rt_leg_fog.hlsli).
-float fog_row = 0.f;
+float fog_row = 1.f;
 Copy fog_learn;
 ID3D11Resource* fog_light_resource = nullptr;  // by identity only
 Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fog_light;
@@ -959,6 +962,7 @@ struct FogLearnConstants {
 };
 FogLearnConstants fog_learn_written;
 bool fog_learn_logged = false;
+std::atomic_bool fog_view_failed_logged = false;
 // The fog's light draw wrote the sun texture's fog texels since the last march; they hold a fog's numbers.
 bool fog_learned = false;
 bool fog_in_sun_texels = false;
@@ -1092,11 +1096,15 @@ constexpr auto OnFogLight = []<typename Context>(Context& command) -> renodx::ut
     Microsoft::WRL::ComPtr<ID3D11Resource> resource;
     target->GetResource(resource.GetAddressOf());
     if (fog_light_resource != resource.Get()) {
-      fog_light.Reset();
+      fog_light_resource = nullptr;
+      if (FAILED(device->CreateShaderResourceView(resource.Get(), nullptr, fog_light.ReleaseAndGetAddressOf()))) {
+        if (!fog_view_failed_logged.exchange(true, std::memory_order_relaxed)) {
+          renodx::utils::log::e("[Warhammer III] Fog in Reflections: the fog light's view could not be made.");
+        }
+        return;
+      }
       fog_light_resource = resource.Get();
-      device->CreateShaderResourceView(resource.Get(), nullptr, fog_light.GetAddressOf());
     }
-    if (!fog_light) return;
     if (!fog_learn.shader && FAILED(device->CreateComputeShader(fog_learn.code.data(), fog_learn.code.size(), nullptr, fog_learn.shader.GetAddressOf()))) return;
     if (!fog_learn_constants) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -1293,7 +1301,6 @@ bool OnMipStep(reshade::api::command_list* cmd_list, Copy* copy, bool depth_leve
 
 bool OnScaleFix(reshade::api::command_list* cmd_list, Copy* copy) {
   if (scale_fix_row == 0.f || twattila::frame_history::render_width.load(std::memory_order_relaxed) == 0) return true;
-  if (twattila::frame_history::effect_share.load(std::memory_order_relaxed) >= 1.f) return true;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native != nullptr) {
@@ -1354,21 +1361,21 @@ void OnResolved(reshade::api::command_list* cmd_list) {
 // The sun's mask (E6BCBA8A, before the sun draw and this frame's trace) the same, while rays cast the sun's shadow: lit cascades, no
 // contact march; smoke, clouds and the terrain's map stay. Fog, portraits and forward passes read the maps, so the casters still draw.
 // With the maps kept under ours (Bend Screen-Space Shadows; the rays always replace them, ATN 11-16) the game's own bytes draw
-// the mask without their contact march, the one method per effect: its sss constants (b3) as a copy with
-// sss_screen_space_shadows_enabled (byte 28) 0, the game with its in-game screen-space shadows off; the game's buffer bound again
-// after the draw.
+// the mask without their contact march, the one method per effect (sun_shadows::MarchOff). So does F09472EC, the mask of the in-game
+// shadows off, under the rays too: it reads no cascades.
 // Fog Strength off 1 too on what no upsample scales: the 3 full-resolution fog lights and the legacy fog (the half-resolution lights go
 // through 78E4CBF2; the extinction 34719E09 is every map's). None of the 4 drew in any run: level B.
 namespace traced_lights {
 
-constexpr std::array<uint32_t, 16> SHADERS = {0x8AD6BFD4, 0xEBF0B0A0, 0xB2453C88, 0x1315B4F2, 0x2240F035, 0xF551453C, 0xBE7249F1, 0xEE766574,
+constexpr std::array<uint32_t, 17> SHADERS = {0x8AD6BFD4, 0xEBF0B0A0, 0xB2453C88, 0x1315B4F2, 0x2240F035, 0xF551453C, 0xBE7249F1, 0xEE766574,
                                               0xA8F5202D, 0xC506E37C, 0xD13AF2EA, 0x4347C118, 0x438D86B8, 0x7998DC13,
-                                              0xE6BCBA8A, 0xC5B0D1F3};
+                                              twwarhammer3::sun_shadows::MASKS[0].shader_hash, 0xC5B0D1F3,
+                                              twwarhammer3::sun_shadows::MASKS[1].shader_hash};
 constexpr size_t POINT_LIGHT_SHADERS = 8;
 constexpr size_t FOG_SHADERS = 6;
 constexpr size_t SUN_MASK = POINT_LIGHT_SHADERS + FOG_SHADERS;
 constexpr size_t LEGACY_FOG = SUN_MASK + 1;
-constexpr UINT SSS_MARCH_OFFSET = 28;
+constexpr size_t SUN_MASK_WITHOUT_CASCADES = LEGACY_FOG + 1;  // no shader of ours
 std::atomic_bool bend_runs = false;  // Bend's mask this frame (OnPresent)
 std::array<std::span<const uint8_t>, SHADERS.size()> codes = {};
 std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, SHADERS.size()> ours = {};
@@ -1379,9 +1386,9 @@ Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;
 Microsoft::WRL::ComPtr<ID3D11Buffer> fog_strength_buffer;  // b8: the slider minus 1
 float fog_strength_written = 1.f;
 Microsoft::WRL::ComPtr<ID3D11Buffer> game_b8;
-Microsoft::WRL::ComPtr<ID3D11Buffer> sss_without_march;  // b3's copy
-Microsoft::WRL::ComPtr<ID3D11Buffer> zeros;
-Microsoft::WRL::ComPtr<ID3D11Buffer> game_b3;
+bool b8_swapped = false;
+std::atomic_bool create_failed_logged = false;
+twwarhammer3::sun_shadows::MarchOff march_off;
 ID3D11Device* own_device = nullptr;  // what `ours` and fog_strength_buffer were made on (DeviceChanged)
 
 void OnDestroyDevice(reshade::api::device*) {
@@ -1389,9 +1396,7 @@ void OnDestroyDevice(reshade::api::device*) {
   game_shader.Reset();
   fog_strength_buffer.Reset();
   game_b8.Reset();
-  sss_without_march.Reset();
-  zeros.Reset();
-  game_b3.Reset();
+  march_off = {};
 }
 
 // Registered after rt_scene's hooks, so run after them: their texture is bound by now, or isn't this frame.
@@ -1400,7 +1405,8 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
   const size_t index = &hash - SHADERS.data();
   const bool first_run = !logged[index].exchange(true, std::memory_order_relaxed);
   if (first_run) {
-    renodx::utils::log::i(std::format("[Warhammer III] First run: {} draw, ps {:08X}.", (index == SUN_MASK) ? "sun mask" : "light or fog", hash));
+    renodx::utils::log::i(std::format("[Warhammer III] First run: {} draw, ps {:08X}.",
+                                      (index == SUN_MASK || index == SUN_MASK_WITHOUT_CASCADES) ? "sun mask" : "light or fog", hash));
   }
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -1436,60 +1442,30 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
   if (DeviceChanged(native, &own_device)) {
     OnDestroyDevice(nullptr);
   }
-  if (index == SUN_MASK) {
+  bool scales_fog = false;
+  if (index == SUN_MASK || index == SUN_MASK_WITHOUT_CASCADES) {
     if (!twattila::frame_history::MainViewport(native)) return {};
     const bool traced = twattila::rt_scene::SunShadowsTraced();
     if (!traced && !bend_runs.load(std::memory_order_relaxed)) return {};
-    if (!traced) {
-      native->PSGetConstantBuffers(3, 1, game_b3.ReleaseAndGetAddressOf());
-      D3D11_BUFFER_DESC desc = {};
-      if (game_b3) {
-        game_b3->GetDesc(&desc);
-      }
-      if (desc.ByteWidth < SSS_MARCH_OFFSET + sizeof(uint32_t)) {
-        game_b3.Reset();
-        return {};
-      }
-      D3D11_BUFFER_DESC copy_desc = {};
-      if (sss_without_march) {
-        sss_without_march->GetDesc(&copy_desc);
-      }
-      if (copy_desc.ByteWidth != desc.ByteWidth || !zeros) {
-        Microsoft::WRL::ComPtr<ID3D11Device> device;
-        native->GetDevice(device.GetAddressOf());
-        constexpr std::array<uint32_t, 4> ZEROS = {};
-        const D3D11_BUFFER_DESC copy = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-        const D3D11_BUFFER_DESC zeros_desc = {.ByteWidth = sizeof(ZEROS), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-        const D3D11_SUBRESOURCE_DATA zeros_data = {.pSysMem = ZEROS.data()};
-        if (FAILED(device->CreateBuffer(&copy, nullptr, sss_without_march.ReleaseAndGetAddressOf()))
-            || FAILED(device->CreateBuffer(&zeros_desc, &zeros_data, zeros.ReleaseAndGetAddressOf()))) {
-          sss_without_march.Reset();
-          game_b3.Reset();
-          return {};
-        }
-      }
-      // A constant buffer takes no update of a part: the game's whole, then the flag from the buffer of zeros.
-      native->CopyResource(sss_without_march.Get(), game_b3.Get());
-      const D3D11_BOX flag = {.left = 0, .top = 0, .front = 0, .right = sizeof(uint32_t), .bottom = 1, .back = 1};
-      native->CopySubresourceRegion(sss_without_march.Get(), 0, SSS_MARCH_OFFSET, 0, 0, zeros.Get(), 0, &flag);
-      native->PSSetConstantBuffers(3, 1, sss_without_march.GetAddressOf());
+    if (!traced || index == SUN_MASK_WITHOUT_CASCADES) {
+      if (!march_off.Bind(native, twwarhammer3::sun_shadows::MASKS[(index == SUN_MASK) ? 0 : 1].constants_slot)) return {};
       if (!march_off_logged.exchange(true, std::memory_order_relaxed)) {
-        renodx::utils::log::i("[Warhammer III] Applied: the game's contact march off in the sun mask (Bend shadows the sun).");
+        renodx::utils::log::i(std::format("[Warhammer III] Applied: the game's contact march off in the sun mask {:08X} ({}).", hash,
+                                          traced ? "rays" : "Bend"));
       }
       return {.post_callback = [](Context& post, const void*) {
         auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
         renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
         if (post_native != nullptr) {
-          post_native->PSSetConstantBuffers(3, 1, game_b3.GetAddressOf());
+          march_off.PutBack(post_native);
         }
-        game_b3.Reset();
       }};
     }
   } else {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bound;
     // rt_local_lights.hlsli's mask, rt_fog.hlsli's fog.
     if (index != LEGACY_FOG) native->PSGetShaderResources((index < POINT_LIGHT_SHADERS) ? 42 : 43, 1, bound.GetAddressOf());
-    const bool scales_fog = shader_injection.fog_strength != 1.f && (hash == 0xC506E37C || hash == 0x4347C118 || hash == 0x7998DC13 || index == LEGACY_FOG);
+    scales_fog = shader_injection.fog_strength != 1.f && (hash == 0xC506E37C || hash == 0x4347C118 || hash == 0x7998DC13 || index == LEGACY_FOG);
     if (!bound && !scales_fog) return {};
     if (scales_fog) {
       const std::array<float, 4> above_one = {shader_injection.fog_strength - 1.f, 0.f, 0.f, 0.f};
@@ -1504,8 +1480,6 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
         native->UpdateSubresource(fog_strength_buffer.Get(), 0, nullptr, above_one.data(), 0, 0);
         fog_strength_written = shader_injection.fog_strength;
       }
-      native->PSGetConstantBuffers(8, 1, game_b8.ReleaseAndGetAddressOf());
-      native->PSSetConstantBuffers(8, 1, fog_strength_buffer.GetAddressOf());
     }
   }
   auto& shader = ours[index];
@@ -1513,8 +1487,19 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
     const auto code = codes[index];
-    if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) return {};
+    if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) {
+      if (!create_failed_logged.exchange(true, std::memory_order_relaxed)) {
+        renodx::utils::log::e(std::format("[Warhammer III] Rays not applied: ps {:08X} could not be made, the game's runs.", hash));
+      }
+      return {};
+    }
     renodx::utils::log::i(std::format("[Warhammer III] Rays applied: {} draw, ps {:08X}.", (index == SUN_MASK) ? "sun mask" : "light or fog", hash));
+  }
+  // Nothing returns from here on without the callback that puts both back.
+  if (scales_fog) {
+    native->PSGetConstantBuffers(8, 1, game_b8.ReleaseAndGetAddressOf());
+    native->PSSetConstantBuffers(8, 1, fog_strength_buffer.GetAddressOf());
+    b8_swapped = true;
   }
   native->PSGetShader(game_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
   native->PSSetShader(shader.Get(), nullptr, 0);
@@ -1524,7 +1509,7 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
     if (post_native == nullptr) return;
     post_native->PSSetShader(game_shader.Get(), nullptr, 0);
     game_shader.Reset();
-    if (game_b8) {
+    if (std::exchange(b8_swapped, false)) {
       post_native->PSSetConstantBuffers(8, 1, game_b8.GetAddressOf());
       game_b8.Reset();
     }
@@ -1665,7 +1650,7 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -1718,19 +1703,19 @@ void BuildRuntimeData() {
       // UpgradeRTVReplaceShader(EMPTY),
       __ALL_CUSTOM_SHADERS,
   };
-  // The AO trace (Advanced): the ambient occlusion's depth downsample (ssao00) and collect (ssao01), replaced so their
-  // hooks run.
+  const auto not_injected = [](auto*) { return false; };
+  // The ambient occlusion's depth downsample (ssao00) and collects (ssao01, ssao02): their hooks alone, the game's bytes run
+  // (our collects, written for the Visibility Bitmask, load about 5.5x the textures of the game's groupshared tile).
   // Ambient Occlusion: Visibility Bitmask in the collects (line_sweep_bitmask.hlsli), with the camera of the last
   // tonemap (t00's b1, bound at b1) and, for the collect without depth (ssao02), the sweep's depth (bound at t2;
   // line_sweep_ao.hpp).
-  custom_shaders[0x49F538CF].on_draw = [](auto* cmd_list) {
+  custom_shaders[0x49F538CF] = {.crc32 = 0x49F538CF, .on_inject = not_injected, .on_draw = [](auto* cmd_list) {
     tw::ao_trace::OnPass(cmd_list, 0x49F538CF, true);
     return !twattila::ao_skip::GameSsaoOut();
-  };
-  // The collects' replacements are the game's code only (Game's costs what it did); the Visibility Bitmask is the
-  // addon's own pass (DispatchInstead) with OnCollect's depth and camera (without them, the first frame: the game's, or open
-  // with the sweep skipped).
-  custom_shaders[0xEE5C29AE].on_draw = [](auto* cmd_list) {
+  }};
+  // The Visibility Bitmask is the addon's own pass (DispatchInstead) with OnCollect's depth and camera (without them, the first
+  // frame: the game's, or open with the sweep skipped).
+  custom_shaders[0xEE5C29AE] = {.crc32 = 0xEE5C29AE, .on_inject = not_injected, .on_draw = [](auto* cmd_list) {
     tw::ao_trace::OnPass(cmd_list, 0xEE5C29AE, true);
     if (twattila::ao_skip::GameSsaoOut()) {
       twattila::ao_skip::ClearOpen(cmd_list, true);
@@ -1748,8 +1733,8 @@ void BuildRuntimeData() {
       twattila::ao_skip::ClearOpen(cmd_list, true);
     }
     return !dispatched && !sweep_skipped;
-  };
-  custom_shaders[0x2A629B2B].on_draw = [](auto* cmd_list) {
+  }};
+  custom_shaders[0x2A629B2B] = {.crc32 = 0x2A629B2B, .on_inject = not_injected, .on_draw = [](auto* cmd_list) {
     tw::ao_trace::OnPass(cmd_list, 0x2A629B2B, true);
     if (twattila::ao_skip::GameSsaoOut()) {
       twattila::ao_skip::ClearOpen(cmd_list, true);
@@ -1767,10 +1752,9 @@ void BuildRuntimeData() {
       twattila::ao_skip::ClearOpen(cmd_list, true);
     }
     return !dispatched && !sweep_skipped;
-  };
+  }};
   // The reflection pass (fx_hierarchical_depth_buffer's first reduction, fx_environment_specular_light's march, its 2 blurs,
   // resolve): its replacement isn't the game's unless asked for (the reflections namespace above).
-  const auto not_injected = [](auto*) { return false; };
   // fx_ssao's sweep, the one pass of the AO's that reads a depth at every scale: the downsample stops below about 2/3 (traces
   // c1a, c2a), and a depth kept from it would stay the last full-size frame's.
   custom_shaders[0x004BB1D4] = {.crc32 = 0x004BB1D4, .on_inject = not_injected, .on_draw = [](auto* cmd_list) {
@@ -1808,7 +1792,7 @@ void BuildRuntimeData() {
   custom_shaders[0x2559E5AE] = {.crc32 = 0x2559E5AE, .on_inject = not_injected, .on_draw = [](auto* cmd_list) { return reflections::OnBlur(cmd_list, &reflections::blur_x_full); }, .on_drawn = &reflections::SwapBack};
   custom_shaders[0xDB5D3C54] = {.crc32 = 0xDB5D3C54, .on_inject = not_injected, .on_draw = [](auto* cmd_list) { return reflections::OnBlur(cmd_list, &reflections::blur_y_full); }, .on_drawn = &reflections::SwapBack};
   // Point lights and fog: the same, our copies aren't the game's unless the rays are bound (the traced_lights namespace above).
-  for (size_t index = 0; index < traced_lights::SHADERS.size(); ++index) {
+  for (size_t index = 0; index < traced_lights::SUN_MASK_WITHOUT_CASCADES; ++index) {
     const uint32_t hash = traced_lights::SHADERS[index];
     traced_lights::codes[index] = custom_shaders[hash].code;
     custom_shaders[hash] = {.crc32 = hash, .on_inject = not_injected};
@@ -1821,8 +1805,8 @@ void BuildRuntimeData() {
   }
   // The game's auto exposure runs only where a scene's environment turns it on (in none of 95 traces): logged once.
   custom_shaders[0x1E448816].on_replace = [](auto*) {
-    static bool logged = false;
-    if (!std::exchange(logged, true)) renodx::utils::log::i("[Warhammer III] The game's auto exposure runs (fx_autoexposurecs 1E448816).");
+    static std::atomic_bool logged = false;
+    if (!logged.exchange(true, std::memory_order_relaxed)) renodx::utils::log::i("[Warhammer III] The game's auto exposure runs (fx_autoexposurecs 1E448816).");
     return IsModdedAutoExposureEnabled() && IsHDRMode();
   };
   custom_shaders[0xE2EE82F8].on_draw = [](auto* cmd_list) {
@@ -1856,7 +1840,7 @@ void BuildRuntimeData() {
     }
     const bool draw = aa_target::OnDrawTonemap(cmd_list);
     // Before the mod pushes the constants to this draw.
-    shader_injection.tonemap_at_render_size = twwarhammer3::taa_dlss::OnTonemapDraw(native, aa_target::rt_swapped, aa_target::data.width, aa_target::data.height) ? 1.f : 0.f;
+    shader_injection.tonemap_at_render_size = twwarhammer3::taa_dlss::OnTonemapDraw(cmd_list, native, aa_target::rt_swapped, aa_target::data.width, aa_target::data.height) ? 1.f : 0.f;
     return draw;
   };
   // The game's strength is clamp(clamp((1 - scale) x 1.5, 0, 1) + its own, 0, 1) (TAA's modes): the first part makes up for its own
@@ -1864,16 +1848,16 @@ void BuildRuntimeData() {
   custom_shaders[0x9D3602F2].on_draw = [](auto* cmd_list) {
     shader_injection.sharpening_term =
         twwarhammer3::taa_dlss::ScaledThisFrame() ? std::clamp((1.f - twwarhammer3::taa_dlss::RenderShare()) * 1.5f, 0.f, 1.f) : 0.f;
-    static float logged_term = -1.f;
-    if (rt_sliders.debug_log != 0.f && logged_term != shader_injection.sharpening_term) {
-      logged_term = shader_injection.sharpening_term;
+    static std::atomic<float> logged_term = -1.f;
+    if (rt_sliders.debug_log != 0.f && logged_term.load(std::memory_order_relaxed) != shader_injection.sharpening_term) {
+      logged_term.store(shader_injection.sharpening_term, std::memory_order_relaxed);
       auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&native);
       Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
       native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
       if (const auto strength = (constants ? twattila::frame_trace::ReadBuffer<float>(native, constants.Get(), 0, 1) : std::vector<float>{}); !strength.empty()) {
         renodx::utils::log::i(std::format("[Warhammer III] Sharpening: the game's strength {:g}, its part for its own upscale {:g}, left {:g}.",
-                                          strength[0], logged_term, std::max(strength[0] - logged_term, 0.f)));
+                                          strength[0], shader_injection.sharpening_term, std::max(strength[0] - shader_injection.sharpening_term, 0.f)));
       }
     }
     return frame_copy::OnDraw(cmd_list);
@@ -1919,40 +1903,7 @@ void BuildRuntimeData() {
     twattila::graphics_page::Note(twattila::graphics_page::FULL_DOWNLOAD_NOTE, "General", twattila::graphics_page::WARNING_TINT,
                                   [] { return !twattila::dlaa_bridge::HelperInstalled(); }),
     // Gamma Correction //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BULLET,
-    //     .label = "Correct Windows' washed out gamma decode.",
-    //     .section = "Gamma Correction",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "gamma_correction",
-    //     .binding = &shader_injection.gamma_correction,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Enable Correction",
-    //     .section = "Gamma Correction",
-    //     .tooltip = "Emulate Gamma 2.2 EOTF.\n(Attached to Scene Paper White.)",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "(Google Slides) Further Explanation & Test",
-    //     .section = "Gamma Correction",
-    //     .group = "button-line-1",
-    //     .on_change = []() {
-    //       renodx::utils::platform::LaunchURL("https://docs.google.com/presentation/d/e/2PACX-1vSXeLHlbm6repcS7fels1-SXYGRmzziRrnuJ8nDO8J5rsWV3dT1-nVyCKp0Tj_stwx-9qlCI-N6rYIT/pub?start=false&loop=false&slide=id.g3e007eafba8_0_0");
-    //     },
-    // },
     // Peak //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "peak_test",
-    //     .binding = &shader_injection.peak_test,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 0.f,
-    //     .label = "Calibration",
-    //     .section = "Peak",
-    //     .tooltip = "3 rectangles within a large one.\n\n- Left: Not Visible.\n- Middle: Barely Visible.\n- Right: Easily Visible.\n\n(Ofc, you can always set lower to personal pref.)",
-    // },
-    
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
         .label = "Keep the in-game brightness at 100%.",
@@ -1969,21 +1920,7 @@ void BuildRuntimeData() {
         .tooltip = "Maximum brightness output in nits.",
         .min = 400.f,
         .max = 10000.f,
-        // .is_enabled = IsHDRMode,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "whiteclip",
-    //     .binding = &shader_injection.whiteclip,
-    //     .default_value = 1.f,
-    //     .label = "Clip",
-    //     .section = "Peak",
-    //     .tooltip = "Raise to increase clipping in highlights.",
-    //     .min = 0.1f,
-    //     .max = 2.f,
-    //     .format = "%.2f",
-    // },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "diffuse_white_nits",
@@ -1994,9 +1931,6 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of the scene/game.",
         .min = 1.f,
         .max = 500.f,
-        // .is_enabled = IsHDRMode,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "graphics_white_nits",
@@ -2007,9 +1941,6 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of UI and HUD in nits.",
         .min = 1.f,
         .max = 500.f,
-        // .is_enabled = IsHDRMode,
-        // .format = "%.2f",
-        // .parse = [](float value) { return value / 80.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "tonemapper",
@@ -2073,57 +2004,8 @@ void BuildRuntimeData() {
         },
     },
     // Extra //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "uvdistort",
-    //     .binding = &shader_injection.uvdistort,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "Lens Distortion",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle lens distortion on color.",
-    // },
-
-    // new renodx::utils::settings::Setting{
-    //     .key = "filmgrain",
-    //     .binding = &shader_injection.filmgrain,
-    //     .default_value = 1.f,
-    //     .label = "Film Grain",
-    //     .section = "Extra",
-    //     .tooltip = "Multiplier on film grain effect.",
-    //     .min = 0.f,
-    //     .max = 1.f,
-    //     .format = "%.2f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "lut",
-    //     .binding = &shader_injection.lut,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "LUT (Debug)",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle color grading via LUT.",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "ui",
-    //     .binding = &shader_injection.ui,
-    //     .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-    //     .default_value = 1.f,
-    //     .label = "UI (Debug)",
-    //     .section = "Extra",
-    //     .tooltip = "Toggle UI elements, enough for screenshot in pause menu.",
-    // },
 
     // FPS Limit //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "fps_limit",
-    //     .binding = &renodx::utils::swapchain::fps_limit,
-    //     .default_value = 0.f,
-    //     .can_reset = true,
-    //     .label = "Value",
-    //     .section = "FPS Limit",
-    //     .min = 0.f,
-    //     .max = 240.f,
-    // },
       new renodx::utils::settings::Setting{
         .key = "exposure",
         .binding = &shader_injection.exposure,
@@ -2176,19 +2058,6 @@ void BuildRuntimeData() {
         .is_enabled = IsPsychoMode,
         .is_visible = IsPsychoMode,
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "flare",
-    //     .binding = &shader_injection.flare,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.0f,
-    //     .label = "Flare",
-    //     .section = "Psycho V30",
-    //     .min = 0.00f,
-    //     .max = 2.00f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsPsychoMode,
-    //     .is_visible = IsPsychoMode,
-    // },
     new renodx::utils::settings::Setting{
         .key = "purity_scale",
         .binding = &shader_injection.saturation,
@@ -2229,34 +2098,6 @@ void BuildRuntimeData() {
         .is_enabled = IsPsychoMode,
         .is_visible = IsPsychoMode,
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "current_adaptive_state_bt709",
-    //     .binding = &shader_injection.current_adaptive_state_bt709,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.18f,
-    //     .label = "current_adaptive_state_bt709",
-    //     .section = "Psycho V30",
-    //     .min = 0.00f,
-    //     .max = 1.00f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsPsychoMode,
-    //     .is_visible = IsPsychoMode,
-    // },
-
-    // new renodx::utils::settings::Setting{
-    //     .key = "current_background_state_bt709",
-    //     .binding = &shader_injection.current_background_state_bt709,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.18f,
-    //     .label = "current_background_state_bt709",
-    //     .section = "Psycho V30",
-    //     .min = 0.00f,
-    //     .max = 1.00f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsPsychoMode,
-    //     .is_visible = IsPsychoMode,
-    // },
-
 
     //TPM:
     new renodx::utils::settings::Setting{
@@ -2325,35 +2166,6 @@ void BuildRuntimeData() {
         .is_visible = IsExtendedMode,
     },
 
-
-    ///EXTRA-----////
-
-    // new renodx::utils::settings::Setting{
-    //     .key = "bloom",
-    //     .binding = &shader_injection.bloom,
-    //     .default_value = 0.5f,
-    //     .label = "Bloom",
-    //     .section = "Extra",
-    //     .tooltip = "Bloom multiplier.",
-    //     .min = 0.00f,
-    //     .max = 0.75f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "godrays",
-    //     .binding = &shader_injection.godrays,
-    //     .default_value = 1.f,
-    //     .label = "Godrays",
-    //     .section = "Extra",
-    //     .tooltip = "Multiplier on godrays.  Needs in-game Sun Rays setting on.",
-    //     .min = 0.f,
-    //     .max = 2.f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsHDRMode,  
-    //     .is_visible = IsAdvancedSettings,
-    // },
     // PsychoV31 ///////////////////////////////////////////////////////////////////////////////////
     v31_slider("v31_exposure", &shader_injection.v31_exposure, "Exposure", ""),
     v31_slider("v31_highlights", &shader_injection.v31_highlights, "Highlights", ""),
@@ -2543,19 +2355,6 @@ void BuildRuntimeData() {
         .labels = {"Off", "Low", "Medium", "High"},
         .is_enabled = IsHDRMode,
     },
-    // new renodx::utils::settings::Setting{
-    //     .key = "filmgrain",
-    //     .binding = &shader_injection.filmgrain,
-    //     .default_value = 1.f,
-    //     .label = "Filmgrain",
-    //     .section = "Extra",
-    //     .tooltip = "Multiplier on filmgrain. Needs in-game setting on.",
-    //     .min = 0.f,
-    //     .max = 2.f,
-    //     .format = "%.2f",
-    //     .is_enabled = IsHDRMode,
-    //     .is_visible = IsAdvancedSettings,
-    // },
     new renodx::utils::settings::Setting{
         .key = "some_indicators",
         .binding = &shader_injection.someindicators,
@@ -2569,7 +2368,6 @@ void BuildRuntimeData() {
         .format = "%.1f",
         .is_enabled = IsHDRMode,
     },
-
 
     // Auto Exposure //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
@@ -2597,268 +2395,6 @@ void BuildRuntimeData() {
         .format = "%.1f",
         .is_enabled = [] { return IsModdedAutoExposureEnabled() && IsHDRMode(); },
     },
-    // VFX //////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_fire_brightness",
-    //     .binding = &shader_injection.vfxfirebrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: fire/smoke/unit's dust",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Fire, embers, sparks, smoke, and .... Recommmendation is max 10 with modded auto exposure.",
-    //     .min = 1.0f,
-    //     .max = 30.0f,
-    //     .format = "%.0f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_blood_splash_brightness",
-    //     .binding = &shader_injection.vfxbloodsplash,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Blood splash",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Bloodsplash brightness. Recommmendation is max 10.",
-    //     .min = 1.0f,
-    //     .max = 30.0f,
-    //     .format = "%.0f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_fog_brightness",
-    //     .binding = &shader_injection.vfxfogbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Storms (Sand/Fog)",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of the fog color applied to particles. Recommmendation is max 1.",
-    //     .min = 0.1f,
-    //     .max = 4.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    //   new renodx::utils::settings::Setting{
-    //     .key = "vfxsnow",
-    //     .binding = &shader_injection.vfxsnow,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Snowflakes",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of snow. Recommmendation is max 5.",
-    //     .min = 0.1f,
-    //     .max = 20.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxrain",
-    //     .binding = &shader_injection.vfxrain,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: rain",
-    //     .section = "VFX (Requires Shadow at least on medium)",
-    //     .tooltip = "Brightness of rain. Recommmendation is max 5.",
-    //     .min = 0.1f,
-    //     .max = 20.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    /////////////////////////////////////////////////////////////////////////////////////////////
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_base_brightness",
-    //     .binding = &shader_injection.vfxbasebrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Flame, Dust, Clouds & Smoke",
-    //     .section = "Extra (Experimental)",
-    //     .tooltip = "Brightness of smoke, clouds, dust, and flame. This does not boost the inner fire color.",
-    //     .min = 1.0f,
-    //     .max = 30.0f,
-    //     .format = "%.1f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_normal_strength",
-    //     .binding = &shader_injection.vfxnormalstrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Normal Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Particle normal-map strength; 0 is flat.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_shadow_strength",
-    //     .binding = &shader_injection.vfxshadowstrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Shadow Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Received particle shadows; 0 disables them.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_lighting_strength",
-    //     .binding = &shader_injection.vfxlightingstrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Lighting Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Blends between unlit and stock-lit particles.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_specular_brightness",
-    //     .binding = &shader_injection.vfxspecularbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Specular Brightness",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Direct sun specular highlight.",
-    //     .min = 0.0f,
-    //     .max = 4.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_reflection_brightness",
-    //     .binding = &shader_injection.vfxreflectionbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Reflection Brightness",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Environment-cubemap reflection.",
-    //     .min = 0.0f,
-    //     .max = 4.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_soft_particle_strength",
-    //     .binding = &shader_injection.vfxsoftparticlestrength,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Soft Particle Strength",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Depth-intersection fading; 0 disables it.",
-    //     .min = 0.0f,
-    //     .max = 1.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_opacity",
-    //     .binding = &shader_injection.vfxopacity,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Opacity",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Opacity.",
-    //     .min = 0.0f,
-    //     .max = 1.0f,
-    //     .format = "%.1f",
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_overall_brightness",
-    //     .binding = &shader_injection.vfxoverallbrightness,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Overall VFX Brightness",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Overall VFX Brightness.",
-    //     .min = 0.0f,
-    //     .max = 10.0f,
-    //     .format = "%.1f",
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxweather",
-    //     .binding = &shader_injection.vfxweather,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "VFX Brightness: Blood Splash & desert storm & Fog",
-    //     .section = "Extra (Experimental)",
-    //     .tooltip = "Brightness of blood splashes and the camera-following fog used by snowstorms and sandstorms. Recommmendation is max 0.5 in storm/fog.",
-    //     .min = 0.01f,
-    //     .max = 20.0f,
-    //     .format = "%.2f",
-    //     .is_visible = IsAdvancedSettings,
-    // },
-
-    // new renodx::utils::settings::Setting{
-    //     .key = "vfx_fog_amount",
-    //     .binding = &shader_injection.vfxfogamount,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.0f,
-    //     .label = "Fog Amount",
-    //     .section = "VFX (Requires Shadow & Partial Max Quality)",
-    //     .tooltip = "Amount of atmospheric fog applied to particles.",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.1f",
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxdebugmode",
-    //     .binding = &shader_injection.vfxdebugmode,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 1.f,
-    //     .label = "Some highlight indicators Brightness",
-    //     .section = "Game specific settings",
-    //     .tooltip = "Some highligh indicators. For nights so you don't blind yourself",
-    //     .min = 0.0f,
-    //     .max = 2.0f,
-    //     .format = "%.0f",
-    // },
-    //     new renodx::utils::settings::Setting{
-    //     .key = "vfxdebugslice",
-    //     .binding = &shader_injection.vfxdebugslice,
-    //     .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-    //     .default_value = 0.0f,
-    //     .label = "Some highlight indicators Brightness",
-    //     .section = "Game specific settings",
-    //     .tooltip = "Some highligh indicators. For nights so you don't blind yourself",
-    //     .min = 0.0f,
-    //     .max = 511.0f,
-    //     .format = "%.0f",
-    // }
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "HDR Defaults",
-    //     .group = "preset-line-1",
-    //     .tooltip = "Resets all image tuning to HDR defaults while preserving Peak, Paper White, UI brightness, Settings Mode, and output encoding.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.00f, 1.f, 0.f, 2.f, 1.f, 1.f, 1.f);
-    //     },
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "Recommended: All Conditions",
-    //     .group = "preset-line-1",
-    //     .tooltip = "Balanced recommendation intended to work across all weather and lighting conditions. Display calibration is preserved.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.03f, 0.f, 1.f, 4.f, 2.5f, 0.5f, 3.f);
-    //     },
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "Recommended: Day/Dry/Rain",
-    //     .group = "preset-line-2",
-    //     .tooltip = "Recommendation for daytime scenes and dry weather. Display calibration is preserved.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.03f, 0.f, 1.f, 4.f, 5.f, 2.f, 5.f);
-    //     },
-    // },
-    // new renodx::utils::settings::Setting{
-    //     .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-    //     .label = "Recommended: Night/Snow/Fog",
-    //     .group = "preset-line-2",
-    //     .tooltip = "Recommendation for fog, snow, and nighttime scenes. Display calibration is preserved.",
-    //     .on_change = []() {
-    //       ApplyHDRPreset(1.f, 1.03f, 0.f, 1.f, 3.f, 2.f, 0.5f, 2.f);
-    //     },
-    // },
   };
   twattila::psycho35::InsertBefore(&settings, "PsychoV31", twattila::psycho35::Rows(&shader_injection, IsPsychoV35Mode, HUE_CLIP_DEFAULT));
 }
@@ -2866,6 +2402,7 @@ void BuildRuntimeData() {
 // Graphics (Experimental): the LOD tweaks (pixels per triangle before a model's next LOD) / the sliders (their tweaks
 // are filled in ConfigureAddon).
 tw::engine_tweaks::Option unit_detail;
+tw::engine_tweaks::Option dead_units;  // dead_units.hpp
 tw::engine_tweaks::Option building_detail;
 tw::engine_tweaks::Option tree_detail;
 tw::engine_tweaks::Option grass_detail;
@@ -2881,7 +2418,7 @@ tw::engine_tweaks::Option object_draw;
 tw::engine_tweaks::Option terrain_draw;
 tw::engine_tweaks::Option grass_density;
 tw::engine_tweaks::Option terrain_tessellation;
-// Every engine option above, then the tests' (Graphics 2 of 2: more_tests.h).
+// Every engine option above, then the tests' (Graphics 2 of 2: more_tests.hpp).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
 HMODULE addon_module_handle = nullptr;
@@ -2914,11 +2451,8 @@ constexpr std::array<int, 4> AA_METHODS = {0, 5, 6, 7};
 float upscaling_mode_row = 0.f;  // 0 the game's Resolution Scale, 1 to 6 feature_settings::DLSS_MODE_SCALES, 7 Custom
 float below_100_detail_row = 1.f;
 float lod_bias_trilinear_row = 0.f;
-float reflection_lobe_row = 0.f;
-// Faster Reflections: Own ReSTIR on Attila's narrower lobe, whatever Reuse and the lobe's row say. The 4K harness at ATN's
-// Warhammer III rows (helper113, reflections pass): his rows (squared lobe, no reuse) 1.35-1.42 ms, this 1.06; Own ReSTIR on the
-// squared lobe 2.27-2.32.
-float reflections_faster_row = 0.f;
+// The squared lobe (alpha = roughness x roughness), the game's own light's and NVIDIA's [NV: RTXPT 1.9.0 BSDFs/BxDF.hlsli:739].
+float reflection_lobe_row = 1.f;
 float water_motion_row = 0.f;
 float placed_objects_row = 1.f;
 float rays_hills_out_of_view_row = 0.f;
@@ -2991,7 +2525,7 @@ constexpr auto OnCascadeCaster = []<typename Context>(Context& command) -> renod
   if (FAILED(depth_resource.As(&depth_texture))) return {};
   D3D11_TEXTURE2D_DESC depth_desc = {};
   depth_texture->GetDesc(&depth_desc);
-  if (depth_desc.ArraySize != 4) return {};
+  if (!twwarhammer3::sun_shadows::CascadeMaps(depth_desc)) return {};
   if (!tree && !cascade_skip_logged.exchange(true, std::memory_order_relaxed)) {
     renodx::utils::log::i(std::format("[Warhammer III] First run: a draw into the shadow maps skipped, vs {:08X}, the maps {}x{}.",
                                       command.template GetCallbackData<uint32_t>(), depth_desc.Width, depth_desc.Height));
@@ -3089,8 +2623,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen in place of the game's own (Bend Studio's; soldiers, weapons, grass; needs in-game\n"
-                      "shadows on).\n"
+                      "what is on screen in place of the game's own (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's and Bend's.\n"
                       "Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep the in-game ambient occlusion on.\n"
@@ -3127,6 +2660,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
 };
 
 renodx::utils::settings::Setting* graphics_status = nullptr;
+bool dead_units_installed = false;
 // The pixel trace's position, % of the screen's width and height.
 std::array<float, 2> traced_pixel = {50.f, 50.f};
 bool graphics_found = false;
@@ -3157,6 +2691,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   for (auto& setting : settings) {
     if (setting->binding != &shader_injection.peak_white_nits) continue;
     setting->default_value = peak.value();
+    setting->min = std::min(peak.value(), setting->min);
     setting->max = std::max(peak.value(), setting->max);
     setting->can_reset = true;
     break;
@@ -3178,15 +2713,16 @@ constexpr std::array<twattila::frame_history::CameraRun, 7> CAMERA_LAYOUT = {{
 }};
 
 // Light Bounce (twattila/light_bounce.hpp): directionallight.hlsl's sun light draws, one shader for every model (g_skin_enable), the camera at b1,
-// the G-buffer's channels 1-4 from their first slot.
+// the G-buffer's channels 1-4 from their first slot. 76A707E5 and F9F8CE80 read no shadow of the sun: they take the rays' and Bend's
+// as their shadowed twins do (test/tw_warhammer3_shaders part 8).
 constexpr std::array<twattila::light_bounce::SunDraw, 7> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x18A84893, .standard = true, .gbuffer_slot = 10, .camera_slot = 1, .lighting_slot = 4, .camera_layout = CAMERA_LAYOUT, .ao_slot = 4, .ssao_constants_slot = 3, .ambient_final_sites = 2, .sky_harmonics_slot = 5, .environment_slot = 0},
     {.shader_hash = 0x24F97B7B, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
-    {.shader_hash = 0x76A707E5, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .camera_layout = CAMERA_LAYOUT, .ambient_final_sites = 1, .diffuse_rule = 2.f, .sky_harmonics_slot = 1, .environment_slot = 0},
+    {.shader_hash = 0x76A707E5, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .camera_layout = CAMERA_LAYOUT, .ambient_final_sites = 1, .shadowless = true, .shadowless_clouds = true, .diffuse_rule = 2.f, .sky_harmonics_slot = 1, .environment_slot = 0},
     {.shader_hash = 0x9EAD8951, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
     {.shader_hash = 0xCCEF2C1E, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
     {.shader_hash = 0xF0E2D5EC, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 1, .diffuse_rule = 1.f, .sky_harmonics_slot = 2, .environment_slot = 0},
-    {.shader_hash = 0xF9F8CE80, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 2, .sky_harmonics_slot = 2, .environment_slot = 0},
+    {.shader_hash = 0xF9F8CE80, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .camera_layout = CAMERA_LAYOUT, .ao_slot = 1, .ssao_constants_slot = 2, .ambient_final_sites = 2, .shadowless = true, .shadowless_reads = twwarhammer3::sun_shadows::F9F8CE80_READS, .sky_harmonics_slot = 2, .environment_slot = 0},
 }};
 
 // Ray tracing's scene (twattila/rt_scene.hpp): the G-buffer's opaque meshes as the game's own vertex shaders draw them
@@ -3276,7 +2812,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 48> SCENE_SHADERS = {{
     {.hash = 0x783383C6, .capture_shader = __rt_capture_leaf, .rows_shader = __rt_rows_tree, .second_rows = true, .foliage = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .mask_slot = 1, .key_family = 0x783383C6},
     // fx_weighted in the shadow pass (o0 = cb0[10-13] x the world position, o2 that position, by their bytes): drawn for casters whose
     // shadow falls in view, behind the camera too (trace c1a, bm_siege: depth 4096x4096 [4], PS none, 642CCC99, B2358145). Solid, as a unit without its mask.
-    // Cut out by the shadow pass's own mask with the row (B2358145: t0's alpha at TEXCOORD1, cut_out_masks), their UV through the second shader.
+    // Cut out by the shadow pass's own masks with the row (9CE15A36, the common unit's; B2358145, 3AE47CFD, AEB649C7: t0's alpha at
+    // TEXCOORD1, cut_out_masks), their UV through the second shader.
     {.hash = 0xBADA4FE3, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1, .cascade_keep = __rt_outside_view, .cascade_keep_uv = __rt_outside_view_uv},
     {.hash = 0x46E626D5, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1, .cascade_keep = __rt_outside_view, .cascade_keep_uv = __rt_outside_view_uv},
     // Every other caster family in the shadow pass (traces c1a, bm_siege, bm_gates, bm_battle, c5). Placed from their rows: a mesh's BLAS once, shared with the main pass's by key_family when
@@ -3333,6 +2870,7 @@ const twattila::rt_scene::Host RT_HOST = {
     .campaign_metre = 0.1f,
     .faded_row = &rays_faded_parts_row,
     .faded_pixel_shaders = twwarhammer3::FADED_PIXEL_SHADERS,
+    .cascade_target = twwarhammer3::sun_shadows::CascadeMaps,
 };
 
 // What only the campaign map draws: its borders, the shroud's plane (rt_positions: its sea's level).
@@ -3511,11 +3049,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   shader_injection.shadow_map_scale = twwarhammer3::shadow_map_size::Scale();
   rt_settings.cheap_fog_alone = true;
   rt_settings.reflection_squared_lobe = reflection_lobe_row != 0.f;
-  if (reflections_faster_row != 0.f) {
-    rt_settings.reflection_reuse = false;
-    rt_settings.reflection_own = true;
-    rt_settings.reflection_squared_lobe = false;
-  }
   rt_settings.reflection_fog = reflections::fog_row != 0.f;
   rt_settings.water_reflections = true;  // Row off: the resolve leaves water to the march (reflections::OnMarch). The rays still leave from it.
   rt_settings.terrain_outside_view = rays_hills_out_of_view_row != 0.f;
@@ -3545,6 +3078,11 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // A DLSS Preset saved at v38's Auto (3) loads as L (the row's last choice).
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
+  // The upscaler's passes below 100% in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
+  aa_settings.frame_gamma = TW_FRAME_GAMMA;
+  // The GT-VBAO's, Light Bounce's and particles' histories start again on a camera cut under the game's own TAA too, as Attila's.
+  aa_settings.camera_cut = (bitmask_ao && shader_injection.ssao_temporal != 0.f) || shader_injection.light_bounce_strength > 0.f
+                           || twwarhammer3::vfx_particles::smoothing_row != 0.f;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twwarhammer3::taa_dlss::Update(swapchain, aa_settings, !third_party_upscale, rt_sliders.debug_log != 0.f);
   // The game's LOD and culling count the render's pixels (one battle's index counts: 50% with the sliders at x8 equal 100% at x2). Through
@@ -3569,6 +3107,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     }
   }
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  twwarhammer3::dead_units::Update(dead_units.scale, &dead_units_installed, graphics_status);
   if (farther_trees) {
     first_map_reach->scale = 0.f;
   }
@@ -3689,7 +3228,7 @@ void ConfigureAddon() {
       {.name = "terrain_tessellation_quality_battle"},
       {.name = "terrain_tessellation_quality_campaign"},
   };
-  engine_tests = more_tests::MoreTests();
+  engine_tests = twwarhammer3::more_tests::MoreTests();
   graphics_options = {&unit_detail, &building_detail, &tree_detail, &grass_detail, &object_detail, &terrain_detail, &effects_detail, &unit_draw, &building_draw, &tree_draw, &grass_draw, &object_draw, &terrain_draw, &grass_density, &terrain_tessellation};
   for (auto& test : engine_tests) {
     graphics_options.push_back(&test.option);
@@ -3704,6 +3243,7 @@ void ConfigureAddon() {
   // graphics settings at their defaults; not the ambient occlusion or the Light Bounce).
   const std::vector<std::pair<std::string, float>> graphics_defaults = {
       {"GraphicsUnitDetail", 1.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsBuildingDetail", 1.f},
       {"GraphicsTreeDetail", 1.f},
       {"GraphicsGrassDetail", 1.f},
@@ -3721,6 +3261,7 @@ void ConfigureAddon() {
   };
   const std::vector<std::pair<std::string, float>> graphics_max = {
       {"GraphicsUnitDetail", 8.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsBuildingDetail", 8.f},
       {"GraphicsTreeDetail", 8.f},
       {"GraphicsGrassDetail", 8.f},
@@ -3758,6 +3299,10 @@ void ConfigureAddon() {
                                 "Soldiers, monsters and heroes keep their detailed models farther away. Heavier for the CPU\n"
                                 "and GPU. From the next battle or campaign load.",
                                 8.f, 0.25f),
+      tw::engine_tweaks::Slider(&dead_units, "GraphicsDeadUnits", "Dead Unit Detail Distance",
+                                "Where dead soldiers turn into their simplest models, x the living ones' distance.\n"
+                                "Lower: cheaper battles with many dead. Works for units that have such a model.",
+                                1.f, 0.01f),
       tw::engine_tweaks::Slider(&building_detail, "GraphicsBuildingDetail", "Building Detail Distance",
                                 "Buildings and walls keep their detailed models farther away. From the next battle or\n"
                                 "campaign load.",
@@ -3925,23 +3470,11 @@ void ConfigureAddon() {
       .key = "RayTracedReflectionLobe",
       .binding = &reflection_lobe_row,
       .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-      .default_value = 0.f,
-      .label = "Reflections as Rough as the Game's (Experimental)",
+      .default_value = 1.f,
+      .label = "Reflections as Rough as the Game's",
       .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "Ray-traced reflections blur by the material as the game's own light does: less mirror-like on armour.\n"
-                 "Can be noisier.",
-      .labels = {"Off", "On"},
-      .is_enabled = [] { return reflections_faster_row == 0.f; },
-  });
-  settings.push_back(new renodx::utils::settings::Setting{
-      .key = "RayTracedReflectionFaster",
-      .binding = &reflections_faster_row,
-      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-      .default_value = 0.f,
-      .label = "Faster Reflections (Experimental)",
-      .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "Ray-traced reflections with their own ReSTIR samples and a narrower lobe: about 0.3 ms faster at 4K.\n"
-                 "Armour and metal look more mirror-like. In place of Reuse and Reflections as Rough as the Game's.",
+      .tooltip = "Ray-traced reflections blur by the material as the game's own light does.\n"
+                 "Off: armour and metal more mirror-like, less noise.",
       .labels = {"Off", "On"},
   });
   settings.push_back(new renodx::utils::settings::Setting{
@@ -3958,8 +3491,8 @@ void ConfigureAddon() {
       .key = "RayTracedReflectionFog",
       .binding = &reflections::fog_row,
       .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-      .default_value = 0.f,
-      .label = "Fog in Reflections (Experimental)",
+      .default_value = 1.f,
+      .label = "Fog in Reflections",
       .section = twattila::feature_settings::AA_SECTION,
       .tooltip = "Far hills in ray-traced reflections get the game's fog. Needs Reflections Lit as This Frame for the right brightness.",
       .labels = {"Off", "On"},
@@ -4164,7 +3697,6 @@ void ConfigureAddon() {
 
   // Graphics 1 of 2's layout, then Settings Mode's pages. The game owns its scale; its ambient occlusion stays under ray-traced AO
   // yet; smoke and foliage aren't known here. Its march is already hierarchical: no FidelityFX SSSR. Path-Traced AO stays a choice, not the preset's: unproven in game.
-  // Water keeps the game's march by default (reflections::OnMarch).
   twattila::rt_scene::internal::water_pass = true;
   settings.push_back(new renodx::utils::settings::Setting{
       .value_type = renodx::utils::settings::SettingValueType::BUTTON,
@@ -4173,9 +3705,6 @@ void ConfigureAddon() {
       .on_change = [] { twattila::pass_timing::Request(); },
   });
   for (auto* setting : settings) {
-    if (setting->key == "RayTracedWaterReflections") {
-      setting->default_value = 0.f;
-    }
     // Reordering made the paths faster in every WH3 forest recording, with the same picture within rounding.
     if (setting->key == "RayTracedPathSer") {
       setting->default_value = 1.f;
@@ -4207,6 +3736,7 @@ void ConfigureAddon() {
                                              .rays_banner_light = &rays_banner_light_row,
                                              .rays_branch_cut_outs = &rays_branch_cut_outs_row,
                                              .rays_unseen_cut_outs = &twwarhammer3::unseen_cut_outs_row,
+                                             .unseen_cut_outs_tested = true,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_start_past = &rt_sliders.start_past,
                                              .rays_faded_parts = &rays_faded_parts_row,
@@ -4243,10 +3773,10 @@ void ConfigureAddon() {
                                                      .key = "RayReconstructionDofGuide",
                                                      .binding = &twwarhammer3::taa_dlss::rr_dof_guide_row,
                                                      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-                                                     .default_value = 0.f,
-                                                     .label = "Depth of Field Guide (Experimental)",
-                                                     .tooltip = "Tells the denoiser where depth of field blurred the picture. Needs Ray Reconstruction E.\n"
-                                                                "At 100% render scale.",
+                                                     .default_value = 1.f,
+                                                     .label = "Depth of Field Guide",
+                                                     .tooltip = "Tells Ray Reconstruction where depth of field blurred the picture: less smearing there.\n"
+                                                                "Works at 100% render scale.",
                                                      .labels = {"Off", "On"},
                                                  },
                                                  // FSR's (taa_dlss.hpp FsrReactive). Hidden: it does nothing until the helper's 2f-1 rows land
@@ -4277,12 +3807,22 @@ void ConfigureAddon() {
                                              .has_object_motion = true,
                                              .has_foliage_light = true,
                                              .lights_own_row = true});
+  // Under the page's DLSS Preset row, whose presets it is for; the presets' buttons leave it.
+  const auto preset_row = std::ranges::find(settings, "AntiAliasingDlaaPreset", &renodx::utils::settings::Setting::key);
+  settings.insert(std::next(preset_row), new renodx::utils::settings::Setting{
+                                             .key = "DlssSquareRoot",
+                                             .binding = &twwarhammer3::taa_dlss::dlss_square_root_row,
+                                             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                             .default_value = 0.f,
+                                             .label = "DLSS Square Root (Experimental)",
+                                             .section = twattila::graphics_page::AA_SECTION,
+                                             .tooltip = "Presets L and M: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .labels = {"Off", "On"},
+                                             .is_visible = [] { return aa_sliders.method == 5.f; },
+                                         });
   // The page names Reflection Quality "Quality"; here it is untested in game.
   for (auto* setting : settings) {
     if (setting->key == "ssr_quality") setting->label = "Quality (Experimental)";
-    if (setting->key == "RayTracedReflectionReuse") {
-      setting->is_enabled = [enabled = setting->is_enabled] { return reflections_faster_row == 0.f && enabled(); };
-    }
   }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());
 
@@ -4323,8 +3863,10 @@ bool AttachAddon() {
   // Rows saved at an old default, cleared once. Before v32 both hidden: fog's light nobody has seen at night, and dark
   // patches on rivers under rays. Before v45: NRD when Ray Reconstruction is off, the banners' light and colour on. Before
   // revision 34: Fog Shadows, Specular Occlusion and Water Caustics on at the RT/PT preset's default; Sky Debanding at Medium from
-  // Recommended (Output Auto applies it at Windows HDR on), now off in every preset.
-  constexpr int SETTINGS_REVISION = 34;
+  // Recommended (Output Auto applies it at Windows HDR on), now off in every preset. Before revision 35: four rows off that are on now.
+  // Before revision 36: the two cut-out rows, on since ATN 12-22. NVIDIA never takes an alpha-tested material as opaque and has no switch
+  // for it (dxvk-remix src/dxvk/rtx_render/rtx_instance_manager.cpp:1032; RTXPT Rtxpt/Materials/MaterialsBaker.cpp:718, :1006-1022).
+  constexpr int SETTINGS_REVISION = 36;
   if (int revision = 0; !reshade::get_config_value(nullptr, "renodx", "SettingsRevision", revision) || revision < SETTINGS_REVISION) {
     for (const char* preset : {"renodx-preset1", "renodx-preset2", "renodx-preset3"}) {
       if (revision < 32) {
@@ -4337,7 +3879,17 @@ bool AttachAddon() {
           reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
         }
       }
-      for (const char* key : {"RayTracedFogShadows", "RayTracedSpecularOcclusion", "WaterCaustics", "sky_deband"}) {
+      if (revision < 34) {
+        for (const char* key : {"RayTracedFogShadows", "RayTracedSpecularOcclusion", "WaterCaustics", "sky_deband"}) {
+          reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
+        }
+      }
+      if (revision < 35) {
+        for (const char* key : {"RayReconstructionDofGuide", "RayTracedReflectionLobe", "RayTracedReflectionFog", "ScaleFixGiShadowBlur"}) {
+          reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
+        }
+      }
+      for (const char* key : {"RayTracedCascadeUnitCutOuts", "RayTracedUnseenCutOuts"}) {
         reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
       }
     }
@@ -4458,6 +4010,7 @@ void DetachAddon() {
   twattila::pass_timing::Uninstall();
   twattila::device_loss::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
+  tw::line_sweep_ao::internal::ReleaseObjects();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
@@ -4475,6 +4028,7 @@ void DetachAddon() {
 #endif
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   tw::engine_tweaks::Uninstall(graphics_options);
+  twwarhammer3::dead_units::Uninstall();
   twwarhammer3::game_gi::Uninstall();
   twwarhammer3::shadow_map_size::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
@@ -4504,6 +4058,10 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::resolution_scale::OnDestroyDevice);
   twwarhammer3::taa_dlss::Uninstall();
   twattila::frame_generation::Uninstall();
+  {
+    const std::scoped_lock lock(aa_target::mutex);
+    aa_target::Release();
+  }
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);

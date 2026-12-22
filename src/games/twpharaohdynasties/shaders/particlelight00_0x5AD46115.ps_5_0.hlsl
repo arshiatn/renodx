@@ -4,6 +4,7 @@
 // its position (TEXCOORD4.xyz, the particle's), its NDC over the draw's share below 100% (view_share's division of the
 // game's bytes). The game's result with nothing bound, at 100% and (against view_share's patch) at 50%: WARP
 // tools\tw\pharaoh\fires.
+#include "../shared.h"
 #include "../../twattila/rt_local_lights.hlsli"
 #include "../../twattila/render_scale.hlsli"
 
@@ -474,6 +475,7 @@ void main(
   r0.xzw = r1.xyz * r0.xxx;
   r0.xyz = r0.yyy * r0.xzw;
   o0.xyz = max(float3(0,0,0), r0.xyz);
+  if (HDR >= 0.5f) o0.xyz *= VfxFireBrightness;
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v6.xyz);
   o0.w = 1;
   return;

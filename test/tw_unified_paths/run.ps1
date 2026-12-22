@@ -59,6 +59,8 @@ $mutants = @(
      Edit = 'if (tw_unified_mutant != 19) camera_cut::untold_cut.store(false, std::memory_order_relaxed);' },
   @{ N = 20; Gate = 3; File = 'rt_core.hpp'; What = 'the cut told in every frame'; Anchor = 'camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET'
      Edit = '(camera_cut::untold_cut.load(std::memory_order_relaxed) || tw_unified_mutant == 20) ? dlaa_bridge::RT_DI_RESET' },
+  @{ N = 43; Gate = 3; File = 'rt_core.hpp'; What = 'a refused trace takes the cut'; Anchor = "if (traced) {`n    if (tw_unified_mutant != 19)"
+     Edit = "if (traced || tw_unified_mutant == 43) {`n    if (tw_unified_mutant != 19)" },
   @{ N = 21; Gate = 5; File = 'rt_core.hpp'; What = 'any answer taken for ReSTIR PT''s'; Anchor = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;"
      Edit = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u || tw_unified_mutant == 21;" },
   @{ N = 22; Gate = 6; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_PATHS;'

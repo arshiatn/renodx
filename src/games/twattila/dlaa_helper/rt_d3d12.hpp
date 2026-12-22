@@ -138,6 +138,7 @@
 #include "rt_path_ser.h"          // dxc -Fh (build.ps1)
 #include "rt_path_ser_one.h"      // dxc -Fh (build.ps1)
 #include "rt_place.h"             // dxc -Fh (build.ps1)
+#include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_omm_uvs.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_filter.h"    // dxc -Fh (build.ps1)
@@ -1181,10 +1182,11 @@ class RtScene12 {
     // Placed meshes (v14): their build rows by record.
     build_rows_ = Buffer(uint64_t{STATIC_RECORDS} * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
+    kept_boxes_ = Buffer(uint64_t{STATIC_RECORDS} * 32, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, &room)) {
       UsePlacedRoom(&room);
     }
-    if (!vertex_buffer_ || !left_out_start_ || !tlas_ || !tlas_scratch_ || !records_ || !uvs_ || !normals_ || !position_pool_ || !build_rows_
+    if (!vertex_buffer_ || !left_out_start_ || !tlas_ || !tlas_scratch_ || !records_ || !uvs_ || !normals_ || !position_pool_ || !build_rows_ || !kept_boxes_
         || !placed_instances_[0] || !placed_instances_[1] || !placed_state_ || !placed_scratch_) {
       return Fail("Ray tracing: D3D12 buffers failed");
     }
@@ -1707,6 +1709,7 @@ class RtScene12 {
         || (!trace_ao_hit_pipeline_ && !MakePso(RT_TRACE_AO_HIT, sizeof(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
         || (!bounce_pipeline_ && !MakePso(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
         || !MakePso(RT_SCENE_DATA, sizeof(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(RT_PLACE, sizeof(RT_PLACE), &place_pipeline_)
+        || !MakePso(RT_KEPT_BOXES, sizeof(RT_KEPT_BOXES), &kept_boxes_pipeline_)
         || (!path_pipeline_ && !MakePso(RT_PATH, sizeof(RT_PATH), &path_pipeline_))
         || (!reflect_pipeline_ && !MakePso(RT_REFLECT, sizeof(RT_REFLECT), &reflect_pipeline_))
         || (!reuse_pipeline_ && !MakePso(RT_REUSE, sizeof(RT_REUSE), &reuse_pipeline_))
@@ -3025,6 +3028,7 @@ class RtScene12 {
         UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
         UseName{"environment_cube", ENVIRONMENT, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
         UseName{"lobe_weight", LOBE_WEIGHT, [](RtScene12* scene) { return std::addressof(scene->lobe_weight_); }},
+        buffer("kept_boxes", [](RtScene12* scene) { return std::addressof(scene->kept_boxes_); }),
         buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->tlas_); }),
         buffer("tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->tlas_scratch_); }),
         buffer("scratch", [](RtScene12* scene) { return std::addressof(scene->scratch_); }),
@@ -3160,7 +3164,7 @@ class RtScene12 {
           .key = key, .build = mesh.build, .drawn_frame = mesh.drawn_frame, .triangles = mesh.triangles, .record = mesh.record,
           .normal_offset = mesh.normal_offset, .uv_offset = mesh.uv_offset, .first_instance = mesh.first_instance,
           .flags = (mesh.terrain ? MESH_TERRAIN : 0u) | (mesh.foliage ? MESH_FOLIAGE : 0u) | (mesh.grass ? MESH_GRASS : 0u)
-                   | (mesh.solid_cut_out ? MESH_CUT_OUT : 0u) | (mesh.placed ? MESH_PLACED : 0u) | (mesh.moved ? MESH_MOVED : 0u)
+                   | (mesh.solid_cut_out ? MESH_CUT_OUT : 0u) | (mesh.placed ? MESH_PLACED : 0u) | (mesh.moved ? MESH_MOVED : 0u) | (mesh.drawn_again ? 0u : MESH_DRAWN_ONCE)
                    | (micromaps != nullptr ? MESH_MICROMAPS : 0u),
           .transforms = static_cast<uint32_t>(mesh.transforms.size()),
       };
@@ -3482,6 +3486,18 @@ class RtScene12 {
       uploads.clear();
       batch_bytes = 0;
       list = (done && more) ? RecorderList() : nullptr;
+      if (list != nullptr) {
+        // The LOAD_LIST buffers' memory free again (their list done, the buffers let go) for the new list's, which activates it.
+        const std::unique_lock lock(load_rooms_mutex_);
+        for (LoadRoom& room : load_rooms_[LOAD_LIST]) {
+          // A large buffer's own heap goes, as it did: kept, they held 1.1 GB of video memory more at the load's peak.
+          std::erase_if(room.heaps, [](const ComPtr<ID3D12Heap>& heap) { return heap->GetDesc().SizeInBytes > LOAD_HEAP_BYTES; });
+          room.heap = 0;
+          room.used = 0;
+        }
+        const D3D12_RESOURCE_BARRIER aliasing = {.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING};
+        list->ResourceBarrier(1, &aliasing);
+      }
       return done && (!more || list != nullptr);
     };
     std::vector<StageJob> resource_jobs;
@@ -3811,7 +3827,8 @@ class RtScene12 {
       mesh = {.build = record.build, .drawn_frame = record.drawn_frame, .triangles = record.triangles, .record = record.record,
               .normal_offset = record.normal_offset, .uv_offset = record.uv_offset, .terrain = (record.flags & MESH_TERRAIN) != 0,
               .foliage = (record.flags & MESH_FOLIAGE) != 0, .grass = (record.flags & MESH_GRASS) != 0, .solid_cut_out = (record.flags & MESH_CUT_OUT) != 0,
-              .first_instance = record.first_instance, .placed = (record.flags & MESH_PLACED) != 0, .moved = (record.flags & MESH_MOVED) != 0};
+              .first_instance = record.first_instance, .placed = (record.flags & MESH_PLACED) != 0, .moved = (record.flags & MESH_MOVED) != 0,
+              .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0};
       mesh.transforms.resize(record.transforms);
       std::memcpy(mesh.transforms.data(), chunk.data() + sizeof(record), transforms_bytes);
       // TRACE_SHEETS from its record's RECORD_THIN (its slice | flags << 16, the third word): a played static sheet is
@@ -3821,7 +3838,11 @@ class RtScene12 {
         std::memcpy(&slice_flags, entry + 8, sizeof(slice_flags));
         sheets_met_ = sheets_met_ || ((slice_flags >> 16) & RECORD_THIN) != 0;
       }
-      ComPtr<ID3D12Resource> vertices = Buffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      // A mesh that may wait for its bake (below) keeps its vertices past this list: a buffer of its own.
+      ComPtr<ID3D12Resource> vertices =
+          ((bake_unbaked && mesh.foliage)
+               ? Buffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ)
+               : LoadBuffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST));
       uint8_t* mapped = nullptr;
       if (!vertices || FAILED(vertices->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
         *why = "no memory for a mesh's vertices";
@@ -3833,7 +3854,7 @@ class RtScene12 {
       // x, y, z), as WriteTriangle writes a live capture's: the player never runs the scene data for a recorded mesh.
       // [OURS: an upload of its own through CopyStaged; the BLAS's upload and build stay as they are.]
       const uint64_t positions_bytes = uint64_t{record.triangles} * 36;
-      Staged positions = {.buffer = Buffer(positions_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
+      Staged positions = {.buffer = LoadBuffer(positions_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST),
                           .offset = uint64_t{record.normal_offset} * 36, .length = positions_bytes};
       uint8_t* positions_mapped = nullptr;
       if (!positions.buffer || FAILED(positions.buffer->Map(0, nullptr, reinterpret_cast<void**>(&positions_mapped)))) {
@@ -3860,7 +3881,7 @@ class RtScene12 {
         ComPtr<ID3D12Resource> inputs;
         uint64_t indices_offset = 0;
         if (!BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + transforms_bytes + vertices_bytes), std::addressof(mesh.micromaps), std::addressof(inputs), &indices_offset,
-                                    &uploads)) {
+                                    LOAD_LIST, &uploads)) {
           *why = "a mesh's micromaps could not be built";
           break;
         }
@@ -3897,8 +3918,8 @@ class RtScene12 {
       device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
       mesh.blas = PlaceBlas(info.ResultDataMaxSizeInBytes, KEPT_POOL);
       mesh.bytes = info.ResultDataMaxSizeInBytes;
-      ComPtr<ID3D12Resource> scratch = Buffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
-                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      ComPtr<ID3D12Resource> scratch = LoadBuffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, LOAD_LIST);
       if (mesh.blas.address == 0 || !scratch) {
         *why = "no memory for a mesh's BLAS";
         break;
@@ -3930,7 +3951,7 @@ class RtScene12 {
       std::memcpy(set.descs.data(), chunk.data() + sizeof(record), uint64_t{record.clusters} * 16);
       if ((record.flags & SET_MICROMAPS) != 0 && !TestNoSetMicromaps()
           && !BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + (uint64_t{record.clusters} * 16)), std::addressof(set.micromaps), std::addressof(set.micromap_inputs),
-                                     &set.micromap_indices, &uploads)) {
+                                     &set.micromap_indices, LOAD_KEPT, &uploads)) {
         *why = "a cluster set's micromaps could not be built";
       }
     }
@@ -4013,6 +4034,7 @@ class RtScene12 {
       if (why->empty()) *why = "the player's GPU work failed";
       return false;
     }
+    load_rooms_[LOAD_LIST] = {};  // the state's lists are done: their memory goes before the inputs come
     *first_frame = header.frame;
     gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs are not recorded: its first frame starts without a history
     // F-T1K: the first ReSTIR GI history hop reads set 1 - reuse_parity_ of the kept ray starts; only set 0 is recorded
@@ -4232,7 +4254,7 @@ class RtScene12 {
       }
       if (!StageAll(input_jobs, report)) return false;
       for (StageJob& job : input_jobs) {
-        ComPtr<ID3D12Resource> kept = Buffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+        ComPtr<ID3D12Resource> kept = LoadBuffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, LOAD_KEPT);
         if (!kept) {
           *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
           return false;
@@ -4245,6 +4267,9 @@ class RtScene12 {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
         return false;
       }
+      // The copies are done (RunRecorderList waited for their fence): the uploads go, then the heaps they lay in.
+      uploads.clear();
+      load_rooms_[LOAD_LIST] = {};
       // Its inputs in video memory: the request keeps its block's and cluster sets' bytes alone.
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
@@ -9908,6 +9933,8 @@ class RtScene12 {
     // record.
     bool placed = false;
     bool moved = false;  // ever drawn moving (rt_place's MOVED_KEPT_FRAMES)
+    bool drawn_again = false;  // in a frame after its first
+    uint64_t rested_frame = UINT64_MAX;  // named in the drawn list: drawn, its turn rested
 #if defined(RENODX_RECORDER)
     bool baked = false;  // its BLAS built with its micromaps' indices (R-1968's bake census)
 #endif
@@ -13211,6 +13238,19 @@ class RtScene12 {
           Transition(slot->left_out.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
       };
       list->ResourceBarrier(static_cast<UINT>(scene_written.size()), scene_written.data());
+      // The new placed meshes' boxes (rt_place t18), from their vertices as the scene data left them; a record's stays until
+      // another mesh takes it. Not recorded (a recording's camera stands still): a recorded mesh is judged by its origin.
+      if (std::ranges::any_of(std::span(shared.rt_captures, capture_count),
+                              [](const auto& capture) { return (capture.flags & (dlaa_bridge::RT_INSTANCED | dlaa_bridge::RT_DYNAMIC)) == dlaa_bridge::RT_INSTANCED; })) {
+        Mark(list, L"kept boxes");
+        list->SetPipelineState(kept_boxes_pipeline_.Get());
+        list->SetComputeRoot32BitConstant(ROOT_DISPATCH, STATIC_RECORDS, 0);
+        list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, kept_boxes_->GetGPUVirtualAddress());
+        list->Dispatch(capture_count, 1, 1);
+        const auto boxes_written = Transition(kept_boxes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list->ResourceBarrier(1, &boxes_written);
+        list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, tlas_scratch_->GetGPUVirtualAddress());
+      }
       if (details_) {
         list->CopyBufferRegion(slot->left_out_readback.Get(), 0, slot->left_out.Get(), 0, LEFT_OUT_BYTES);
       }
@@ -14289,7 +14329,11 @@ class RtScene12 {
     // What the frame drew.
     const uint32_t drawn_count = std::min(shared.rt_drawn_count, dlaa_bridge::RT_DRAWN);
     for (uint32_t index = 0; index < drawn_count; ++index) {
-      if (const auto mesh = meshes_.find(shared.rt_drawn[index]); mesh != meshes_.end()) mesh->second.drawn_frame = scene_frame;
+      if (const auto mesh = meshes_.find(shared.rt_drawn[index]); mesh != meshes_.end()) {
+        mesh->second.drawn_again = mesh->second.drawn_again || mesh->second.drawn_frame != scene_frame;
+        mesh->second.drawn_frame = scene_frame;
+        mesh->second.rested_frame = scene_frame;
+      }
     }
     // R-682: 'instance descs' holds the drawn list alone; the mesh walk (every mesh, the non-placed ones' descs) from here.
     CpuMark(L"mesh walk");
@@ -14373,7 +14417,7 @@ class RtScene12 {
       for (const auto& [key, mesh] : meshes_) {
         if (mesh.placed) {
           record_blas_[mesh.record] = mesh.blas.address | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
-                                      | (mesh.solid_cut_out ? 32u : 0u);
+                                      | (mesh.solid_cut_out ? 32u : 0u) | (mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);
         }
       }
       CpuMark(L"place jobs");
@@ -14385,6 +14429,10 @@ class RtScene12 {
           return;
         }
         Mesh& mesh = found->second;
+        if (mesh.drawn_frame != scene_frame) {
+          mesh.drawn_again = true;
+          record_blas_[mesh.record] &= ~uint64_t{64};
+        }
         mesh.drawn_frame = scene_frame;
         record_blas_[mesh.record] |= 4u;
         if ((draw.flags & dlaa_bridge::RT_PLACE_MOVING) != 0) {
@@ -14442,12 +14490,14 @@ class RtScene12 {
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, build_rows_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, placed_state_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, placed_scratch_->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, kept_boxes_->GetGPUVirtualAddress());
       // The camera (b2: grass outside the view stays out) and the sway's flags and range, then clear, claim, count, write
       // (rt_place's modes; on WARP then fill). Grass keeps its alpha tests (v108 took its micromaps as 2-state: a
       // micro-triangle part blade, part gap went solid, fields black in ATN's debug31; Fast Leaf Shadows still does
       // that for every ray).
-      // rt_place's PLACE_ONE_AT_A_PLACE beside the sway's, then Grass Ray Tracing Range (grass past it stays out too).
-      const std::array<uint32_t, 4> place_sway = {sway_flags | (((shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0) ? 4u : 0u),
+      // rt_place's PLACE_ONE_AT_A_PLACE and PLACE_OWN_MOTION beside the sway's, then Grass Ray Tracing Range (grass past it stays out too).
+      const std::array<uint32_t, 4> place_sway = {sway_flags | (((shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0) ? 4u : 0u)
+                                                      | (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u),
                                                   std::bit_cast<uint32_t>(shared.rt_sway_range), placed_capacity_ * 2,
                                                   std::bit_cast<uint32_t>(grass_range)};
       list->SetComputeRoot32BitConstants(ROOT_BOUNCE, 16, shared.rt_view_projection, 0);
@@ -14455,13 +14505,19 @@ class RtScene12 {
       // The items: this request's drawn instances, then (PLACE_WITH_KEPT) the last dispatch's descs (rt_place ItemCount).
       const bool with_kept = (shared.rt_flags & dlaa_bridge::RT_NO_KEPT) == 0;
       const auto items = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{placed_drawn} + (with_kept ? place_end : 0u), uint64_t{placed_capacity_} * 2));
+      // Too many instances with those kept for the battle: what is unseen goes after RECENT_FRAMES until fewer are left; their meshes
+      // stay, so the add-on places them again when they are seen [NV: dxvk-remix rtx_draw_call_tracker.cpp:550-551 and :593 forceGC,
+      // rtx_options.h:668 numObjectsToKeep 10,000: all unseen go. OURS: the number: a big battle draws 70-184 K a frame (MAX_INSTANCES),
+      // so 10,000 would keep nothing; at half the room the kept ones alone don't make it grow (from three quarters on)].
+      const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;
+      const uint32_t kept_frames = (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES;
       for (const auto& [mode, threads] :
            {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items},
             std::pair{3u, items}, std::pair{4u, (warp_ ? place_end : 0u)}}) {
         // Clearing also takes the dedupe table and its owners, four entries a thread.
         if (threads == 0) continue;
         const std::array<uint32_t, 8> place_dispatch = {mode | (with_kept ? 16u : 0u), job_count, placed_drawn, instance_count, scene_frame, place_end,
-                                                        (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES,
+                                                        too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames,
                                                         STATIC_RECORDS};
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(place_dispatch.size()), place_dispatch.data(), 0);
         // Rows of 65535 groups (D3D12's most along x; rt_place's index).
@@ -14478,6 +14534,7 @@ class RtScene12 {
       placed_recorded_ = true;
       const auto to_build = Transition(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &to_build);
+      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
       // Unused root descriptors still point at a buffer.
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
@@ -17155,6 +17212,7 @@ class RtScene12 {
   static constexpr uint32_t MESH_CUT_OUT = 8;
   static constexpr uint32_t MESH_PLACED = 16;
   static constexpr uint32_t MESH_MOVED = 32;
+  static constexpr uint32_t MESH_DRAWN_ONCE = 128;  // unset in older recordings
   static constexpr uint32_t MESH_MICROMAPS = 64;  // its BLAS built with its micromaps' indices (an array or special ones only)
   struct SetRecord {
     uint64_t key = 0;
@@ -17478,11 +17536,15 @@ class RtScene12 {
     return joined;
   }
 
+  // How long a LoadBuffer's memory is its own: until its list is done (LoadRecordingState's flush, a request's
+  // copy in LoadPlayback), or as long as the scene.
+  enum LoadLifetime : uint32_t { LOAD_LIST = 0, LOAD_KEPT = 1 };
+
   // A bake's micromaps built again on `list` (LoadRecordingState): its inputs uploaded as Record uploads a CPU bake's (the
   // data, descs, indices at 256-byte places), its array (none when every triangle has a special index); the scratch kept in
-  // `keep` until the list is done. False: a truncated bake or no memory.
+  // `keep` until the list is done, its inputs for `inputs_lifetime`. False: a truncated bake or no memory.
   bool BuildRecordedMicromaps(ID3D12GraphicsCommandList4* list, std::span<const uint8_t> bytes, ComPtr<ID3D12Resource>* array, ComPtr<ID3D12Resource>* inputs,
-                              uint64_t* indices_offset, std::vector<ComPtr<ID3D12Resource>>* keep) {
+                              uint64_t* indices_offset, LoadLifetime inputs_lifetime, std::vector<ComPtr<ID3D12Resource>>* keep) {
     MicromapBytes sizes = {};
     if (bytes.size() < sizeof(sizes)) return false;
     std::memcpy(&sizes, bytes.data(), sizeof(sizes));
@@ -17492,7 +17554,7 @@ class RtScene12 {
     const uint8_t* data = bytes.data() + sizeof(sizes);
     const uint64_t descs_offset = Align(sizes.data, 256);
     *indices_offset = Align(descs_offset + descs_bytes, 256);
-    *inputs = Buffer(*indices_offset + (uint64_t{sizes.indices} * 4), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    *inputs = LoadBuffer(*indices_offset + (uint64_t{sizes.indices} * 4), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, inputs_lifetime);
     uint8_t* mapped = nullptr;
     if (!*inputs || FAILED((*inputs)->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return false;
     std::memcpy(mapped, data, sizes.data);
@@ -17517,11 +17579,11 @@ class RtScene12 {
     };
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     device_->GetRaytracingAccelerationStructurePrebuildInfo(&array_inputs, &info);
-    *array = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-    ComPtr<ID3D12Resource> scratch = Buffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
-                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    *array = LoadBuffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, LOAD_KEPT);
+    ComPtr<ID3D12Resource> scratch = LoadBuffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
+                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, LOAD_LIST);
     if (!*array || !scratch) return false;
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = (*array)->GetGPUVirtualAddress(),
                                                                        .Inputs = array_inputs,
@@ -17529,6 +17591,35 @@ class RtScene12 {
     list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
     keep->push_back(std::move(scratch));
     return true;
+  }
+
+  // Buffer for the player's load, placed in a heap it shares (a load makes ~7000 buffers; a committed one waits ~1.3 ms for
+  // its memory). Its memory is not zeroed and may hold an earlier list's bytes: the load writes what the GPU reads.
+  ComPtr<ID3D12Resource> LoadBuffer(uint64_t bytes, D3D12_HEAP_TYPE heap_type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, LoadLifetime lifetime,
+                                    std::source_location where = std::source_location::current()) {
+    const uint64_t taken = Align(bytes, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+    // A large kept one alone: in a shared heap it would leave the rest of the one before unused for good.
+    if (!load_rooms_on_ || (lifetime == LOAD_KEPT && taken > LOAD_HEAP_BYTES / 4)) return Buffer(bytes, heap_type, flags, state, where);
+    const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
+    const std::unique_lock lock(load_rooms_mutex_);
+    LoadRoom& room = load_rooms_[lifetime][(heap_type == D3D12_HEAP_TYPE_DEFAULT) ? 1 : 0];
+    while (room.heap < room.heaps.size() && room.used + taken > room.heaps[room.heap]->GetDesc().SizeInBytes) {
+      ++room.heap;
+      room.used = 0;
+    }
+    if (room.heap == room.heaps.size()) {
+      const D3D12_HEAP_DESC heap_desc = {.SizeInBytes = std::max(taken, LOAD_HEAP_BYTES), .Properties = {.Type = heap_type},
+                                         .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED};
+      ComPtr<ID3D12Heap> heap;
+      if (FAILED(device_->CreateHeap(&heap_desc, IID_PPV_ARGS(heap.GetAddressOf())))) return nullptr;
+      room.heaps.push_back(std::move(heap));
+    }
+    ComPtr<ID3D12Resource> buffer;
+    if (SUCCEEDED(device_->CreatePlacedResource(room.heaps[room.heap].Get(), room.used, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
+      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      room.used += taken;
+    }
+    return buffer;
   }
 
   // A recorded resource's bytes as StageRecorded laid them out for their target: an upload buffer (the player's: a copy of
@@ -18017,7 +18108,7 @@ class RtScene12 {
   bool UploadRecorded(ID3D12GraphicsCommandList* list, std::string_view name, ID3D12Resource* target, D3D12_RESOURCE_STATES state,
                       std::span<const uint8_t> bytes, std::vector<ComPtr<ID3D12Resource>>* uploads, std::string* why) {
     Staged staged;
-    if (!StageRecorded(name, target, bytes, 0, &staged, why)) return false;
+    if (!StageRecorded(name, target, bytes, 0, false, &staged, why)) return false;
     CopyStaged(list, staged, target, state);
     uploads->push_back(std::move(staged.buffer));
     return true;
@@ -18113,11 +18204,17 @@ class RtScene12 {
   // buffer's size this one's), a texture's subresources (or the top rows of its one: the vertex texture's; with `columns`,
   // a crop's, the left `columns` texels of them) by their footprints here, its format, size and subresources the recorded
   // ones. CopyStaged puts a crop in the target's top-left; the rest keeps what it held. False: `why` says what did not fit.
-  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, Staged* staged, std::string* why) {
+  // `loading`: for the player's load (StageAll), else a buffer the caller keeps as long as it wants.
+  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, bool loading, Staged* staged, std::string* why) {
     D3D12_RESOURCE_DESC desc = target->GetDesc();
     uint8_t* mapped = nullptr;
     const auto staging = [&](uint64_t upload_bytes) {
-      staged->buffer = Buffer(std::max<uint64_t>(upload_bytes, 256), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      const uint64_t buffer_bytes = std::max<uint64_t>(upload_bytes, 256);
+      if (loading) {
+        staged->buffer = LoadBuffer(buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST);
+      } else {
+        staged->buffer = Buffer(buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      }
       return staged->buffer && SUCCEEDED(staged->buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
     };
     if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
@@ -18169,14 +18266,14 @@ class RtScene12 {
     return true;
   }
 
-  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it touches no shared state; the same bytes in the
-  // same uploads). False: `why` says the first that did not fit.
+  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it shares LoadBuffer's rooms alone, under their
+  // lock; the same bytes in the uploads). False: `why` says the first that did not fit.
   bool StageAll(std::span<StageJob> jobs, std::string* why) {
     std::vector<std::string> reasons(jobs.size());
     std::vector<std::future<bool>> staging;
     for (size_t index = 0; index < jobs.size(); ++index) {
       staging.push_back(std::async(std::launch::async, [this, job = &jobs[index], reason = &reasons[index]] {
-        return StageRecorded(job->name, job->target, job->bytes, job->columns, &job->staged, reason);
+        return StageRecorded(job->name, job->target, job->bytes, job->columns, true, &job->staged, reason);
       }));
     }
     bool staged = true;
@@ -18911,6 +19008,19 @@ class RtScene12 {
 #endif
 
   ComPtr<ID3D12Device5> device_;
+#if defined(RENODX_RECORDER)
+  // The player's load (LoadBuffer): its buffers' heaps, by LoadLifetime and heap type. RENODX_TW_PLAY_COMMITTED_LOAD
+  // (tests): a committed buffer each, as before.
+  struct LoadRoom {
+    std::vector<ComPtr<ID3D12Heap>> heaps;
+    size_t heap = 0;    // the one buffers go into now
+    uint64_t used = 0;  // of it
+  };
+  static constexpr uint64_t LOAD_HEAP_BYTES = uint64_t{64} << 20;
+  std::shared_mutex load_rooms_mutex_;
+  std::array<std::array<LoadRoom, 2>, 2> load_rooms_;
+  const bool load_rooms_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_COMMITTED_LOAD", nullptr, 0) == 0;
+#endif
   bool dxr12_ = false;
   bool sharc_supported_ = false;  // SHaRC's shader model, 64-bit and 16-bit types
   bool warp_ = false;  // WARP (the harness's CPU runs): rt_place's MODE_FILL after the write
@@ -18949,6 +19059,7 @@ class RtScene12 {
   // Placed meshes (v14): their build rows (three texels a record), the instances the placement dispatches write in turn
   // (the last one written), their counters and dedupe table (rt_place's u8), the dispatch.
   ComPtr<ID3D12Resource> build_rows_;
+  ComPtr<ID3D12Resource> kept_boxes_;  // their boxes (rt_kept_boxes.cs_6_5.hlsl: two float4 a record)
   ComPtr<ID3D12Resource> left_out_start_;
   LeftOut left_out_;
   // The opacity micromaps (NVIDIA's OMM SDK; none without omm-lib.dll) of the static alpha-tested meshes and cluster sets:
@@ -19031,6 +19142,7 @@ class RtScene12 {
   std::future<std::unique_ptr<PlacedRoom>> placed_growing_;
   std::string room_note_;  // the status's: a room that found no memory
   ComPtr<ID3D12PipelineState> place_pipeline_;
+  ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
   // A BLAS of the frame's dynamic draws, refitted in place: its buffer, its draws' layout at its last build (each draw's
   // vertices, bit 31: alpha-tested; the drawn grass's with each draw's key after them), refits since, the frame that last
   // built or refitted it.

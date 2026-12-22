@@ -12,11 +12,13 @@ Texture2D<float> depth : register(t0);
 RWTexture2D<float4> positions : register(u0);
 RWTexture2D<float4> sun : register(u1);
 
+static const uint POSITIONS_FROM_EYE = 2u;  // rt_core.hpp's: the rows give the offset from the camera, for 1 - depth
+
 cbuffer rt_positions : register(b0)
 {
   float4 inverse_view_projection[4];  // camera_VS_PS's registers: rows acting on column vectors
   float4 camera;                      // xyz the camera's position
-  uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0)
+  uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0), w POSITIONS_FROM_EYE
 }
 
 [numthreads(8, 8, 1)]
@@ -30,10 +32,11 @@ void main(uint3 id : SV_DispatchThreadID)
     return;
   }
   const float2 ndc = (float2(id.xy) + 0.5f) / float2(size.xy) * float2(2.f, -2.f) + float2(-1.f, 1.f);
-  const float4 clip = float4(ndc, z, 1.f);
+  const bool from_eye = (size.w & POSITIONS_FROM_EYE) != 0u;
+  const float4 clip = float4(ndc, from_eye ? 1.f - z : z, 1.f);
   const float4 world = float4(dot(inverse_view_projection[0], clip), dot(inverse_view_projection[1], clip),
                               dot(inverse_view_projection[2], clip), dot(inverse_view_projection[3], clip));
-  float3 position = world.xyz / world.w;
+  float3 position = world.xyz / world.w + (from_eye ? camera.xyz : 0.f);
   if (size.z != 0u && position.y < 0.f && camera.y > 0.f) position = lerp(camera.xyz, position, camera.y / (camera.y - position.y));
   positions[id.xy] = float4(position, length(position - camera.xyz));
 }

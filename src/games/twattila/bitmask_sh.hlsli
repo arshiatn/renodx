@@ -31,15 +31,10 @@ struct BitmaskShLight {
   float zonal;
 };
 
-// `normal` turned toward `view_direction` (the trace's receiver: two-sided leaves and banners hold either side).
-float3 BitmaskShFacing(float3 normal, float3 view_direction) {
-  return (dot(normal, view_direction) < 0.f) ? -normal : normal;
-}
-
 // The trace normal of a block of pixels: the mean of the normals on the top-left pixel's surface (within about 20
-// degrees of its plane, the apply's test), each turned toward the view first; the top-left's where they cancel (front
-// and back faces in one block: the mean below half a unit). Zero-initialized, then each pixel (the top-left first), then
-// BitmaskShBlockNormal (shg_ S0 11.3: two-sided blocks .187 -> .038, blocks across an edge .278 -> .026).
+// degrees of its plane, the apply's test) within 60 degrees of its own (a leaf's front and back in one block: the
+// top-left's side alone). Zero-initialized, then each pixel (the top-left first), then BitmaskShBlockNormal (shg_ S0 11.3:
+// blocks across an edge .278 -> .026).
 struct BitmaskShBlock {
   float3 origin;
   float3 top_left;
@@ -48,14 +43,13 @@ struct BitmaskShBlock {
 };
 
 void BitmaskShBlockAdd(inout BitmaskShBlock block, float3 position, float3 normal) {
-  const float3 facing = BitmaskShFacing(normal, -position / length(position));
   if (block.count == 0.f) {
     block.origin = position;
-    block.top_left = facing;
+    block.top_left = normal;
   }
   const float3 offset = position - block.origin;
-  if (abs(dot(offset, block.top_left)) <= 0.35f * length(offset) && dot(facing, block.top_left) >= 0.5f) {
-    block.sum += facing;
+  if (abs(dot(offset, block.top_left)) <= 0.35f * length(offset) && dot(normal, block.top_left) >= 0.5f) {
+    block.sum += normal;
     block.count += 1.f;
   }
 }

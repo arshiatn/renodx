@@ -15,7 +15,6 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
-#include <unordered_map>
 #include <unordered_set>
 
 #include <embed/shaders.h>
@@ -23,8 +22,10 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/hash.hpp"
+#include "../divinityoriginalsinenhanced/game_switches.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "./dlaa.hpp"
@@ -35,7 +36,7 @@
 // object of the main view with PerView's camera; LinearizeDepth (CB4F88B7) follows it; then the AO chain (PPSAO_Deinterleave
 // 4F0C572C, PPSAO B4AF6326 x 4, PPSAO_Reinterleave 2CA00ABD, PPSAO_Blur 6FFB511E x 2) into an RGB10A2 texture whose red
 // PPApplyAO (F3A764F3: the sky's ambient light x it) and ClusteredLightingWithSSAO (A6E6A660, its Base at t8: the
-// specular occlusion and the direct light's share) read; the cascades' atlas, then one full-screen mask draw (16 PS: PCF,
+// specular occlusion and the direct light's share) read; the cascades' atlas, then one full-screen mask draw (14 PS: PCF,
 // PCSS, VSM, unfiltered and debug x 2 or 4 cascades x 1024 or 2048, the sun's visibility in red) that only
 // ClusteredLightingWithSSAO reads (t9, as `Shadow`). The scene: those G-buffer draws (the overlays laid on other surfaces
 // left out: decals, the ground's surfaces, water) streamed out through the game's own vertex shaders every frame (its
@@ -74,14 +75,18 @@ namespace internal {
 // The perspective camera's sun shadow masks (CascadedPCF / PCSS / VSM / Unfiltered / ShadowsDebug x 2 or 4 cascades x
 // 1024 or 2048, EngineShaders.pak; the debug ones share bytes across sizes). The orthographic camera's have no rays (no
 // jittered camera there).
-constexpr std::array<uint32_t, 16> SUN_MASK_SHADERS = {0xD91F061A, 0xC1768EDE, 0x59902559, 0x767A46DF,  // PCF
-                                                       0x772DD22F, 0x2087D506, 0x55D4F3B3, 0x34974AB4,  // PCSS (replaced)
-                                                       0x9ACAC163, 0x5F71F674,                          // VSM
-                                                       0x9BC27A7E, 0x16097D3D,                          // Unfiltered
-                                                       0x7CE78DEE, 0xBB450A85};                         // ShadowsDebug
+constexpr auto SUN_MASK_SHADERS = std::to_array<uint32_t>({0xD91F061A, 0xC1768EDE, 0x59902559, 0x767A46DF,  // PCF
+                                                           0x772DD22F, 0x2087D506, 0x55D4F3B3, 0x34974AB4,  // PCSS (replaced)
+                                                           0x9ACAC163, 0x5F71F674,                          // VSM
+                                                           0x9BC27A7E, 0x16097D3D,                          // Unfiltered
+                                                           0x7CE78DEE, 0xBB450A85});                        // ShadowsDebug
 // The AO chain before its blurs, and its blur (two draws, the second's target the one read).
 constexpr std::array<uint32_t, 3> AO_CHAIN_SHADERS = {0x4F0C572C, 0xB4AF6326, 0x2CA00ABD};
 constexpr uint32_t AO_BLUR_SHADER = 0x6FFB511E;
+// PPApplyAO: the AO onto the sky's and the probes' light, right before ClusteredLightingWithSSAO.
+constexpr uint32_t APPLY_AO_SHADER = 0xF3A764F3;
+// The game's folder in Documents\Larian Studios (its graphicSettings.lsx).
+constexpr const wchar_t* SETTINGS_FOLDER = L"Divinity Original Sin 2 Definitive Edition";
 // The G-buffer pixel shaders (sorted) of overlays laid on other surfaces: decals, the surfaces (blood, oil, Source:
 // RS3_Surface_*), footprints and water (NAT_Water_*, RS3_FX_PBR_Overlay_Water) (level B: every live _DEF_ pixel shader all
 // of whose materials are such, none shared with another material; R1's city: 284 of the G-buffer pass's 1,205 draws).
@@ -102,6 +107,19 @@ constexpr std::array<uint32_t, 107> OVERLAY_PIXEL_SHADERS = {
     0xDB7751E1, 0xDBAE1C57, 0xE486915F, 0xE50A8259, 0xEB074F94, 0xEB4FF5F6, 0xEE9C5480, 0xEEADB9A5,
     0xEFEAEAA8, 0xF0BD3D36, 0xFD61875E};
 static_assert(std::ranges::is_sorted(OVERLAY_PIXEL_SHADERS));
+// Pixel shaders (sorted) that are whole for the rays though they throw pixels away. Of the 782 with the G-buffer's targets all
+// 24 whose only test is the hole the game opens around a character whom a wall hides from the camera (SeeThroughEnabled: a
+// noise at t0, at the UV times 2): walls, houses, rocks, trees (R1b's city: 311 of 1,024 G-buffer draws, the menu: 432 of 546).
+// [OURS, until the helper's sun rays know the hole: a ray sees the whole wall. The game's own sun shadow has the same hole (its
+// caster 0xE3C37509 cuts by the same test) and lights the character there; here they stand in the wall's shade.] And the terrain's six paint
+// layers (4D4CB4CC, 7815D112, 8FECB6CD, B0E9A0C9, D028808F, DC580104), drawn through the base terrain's position code on pieces
+// of its grid: the base lacks triangles where they lie, and where both are they are one surface.
+constexpr auto WHOLE_PIXEL_SHADERS = std::to_array<uint32_t>({
+    0x1A60D2B5, 0x1D5CCE6B, 0x20B40412, 0x3E4E48E2, 0x4D4CB4CC, 0x60E22773, 0x60F74A65, 0x670E70AC,
+    0x70E3EC85, 0x71FBB6F5, 0x725E4113, 0x7815D112, 0x80F51255, 0x81FB65AC, 0x8FECB6CD, 0x93CF0DBB,
+    0x9FF84B4B, 0xA1B6AB38, 0xA5370BB2, 0xAD27FF81, 0xB0E9A0C9, 0xC01DD68D, 0xCE14EC06, 0xD028808F,
+    0xDC580104, 0xDE291658, 0xE72E7748, 0xE88693F9, 0xEC6228CC, 0xEEC99E52});
+static_assert(std::ranges::is_sorted(WHOLE_PIXEL_SHADERS));
 // The passes that light with the game's IBL diffuse (RDEF: their IBL_Diffuse_RGB / _2_RGB cubes' slots): the sky
 // (DeferredSky and its fades: the distant probe, Path-Traced Ambient's sky from its t1) and the local light probes. Under
 // Path-Traced Ambient their diffuse cubes are black (the paths bring that light); their specular stays.
@@ -120,7 +138,7 @@ constexpr std::array<AmbientPass, 7> AMBIENT_PASSES = {{
     {.hash = 0xE65FA8E5, .diffuse_slots = {1, 0}, .diffuse_count = 1, .sky = false},  // DeferredLightProbe_FadeBlack
     {.hash = 0x7B6DC76E, .diffuse_slots = {1, 6}, .diffuse_count = 2, .sky = false},  // DeferredLightProbe_FadeCapture
 }};
-// The most frames the bounce's resolve averages (Expeditions' value).
+// The most frames the bounce's resolve averages without a denoiser (Expeditions' value).
 constexpr float BOUNCE_FRAMES = 24.f;
 
 struct Objects {
@@ -138,6 +156,7 @@ struct Objects {
   ComPtr<ID3D11PixelShader> copy;
   ComPtr<ID3D11RasterizerState> no_cull;
   ComPtr<ID3D11BlendState> add;
+  ComPtr<ID3D11BlendState> shade;    // zero / source colour (RGB): the target times the visibility, as PPApplyAO
   ComPtr<ID3D11BlendState> reflect;  // one / inverse source alpha (RGB): rt_reflect_apply over the IBL specular
   ComPtr<ID3D11SamplerState> linear;
   ComPtr<ID3D11Buffer> bounce_constants;  // 96 bytes: the resolve's (the most), the prepare's and the apply's
@@ -158,7 +177,9 @@ struct Bounce {
   uint32_t resolved_index = 0;
   uint64_t resolved_frame = UINT64_MAX;
   std::array<float, 16> previous_view_projection = {};
-  std::unordered_map<ID3D11Resource*, ComPtr<ID3D11ShaderResourceView>> scene_views;
+  // The scene and a view of it (another one when the game's texture changes).
+  ComPtr<ID3D11Resource> scene;
+  ComPtr<ID3D11ShaderResourceView> scene_view;
   // An ambient pass's own diffuse cubes while black ones stand in (OnAmbientPass to OnAmbientPassDrawn).
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> kept_cubes;
   const AmbientPass* kept_pass = nullptr;
@@ -178,6 +199,15 @@ struct State {
   ComPtr<ID3D11Resource> specular;
   ComPtr<ID3D11RenderTargetView> specular_target;
   uint64_t reflected_frame = UINT64_MAX;
+  // In-game Shadows or SSAO off: the last frames the main view's sun mask, AO blur and PPApplyAO were drawn in, and the game's b0, t8
+  // and t9 while ClusteredLightingWithSSAO draws with ours (`switched`; the render thread's).
+  uint64_t mask_frame = UINT64_MAX;
+  uint64_t occlusion_frame = UINT64_MAX;
+  uint64_t applied_frame = UINT64_MAX;
+  ComPtr<ID3D11Buffer> kept_constants;
+  ComPtr<ID3D11ShaderResourceView> kept_occlusion;
+  ComPtr<ID3D11ShaderResourceView> kept_shadow;
+  bool switched = false;
 };
 static State state;
 // The G-buffer guides written since the last present (rt_core reads it through HOST under its own lock: no state.mutex).
@@ -191,13 +221,14 @@ struct IblView {
   std::array<uint32_t, 4> size;
 };
 static bool installed = false;
-// The game's overlay pixel shaders as made (ReShade's D3D11 pipeline handle is the native shader); its own lock:
-// destroy_pipeline also fires inside D3D11 calls made under state.mutex.
-static std::shared_mutex overlay_mutex;
+// The game's OVERLAY_PIXEL_SHADERS and WHOLE_PIXEL_SHADERS as made (ReShade's D3D11 pipeline handle is the native shader); their
+// own lock: destroy_pipeline also fires inside D3D11 calls made under state.mutex.
+static std::shared_mutex pixel_shader_mutex;
 static std::unordered_set<uint64_t> overlay_pixel_shaders;
+static std::unordered_set<uint64_t> whole_pixel_shaders;
 // The cascades' atlas (the sun mask's t1, R1: R16 4096 x 4096), learned at the mask's draw and held so its address stays
 // its own; the draws while it is the bound depth target are skipped (the render thread's).
-static std::mutex atlas_mutex;
+static std::shared_mutex atlas_mutex;
 static ComPtr<ID3D11Resource> shadow_atlas;
 static std::atomic<uintptr_t> shadow_atlas_address = 0;
 static std::atomic_bool skipping_casters = false;
@@ -236,20 +267,23 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[index].data);
     if (subobjects[index].type != reshade::api::pipeline_subobject_type::pixel_shader || desc == nullptr || desc->code == nullptr) continue;
     const uint32_t hash = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size);
-    if (!std::ranges::binary_search(OVERLAY_PIXEL_SHADERS, hash)) continue;
-    const std::unique_lock lock(overlay_mutex);
-    overlay_pixel_shaders.insert(pipeline.handle);
+    const bool overlay = std::ranges::binary_search(OVERLAY_PIXEL_SHADERS, hash);
+    if (!overlay && !std::ranges::binary_search(WHOLE_PIXEL_SHADERS, hash)) continue;
+    const std::unique_lock lock(pixel_shader_mutex);
+    auto& shaders = (overlay ? overlay_pixel_shaders : whole_pixel_shaders);
+    shaders.insert(pipeline.handle);
   }
 }
 
 inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipeline) {
-  const std::unique_lock lock(overlay_mutex);
+  const std::unique_lock lock(pixel_shader_mutex);
   overlay_pixel_shaders.erase(pipeline.handle);
+  whole_pixel_shaders.erase(pipeline.handle);
 }
 
 // A G-buffer draw of the main view: four targets (five for some characters) and the scene's depth at the display's
-// size, not an overlay's (OVERLAY_PIXEL_SHADERS), its pixel shader's coverage (rt_core's SceneCoverage); captured every
-// frame.
+// size, not an overlay's (OVERLAY_PIXEL_SHADERS), whole (WHOLE_PIXEL_SHADERS) or its pixel shader's coverage (rt_core's
+// SceneCoverage); captured every frame.
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   std::array<ID3D11RenderTargetView*, 4> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -263,13 +297,16 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   const D3D11_TEXTURE2D_DESC depth_desc = dlaa::internal::TextureOf(depth_view.Get());
   const auto [width, height] = dlaa::SceneSize();
   if (width == 0 || depth_desc.Width != width || depth_desc.Height != height || depth_desc.SampleDesc.Count != 1) return false;
+  bool whole = false;
   {
     ComPtr<ID3D11PixelShader> pixel_shader;
     native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
-    const std::shared_lock lock(overlay_mutex);
-    if (overlay_pixel_shaders.contains(reinterpret_cast<uint64_t>(pixel_shader.Get()))) return false;
+    const auto handle = reinterpret_cast<uint64_t>(pixel_shader.Get());
+    const std::shared_lock lock(pixel_shader_mutex);
+    if (overlay_pixel_shaders.contains(handle)) return false;
+    whole = whole_pixel_shaders.contains(handle);
   }
-  if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
+  if (!whole && !twattila::rt_scene::SceneCoverage(native, shader)) return false;
   shader->dynamic = true;
   // Each draw its own capture: one mesh drawn with other object matrices (VS b1, outside rt_core's key) is other triangles.
   shader->every_draw = true;
@@ -290,6 +327,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
       state.lut.Reset();
       state.specular.Reset();
       state.specular_target.Reset();
+      state.kept_constants.Reset();
+      state.kept_occlusion.Reset();
+      state.kept_shadow.Reset();
+      state.switched = false;
+      divinity::game_switches::OnDestroyDevice();
     }
   }
   const std::unique_lock lock(atlas_mutex);
@@ -341,11 +383,12 @@ inline bool MakeObjects(ID3D11Device* device) {
   auto& objects = state.objects;
   if (objects.device.Get() == device) return !objects.failed;
   objects = {.device = device};
-  ComPtr<ID3D11Device1> device1;
-  const D3D_FEATURE_LEVEL feature_level = device->GetFeatureLevel();
   const D3D11_RASTERIZER_DESC raster_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   D3D11_BLEND_DESC add_desc = {};
   add_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ZERO, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE};
+  D3D11_BLEND_DESC shade_desc = add_desc;
+  shade_desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+  shade_desc.RenderTarget[0].DestBlend = D3D11_BLEND_SRC_COLOR;
   D3D11_BLEND_DESC reflect_desc = add_desc;
   reflect_desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
   const D3D11_SAMPLER_DESC linear_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
@@ -357,9 +400,7 @@ inline bool MakeObjects(ID3D11Device* device) {
   constexpr uint32_t BLACK = 0u;
   const std::array<D3D11_SUBRESOURCE_DATA, 6> cube_data = {{{&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}, {&BLACK, 4}}};
   ComPtr<ID3D11Texture2D> cube;
-  objects.failed = FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
-                   || FAILED(device1->CreateDeviceContextState(0, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
-                                                               objects.private_state.GetAddressOf()))
+  objects.failed = !talesofarise::dlss::MakeContextState(device, &objects.private_state)
                    || FAILED(device->CreateComputeShader(__rt_frame_sun.data(), __rt_frame_sun.size(), nullptr, objects.sun.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__rt_sky.data(), __rt_sky.size(), nullptr, objects.sky.GetAddressOf()))
                    || FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
@@ -372,6 +413,7 @@ inline bool MakeObjects(ID3D11Device* device) {
                    || FAILED(device->CreatePixelShader(__rt_copy.data(), __rt_copy.size(), nullptr, objects.copy.GetAddressOf()))
                    || FAILED(device->CreateRasterizerState(&raster_desc, objects.no_cull.GetAddressOf()))
                    || FAILED(device->CreateBlendState(&add_desc, objects.add.GetAddressOf()))
+                   || FAILED(device->CreateBlendState(&shade_desc, objects.shade.GetAddressOf()))
                    || FAILED(device->CreateBlendState(&reflect_desc, objects.reflect.GetAddressOf()))
                    || FAILED(device->CreateSamplerState(&linear_desc, objects.linear.GetAddressOf()))
                    || FAILED(device->CreateBuffer(&bounce_desc, nullptr, objects.bounce_constants.GetAddressOf()))
@@ -388,7 +430,7 @@ inline ID3D11DeviceContext* ImmediateContext(reshade::api::command_list* cmd_lis
 }
 
 // A full-screen triangle of `pixel_shader` into `target` (`size`: the viewport's; `blend` null: none) with `views` at
-// t0 on and `constants` at b0, in the addon's own context state (the game's put back after; state.mutex held shared).
+// t0 on and `constants` at b0, in the addon's own context state (the game's put back after; state.mutex held).
 inline void FullScreen(ID3D11DeviceContext* native, ID3D11RenderTargetView* target, std::array<UINT, 2> size, ID3D11PixelShader* pixel_shader,
                        std::span<ID3D11ShaderResourceView* const> views, ID3D11Buffer* constants = nullptr, ID3D11BlendState* blend = nullptr) {
   ComPtr<ID3D11DeviceContext1> native1;
@@ -452,17 +494,6 @@ inline ComPtr<ID3D11RenderTargetView> MainViewTarget(ID3D11DeviceContext* native
   return (width != 0 && desc.Width == width && desc.Height == height) ? target : nullptr;
 }
 
-// rt_ibl.hlsli's view of `camera` at the render `size` (the guides and the reflections).
-inline IblView IblViewOf(const dlaa::internal::Camera& camera, std::array<UINT, 2> size) {
-  const auto& view = camera.view;
-  return {
-      .view_rows = {view[0], view[1], view[2], 0.f, view[4], view[5], view[6], 0.f, view[8], view[9], view[10], 0.f},
-      .inverse_view_projection = camera.inverse_view_projection,
-      .eye = {camera.position[0], camera.position[1], camera.position[2], 0.f},
-      .size = {size[0], size[1], 0u, 0u},
-  };
-}
-
 // The rays' reflections replace the game's screen-space ones this frame: Ray-Traced Reflections on and this frame traced.
 inline bool ReflectionsReplace() {
   {
@@ -524,6 +555,9 @@ inline void Trace(reshade::api::command_list* cmd_list) {
 // once a frame: Ray Reconstruction, the paths, the reflections); then the rays' reflections and specular occlusion into
 // the IBL specular before it reads it (rt_reflect_apply, one / inverse source alpha: the game's IBL specular stays where
 // the rays met nothing). The light probes and the sky have all drawn into it by then: one method whatever their order.
+// With in-game Shadows or SSAO off the game draws no sun mask or AO, and shaderProperties (b0's c2) leaves t9 and t8 unread:
+// the rays' own there and the switches on in a copy of b0 for this draw (OnLightingDrawn binds the game's back), the rays' AO
+// onto the sky's and the probes' light first where PPApplyAO didn't put it there.
 inline void OnLighting(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr || !internal::MainViewTarget(native)) return;
@@ -534,15 +568,50 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   auto& state = internal::state;
   twattila::rt_scene::Settings settings;
   uint64_t frame = 0;
+  bool reflected = false;
   ComPtr<ID3D11ShaderResourceView> lut;
   {
     const std::shared_lock lock(state.mutex);
     settings = state.settings;
     frame = state.frame;
+    reflected = state.reflected_frame == frame;
     if (state.lut_frame == frame) lut = state.lut;
   }
+  const auto visibilities = twattila::rt_scene::Visibilities();
+  const auto scene_size = dlaa::SceneSize();
+  const bool sun_alone = settings.sun_shadows && visibilities[0] != nullptr && state.mask_frame != frame
+                         && divinity::game_switches::ShadowsOff(internal::SETTINGS_FOLDER);
+  // Sampled over the whole screen: only where the rays' texture is the scene's size.
+  const bool ambient_alone = settings.ambient_occlusion && visibilities[1] != nullptr && state.occlusion_frame != frame
+                             && bridge.width == scene_size[0] && bridge.height == scene_size[1] && !internal::PathsBringSky()
+                             && divinity::game_switches::OcclusionOff(internal::SETTINGS_FOLDER);
+  ComPtr<ID3D11Buffer> constants;
+  native->PSGetConstantBuffers(0, 1, constants.GetAddressOf());
+  if ((sun_alone || ambient_alone) && constants) {
+    // shaderProperties: x reads t8, w t9; y, SSAO's strength on the direct light, stays the game's.
+    std::array<std::array<UINT, 2>, 2> ones = {};
+    size_t count = 0;
+    if (ambient_alone) ones[count++] = {32, 4};
+    if (sun_alone) ones[count++] = {44, 4};
+    if (auto* switched = divinity::game_switches::WithOnes(native, constants.Get(), std::span(ones).first(count)); switched != nullptr) {
+      state.kept_constants = constants;
+      native->PSGetShaderResources(8, 1, state.kept_occlusion.ReleaseAndGetAddressOf());
+      native->PSGetShaderResources(9, 1, state.kept_shadow.ReleaseAndGetAddressOf());
+      state.switched = true;
+      native->PSSetConstantBuffers(0, 1, &switched);
+      if (ambient_alone) {
+        native->PSSetShaderResources(8, 1, &visibilities[1]);
+        const std::shared_lock lock(state.mutex);
+        if (state.applied_frame != frame && !state.objects.failed && state.objects.write) {
+          internal::FullScreen(native, internal::MainViewTarget(native).Get(), scene_size, state.objects.write.Get(),
+                               std::span(visibilities).last(1), nullptr, state.objects.shade.Get());
+        }
+      }
+      if (sun_alone) native->PSSetShaderResources(9, 1, &visibilities[0]);
+    }
+  }
   const bool write_guides = dlaa::guides && bridge.guides && !internal::guides_written.load(std::memory_order_relaxed);
-  const bool reflect = (settings.reflections || settings.specular_occlusion) && state.reflected_frame != frame;
+  const bool reflect = (settings.reflections || settings.specular_occlusion) && !reflected;
   dlaa::internal::Camera camera;
   if ((!write_guides && !reflect) || !lut || !dlaa::MainCamera(&camera)) return;
   // rt_ibl.hlsli's inputs: LinearDepth (t6), GBuffer1-3 (t2-t4), this frame's DeferredSky LUT.
@@ -555,7 +624,13 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
     return;
   }
   const auto size = dlaa::SceneSize();
-  const internal::IblView view = internal::IblViewOf(camera, size);
+  const internal::IblView view = {
+      .view_rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8],
+                    camera.view[9], camera.view[10], 0.f},
+      .inverse_view_projection = camera.inverse_view_projection,
+      .eye = {camera.position[0], camera.position[1], camera.position[2], 0.f},
+      .size = {size[0], size[1], 0u, 0u},
+  };
   if (write_guides) {
     {
       const std::shared_lock lock(state.mutex);
@@ -578,7 +653,10 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
     dlaa::NoteGuides();
   }
   if (!reflect) return;
-  state.reflected_frame = frame;
+  {
+    const std::unique_lock lock(state.mutex);
+    state.reflected_frame = frame;
+  }
   // The rays' reflections and specular occlusion (rt_core: traced here once a frame, after the guides); each only with
   // its row on (rt_core's BindReflections' rule).
   const auto traced = twattila::rt_scene::Reflections(native);
@@ -589,7 +667,7 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11Resource> specular;
   if (specular_view) specular_view->GetResource(specular.GetAddressOf());
   if ((reflection == nullptr && open == nullptr) || !specular) return;
-  const std::shared_lock lock(state.mutex);
+  const std::unique_lock lock(state.mutex);
   // One target view kept: the IBL specular is the same texture every frame (a new one after a resize lets the old go).
   if (state.specular != specular) {
     state.specular = specular;
@@ -606,6 +684,29 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   native->UpdateSubresource(objects.ibl_view.Get(), 0, nullptr, &view, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 7> views = {ibl[0].Get(), ibl[1].Get(), ibl[2].Get(), ibl[3].Get(), ibl[4].Get(), reflection, open};
   internal::FullScreen(native, state.specular_target.Get(), size, objects.reflect_apply.Get(), views, objects.ibl_view.Get(), objects.reflect.Get());
+}
+
+// ClusteredLightingWithSSAO drawn: the game's own b0, t8 and t9 bound again where OnLighting switched them.
+inline void OnLightingDrawn(reshade::api::command_list* cmd_list) {
+  auto& state = internal::state;
+  if (!state.switched) return;
+  if (ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list); native != nullptr) {
+    native->PSSetConstantBuffers(0, 1, state.kept_constants.GetAddressOf());
+    native->PSSetShaderResources(8, 1, state.kept_occlusion.GetAddressOf());
+    native->PSSetShaderResources(9, 1, state.kept_shadow.GetAddressOf());
+  }
+  state.kept_constants.Reset();
+  state.kept_occlusion.Reset();
+  state.kept_shadow.Reset();
+  state.switched = false;
+}
+
+// PPApplyAO's draw (before it): the main view's AO reaches the sky's and the probes' light by itself this frame.
+inline void NoteAppliedAo(reshade::api::command_list* cmd_list) {
+  ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
+  if (native == nullptr || !internal::MainViewTarget(native)) return;
+  const std::unique_lock lock(internal::state.mutex);
+  internal::state.applied_frame = internal::state.frame;
 }
 
 // A sun shadow mask's draw (before it): under Ray-Traced Sun Shadows this frame's traced visibility into its target in
@@ -633,6 +734,10 @@ inline bool ReplaceSunMask(reshade::api::command_list* cmd_list) {
   const D3D11_TEXTURE2D_DESC desc = dlaa::internal::TextureOf(target.Get());
   const auto [width, height] = dlaa::SceneSize();
   if (desc.Width != width || desc.Height != height) return false;
+  {
+    const std::unique_lock lock(internal::state.mutex);
+    internal::state.mask_frame = internal::state.frame;
+  }
   internal::DrawVisibility(native, target.Get(), visibility);
   return true;
 }
@@ -654,6 +759,10 @@ inline bool SkipAmbientChain(reshade::api::command_list* cmd_list) {
 inline bool ReplaceAmbientBlur(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr || !internal::MainViewInput(native)) return false;
+  {
+    const std::unique_lock lock(internal::state.mutex);
+    internal::state.occlusion_frame = internal::state.frame;
+  }
   ComPtr<ID3D11RenderTargetView> target;
   native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
   if (!target) return false;
@@ -714,23 +823,20 @@ inline void OnAmbientPass(reshade::api::command_list* cmd_list, const internal::
     }
   }
   if (!path_ambient || !internal::PathsBringSky()) return;
+  const std::unique_lock lock(internal::state.mutex);
   auto& bounce = internal::state.bounce;
-  ComPtr<ID3D11ShaderResourceView> black;
-  {
-    const std::shared_lock lock(internal::state.mutex);
-    black = internal::state.objects.black_cube;
-  }
+  const auto& black = internal::state.objects.black_cube;
   if (!black) return;
   for (UINT index = 0; index < pass.diffuse_count; ++index) {
     native->PSGetShaderResources(pass.diffuse_slots[index], 1, bounce.kept_cubes[index].ReleaseAndGetAddressOf());
-    ID3D11ShaderResourceView* view = black.Get();
-    native->PSSetShaderResources(pass.diffuse_slots[index], 1, &view);
+    native->PSSetShaderResources(pass.diffuse_slots[index], 1, black.GetAddressOf());
   }
   bounce.kept_pass = &pass;
 }
 
 // An ambient pass drawn: its own diffuse cubes bound again.
 inline void OnAmbientPassDrawn(reshade::api::command_list* cmd_list) {
+  const std::unique_lock lock(internal::state.mutex);
   auto& bounce = internal::state.bounce;
   if (bounce.kept_pass == nullptr) return;
   ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list);
@@ -772,18 +878,16 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   const auto render_size = dlaa::SceneSize();
-  const std::shared_lock lock(internal::state.mutex);
+  const std::unique_lock lock(internal::state.mutex);
   const auto& objects = internal::state.objects;
   auto& bounce = internal::state.bounce;
   if (objects.failed || !objects.bounce_apply) return;
   const UINT scale = 1u << std::min(static_cast<UINT>(settings.light_bounce_resolution), 2u);
   const std::array<UINT, 2> size = {(render_size[0] + scale - 1) / scale, (render_size[1] + scale - 1) / scale};
-  // The bounce's textures at the render size's and the resolution's (made again when either changes; the scene's views
-  // let go with the game's old targets).
+  // The bounce's textures at the render size's and the resolution's (made again when either changes).
   if (bounce.size != size) {
     bounce.size = size;
     bounce.resolved_frame = UINT64_MAX;
-    bounce.scene_views.clear();
     if (!internal::MakeBounceTexture(device.Get(), size, DXGI_FORMAT_R11G11B10_FLOAT, &bounce.prepared, &bounce.prepared_rtv)
         || !internal::MakeBounceTexture(device.Get(), size, DXGI_FORMAT_R16G16B16A16_FLOAT, &bounce.traced)
         || !std::ranges::all_of(bounce.resolved, [&](auto& texture) {
@@ -796,10 +900,12 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       return;
     }
   }
-  auto& scene_view = bounce.scene_views[scene.Get()];
-  if (!scene_view && FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, scene_view.GetAddressOf()))) {
-    bounce.scene_views.erase(scene.Get());
-    return;
+  if (bounce.scene != scene) {
+    bounce.scene = scene;
+    if (FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, bounce.scene_view.ReleaseAndGetAddressOf()))) {
+      bounce.scene.Reset();
+      return;
+    }
   }
   // The prepare's, the resolve's and the apply's constants (the buffer's whole 96 bytes: a constant buffer is written whole).
   struct Constants {
@@ -810,12 +916,16 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   const std::array<uint32_t, 4> sizes = {size[0], size[1], render_size[0], render_size[1]};
   const Constants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}};
   native->UpdateSubresource(objects.bounce_constants.Get(), 0, nullptr, &prepare_constants, 0, 0);
-  ID3D11ShaderResourceView* scene_srv = scene_view.Get();
+  ID3D11ShaderResourceView* scene_srv = bounce.scene_view.Get();
   internal::FullScreen(native, bounce.prepared_rtv.Get(), size, objects.bounce_prepare.Get(), std::span(&scene_srv, 1), objects.bounce_constants.Get());
   if (!twattila::rt_scene::internal::TraceLightBounce(native, bounce.prepared.texture.Get(), size[0], size[1], scale, bounce.traced.texture.Get())) {
     return;
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
+  // One denoiser a signal: under Ray Reconstruction the raw rays, under NRD its result, nothing of ours over either [NV:
+  // DLSS-RR Integration Guide 310.9.16 3.5 Sampling and Noise: samples independent spatially and temporally, the other
+  // denoising passes off].
+  const bool denoised = bridge.reconstructing || bridge.nrd_bounce;
   const uint32_t previous = bounce.resolved_index;
   const uint32_t current = previous ^ 1u;
   {
@@ -825,12 +935,11 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
-    // Under Ray Reconstruction this frame's bounce alone (1 frame), as the GT-VBGI resolve's: RR takes it raw [NV: DLSS-RR
-    // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally].
     const ResolveConstants constants = {
         .previous_view_projection = bounce.previous_view_projection,
         .sizes = sizes,
-        .settings = {(bridge.reconstructing ? 1.f : internal::BOUNCE_FRAMES), (bounce.resolved_frame + 1 == frame) ? 1.f : 0.f,
+        .settings = {(denoised ? 1.f : internal::BOUNCE_FRAMES),
+                     (bounce.resolved_frame + 1 == frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed) ? 1.f : 0.f),
                      static_cast<float>(scale)},
     };
     ComPtr<ID3D11DeviceContext1> native1;
@@ -851,7 +960,7 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   bounce.previous_view_projection = camera.view_projection;
   const Constants apply_constants = {
       .sizes = sizes,
-      .settings = {lighting_rows.light_bounce_strength, static_cast<float>(scale)},
+      .settings = {lighting_rows.light_bounce_strength, static_cast<float>(scale), (denoised ? 1.f : 0.f)},
       .rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8], camera.view[9],
                camera.view[10], 0.f},
   };

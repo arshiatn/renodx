@@ -127,7 +127,8 @@ inline std::string SaveImage(const std::filesystem::path& path) {
 }
 
 // Writes the replacement (true) or the original bytes (false), after checking the other set is in place. Within
-// one aligned 8-byte block it is a single atomic store: other threads see the old or the new instructions.
+// one aligned 8-byte block it is a single atomic store: other threads see the old or the new instructions. Bytes across two
+// blocks are not: only for code that no thread runs meanwhile, or bytes that may be read half written.
 inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
   if (patch->address == nullptr) return false;
   if (patch->applied == apply) return true;
@@ -138,24 +139,38 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
     patch->address = nullptr;
     return false;
   }
+  // Callers try again at every present: each reason is noted once.
+  const auto failed = [patch](std::string_view reason) {
+    if (patch->details.find(reason) == std::string::npos) {
+      patch->details += reason;
+    }
+    return false;
+  };
   const auto first = reinterpret_cast<uintptr_t>(patch->address);
   const auto block = first & ~uintptr_t{7};
   const bool atomic = first + bytes.size() <= block + 8;
   void* protect_begin = (atomic ? reinterpret_cast<void*>(block) : patch->address);
   const size_t protect_size = (atomic ? 8 : bytes.size());
   DWORD protection = 0;
-  if (!VirtualProtect(protect_begin, protect_size, PAGE_EXECUTE_READWRITE, &protection)) return false;
+  if (!VirtualProtect(protect_begin, protect_size, PAGE_EXECUTE_READWRITE, &protection)) {
+    return failed(std::format("; the code can't be written (error {})", GetLastError()));
+  }
+  bool written = true;
   if (atomic) {
     uint64_t current;
     std::memcpy(&current, reinterpret_cast<const void*>(block), sizeof(current));
     uint64_t desired = current;
     std::memcpy(reinterpret_cast<uint8_t*>(&desired) + (first - block), bytes.data(), bytes.size());
-    InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block), static_cast<LONG64>(desired), static_cast<LONG64>(current));
+    written = InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block), static_cast<LONG64>(desired), static_cast<LONG64>(current))
+              == static_cast<LONG64>(current);
   } else {
     std::memcpy(patch->address, bytes.data(), bytes.size());
   }
   VirtualProtect(protect_begin, protect_size, protection, &protection);
   FlushInstructionCache(GetCurrentProcess(), protect_begin, protect_size);
+  if (!written) {
+    return failed("; changed by something else meanwhile");
+  }
   patch->applied = apply;
   return true;
 }

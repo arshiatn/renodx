@@ -22,6 +22,7 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/frame_history.hpp"
 #include "../twattila/light_bounce.hpp"
@@ -156,6 +157,7 @@ inline bool PrepareDevice(ID3D11DeviceContext* native) {
                    || FAILED(device->CreateBuffer(&constants_desc, nullptr, state.constants.GetAddressOf()))
                    || FAILED(device->CreatePixelShader(__sss_thin.data(), __sss_thin.size(), nullptr, state.thin_pixel_shader.GetAddressOf()))
                    || FAILED(device->CreateDepthStencilState(&thin_depth_desc, state.thin_depth_state.GetAddressOf()));
+    if (state.failed) renodx::utils::log::e("[Shogun 2] The screen-space shadows' extra rows are off: their shaders could not be created.");
   }
   return !state.failed;
 }

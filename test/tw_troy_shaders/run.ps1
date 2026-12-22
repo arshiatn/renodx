@@ -5,12 +5,13 @@
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twtroy_pack\cso', [string]$Built = '', [string]$Lock = '',
-      [switch]$Warp, [switch]$NoLock)
+      [string]$OutDir = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twtroy.include\embed' }
 $testRoot = Join-Path $repairRoot 'test\tw_troy_shaders'
-$testBuild = Join-Path $repairRoot 'build\tw_troy_shaders_test_amd64'
+# -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_troy_shaders_test_amd64' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

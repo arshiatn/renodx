@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <span>
 #include <utility>
 
 // Matrix helpers shared by the DLSS addons (Ray Reconstruction's and frame generation's camera, ray tracing's cameras).
@@ -22,6 +23,22 @@ constexpr float METRES_PER_UNIT = 0.01f;
 inline std::array<float, 16> InMetres(std::array<float, 16> matrix) {
   for (size_t column = 0; column < 3; ++column) matrix[12 + column] *= METRES_PER_UNIT;
   return matrix;
+}
+
+// Unreal's WorldToClip (four rows, row vectors, centimetres; with `translation`, its PreViewTranslation, its
+// TranslatedWorldToClip) as rows acting on positions in metres that give clip w, the view depth, in metres too. NRD runs only
+// for a view whose row 3 has length 1 (dlaa_helper/nrd_d3d12.hpp RigidView).
+inline std::array<float, 16> ViewProjectionInMetres(std::span<const std::array<float, 4>, 4> to_clip, const std::array<float, 4>& translation = {}) {
+  std::array<float, 16> view_projection = {};
+  for (size_t row = 0; row < 4; ++row) {
+    double offset = to_clip[3][row];
+    for (size_t column = 0; column < 3; ++column) {
+      view_projection[(row * 4) + column] = to_clip[column][row];
+      offset += static_cast<double>(translation[column]) * to_clip[column][row];
+    }
+    view_projection[(row * 4) + 3] = static_cast<float>(offset / 100.);
+  }
+  return view_projection;
 }
 
 }  // namespace talesofarise::dlss

@@ -4,6 +4,8 @@
 // the ray queries). Micro-triangles follow DXR's "bird curve" order (index -> barycentrics as below; omm_test.cpp
 // checks it against the hardware). A triangle that is wholly opaque or wholly transparent gets the special index
 // instead (no micromap is read for it).
+// [OURS] Seven point samples per micro-triangle. Official: NVIDIA's OMM SDK baker, as RTXPT's OmmBaker.cpp.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #include "./rt_scene.hlsli"
 
 RWByteAddressBuffer omm_data : register(u12);       // this mesh's micromaps from its start

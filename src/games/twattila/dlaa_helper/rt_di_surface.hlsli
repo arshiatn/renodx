@@ -13,7 +13,10 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 
-#include "../tw_point_light.hlsli"
+#if defined(DI_PAIR)
+#define TW_POINT_LIGHT_PARTS
+#endif
+#include "./rt_di_store.hlsli"
 
 RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);
@@ -98,14 +101,20 @@ DiLocalLight DiLightOf(uint index, bool last) {
 }
 
 // The game's light of local light `light` at a light surface (its point-light shader with visibility 1, at the light's
-// centre; SSAO left out: the addon's composite multiplies it into the slm light, rt_di_shade). The DI passes' one
+// centre; slm, skinlm: the game's two light models; no ambient occlusion on either, R-2412). The DI passes' one
 // evaluation of it: the target (rt_rtxdi_bridge.hlsli) and the shading both call this. Highdef only: the addon leaves
 // the lowdef shaders' lights to the game (none drawn in any timing capture), so no lowdef light reaches DI. Deviation
 // from the game's shader (it takes the colour as sent, unclamped): the colour at 0 and up, as the paths' LightArriving
 // takes it (rt_scene.hlsli), so no light is negative (fa9_ U3: the one source of negative DI light found; B2).
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
-float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
-  // The game's point-light surface at the pixel from its light surface texel.
+// DI_PAIR (rt_di_shade): in TwPointLight's two parts as well.
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light
+#if defined(DI_PAIR)
+               , out float3 matte, out float3 shine
+#endif
+               ) {
+  // The game's point-light surface at the pixel from its light surface texel (rt_di_store.hlsli DiLightSurface's lines: a
+  // call to it here gives other bytes).
   TwPointLightSurface surface;
   surface.channel_1 = float4(texel.x & 0xFFu, (texel.x >> 8u) & 0xFFu, (texel.x >> 16u) & 0xFFu, texel.x >> 24u) / 255.f;
   surface.channel_2 = float4(texel.y & 0xFFu, (texel.y >> 8u) & 0xFFu, (texel.y >> 16u) & 0xFFu, texel.y >> 24u) / 255.f;
@@ -114,8 +123,19 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
   surface.model = texel.w & 0xFFu;
   // dev: commit:5c04b1019: the colour at 0 and up, the game's shader takes it unclamped; no DI light is negative (B2).
   return TwPointLight(surface, light.place, max(light.colour, 0.f), light.linear_falloff, sun[uint2(1, 0)].xyz,
-                      sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1.f, false);
+                      sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1.f, false
+#if defined(DI_PAIR)
+                      , matte, shine
+#endif
+                      );
 }
+#if defined(DI_PAIR)
+// The whole light alone: the pick's target (rt_rtxdi_bridge.hlsli).
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
+  float3 matte, shine;
+  return DiLight(texel, position, light, matte, shine);
+}
+#endif
 
 // Whether a ray from `origin` reaches `light_point`, stopping LIGHT_CLEARANCE short of it (rt_lights' rays).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'

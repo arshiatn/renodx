@@ -42,6 +42,7 @@
 #include <string>
 #include <vector>
 
+#include "test/part_names.hpp"
 #include "test/tw_view_filter/common.hpp"
 
 namespace test = view_filter_test;
@@ -1710,6 +1711,11 @@ int main(int argc, char** argv) {
   }};
   // --only a,b,c: those parts alone (the mutants' runs).
   const std::string only = (argc >= 3 && std::strcmp(argv[1], "--only") == 0) ? ("," + std::string(argv[2]) + ",") : std::string();
+  if (!only.empty()) {
+    std::vector<std::string> names;
+    for (const Part& part : PARTS) names.emplace_back(part.name);
+    renodx_test::PartNames(argv[2], names);
+  }
   std::wstring exe(MAX_PATH, L'\0');
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), MAX_PATH));
   int failed = 0;

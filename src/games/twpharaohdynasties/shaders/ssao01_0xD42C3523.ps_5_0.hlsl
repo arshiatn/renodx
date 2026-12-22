@@ -1,7 +1,7 @@
 // ssao2.hlsl ps50_generate (Troy, Pharaoh: their default AO, ssao_algorithm 1): HBAO on the half-size linear depth,
 // its radius / strength / limit by distance (g_RadiusAndPower1-3 over g_Distances). Ambient Occlusion: Game's (the
 // 3Dmigoto decompile, unchanged: the replacement) or, with AO_BITMASK, Visibility Bitmask (Warhammer II's
-// bitmask_ao.hlsli) with the game's radius, strength and limit there (the addon's own shader). Output as the game's: the AO and the depth for its blur.
+// bitmask_ao.hlsli) with its own radius and strength there, not the game's (the addon's own shader). Output as the game's: the AO and the depth for its blur.
 // Below 100% (DLSS, FSR, XeSS at a render scale) the pass draws the top-left share of its target, and its uv (TEXCOORD0,
 // the full-screen vertex shader 31C49ED2's) runs 0-1 over that share: the depth is read at uv x the share, its pixels
 // (g_Resolution, the game's 100% size) are the share's (render_scale.hlsli: view_share.hpp binds it; unbound: 1).

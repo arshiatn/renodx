@@ -172,6 +172,9 @@ struct Settings {
   // Before the tone mapper, DLSS's mode (dlaa_bridge::RenderSizesMode): the scene drawn at NGX's own size for it. None
   // (Custom; FSR, XeSS), or no size of NGX's: at `render_scale`.
   std::optional<dlaa_bridge::RenderSizesMode> dlss_mode = std::nullopt;
+  // The helper started at the first present with DLSS on, its runtimes made in the menus (dlaa_bridge::WarmAhead); off: at
+  // the first battle picture.
+  bool warm_ahead = false;
   bool ray_tracing = false;               // DLAA / DLSS: the bridge's ray tracing textures (rt_scene.hpp)
   // DLAA / DLSS: the G-buffer guides for ray tracing's paths (path tracing, reflections) and the reflections' textures.
   bool ray_traced_guides = false;
@@ -190,6 +193,10 @@ struct Settings {
   // Ray Reconstruction's specular guide on water: WATER_GUIDE_NVIDIA (the DLSS-RR guide's, Attila 64's default),
   // WATER_GUIDE_CONSTANT (the add-ons without its row) or WATER_GUIDE_FADED.
   uint32_t water_guide = WATER_GUIDE_CONSTANT;
+  // Ray Reconstruction gets the lit scene without what is see-through too, before the tone mapper (ColorBefore) [NV: DLSS-RR
+  // Integration Guide 310.9.16 3.4.11, "Color Before Transparency", for its presets Default, E and F]. Needs
+  // InstallColorBefore.
+  bool color_before_transparency = false;
   uint32_t frame_generation = 0;           // DLAA / DLSS: frames shown per rendered frame (2-6; 1 Dynamic; 0 off: frame_generation.hpp)
   uint32_t frame_backend = dlaa_bridge::FG_BACKEND_DLSS;  // which makes them
   uint32_t reflex = 0;        // NVIDIA Reflex: 0 off, 1 on, 2 on + boost (with frame generation: on whatever this is)
@@ -372,6 +379,18 @@ struct DeviceObjects {
     ComPtr<ID3D11Buffer> lighting;
     ComPtr<ID3D11Buffer> sea;
   } water_bed;
+  // Settings::color_before_transparency: `source` (the lit scene) as it was after `frame`'s fog, in its own format, with
+  // InstallColorBefore's shaders drawn in again: no see-through layer over the first solid surface, the sky and the fog in it
+  // [REF: dxvk-remix a437ee8 composite.comp.slang, its form of the guide's input].
+  // [OURS: a texture of its own in the scene's format: the clouds, the sun and the overlay are blended, and a blend rounds
+  // differently in RGBA16F: Ray Reconstruction would take every cloud for a see-through thing.]
+  struct ColorBefore {
+    uint64_t frame = UINT64_MAX;
+    ComPtr<ID3D11Texture2D> source;
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11ShaderResourceView> srv;
+  } color_before;
   // WATER_GUIDE_FADED: the water's motion, made at RewriteGuides as the AA pass makes Ray Reconstruction's (the bridge's
   // size; the bridge's own motion is not written there: the helper's traces read it). Freed under the other guides.
   dlaa_bridge::Texture water_motion;
@@ -484,13 +503,18 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> reader_view;
   uint64_t scene_seen_frame = UINT64_MAX;
   bool scene_waits = false;
-  uint32_t size_asks = 0;  // requests of this set the helper answered without NGX's render sizes (NGX_SIZE_ASKS)
+  // By feature: the requests of this set the helper answered without NGX's render sizes for it (NGX_SIZE_ASKS).
+  std::array<uint32_t, dlaa_bridge::RENDER_SIZES_FEATURES> size_asks = {};
   std::array<uint32_t, 3> no_size_logged = {};  // the mode and the display NGX last had no size for
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
   std::array<ExposurePoints, 2> points;
   bool no_points = false;
   bool logged_points = false;
   std::optional<UpscalerInput> upscaler_input;  // the last evaluation's
+  // The set has the texture for ColorBefore (Update: the settings and the upscaler's place alone, not what the helper answers,
+  // or a refused Ray Reconstruction would make the set again and again).
+  bool color_before_asked = false;
+  bool logged_color_before = false;  // no copy for an evaluation (until there is one again)
   bool full_depth_copy = false;
   Camera camera;
   Camera previous_camera;
@@ -538,6 +562,8 @@ static std::atomic<uintptr_t> depth_copy = 0;
 // Settings::before_tone_map for this frame (OnSceneRead), and whether the tone mapper's points are noted for it.
 static std::atomic_bool before_tone_map = false;
 static std::atomic_bool exposure_wanted = false;
+// Runtime::color_before_asked and Ray Reconstruction runs: the frame's copy is made (OnFogDrawn, OnDrawnBeforeTransparency).
+static std::atomic_bool color_before_wanted = false;
 // The display's width << 32 | height at the last present (0: no method that reads it), for the settings of the next one.
 static std::atomic<uint64_t> display_size = 0;
 // The host's sharpener (InstallSharpener).
@@ -595,33 +621,7 @@ inline bool CameraSized(ID3D11Buffer* buffer) {
   return (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0 && desc.ByteWidth >= CAMERA_BYTES && desc.ByteWidth <= 4096;
 }
 
-// A matrix's inverse (the registers hold the transposes: their inverse is the inverse's transpose); null: it has none.
-template <typename Real>
-inline std::optional<std::array<Real, 16>> Inverse(std::span<const Real, 16> m) {
-  std::array<Real, 16> inverse;
-  inverse[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-  inverse[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-  inverse[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-  inverse[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-  inverse[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-  inverse[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-  inverse[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-  inverse[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-  inverse[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-  inverse[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-  inverse[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-  inverse[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-  inverse[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-  inverse[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-  inverse[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-  inverse[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
-  const Real determinant = m[0] * inverse[0] + m[1] * inverse[4] + m[2] * inverse[8] + m[3] * inverse[12];
-  if (determinant == Real{0}) return std::nullopt;
-  for (Real& element : inverse) {
-    element /= determinant;
-  }
-  return inverse;
-}
+using frame_history::Inverse;
 
 // aa_dlaa_prepare's and aa_taa_resolve's cameras: a pixel's place from its depth, then where both frames' cameras see it. They
 // use the place for nothing else, so it is taken from `camera`'s eye (frame_history::RowsFromEye): from the map's origin
@@ -642,15 +642,10 @@ inline TaaCameras CamerasFromEye(const Camera& camera, const Camera& previous) {
         .previous_view_projection = previous.view_projection,
     };
   }
-  const auto uploaded = [](const std::array<double, 16>& matrix) {
-    std::array<float, 16> elements;
-    std::ranges::transform(matrix, elements.begin(), [](double element) { return static_cast<float>(element); });
-    return elements;
-  };
   return {
-      .view_projection = uploaded(rows),
-      .inverse_view_projection = uploaded(*inverse),
-      .previous_view_projection = uploaded(frame_history::RowsFromEye(previous.view_projection, camera.position)),
+      .view_projection = frame_history::Stored(rows),
+      .inverse_view_projection = frame_history::Stored(*inverse),
+      .previous_view_projection = frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, camera.position)),
   };
 }
 
@@ -727,10 +722,14 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
     reg(VIEW_PROJECTION + 1, component) += jitter_y * reg(VIEW_PROJECTION + 3, component);
   }
   camera.jitter_clip = {jitter_x, jitter_y};
-  // The inverses again.
+  // The inverses again, in doubles: float32 cofactors of rows that hold the map's coordinates put every place a pixel shows 5 to
+  // 40 mm off at 200 m, the whole frame the same way. Stored as the game reads them, the most of it is about halved, a single
+  // frame can be worse (places from the camera have none of it: InverseFromEye).
   const auto invert = [&](size_t from, size_t to) {
-    if (const auto inverse = Inverse(std::span<const float, 16>(&c[from * 4], 16))) {
-      std::ranges::copy(*inverse, &c[to * 4]);
+    std::array<double, 16> rows;
+    std::copy_n(&c[from * 4], rows.size(), rows.begin());
+    if (const auto inverse = Inverse(rows)) {
+      std::ranges::copy(frame_history::Stored(*inverse), &c[to * 4]);
     }
   };
   invert(PROJECTION, INVERSE_PROJECTION);
@@ -1844,7 +1843,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
   const bool prepared = dlaa_bridge::Prepare(
       device, runtime.objects.width, runtime.objects.height,
       settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
-      frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend, 0u,
+      frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend,
+      (runtime.color_before_asked ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),
       settings.ray_reconstruction && settings.reflection_distance_hint,
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
@@ -1852,7 +1852,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .torch_di = settings.torch_di});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
-    runtime.size_asks = 0;
+    runtime.size_asks = {};
   }
   return prepared;
 }
@@ -2108,6 +2108,26 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
             MOTION_CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
+    // The picture before what is see-through, made by the colour's own shader: the same bits where nothing was drawn over it, as
+    // Ray Reconstruction takes every difference for a see-through thing [NV: DLSS-RR Integration Guide 310.9.16 3.4.11].
+    // [OURS: in a dispatch of its own. NVIDIA names what the input holds and its format, not how it is made. No plain copy: the
+    // scene is R11G11B10F, the shared texture RGBA16F as the colour is (D3D11 copies within one format group), and the shader's
+    // max() turns the scene's NaN into 0 in both.]
+    const auto& before = objects.color_before;
+    const bool color_before = reconstruct && color_before_wanted.load(std::memory_order_relaxed) && before.frame == runtime.frame
+                              && before.source.Get() == target;
+    if (color_before) {
+      bind(objects.dlaa_prepare.Get(),
+           {before.srv.Get(), depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
+            object_motion_views.drawn_depth.Get()},
+           {dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].uav.Get()});
+      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+      bind(nullptr, {}, {});
+      frame_trace::Mark("picture before particles: given to Ray Reconstruction");
+      runtime.logged_color_before = false;
+    } else if (reconstruct && color_before_wanted.load(std::memory_order_relaxed) && !std::exchange(runtime.logged_color_before, true)) {
+      renodx::utils::log::i("[Total War] Anti-aliasing: no fog was drawn into this scene: Ray Reconstruction gets no picture before particles.");
+    }
     if (scaled) UploadSettings(native, settings);
     // The guides are the sun light draws' G-buffer's (on water RewriteGuides', the water's alone, as its rays need them); the
     // depth and motion above have what was drawn since, or Ray Reconstruction gets two surfaces in one pixel.
@@ -2160,7 +2180,9 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
         native, input_width, input_height, runtime.jitter[0], -runtime.jitter[1], !continued || input_changed,
         runtime.settings.dlaa_preset, reconstruct ? &reconstruction : nullptr,
         (method != Method::DLAA ? &reconstruction.view_to_clip : nullptr),
-        {.fsr_sharpness = runtime.settings.fsr_sharpness, .exposure_texture = input.exposure});
+        {.extra_written = (color_before ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),
+         .fsr_sharpness = runtime.settings.fsr_sharpness,
+         .exposure_texture = input.exposure});
     if (resolved) {
       bind(objects.dlaa_finish.Get(),
            {dlaa_bridge::bridge.output.srv.Get(), frame_view, dlaa_bridge::bridge.motion.srv.Get(),
@@ -2436,13 +2458,13 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
   }
   if (seen && runtime.scene_waits) {
     if (PrepareBridge(device.Get()) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
-        && runtime.size_asks < NGX_SIZE_ASKS && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))) {
+        && runtime.size_asks[NgxSizesFeature(runtime.settings)] < NGX_SIZE_ASKS && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))) {
       // Of the feature in use alone: for Ray Reconstruction's the helper starts its D3D12 device and NVIDIA's runtime on it,
-      // 0.7 s more of this thread's wait at every battle's start with it off (R-2647). Turned on later: asked for then.
+      // 0.7 s more of this thread's wait at a session's first battle with it off (R-2647). Turned on later: asked for then.
       dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));
       // Not while the helper still opens (no answer: seconds to minutes after a driver update; the sizes come with it).
       if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))
-          && ++runtime.size_asks == NGX_SIZE_ASKS) {
+          && ++runtime.size_asks[NgxSizesFeature(runtime.settings)] == NGX_SIZE_ASKS) {
         renodx::utils::log::w("[Total War] Anti-aliasing: NGX gave no render sizes: the picked share of the display is drawn.");
       }
     }
@@ -2638,7 +2660,113 @@ constexpr auto OnLateSceneDraw = []<typename T, typename Context>(
   renodx::utils::log::i(std::format("[Total War] Anti-aliasing: the game draws into the scene after its first reader (shader "
                                     "0x{:08X}): the upscaler runs at the tone mapper from the next frame on.",
                                     command.template GetCallbackData<T>()));
+  if (runtime.color_before_asked) {
+    renodx::utils::log::i("[Total War] Anti-aliasing: the picture before particles would lack that draw: Ray Reconstruction gets none any more.");
+  }
   return {};
+};
+
+// The main view's lit scene where it is the one target bound (no UAV beside it) and its whole view is drawn, with the bound
+// `target` and `depth`; null: another.
+inline ComPtr<ID3D11Texture2D> BoundLitScene(ID3D11DeviceContext* native, ComPtr<ID3D11RenderTargetView>* target,
+                                             ComPtr<ID3D11DepthStencilView>* depth) {
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+  std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> output_views = {};
+  native->OMGetRenderTargetsAndUnorderedAccessViews(static_cast<UINT>(targets.size()), targets.data(), depth->ReleaseAndGetAddressOf(), 0,
+                                                    static_cast<UINT>(output_views.size()), output_views.data());
+  target->Attach(targets[0]);
+  bool alone = true;
+  for (auto* other : std::span(targets).subspan(1)) {
+    if (other == nullptr) continue;
+    alone = false;
+    other->Release();
+  }
+  for (auto* output_view : output_views) {
+    if (output_view == nullptr) continue;
+    alone = false;
+    output_view->Release();
+  }
+  D3D11_VIEWPORT viewport = {};
+  UINT count = 1;
+  native->RSGetViewports(&count, &viewport);
+  if (!alone || count == 0 || viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f
+      || viewport.Width != static_cast<float>(runtime.render_width) || viewport.Height != static_cast<float>(runtime.render_height)) {
+    return nullptr;
+  }
+  D3D11_TEXTURE2D_DESC desc = {};
+  ComPtr<ID3D11Texture2D> scene = MainViewTexture(target->Get(), &desc);
+  return (scene && (desc.Format == DXGI_FORMAT_R11G11B10_FLOAT || IsRgba16(desc.Format))) ? scene : nullptr;
+}
+
+// The fog drew over the lit scene (its shader's own registration: rt_scene.hpp OnFogDraw has no post callback without fog
+// shadows): the main view's rectangle copied for ColorBefore. What the game draws after it is see-through, but for what
+// OnDrawnBeforeTransparency adds.
+constexpr auto OnFogDrawn = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!color_before_wanted.load(std::memory_order_relaxed)) return {};
+  return {.post_callback = [](Context& drawn, const void*) {
+    auto* native = ImmediateContext(drawn.cmd_list);
+    if (native == nullptr) return;
+    const std::unique_lock lock(runtime.mutex);
+    if (runtime.scene_end_frame == runtime.frame) return;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+    const ComPtr<ID3D11Texture2D> scene = BoundLitScene(native, &target, &depth);
+    if (!scene) return;
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    if (!PrepareDevice(device.Get())) return;
+    auto& copy = runtime.objects.color_before;
+    D3D11_TEXTURE2D_DESC desc = {};
+    scene->GetDesc(&desc);
+    D3D11_TEXTURE2D_DESC made = {};
+    if (copy.texture) copy.texture->GetDesc(&made);
+    const DXGI_FORMAT format = (IsRgba16(desc.Format) ? DXGI_FORMAT_R16G16B16A16_FLOAT : desc.Format);
+    if (made.Width != desc.Width || made.Height != desc.Height || made.Format != format) {
+      copy = {};
+      desc = {.Width = desc.Width, .Height = desc.Height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+              .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, copy.texture.GetAddressOf()))
+          || FAILED(device->CreateRenderTargetView(copy.texture.Get(), nullptr, copy.rtv.GetAddressOf()))
+          || FAILED(device->CreateShaderResourceView(copy.texture.Get(), nullptr, copy.srv.GetAddressOf()))) {
+        copy = {};
+        if (!std::exchange(runtime.logged_color_before, true)) {
+          renodx::utils::log::w("[Total War] Anti-aliasing: the picture before particles could not be made (video memory?): Ray Reconstruction gets none.");
+        }
+        return;
+      }
+    }
+    const D3D11_BOX box = {.right = runtime.render_width, .bottom = runtime.render_height, .back = 1};
+    native->CopySubresourceRegion(copy.texture.Get(), 0, 0, 0, 0, scene.Get(), 0, &box);
+    copy.source = scene;
+    copy.frame = runtime.frame;
+    frame_trace::Mark("picture before particles: copied after the fog");
+  }};
+};
+
+// A draw into the lit scene after the fog that is no see-through layer over a solid surface (InstallColorBefore): once more
+// into ColorBefore, with the game's depth, blend and constants (the clouds and the sun test depth and write none, the overlay
+// has none bound: 469 frame traces).
+constexpr auto OnDrawnBeforeTransparency = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    if (!color_before_wanted.load(std::memory_order_relaxed)) return {};
+    return {.post_callback = [](Context& drawn, const void*) {
+      auto* native = ImmediateContext(drawn.cmd_list);
+      if (native == nullptr) return;
+      const std::unique_lock lock(runtime.mutex);
+      const auto& copy = runtime.objects.color_before;
+      if (copy.frame != runtime.frame || runtime.scene_end_frame == runtime.frame) return;
+      ComPtr<ID3D11RenderTargetView> target;
+      ComPtr<ID3D11DepthStencilView> depth;
+      if (BoundLitScene(native, &target, &depth) != copy.source) return;
+      native->OMSetRenderTargets(1, copy.rtv.GetAddressOf(), depth.Get());
+      frame_history::DrawAgain(native, drawn.arguments);
+      native->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());
+    }};
+  } else {
+    return {};
+  }
 };
 
 // A draw or dispatch of a scene reader (InstallSceneReaders). The game's view goes back at finalize: also when a later
@@ -2731,7 +2859,6 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   runtime.view_3d_frame = runtime.frame;
-  if (runtime.settings.method == Method::OFF) return;
   auto* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
   ComPtr<ID3D11RenderTargetView> target_view;
@@ -2750,11 +2877,13 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     }
     return;
   }
+  // With Anti-Aliasing off too: the views after it (portholes) are not the main one's (frame_history::MainViewport).
+  frame_history::tonemapped.store(true, std::memory_order_relaxed);
+  if (runtime.settings.method == Method::OFF) return;
   // The tone mapper's own draw after the upscaler's place before it (EvaluateScene); a later pass of its output otherwise.
   const bool own_draw = runtime.scene_end_frame == runtime.frame && runtime.tonemapped_frame != runtime.frame;
   runtime.tonemapped_frame = runtime.frame;
   runtime.scene_end_frame = runtime.frame;
-  frame_history::tonemapped.store(true, std::memory_order_relaxed);
   // DLSS: the 3D span ends with the tone mapper at the latest (the UI after it at the display's size).
   const bool scaled = internal::scaling.exchange(false);
   internal::main_view.store(false, std::memory_order_relaxed);
@@ -2825,7 +2954,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::camera_watched.store(camera_watched, std::memory_order_relaxed);
   // Objects' motion: TAA's at once (all in this D3D11 addon; MotionView waits for TAA's first frame), an upscaler's once the
   // helper runs (the menus before a battle draw none of it for nothing).
-  const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.started));
+  const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.width != 0));
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
@@ -2863,7 +2992,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   if (settings.method == Method::OFF && runtime.objects.width != 0) {
     internal::ReleaseStorage();
   }
-  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back.
+  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back (each
+  // present until the set is gone: Release waits for a warm-up's end).
   if (auto& bridge = dlaa_bridge::bridge; !Upscales(settings.method) && bridge.width != 0 && bridge.shared != nullptr && bridge.shared->ready != 0
       && frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
     dlaa_bridge::Release(true);
@@ -2899,6 +3029,16 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::before_tone_map.store(before_tone_map, std::memory_order_relaxed);
   const bool wants_exposure = before_tone_map && internal::WantsExposure(settings);
   internal::exposure_wanted.store(wants_exposure, std::memory_order_relaxed);
+  // Not at the tone mapper's own read (a late draw is in the scene and not in the copy), nor for a preset that does not read
+  // it (dlaa_helper rr_d3d12.hpp hands it to NVIDIA for these three alone).
+  constexpr std::array<uint32_t, 3> COLOR_BEFORE_PRESETS = {0, 5, 6};  // NVSDK_NGX_RayReconstruction_Hint_Render_Preset Default, E, F
+  runtime.color_before_asked = settings.color_before_transparency && settings.ray_reconstruction && before_tone_map
+                               && !runtime.objects.late_scene_draws
+                               && std::ranges::find(COLOR_BEFORE_PRESETS, settings.ray_reconstruction_preset) != COLOR_BEFORE_PRESETS.end();
+  const bool color_before = runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused;
+  internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
+  runtime.objects.color_before.source.Reset();
+  if (!color_before) runtime.objects.color_before = {};
   // An upscaler's render size: the picked share at the display's exact aspect (whole aspect units), DLSS's named modes
   // before the tone mapper NGX's own [NV: DLSS Programming Guide 310.9.16 3.2.1; Ray Reconstruction's: DLSS-RR
   // Integration Guide 3.2].
@@ -2909,7 +3049,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   bool sizes_known = true;
   if (below_display && before_tone_map && settings.method == Method::DLAA && settings.dlss_mode) {
     const auto sizes = dlaa_bridge::NgxRenderSizes(internal::NgxSizesFeature(settings));
-    sizes_known = sizes || runtime.size_asks >= internal::NGX_SIZE_ASKS;
+    sizes_known = sizes || runtime.size_asks[internal::NgxSizesFeature(settings)] >= internal::NGX_SIZE_ASKS;
     if (sizes && (*sizes)[*settings.dlss_mode].width != 0) {
       wanted = {(*sizes)[*settings.dlss_mode].width, (*sizes)[*settings.dlss_mode].height};
     } else if (const std::array<uint32_t, 3> asked = {static_cast<uint32_t>(*settings.dlss_mode), display_size[0], display_size[1]};
@@ -2945,6 +3085,24 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
       renodx::utils::directx::TryNativeFromReShadeProxy(&device);
       if (device != nullptr) {
         device->GetImmediateContext(context.GetAddressOf());
+        if (settings.warm_ahead) {
+          // What the set will open (PrepareBridge): one with the guides opens Ray Reconstruction, also when DLSS runs. Another
+          // anti-aliasing: nothing (what waits for its first use goes).
+          const bool guides = settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides;
+          uint32_t features = 0;
+          if (settings.method == Method::DLAA) {
+            features = (settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS) | (guides ? dlaa_bridge::WARM_RECONSTRUCTION : 0u);
+          }
+          if (Upscales(settings.method) && settings.ray_tracing) {
+            features |= dlaa_bridge::WARM_RAY_TRACING;
+          }
+          // FSR's and XeSS's make their chain on a thread of their own (main.cpp open_generation): not told.
+          if (Upscales(settings.method) && settings.frame_generation != 0u && dlaa_bridge::OnNvidia()
+              && (settings.frame_backend == dlaa_bridge::FG_BACKEND_DLSS || settings.frame_backend == dlaa_bridge::FG_BACKEND_AUTO)) {
+            features |= dlaa_bridge::WARM_FRAME_GENERATION;
+          }
+          dlaa_bridge::WarmAhead(device, features, UpscalerOf(settings.method), display_size[0], display_size[1]);
+        }
       }
     }
     view_share::Update(context.Get(), scaled, render, display_size);
@@ -3031,27 +3189,14 @@ inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
       || upload->camera.position != camera.position) {
     return now;
   }
-  // As JitterCamera uploaded them: the jitter's clip share of the w row added in float32.
-  const auto uploaded = [](const internal::Camera& seen) {
-    std::array<float, 16> rows = seen.view_projection;
-    for (size_t component = 0; component < 4; ++component) {
-      rows[component] += seen.jitter_clip[0] * rows[12 + component];
-      rows[4 + component] += seen.jitter_clip[1] * rows[12 + component];
-    }
-    return rows;
-  };
-  const auto inverse = internal::Inverse(std::span<const double, 16>(frame_history::RowsFromEye(uploaded(camera), camera.position)));
+  const auto inverse = frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position);
   if (!inverse) return now;
-  const auto stored = [](const std::array<double, 16>& rows) {
-    std::array<float, 16> elements;
-    std::ranges::transform(rows, elements.begin(), [](double element) { return static_cast<float>(element); });
-    return elements;
-  };
   auto& cameras = now.cameras.emplace(HistoryCameras{
-      .view_projection = stored(frame_history::RowsFromEye(camera.view_projection, camera.position)),
-      .previous_view_projection = stored(frame_history::RowsFromEye(previous.view_projection, camera.position)),
-      .inverse_view_projection = stored(*inverse),
-      .previous_uploaded = stored(frame_history::RowsFromEye(uploaded(previous), camera.position)),
+      .view_projection = frame_history::Stored(frame_history::RowsFromEye(camera.view_projection, camera.position)),
+      .previous_view_projection = frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, camera.position)),
+      .inverse_view_projection = frame_history::Stored(*inverse),
+      .previous_uploaded = frame_history::Stored(
+          frame_history::RowsFromEye(frame_history::JitteredRows(previous.view_projection, previous.jitter_clip), camera.position)),
   });
   for (size_t axis = 0; axis < 3; ++axis) {
     cameras.previous_eye[axis] = static_cast<float>(double{previous.position[axis]} - double{camera.position[axis]});
@@ -3136,12 +3281,27 @@ inline void InstallSceneReaders(const SceneReaders& scene_readers) {
   }
 }
 
+// Settings::color_before_transparency: the game's fog shaders, the last thing drawn over the lit scene's solid surfaces, and the
+// pixel shaders drawn after it that belong to the picture before what is see-through (kept while installed).
+inline void InstallColorBefore(std::span<const uint32_t> fog_shaders, std::span<const uint32_t> drawn_again) {
+  for (const uint32_t hash : fog_shaders) {
+    renodx::utils::command_action::Register(
+        internal::OnFogDrawn, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t hash : drawn_again) {
+    renodx::utils::command_action::Register(
+        internal::OnDrawnBeforeTransparency, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+}
+
 inline void Uninstall() {
   view_share::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnFullDepthDraw);
   renodx::utils::command_action::Unregister(internal::OnSceneRead);
   renodx::utils::command_action::Unregister(internal::OnPointsDraw);
   renodx::utils::command_action::Unregister(internal::OnLateSceneDraw);
+  renodx::utils::command_action::Unregister(internal::OnFogDrawn);
+  renodx::utils::command_action::Unregister(internal::OnDrawnBeforeTransparency);
   reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
@@ -3162,6 +3322,7 @@ inline void Uninstall() {
   frame_trace::Uninstall();
   internal::scaling.store(false);
   internal::before_tone_map.store(false, std::memory_order_relaxed);
+  internal::color_before_wanted.store(false, std::memory_order_relaxed);
   internal::sharpener.store(nullptr, std::memory_order_relaxed);
   const std::unique_lock lock(internal::runtime.mutex);
   internal::scene_readers = {};
@@ -3169,6 +3330,7 @@ inline void Uninstall() {
   internal::runtime.pass_depth.Reset();
   internal::runtime.water_refraction.Reset();
   internal::runtime.scene.Reset();
+  internal::runtime.objects.color_before = {};
   internal::runtime.points = {};
   internal::runtime.full_depth_copy = false;
   internal::runtime.guides_gbuffer = {};
@@ -3429,11 +3591,11 @@ inline void KeepWaterBed(ID3D11DeviceContext* native, UINT depth_slot, UINT refr
         native->CopySubresourceRegion(kept.texture.Get(), 0, 0, 0, 0, source.Get(), 0, &rendered);
       }
     }
-    if (!keep_constants(lighting_slot, &bed.lighting)) return;
+    if (!keep_constants(lighting_slot, std::addressof(bed.lighting))) return;
     native->PSGetShaderResources(refraction_slot, 1, runtime.water_refraction.ReleaseAndGetAddressOf());
     bed.frame = runtime.frame;
   }
-  if (first_sea && keep_constants(sea_slot, &bed.sea)) {
+  if (first_sea && keep_constants(sea_slot, std::addressof(bed.sea))) {
     bed.sea_frame = runtime.frame;
   }
 }

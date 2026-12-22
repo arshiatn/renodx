@@ -15,15 +15,19 @@ cbuffer PassConstants : register(b12) {
   uint ColorEncoding;  // 0: the view decodes sRGB, 1: stored values are encoded (gamma 2.2 round trip)
   uint HasCamera;
   uint DepthReversed;  // the camera's z / w falls with distance (reverse-Z)
+  uint HasHair;        // this frame's blended hair below
   float4 CurrentUvX;  // this frame's camera, world -> uv: x, y, w coefficients (world x, y, z, 1)
   float4 CurrentUvY;
   float4 CurrentUvW;  // also its clip w
   float4 CurrentZ;    // its clip z
+  float2 Zoom;        // last frame's projection scales over this frame's (camera_zoom.hpp)
 }
 
 Texture2D<float4> LinearDepth : register(t2);  // x * far = view depth
 Texture2D<float4> ObjectVelocity : register(t3);
 Texture2D<float4> SceneColor : register(t4);
+Texture2D<float2> HairMotion : register(t8);  // hair_motion.hlsli
+Texture2D<float> HairDepth : register(t9);    // below 0: no hair
 
 // uv of a camera-relative position for a world -> uv matrix (its x, y, w coefficients). The camera position is folded
 // into the translation in double: world coordinates are large, and in float the cancellation left ~0.1 pixel of noise
@@ -92,6 +96,15 @@ void main(
     const float2 velocity = (packed_velocity - 0.498039216f) * 2.f;
     motion = velocity * velocity * float2(velocity.x > 0.f ? 1.f : -1.f, velocity.y > 0.f ? 1.f : -1.f);
   }
+  // The game's blended hair, which it draws into neither texture above: its own motion, with its own depth (nearer than the
+  // scene's: the draw was depth tested). Chosen without a branch: with one, the compiler rebuilt the code above, and pixels
+  // without hair came out in other last bits.
+  const float hair_depth = HairDepth.Load(pixel);
+  const bool hair = HasHair != 0 && hair_depth >= 0.f;
+  motion = hair ? HairMotion.Load(pixel) : motion;
+  // All three with last frame's own projection (camera_zoom.hpp): the game's have this frame's.
+  motion += (current_uv + motion - 0.5f) * (Zoom - 1.f);
+  o0 = (hair && camera) ? ((DepthReversed != 0) ? hair_depth : (1.f - hair_depth)) : o0;
   const float2 motion_pixels = motion * texture_size;
   o1 = all(isfinite(motion_pixels)) ? clamp(motion_pixels, -65504.f, 65504.f) : 0.f;
 

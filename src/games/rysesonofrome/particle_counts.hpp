@@ -224,6 +224,7 @@ static VertexAlloc original_vertex_alloc = nullptr;
 static ParticleBuffers original_particle_buffers = nullptr;
 static int* particle_vertices = nullptr;  // r_ParticleVerticePoolSize's int
 static const uint8_t* cull_info = nullptr;
+static const uint8_t* shade_info = nullptr;
 static uint8_t* const* renderer = nullptr;
 // A light list site's operand and, for the array sites, its displacement to the raised arrays.
 struct RaisedSite {
@@ -240,6 +241,9 @@ struct RaisedLights {
   uint32_t lights = MAX_LIGHTS;
 };
 static RaisedLights raised;
+// The render thread, each light list just built: its cull info (the stride; an entry's first number 0: the end), its shade
+// info and the most entries (ray_tracing.hpp OnLights).
+static void (*on_lights)(const uint8_t* cull, size_t cull_stride, const uint8_t* shade, uint32_t most_entries) = nullptr;
 static std::atomic<uint32_t> requested_lights = MAX_LIGHTS;
 static std::atomic<bool> raise_active = false;  // the lighting dispatch's (render thread)
 // The game's particle pool and the blocks the hook added (particle threads).
@@ -475,6 +479,11 @@ inline void OnLightList(uint8_t* tiled_shading, void* lists, void* view, void* f
     raise_active.store(raised.lights != MAX_LIGHTS, std::memory_order_relaxed);
   }
   original_light_list(tiled_shading, lists, view, frame);
+  if (on_lights != nullptr && shade_info != nullptr) {
+    const bool uses_raised = raised.lights != MAX_LIGHTS;
+    on_lights((uses_raised ? raised.cull_info : cull_info), CULL_INFO_SIZE,
+              (uses_raised ? raised.cull_info + (MOST_LIGHTS * CULL_INFO_SIZE) : shade_info), raised.lights);
+  }
   if (counting_frames.load(std::memory_order_relaxed) == 0) return;
   counting_frames.fetch_sub(1, std::memory_order_relaxed);
   const uint8_t* taken = (raised.lights != MAX_LIGHTS ? raised.cull_info : cull_info);
@@ -580,6 +589,7 @@ inline void Install() {
       const uint8_t* site_target = target(light_list_code + site.offset);
       if (game_shade == nullptr || site_target < game_shade) game_shade = site_target;
     }
+    internal::shade_info = game_shade;
     bool expected = arrays != nullptr;
     std::vector<internal::RaisedSite> sites;
     for (const auto& site : internal::LIGHT_LIST_SITES) {
@@ -704,6 +714,16 @@ inline void SetLightLimit(uint32_t lights) {
 // Render thread: the lighting cs 0x897232B5 must be the addon's (tiled_lights_cs.h).
 inline bool RaisedLightsActive() {
   return internal::raise_active.load(std::memory_order_relaxed);
+}
+
+// Whether each frame's light list reaches SetLightsCallback's callback.
+inline bool LightListHooked() {
+  return internal::shade_info != nullptr && !internal::state.hooks.empty();
+}
+
+// Before the first frame (null: none).
+inline void SetLightsCallback(decltype(internal::on_lights) callback) {
+  internal::on_lights = callback;
 }
 
 // Overlay: the hooks count the next whole frame.

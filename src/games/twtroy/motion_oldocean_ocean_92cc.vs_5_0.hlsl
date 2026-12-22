@@ -127,7 +127,7 @@ void GameMain(
   o4.z = dot(r1.xyzw, motion_rows[2]);
   o4.w = dot(r1.xyzw, motion_rows[3]);
   o4.xy = float2(0.5,-0.5) * r2.xy;
-  o6.xyzw = g_sea_uv_scale * v1.xzxz;
+  o6.xyzw = float2(g_sea_uv_scale, g_swell_uv_scale).xxyy * v1.xzxz;
   r1.x = -g_sea_decay * r0.w + 1;
   o5.x = max(0, r1.x);
   r1.xyz = -camera_position.xyz + r0.xyz;

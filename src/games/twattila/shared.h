@@ -95,7 +95,7 @@ struct ShaderInjectData {
   float light_bounce_temporal;    // Light Bounce: 1 the last frames kept
   float light_bounce_multi_bounce;  // Light Bounce: share of the last frame's bounce bounced again
   float light_bounce_checkerboard;  // Light Bounce: 1 half the texels traced each frame (temporal)
-  float light_bounce_backface;  // Light Bounce: 1 back faces rejected (experiment)
+  float light_bounce_backface;  // Light Bounce: 1 only what a surface faces is lit by it
   float light_bounce_auto_thickness;  // Light Bounce: 1 each occluder as thick as it is wide
   float light_bounce_denoise;  // Light Bounce: 1 the Denoiser
   float light_bounce_msaa_pixel;  // Light Bounce: 1 with the game's MSAA the apply once per pixel

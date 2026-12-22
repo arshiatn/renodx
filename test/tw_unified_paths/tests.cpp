@@ -396,6 +396,14 @@ static bool CameraCuts(Scene* scene, Place place) {
   for (int frame = 0; frame < 600; ++frame) EXPECT(!reset(0.f));
   EXPECT(reset(5000.f));
   EXPECT(!reset(5000.f));
+  // A cut whose trace was refused goes with the next one, once.
+  for (int frame = 0; frame < 10; ++frame) EXPECT(!reset(5000.f));
+  refused_kind.store(1);
+  const bool asked_refused = reset(0.f);
+  refused_kind.store(0);
+  EXPECT(asked_refused);
+  EXPECT(reset(0.f));
+  EXPECT(!reset(0.f));
   // The mode and the torch light off: the camera noted there all the same.
   scene->settings.unified = false;
   scene->settings.torch_di = false;
