@@ -42,6 +42,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/command_action.hpp"
+#include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/state.hpp"
 #include "./frame_history.hpp"
@@ -160,6 +161,7 @@ struct Pending {
 
 // The draw between the callback and its post callback.
 struct Drawn {
+  ID3D11DeviceContext* native = nullptr;
   uint32_t pixel_shader = 0;
   bool plane = false;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};  // the bridge's late depth and surface
@@ -174,7 +176,6 @@ static Drawn drawn;
 static Report report;
 static uint64_t resolved_frame = UINT64_MAX;
 static bool unresolved_logged = false;
-// Whether light waits for its mix: all a frame without late draws pays at the triggers.
 static std::atomic_bool waiting = false;
 
 // Before a late draw: whether it is taken. All is asked before anything is bound; not taken, the draw is exactly today's.
@@ -310,7 +311,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     return false;
   }
   ++report.draws;
-  drawn = {.pixel_shader = pixel_shader, .plane = known->plane, .surface_targets = {textures.depth_target, textures.surface_target}};
+  drawn = {.native = native, .pixel_shader = pixel_shader, .plane = known->plane, .surface_targets = {textures.depth_target, textures.surface_target}};
   native->PSGetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   constexpr std::array<ID3D11ShaderResourceView*, 2> LIT = {};
   native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(LIT.size()), LIT.data());
@@ -319,7 +320,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
 
 // After a taken draw, all that was bound for it still standing: the same draw in full shadow, then its surface.
 template <typename Arguments>
-inline void AfterDraw(ID3D11DeviceContext* native, const Arguments& arguments) {
+inline void AfterDraw(const Arguments& arguments) {
+  ID3D11DeviceContext* const native = drawn.native;
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
   std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> output_views = {};
   ComPtr<ID3D11DepthStencilView> depth;
@@ -424,19 +426,22 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
 
 // The late draws' callback: registered after everything else that binds for them (their caustics, clarity and bed stand then).
 constexpr auto OnLateDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  // The runtime's own context: the module's draws raise no event of ReShade's.
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
   const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::vertex_shader);
   if (!internal::BeforeDraw(native, command.matched_shader_hash, vertex_shader)) return {};
-  return {.post_callback = [](Context& post, const void*) {
-    internal::AfterDraw(reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native()), post.arguments);
-  }};
+  return {.post_callback = [](Context& post, const void*) { internal::AfterDraw(post.arguments); }};
 };
 
-// The triggers, each at its place in the add-on; one relaxed load where no late light waits.
+// Whether late light waits for its mix: asked first at each trigger, all a frame without late draws pays.
+inline bool Waiting() { return internal::waiting.load(std::memory_order_relaxed); }
+
+// The triggers, each at its place in the add-on.
 // The game copies `source` (the depth, or the light buffer: a copy reads it without a bind).
 inline void OnCopy(ID3D11DeviceContext* native, ID3D11Resource* source) {
-  if (!internal::waiting.load(std::memory_order_relaxed)) return;
+  if (!Waiting()) return;
   if (source == internal::pending.depth.Get() || source == internal::pending.light.Get()) {
     internal::Resolve(native, Trigger::COPY);
   }
@@ -444,7 +449,7 @@ inline void OnCopy(ID3D11DeviceContext* native, ID3D11Resource* source) {
 
 // The game bound render targets: any but the late draws' own light buffer and depth end them.
 inline void OnBind(ID3D11DeviceContext* native) {
-  if (!internal::waiting.load(std::memory_order_relaxed)) return;
+  if (!Waiting()) return;
   std::array<ComPtr<ID3D11RenderTargetView>, internal::LIGHT_TARGET + 1> targets;
   ComPtr<ID3D11DepthStencilView> depth_target;
   native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets[0].GetAddressOf(), depth_target.GetAddressOf());
@@ -459,7 +464,7 @@ inline void OnBind(ID3D11DeviceContext* native) {
 
 // The game's first pass that reads the light buffer (its reflection pass), before it reads.
 inline void OnReader(ID3D11DeviceContext* native) {
-  if (internal::waiting.load(std::memory_order_relaxed)) {
+  if (Waiting()) {
     internal::Resolve(native, Trigger::READER);
   }
 }
