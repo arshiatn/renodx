@@ -5,10 +5,12 @@
 
 // The soldier runs row as shipped (soldier_runs.hpp and its hooks in hooks.hpp).
 // T-KEY: the follower test, byte by byte. T-MARK: the marks of up to 13 threads against a second writing of the rule.
-// T-REAL: the game's own two loops, with their own bytes from the game file, over random chunks of soldier parts, once
-// as the game runs them and once through our hooks: every call the loops make (draws, page, texture and colour changes,
-// the meshes' own functions) with every argument, in order, and the tracker they leave. T-CHECK: the check of a chunk
-// against the game's loop, on right marks and with one head taken out for every field of the rule.
+// T-COPY: the copies of the game's two loops: every byte and every operand that leaves a loop against a list of its own,
+// and the calls they make, against the game's loops. T-REAL: the game's own two loops, with their own bytes from the game
+// file, over random chunks of soldier parts, once as the game runs them and once through our hooks: every call the loops
+// make (draws, page, texture and colour changes, the meshes' own functions) with every argument, in order, and the
+// tracker they leave. T-CHECK: the check of a chunk against the game's list, on right marks and with one head taken out
+// for every field of the rule. T-LEAVE: each reason to leave a chunk to the game's loop.
 // The layouts are the game's numbers written again as literals, so a changed constant of soldier_runs.hpp fails here.
 // soldier_runs_test.exe <the game's Linux executable> [chunks]; exit code = failures, 77 without the file (T-KEY and
 // T-MARK have run by then). soldier_runs_test.exe <the game's Linux executable> -bench <draw list> [starts] times the
@@ -134,16 +136,6 @@ ATTILA64_GAME_CALL void RecordSubmit(void* mesh, void* context, void* view, void
   if (count == 0) return;
   *start += static_cast<Mesh*>(mesh)->stride * count;
   *dirty = 0;
-}
-// What stands at the submit function's address: arm 1 the recorder, arm 2 our hook, whose original is the recorder.
-ATTILA64_GAME_CALL void Submit(void* mesh, void* context, void* view, void* technique, uint8_t* dirty, uint32_t count,
-                               void* buffer, uint32_t* start, uint32_t flags, void* draw_state, uint32_t skip_draw) {
-  if (through_hooks) {
-    [[clang::musttail]] return MeshSubmitEntry(mesh, context, view, technique, dirty, count, buffer, start, flags, draw_state,
-                                               skip_draw);
-  }
-  [[clang::musttail]] return RecordSubmit(mesh, context, view, technique, dirty, count, buffer, start, flags, draw_state,
-                                          skip_draw);
 }
 ATTILA64_GAME_CALL void* FakeRenderer(void*) {
   Record({CALL_RENDERER});
@@ -497,6 +489,7 @@ void CallLoop(bool colour, void* tracker, void* list, uint32_t begin, uint32_t e
     (through_hooks ? &SoldierDepthLoopEntry : reinterpret_cast<SoldierDepthFn>(DEPTH))(node, tracker, list, begin, end);
   }
 }
+uint32_t CheckedChunks() { return state.checks[0].chunks + state.checks[1].chunks; }
 struct ArmResult {
   std::vector<uint64_t> calls;
   decltype(Scene::tracker) tracker;
@@ -533,9 +526,9 @@ ArmResult RunArm(Workers* workers, const Start& start, bool colour, std::span<co
                           // a mesh passed over at the end of the chunk before, and first in this one
                           && (Get<uint64_t>(scene.tracker.data(), 0xb8) != 0
                               || Get<uint64_t>(scene.tracker.data(), 0xb0) != Get<uint64_t>(list[chunk.begin], 0x0));
-    const uint64_t played_before = state.played + state.tally.chunks;
+    const uint64_t played_before = state.played + CheckedChunks();
     CallLoop(colour, scene.tracker.data(), part_list.data(), chunk.begin, chunk.end);
-    const bool was_played = state.played + state.tally.chunks != played_before;
+    const bool was_played = state.played + CheckedChunks() != played_before;
     ++played->chunks;
     played->expected += expected ? 1 : 0;
     played->wrong_count += (was_played != expected || (was_played && state.head_count != heads)) ? 1 : 0;
@@ -550,9 +543,26 @@ size_t LinesWith(std::string_view text) {
   const std::shared_lock lock(log_mutex);
   return std::ranges::count_if(log_lines, [text](const std::string& line) { return line.find(text) != std::string::npos; });
 }
+void ClearLines() {
+  const std::scoped_lock lock(log_mutex);
+  log_lines.clear();
+}
+// So many big chunks checked, then so many small ones; a big one has at least `parts` parts.
+void SetChecks(uint32_t big, uint32_t small_ones, uint32_t parts) {
+  state.checks = {};
+  state.checks[0].left = big;
+  state.checks[1].left = small_ones;
+  state.check_parts = parts;
+}
+// The loops' copies as the game's start makes them, their draws to `count_submit`.
+bool Copy(void* count_submit = reinterpret_cast<void*>(&CountedSubmit)) {
+  const bool copied = soldier_runs::PlaceCopies(count_submit, *loader);
+  FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+  return copied;
+}
 
-// The loader's "same shader set" patch in the two loops, and the flag the row reads it into at the game's start.
-void SetMerged(bool merged) {
+// The loader's "same shader set" patch in the two loops.
+void PatchSets(bool merged) {
   for (const auto& loop : soldier_runs::SET_PLACES) {
     for (const soldier_runs::CodePlace& place : loop) {
       auto* code = reinterpret_cast<uint8_t*>(uintptr_t{place.address});
@@ -563,20 +573,27 @@ void SetMerged(bool merged) {
     }
   }
   FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+}
+// And what the row makes of it at the game's start: the flag and the copies.
+void SetMerged(bool merged) {
+  PatchSets(merged);
   state.sets_merge = merged;
+  Copy();
 }
 // Another party's prefetch at both loops' tops, here with real loads: the list's entry 4 parts ahead and the first byte
-// of that part. The code stands in place of the driver, which no test calls.
+// of that part, then the prefetch, the game's bytes and the way back. The code stands in place of the driver, which no
+// test calls.
 void SetReadsAhead(bool reads_ahead) {
   struct Top {
     size_t place;  // of soldier_runs::LOOP_TOPS
     std::vector<uint8_t> code;
   };
   const std::array<Top, 2> tops = {{
-      // mov rax, [rsp+0xc8]; mov rdi, [rax+8]; mov rdi, [rdi+rbx*8+0x20]; cmp byte [rdi], 0
-      {0, {0x48, 0x8b, 0x84, 0x24, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x78, 0x08, 0x48, 0x8b, 0x7c, 0xdf, 0x20, 0x80, 0x3f, 0x00}},
-      // mov rax, [rsp+0x70]; mov rax, [rax+8]; mov rdi, [rax+r13*8+0x20]; cmp byte [rdi], 0
-      {1, {0x48, 0x8b, 0x44, 0x24, 0x70, 0x48, 0x8b, 0x40, 0x08, 0x4a, 0x8b, 0x7c, 0xe8, 0x20, 0x80, 0x3f, 0x00}},
+      // mov rdi, [rsp+0xc8]; mov rdi, [rdi+8]; mov rdi, [rdi+rbx*8+0x20]; cmp byte [rdi], 0; prefetcht0 [rdi]
+      {0, {0x48, 0x8b, 0xbc, 0x24, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x7f, 0x08, 0x48, 0x8b, 0x7c, 0xdf, 0x20, 0x80, 0x3f, 0x00,
+           0x0f, 0x18, 0x0f}},
+      // mov rdi, [rsp+0x70]; mov rdi, [rdi+8]; mov rdi, [rdi+r13*8+0x20]; cmp byte [rdi], 0; prefetcht0 [rdi]
+      {1, {0x48, 0x8b, 0x7c, 0x24, 0x70, 0x48, 0x8b, 0x7f, 0x08, 0x4a, 0x8b, 0x7c, 0xef, 0x20, 0x80, 0x3f, 0x00, 0x0f, 0x18, 0x0f}},
   }};
   uintptr_t stub = 0x34ee290;
   const auto jump = [](uintptr_t from, uintptr_t to) {
@@ -588,7 +605,8 @@ void SetReadsAhead(bool reads_ahead) {
     std::memcpy(reinterpret_cast<void*>(uintptr_t{place.address}), place.bytes.data(), place.length);
     if (reads_ahead) {
       std::memcpy(reinterpret_cast<void*>(stub), top.code.data(), top.code.size());
-      jump(stub + top.code.size(), uintptr_t{place.address} + place.length);
+      std::memcpy(reinterpret_cast<void*>(stub + top.code.size()), place.bytes.data(), place.length);
+      jump(stub + top.code.size() + place.length, uintptr_t{place.address} + place.length);
       jump(place.address, stub);
       stub += 0x40;
     }
@@ -745,10 +763,164 @@ void ForeignDraw() {
                                                        &foreign_start, 0, nullptr, 0);
 }
 
+// Every operand of the two loops that leaves its loop, from a disassembler: the instruction's place, where in it the
+// displacement is, its length, the address it reaches. mov r64, [rip + d]; cmp byte [rip + d], 0 (a byte behind the
+// displacement); movss xmm0, [rip + d]; call rel32.
+struct Outside {
+  uint32_t instruction = 0;
+  uint32_t displacement = 0;
+  uint32_t length = 0;
+  uintptr_t target = 0;
+};
+constexpr std::array<Outside, 26> COLOUR_OPERANDS = {{
+    {0x36, 3, 7, 0x52516d0}, {0x3d, 1, 5, 0x308b550}, {0x212, 1, 5, 0x311c230}, {0x297, 1, 5, 0x32a9cc0},
+    {0x38d, 1, 5, 0x311c230}, {0x57a, 1, 5, 0x311c230}, {0x5df, 1, 5, 0x354c3e0}, {0x5ed, 2, 7, 0x4c03258},
+    {0x618, 1, 5, 0x3317ff0}, {0x623, 4, 8, 0x3785900}, {0x640, 2, 7, 0x4c03258}, {0x65e, 1, 5, 0x3317ff0},
+    {0x685, 1, 5, 0x3317ff0}, {0x69b, 1, 5, 0x3114c40}, {0x6b6, 1, 5, 0x32b1a90}, {0x6d2, 1, 5, 0x3114c40},
+    {0x6ed, 1, 5, 0x32b1a90}, {0x7ce, 1, 5, 0x3392970}, {0x83b, 1, 5, 0xabb640}, {0x874, 1, 5, 0x3392970},
+    {0x886, 1, 5, 0x525fd0}, {0x950, 1, 5, 0x311c230}, {0x992, 1, 5, 0x525fd0}, {0x99a, 1, 5, 0x409820},
+    {0x9a2, 1, 5, 0x52b0d0}, {0x9aa, 1, 5, 0x52b0d0}}};
+constexpr std::array<Outside, 7> DEPTH_OPERANDS = {{
+    {0x2a, 3, 7, 0x52516d0}, {0x31, 1, 5, 0x308b550}, {0x142, 1, 5, 0x311c230}, {0x1bc, 1, 5, 0x32a9cc0},
+    {0x29e, 1, 5, 0x311c230}, {0x2d3, 1, 5, 0x354c3e0}, {0x38d, 1, 5, 0x311c230}}};
+constexpr std::array<uintptr_t, 2> LOOP_ADDRESSES = {COLOUR, DEPTH};
+constexpr std::array<size_t, 2> LOOP_LENGTHS = {0x9af, 0x3b5};
+constexpr std::array<size_t, 2> COPY_PLACES = {0, 0x9c0};
+constexpr size_t COUNT_JUMP = 0xd80;
+
+// The copies in `block` against the two loops' bytes in the game file, `games`: each operand of the lists reaches what it
+// reaches in the game, the submit function's calls the jump behind the copies, and no other byte differs.
+[[nodiscard]] bool CopiesAreTheGames(const uint8_t* block, const std::array<std::vector<uint8_t>, 2>& games, const void* count_submit) {
+  bool right = true;
+  uint32_t counted = 0;
+  const std::array<std::span<const Outside>, 2> operands = {std::span<const Outside>(COLOUR_OPERANDS), std::span<const Outside>(DEPTH_OPERANDS)};
+  for (size_t loop = 0; loop < 2; ++loop) {
+    const uint8_t* const copy = block + COPY_PLACES[loop];
+    std::vector<uint8_t> rest(copy, copy + LOOP_LENGTHS[loop]);
+    for (const Outside& operand : operands[loop]) {
+      const size_t place = operand.instruction + operand.displacement;
+      const auto reached = reinterpret_cast<uintptr_t>(copy) + operand.instruction + operand.length + Get<int32_t>(copy, place);
+      const auto game_reached = LOOP_ADDRESSES[loop] + operand.instruction + operand.length + Get<int32_t>(games[loop].data(), place);
+      const bool draws = operand.target == 0x311c230;
+      counted += draws ? 1 : 0;
+      right = right && game_reached == operand.target
+              && reached == (draws ? reinterpret_cast<uintptr_t>(block) + COUNT_JUMP : operand.target);
+      std::memcpy(rest.data() + place, games[loop].data() + place, sizeof(int32_t));
+    }
+    right = right && rest == games[loop];
+  }
+  const uint8_t* const jump = block + COUNT_JUMP;  // mov r11, count_submit; jmp r11
+  return right && counted == 7 && jump[0] == 0x49 && jump[1] == 0xbb && Get<const void*>(jump, 2) == count_submit && jump[10] == 0x41
+         && jump[11] == 0xff && jump[12] == 0xe3;
+}
+
+// `games`: both loops' bytes as the game file holds them, taken before anything was written into them.
+void TestCopy(const std::array<std::vector<uint8_t>, 2>& games) {
+  uint8_t* const block = state.code;
+  void* const counted = reinterpret_cast<void*>(&CountedSubmit);
+  Expect(Copy() && CopiesAreTheGames(block, games, counted) && state.copies[0] == block && state.copies[1] == block + 0x9c0,
+         "T-COPY: every byte of both copies is the game's, each of the 33 operands that leave a loop reaches what it did, and "
+         "the seven draws reach the count function");
+  // The list above finds each of them when it was left as it was.
+  bool found = true;
+  for (size_t loop = 0; loop < 2; ++loop) {
+    for (const uint16_t place : soldier_runs::LOOPS[loop].outside) {
+      uint8_t* const at = block + COPY_PLACES[loop] + place;
+      const auto moved = Get<int32_t>(at, 0);
+      std::memcpy(at, games[loop].data() + place, sizeof(int32_t));
+      found = found && !CopiesAreTheGames(block, games, counted);
+      Put(at, 0, moved);
+    }
+  }
+  Expect(found && CopiesAreTheGames(block, games, counted), "T-COPY control: each operand not moved is found");
+  // With our hooks' and PerfFix's jumps in the loops the copies hold the game's bytes there.
+  SetReadsAhead(true);
+  std::array<std::array<uint8_t, 5>, 2> entries = {};
+  for (size_t loop = 0; loop < 2; ++loop) {
+    auto* const entry = reinterpret_cast<uint8_t*>(LOOP_ADDRESSES[loop]);
+    std::memcpy(entries[loop].data(), entry, 5);
+    std::memset(entry, 0xe9, 5);
+  }
+  std::memset(block, 0, 0xd80);
+  Expect(Copy() && CopiesAreTheGames(block, games, counted), "T-COPY: jumps at the entries and at the loops' tops are not copied");
+  for (size_t loop = 0; loop < 2; ++loop) {
+    std::memcpy(reinterpret_cast<void*>(LOOP_ADDRESSES[loop]), entries[loop].data(), 5);
+  }
+  SetReadsAhead(false);
+  // The loader's patch goes along as it is.
+  PatchSets(true);
+  auto patched = games;
+  std::memset(patched[0].data() + 0x173, 0x90, 2);
+  std::memset(patched[0].data() + 0x2f0, 0x90, 8);
+  std::memset(patched[1].data() + 0xb8, 0x90, 2);
+  std::memset(patched[1].data() + 0x211, 0x90, 7);
+  Expect(Copy() && CopiesAreTheGames(block, patched, counted), "T-COPY: the loader's four patched places are copied as they are");
+  PatchSets(false);
+
+  // The copies run on the game's own list, their draws to the recorder: the game's calls, for both loops, both states of
+  // the loader's patch and of the constant cache, every one of the loops' callees reached.
+  Random random = {.value = 5};
+  auto* const cache_switch = reinterpret_cast<uint8_t*>(CACHE_SWITCH);
+  uint32_t differ = 0;
+  std::array<uint64_t, 18> seen = {};
+  for (uint32_t set = 0; set < 4000 && differ == 0; ++set) {
+    if (set % 100 == 0) {
+      PatchSets(set % 200 != 0);
+      Copy(reinterpret_cast<void*>(&RecordSubmit));
+      PrepareScene(&random);
+    }
+    *cache_switch = (set % 3 == 0) ? 0 : 1;
+    LimitMeshes(&random, 15);
+    const uint32_t size = 1 + random.Below(300);
+    MakeParts(&random, size, 30, 50);
+    const Start start = MakeStart(&random);
+    const std::vector<Chunk> chunk = {{.begin = 0, .end = size, .capacity = 1 + random.Below(2 * size)}};
+    const bool colour = (set & 1) != 0;
+    const ArmResult game = RunArm(nullptr, start, colour, chunk, false, nullptr);
+    calls.clear();
+    Restore(start);
+    Put(scene.tracker.data(), 0x9c, chunk[0].capacity);
+    Put(scene.tracker.data(), 0x90, uint32_t{0});
+    void* const view = reinterpret_cast<void*>(uintptr_t{0xc0de0100});
+    if (colour) {
+      reinterpret_cast<SoldierColourFn>(state.copies[0])(scene.node.data(), scene.tracker.data(), part_list.data(), view, 0, size);
+    } else {
+      reinterpret_cast<SoldierDepthFn>(state.copies[1])(scene.node.data(), scene.tracker.data(), part_list.data(), 0, size);
+    }
+    differ += (ArmResult{.calls = calls, .tracker = scene.tracker, .constants = scene.constants} == game) ? 0 : 1;
+    for (const uint64_t word : calls) {
+      if (word >= CALL_RENDERER && word <= CALL_MESH_LIMIT) {
+        ++seen[word - CALL_RENDERER];
+      }
+    }
+  }
+  *cache_switch = 1;
+  PatchSets(false);
+  Expect(differ == 0 && std::ranges::all_of(seen, [](uint64_t count) { return count != 0; }),
+         "T-COPY: 4,000 random chunks through the copies are the game's calls, with every function the loops call among them");
+
+  // Out of a displacement's reach, and memory that is not there: one line each, no copies.
+  ClearLines();
+  auto* const far_block = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(uintptr_t{0x200000000}), 0x1000, MEM_RESERVE | MEM_COMMIT,
+                                                             PAGE_EXECUTE_READWRITE));
+  state.code = far_block;
+  Expect(far_block != nullptr && !Copy() && far_block[0] == 0 && LinesWith("soldier runs: off (the loops' copies are out of reach of the game's code)") == 1,
+         "T-COPY: a block out of reach: nothing written, one line");
+  uint8_t* reserved = nullptr;
+  for (uintptr_t place = 0x60000000; reserved == nullptr && place < 0x70000000; place += 0x10000) {
+    reserved = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(place), 0x1000, MEM_RESERVE, PAGE_NOACCESS));
+  }
+  state.code = reserved;
+  Expect(reserved != nullptr && !Copy() && LinesWith("soldier runs: off (the loops' copies could not be written)") == 1,
+         "T-COPY: memory that can not be written: one line");
+  state.code = block;
+  Expect(Copy(), "T-COPY: and the block in reach again");
+}
+
 void TestReal(Workers* workers, uint32_t chunk_goal) {
   Random random = {.value = 11};
   Totals totals;
-  state.checks_left = 0;
+  SetChecks(0, 0, 2048);
   auto* const cache_switch = reinterpret_cast<uint8_t*>(CACHE_SWITCH);
   Expect(*cache_switch == 1, "T-REAL: the game file has its constant cache on");
   uint32_t reads_ahead_chunks = 0;
@@ -786,8 +958,8 @@ void TestReal(Workers* workers, uint32_t chunk_goal) {
       }
       // In one batch of 20 the game's constant cache is off for every other set.
       *cache_switch = (batch % 20 == 19 && set % 2 == 0) ? 0 : 1;
+      soldier_runs::heads.fill(static_cast<const uint8_t*>(no_access));  // nothing reads behind the short list
       if (reads_ahead) {
-        soldier_runs::heads.fill(static_cast<const uint8_t*>(no_access));
         reads_ahead_chunks += chunk_count;
       }
       RunSet(workers, &random, (set & 1) != 0, chunks, merged,
@@ -849,29 +1021,12 @@ void TestReal(Workers* workers, uint32_t chunk_goal) {
            "T-REAL: more than 16,384 heads: the game's loop, no mark left");
   }
 
-  // The loader's patch taken back between two chunks (its test setting), after marks that merged the sets.
-  {
-    Totals flipped;
-    SetMerged(true);
-    PrepareScene(&random);
-    MakeParts(&random, 500, 5, 20);
-    const std::vector<Chunk> chunk = {{.begin = 0, .end = 500, .capacity = 500, .borders = {0, 500}}};
-    SetMerged(false);
-    state.sets_merge = true;
-    const uint64_t played_before = state.played;
-    RunSet(workers, &random, true, chunk, true, false, nullptr, &flipped);
-    Expect(flipped.differ == 0 && state.played == played_before,
-           "T-REAL: marks that merge shader sets are not used once the loops send them apart");
-    SetMerged(false);
-  }
-
-  // The row on another thread than the first player's, and inside itself: the game's loop, the same calls, no mark left.
+  // Inside itself: at a page change of the outer loop a second loop over the same parts, with a tracker of its own.
   {
     MakeParts(&random, 400, 5, 100);
     const std::array<uint32_t, 2> borders = {0, 400};
     const Start start = MakeStart(&random);
-    Restore(start);
-    Put(scene.tracker.data(), 0x9c, 400u);
+    alignas(16) static decltype(Scene::tracker) inner_tracker;
     const auto run = [&](bool hooked) {
       calls.clear();
       Restore(start);
@@ -880,38 +1035,223 @@ void TestReal(Workers* workers, uint32_t chunk_goal) {
       if (hooked) {
         WriteChunk(workers, 0, borders, 0xffffffff);
       }
+      inside_page_change = [&] {
+        inner_tracker = start.tracker;
+        Put(inner_tracker.data(), 0x9c, 400u);
+        if (through_hooks) {
+          WriteChunk(workers, 0, borders, 0xffffffff);
+        }
+        CallLoop(false, inner_tracker.data(), part_list.data(), 0, 400);
+      };
+      page_changes_before_it = 0;
       CallLoop(true, scene.tracker.data(), part_list.data(), 0, 400);
       through_hooks = false;
+      const bool ran_inside = !inside_page_change;
+      inside_page_change = nullptr;
+      Expect(ran_inside, "T-REAL: the inner loop ran");
       return calls;
     };
-    const std::vector<uint64_t> game = run(false);
-    uint64_t played_before = state.played;
-    std::vector<uint64_t> ours;
-    std::thread([&] { ours = run(true); }).join();
-    Expect(ours == game && state.played == played_before && marks.covered.load() == 0 && marks.heads[0].load() == 0,
-           "T-REAL: on a second thread the game's loop runs, with no mark left");
-    ours = run(true);
-    Expect(ours == game && state.played == played_before + 1, "T-REAL: and the first thread still plays");
-
-    // Inside: at a page change of the outer loop a second loop over the same parts, with a tracker of its own.
-    alignas(16) static decltype(Scene::tracker) inner_tracker;
-    const auto inner = [&] {
-      inner_tracker = start.tracker;
-      Put(inner_tracker.data(), 0x9c, 400u);
-      if (through_hooks) {
-        WriteChunk(workers, 0, borders, 0xffffffff);
-      }
-      CallLoop(false, inner_tracker.data(), part_list.data(), 0, 400);
-    };
-    inside_page_change = inner;
-    page_changes_before_it = 0;
     const std::vector<uint64_t> game_nested = run(false);
-    inside_page_change = inner;
-    page_changes_before_it = 0;
-    played_before = state.played;
-    ours = run(true);
-    Expect(game_nested.size() > game.size() && ours == game_nested && state.played == played_before + 1 && state.live.load(),
+    const uint64_t played_before = state.played;
+    const std::vector<uint64_t> ours = run(true);
+    Expect(ours == game_nested && state.played == played_before + 1 && state.live.load() && marks.covered.load() == 0
+               && marks.heads[0].load() == 0,
            "T-REAL: a loop inside our own call of a loop is the game's, and the outer one goes on right");
+  }
+}
+
+// One big chunk for each reason of Begin's to leave it to the game's loop: the calls are the game's, no mark is left, and
+// as the 64th in a row it writes the line with that reason. Then the count itself, and the second thread.
+void TestLeave(Workers* workers) {
+  Random random = {.value = 31};
+  SetMerged(false);
+  SetReadsAhead(false);
+  SetChecks(0, 0, 2048);
+  PrepareScene(&random);
+  scene.has_technique.fill(true);
+  LimitMeshes(&random, 0);
+  MakeParts(&random, 6000, 1, 100);
+  Start start = MakeStart(&random);
+  // The mesh before the chunk is another one than its first, and has a technique.
+  const uint32_t before = (MeshIndex(Get<const void*>(part_pointers[LIST_PADDING + 1000], 0x0)) + 1) % MESH_COUNT;
+  Put(start.tracker.data(), 0xa8, &scene.meshes[before]);
+  Put(start.tracker.data(), 0xb0, &scene.meshes[before]);
+  Put(start.tracker.data(), 0xb8, &scene.techniques[before][0]);
+  alignas(8) std::array<uint8_t, 0x10> other_list = part_list;
+  constexpr uint32_t BEGIN = 1000;
+  constexpr uint32_t END = 4000;
+  auto* const cache_switch = reinterpret_cast<uint8_t*>(CACHE_SWITCH);
+  struct Case {
+    const char* reason;                  // null: the chunk is played
+    std::function<void()> after_marks;   // between the write task and the loop, both arms
+    std::function<void()> undo;
+  };
+  void* loop_list = part_list.data();
+  uint32_t loop_begin = BEGIN;
+  const std::array<Case, 10> cases = {{
+      {nullptr, [] {}, [] {}},
+      {"its parts are not all marked", [&] { loop_begin = BEGIN - 1; }, [&] { loop_begin = BEGIN; }},
+      {"the marks are another list's", [&] { loop_list = other_list.data(); }, [&] { loop_list = part_list.data(); }},
+      {"the marks are another list's", [] { marks.base.store(marks.base.load() == BEGIN ? BEGIN + 1 : BEGIN); }, [] {}},
+      {"parts wait from before it", [] { Put(scene.tracker.data(), 0x90, 1u); }, [] {}},
+      {"the loop would draw in between", [] { Put(scene.tracker.data(), 0x9c, END - BEGIN - 1); }, [] {}},
+      {"its first mesh is passed over",
+       [] {
+         Put(scene.tracker.data(), 0xb8, uint64_t{0});
+         Put(scene.tracker.data(), 0xb0, Get<uint64_t>(part_pointers[LIST_PADDING + BEGIN], 0x0));
+       },
+       [] {}},
+      {"the constant cache is off", [&] { *cache_switch = 0; }, [&] { *cache_switch = 1; }},
+      {"the loader's patch changed", [] { PatchSets(true); }, [] { PatchSets(false); }},
+      {"mostly draw starts",
+       [] {
+         for (auto& word : std::span(marks.heads).first(46)) {
+           word.store(~uint64_t{0});
+         }
+       },
+       [] {}},
+  }};
+  for (const Case& leave : cases) {
+    const auto run = [&](bool hooked) {
+      calls.clear();
+      Restore(start);
+      Put(scene.tracker.data(), 0x9c, END - BEGIN);
+      through_hooks = hooked;
+      if (hooked) {
+        WriteChunk(workers, BEGIN, std::array<uint32_t, 3>{BEGIN, 2222, END}, 0xffffffff);
+      }
+      leave.after_marks();
+      CallLoop(true, scene.tracker.data(), loop_list, loop_begin, END);
+      through_hooks = false;
+      leave.undo();
+      return ArmResult{.calls = calls, .tracker = scene.tracker, .constants = scene.constants};
+    };
+    ClearLines();
+    state.left_in_a_row = 63;
+    state.left_logged = false;
+    const uint64_t played_before = state.played;
+    const ArmResult game = run(false);
+    const ArmResult ours = run(true);
+    const bool no_mark = marks.covered.load() == 0 && std::ranges::all_of(marks.heads, [](const auto& word) { return word.load() == 0; });
+    const bool as_expected =
+        (leave.reason == nullptr)
+            ? (state.played == played_before + 1 && LinesWith("soldier runs: ") == 0 && state.left_in_a_row == 0)
+            : (state.played == played_before && LinesWith("soldier runs: ") == 1
+               && LinesWith(std::string("64 big chunks in a row were left to the game's loops, the last one: ") + leave.reason) == 1);
+    Expect(ours == game && no_mark && as_expected && state.live.load(),
+           (std::string("T-LEAVE: ") + (leave.reason != nullptr ? leave.reason : "a chunk that qualifies is played")).c_str());
+  }
+  // The other direction of the loader's patch: in at the game's start, taken back while the game runs.
+  {
+    SetMerged(true);
+    PatchSets(false);
+    Totals totals;
+    const std::vector<Chunk> chunk = {{.begin = 0, .end = 3000, .capacity = 3000, .borders = {0, 3000}}};
+    const uint64_t played_before = state.played;
+    MakeParts(&random, 3000, 1, 0);
+    RunSet(workers, &random, true, chunk, true, false, nullptr, &totals);
+    Expect(totals.differ == 0 && state.played == played_before,
+           "T-LEAVE: marks that merge shader sets are not used once the loops send them apart");
+    SetMerged(false);
+  }
+  // One loop's place changed alone, and a row that went off while this chunk's marks were made.
+  {
+    MakeParts(&random, 3000, 1, 100);
+    const auto played = [&](const std::function<void()>& after_marks) {
+      const uint64_t played_before = state.played;
+      Restore(start);
+      Put(scene.tracker.data(), 0x9c, 3000u);
+      through_hooks = true;
+      WriteChunk(workers, 0, std::array<uint32_t, 2>{0, 3000}, 0xffffffff);
+      after_marks();
+      CallLoop(false, scene.tracker.data(), part_list.data(), 0, 3000);
+      through_hooks = false;
+      return state.played != played_before;
+    };
+    bool seen = played([] {});
+    for (const uintptr_t place : {uintptr_t{0x354bba3}, uintptr_t{0x354b728}}) {
+      auto* const code = reinterpret_cast<uint8_t*>(place);
+      const uint8_t games = *code;
+      seen = seen && !played([&] { std::memset(code, 0x90, 2); });
+      Put(code, 0, (place == 0x354bba3) ? uint16_t{0x1b75} : uint16_t{0x2675});
+      seen = seen && *code == games;
+    }
+    Expect(seen, "T-LEAVE: a change in either loop's place alone is seen, whichever loop runs");
+    seen = !played([] { state.live.store(false); });
+    Expect(seen, "T-LEAVE: marks made before the row went off are not used");
+    for (auto& word : marks.heads) {
+      word.store(0);
+    }
+    marks.covered.store(0);
+    state.live.store(true);
+  }
+  // The count: big chunks alone, in a row, one line.
+  {
+    ClearLines();
+    state.left_in_a_row = 0;
+    state.left_logged = false;
+    MakeParts(&random, 2048, 1, 100);
+    const auto one = [&](uint32_t parts, bool marked) {
+      Restore(start);
+      Put(scene.tracker.data(), 0x9c, parts);
+      calls.clear();
+      through_hooks = true;
+      if (marked) {
+        WriteChunk(workers, 0, std::array<uint32_t, 2>{0, parts}, 0xffffffff);
+      }
+      CallLoop(true, scene.tracker.data(), part_list.data(), 0, parts);
+      through_hooks = false;
+    };
+    for (uint32_t chunk = 0; chunk < 63; ++chunk) {
+      one(2048, false);
+      one(2047, false);
+    }
+    const bool quiet = LinesWith("soldier runs: ") == 0;
+    one(2048, true);
+    for (uint32_t chunk = 0; chunk < 63; ++chunk) {
+      one(2048, false);
+    }
+    const bool still_quiet = LinesWith("soldier runs: ") == 0;
+    for (uint32_t chunk = 0; chunk < 200; ++chunk) {
+      one(2048, false);
+    }
+    Expect(quiet && still_quiet && LinesWith("64 big chunks in a row were left to the game's loops, the last one: its parts are not all marked") == 1
+               && LinesWith("soldier runs: ") == 1 && state.live.load(),
+           "T-LEAVE: 64 chunks of 2,048 parts in a row write one line; smaller ones do not count, a played one starts again");
+  }
+  // A draw of more heads than are left: its count stays as it came, and the row ends itself.
+  {
+    ClearLines();
+    MakeParts(&random, 3000, 0, 100);  // one head
+    Restore(start);
+    Put(scene.tracker.data(), 0x9c, 3000u);
+    WriteChunk(workers, 0, std::array<uint32_t, 2>{0, 3000}, 0xffffffff);
+    const bool begun = soldier_runs::Begin(scene.tracker.data(), part_list.data(), 0, 3000, *loader);
+    const uint32_t parts = soldier_runs::ExpandRuns(Get<const void*>(part_pointers[LIST_PADDING], 0x0), 2);
+    soldier_runs::End(*loader);
+    Expect(begun && state.head_count == 1 && parts == 2 && !state.live.load()
+               && LinesWith("soldier runs: a draw did not match its heads, the game's loops run") == 1,
+           "T-LEAVE: a draw of more heads than are left ends the row");
+    state.live.store(true);
+  }
+  // On a second thread: the game's loop, the row off for the session with one line.
+  {
+    ClearLines();
+    MakeParts(&random, 400, 5, 100);
+    const std::vector<Chunk> chunk = {{.begin = 0, .end = 400, .capacity = 400, .borders = {0, 400}}};
+    const uint64_t played_before = state.played;
+    const ArmResult game = RunArm(nullptr, start, true, chunk, false, nullptr);
+    ArmResult ours;
+    Played played;
+    std::thread([&] { ours = RunArm(workers, start, true, chunk, false, &played); }).join();
+    Expect(ours == game && state.played == played_before && !state.live.load()
+               && LinesWith("soldier runs: a second thread draws soldiers, the game's loops run") == 1 && LinesWith("soldier runs: ") == 1,
+           "T-LEAVE: soldiers drawn on a second thread: the game's loop runs, the row is off with one line");
+    for (auto& word : marks.heads) {
+      word.store(0);
+    }
+    marks.covered.store(0);
+    state.live.store(true);
   }
 }
 
@@ -920,9 +1260,7 @@ void TestCheck(Workers* workers) {
   // Right marks: thousands of chunks checked, none differs.
   {
     Totals totals;
-    state.tally = {};
-    state.checks_left = 0x7fffffff;
-    state.check_parts = 0;
+    SetChecks(0x7fffffff, 0, 0);
     for (uint32_t set = 0; set < 6000 && state.live.load(); ++set) {
       const bool merged = (set / 50) % 2 != 0;
       if (set % 50 == 0) {
@@ -936,7 +1274,7 @@ void TestCheck(Workers* workers) {
       RunSet(workers, &random, (set & 1) != 0, chunk, merged, false, random.Chance(30) ? std::function<void()>(&ForeignDraw) : nullptr,
              &totals);
     }
-    Expect(state.live.load() && totals.differ == 0 && totals.played.wrong_count == 0 && state.tally.chunks > 4000
+    Expect(state.live.load() && totals.differ == 0 && totals.played.wrong_count == 0 && state.checks[0].chunks > 4000
                && LinesWith(", 1 differ") == 0 && LinesWith("soldier runs: check: 64 chunks, ") == 1
                && LinesWith("soldier runs: check: 4096 chunks, ") == 1,
            "T-CHECK: with right marks thousands of checked chunks raise no alarm, and the line comes now and then");
@@ -949,18 +1287,105 @@ void TestCheck(Workers* workers) {
   {
     Totals totals;
     SetMerged(false);
-    state.tally = {};
-    state.checks_left = 2;
-    state.check_parts = 2048;
+    SetChecks(2, 0, 2048);
     const uint64_t played_before = state.played;
     for (const uint32_t size : {2047u, 2048u, 2048u, 2048u}) {
       MakeParts(&random, size, 1, 100);
       const std::vector<Chunk> chunk = {{.begin = 0, .end = size, .capacity = size, .borders = {0, size}}};
       RunSet(workers, &random, true, chunk, false, false, nullptr, &totals);
     }
-    Expect(state.played == played_before + 2 && state.tally.chunks == 2 && state.checks_left == 0 && totals.differ == 0
+    Expect(state.played == played_before + 2 && state.checks[0].chunks == 2 && state.checks[0].left == 0 && totals.differ == 0
                && LinesWith("soldier runs: check: 2 chunks, 4096 parts, ") == 1 && LinesWith("soldier runs: ") == 1,
            "T-CHECK: a start checks its first big chunks, says so once and plays the rest");
+  }
+  // What a start checks by itself: the state as the DLL has it, 64 chunks of 2,048 parts and 64 smaller ones, each with a
+  // line; none of them played, every one behind them is.
+  {
+    ClearLines();
+    const soldier_runs::State fresh;
+    state.checks = fresh.checks;
+    state.check_parts = fresh.check_parts;
+    Totals totals;
+    MakeParts(&random, 2048, 1, 100);
+    const uint64_t played_before = state.played;
+    bool in_order = true;
+    for (uint32_t index = 0; index < 130; ++index) {
+      for (const uint32_t size : {2047u, 2048u}) {
+        const std::vector<Chunk> chunk = {{.begin = 0, .end = size, .capacity = size, .borders = {0, size}}};
+        RunSet(workers, &random, true, chunk, false, false, nullptr, &totals);
+      }
+      in_order = in_order && ((index < 64) ? state.played == played_before : state.played > played_before);
+    }
+    Expect(in_order && totals.differ == 0 && state.live.load() && state.checks[0].chunks == 64 && state.checks[1].chunks == 64
+               && LinesWith("soldier runs: check: 64 chunks, 131072 parts, ") == 1
+               && LinesWith("soldier runs: check: 64 small chunks, 131008 parts, ") == 1 && LinesWith("soldier runs: ") == 2
+               && LinesWith(", 0 differ, ") == 0,
+           "T-CHECK: a start checks its first 64 chunks of 2,048 parts and its first 64 smaller ones, says so and plays the rest");
+  }
+  // The draws do not come to the count function (somebody else's code in a copy's way): a checked chunk is drawn right and
+  // ends the row, a played one is drawn wrong once and ends it. A chunk that draws nothing at all is no fault, a check of
+  // which no chunk drew anything proves nothing and is one.
+  {
+    MakeParts(&random, 300, 5, 100);
+    scene.has_technique.fill(true);
+    const std::vector<Chunk> chunk = {{.begin = 0, .end = 300, .capacity = 300, .borders = {0, 300}}};
+    for (const bool checked : {true, false}) {
+      Copy(reinterpret_cast<void*>(&RecordSubmit));
+      ClearLines();
+      SetChecks(checked ? 64 : 0, 0, 0);
+      Totals totals;
+      RunSet(workers, &random, true, chunk, false, false, nullptr, &totals);
+      Expect(!state.live.load() && totals.differ == (checked ? 0u : 1u) && LinesWith("soldier runs: ") == 1
+                 && LinesWith(checked ? " 0 draws, 1 differ, FAIL: no draw was counted, the game's loops run"
+                                      : "a draw did not match its heads, the game's loops run") == 1,
+             (checked ? "T-CHECK: draws that are not counted: the first checked chunk ends the row, drawn right"
+                      : "T-CHECK: draws that are not counted: the first played chunk ends the row"));
+      state.live.store(true);
+    }
+    Copy();
+    ClearLines();
+    SetChecks(3, 0, 0);
+    Totals totals;
+    for (const bool draws : {false, true, false}) {
+      scene.has_technique.fill(draws);
+      RunSet(workers, &random, true, chunk, false, false, nullptr, &totals);
+    }
+    Expect(state.live.load() && totals.differ == 0 && LinesWith("check: 3 chunks, ") == 1 && LinesWith("FAIL") == 0,
+           "T-CHECK: a chunk without a draw is no fault in a check that saw draws");
+    ClearLines();
+    SetChecks(3, 0, 0);
+    scene.has_technique.fill(false);
+    // Some start states pass over the chunk's first mesh: those chunks are the game's and not checked.
+    for (uint32_t index = 0; index < 30 && state.live.load(); ++index) {
+      RunSet(workers, &random, true, chunk, false, false, nullptr, &totals);
+    }
+    Expect(!state.live.load() && totals.differ == 0 && state.checks[0].chunks == 3
+               && LinesWith(" 0 draws, 0 differ, FAIL: no draw was counted, the game's loops run") == 1 && LinesWith("soldier runs: ") == 1,
+           "T-CHECK: a check that ends with 0 draws counted has failed: the row is off");
+    state.live.store(true);
+  }
+  // The calls with no parts (a mesh whose first part has a shader set) are no draws: not counted.
+  {
+    SetMerged(true);
+    PrepareScene(&random);
+    scene.has_technique.fill(true);
+    LimitMeshes(&random, 0);
+    MakeParts(&random, 300, 5, 0);
+    SetChecks(10, 0, 0);
+    Totals totals;
+    const std::vector<Chunk> chunk = {{.begin = 0, .end = 300, .capacity = 300, .borders = {0, 300}}};
+    RunSet(workers, &random, true, chunk, true, false, nullptr, &totals);
+    uint32_t draws = 0;
+    uint32_t empty_calls = 0;
+    for (size_t word = 0; word < calls.size(); ++word) {
+      if (calls[word] != CALL_SUBMIT) continue;
+      const bool has_parts = calls[word + 7] != 0;
+      draws += has_parts ? 1 : 0;
+      empty_calls += has_parts ? 0 : 1;
+    }
+    Expect(state.checks[0].chunks == 1 && state.checks[0].draws == draws && draws != 0 && empty_calls != 0,
+           "T-CHECK: a check counts the draws with parts, not the calls without");
+    SetMerged(false);
   }
   // One head taken out, for every field of the rule: what a follower test without that field would leave. The check
   // finds it, draws the chunk right, ends the row with one line; without the check the same marks draw it wrong. The
@@ -995,9 +1420,7 @@ void TestCheck(Workers* workers) {
         log_lines.clear();
       }
       state.live.store(true);
-      state.tally = {};
-      state.checks_left = checked ? 10 : 0;
-      state.check_parts = 0;
+      SetChecks(checked ? 10 : 0, 0, 0);
       scene.has_technique[1] = field != 9;
       Start start = MakeStart(&random);
       Put(start.tracker.data(), 0xb0, uint64_t{0});
@@ -1085,12 +1508,11 @@ ATTILA64_GAME_CALL void* BenchWrite(void* task) {
   return nullptr;
 }
 
-enum Arm : uint32_t {
-  ARM_TODAY, ARM_TODAY_NO_SWEEP, ARM_RUNS, ARM_RUNS_OWN_PREFETCH, ARM_TODAY_AGAIN, ARM_SUBMIT_HOOK_ALONE, ARM_COUNT
-};
+// Today's arms run the game's loop with no hook in it, as a start with SoldierRuns 0 does; the row's go through the
+// loader's hook as it is (fake_loader.hpp FakeHook: the site's jump, its block, our hook, the pushes and the way back).
+enum Arm : uint32_t { ARM_TODAY, ARM_TODAY_NO_SWEEP, ARM_RUNS, ARM_RUNS_OWN_PREFETCH, ARM_TODAY_AGAIN, ARM_COUNT };
 constexpr std::array<const char*, ARM_COUNT> ARM_WORDS = {"today", "today, no List Warm", "Soldier Runs + List Warm",
-                                                          "Soldier Runs, own prefetch", "today again",
-                                                          "today + our submit hook"};
+                                                          "Soldier Runs, own prefetch", "today again"};
 
 [[nodiscard]] int64_t Now() {
   LARGE_INTEGER now = {};
@@ -1160,11 +1582,7 @@ FrameTimes BenchFrame(Workers* workers, Arm arm, uint32_t threads, double tick_m
     Put(scene.tracker.data(), 0x9c, end - begin);
     Put(scene.tracker.data(), 0x90, uint32_t{0});
     void* const view = reinterpret_cast<void*>(uintptr_t{0xc0de0100});
-    if (runs) {
-      SoldierColourLoopEntry(scene.node.data(), scene.tracker.data(), part_list.data(), view, begin, end);
-    } else {
-      reinterpret_cast<SoldierColourFn>(COLOUR)(scene.node.data(), scene.tracker.data(), part_list.data(), view, begin, end);
-    }
+    reinterpret_cast<SoldierColourFn>(COLOUR)(scene.node.data(), scene.tracker.data(), part_list.data(), view, begin, end);
     const int64_t loop_end = Now();
     times.write += static_cast<double>(loop_start - write_start) * tick_ms;
     times.loop += static_cast<double>(loop_end - loop_start) * tick_ms;
@@ -1214,8 +1632,16 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
   WriteJump(0xabb640, reinterpret_cast<void*>(&PlainAddColour));
   WriteJump(0x525fd0, reinterpret_cast<void*>(&EmptyCall));
   originals[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&BenchWrite);
-  originals[LABEL_MESH_SUBMIT] = reinterpret_cast<void*>(&EmptySubmit);
-  state.checks_left = 0;
+  WriteJump(0x311c230, reinterpret_cast<void*>(&EmptySubmit));
+  auto* const loop_entry = reinterpret_cast<uint8_t*>(COLOUR);
+  std::array<uint8_t, 5> game_entry = {};
+  std::memcpy(game_entry.data(), loop_entry, game_entry.size());
+  originals[LABEL_SOLDIER_COLOUR_LOOP] = loader->hook(COLOUR, game_entry.data(), static_cast<int>(game_entry.size()),
+                                                      reinterpret_cast<void*>(&SoldierColourLoopEntry));
+  std::array<uint8_t, 5> hooked_entry = {};
+  std::memcpy(hooked_entry.data(), loop_entry, hooked_entry.size());
+  if (!Copy() || originals[LABEL_SOLDIER_COLOUR_LOOP] == nullptr) return 1;
+  SetChecks(0, 0, 2048);
 
   // The parts in memory as the soldiers added them: soldier after soldier, each with one part of every draw that has
   // still one for him; a draw's parts lie as far apart as his other parts are many.
@@ -1282,13 +1708,13 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
       std::array<std::vector<double>, ARM_COUNT> worker_sums;
       const uint64_t played_before = state.played;
       for (uint32_t start = 0; start < starts; ++start) {
-        std::array<uint32_t, ARM_COUNT> order = {0, 1, 2, 3, 4, 5};
+        std::array<uint32_t, ARM_COUNT> order = {0, 1, 2, 3, 4};
         for (uint32_t place = ARM_COUNT - 1; place > 0; --place) {
           std::swap(order[place], order[random.Below(place + 1)]);
         }
         for (const uint32_t arm : order) {
-          const bool hooked = arm == ARM_RUNS || arm == ARM_RUNS_OWN_PREFETCH || arm == ARM_SUBMIT_HOOK_ALONE;
-          WriteJump(0x311c230, hooked ? reinterpret_cast<void*>(&MeshSubmitEntry) : reinterpret_cast<void*>(&EmptySubmit));
+          const bool hooked = arm == ARM_RUNS || arm == ARM_RUNS_OWN_PREFETCH;
+          std::memcpy(loop_entry, (hooked ? hooked_entry : game_entry).data(), game_entry.size());
           FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
           std::vector<double> loop;
           std::vector<double> write;
@@ -1332,10 +1758,9 @@ int wmain(int argc, wchar_t** argv) {
   originals[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&GameWrite);
   originals[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(COLOUR);
   originals[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(DEPTH);
-  originals[LABEL_MESH_SUBMIT] = reinterpret_cast<void*>(&RecordSubmit);
   Expect(ROW_SOLDIER_RUNS == 25 && ROW_COUNT == 26 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_RUNS]) == L"SoldierRuns"
              && SITES[LABEL_SOLDIER_COLOUR_LOOP].address == COLOUR && SITES[LABEL_SOLDIER_DEPTH_LOOP].address == DEPTH
-             && SITES[LABEL_MESH_SUBMIT].address == 0x311c230 && SOLDIER_RUNS_DEFAULT == 1
+             && SOLDIER_RUNS_DEFAULT == 1
              && (ROWS_OFF_BY_DEFAULT & RowBit(ROW_SOLDIER_RUNS)) == 0,
          "the soldier runs row's number, key and sites");
   state.live.store(true);
@@ -1355,6 +1780,15 @@ int wmain(int argc, wchar_t** argv) {
   if (const int mapped = MapGameElf(argv[1], &image); mapped != 0) return (failures != 0) ? failures : mapped;
   bool sets_merge = true;
   Expect(soldier_runs::CheckGameCode(false, &sets_merge, api) && !sets_merge, "the loops under test are the ones the row was written for");
+  // The block for the copies, as init takes it.
+  constexpr size_t BLOCK_REQUEST = soldier_runs::COPY_BYTES + 63;
+  const auto block = (reinterpret_cast<uintptr_t>(api.code_near_game(BLOCK_REQUEST)) + 63) & ~uintptr_t{63};
+  state.code = reinterpret_cast<uint8_t*>(block);
+  std::array<std::vector<uint8_t>, 2> loops;
+  for (size_t loop = 0; loop < 2; ++loop) {
+    const auto* code = reinterpret_cast<const uint8_t*>(LOOP_ADDRESSES[loop]);
+    loops[loop].assign(code, code + LOOP_LENGTHS[loop]);
+  }
   if (argc > 3 && std::wstring_view(argv[2]) == L"-bench") {
     return Bench(workers.get(), argv[3], (argc > 4) ? static_cast<uint32_t>(_wtoi(argv[4])) : 5);
   }
@@ -1367,12 +1801,16 @@ int wmain(int argc, wchar_t** argv) {
   WriteJump(0x3392970, reinterpret_cast<void*>(&FakeColours));
   WriteJump(0xabb640, reinterpret_cast<void*>(&FakeAddColour));
   WriteJump(0x525fd0, reinterpret_cast<void*>(&FakeFree));
-  WriteJump(0x311c230, reinterpret_cast<void*>(&Submit));
+  WriteJump(0x311c230, reinterpret_cast<void*>(&RecordSubmit));
   {
     const std::scoped_lock lock(log_mutex);
     log_lines.clear();
   }
+  TestCopy(loops);
+  ClearLines();
   TestReal(workers.get(), (argc > 2) ? static_cast<uint32_t>(_wtoi(argv[2])) : 200000);
+  TestLeave(workers.get());
+  ClearLines();
   TestCheck(workers.get());
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;

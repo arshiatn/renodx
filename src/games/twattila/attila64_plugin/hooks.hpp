@@ -115,9 +115,8 @@ static NearCodeWatch near_code_watch;
 // call while the add-on wants the row, and no frame above any of the four sites catches (gates 3321940, 3321ac0,
 // 3320190 and 3321de0). The soldier identity row's submit hook keeps a frame around the game's submit while the row
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
-// a5a9b0); its instance hook leaves none (gate 34185f0). The soldier runs row's submit hook leaves no frame; its two loop
-// hooks keep one around the game's loop while the row plays a chunk, and no frame above either site catches (gates
-// 354ba30 and 354b670).
+// a5a9b0); its instance hook leaves none (gate 34185f0). The soldier runs row's two loop hooks keep one around their copy of
+// the game's loop while the row plays a chunk, and no frame above either site catches (gates 354ba30 and 354b670).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -875,18 +874,19 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_LIST_WARM_ENTRY])(task);
 }
 
-// ROW_SOLDIER_RUNS: the drawing thread's loops over a chunk of soldier parts, and the submit function they draw through
-// (every mesh's, also from other threads). A chunk the row plays goes to the game's loop as the list of its heads
-// alone; a call with no parts (the game makes them at a mesh whose first part has a shader set) passes as it is.
+// ROW_SOLDIER_RUNS: the drawing thread's loops over a chunk of soldier parts. A chunk the row plays goes to our copy of
+// the game's loop (soldier_runs.hpp PlaceCopies) as the list of its heads alone, or, while it is checked, as it is; any
+// other to the game's loop. The copies' draws come to CountedSubmit; nobody else's do.
 static ATTILA64_GAME_CALL void SoldierColourLoopEntry(void* node, void* tracker, void* list, void* view, uint32_t begin,
                                                       uint32_t end) {
   LogFirstCall(LABEL_SOLDIER_COLOUR_LOOP);
   const auto original = reinterpret_cast<SoldierColourFn>(originals[LABEL_SOLDIER_COLOUR_LOOP]);
-  if (soldier_runs::Begin(tracker, list, begin, end)) {
-    if (soldier_runs::state.checking) {
-      original(node, tracker, list, view, begin, end);
+  if (soldier_runs::Begin(tracker, list, begin, end, *loader)) {
+    const auto copy = reinterpret_cast<SoldierColourFn>(soldier_runs::state.copies[soldier_runs::LOOP_COLOUR]);
+    if (soldier_runs::state.check != nullptr) {
+      copy(node, tracker, list, view, begin, end);
     } else {
-      original(node, tracker, &soldier_runs::state.short_list, view, 0, soldier_runs::state.head_count);
+      copy(node, tracker, &soldier_runs::state.short_list, view, 0, soldier_runs::state.head_count);
     }
     soldier_runs::End(*loader);
     return;
@@ -896,25 +896,27 @@ static ATTILA64_GAME_CALL void SoldierColourLoopEntry(void* node, void* tracker,
 static ATTILA64_GAME_CALL void SoldierDepthLoopEntry(void* node, void* tracker, void* list, uint32_t begin, uint32_t end) {
   LogFirstCall(LABEL_SOLDIER_DEPTH_LOOP);
   const auto original = reinterpret_cast<SoldierDepthFn>(originals[LABEL_SOLDIER_DEPTH_LOOP]);
-  if (soldier_runs::Begin(tracker, list, begin, end)) {
-    if (soldier_runs::state.checking) {
-      original(node, tracker, list, begin, end);
+  if (soldier_runs::Begin(tracker, list, begin, end, *loader)) {
+    const auto copy = reinterpret_cast<SoldierDepthFn>(soldier_runs::state.copies[soldier_runs::LOOP_DEPTH]);
+    if (soldier_runs::state.check != nullptr) {
+      copy(node, tracker, list, begin, end);
     } else {
-      original(node, tracker, &soldier_runs::state.short_list, 0, soldier_runs::state.head_count);
+      copy(node, tracker, &soldier_runs::state.short_list, 0, soldier_runs::state.head_count);
     }
     soldier_runs::End(*loader);
     return;
   }
   [[clang::musttail]] return original(node, tracker, list, begin, end);
 }
-static ATTILA64_GAME_CALL void MeshSubmitEntry(void* mesh, void* context, void* view, void* technique, uint8_t* dirty,
-                                               uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
-                                               uint32_t skip_draw) {
-  const auto original = reinterpret_cast<MeshSubmitFn>(originals[LABEL_MESH_SUBMIT]);
-  if (count != 0 && start == soldier_runs::state.start.load(std::memory_order_relaxed)) {
+// A call with no parts (the game makes them at a mesh whose first part has a shader set) passes as it is.
+static ATTILA64_GAME_CALL void CountedSubmit(void* mesh, void* context, void* view, void* technique, uint8_t* dirty,
+                                             uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
+                                             uint32_t skip_draw) {
+  if (count != 0) {
     count = soldier_runs::ExpandRuns(mesh, count);
   }
-  [[clang::musttail]] return original(mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
+  [[clang::musttail]] return reinterpret_cast<MeshSubmitFn>(soldier_runs::MESH_SUBMIT)(
+      mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
 }
 
 // ROW_UNIT_COPY: the rigid instances' write task (all rigid types share it). While the unit copy is live its range is
@@ -2315,7 +2317,6 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_RIGID_PART_ADD_2] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_2>);
   hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
   hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
-  hooks[LABEL_MESH_SUBMIT] = reinterpret_cast<void*>(&MeshSubmitEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite

@@ -2761,7 +2761,6 @@ int wmain(int argc, wchar_t** argv) {
            "the row in and no value key, its one line says the game's copies run");
     Expect(Logged("renodx_attila64: site SOLDIER_COLOUR_LOOP 0x354ba30: skipped (OFF)") == (row == ROW_SOLDIER_RUNS)
                && Logged("renodx_attila64: site SOLDIER_DEPTH_LOOP 0x354b670: applied") == (row != ROW_SOLDIER_RUNS)
-               && Logged("renodx_attila64: site MESH_SUBMIT 0x311c230: applied") == (row != ROW_SOLDIER_RUNS)
                && Logged(", soldier runs off") == (row == ROW_SOLDIER_RUNS)
                && Logged(", soldier runs on") == (row != ROW_SOLDIER_RUNS) && !Logged("renodx_attila64: soldier runs: "),
            "dll: the soldier runs row's key 0 is its sites' skipped (OFF) lines and its word off in the rows line; init "
@@ -3310,7 +3309,7 @@ int wmain(int argc, wchar_t** argv) {
     set_ini_key_off(nullptr);
   }
 
-  // The soldier runs row (soldier_runs.hpp) and another party's hook at one of its three sites. This fake game holds
+  // The soldier runs row (soldier_runs.hpp) and another party's hook at one of its two sites. This fake game holds
   // none of the code the row checks, so it never goes live here (elf_sites_test has that part). Behind each site's five
   // bytes, from after init on (the site check reads there), stands a fake of the game's function that keeps its
   // arguments; the colour loop is called at its site.
@@ -3326,8 +3325,7 @@ int wmain(int argc, wchar_t** argv) {
         loop_call = {.arguments = {first, second, third, fourth, fifth, sixth}, .calls = loop_call.calls + 1};
       }
     };
-    const std::array<const Site*, 3> sites = {&SITES[LABEL_SOLDIER_COLOUR_LOOP], &SITES[LABEL_SOLDIER_DEPTH_LOOP],
-                                              &SITES[LABEL_MESH_SUBMIT]};
+    const std::array<const Site*, 2> sites = {&SITES[LABEL_SOLDIER_COLOUR_LOOP], &SITES[LABEL_SOLDIER_DEPTH_LOOP]};
     // pop r14 / r15 / rbp (each site's three pushes); mov rax, FakeLoop::Run; jmp rax.
     const auto write_loops = [&] {
       for (const Site* site : sites) {
@@ -3365,8 +3363,8 @@ int wmain(int argc, wchar_t** argv) {
                  && std::ranges::all_of(sites, [&](const Site* site) { return site == taken || site_untouched(*site); })
                  && lines_with(std::string("site ") + LABEL_WORDS[taken->label]) == 1 && lines_with("skipped (DIFFERS)") == 1
                  && Logged(", soldier runs off") && lines_with("renodx_attila64: soldier runs: ") == 0,
-             "soldier runs S1: another party's hook at one of the three sites before our init: the row out, none of the "
-             "three written, no line of the row's own");
+             "soldier runs S1: another party's hook at one of the two sites before our init: the row out, neither of the "
+             "two written, no line of the row's own");
     }
     // S2 the other hook later: written over ours between init and the game's start. The start finds it, the row stays
     // off with its line, and our hook under it passes the call on (the jump is put back so the site can be called).
@@ -3386,11 +3384,11 @@ int wmain(int argc, wchar_t** argv) {
                  && lines_with(changed_line) == 1
                  && lines_with("renodx_attila64: soldier runs: off (site changed after we patched it)") == 1
                  && lines_with("renodx_attila64: soldier runs: ") == 1 && passes_on(),
-             "soldier runs S2: another party's jump over one of our three hooks after init is found at the game's start: "
+             "soldier runs S2: another party's jump over one of our two hooks after init is found at the game's start: "
              "the row stays off with its line, and the game's loop gets the call as it was made");
     }
     // S3 the game's start on code that is not the one read: the row's line, and the call passed on. S4 its value key 0:
-    // that line alone. S5 without the list warm row, whose hook makes the marks.
+    // that line alone, and no hook at either site. S5 without the list warm row, whose hook makes the marks.
     struct RunsCase {
       const wchar_t* folder;
       const wchar_t* value;
@@ -3400,7 +3398,7 @@ int wmain(int argc, wchar_t** argv) {
     for (const RunsCase& runs :
          {RunsCase{L"soldier_runs_code", nullptr, nullptr, "renodx_attila64: soldier runs: game code differs (0x354ba35+0x13b)"},
           RunsCase{L"soldier_runs_value_0", L"0", nullptr,
-                   "renodx_attila64: soldier runs: SoldierRuns 0 in [Attila64Plugin.Values], the game's loops run"},
+                   "renodx_attila64: soldier runs: SoldierRuns 0 in [Attila64Plugin.Values], no hook, the game's loops run"},
           RunsCase{L"soldier_runs_alone", nullptr, ROW_INI_KEYS[ROW_LIST_WARM],
                    "renodx_attila64: soldier runs: off (list warm row out)"}}) {
       set_ini_key_off(runs.off_key);
@@ -3409,12 +3407,37 @@ int wmain(int argc, wchar_t** argv) {
       }
       write_game();
       const auto [plugin, result] = init_copy(runs.folder, MODULE_NAME, api);
+      const bool hooked = std::ranges::none_of(sites, [&](const Site* site) { return site_untouched(*site); });
+      const bool plain = std::ranges::all_of(sites, [&](const Site* site) { return site_untouched(*site); });
       write_loops();
       plugin.game_started(&api);
       plugin.game_started(&api);
-      Expect(result == 0 && (plugin.block->rows_applied & RUNS) != 0 && plugin.block->rows_changed.load() == 0
+      Expect(result == 0 && ((runs.value != nullptr) ? (plain && lines_with(" applied (game's bytes kept)") >= 2) : hooked)
+                 && (plugin.block->rows_applied & RUNS) != 0 && plugin.block->rows_changed.load() == 0
                  && lines_with(runs.line) == 1 && lines_with("renodx_attila64: soldier runs: ") == 1 && passes_on(),
              runs.line);
+    }
+    set_ini_key_off(nullptr);
+    // S6 the test key SoldierRunsCheck: read at init, with a line of its own; 0 is a count too, without the key or with a
+    // number below 0 there is no line.
+    struct CheckCase {
+      const wchar_t* folder;
+      const wchar_t* value;
+      const char* line;
+    };
+    for (const CheckCase& check : {CheckCase{L"soldier_runs_check_5", L"5", "renodx_attila64: soldier runs: test key SoldierRunsCheck=5"},
+                                   CheckCase{L"soldier_runs_check_0", L"0", "renodx_attila64: soldier runs: test key SoldierRunsCheck=0"},
+                                   CheckCase{L"soldier_runs_check_none", nullptr, nullptr},
+                                   CheckCase{L"soldier_runs_check_below", L"-3", nullptr}}) {
+      set_ini_key_off(nullptr);
+      if (check.value != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, L"SoldierRunsCheck", check.value, ini_path.c_str());
+      }
+      write_game();
+      const auto [plugin, result] = init_copy(check.folder, MODULE_NAME, api);
+      Expect(result == 0 && lines_with("soldier runs: ") == ((check.line != nullptr) ? 1 : 0)
+                 && (check.line == nullptr || lines_with(check.line) == 1),
+             "soldier runs S6: SoldierRunsCheck is read at init and said once; no key or a number below 0 says nothing");
     }
     set_ini_key_off(nullptr);
   }

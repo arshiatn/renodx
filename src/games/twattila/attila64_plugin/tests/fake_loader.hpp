@@ -106,7 +106,7 @@ inline constexpr size_t LOADER_NEAR_CODE_BYTES = 0x2000;
 // loader's pages, since one test process stands for many game runs (near_code_used: all bytes handed out so far, for a
 // test of one run's use; game_code_test, the largest user, prints its total and fails past three quarters). A request
 // past them gets nullptr, as from a full page, and one line naming the cause (near_code_overruns counts them).
-inline constexpr size_t FAKE_NEAR_CODE_BYTES = 80 * LOADER_NEAR_CODE_BYTES;
+inline constexpr size_t FAKE_NEAR_CODE_BYTES = 240 * LOADER_NEAR_CODE_BYTES;
 static size_t near_code_used = 0;
 static size_t near_code_overruns = 0;
 static void* FakeCodeNearGame(size_t n) noexcept {

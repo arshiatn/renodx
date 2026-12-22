@@ -124,7 +124,7 @@ enum Row : uint32_t {
   // Needs ROW_PASS_DRAW's site, whose hook hands them over. Its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_SOLDIER_ID,
   // Soldier Runs: the soldier parts that can start a new draw marked in the game's parallel write task, so that the
-  // drawing thread's two loops walk those alone (soldier_runs.hpp). Three entry hooks, restart-only; the same draws.
+  // drawing thread's two loops walk those alone (soldier_runs.hpp). Two entry hooks, restart-only; the same draws.
   // Needs ROW_LIST_WARM's hook, which makes the marks.
   ROW_SOLDIER_RUNS,
   ROW_COUNT
@@ -651,15 +651,17 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
-// Soldier Runs for the next start, a whole number (ProfileInt): 0 leaves the soldier runs row's three hooks passing
-// every call on (the row is still checked, and in when its checks pass), any other number, or no key, uses the marks.
+// Soldier Runs for the next start, a whole number (ProfileInt): 0 leaves the soldier runs row's two hooks out, so the
+// game's loops run as they are (the row is still checked, and in when its checks pass), any other number, or no key, uses
+// the marks.
 // The add-on writes 0 or 1.
 inline constexpr wchar_t INI_SOLDIER_RUNS[] = L"SoldierRuns";
 inline constexpr int SOLDIER_RUNS_DEFAULT = 1;
 // A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init and never written by the
-// add-on: how many of the first chunks of soldier parts are checked against the game's own loops (soldier_runs.hpp
-// End). Without it the first soldier_runs::START_CHECKS big chunks of each start are, with 0 none. Rerun it over a whole battle
-// (a number too big to reach) after every loader or PerfFix update: a wrong draw shows nowhere else.
+// add-on: how many of the first chunks of soldier parts are checked against the game's own list (soldier_runs.hpp
+// End). Without it the first soldier_runs::START_CHECKS big chunks of each start and as many small ones are, with 0 none.
+// Rerun it over a whole battle (a number too big to reach) after every loader or PerfFix update: a wrong draw shows
+// nowhere else.
 inline constexpr wchar_t INI_SOLDIER_RUNS_CHECK[] = L"SoldierRunsCheck";
 // Collision Prefetch for the next start, a whole number (ProfileInt): 0 prefetches nothing in the contact split row's
 // tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
