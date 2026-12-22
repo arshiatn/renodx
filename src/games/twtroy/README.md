@@ -1,5 +1,27 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
+
+- Fixed: **HDR (Extended)** changed the normal tones too. Up to white it is now the game's SDR picture exactly; only what is
+  brighter goes on into HDR. Just above white it is up to about 20 % (Highlight Expansion on) or 30 % (off) darker than before, the
+  brightest parts as before.
+- Fixed: god rays and glow faded where the HDR picture was bright instead of where the game's picture is (every HDR mode).
+- Fixed: the game's colour grading was read at a slightly wrong brightness in the HDR modes (a small tint in normal tones).
+- Fixed: **Smoke Shadows** work for all ten kinds of smoke, also with the game's MSAA and lower effect settings (were two).
+- Fixed: the scene behind menus keeps its colours' brightness: each colour rolls off on its own, the whole is no longer dimmed.
+- Fixed: lens flares follow Paper White and Lens Flare in Rendering Mode SDR too.
+- Fixed: **Depth of Field** (Extra) works in photo mode.
+- Fixed: the sky under DLSS Ray Reconstruction gets the values NVIDIA's guide asks for.
+- Fixed: Sky Debanding works on the battle sky's shader model 4.1 version; PsychoV31's Gamut Compression moves smoothly from
+  0 to 1; the unit markers' highlight is no longer cut at white by the add-on.
+- Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
+  exposure every time on NVIDIA cards.
+- Changed: **Shadow Map Size** (Experimental) also works at the second highest Shadows setting (the game's: 4096).
+
+To check in game: god rays and glow against a bright sky in HDR (Extended) and PsychoV35, DOF off and on; HDR (Extended)
+against Rendering Mode SDR; Smoke Shadows in a burning siege with MSAA; photo mode with Depth of Field 0 and 2; Shadow Map
+Size 16384 at the second highest Shadows setting (log: "shadow map size found").
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -696,7 +718,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twtroy.addon64`
 - Shader packs (dump `bin\cmd_Decompiler-1.3.16\dump_shader_twtroy_pack`): photo01-04 = hdr_to_screen
   ps40_main_photo / ps50_main_photo_ms with and without distortion (photo mode had no HDR before), with the Film Grain
   and Distortion sliders; dof01 = dof00 for MSAA (ps50_dof_preprocess_ms: god rays / glow sliders, finite depth).
-- Not needed: the god ray blurs' wide / rgba permutations (the mod's blurs are stock), hdr_tone_mapper's basic /
+- Not needed: the god ray blurs' wide / rgba permutations (the game's own blurs run), hdr_tone_mapper's basic /
   constant / reinhard / passthrough tone mappers (Troy uses the ACES one, t00).
 - About: credits, ATN's Ko-fi.
 
