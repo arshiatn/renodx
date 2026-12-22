@@ -110,7 +110,8 @@ static_assert(std::ranges::is_sorted(OVERLAY_PIXEL_SHADERS));
 // Pixel shaders (sorted) that are whole for the rays though they throw pixels away. Of the 782 with the G-buffer's targets all
 // 24 whose only test is the hole the game opens around a character whom a wall hides from the camera (SeeThroughEnabled: a
 // noise at t0, at the UV times 2): walls, houses, rocks, trees (R1b's city: 311 of 1,024 G-buffer draws, the menu: 432 of 546).
-// [OURS: the hole follows the camera and the character, no surface has it; a ray sees the wall.] And the terrain's six paint
+// [OURS, until the helper's sun rays know the hole: a ray sees the whole wall. The game's own sun shadow has the same hole (its
+// caster 0xE3C37509 cuts by the same test) and lights the character there; here they stand in the wall's shade.] And the terrain's six paint
 // layers (4D4CB4CC, 7815D112, 8FECB6CD, B0E9A0C9, D028808F, DC580104), drawn through the base terrain's position code on pieces
 // of its grid: the base lacks triangles where they lie, and where both are they are one surface.
 constexpr auto WHOLE_PIXEL_SHADERS = std::to_array<uint32_t>({
@@ -581,7 +582,8 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
                          && divinity::game_switches::ShadowsOff(internal::SETTINGS_FOLDER);
   // Sampled over the whole screen: only where the rays' texture is the scene's size.
   const bool ambient_alone = settings.ambient_occlusion && visibilities[1] != nullptr && state.occlusion_frame != frame
-                             && bridge.width == scene_size[0] && bridge.height == scene_size[1] && !internal::PathsBringSky();
+                             && bridge.width == scene_size[0] && bridge.height == scene_size[1] && !internal::PathsBringSky()
+                             && divinity::game_switches::OcclusionOff(internal::SETTINGS_FOLDER);
   ComPtr<ID3D11Buffer> constants;
   native->PSGetConstantBuffers(0, 1, constants.GetAddressOf());
   if ((sun_alone || ambient_alone) && constants) {

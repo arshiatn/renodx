@@ -76,7 +76,7 @@
 // 16. In-game Shadows or SSAO off (OnLighting, game_switches.hpp): the game's ClusteredLightingWithSSAO (0xA6E6A660) with its
 //    switches off and nothing at t8 / t9 gives the light of the same pass handed the rays' sun and AO with its switches on,
 //    the sky's light times the AO where PPApplyAO wasn't drawn; each alone; its b0, t8 and t9 bound again (CONTROLS: the
-//    pass without the fix, a level without sun shadows, the rows off).
+//    pass without the fix, a level without sun shadows and AO of its own, the rows off).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -382,6 +382,13 @@ static WallScene BuildWallScene(const Matrix& to_world, UINT width, UINT height)
   return scene;
 }
 
+// Each part's line in the log; a PASS needs all of them.
+static int parts = 0;
+static void begin_part(int number) {
+  std::printf("== part %d\n", number);
+  CHECK(number == ++parts);
+}
+
 int main(int argc, char** argv) {
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
@@ -396,6 +403,7 @@ int main(int argc, char** argv) {
   const auto camera_buffer = MakeBuffer(240, D3D11_USAGE_DYNAMIC);
 
   // 1. The main camera.
+  begin_part(1);
   {
     PerView upload = CITY;
     state.camera = {};
@@ -448,6 +456,7 @@ int main(int argc, char** argv) {
   }
 
   // 2. Left alone.
+  begin_part(2);
   PerView orthographic = CITY;  // a shadow cascade's: its projection's row 3 is 0, 0, 0, 1
   {
     const auto unchanged = [&](PerView upload, const char* what) {
@@ -523,6 +532,7 @@ int main(int argc, char** argv) {
   }
 
   // 3. The jitter.
+  begin_part(3);
   {
     state.evaluated_frame = 0;
     dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
@@ -636,6 +646,7 @@ int main(int argc, char** argv) {
 
   // 4. The shaders: a ground 15 m below the eye drawn with the jittered camera (points past it or past 90 m: 90 m along
   // the ray; the far plane is 100 m), the camera 0.3 m away the frame before.
+  begin_part(4);
   state.jitter = jitter;
   PerView upload = CITY;
   Upload(camera_buffer.Get(), &upload);
@@ -814,6 +825,7 @@ int main(int argc, char** argv) {
   CHECK(std::ranges::all_of(reset_motion, [](const std::array<float, 2>& value) { return value[0] == 0.f && value[1] == 0.f; }));
 
   // 5. The game's SMAA and FXAA under DLAA.
+  begin_part(5);
   {
     const auto target = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
     const auto other = MakeTexture(WIDTH * 2, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
@@ -862,6 +874,7 @@ int main(int argc, char** argv) {
   }
 
   // 6. Ray tracing's writes.
+  begin_part(6);
   {
     REQUIRE(rays::internal::MakeObjects(device.Get()));
     std::vector<uint8_t> visibility(static_cast<size_t>(WIDTH) * HEIGHT);
@@ -974,6 +987,7 @@ int main(int argc, char** argv) {
   // 7. The overlays left out of the rays' scene: every OVERLAY_PIXEL_SHADERS hash is a shipped pixel shader whose bytes'
   //    CRC32 it is; the game's surface (RS3_Surface_Source3, 141 of the city's G-buffer draws) and decal shaders made on
   //    the device are noted by init_pipeline and let go by destroy_pipeline (CONTROL: Base_GM_PBR's, an opaque wall's, not noted).
+  begin_part(7);
   {
     const std::string census = std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of("\\/") + 1);
     const auto read = [&](uint32_t hash) {
@@ -1086,6 +1100,7 @@ int main(int argc, char** argv) {
   // 8. Skip the Game's Shadow Maps: the mask's draw (the cascades' atlas at its t1) under the rays' sun writes the
   //    visibility and notes the atlas; then binding the atlas as the depth target skips the draws into it (an indirect
   //    dispatch not). CONTROLS: the scene's depth bound, the row off, no trace this frame: drawn.
+  begin_part(8);
   {
     auto& runtime = twattila::rt_scene::internal::runtime;
     auto& bridge = twattila::dlaa_bridge::bridge;
@@ -1161,6 +1176,7 @@ int main(int argc, char** argv) {
   };
 
   // 9. Path-Traced Ambient and Global Illumination against the game's DeferredSky.
+  begin_part(9);
   {
     auto& runtime = twattila::rt_scene::internal::runtime;
     auto& bridge = twattila::dlaa_bridge::bridge;
@@ -1850,6 +1866,7 @@ int main(int argc, char** argv) {
   }
 
   // 10. GT-VBAO in the game's SSAO's place.
+  begin_part(10);
   {
     namespace screen = divinity2::screen_space;
     constexpr UINT AO_WIDTH = WIDTH;
@@ -2048,6 +2065,7 @@ int main(int argc, char** argv) {
   }
 
   // 11. GT-VBGI at ClusteredLightingWithSSAO's draw.
+  begin_part(11);
   {
     namespace screen = divinity2::screen_space;
     constexpr UINT GI_WIDTH = WIDTH;
@@ -2313,6 +2331,7 @@ int main(int argc, char** argv) {
   }
 
   // 12. Bend's screen-space shadows into the sun's mask.
+  begin_part(12);
   {
     namespace screen = divinity2::screen_space;
     constexpr UINT SSS_WIDTH = WIDTH;
@@ -2417,6 +2436,7 @@ int main(int argc, char** argv) {
 
   // 13. The upscaler's reset and the rays' bounce under NRD through the module's own passes, a helper of the test's own
   // answering the bridge.
+  begin_part(13);
   {
     auto& bridge = twattila::dlaa_bridge::bridge;
     auto& runtime = twattila::rt_scene::internal::runtime;
@@ -2495,6 +2515,31 @@ int main(int argc, char** argv) {
                 after);
     CHECK(jumped == 1u);
     CHECK(first == 1u && still == 0u && after == 0u);
+
+    // Another encoding than the last frame's starts the upscaler's history again; the root is squared back.
+    {
+      dlaa::sliders.dlaa_preset = 2.f;
+      reset_sent(60.1f);
+      const auto result_red = [&](float answer) {
+        const std::array<float, 4> value = {answer, answer, answer, 1.f};
+        context->ClearUnorderedAccessViewFloat(bridge.output.uav.Get(), value.data());
+        const uint32_t sent = reset_sent(60.1f);
+        const double got = Half(ReadBack<std::array<uint16_t, 4>>(dlaa::internal::objects.result.Get(), WIDTH, HEIGHT)[0][0]);
+        return std::pair<uint32_t, double>(sent, got);
+      };
+      const auto plain = result_red(.5f);
+      dlaa::dlss_square_root = 1.f;
+      const auto on = result_red(.5f);
+      const auto on_next = result_red(.5f);
+      dlaa::dlss_square_root = 0.f;
+      const auto off = result_red(.5f);
+      const auto negative = result_red(-.5f);
+      std::printf("DLSS Square Root: the reset as the row goes on %u (want 1), the next frame %u (want 0), off again %u (want 1); an answer of 0.5 comes back as %.4f off, %.4f on "
+                  "(want 0.50, 0.25); -0.5 as %.4f\n", on.first, on_next.first, off.first, plain.second, on.second, negative.second);
+      CHECK(on.first == 1u && on_next.first == 0u && off.first == 1u);
+      CHECK(std::abs(plain.second - .5) < 2e-3 && std::abs(on.second - .25) < 2e-3 && std::abs(off.second - .5) < 2e-3);
+      dlaa::sliders = {.method = 5.f};
+    }
 
     // The colour DLSS gets of a grey 0.25, and what the bridge says of it (RT_PATH_COLOR_SQUARE_ROOT for the paths).
     {
@@ -2713,6 +2758,7 @@ int main(int argc, char** argv) {
   using Colour = std::array<float, 4>;
 
   // 14. Bloom once: the portrait's chain, then the main view's, each five bloom00 draws with the last onto its own scene.
+  begin_part(14);
   {
     namespace bloom = divinity2::bloom;
     constexpr UINT SIZE = 16;
@@ -2781,6 +2827,7 @@ int main(int argc, char** argv) {
 
   // 15. Fog: the numbers the row changes in the game's upload, through the game's own DeferredFog and a particle's vertex
   // shader (it hands its pixel shader the two shares), against 1 - strength x (1 - the game's term).
+  begin_part(15);
   {
     namespace fog = divinity2::fog;
     constexpr UINT FOG_WIDTH = 960;
@@ -2967,6 +3014,7 @@ int main(int argc, char** argv) {
   }
 
   // 16. In-game Shadows or SSAO off.
+  begin_part(16);
   {
     namespace switches = divinity::game_switches;
     auto& runtime = twattila::rt_scene::internal::runtime;
@@ -3102,9 +3150,15 @@ int main(int argc, char** argv) {
       return worst;
     };
     const auto settings_file = std::filesystem::path(argv[0]).parent_path() / "graphicSettings_test.lsx";
+    // In-game Shadows and SSAO both `value`.
     const auto shadows_in_file = [&](int value) {
-      std::ofstream(settings_file, std::ios::binary) << "<attribute id=\"MapKey\" value=\"ShadowsEnabled\" type=\"22\" />\r\n<attribute id=\"Type\" value=\"0\" type=\"5\" />\r\n"
-                                                     << "<attribute id=\"Value\" value=\"" << value << "\" type=\"4\" />\r\n";
+      {
+        std::ofstream file(settings_file, std::ios::binary);
+        for (const char* key : {"SSAOEnabled", "ShadowsEnabled"}) {
+          file << "<attribute id=\"MapKey\" value=\"" << key << "\" type=\"22\" />\r\n<attribute id=\"Type\" value=\"0\" type=\"5\" />\r\n<attribute id=\"Value\" value=\""
+               << value << "\" type=\"4\" />\r\n";
+        }
+      }
       switches::state.file = settings_file;
       switches::state.written = {};
       switches::state.checked = 0;
@@ -3145,22 +3199,40 @@ int main(int argc, char** argv) {
       REQUIRE(rays::ReplaceSunMask(&mock_list));
     }
     const float occlusion_alone = largest(draw({0.f, .5f, .7f, 1.f}, SKY, nullptr, rays_sun, true), expected, SKY);
-    // e. The rays' rows off; a level without sun shadows (Shadows on in the file, no mask, the AO's row off).
+    // e. The rays' rows off; a level without sun shadows and AO of its own (both on in the file, no mask and no blur).
     next_frame(false);
     const float rows_off = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), without, 0.f);
     shadows_in_file(1);
     next_frame(true);
-    ray_state.settings.ambient_occlusion = false;
     const float no_sun_shadow = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), without, 0.f);
     std::printf("in-game Shadows and SSAO off: the light against the rays' sun and AO %.2g (CONTROL without the fix %.3f); PPApplyAO drawn: the lights' part %.2g "
                 "(CONTROL the sky's light left alone %.3f); Shadows off alone %.2g; SSAO off alone %.2g; the rows off %.2g and a level without sun "
-                "shadows %.2g off the game's light; the game's b0, t8, t9 bound again %d\n",
+                "shadows and AO %.2g off the game's light; the game's b0, t8, t9 bound again %d\n",
                 both, both_today, applied, applied_twice, shadows_alone, occlusion_alone, rows_off, no_sun_shadow, put_back);
     CHECK(both < BAR && both_today > .1f);
     CHECK(applied < BAR && applied_twice > .1f);
     CHECK(shadows_alone < BAR && occlusion_alone < BAR);
     CHECK(rows_off < BAR && no_sun_shadow < BAR);
     CHECK(put_back);
+    // A PPApplyAO of another size (the portrait's) does not count; the settings file is read again when written.
+    {
+      shadows_in_file(0);
+      next_frame(true);
+      const auto portrait_target = Rtv(MakeTexture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET).Get());
+      context->OMSetRenderTargets(1, portrait_target.GetAddressOf(), nullptr);
+      rays::NoteAppliedAo(&mock_list);
+      const float portrait = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), expected, SKY);
+      shadows_in_file(1);
+      const bool on = !switches::ShadowsOff(L"x");
+      std::ofstream(settings_file, std::ios::binary) << "<attribute id=\"MapKey\" value=\"ShadowsEnabled\" type=\"22\" />\r\n<attribute id=\"Value\" value=\"0\" type=\"4\" />\r\n";
+      const bool soon = !switches::ShadowsOff(L"x");
+      Sleep(1100);
+      const bool later = switches::ShadowsOff(L"x");
+      std::printf("the portrait's PPApplyAO first: %.2g off; the file: on %d, within the second %d, read again %d\n", portrait, on, soon,
+                  later);
+      CHECK(portrait < BAR);
+      CHECK(on && soon && later);
+    }
     std::error_code error;
     std::filesystem::remove(settings_file, error);
     bridge.rt_visibility.srv.Reset();
@@ -3168,6 +3240,7 @@ int main(int argc, char** argv) {
     dlaa::rays = false;
   }
 
-  std::printf("%s: %d failure(s)\n", (failures == 0 ? "PASS" : "FAIL"), failures);
+  CHECK(parts == 16);
+  std::printf("%s: %d failure(s), %d of 16 parts\n", (failures == 0 ? "PASS" : "FAIL"), failures, parts);
   return failures == 0 ? 0 : 1;
 }

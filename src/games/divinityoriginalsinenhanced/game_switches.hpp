@@ -26,7 +26,9 @@
 // The in-game Shadows and SSAO switches of Divinity: Original Sin EE and of Divinity: Original Sin 2 DE, for the rays' own
 // shadows and AO: with one off the game draws no mask or AO, and a switch in its lighting pass's b0 (shaderProperties) leaves
 // the texture unread, so the rays' result would never be seen. Shadows off is asked of the game's settings file: a level
-// whose sun casts no shadow draws no mask either, and there the game's look stays.
+// whose sun casts no shadow draws no mask either, and there the game's look stays while in-game Shadows is on. With it off
+// nothing tells such a level apart (Divinity: Original Sin EE's w is both, EoCApp.exe 0x14081B6E0): the rays' shadows then.
+// SSAO off the same, for a level without AO of its own.
 namespace divinity::game_switches {
 
 using Microsoft::WRL::ComPtr;
@@ -39,6 +41,7 @@ struct State {
   std::filesystem::file_time_type written = {};
   ULONGLONG checked = 0;
   bool shadows_off = false;
+  bool occlusion_off = false;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11Buffer> ones;       // 16 bytes of 1.f
   ComPtr<ID3D11Buffer> composed;   // the pass's constants with the ones laid over them
@@ -74,7 +77,14 @@ inline bool ShadowsOff(const wchar_t* folder) {
   if (text.empty()) return state.shadows_off;
   state.written = written;
   state.shadows_off = IsOff(text, "ShadowsEnabled");
+  state.occlusion_off = IsOff(text, "SSAOEnabled");
   return state.shadows_off;
+}
+
+// The same of in-game SSAO: a level without AO of its own keeps its look too.
+inline bool OcclusionOff(const wchar_t* folder) {
+  ShadowsOff(folder);
+  return state.occlusion_off;
 }
 
 // A pass's constants (`own`) with 1.f in each of `ranges` (first byte, bytes; at most 16), the rest the game's; nullptr: none.

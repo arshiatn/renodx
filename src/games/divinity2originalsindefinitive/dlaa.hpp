@@ -648,6 +648,8 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
   };
   const std::array<ID3D11Buffer*, 2> constants = {objects.settings.Get(), objects.taa.Get()};
   native->CSSetConstantBuffers(0, 2, constants.data());
+  // A colour fed another way than last frame starts the history again too: it holds the old one (Attila's, anti_aliasing.hpp).
+  const bool restart = !continued || bridge.color_square_root != square_root;
   bridge.color_square_root = square_root;
   twattila::dlaa_bridge::BeforeSharedWrites(native);
   bind(objects.prepare.Get(), {input.Get(), depth.Get()}, {bridge.color.uav.Get(), bridge.depth.uav.Get(), bridge.motion.uav.Get()});
@@ -661,7 +663,7 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
       .world_to_view = internal::Transposed(camera.view),
       .view_to_clip = view_to_clip,
   };
-  const bool resolved = twattila::dlaa_bridge::Evaluate(native, width, height, camera.jitter[0], -camera.jitter[1], !continued, preset,
+  const bool resolved = twattila::dlaa_bridge::Evaluate(native, width, height, camera.jitter[0], -camera.jitter[1], restart, preset,
                                                         (reconstructing ? &reconstruction : nullptr), (dlss ? nullptr : &view_to_clip),
                                                         {.fsr_sharpness = aa.fsr_sharpness});
   if (resolved) {

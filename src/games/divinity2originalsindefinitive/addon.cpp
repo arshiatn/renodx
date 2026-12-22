@@ -1319,7 +1319,7 @@ void ConfigureAddon() {
                                              .default_value = 0.f,
                                              .label = "DLSS Square Root (Experimental)",
                                              .section = twattila::graphics_page::AA_SECTION,
-                                             .tooltip = "Presets L and M: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .tooltip = "Presets L and M without Ray Reconstruction: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
                                              .labels = {"Off", "On"},
                                              .is_visible = [] { return divinity2::dlaa::sliders.method == 5.f; },
                                          });

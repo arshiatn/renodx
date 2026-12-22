@@ -259,8 +259,9 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
 - **Ray-traced sun shadows / AO** (`ray_tracing.hpp`, Experimental, off,
   restart after turning on; needs one of the upscalers): the G-buffer draws
   (decals, the ground's surfaces and water left out by their shaders; walls that
-  open around a hidden character stay whole for the rays, so their shadow and
-  shade stay and the character inside stands in them) streamed
+  open around a hidden character stay whole for the rays for now: the character
+  behind them stands in their shade, the game's shadow map has the same hole and
+  lights them there) streamed
   out into the helper's scene; the trace right after LinearizeDepth. Sun
   shadows: the traced visibility in the full-screen mask's place (every filter
   and cascade count). AO: the SAO chain not drawn, its two blurs write the
@@ -270,7 +271,8 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   rays' textures and a copy of its constants with the switches on for its draw,
   the AO also on the sky's light (PPApplyAO's work where it isn't drawn); lit
   surfaces drawn later stay without them. In-game Shadows off is read from
-  graphicSettings.lsx, so a level whose sun casts no shadow keeps its look.
+  graphicSettings.lsx, so a level without sun shadows or AO of its own keeps its
+  look while the in-game setting is on; with it off the rays give it both.
   Bend's shadows and GT-VBAO still need the in-game ones on.
   Skip the Game's Shadow Maps (Experimental, off): under the rays' sun
   nothing is drawn into the cascades' atlas (learned at the mask's draw).
