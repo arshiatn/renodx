@@ -174,6 +174,8 @@ struct TestBlock {
   uint32_t no_room = 0;  // textures that waited for a heap
   uint32_t heaps_made = 0;  // on the worker
   uint32_t heaps_let_go = 0;
+  uint32_t idle_heaps = 0;  // the most empty chunks of a kind that no texture waited for
+  uint32_t unaliased = 0;   // textures whose first copy was recorded without an aliasing barrier
   float heap_ms_most = 0;
   float heap_let_go_ms_most = 0;
   uint32_t messages = 0;  // the debug layer's errors and warnings (-Validate)
@@ -466,6 +468,8 @@ class Helper {
     test_->held_by_d3d12 = manager_->TestCountHeld();
     test_->no_room = manager_->test_no_room_;
     test_->heaps_let_go = manager_->test_heaps_let_go_;
+    test_->idle_heaps = std::max(test_->idle_heaps, manager_->test_idle_heaps_);
+    test_->unaliased += std::exchange(manager_->test_unaliased_, 0u);
     std::tie(test_->heaps_made, test_->heap_ms_most, test_->heap_let_go_ms_most) = manager_->TestHeapsMade();
     if (test_->measured != 0) {
       const auto times = [](std::vector<float>* all, float* median, float* most) {
@@ -803,7 +807,7 @@ struct Game {
   }
 };
 
-constexpr std::array<std::pair<const char*, uint32_t>, 10> FAULTS = {{{"nowait", FAULT_NO_WAIT},
+constexpr std::array<std::pair<const char*, uint32_t>, 12> FAULTS = {{{"nowait", FAULT_NO_WAIT},
                                                                      {"freed", static_cast<uint32_t>(Fault::FREED_AT_ONCE)},
                                                                      {"descriptor", static_cast<uint32_t>(Fault::DESCRIPTOR_AT_ONCE)},
                                                                      {"index", static_cast<uint32_t>(Fault::INDEX_BEFORE_COPY)},
@@ -812,7 +816,9 @@ constexpr std::array<std::pair<const char*, uint32_t>, 10> FAULTS = {{{"nowait",
                                                                      {"game", static_cast<uint32_t>(Fault::GAME_LEFT_OUT)},
                                                                      {"rows", static_cast<uint32_t>(Fault::ROWS_KEPT_AT_RESTART)},
                                                                      {"value", static_cast<uint32_t>(Fault::VALUE_OF_THE_LIST_THAT_TOOK)},
-                                                                     {"cuts", static_cast<uint32_t>(Fault::CUTS_NOT_COUNTED)}}};
+                                                                     {"cuts", static_cast<uint32_t>(Fault::CUTS_NOT_COUNTED)},
+                                                                     {"kept", static_cast<uint32_t>(Fault::HEAPS_KEPT)},
+                                                                     {"alias", static_cast<uint32_t>(Fault::NO_ALIASING_BARRIER)}}};
 
 constexpr uint64_t MIB = 1ull << 20;
 
@@ -1376,6 +1382,7 @@ void Restarts(Game* game) {
   game->Bar("the textures were there", there == COUNT);
   game->Bar("nothing freed that a list may still read", freed == 0);
   game->Bar("all of it freed afterwards", manager.TestCountAlive() == alive);
+  game->Bar("no texture's first copy without an aliasing barrier", manager.test_unaliased_ == 0);
   const uint32_t session = block->to_addon.session;
   manager.NotRun(value - 1);
   game->Bar("NotRun of an older list changes nothing", block->to_addon.session == session && manager.TestCount() != 0);
@@ -1660,12 +1667,13 @@ void Thrash(Game* game, bool memory_short) {
   Targets(game, textures, 480, first_mip);
   std::printf("  60 changes of size: used %llu MiB, then %llu of %llu, held %llu, %u ids; %u heaps made in them, %u let go of\n", used / MIB, test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB,
               test->resident, test->heaps_made - made, test->heaps_let_go - let_go);
+  game->Bar("the route of the game's own bytes", game->writer.Route() == hit::ROUTE_BYTES);
   game->Bar("at most one heap made", test->heaps_made - made <= 1);
   game->Bar("at most one let go of", test->heaps_let_go - let_go <= 1);
   game->Bar("no more used than before them, and 22 MiB", test->used <= used + (22 * MIB));
 }
 
-// What stays of the chunks when nothing is in them any more [RX dxvk_memory.cpp:896-914]: one, and none while memory is short.
+// What stays of the chunks when nothing is in them any more [RX dxvk_memory.cpp:884-900]: one, and none while memory is short.
 void Emptied(Game* game) {
   constexpr uint32_t COUNT = 180;
   auto* test = game->test;
@@ -1700,7 +1708,7 @@ int main(int count, char** arguments) {
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
     for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "release", "short", "off", "many", "holes_small", "holes", "thrash", "thrash_short", "emptied",
-                             "memory", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts"}) {
+                             "memory", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias"}) {
       std::puts(cell);
     }
     return 0;
@@ -1713,6 +1721,8 @@ int main(int count, char** arguments) {
   if (!fault.empty()) {
     const auto known = std::ranges::find(FAULTS, fault, [](const auto& entry) { return std::string_view(entry.first); });
     if (known == FAULTS.end()) End("no such fault");
+    // Its lists would write into memory other textures had, with nothing between: on the card only in `restart`, which runs none.
+    if (fault == "alias" && cell != "restart") End("this fault only with lists that are never run");
     game->test->fault = known->second;
     game->writer.test_no_wait_ = known->second == FAULT_NO_WAIT;
   }
@@ -1783,6 +1793,8 @@ int main(int count, char** arguments) {
     }
   }
   game->Bar("no errors or warnings of D3D12's", test->messages == 0);
+  game->Bar("never more than one empty chunk of a kind", test->idle_heaps <= 1);
+  game->Bar("no texture's first copy without an aliasing barrier", test->unaliased == 0);
   const bool good = (game->failed == 0) == fault.empty();
   std::printf("%s: %s\n", arguments[1], (good ? (fault.empty() ? "PASS" : "PASS (the planted fault is caught)") : (fault.empty() ? "FAIL" : "FAIL (the planted fault went by)")));
   game->writer.Reset();

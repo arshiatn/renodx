@@ -56,6 +56,8 @@ enum class HitTextureFault : uint32_t {
   CUTS_NOT_COUNTED,
   PAGES_NOT_OPENED,
   NO_MEMORY_AT_FIRST,
+  HEAPS_KEPT,
+  NO_ALIASING_BARRIER,  // only where the lists are never run
 };
 // Milliseconds of a scope, handed to `done`.
 template <typename Done>
@@ -256,6 +258,12 @@ class HitTextures {
     completed_ = completed;
     TakeHeaps();
     Retire(completed);
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    for (const Pool& pool : pools_) {
+      const auto idle = std::ranges::count_if(pool.heaps, [&](const auto& heap) { return heap->Empty() && (heap->used || !pool.waiting); });
+      test_idle_heaps_ = std::max(test_idle_heaps_, static_cast<uint32_t>(idle));
+    }
+#endif
     ReadProbes(completed);
     const auto& input = block_->to_helper;
     if (const uint32_t epoch = input.epoch; epoch != epoch_) {
@@ -299,7 +307,8 @@ class HitTextures {
     }
     Change();
     for (uint32_t kind = 0; kind < POOLS; ++kind) {
-      if (pools_[kind].free_bytes < pools_[kind].spare_bytes) {
+      // None ahead that would be let go of at once: this is the test DropEmptyHeaps makes, with the new chunk in it.
+      if (pools_[kind].free_bytes < pools_[kind].spare_bytes && !ShortWith(pools_[kind].chunk_bytes)) {
         AskForHeap(kind, 0);
       }
     }
@@ -367,6 +376,9 @@ class HitTextures {
   std::vector<float> test_heap_ms_;         // each heap made, on the worker (worker_mutex_)
   uint32_t test_no_room_ = 0;               // textures that waited for a heap
   uint32_t test_heaps_let_go_ = 0;
+  uint32_t test_idle_heaps_ = 0;            // the most empty chunks of a kind that no texture waits for
+  std::vector<ID3D12Resource*> test_unnamed_places_;  // made since the last aliasing barrier
+  uint32_t test_unaliased_ = 0;             // textures whose first copy was recorded without one
   float test_heap_let_go_ms_ = 0;           // the longest, on the worker (worker_mutex_)
   // A guard: the descriptors in the table's rows as the last list leaves them, and the last list whose trace could read each.
   // What Retire would free against it is counted and kept, so that no fault of this class reaches the card.
@@ -432,17 +444,17 @@ class HitTextures {
   static constexpr uint64_t TRANSIT_BYTES = 32ull << 20;  // between a page and the textures: the largest page whole
   static constexpr uint64_t UNIT = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;  // 4 KiB, a place's smallest step in a heap
   static constexpr uint32_t READBACKS = 6;  // made ahead; more if more lists than that are in flight
-  // The textures' memory: Remix's chunks [RX dxvk_memory.cpp:607-673 tryAllocFromType], one kind for textures up to 256 KiB
+  // The textures' memory: Remix's chunks [RX dxvk_memory.cpp:617-684 tryAllocFromType], one kind for textures up to 256 KiB
   // [RX dxvk_memory.h:390; .cpp:449-455 DxvkMemoryFlag::Small] and one for the rest, a texture as large as a chunk in a heap of
-  // its own [RX :627-639].
+  // its own [RX :635-648].
   enum PoolKind : uint32_t { POOL_LARGE, POOL_SMALL, POOLS };
   static constexpr std::array<uint64_t, POOLS> CHUNK_BYTES = {320ull << 20, 16ull << 20};  // [RX dxvk_options.cpp:64; dxvk_memory.cpp:862-865]
   static constexpr uint64_t SMALL_POOL_BYTES = 256ull << 10;
   static constexpr uint64_t CHUNKS_ON_A_CARD = 15;  // smaller chunks on a card that holds fewer [RX dxvk_memory.cpp:877-880]
-  static constexpr uint32_t CHUNK_TRIES = 6;        // half as large each time there is no memory [RX dxvk_memory.cpp:658]
-  // The next chunk is asked for when less than this is free [OURS: Remix makes it in the frame that finds no room; here another
-  // thread does (Open), so it has to be asked for before]: about what two lists can take, of the large ones twice 16 changes of
-  // 2048 x 2048 BC3 (5.4 MiB each), of the small ones twice 32 first textures of 256 KiB.
+  static constexpr uint32_t CHUNK_TRIES = 6;        // half as large each time there is no memory [RX dxvk_memory.cpp:666]
+  // The next chunk is asked for when less than this is free, but none while memory is short [OURS: Remix makes it in the frame
+  // that finds no room; here another thread does (Open), so it has to be asked for before]: about what two lists can take, of
+  // the large ones twice 16 changes of 2048 x 2048 BC3 (5.4 MiB each), of the small ones twice 32 first textures of 256 KiB.
   static constexpr std::array<uint64_t, POOLS> SPARE_PARTS = {2, 1};  // of a chunk
   static constexpr uint32_t RELATED_PER_TEXTURE = 8;  // [RX rtx_texture_manager.cpp:56]
   static constexpr uint32_t MAX_LOADS = 16;           // [RX rtx_texture_streaming.cpp:42 kMaxLoadsInLoader]
@@ -455,12 +467,20 @@ class HitTextures {
     bool used = false;
     [[nodiscard]] bool Empty() const { return free.size() == 1 && free.begin()->second == units; }
   };
+  struct Waiting {
+    uint32_t id = HIT_TEXTURE_NONE;
+    uint64_t bytes = 0;
+  };
   struct Pool {
     uint64_t chunk_bytes = 0;
     uint64_t spare_bytes = 0;
     std::vector<std::unique_ptr<Heap>> heaps;
     uint64_t free_bytes = 0;  // in its chunks
     bool asked = false;       // one is being made
+    // The texture the heap on its way is for, until it has its place. In Remix both come in one call, so no chunk is ever let go
+    // of before its first texture is in it [RX dxvk_memory.cpp:651-674; :816-834 only a texture's end asks whether a chunk
+    // goes]. Here the heap comes with a later list: it stays for that texture, whose change counts as begun from the asking.
+    std::optional<Waiting> waiting;
   };
   struct HeapOrder {
     uint32_t kind = 0;
@@ -558,6 +578,42 @@ class HitTextures {
     worker_wakes_.notify_one();
   }
 
+  // Four fifths of the card are taken with `more` on it [RX dxvk_memory.cpp:902-913 shouldFreeEmptyChunks].
+  [[nodiscard]] bool ShortWith(uint64_t more) const { return card_used_ + more > card_limit_; }
+
+  // Empty chunks go to the worker: all but one of each kind, and that one too where `more` would leave memory short
+  // [RX dxvk_memory.cpp:884-900 shouldFreeChunk; :638-641, :658-661 before more is taken].
+  void DropEmptyHeaps(uint64_t more) {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ == HitTextureFault::HEAPS_KEPT) return;
+#endif
+    std::vector<ComPtr<ID3D12Pageable>> let_go;
+    for (Pool& pool : pools_) {
+      auto empty = std::ranges::count_if(pool.heaps, [](const auto& heap) { return heap->Empty() && !heap->own; });
+      std::erase_if(pool.heaps, [&](const auto& heap) {
+        if (!heap->Empty() || (!heap->used && pool.waiting)) return false;
+        const uint64_t bytes = heap->units * UNIT;
+        if (!heap->own) {
+          if (empty == 1 && !ShortWith(more)) return false;
+          --empty;
+          pool.free_bytes -= bytes;
+        }
+        heaps_bytes_ -= bytes;
+        let_go.push_back(heap->heap);
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+        ++test_heaps_let_go_;
+#endif
+        return true;
+      });
+    }
+    if (let_go.empty()) return;
+    {
+      const std::scoped_lock lock(worker_mutex_);
+      std::ranges::move(let_go, std::back_inserter(let_go_));
+    }
+    worker_wakes_.notify_one();
+  }
+
   void TakeHeaps() {
     std::vector<std::pair<HeapOrder, ComPtr<ID3D12Heap>>> made;
     {
@@ -603,9 +659,15 @@ class HitTextures {
   }
   static bool IsSmall(uint64_t bytes) { return bytes < D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT; }
 
-  // `texture` from mip `first` on, empty and in COPY_DEST, with a view of its own, in a place of a heap that is there. False:
-  // not now (no heap has room: one is on its way), the caller asks again with a later list.
-  bool Make(const Texture& texture, uint32_t first, Stored* stored) {
+  // Whether a heap is on its way for this texture, or just came.
+  [[nodiscard]] bool Waits(uint32_t id) const {
+    return std::ranges::any_of(pools_, [id](const Pool& pool) { return pool.waiting && pool.waiting->id == id; });
+  }
+
+  // The texture `id` from mip `first` on, empty and in COPY_DEST, with a view of its own, in a place of a heap that is there.
+  // False: not now (no heap has room: one is on its way), the caller asks again with a later list.
+  bool Make(uint32_t id, uint32_t first, Stored* stored) {
+    const Texture& texture = textures_[id];
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     const HitTextureTimer timer([this, stored](float ms) {
       if (stored->resource) {
@@ -627,7 +689,7 @@ class HitTextures {
     const uint32_t kind = (made.bytes <= SMALL_POOL_BYTES ? POOL_SMALL : POOL_LARGE);
     Pool& pool = pools_[kind];
     made.units = static_cast<uint32_t>(made.bytes / UNIT);
-    // The first heap whose slice of just this size, else its longest one, takes it [RX dxvk_memory.cpp:266-311, :641-642].
+    // The first heap whose slice of just this size, else its longest one, takes it [RX dxvk_memory.cpp:265-311, :652-653].
     for (const auto& heap : pool.heaps) {
       if (heap->own != (made.bytes >= pool.chunk_bytes)) continue;
       auto slice = std::ranges::find_if(heap->free, [&](const auto& range) { return range.second == made.units; });
@@ -658,11 +720,25 @@ class HitTextures {
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
       ++test_no_room_;
 #endif
-      AskForHeap(kind, made.bytes);
+      if (!pool.waiting || pool.waiting->id == id) {
+        pool.waiting = {.id = id, .bytes = made.bytes};
+      }
+      if (!pool.asked) {
+        DropEmptyHeaps(std::max(made.bytes, pool.chunk_bytes));
+        AskForHeap(kind, made.bytes);
+      }
       return false;
+    }
+    for (Pool& each : pools_) {
+      if (each.waiting && each.waiting->id == id) {
+        each.waiting.reset();
+      }
     }
     stored_bytes_ += made.bytes;
     placed_ = true;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    test_unnamed_places_.push_back(made.resource.Get());
+#endif
     if (free_descriptors_.empty()) {
       made.descriptor = next_descriptor_++;
     } else {
@@ -732,6 +808,7 @@ class HitTextures {
     related_.clear();
     wants_.clear();
     for (Readback& readback : readbacks_) readback.count = 0;  // its samples are of the ids before
+    for (Pool& pool : pools_) pool.waiting.reset();
     probes_wanted_.clear();
     for (Probe& probe : probes_) retired_.push_back({.resource = std::move(probe.buffer), .value = probe.value});  // a list may still write it
     probes_.clear();
@@ -746,8 +823,8 @@ class HitTextures {
     block_->to_addon.session = ++session_;
   }
 
-  // The places of what no list can read any more go back to their heaps; heaps that are empty, and memory that was no place,
-  // to the worker.
+  // The places of what no list can read any more go back to their heaps; empty heaps, and memory that was no place, to the
+  // worker.
   void Retire(uint64_t completed) {
     std::vector<ComPtr<ID3D12Pageable>> let_go;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -802,30 +879,9 @@ class HitTextures {
       return true;
     });
 
-    for (Pool& pool : pools_) {
-      // Empty chunks last, so that those in use fill up first [RX dxvk_memory.cpp:817-826].
-      std::ranges::stable_partition(pool.heaps, [](const auto& heap) { return !heap->Empty(); });
-      auto empty = std::ranges::count_if(pool.heaps, [](const auto& heap) { return heap->Empty() && !heap->own; });
-      std::erase_if(pool.heaps, [&](const auto& heap) {
-        if (!heap->Empty()) return false;
-        const uint64_t bytes = heap->units * UNIT;
-        if (heap->own) {
-          if (!heap->used && !short_of_memory_) return false;  // its texture is still to come
-        } else {
-          // One empty chunk is kept, but none while memory is short [RX dxvk_memory.cpp:896-914] and the others have the spare room.
-          const bool spared = pool.free_bytes - bytes >= pool.spare_bytes;
-          if (short_of_memory_ ? !spared : empty == 1) return false;
-          --empty;
-          pool.free_bytes -= bytes;
-        }
-        heaps_bytes_ -= bytes;
-        let_go.push_back(heap->heap);
-#ifdef RENODX_TW_TEST_HIT_TEXTURES
-        ++test_heaps_let_go_;
-#endif
-        return true;
-      });
-    }
+    // Empty chunks last, so that those in use fill up first [RX dxvk_memory.cpp:823-833].
+    for (Pool& pool : pools_) std::ranges::stable_partition(pool.heaps, [](const auto& heap) { return !heap->Empty(); });
+    DropEmptyHeaps(0);
     if (let_go.empty()) return;
     {
       const std::scoped_lock lock(worker_mutex_);
@@ -1029,7 +1085,7 @@ class HitTextures {
         }
         // Without a load: a texture's first mips, or a change of its bytes that takes more than one list.
         if (!texture.load.resource) {
-          if (!Make(texture, run.target_first, &texture.load)) {
+          if (!Make(run.id, run.target_first, &texture.load)) {
             lost.push_back(run.id);
             continue;
           }
@@ -1118,8 +1174,8 @@ class HitTextures {
       budget_ = test_budget_;
     }
 #endif
-    // Four fifths of the card are taken [RX dxvk_memory.cpp:917-930 shouldFreeEmptyChunks], or our heaps are more than the budget.
-    short_of_memory_ = info.CurrentUsage + game_bytes > card / 5 * 4 || HeldBytes() > budget_;
+    card_used_ = info.CurrentUsage + game_bytes;
+    card_limit_ = card / 5 * 4;
   }
 
   // A record's samples of each of its levels, and its need [RX rtx_texture_manager.cpp:826-863 describeSamples].
@@ -1194,9 +1250,11 @@ class HitTextures {
   // The changes that start with this list, new samples or not [OURS: Remix runs its policy every frame; here a list without
   // samples of its own would run it twice on the same ones]. Remix counts the larger of a texture's old and new size and may
   // pass its budget; here both are counted, by their own bytes, and it is not passed (W2, check M2). At most MAX_LOADS on their
-  // way at once, the cuts among them until their larger textures are gone.
+  // way at once, the cuts among them until their larger textures are gone. A texture that waits for a heap is one of them, with
+  // its bytes, so that nothing that begins after it keeps it out of the heap made for it.
   void Change() {
     auto changes = static_cast<uint32_t>(std::ranges::count_if(textures_, [this](const Texture& texture) { return Changing(texture); }));
+    for (const Pool& pool : pools_) changes += (pool.waiting && !Changing(textures_[pool.waiting->id])) ? 1u : 0u;
     raises_.clear();
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
       Texture& texture = textures_[id];
@@ -1220,8 +1278,9 @@ class HitTextures {
         if (!texture.released) {  // the add-on let go of a released one: nobody has its bytes
           raises_.emplace_back(id, first);
         }
-      } else if (first > texture.now.first && changes < MAX_LOADS) {
-        changes += (Cut(id, first) ? 1u : 0u);
+      } else if (const bool waited = Waits(id); first > texture.now.first && (waited || changes < MAX_LOADS)) {
+        const bool cut = Cut(id, first);
+        changes += (!waited && (cut || Waits(id))) ? 1u : 0u;
       }
     }
     // The budget is below what the opacity sources alone take: the largest goes down a mip [OURS: Remix passes its budget].
@@ -1240,10 +1299,14 @@ class HitTextures {
     }
     // An opacity source first [RX rtx_texture_streaming.h:61: always all mips, paid before the budget].
     std::ranges::stable_partition(raises_, [&](const auto& raise) { return textures_[raise.first].keep_top; });
+    std::ranges::stable_partition(raises_, [&](const auto& raise) { return Waits(raise.first); });
     short_tops_ = 0;
     for (const auto& [id, first] : raises_) {
       Texture& texture = textures_[id];
-      const auto fits = [&](uint32_t mip) { return Used() + BytesFrom(texture, mip) + largest_cut_ <= budget_; };
+      const bool waited = Waits(id);
+      uint64_t begun = 0;  // the others that wait
+      for (const Pool& pool : pools_) begun += (pool.waiting && pool.waiting->id != id) ? pool.waiting->bytes : 0;
+      const auto fits = [&](uint32_t mip) { return Used() + begun + BytesFrom(texture, mip) + largest_cut_ <= budget_; };
       uint32_t reached = first;
       if (!fits(reached)) {
         if (!texture.keep_top) continue;
@@ -1252,16 +1315,27 @@ class HitTextures {
         if (changes != 0 || !retired_.empty()) continue;
         while (reached < texture.now.first && !fits(reached)) ++reached;
       }
-      if (reached == texture.now.first || changes >= MAX_LOADS || !Make(texture, reached, &texture.load)) continue;
+      if (reached == texture.now.first || (!waited && changes >= MAX_LOADS)) continue;
+      const bool made = Make(id, reached, &texture.load);
+      changes += (!waited && (made || Waits(id))) ? 1u : 0u;
+      if (!made) continue;
       StartLoad(&texture, texture.version);
       Ask(id, true);
-      ++changes;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
       if (fault_ == HitTextureFault::INDEX_BEFORE_COPY) {
         rows_.emplace_back(id, HitTextureEntry{.descriptor = texture.load.descriptor, .first_mip = reached, .mips = texture.mips,
                                                .size = texture.width | (texture.height << 16u)});
       }
 #endif
+    }
+    // A heap that came and that its texture did not take now: it is not wanted any more, unless its bytes are still to come
+    // (awaited) or this list wrote it over (touched_).
+    for (Pool& pool : pools_) {
+      if (!pool.waiting || pool.asked) continue;
+      const Texture& texture = textures_[pool.waiting->id];
+      if (texture.released || (!texture.awaited && !std::ranges::binary_search(touched_, pool.waiting->id))) {
+        pool.waiting.reset();
+      }
     }
   }
 
@@ -1280,7 +1354,7 @@ class HitTextures {
     }
 #endif
     Stored smaller;
-    if (!Make(texture, first, &smaller)) return false;
+    if (!Make(id, first, &smaller)) return false;
     moves_.push_back({texture.now.resource.Get(), first - texture.now.first, smaller.resource.Get(), 0, texture.mips - first});
     Transition(&texture.now, D3D12_RESOURCE_STATE_COPY_SOURCE);
     RetireStored(&texture.now);
@@ -1377,11 +1451,22 @@ class HitTextures {
         list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       }
     };
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ == HitTextureFault::NO_ALIASING_BARRIER) {
+      placed_ = false;
+    }
+#endif
     if (std::exchange(placed_, false)) {
       // Textures in places other ones had before [d3d12-resource-aliasing-barrier: null, null = any placed resource].
       const D3D12_RESOURCE_BARRIER aliasing = {.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING};
       list->ResourceBarrier(1, &aliasing);
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      test_unnamed_places_.clear();
+#endif
     }
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    test_unaliased_ += static_cast<uint32_t>(std::exchange(test_unnamed_places_, {}).size());  // the copies into them come next
+#endif
     // Whole updates go over textures read until now; everything else is new and in COPY_DEST. The kept mips are read after
     // every page's bytes are in: a texture written over may give its mips to a finer one in this same list.
     const auto sources = std::ranges::stable_partition(
@@ -1529,7 +1614,8 @@ class HitTextures {
   uint64_t stored_bytes_ = 0;       // the textures', the retired ones too
   uint64_t retired_bytes_ = 0;      // of those
   uint64_t heaps_bytes_ = 0;        // their heaps, whole
-  bool short_of_memory_ = false;
+  uint64_t card_used_ = 0;          // this process and the game
+  uint64_t card_limit_ = UINT64_MAX;  // memory is short above it
 
   // One list's.
   std::vector<hit_textures::Want> wants_;  // those a block had no room for go with the next one
