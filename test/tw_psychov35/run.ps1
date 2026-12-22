@@ -127,6 +127,27 @@ if ($wh2Text.Split([string[]]@($wh2Line), [StringSplitOptions]::None).Count -ne 
 $wh2Power = Join-Path $testBuild 'w2_t00_power.ps_5_0.hlsl'
 [IO.File]::WriteAllText($wh2Power, $wh2Text.Replace($wh2Line, ''))
 Compile-Shader $wh2Power (Join-Path $afterShaders 'w2_t00_power.cso') $false $wh2Shaders
+# ... and the game's own curve alone under PsychoV35.
+[IO.File]::WriteAllText($wh2Power, $wh2Text.Replace($wh2Line, 'handoff_y = stock_y;'))
+Compile-Shader $wh2Power (Join-Path $afterShaders 'w2_t00_stock.cso') $false $wh2Shaders
+# Warhammer's t01 reading its colour table as before (7a, 7c's control): its folder and its includes copied, those lines put back.
+$tableTree = Join-Path $testBuild 'wh1_table'
+if (Test-Path -LiteralPath $tableTree) { Remove-Item -LiteralPath $tableTree -Recurse -Force -Confirm:$false }
+foreach ($folder in @('src\games\twwarhammer', 'src\games\twattila', 'src\shaders')) {
+  New-Item -ItemType Directory -Force -Path (Split-Path (Join-Path $tableTree $folder)) | Out-Null
+  Copy-Item -LiteralPath (Join-Path $repairRoot $folder) -Destination (Join-Path $tableTree $folder) -Recurse
+}
+$tableFile = Join-Path $tableTree 'src\games\twwarhammer\hdr_to_screen.hlsli'
+$tableText = [IO.File]::ReadAllText($tableFile)
+foreach ($line in @(
+    @('const float grade_scale = (grade_peak > 1.f) ? rcp(grade_peak) : 1.f;', 'const float grade_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(hdr_color, 1.f, TW_TONE_MAP_PEAK);'),
+    @('pow(saturate(g_brightness * hdr_color * grade_scale), g_inv_gamma_output.xxx)', 'renodx::color::gamma::EncodeSafe(hdr_color * grade_scale)'),
+    @('DecodeSafe(graded_gamma, g_gamma_output)', 'DecodeSafe(graded_gamma)'))) {
+  if ($tableText.Split([string[]]@($line[0]), [StringSplitOptions]::None).Count -ne 2) { throw "g_wh1_table: not in hdr_to_screen.hlsli once: $($line[0])" }
+  $tableText = $tableText.Replace($line[0], $line[1])
+}
+[IO.File]::WriteAllText($tableFile, $tableText)
+Compile-Shader (Join-Path $tableTree "src\games\$($gammaShaders['g_wh1'])") (Join-Path $afterShaders 'g_wh1_table.cso') $false
 
 if ($AllShaders) {
   # Every other shader of both add-ons: the same bytes on both sides (the tone mappers' list above aside).

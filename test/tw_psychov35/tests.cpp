@@ -45,7 +45,7 @@
 //    SDR gives their authored colour, Extended the same; the other modes' shift printed.
 // 7. Gamma Correction in every mode (Rome II, Warhammer I / II / III, Troy, Pharaoh: twattila/frame_gamma.hlsli) on each
 //    one's hdr_to_screen t01 (WH3: t00) against 242d6101's: off and Rendering Mode SDR the same picture, on the 2.2
-//    display's decode within Peak (TestGammaCorrection). WH3 at the game's gamma 2.0.
+//    display's decode within Peak (TestGammaCorrection). WH3 at the game's gamma 2.0. 7c: WH1's colour table (TestWh1ColourTable).
 // 8. Report: PsychoV35's toe against Vanilla below white (Attila, Thrones of Britannia, Rome II, Warhammer I / II / III):
 //    Recommended against Rendering Mode SDR, grey in shadows and mid tones and colour at equal lightness (ReportToe).
 #include <windows.h>
@@ -206,13 +206,13 @@ static ComPtr<ID3D11ShaderResourceView> Texture2D(UINT width, UINT height, const
 }
 
 // The LUTs' identity for the game's addressing (a coordinate of 0 - 1 straight into SampleLevel): texel i holds
-// (i + 0.5) / size, so a sample at c returns c (clamped within half a texel of the ends).
-static ComPtr<ID3D11ShaderResourceView> IdentityLut3D(UINT size) {
+// (i + 0.5) / size, so a sample at c returns c (clamped within half a texel of the ends); `power`: a grade c^power.
+static ComPtr<ID3D11ShaderResourceView> IdentityLut3D(UINT size, float power = 1.f) {
   std::vector<Float4> texels;
   for (UINT z = 0; z < size; ++z) {
     for (UINT y = 0; y < size; ++y) {
       for (UINT x = 0; x < size; ++x) {
-        texels.push_back({(x + 0.5f) / size, (y + 0.5f) / size, (z + 0.5f) / size, 1.f});
+        texels.push_back({std::pow((x + 0.5f) / size, power), std::pow((y + 0.5f) / size, power), std::pow((z + 0.5f) / size, power), 1.f});
       }
     }
   }
@@ -1539,10 +1539,14 @@ static void TestPsychoV35(const Chain& chain) {
 }
 
 // 3b. Warhammer II's PsychoV35 (its Recommended: Hue Clip 100) against its Rendering Mode SDR through t00 -> t01 on grey, at every
-// burn its maps have (0 - 0.83): 0.05 nits to mid grey (36.5 of 203) within 1 %, mid grey to white never under 0.99 x (Warhammer
-// III's bars). CONTROL: the straight power alone (`power`: t00 without the game's own curve) misses the first.
-static void TestWh2Toe(const Chain& chain, const Shader& power) {
+// burn its maps have (0 - 0.83): 0.05 nits to mid grey (36.5 of 203) within 1 %; above mid grey never under PsychoV35's own picture of
+// the game's curve (`stock`: that curve alone in t00), nor under the straight power's (`power`: without that curve), 0.999 x. Printed:
+// the lowest against SDR's to white (PsychoV35's own roll-off starts there). CONTROLS: the straight power alone misses the first; it and
+// the game's curve alone are each under the other somewhere.
+static void TestWh2Toe(const Chain& chain, const Shader& power, const Shader& stock) {
   float control = 0.f;
+  float stock_control = 1e9f;
+  float power_control = 1e9f;
   for (const float burn : {0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.5f, 0.83f}) {
     const auto run = [&](const Shader& tone_mapper, float mode) {
       auto si = TwInjection<wh2::ShaderInjectData>(mode, 1.f, 1.f, 1000.f);
@@ -1552,11 +1556,20 @@ static void TestWh2Toe(const Chain& chain, const Shader& power) {
     const auto sdr = run(*chain.wh2_tone_mapper, 0.f);
     const auto v35 = run(*chain.wh2_tone_mapper, 4.f);
     const auto straight = run(power, 4.f);
+    const auto own_curve = run(stock, 4.f);
+    float under = 1e9f;
     float shadows = 0.f;
     float bright = 1e9f;
     for (UINT y = 0; y < HEIGHT; ++y) {
       const float nits = Luminance(sdr[y * WIDTH]) * 203.f;
-      if (nits < 0.05f || nits > 203.5f) continue;
+      if (nits < 0.05f) continue;
+      if (nits > 36.5f) {
+        const float straight_luminance = Luminance(straight[y * WIDTH]);
+        const float own_luminance = Luminance(own_curve[y * WIDTH]);
+        under = std::min(under, Luminance(v35[y * WIDTH]) / std::max(straight_luminance, own_luminance));
+        stock_control = std::min(stock_control, own_luminance / straight_luminance);
+        power_control = std::min(power_control, straight_luminance / own_luminance);
+      }
       const float ratio = Luminance(v35[y * WIDTH]) / Luminance(sdr[y * WIDTH]);
       if (nits > 36.5f) {
         bright = std::min(bright, ratio);
@@ -1565,12 +1578,15 @@ static void TestWh2Toe(const Chain& chain, const Shader& power) {
       shadows = std::max(shadows, std::abs(ratio - 1.f));
       control = std::max(control, std::abs((Luminance(straight[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
     }
-    std::printf("3b. WH2 burn %.2f: PsychoV35's grey off SDR's by %.4f to mid grey, x%.4f at least to white\n", burn, shadows, bright);
+    std::printf("3b. WH2 burn %.2f: PsychoV35's grey off SDR's by %.4f to mid grey, x%.4f at least to white; above mid grey x%.5f at least of the "
+                "brighter of the two curves' pictures\n", burn, shadows, bright, under);
     CHECK(shadows <= 0.01f);
-    CHECK(bright >= 0.99f && bright < 1e8f);
+    CHECK(under >= 0.999f && under < 1e8f);
   }
-  std::printf("3b. CONTROL: the straight power alone off by %.3f\n", control);
+  std::printf("3b. CONTROLS: the straight power alone off by %.3f; above mid grey the game's curve alone x%.3f of it, it x%.3f of that\n", control,
+              stock_control, power_control);
   CHECK(control > 0.1f);
+  CHECK(stock_control < 0.99f && power_control < 0.99f);
 }
 
 // 4. Hue against the game's SDR ////////////////////////////////////////////////////////////////////////////////////
@@ -2043,6 +2059,7 @@ struct GammaGame {
   std::vector<float> modes;  // its Rendering Modes, PsychoV35 last
   std::vector<uint8_t> (*injection)(float mode, float encoding, float correction, float peak);
   Bindings bindings;
+  const Shader* table_before = nullptr;  // 7a's HDR modes: the shader reading its colour table as 242d6101's (7c judges how it reads it now)
 };
 
 template <typename T>
@@ -2057,6 +2074,34 @@ static Bindings Wh3GammaBindings(const std::vector<Float4>& scene) {
   b.words["g_gamma_output"] = F({2.f});
   b.words["g_inv_gamma_output"] = F({0.5f});
   return b;
+}
+
+// 7c. Warhammer's colour table (a strong one: the square) is read in HDR where Rendering Mode SDR reads it: grey of 0.05 - 0.7 of white,
+// PsychoV35 within 1 % of SDR (its own response there is 1: part 8). CONTROL: read as before (`table_before`) it misses by over 10 %.
+static void TestWh1ColourTable(const Shader& shader, const Shader& table_before) {
+  Bindings bindings = GammaBindings(Scene({{1.f, 1.f, 1.f}}, -4.3f, 0.08f, 1.f));
+  const auto lut = IdentityLut3D(32, 2.f);
+  for (const char* name : {"lut_texture_1", "lut_texture_2", "lut_texture_3"}) bindings.views[name] = lut;
+  const auto run = [&](const Shader& drawn, float mode) {
+    bindings.injection = GammaInjection<wh1::ShaderInjectData>(mode, 1.f, 1.f, 1000.f);
+    std::vector<Float3> linear;
+    for (const auto& o : Draw(drawn, bindings)) linear.push_back(Decode(o, 2.2f));
+    return linear;
+  };
+  const auto sdr = run(shader, 0.f);
+  const auto now = run(shader, 3.f);
+  const auto before = run(table_before, 3.f);
+  float worst = 0.f;
+  float control = 0.f;
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    const float input = std::exp2(-4.3f + (0.08f * static_cast<float>(y)));
+    if (input > 0.7f) break;
+    worst = std::max(worst, std::abs((Luminance(now[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
+    control = std::max(control, std::abs((Luminance(before[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
+  }
+  std::printf("7c. WH1's colour table in HDR against SDR's: off by %.4f; CONTROL read as before: %.3f\n", worst, control);
+  CHECK(worst <= 0.01f);
+  CHECK(control > 0.1f);
 }
 
 // a. Gamma Correction off (every mode) and Rendering Mode SDR: 242d6101's picture, the frame decoded with its gamma
@@ -2094,7 +2139,8 @@ static void TestGammaCorrection(const std::vector<GammaGame>& games) {
     for (const float mode : game.modes) {
       for (const float encoding : {0.f, 1.f, 2.f}) {
         for (const float correction : {0.f, 1.f}) {
-          const auto after = run(game.shader->after, mode, encoding, correction, 1000.f, FrameGamma(correction));
+          const auto after = run((game.table_before != nullptr && mode >= 0.5f) ? *game.table_before : game.shader->after, mode, encoding, correction, 1000.f,
+                                 FrameGamma(correction));
           if (mode >= 0.5f && correction != 0.f) {
             control = std::max(control, worst_difference(after, run(game.shader->before, mode, encoding, correction, 1000.f, 2.2f)));
             continue;
@@ -2584,16 +2630,18 @@ int main(int argc, char** argv) {
                        &shaders["th_t00"], &shaders["th_t01"], &wh1_tone_mapper, &shaders["g_wh1"].after, &wh2_tone_mapper,
                        &shaders["g_wh2"].after};
   if (!report_only) TestPsychoV35(chain);
-  if (!report_only) TestWh2Toe(chain, LoadPixelShader(after / "w2_t00_power.cso"));
+  if (!report_only) TestWh2Toe(chain, LoadPixelShader(after / "w2_t00_power.cso"), LoadPixelShader(after / "w2_t00_stock.cso"));
   if (!report_only) TestEdges(before, after, &chain);
   ReportHue(chain);
   ReportToe(chain);
   if (!report_only) TestRuse(ruse_post);
   if (!report_only) {
     const Bindings gamma = GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f));
+    const Shader wh1_table = LoadPixelShader(after / "g_wh1_table.cso");
+    TestWh1ColourTable(shaders["g_wh1"].after, wh1_table);
     TestGammaCorrection({
         {"Rome II", &shaders["g_rome2"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<rome2::ShaderInjectData>, gamma},
-        {"WH1", &shaders["g_wh1"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<wh1::ShaderInjectData>, gamma},
+        {"WH1", &shaders["g_wh1"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<wh1::ShaderInjectData>, gamma, &wh1_table},
         {"WH2", &shaders["g_wh2"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<wh2::ShaderInjectData>, gamma},
         {"Troy", &shaders["g_troy"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<troy::ShaderInjectData>, gamma},
         {"Pharaoh", &shaders["g_pharaoh"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<pharaoh::ShaderInjectData>, gamma},
