@@ -12,7 +12,10 @@
 // (Extended) must be the game's grey. Rome Remastered's fit: a report.
 // At 4K (R-631): the chart tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles bit-equal to its first, the fits
 // and the bars on that first tile.
-// tests <build folder>
+// First Shogun 2's tone mapper by itself (TestShogun2Output): HDR (Extended)'s roll-off starts at Paper White whatever the
+// Peak, rises and stays within it; Gamut Compression 0.5 lies halfway between 0 and 1; SDR on an SDR display follows the
+// game's Brightness.
+// tests <build folder> [shoulder: that part alone] [an older 0xEF060C7C.cso: HDR (Extended)'s change from it, a report]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -233,14 +236,14 @@ static Injection Psycho35(float hdr, float hue_clip, float contrast, float roll_
 
 // Shogun 2's scene and constants, without the add-on's (b13): the game's constants (data.pack *.lighting TONE_MAPPING:
 // toe 0.5, black clip 0, white clip 0.04; `slope` and `shoulder` by map), Brightness 1 without auto exposure, Gamma 2.0
-// (g_inv_gamma_output 0.5), the grading neutral.
-static Bindings Shogun2Scene(float slope, float toe, float shoulder) {
+// (g_inv_gamma_output 0.5), the grading neutral; `brightness`: the menu's Brightness (g_brightness, 1 at 10).
+static Bindings Shogun2Scene(float slope, float toe, float shoulder, float brightness = 1.f) {
   std::array<float, 38 * 4> camera = {};
   camera[(37 * 4) + 0] = tw_test::SCREEN_WIDTH;
   camera[(37 * 4) + 1] = tw_test::SCREEN_HEIGHT;
   camera[(37 * 4) + 2] = 1.f / tw_test::SCREEN_WIDTH;
   camera[(37 * 4) + 3] = 1.f / tw_test::SCREEN_HEIGHT;
-  const std::array<float, 4> colorimetry = {0.f, 0.f, 0.5f, 0.f};
+  const std::array<float, 4> colorimetry = {brightness, 0.f, 0.5f, 0.f};
   std::array<float, 6 * 4> tone_mapping = {};
   tone_mapping[0] = tone_mapping[1] = 1.f;  // brightness, its fade
   tone_mapping[(4 * 4) + 1] = slope;
@@ -381,6 +384,113 @@ static void Report(const char* name, const std::vector<Float3>& sdr, const std::
               c.per_colour[0].low, c.per_colour[0].high, c.chroma[1], c.per_colour[1].low, c.per_colour[1].high);
 }
 
+static Float3 ToBt2020(const Float3& c) {
+  return {0.6274038959f * c[0] + 0.3292830384f * c[1] + 0.0433130657f * c[2], 0.0690972894f * c[0] + 0.9195403951f * c[1] + 0.0113623156f * c[2],
+          0.0163914389f * c[0] + 0.0880133079f * c[1] + 0.8955952532f * c[2]};
+}
+
+static float Highest(const Float3& c) { return std::max({c[0], c[1], c[2]}); }
+
+static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* older) {
+  using ShogunData = shogun2::ShaderInjectData;
+  const Bindings battle = Shogun2Scene(0.88f, 0.5f, 0.135f);
+  const auto extended = [](float peak) {
+    auto si = Psycho35<ShogunData>(1.f, 0.7f, 1.f, 1.f);
+    si.ext_exposure = si.ext_highlights = si.ext_shadows = si.ext_contrast = 1.f;
+    si.ext_saturation = si.ext_highlight_saturation = 1.f;
+    si.peak_white_nits = peak;
+    return si;
+  };
+  // Far from its Peak the roll-off is the curve itself: the reference below Paper White.
+  const auto open = RunShogun2(tonemap00, battle, extended(1e6f));
+  for (const float peak : {400.f, 1000.f, 2500.f}) {
+    const float limit = peak / NITS;
+    const auto ramp = RunShogun2(tonemap00, battle, extended(peak));
+    size_t below = 0, moved = 0, falls = 0, over = 0;
+    for (size_t i = 0; i < ramp.size(); ++i) {
+      over += (Highest(ramp[i]) > limit * 1.001f) ? 1 : 0;
+      if (i >= WIDTH) falls += (Luminance(ramp[i]) < Luminance(ramp[i - WIDTH]) * 0.9999f) ? 1 : 0;
+      // Grey: every channel below Paper White.
+      if (i % WIDTH != 0 || Highest(open[i]) >= 0.99f) continue;
+      ++below;
+      moved += (std::abs(Highest(ramp[i]) - Highest(open[i])) > 1e-3f * Highest(open[i]) + 1e-6f) ? 1 : 0;
+    }
+    CHECK(below > 40 && moved == 0, "HDR (Extended), Peak %.0f: %zu of %zu greys below Paper White moved by the Peak", peak, moved, below);
+    CHECK(falls == 0 && over == 0, "HDR (Extended), Peak %.0f: %zu fall with more light, %zu over the Peak", peak, falls, over);
+    const float top = Luminance(ramp[(HEIGHT - 1) * WIDTH]);
+    CHECK(top > 0.9f * limit, "HDR (Extended), Peak %.0f: the brightest grey only %.0f nits", peak, top * NITS);
+    std::printf("Shogun 2 HDR (Extended), Peak %.0f: %zu greys below Paper White the same at any Peak, the brightest %.0f nits\n", peak, below, top * NITS);
+    if (older == nullptr) continue;
+    const auto old_ramp = RunShogun2(older, battle, extended(peak));
+    std::array<Range, 3> change;  // the grey's, where the older one shows up to 0.5, 0.5 - 1 and over 1 x Paper White
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      const float old_y = Luminance(old_ramp[y * WIDTH]);
+      if (old_y * NITS < 0.05f) continue;
+      auto& band = change[(old_y <= 0.5f) ? 0 : ((old_y <= 1.f) ? 1 : 2)];
+      band.low = std::min(band.low, Luminance(ramp[y * WIDTH]) / old_y);
+      band.high = std::max(band.high, Luminance(ramp[y * WIDTH]) / old_y);
+    }
+    std::printf("   over the older shader: x%.3f..x%.3f up to half Paper White, x%.3f..x%.3f up to it, x%.3f..x%.3f over it\n", change[0].low,
+                change[0].high, change[1].low, change[1].high, change[2].low, change[2].high);
+  }
+  // Gamut Compression, PsychoV31's and V35's: 0.5 halfway between 0 and 1 where those differ, in BT.2020 (the output stops
+  // each channel at 0 there: such channels are left out).
+  for (const float mode : {2.f, 3.f}) {
+    const auto run = [&](float amount) {
+      auto si = Psycho35<ShogunData>(mode, 0.f, 1.f, 1.f);
+      si.exposure = si.highlights = si.shadows = si.contrast = 1.f;
+      si.saturation = 1.4f;
+      si.v35_saturation = 1.4f;
+      si.gamut_compression = si.v35_gamut_compression = amount;
+      si.peak_white_nits = 1e6f;
+      return RunShogun2(tonemap00, battle, si);
+    };
+    const auto none = run(0.f);
+    const auto half = run(0.5f);
+    const auto full = run(1.f);
+    size_t differ = 0, off = 0, near_full = 0;
+    for (size_t i = 0; i < none.size(); ++i) {
+      const Float3 from = ToBt2020(none[i]);
+      const Float3 middle = ToBt2020(half[i]);
+      const Float3 to = ToBt2020(full[i]);
+      for (size_t c = 0; c < 3; ++c) {
+        const float span = to[c] - from[c];
+        const float scale = std::max(Highest(to), 1e-4f);
+        if (!std::isfinite(span) || std::abs(span) < 0.02f * scale || from[c] < 1e-3f * scale) continue;
+        ++differ;
+        const float share = (middle[c] - from[c]) / span;
+        off += (std::abs(share - 0.5f) > 0.1f) ? 1 : 0;
+        near_full += (share > 0.9f) ? 1 : 0;
+      }
+    }
+    std::printf("Shogun 2 mode %.0f, Gamut Compression 0.5: %zu values between 0 and 1, %zu not halfway, %zu as 1\n", mode, differ, off, near_full);
+    CHECK(differ > 50 && off * 50 <= differ, "mode %.0f: Gamut Compression 0.5 is not halfway for %zu of %zu values", mode, off, differ);
+  }
+  // SDR on an SDR display (swap_chain_encoding 2): the menu's Brightness; on an HDR display it stays at 10's.
+  const Bindings dim = Shogun2Scene(0.88f, 0.5f, 0.135f, 0.5f);
+  const auto sdr = [&](const Bindings& scene, float encoding) {
+    auto si = Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f);
+    si.swap_chain_encoding = encoding;
+    return RunShogun2(tonemap00, scene, si);
+  };
+  const auto full_brightness = sdr(battle, 2.f);
+  const auto half_brightness = sdr(dim, 2.f);
+  const auto hdr_full = sdr(battle, 0.f);
+  const auto hdr_half = sdr(dim, 0.f);
+  size_t wrong = 0, hdr_moved = 0;
+  // Gamma 2.0 shown at 2.2: half the light is 0.5^1.1.
+  const float expected = std::pow(0.5f, 1.1f);
+  for (size_t i = 0; i < full_brightness.size(); ++i) {
+    for (size_t c = 0; c < 3; ++c) {
+      wrong += (std::abs(half_brightness[i][c] - (full_brightness[i][c] * expected)) > 1e-3f) ? 1 : 0;
+      hdr_moved += (hdr_half[i][c] != hdr_full[i][c]) ? 1 : 0;
+    }
+  }
+  CHECK(wrong == 0, "SDR display: Brightness 5 is not half of 10's for %zu values", wrong);
+  CHECK(hdr_moved == 0, "HDR display, mode SDR: the menu's Brightness moves %zu values", hdr_moved);
+  std::printf("Shogun 2 SDR: Brightness followed on an SDR display, not on an HDR one\n");
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("tests <build folder>\n");
@@ -392,6 +502,11 @@ int main(int argc, char** argv) {
   }
   const std::filesystem::path build = argv[1];
   const auto tonemap00 = LoadPixelShader(build / "twshogun2completeedition.include/embed/0xEF060C7C.cso");
+  TestShogun2Output(tonemap00.Get(), (argc > 3) ? LoadPixelShader(argv[3]).Get() : nullptr);
+  if (argc > 2) {
+    std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   const auto t00 = LoadPixelShader(build / "twromeremastered.include/embed/0xB72063D6.cso");
   using ShogunData = shogun2::ShaderInjectData;
   using RomeData = romer::ShaderInjectData;
