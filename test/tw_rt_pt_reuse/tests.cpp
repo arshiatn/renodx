@@ -284,8 +284,10 @@ class ReuseTest {
     Ended(ran, "edge: the plays");
   }
 
-  // The walking body: frames 24, 36 and 48 of 64 starts, each against its own truth.
-  void WalkPlays(const View& view, const std::vector<uint32_t>& judged = {24, 36, 48}, uint32_t starts = 64) {
+  // The walking body: frames 24, 36 and 48 of each start, against their own truths. 64 starts leave bar M's margin over 3 % in all
+  // but 9 to 12 tiles, 128 under it in 12 or more.
+  static constexpr uint32_t WALK_STARTS = 128;
+  void WalkPlays(const View& view, const std::vector<uint32_t>& judged = {24, 36, 48}, uint32_t starts = WALK_STARTS) {
     Plays plays(&crew_, view.name);
     for (const uint32_t frame : judged) {
       const std::string name = std::format("{}_{}", view.name, frame);
@@ -299,7 +301,7 @@ class ReuseTest {
       plays.Line(std::format("truth view={} file={}_truth.npy paths={},{}", name, name, TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
     }
     const bool ran = plays.Frames(view, NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true)
-                     && plays.Frames(view, NearForm(Setting::UNBIASED, 1), 1, StartsFrom(starts, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true)
+                     && plays.Frames(view, NearForm(Setting::UNBIASED, 1), 1, StartsFrom(starts, starts / 2), judged[0], 12, static_cast<uint32_t>(judged.size()), true)
                      && plays.Frames(view, Unshadowed(), 0, StartsFrom(0, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true);
     for (const uint32_t frame : judged) plays.Line(std::format("judge bar=M view={}_{} setting=u arm=unshadowed", view.name, frame));
     Ended(ran, view.name + ": the plays");
@@ -637,7 +639,7 @@ class ReuseTest {
     forms.push_back(Named(Pair(1), "pair1_untested"));
     forms.back().temporal_shadow_test = false;
     for (const Form& form : forms) {
-      ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 64), 24, 12, 3, true);
+      ran = ran && plays.Frames(view, form, 0, StartsFrom(0, WALK_STARTS), 24, 12, 3, true);
       for (const uint32_t frame : {24u, 36u, 48u}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, form.name));
     }
     Ended(ran, "P-10: the plays");
