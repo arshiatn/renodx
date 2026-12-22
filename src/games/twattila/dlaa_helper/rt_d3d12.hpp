@@ -3442,7 +3442,16 @@ class RtScene12 {
       batch_bytes = 0;
       list = (done && more) ? RecorderList() : nullptr;
       if (list != nullptr) {
-        ReuseLoadRooms(list);
+        // The LOAD_LIST buffers' memory free again (their list done, the buffers let go) for the new list's, which activates it.
+        const std::unique_lock lock(load_rooms_mutex_);
+        for (LoadRoom& room : load_rooms_[LOAD_LIST]) {
+          // A large buffer's own heap goes, as it did: kept, they held 1.1 GB of video memory more at the load's peak.
+          std::erase_if(room.heaps, [](const ComPtr<ID3D12Heap>& heap) { return heap->GetDesc().SizeInBytes > LOAD_HEAP_BYTES; });
+          room.heap = 0;
+          room.used = 0;
+        }
+        const D3D12_RESOURCE_BARRIER aliasing = {.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING};
+        list->ResourceBarrier(1, &aliasing);
       }
       return done && (!more || list != nullptr);
     };
@@ -3783,7 +3792,11 @@ class RtScene12 {
         std::memcpy(&slice_flags, entry + 8, sizeof(slice_flags));
         sheets_met_ = sheets_met_ || ((slice_flags >> 16) & RECORD_THIN) != 0;
       }
-      ComPtr<ID3D12Resource> vertices = LoadBuffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST);
+      // A mesh that may wait for its bake (below) keeps its vertices past this list: a buffer of its own.
+      ComPtr<ID3D12Resource> vertices =
+          ((bake_unbaked && mesh.foliage)
+               ? Buffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ)
+               : LoadBuffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST));
       uint8_t* mapped = nullptr;
       if (!vertices || FAILED(vertices->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
         *why = "no memory for a mesh's vertices";
@@ -17322,7 +17335,8 @@ class RtScene12 {
     return joined;
   }
 
-  // How long a LoadBuffer's memory is its own: until its list is done (ReuseLoadRooms), or as long as the scene.
+  // How long a LoadBuffer's memory is its own: until its list is done (LoadRecordingState's flush, a request's
+  // copy in LoadPlayback), or as long as the scene.
   enum LoadLifetime : uint32_t { LOAD_LIST = 0, LOAD_KEPT = 1 };
 
   // A bake's micromaps built again on `list` (LoadRecordingState): its inputs uploaded as Record uploads a CPU bake's (the
@@ -17380,10 +17394,11 @@ class RtScene12 {
 
   // Buffer for the player's load, placed in a heap it shares (a load makes ~7000 buffers; a committed one waits ~1.3 ms for
   // its memory). Its memory is not zeroed and may hold an earlier list's bytes: the load writes what the GPU reads.
-  ComPtr<ID3D12Resource> LoadBuffer(uint64_t bytes, D3D12_HEAP_TYPE heap_type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, LoadLifetime lifetime) {
+  ComPtr<ID3D12Resource> LoadBuffer(uint64_t bytes, D3D12_HEAP_TYPE heap_type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, LoadLifetime lifetime,
+                                    std::source_location where = std::source_location::current()) {
     const uint64_t taken = Align(bytes, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
     // A large kept one alone: in a shared heap it would leave the rest of the one before unused for good.
-    if (!load_rooms_on_ || (lifetime == LOAD_KEPT && taken > LOAD_HEAP_BYTES / 4)) return Buffer(bytes, heap_type, flags, state);
+    if (!load_rooms_on_ || (lifetime == LOAD_KEPT && taken > LOAD_HEAP_BYTES / 4)) return Buffer(bytes, heap_type, flags, state, where);
     const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     const std::unique_lock lock(load_rooms_mutex_);
     LoadRoom& room = load_rooms_[lifetime][(heap_type == D3D12_HEAP_TYPE_DEFAULT) ? 1 : 0];
@@ -17400,22 +17415,10 @@ class RtScene12 {
     }
     ComPtr<ID3D12Resource> buffer;
     if (SUCCEEDED(device_->CreatePlacedResource(room.heaps[room.heap].Get(), room.used, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
+      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
       room.used += taken;
     }
     return buffer;
-  }
-
-  // The LOAD_LIST buffers' memory free again (their list done, the buffers let go) for `list`'s, which activates it.
-  void ReuseLoadRooms(ID3D12GraphicsCommandList* list) {
-    const std::unique_lock lock(load_rooms_mutex_);
-    for (LoadRoom& room : load_rooms_[LOAD_LIST]) {
-      // A large buffer's own heap goes, as it did: kept, they held 1.1 GB of video memory more at the load's peak.
-      std::erase_if(room.heaps, [](const ComPtr<ID3D12Heap>& heap) { return heap->GetDesc().SizeInBytes > LOAD_HEAP_BYTES; });
-      room.heap = 0;
-      room.used = 0;
-    }
-    const D3D12_RESOURCE_BARRIER aliasing = {.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING};
-    list->ResourceBarrier(1, &aliasing);
   }
 
   // A recorded resource's bytes as StageRecorded laid them out for their target: an upload buffer (the player's: a copy of
@@ -18060,8 +18063,8 @@ class RtScene12 {
     return true;
   }
 
-  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it touches no shared state; the same bytes in the
-  // same uploads). False: `why` says the first that did not fit.
+  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it shares LoadBuffer's rooms alone, under their
+  // lock; the same bytes in the uploads). False: `why` says the first that did not fit.
   bool StageAll(std::span<StageJob> jobs, std::string* why) {
     std::vector<std::string> reasons(jobs.size());
     std::vector<std::future<bool>> staging;
