@@ -20,16 +20,18 @@ float3 SunLightPoint(float2 uv) {
   return (sun_cone > 0.f) ? normalize(centre + DiskPoint(centre, sun_cone, uv)) : centre;
 }
 
-// What a pixel's sun rays take (their start: rt_camera.hlsli PixelRayStart).
+// What a pixel's sun rays take (their start: rt_camera.hlsli PixelSunStart).
 struct SunPixel {
   float4 position;
+  float3 normal;  // the depth's
   uint sheet;  // the cloth or sail it shows, with Banners Without Self-Shadows (NO_SHEET)
   bool near_grass;
 };
 
-SunPixel SunPixelAt(float4 position, bool near_grass) {
+SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   SunPixel result;
   result.position = position;
+  result.normal = SurfaceNormal(pixel, position);
   result.sheet = NO_SHEET;
   result.near_grass = near_grass;
   if ((flags & SHEETS_UNSELFED) != 0u) {
@@ -57,7 +59,7 @@ bool SunBlocks(uint record_flags, float met) {
   return (flags & SHEETS_UNSELFED) == 0u || met >= SHEET_SELF_REACH || (record_flags & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) != RECORD_THIN;
 }
 
-// The solid ray: no only where the exact ray from the same start (PixelRayStart) would be blocked wholly. One gap, the exact
+// The solid ray: no only where the exact ray from the same start (PixelSunStart) would be blocked wholly. One gap, the exact
 // ray's: SunRay goes on 1 cm past each cloth or swaying leaf, so it can pass a solid plate right behind one; this ray is
 // blocked there, as the sun is (sun_seen_cs.hlsl counts those pixels apart).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli, over
@@ -108,7 +110,7 @@ bool SunSeenConservative(float3 origin, float3 direction) {
 float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smoke) {
   colour = 1.f;
   smoke = 1.f;
-  const float3 start = PixelRayStart(pixel.position, direction);
+  const float3 start = PixelSunStart(pixel.position, pixel.normal, direction);
   sun_tint = 1.f;
   float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET).x;
   colour = sun_tint;

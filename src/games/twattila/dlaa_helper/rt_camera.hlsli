@@ -179,21 +179,66 @@ float DepthPlaceError(float distance_to_camera) {
          + (length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
 }
 
+// A quarter of a pixel at `position` (metres): NRD-Sample's PT_SHADOW_RAY_OFFSET and PT_BOUNCE_RAY_OFFSET (Shared.hlsli:117-118).
+float QuarterPixel(float3 position) {
+  return 0.25f * abs(dot(float4(position, 1.f), view_projection[3])) * 2.f / (float(height) * length(view_projection[1].xyz));
+}
+
 // Where a ray leaves the surface a pixel shows: from the pixel's own place along `offset_direction` (the sun's direction for the
 // sun's ray) [NV: NRD-Sample GetXoffset, RaytracingShared.hlsli:126-132; TraceOpaque.cs.hlsl:665-666], by
-// - a quarter of a pixel at its depth (NRD-Sample's PT_SHADOW_RAY_OFFSET, Shared.hlsli:117);
+// - a quarter of a pixel at its depth;
 // - and the depth's own error: NRD-Sample traces its first hit and has none. An amount that grows with the distance and its
 //   square is NVIDIA's for places from a rasterised G-buffer [NV: KickstartRT offset_ray, Reflection_Bindings.hlsli:180-189;
 //   Shadows_rt.hlsli:315]. [OURS: its numbers, which NVIDIA's guide has each game try (SDK_Integration_Guide.md:760-764; the
 //   defaults are 4 m at 200 m): DepthPlaceError lies along the camera's way, twice of it clears a surface up to twice as
 //   edge-on to the ray as to the camera.]
-// Measured on lit planar solid pixels (R-2609; Attila day1, night1, stress_1220): the ray meets something within 1 m though the
-// ray from the traced surface is free: two steps of SurfaceOffset 0.278 / 0.152 / 0.057 %, NRD-Sample's quarter pixel alone
-// 0.177 / 0.537 / 0.038 %, this 0.146 / 0.087 / 0.038 %. KickstartRT's direction (the normal plus the way to the camera) has
-// 0.165 / 0.092 / 0.034 % and passes 9 to 14 % more of what blocks that ray.
+// A hidden shape around the place (Rays Start Past Hidden Shapes) is looked for from the camera's side of the surface: from a
+// start on its far side the way to the camera meets the surface itself, and a sail lit from behind went dark (38 % of sea1's).
 float3 PixelRayStart(float4 position, float3 offset_direction) {
-  const float quarter_pixel = 0.25f * abs(ClipOf(position.xyz, view_projection).w) * 2.f / (float(height) * length(view_projection[1].xyz));
-  return StartPast(position.xyz + offset_direction * (quarter_pixel + 2.f * DepthPlaceError(position.w)), position);
+  float3 place = position.xyz;
+  if ((path_flags & PATH_START_PAST) != 0u) {
+    const float3 before = place + normalize(sun[uint2(1, 0)].xyz - place) * (2.f * SurfaceOffset(position.w));
+    const float3 past = StartPast(before, position);
+    if (any(past != before)) place = past;
+  }
+  return place + offset_direction * (QuarterPixel(position.xyz) + 2.f * DepthPlaceError(position.w));
+}
+
+// Nearer than this (metres) the sun's ray also leaves its surface along the normal: PixelSunStart.
+static const float SUN_START_NORMAL_REACH = 60.f;
+
+// Where a pixel's sun ray starts: PixelRayStart along `toward`, nearer than SUN_START_NORMAL_REACH a quarter of a pixel along the
+// depth's `normal` too, on the sun's side (a surface turned away leaves on its far side [NV: Falcor MinimalPathTracer.rt.slang:277
+// flips the normal so]) [NV: NRD-Sample's other offset: its bounce rays, TraceOpaque.cs.hlsl:522, and its light through
+// surfaces, RaytracingShared.hlsli:706].
+// Exactly NVIDIA's start for a rasterised depth can not be used here: both published ones fail (R-2609: eight 4K views of day1,
+// night1, stress_1220, sea1 and the low cameras; mean distance of the sun's visibility from the traced surface's own ray:
+// today's start 0.106, RTXDI's 0.097, KickstartRT's 0.169, this 0.068).
+// - RTXDI's, the place itself with TMin 1 mm (FullSample RAB_VisibilityTest.hlsli:19-29, RAB_Surface.hlsli:132): the picture's
+//   jitter and the 24-bit depth put the drawn place 0.1 to 0.2 pixel under the traced triangle, so surfaces shade themselves:
+//   73 % of day1_low's lit solids at 20 to 60 m; worse than today's start in four views.
+// - KickstartRT's, (normal - view) x (c + l d + q d^2) (KickstartRT_inl.h:283-285): its step toward the camera leaves blades and
+//   leaves behind it and the sun comes through them: worse than today's start in seven views, with each of four sets of own
+//   numbers still in the two views near grass.
+// [OURS: both of NRD-Sample's quarters at once, and the 60 m: farther away the depth's error covers the gap, and the normal's
+// step passed grass again: stress_1220 0.207, without it 0.141, today 0.229.] Without the normal's step 11 % of day1_low's solids
+// at 20 to 60 m shaded themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the mean visibility moves by at most
+// 0.002 there.
+// Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXDI, TEST_SUN_START_KICKSTART.
+float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
+  const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
+#if defined(TEST_SUN_START_RTXDI)
+  return position.xyz + toward * 0.001f;
+#elif defined(TEST_SUN_START_KICKSTART)
+  const float3 view = normalize(position.xyz - sun[uint2(1, 0)].xyz);
+  return position.xyz + ((dot(normal, toward) >= 0.f) ? (normal - view) : (view - normal))
+                            * (0.00174f - 0.0001547f * position.w + 0.0000996f * position.w * position.w);
+#elif defined(TEST_SUN_START_NORMAL_FAR)
+  return PixelRayStart(position, toward) + side * QuarterPixel(position.xyz);
+#else
+  const float3 start = PixelRayStart(position, toward);
+  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
+#endif
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_

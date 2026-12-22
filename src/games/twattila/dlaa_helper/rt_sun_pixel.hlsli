@@ -10,9 +10,9 @@
 //           `on_disk` (bool), rt_sun.hlsli's declarations;
 //   writes  tint, and visibility or sun_rays, at id.xy; sun_tint;
 //   declares in the includer's scope `normal` (float3: the depth's, or the triangle's where edge-on) and `origin`
-//           (float3: the rays' start past the surface), which rt_trace's ambient rays take; and its own locals
-//           (toward_sun, offset, edge_on, sheets, exact, sheet, planar, turned_to_sun, blade, facing, sun_visibility,
-//           blocker_distance, tint_out): a second body in the same scope needs braces around one of them.
+//           (float3: the start of rt_trace's ambient rays past the surface; the sun's is PixelSunStart); and its own locals
+//           (toward_sun, depth_normal, offset, sun_part, edge_on, unselfed, sheets, exact, sheet, planar, sun_unlit,
+//           sun_visibility, blocker_distance, tint_out): a second body in the same scope needs braces around one of them.
 // Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
 // Deviation (U2, ours + why): text, not the design's function with two callers: DXC 1.9.2609 optimises a function
 // before inlining it and reorders blocks and dx.op declarations, so every function form changed rt_trace.h (W0); the
@@ -33,7 +33,7 @@
   // round towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is
   // noise: every frame's jitter and the depth's steps turn that by a degree or more. The sun's part only (the AO pass,
   // PART_AMBIENT, traces no shown ray).
-  // R-2609: the ray's start asks no side any more (PixelRayStart), so the control alone.
+  // R-2609: every surface asks the same things (PixelSunStart), so the control alone.
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool edge_on = sun_part && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
 #else
@@ -117,7 +117,7 @@
 #define SUN_TRACED sun_part
 #endif
   float3 tint_out = 0.f;  // Coloured Shadows: 1 - the colour of the light that came through (0: none)
-  // R-2609: every surface with the sun's rays from its own place (PixelRayStart), whichever way it is turned: thin leaves by
+  // R-2609: every surface with the sun's rays from its own place (PixelSunStart), whichever way it is turned: thin leaves by
   // their own alpha test and those beside them, a thick thing turned away by its own far side. Before
   // (CONTROL_SUN_START_TWO_STEPS), two steps of SurfaceOffset (0.44 m at 210 m) jumped over the nearest leaves, and:
   // Every surface: facing the sun (by the depth's normal) with the sun's rays; facing away against solid surfaces only,
@@ -212,7 +212,7 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-      const float3 start = PixelRayStart(position, toward) + spot;
+      const float3 start = PixelSunStart(position, depth_normal, toward) + spot;
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
 #endif
       if (asks && near_grass && result.x > 0.f) {

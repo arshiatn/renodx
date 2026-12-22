@@ -66,7 +66,7 @@ float3 ThinColour(float3 world) {
 
 static const uint PART_AMBIENT = 1u << 31;
 // The helper: a thin sheet (cloth or a sail, RECORD_THIN) is in the scene (rt_d3d12.hpp TRACE_SHEETS; the bit of
-// RT_START_PAST, which the trace's flags never carry). Without it no pixel asks for its sheet with the row off.
+// RT_START_PAST, which the trace's flags never carry). Read by CONTROL_SUN_START_TWO_STEPS alone (R-2609).
 static const uint SHEETS_MET = 1u << 25;
 // The sun's rays meet grass only while they are within GRASS_SHADOW_HEIGHT of their start's height (no blade is taller:
 // nothing past that can shade the start), at most GRASS_SHADOW_REACH along them (a sun near the horizon), and only past
@@ -81,8 +81,8 @@ static const float GRASS_SELF_REACH = 0.25f;    // metres
 // commits and shortens the ray, so the first few candidates already hold the near ones; 8, not 16, because R-876 needs
 // ~3.6 ms off the grass arm and nrdd_1209's estimate is -3.4 ms at 8, -2.5 ms at 16 [OURS].
 static const uint GRASS_BLOCKER_CANDIDATES = 8u;
-// A surface this edge-on to the sun (the cosine; more with distance: the depth's normal gets worse) asks its triangle
-// which way it faces (the shown surface's ray in main).
+// CONTROL_SUN_START_TWO_STEPS alone: a surface this edge-on to the sun (the cosine; more with distance: the depth's normal
+// gets worse) asks its triangle which way it faces (the shown surface's ray in main).
 static const float EDGE_ON = 0.1f;
 static const float EDGE_ON_PER_METRE = 0.002000572f;
 
@@ -229,10 +229,10 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
 }
 
 // Whether a pixel shows grass: one of its cards (shown, swaying, or the still copy of a swaying one) crosses the
-// camera's way within the surface's offsets of the pixel's place. By the depth's normal a blade's card is turned to the
-// sun or away as the camera and the sun stand, and the pixels turned away took OccludedSolid's answer: no shadow from
-// grass, leaves or smoke. Seen against the sun a whole field lost those shadows, seen with it it had them all (ATN's
-// debug41: shadows darker or lighter by the sun and the camera's angle, smoke's shadows missing on grass).
+// camera's way within the surface's offsets of the pixel's place. By its normal a blade's card is turned to the sun or away as
+// the camera and the sun stand, and the game lights it from either side: under NRD's sun denoiser its pixels keep their sun
+// ray where a solid's turned away have none (rt_sun_pixel.hlsli). [Until R-2609 pixels turned away asked solid things alone:
+// seen against the sun a whole field lost the shadows of grass, leaves and smoke, ATN's debug41.]
 bool ShowsGrass(float4 position) {
   const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
   const float reach = 2.f * SurfaceOffset(position.w);

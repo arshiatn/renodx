@@ -92,7 +92,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #include "../../src/games/twattila/dlaa_helper/rt_sun_pixel.hlsli"
 #undef RT_SUN_PIXEL_BODY
 
-  const SunPixel pixel = SunPixelAt(position, near_grass);
+  const SunPixel pixel = SunPixelAt(int2(id.xy), position, near_grass);
   float3 colour;
   float smoke;
   const float seen = SunSeen(pixel, SunLightPoint(float2(Random(uint4(id.xy, frame, DIM_SUN_DISK)), Random(uint4(id.xy, frame, DIM_SUN_DISK + 1u)))), colour, smoke);
@@ -102,13 +102,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (seen > 0.f && any(abs((1.f - colour) - tint_out) > 2.4e-7f)) InterlockedAdd(probe[DIFFERENT_COLOUR], 1u);
 
   // As the memory keeps it (R16G16B16A16_FLOAT, from the pixel's position).
-  const float3 kept_start = position.xyz + f16tof32(f32tof16(PixelRayStart(position, sun[uint2(0, 0)].xyz) - position.xyz));
+  const float3 kept_start = position.xyz + f16tof32(f32tof16(PixelSunStart(position, pixel.normal, sun[uint2(0, 0)].xyz) - position.xyz));
   uint found[4] = {0u, 0u, 0u, 0u};  // a bit for each count
   [loop]
   for (uint point_index = 0u; point_index < POINTS; ++point_index) {
     const float2 uv = float2((point_index + 0.5f) / POINTS, frac(point_index * 0.61803399f + Random(uint4(id.xy, frame, DIM_SUN_DISK + 2u))));
     const float3 direction = SunLightPoint(uv);
-    const float3 start = PixelRayStart(position, direction);
+    const float3 start = PixelSunStart(position, pixel.normal, direction);
     const uint kind = (dot(depth_normal, direction) < 0.f) ? FROM_BEHIND : KindMet(start, direction);
     if (kind == 4u) continue;
     found[kind] |= 1u;
