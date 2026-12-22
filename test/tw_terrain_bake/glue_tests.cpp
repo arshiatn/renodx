@@ -712,6 +712,8 @@ int main(int count, char** arguments) {
       return IsBaked(output) && output->send_sums;
     };
     const bool first = baked_again() && output->send_sums;
+    // The first frames have room for every level: the map read back, the textures are made anew once more (a generation of their own).
+    for (int index = 0; index < 8; ++index) hand_over(true, true);
     const uint32_t first_generation = output->generation;
     const bool second = hand_over(true, true);
     const bool without_join = hand_over(false, true) || output.has_value();
