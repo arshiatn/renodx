@@ -36,18 +36,23 @@
 // B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
 //    whose nearest texel is the rays' loses their distance. B14 the game's compute stage is put back.
 // B15 the write into the shared target waits for the helper's reads, and only a pass that marched does.
-// B16 the bed's guides are those of the place the picture shows it at: rivers and planes, the game's own shaders with waves
+// B16 the bed's guides are those of the place the picture shows it at: rivers, planes and seas, the game's own shaders with waves
 //    as strong as a recorded river's over a bed with detail, the refraction's alpha 0, 0.5 and 1. Truth: the place, drawn by
-//    the shader itself over a picture that holds its own coordinates. B9's bar where the mirrored ray leaves the water; where
-//    it would go down into it the shader folds it up, and the G-buffer's normal is not the wave's (printed as OPEN, the
-//    seas too: their guides still take the pixel itself). B17 the views of the game kept for a frame go with its device.
+//    the shader itself over a picture that holds its own coordinates, in clear water. (12-22, step B: the shaders write their
+//    wave's normal, PatchWaveNormal.) B9's bar over ALL the water but 16 pixels at the view's border, folded rays too; the river
+//    and the sea at DLSS 50 % as well, with view_share's patch and the refraction drawn whole. A bend of >= 2 pixels (rivers
+//    where alpha is 1; median; 1 at DLSS 50 %), else VOID. B17 the views of the game kept for a frame go with its device.
+// B19 (12-22) PatchWaveNormal on all 15 water shaders, with and without the caustics' patch: made by the device; the lines
+//    added before the bend, the temps and o1's last write apart, the disassembly is the game's line for line; the four that
+//    bend nothing are refused.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
 // Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13), M13 a texel's
 // depth of pixel 2t + 1 (B13), M14 the bed at the pixel itself, M15 without the alpha (B16),
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
-// rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18).
+// rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
+// wave's normal not read, M20 the folded ray's Fresnel whole (B16).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -75,6 +80,7 @@
 #include <optional>
 #include <regex>
 #include <span>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -1135,23 +1141,29 @@ double FormShare(double reflectance, const Vec& ray, double water_z, double bed_
   return share;
 }
 
+// The game's own bytes of one of its shaders, whatever its shader model.
+std::vector<uint8_t> GameCode(const std::filesystem::path& game_shaders, uint32_t hash) {
+  for (const auto& file : std::filesystem::directory_iterator(game_shaders)) {
+    if (file.path().extension() == ".cso" && file.path().filename().string().starts_with(std::format("0x{:08X}.", hash))) return ReadFile(file.path());
+  }
+  return {};
+}
+
 // The add-on's own table of the game's water draws (addon.cpp WATER_SHADERS), against the bindings the shaders themselves
 // name (their reflection data): `game_shaders`, the pack's .cso folder.
 std::vector<water::WaterShader> WaterTable(const std::filesystem::path& game_shaders) {
   const std::vector<uint8_t> bytes = ReadFile(std::filesystem::path(repo_root) / "src/games/twattila/addon.cpp");
   const std::string text(bytes.begin(), bytes.end());
-  const std::regex row(R"(\{\.hash = 0x([0-9A-F]{8}), \.lighting_slot = (\d+), \.world_input = \d+, \.refraction_slot = (\d+)(?:, \.caustics = false)?, \.bed_depth_slot = (\d+)(?:, \.sea_slot = (\d+))?\})");
+  const std::regex row(R"(\{\.hash = 0x([0-9A-F]{8}), \.lighting_slot = (\d+), \.world_input = \d+, \.refraction_slot = (\d+)(?:, \.caustics = false)?, \.bed_depth_slot = (\d+)(?:, \.sea_slot = (\d+))?(?:, \.bend = (RIVER|SEA)_BEND)?\})");
   std::vector<water::WaterShader> table;
   size_t wrong = 0;
   for (std::sregex_iterator found(text.begin(), text.end(), row), end; found != end; ++found) {
     const auto number = [&](int group) { return (*found)[group].matched ? static_cast<UINT>(std::stoul((*found)[group].str())) : 0u; };
     const water::WaterShader shader = {.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .lighting_slot = number(2),
-                                       .refraction_slot = number(3), .bed_depth_slot = number(4), .sea_slot = number(5)};
+                                       .refraction_slot = number(3), .bed_depth_slot = number(4), .sea_slot = number(5),
+                                       .bend = (!(*found)[6].matched ? water::Bend::NONE : ((*found)[6].str() == "SEA" ? water::Bend::SEA : water::Bend::RIVER))};
     table.push_back(shader);
-    std::vector<uint8_t> code;
-    for (const auto& file : std::filesystem::directory_iterator(game_shaders)) {
-      if (file.path().extension() == ".cso" && file.path().filename().string().starts_with(std::format("0x{:08X}.", shader.hash))) code = ReadFile(file.path());
-    }
+    const std::vector<uint8_t> code = GameCode(game_shaders, shader.hash);
     ComPtr<ID3D11ShaderReflection> reflection;
     if (code.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
       ++wrong;
@@ -1185,9 +1197,21 @@ struct GameWater {
   ComPtr<ID3D11VertexShader> vertex;
 };
 
-GameWater LoadWater(const std::filesystem::path& game_shaders, uint32_t hash) {
+// `with_normal`: as the add-on has it write its wave's normal; `scaled`: with its patch for a render size below 100 % first.
+GameWater LoadWater(const std::filesystem::path& game_shaders, uint32_t hash, bool with_normal = false, bool scaled = false) {
   GameWater loaded = {.hash = hash};
-  const std::vector<uint8_t> code = ReadFile(game_shaders / std::format("0x{:08X}.ps_5_0.cso", hash));
+  std::vector<uint8_t> code = GameCode(game_shaders, hash);
+  if (scaled) {
+    namespace share = twattila::view_share;
+    const std::vector<std::string> whole(share::WHOLE_TEXTURES.begin(), share::WHOLE_TEXTURES.end());
+    const auto program = twattila::dxbc::Read(code);
+    code = share::internal::Patch(code, share::internal::Reflect(code, program, whole, {}), 0, false).code;
+  }
+  if (with_normal) code = water::PatchWaveNormal(code, std::ranges::find(water::water_shaders, hash, &water::WaterShader::hash)->bend);
+  if (code.empty()) {
+    std::printf("FAIL setup: the water shader %08X was not patched\n", hash);
+    std::exit(1);
+  }
   loaded.pixel = PixelShader(code.data(), code.size());
   // Each shader's input signature, in its order: the registers must match.
   const char* outputs = nullptr;
@@ -1389,42 +1413,58 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
                                         .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> wrap;
   Must(device->CreateSamplerState(&wrap_desc, wrap.GetAddressOf()), "a sampler");
+  auto clamp_desc = wrap_desc;
+  clamp_desc.AddressU = clamp_desc.AddressV = clamp_desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  ComPtr<ID3D11SamplerState> clamp;
+  Must(device->CreateSamplerState(&clamp_desc, clamp.GetAddressOf()), "a sampler");
   const auto light = Texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, COLOUR);
   std::array<ComPtr<ID3D11RenderTargetView>, 4> water_targets;
   for (size_t index = 0; index < 4; ++index) {
     Must(device->CreateRenderTargetView((index < 3 ? gbuffer[index] : light).Get(), nullptr, water_targets[index].GetAddressOf()), "a target");
   }
   // Binds one of the game's water draws over a bed of one colour (the refraction's texture), then `draw`s.
-  const auto draw_water = [&](const GameWater& shader, ID3D11ShaderResourceView* bed_colour, const std::function<void()>& before) {
+  const std::array<float, 4> half_share = {0.5f, 0.5f, 0.5f, 0.5f};
+  const auto share_constants = Constants(half_share.data(), sizeof(half_share));  // view_share's b12 at DLSS 50 %
+  const auto draw_water = [&](const GameWater& shader, ID3D11ShaderResourceView* bed_colour, const std::function<void()>& before, bool scaled = false,
+                              ID3D11Buffer* water_lighting = nullptr) {
+    const Pass& view = (scaled ? half : full).pass;
+    const UINT share = scaled ? 2 : 1;
     std::array<ID3D11RenderTargetView*, 4> targets = {};
     for (size_t index = 0; index < 4; ++index) targets[index] = water_targets[index].Get();
     context->OMSetRenderTargets(4, targets.data(), dsv.Get());
     context->OMSetDepthStencilState(depth_state.Get(), 0);
     context->RSSetState(raster_state.Get());
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W / share), .Height = static_cast<float>(H / share), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->IASetInputLayout(nullptr);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(shader.vertex.Get(), nullptr, 0);
-    context->VSSetConstantBuffers(0, 1, full.pass.camera.GetAddressOf());
+    context->VSSetConstantBuffers(0, 1, view.camera.GetAddressOf());
+    if (scaled) context->PSSetConstantBuffers(12, 1, share_constants.GetAddressOf());
     context->PSSetShader(shader.pixel.Get(), nullptr, 0);
     std::array<ID3D11SamplerState*, 11> states = {};
     states.fill(wrap.Get());
     std::array<ID3D11ShaderResourceView*, 11> views = {};
-    std::array<ID3D11Buffer*, 7> buffers = {full.pass.camera.Get(), zeros.Get(), lighting.Get()};
+    std::array<ID3D11Buffer*, 7> buffers = {view.camera.Get(), zeros.Get(), (water_lighting != nullptr ? water_lighting : lighting.Get())};
     views[0] = wave_view.Get();
     size_t depth_sampler = 2;
+    size_t bed_sampler = 5;  // the refraction's
     if (shader.hash == RIVER || shader.hash == PLANE) {
       views[2] = bed_colour;
       views[3] = depth_copy_view.Get();
       buffers[3] = fog.Get();
       buffers[4] = zeros.Get();
-      if (shader.hash == RIVER) depth_sampler = 3;
+      if (shader.hash == RIVER) {
+        depth_sampler = 3;
+      } else {
+        bed_sampler = 4;
+      }
     } else if (shader.hash == SEA) {
       views[1] = wave_view.Get();
       views[2] = wave_view.Get();
       views[3] = depth_copy_view.Get();
       views[5] = bed_colour;
+      bed_sampler = 7;
       buffers[3] = sea_constants.Get();
     } else {
       views[1] = wave_view.Get();
@@ -1432,6 +1472,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       views[3] = wave_view.Get();
       views[4] = depth_copy_view.Get();
       views[6] = bed_colour;
+      bed_sampler = 6;
       views[8] = black_view.Get();
       buffers[3] = zeros.Get();
       buffers[4] = sea_constants.Get();
@@ -1439,6 +1480,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       buffers[6] = world_constants.Get();
     }
     states[depth_sampler] = samplers[2].Get();
+    states[bed_sampler] = clamp.Get();
     context->PSSetSamplers(0, 11, states.data());
     context->PSSetShaderResources(0, 11, views.data());
     context->PSSetConstantBuffers(0, 7, buffers.data());
@@ -1858,7 +1900,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       late_mutant("RrSpecularAlbedo(colour.a * material.rgb, water_roughness, n_dot_v)", "RrSpecularAlbedo((float3)WATER_F0, water_roughness, n_dot_v)");
       frame(drawn);
       report("M8 a reflection strength of 0.02 at the river (B9)", judge(read_guides(), by_game), true, "", true);
-      late_mutant("(1.f - fresnel * shore)", "1.f");
+      late_mutant("(1.f - fresnel * fold * shore)", "1.f");
       frame(drawn);
       report("M10 no Fresnel in the bed's share (B9)", judge(read_guides(), by_game), true, "", true);
       runtime.objects.rr_late_guides = late_shader;
@@ -1871,115 +1913,146 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     }
   }
 
-  // B16: the place of the bed.
+  // B16: the place of the bed, under the game's shaders as the add-on has them write their wave's normal.
   {
-    // A picture of the bed at the refraction's half size that holds its own pixel's coordinates; alpha 0, 0.5, 1 from left to right.
-    const auto alpha_of = [](double x) { return std::floor(x * 3. / W) * 0.5; };
-    std::vector<std::array<float, 4>> texels(size_t{W / 2} * (H / 2));
-    for (UINT y = 0; y < H / 2; ++y) {
-      for (UINT x = 0; x < W / 2; ++x) {
-        texels[size_t{y} * (W / 2) + x] = {x * 2.f + 0.5f, y * 2.f + 0.5f, 0.f, static_cast<float>(alpha_of(x * 2. + 0.5))};
+    // Clear water: the place shows at every depth.
+    auto clear_values = lighting_values;
+    for (int k = 0; k < 4; ++k) clear_values[40 + k] = 1.f;
+    const auto clear_lighting = Constants(clear_values.data(), sizeof(clear_values));
+    struct Row {
+      uint32_t hash;
+      const char* name;
+      bool scaled;  // DLSS 50 %: the add-on's render-scale patch, the refraction's picture drawn whole
+    };
+    for (const Row& row : {Row{RIVER, "the river's", false}, Row{PLANE, "the battle plane's", false}, Row{SEA, "the battle sea's", false},
+                           Row{CAMPAIGN_SEA, "the campaign sea's", false}, Row{RIVER, "the river's, DLSS 50 %,", true}, Row{SEA, "the battle sea's, DLSS 50 %,", true}}) {
+      const bool river = row.hash == RIVER || row.hash == PLANE;
+      const Scene& seen = row.scaled ? half_scene : scene;
+      // A picture of the bed at the refraction's half size that holds the view's own pixel coordinates; alpha 0, 0.5, 1 from left to right.
+      std::vector<std::array<float, 4>> texels(size_t{W / 2} * (H / 2));
+      for (UINT y = 0; y < H / 2; ++y) {
+        for (UINT x = 0; x < W / 2; ++x) {
+          const float at_x = (x + 0.5f) * 2.f * seen.width / W - 0.5f;
+          const float at_y = (y + 0.5f) * 2.f * seen.height / H - 0.5f;
+          texels[size_t{y} * (W / 2) + x] = {at_x, at_y, 0.f, static_cast<float>(std::floor(x * 3. / (W / 2.)) * 0.5)};
+        }
       }
-    }
-    const auto place_view = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, texels.data(), 16).Get());
-    // The same with alpha 1: every wave's normal shows, for the folded rays.
-    for (auto& texel : texels) texel[3] = 1.f;
-    const auto wave_place_view = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, texels.data(), 16).Get());
-    for (const auto& [hash, name] : std::array<std::pair<uint32_t, const char*>, 4>{
-             {{RIVER, "the river's"}, {PLANE, "the battle plane's"}, {SEA, "the battle sea's"}, {CAMPAIGN_SEA, "the campaign sea's"}}}) {
-      const bool river = hash == RIVER || hash == PLANE;
+      const auto place_view = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, texels.data(), 16).Get());
       wave_view = river ? river_waves : weak_waves;
-      const GameWater shader = LoadWater(game_shaders, hash);
-      std::array<std::vector<std::array<float, 4>>, 4> lights;
-      const std::array<ID3D11ShaderResourceView*, 4> pictures = {black_view.Get(), white_view.Get(), place_view.Get(), wave_place_view.Get()};
-      const UINT margin = river ? 16 : 80;  // the test's sampler wraps: not judged
+      const GameWater shader = LoadWater(game_shaders, row.hash, true, row.scaled);
+      std::array<std::vector<std::array<float, 4>>, 5> lights;  // black, white in the water as it is; black, white, places in clear water
+      const std::array<ID3D11ShaderResourceView*, 5> pictures = {black_view.Get(), white_view.Get(), black_view.Get(), white_view.Get(), place_view.Get()};
       for (size_t index = 0; index < pictures.size(); ++index) {
-        fill(full.bed);
+        fill((row.scaled ? half : full).bed);
         context->CopyResource(depth_copy.Get(), gbuffer[3].Get());
         constexpr std::array<float, 4> ZERO = {};
         context->ClearRenderTargetView(water_targets[3].Get(), ZERO.data());
-        draw_water(shader, pictures[index], {});
+        draw_water(shader, pictures[index], {}, row.scaled, (index < 2 ? lighting : clear_lighting).Get());
         lights[index] = Read<std::array<float, 4>>(light.Get());
       }
-      const auto normals = Read<uint32_t>(gbuffer[0].Get());
       std::vector<float> shares(size_t{W} * H, 0.f);
       std::vector<std::array<float, 2>> places(size_t{W} * H);
-      std::vector<uint8_t> left_out(size_t{W} * H, 0);  // folded, or the margin
+      std::vector<uint8_t> margin(size_t{W} * H, 0);  // the picture's border: not judged
       std::vector<float> bends;
-      size_t bent = 0, folds = 0;
-      std::array<size_t, 4> near_place = {};  // of the bent: by the G-buffer's normal within 1 and 3 pixels, the same with the fold known
-      for (UINT y = 0; y < H; ++y) {
-        for (UINT x = 0; x < W; ++x) {
+      size_t water = 0, edge = 0, dark = 0;
+      for (UINT y = 0; y < seen.height; ++y) {
+        for (UINT x = 0; x < seen.width; ++x) {
           const size_t at = size_t{y} * W + x;
           places[at] = {static_cast<float>(x), static_cast<float>(y)};
-          if (scene.kind[at] != WATER) continue;
-          std::array<double, 2> through = {};
+          if (seen.kind[at] != WATER) continue;
+          ++water;
           for (int k = 0; k < 3; ++k) shares[at] += (lights[1][at][k] - lights[0][at][k]) / 3.f;
-          for (int k = 0; k < 2; ++k) through[k] = static_cast<double>(lights[1][at][k]) - lights[0][at][k];
-          const Vec ray = PixelRay(x + 0.5, y + 0.5, W, H);
-          const Vec to_eye = Normal(Add({}, ray, -1.));
-          const uint32_t bed_depth = scene.bed_depth_stencil[at] & 0xFFFFFFu;
-          const double height = -ray[1] * (1. / (1. - bed_depth / 16777215.) - scene.view_depth[at]);
-          const double amount = river ? std::min(4. * height, 1.) / 120. : 0.02 * std::min(height, 3.);  // at alpha 1
-          const Vec half = Normal({((normals[at] & 255u) / 255.) * 2. - 1., (((normals[at] >> 8) & 255u) / 255.) * 2. - 1., (((normals[at] >> 16) & 255u) / 255.) * 2. - 1.});
-          if (x < margin || x >= W - margin || y >= H - margin || y < margin) {
-            left_out[at] = 1;
+          if (x < 16 || x >= seen.width - 16 || y >= seen.height - 16 || y < 16) {
+            margin[at] = 1;
+            ++edge;
             continue;
           }
-          // Too little light through to read the place: the bed's weight is near its least.
-          if (through[0] < 0.02 || through[1] < 0.02) {
-            const auto by_form = river_place(x, y, half, height, river ? alpha_of(x + 0.5) : 0.);
-            places[at] = {static_cast<float>(by_form[0]), static_cast<float>(by_form[1])};
-            continue;
+          std::array<double, 2> shown = {};
+          for (int k = 0; k < 2; ++k) {
+            const double through = static_cast<double>(lights[3][at][k]) - lights[2][at][k];
+            dark += through > 0.2 ? 0 : 1;
+            shown[k] = (static_cast<double>(lights[4][at][k]) - lights[2][at][k]) / through;
           }
-          const auto shown = [&](size_t picture, int k) { return (lights[picture][at][k] - lights[0][at][k]) / through[k]; };
-          places[at] = {static_cast<float>(shown(2, 0)), static_cast<float>(shown(2, 1))};
-          const double moved_x = shown(3, 0) - x;
-          const double moved_y = shown(3, 1) - y;
-          if (std::hypot(moved_x, moved_y) < 0.05) continue;
-          ++bent;
-          bends.push_back(static_cast<float>(std::hypot(moved_x, moved_y)));
-          const double normal_x = moved_x / (amount * W);
-          const double normal_z = moved_y / (amount * H);
-          const double normal_y = std::sqrt(std::max(1. - normal_x * normal_x - normal_z * normal_z, 0.));
-          const double facing = to_eye[0] * normal_x + to_eye[1] * normal_y + to_eye[2] * normal_z;
-          const bool folded = 2. * facing * normal_y - to_eye[1] < 0.;
-          left_out[at] = folded ? 1 : 0;
-          folds += folded ? 1 : 0;
-          const double c = 2. * Dot(to_eye, half);
-          Vec wave = Normal({c * half[0], 2. * to_eye[1] - c * half[1], c * half[2]});
-          if (wave[1] < 0.) wave = Add({}, wave, -1.);
-          const auto off = [&](const Vec& normal) { return std::hypot(normal[0] * amount * W - moved_x, normal[2] * amount * H - moved_y); };
-          const double own = off(half);
-          const double known = folded ? off(wave) : own;
-          near_place[0] += own <= 1. ? 1 : 0;
-          near_place[1] += own <= 3. ? 1 : 0;
-          near_place[2] += known <= 1. ? 1 : 0;
-          near_place[3] += known <= 3. ? 1 : 0;
+          places[at] = {static_cast<float>(shown[0]), static_cast<float>(shown[1])};
+          bends.push_back(static_cast<float>(std::hypot(shown[0] - x, shown[1] - y)));
         }
       }
+      // The rivers' third with alpha 1 holds the largest bends: their median is the 83 % point of all.
       std::ranges::sort(bends);
-      const auto bend = [&](double q) { return bends.empty() ? 0.f : bends[static_cast<size_t>(q * static_cast<double>(bends.size() - 1))]; };
-      std::printf("OPEN B16 %s own shader %08X: the bed is bent by %.2f / %.2f pixels (median / 95 %%, alpha 1), the mirrored ray folded at %.2f %%; the place by the G-buffer's normal "
-                  "within 1 / 3 pixels at %.2f / %.2f %%, with the fold known at %.2f / %.2f %%%s\n",
-                  name, hash, bend(0.5), bend(0.95), Share(folds, bent), Share(near_place[0], bent), Share(near_place[1], bent), Share(near_place[2], bent), Share(near_place[3], bent),
-                  river ? "" : "; its guides take the pixel itself");
-      if (!river) continue;
-      const Options drawn = {.settings = settings, .water = [&] { draw_water(shader, place_view.Get(), [&] { on_water_bed(hash); }); }};
-      const Expected by_game = {.scene = &scene, .shares = &shares, .places = &places, .left_out = &left_out};
-      const std::string text = std::format("left out (folded) {}", folds);
-      frame(drawn);
-      report(std::format("B16 {} bed where the picture shows it", name), judge(read_guides(), by_game), bend(0.5) >= 2.f, text, false);
-      if (hash != RIVER) continue;
-      late_mutant("bed_place += world_normal.xz", "bed_place += 0.f * world_normal.xz");
-      frame(drawn);
-      report("M14 the bed at the pixel itself (B16)", judge(read_guides(), by_game), true, text, true);
-      late_mutant("water_refraction.SampleLevel(linear_clamp, uv, 0.f).a", "1.f");
-      frame(drawn);
-      report("M15 without the refraction's alpha (B16)", judge(read_guides(), by_game), true, text, true);
-      runtime.objects.rr_late_guides = late_shader;
+      const float bend = bends[static_cast<size_t>((river ? 0.83 : 0.5) * static_cast<double>(bends.size() - 1))];
+      const std::string text = std::format("bent by {:.2f} pixels ({}), {:.2f} at most; not judged: the border {} of {}, too dark {}", bend, river ? "median at alpha 1" : "median",
+                                           bends.back(), edge, water, dark);
+      const Options drawn = {.settings = settings, .water = [&] { draw_water(shader, place_view.Get(), [&] { on_water_bed(row.hash); }, row.scaled); }, .scaled = row.scaled};
+      const Expected by_game = {.scene = &seen, .shares = &shares, .places = &places, .left_out = &margin};
+      const auto judge_row = [&](const std::string& what, bool must_fail) {
+        frame(drawn);
+        report(what, judge(read_guides(), by_game), must_fail || (bend >= 2.f * seen.width / W && dark == 0), text, must_fail);
+      };
+      judge_row(std::format("B16 {} bed where the picture shows it", row.name), false);
+      const auto arm = [&](const std::string& what, const std::string& old_text, const std::string& new_text) {
+        late_mutant(old_text, new_text);
+        judge_row(std::format("{} (B16 {})", what, row.name), true);
+        runtime.objects.rr_late_guides = late_shader;
+      };
+      if (row.hash != PLANE && row.hash != CAMPAIGN_SEA && !row.scaled) {
+        arm("M14 the bed at the pixel itself", "float2 shift = wave * bend;", "float2 shift = 0.f;");
+        arm("M19 the wave's normal not read", "any(written != 0u)", "false");
+      }
+      if (row.hash == RIVER) {
+        arm(row.scaled ? "M16 the refraction's alpha read at the pixel's share of its texture" : "M15 without the refraction's alpha", "water_refraction.SampleLevel(linear_clamp, uv, 0.f).a",
+            row.scaled ? "water_refraction.SampleLevel(linear_clamp, bed_place, 0.f).a" : "1.f");
+      }
+      if (row.hash == RIVER && !row.scaled) arm("M20 the folded ray's Fresnel whole", "fresnel * fold * shore", "fresnel * shore");
     }
     wave_view = weak_waves;
+  }
+
+  // B19: the patch, on every water shader of the table: the disassembly less the added lines is the game's; one without a bend refused.
+  {
+    const auto lines_of = [](std::span<const uint8_t> code) {
+      ComPtr<ID3DBlob> text;
+      std::vector<std::string> lines;
+      if (FAILED(D3DDisassemble(code.data(), code.size(), 0, nullptr, text.GetAddressOf()))) return lines;
+      std::istringstream stream(static_cast<const char*>(text->GetBufferPointer()));
+      for (std::string line; std::getline(stream, line);) {
+        if (!line.empty() && !line.starts_with("//")) lines.push_back(line);
+      }
+      return lines;
+    };
+    constexpr std::array<std::string_view, 8> ADDED = {"mad ", "round_ni ", "mul ", "round_ni ", "mad ", "mul o1.xy, ", "mad ", "mul o1.z, "};
+    for (const water::WaterShader& row : table) {
+      const std::vector<uint8_t> code = GameCode(game_shaders, row.hash);
+      const auto caustics = row.caustics ? water::PatchWaterCaustics(code, row) : std::vector<uint8_t>();
+      for (const std::vector<uint8_t>* from : {&code, &caustics}) {
+        if (from->empty()) continue;
+        if (row.bend == water::Bend::NONE) {
+          Bar(water::PatchWaveNormal(*from, water::Bend::SEA).empty() && water::PatchWaveNormal(*from, water::Bend::RIVER).empty(), false,
+              std::format("B19 {:08X} bends nothing: refused", row.hash));
+          continue;
+        }
+        const std::vector<uint8_t> patched = water::PatchWaveNormal(*from, row.bend);
+        const auto games = lines_of(*from);
+        auto ours = lines_of(patched);
+        ComPtr<ID3D11PixelShader> made;
+        const bool runs = !patched.empty() && SUCCEEDED(device->CreatePixelShader(patched.data(), patched.size(), nullptr, made.GetAddressOf()));
+        const auto first = std::ranges::find_if(ours, [](const std::string& line) { return line.find("2047.000000") != std::string::npos; });
+        bool added = ours.end() - first >= static_cast<ptrdiff_t>(ADDED.size());
+        for (size_t index = 0; added && index < ADDED.size(); ++index) added = first[static_cast<ptrdiff_t>(index)].starts_with(ADDED[index]);
+        if (added) ours.erase(first, first + static_cast<ptrdiff_t>(ADDED.size()));
+        size_t other = games.size() == ours.size() ? 0 : games.size() + ours.size();
+        std::string changed;
+        for (size_t index = 0; index < std::min(games.size(), ours.size()); ++index) {
+          if (games[index] == ours[index]) continue;
+          const bool temps = games[index].starts_with("dcl_temps ") && ours[index].starts_with("dcl_temps ");
+          const bool reflectance = games[index].starts_with("mov o1.xyzw, l(0,0,0,") && ours[index].starts_with("mov o1.w, l(")
+                                   && games[index].substr(21) == ours[index].substr(12);
+          other += temps || reflectance ? 0 : 1;
+          changed += std::format(" [{} -> {}]", games[index], ours[index]);
+        }
+        Bar(runs && added && other == 0, false,
+            std::format("B19 {:08X}{}: made {}, the 8 lines before the bend {}, other lines changed {};{}", row.hash, from == &caustics ? " with the caustics" : "", runs, added, other, changed));
+      }
+    }
   }
 
   // B10: a rectangle drawn after the reflection pass, 5 m from the camera, over water, armour and sky.

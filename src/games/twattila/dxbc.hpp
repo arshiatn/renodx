@@ -53,6 +53,7 @@ constexpr uint32_t OP_MUL = 56;
 constexpr uint32_t OP_RESINFO = 61;
 constexpr uint32_t OP_RET = 62;
 constexpr uint32_t OP_RETC = 63;
+constexpr uint32_t OP_ROUND_NI = 65;
 constexpr uint32_t OP_SAMPLE = 69;
 constexpr uint32_t OP_SAMPLE_C = 70;
 constexpr uint32_t OP_SAMPLE_C_LZ = 71;

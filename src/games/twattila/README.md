@@ -11,7 +11,7 @@
 - Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where
   the picture shows the water. It now gets the water's surface, and how far away the things in its reflections are.
 - Changed (64-bit): the ground under clear water counts by how much of it the game's water lets through (NVIDIA's
-  blending, taken where the waves of rivers and ponds bend the view to), and battle rivers and ponds reflect as strongly as
+  blending, taken where the waves of rivers, lakes and seas bend the view to), and battle rivers and ponds reflect as strongly as
   the game draws them, not as weakly as the sea.
 - Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
   a fourth choice for tests, Water Only.
