@@ -4282,8 +4282,8 @@ void ConfigureAddon() {
         .binding = &particle_count_row,
         .default_value = 0.f,
         .label = "Cached Particle Count (Experimental, restart)",
-        .tooltip = "Counts effect particles once per frame. Only helps with the game's Distortion option on.\n"
-                   "+ Less CPU work with Distortion on. - Tiny gain in our test (0.02 ms a frame); experimental.",
+        .tooltip = "Counts effect particles on another CPU thread. Same picture.\n"
+                   "+ Less CPU work in battles with many effects. - Uses one more thread.",
         .plugin_row = PluginRow::PARTICLE_SUM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
     });
