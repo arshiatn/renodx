@@ -332,7 +332,9 @@ int main(int argc, char** argv) {
   for (float& value : camera) value = 0.1f + (0.9f * unit(random));
   const std::array<float, 16> projection = {1.6f, 0, 0, 0, 0, 1.6f, 0, 0, 0, 0, 1.002f, 2.9f, 0, 0, 1, 3};
   std::ranges::copy(projection, camera.begin() + 36);
-  const uint32_t samples = 1;  // cb0[35].x: the target's samples as a whole number (23 of the pixel shaders write a coverage mask by it)
+  // cb0[35].x: the target's samples as a whole number. 23 of the pixel shaders, for the game's multisampled targets, write a coverage mask of
+  // whole((alpha + 0.1) x samples) samples from a table for 2, 4 and 8: 2 (one of two) or 3 (both) at 2. Sample 0, the only one here, needs both.
+  const uint32_t samples = 2;
   std::memcpy(&camera[size_t{35} * 4], &samples, sizeof(samples));
   std::array<float, size_t{64} * 4> plain = camera;
   std::fill(plain.begin(), plain.begin() + 8, 0.f);
@@ -343,8 +345,8 @@ int main(int argc, char** argv) {
   const std::array<uint32_t, 4> first_record = {FIRST_RECORD, 77, 78, 79};
   const auto record_constants = MakeBuffer(first_record.data(), sizeof(first_record), D3D11_BIND_CONSTANT_BUFFER);
 
-  // Textures: the bones' rows near the identity; what a pixel shader samples: noise, its alpha mostly above 0.9: the game's alpha test
-  // (discard below its limit), and the 23 pixel shaders that write a coverage mask cover whole((alpha + 0.1) x samples) samples: none of 1 below 0.9.
+  // Textures: the bones' rows near the identity; what a pixel shader samples: noise, its alpha mostly above 0.9 (the game's
+  // alpha test; both samples of the coverage mask above).
   const auto make_texture = [](UINT texture_width, UINT height, UINT layers, DXGI_FORMAT format, UINT texel, const void* data, bool array) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = texture_width, .Height = height, .MipLevels = 1, .ArraySize = layers, .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     const std::vector<D3D11_SUBRESOURCE_DATA> start(layers, {.pSysMem = data, .SysMemPitch = texture_width * texel});
