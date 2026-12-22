@@ -174,4 +174,21 @@ struct BufferHeader {
   uint64_t offset = 0;  // the recorded part's start
 };
 
+// What a recording's SHaRC voxels hold (rt_sharc.hlsli), a CHUNK_FIELD named SHARC_CONTENT beside its buffers. A
+// recording without it is older than 12-22: the default values. A player whose voxels hold something else leaves the
+// recorded ones out and starts with an empty cache.
+constexpr std::string_view SHARC_CONTENT = "sharc_content";
+enum SharcNormal : uint32_t { SHARC_NORMAL_TRIANGLE };  // the key's normal
+enum SharcLight : uint32_t {
+  SHARC_LIGHT_WHOLE,  // all light leaving the surface
+  SHARC_LIGHT_LATER,  // only what came by later bounces (RTX Remix's)
+};
+struct SharcContent {
+  uint32_t normal = SHARC_NORMAL_TRIANGLE;
+  uint32_t light = SHARC_LIGHT_WHOLE;
+  uint32_t demodulated = 0;  // 1: the surface's colour taken out
+  float scene_scale = 35.f;  // the voxels' size (rt_camera.hlsli sharc_scene_scale)
+  bool operator==(const SharcContent&) const = default;
+};
+
 }  // namespace twattila::dlaa_helper::recording

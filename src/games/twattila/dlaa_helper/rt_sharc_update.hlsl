@@ -4,7 +4,7 @@
  */
 
 // SHaRC Radiance Cache's update (rt_sharc.hlsli: compiled with NVIDIA's SHaRC 1.8.3 headers, not part of this file):
-// one bounce texel of each SHARC_BLOCK x SHARC_BLOCK block (another each frame) traces a path of up to SHARC_BOUNCES
+// one bounce texel of each sharc_downscale x sharc_downscale block (another each frame) traces a path of up to SHARC_BOUNCES
 // rays. Each surface it meets adds its light to its voxel: where the screen knows the surface its light (the path ends
 // there), else the sun's and the local lights' (as rt_path's unseen surfaces) and the path goes on (or SHaRC ends it on
 // the cache's own light); a ray that escapes brings the sky's (PathRadiance's: SkyLight of KeptShade, calibrated at the
@@ -21,14 +21,13 @@
 // -D SHARC_ENABLE_CACHE_RESAMPLING=1 -D SHARC_RESAMPLING_DEPTH_MIN=2 (rt_sharc_update_d3r2.h, _d3r2_regir.h; RTXPT 1.9.0's pair).
 #include "./rt_path.hlsli"
 
-static const uint SHARC_BLOCK = 5u;   // rt_d3d12.hpp SHARC_BLOCK: 4% of the texels a frame (SHaRC's guide)
 static const uint SHARC_BOUNCES = 4u;
 
 [numthreads(8, 8, 1)]
 void main(uint3 block : SV_DispatchThreadID) {
-  const uint2 pick = min(uint2(float2(Random(uint4(block.xy, frame, DIM_SHARC_PICK)), Random(uint4(block.xy, frame, DIM_SHARC_PICK + 1u))) * SHARC_BLOCK),
-                         SHARC_BLOCK - 1u);
-  const uint2 id = block.xy * SHARC_BLOCK + pick;
+  const uint2 pick = min(uint2(float2(Random(uint4(block.xy, frame, DIM_SHARC_PICK)), Random(uint4(block.xy, frame, DIM_SHARC_PICK + 1u))) * sharc_downscale),
+                         sharc_downscale - 1u);
+  const uint2 id = block.xy * sharc_downscale + pick;
   const float4 shade = float4(KeptShade(), light_kept[1].w);  // w: the sun's light known
   if (id.x >= bounce_width || id.y >= bounce_height || shade.w <= 0.f) return;
   float3 normal;
@@ -57,7 +56,7 @@ void main(uint3 block : SV_DispatchThreadID) {
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
     const float3 hit_normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
-    const SharcHitData sharc_hit = {position, hit_normal};
+    const SharcHitData sharc_hit = MakeSharcHit(position, hit_normal, 0.f, 1.f);
     float3 known;
     if (HitLight(position, hit_normal, known)) {
       SharcUpdateHit(sharc, state, sharc_hit, SharcInput(known), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)));
