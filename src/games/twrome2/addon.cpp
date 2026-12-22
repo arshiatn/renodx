@@ -2179,13 +2179,13 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
+                      "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's shadow maps and of Bend's.\n"
                       "Needs an upscaler.",
-    .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
+    .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                   "Game's SSAO: everything counts as solid, so soldiers and trees get dark halos.\n"
                   "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
-                  "thin ones.\n"
+                  "thin ones. Both need in-game SSAO on.\n"
                   "RTAO: from rays through the scene, in place of the game's. Needs an upscaler.\n"
                   "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
                   "turns it on below. Needs an upscaler.",
@@ -2896,15 +2896,12 @@ bool AttachAddon() {
   rt_host.lobe_roughness_guide = true;
   // A loading screen lets the rays' scene go at once (the 32-bit address space before the next battle's load), as Attila's.
   rt_host.scene_release = true;
+  // The sun shaders read their AO as the whole view, also below 100% (view_share::WHOLE_TEXTURES' s_ssao): ours has the render's size.
+  rt_host.sun_ao_whole_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
   // The cut-outs: the units' clipping pixel shaders, the rigid objects' masks from the shadow pass's alpha test (rigidcommon
   // ps30_shadow_alpha_test 17CAF4B6: in 65 of ATN's 71 traces, 7607 draws; its t0 the diffuse the rigid draws bind at t0).
-  twattila::rt_scene::InstallCutOuts(0x17CAF4B6, UNIT_CUT_OUT_PIXEL_SHADERS);
-  for (const uint32_t shader_hash : RIGID_CUT_OUT_PIXEL_SHADERS) {
-    renodx::utils::command_action::Register(
-        twattila::rt_scene::OnCutOutShadowDraw,
-        {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  }
+  twattila::rt_scene::InstallCutOuts(0x17CAF4B6, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});

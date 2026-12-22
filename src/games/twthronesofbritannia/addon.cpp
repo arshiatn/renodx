@@ -32,6 +32,7 @@
 #include "../twattila/graphics_hooks.hpp"
 #include "../twattila/anti_aliasing.hpp"
 #include "../twattila/ao_pass.hpp"
+#include "../twattila/ao_readers.hpp"
 #include "../twattila/engine_code.hpp"
 #include "../twattila/engine_tests.hpp"
 #include "../twattila/feature_settings.hpp"
@@ -234,6 +235,20 @@ void ApplySdrPreset() {
   }
 
 renodx::mods::shader::CustomShaders custom_shaders;
+
+// The Graphics page's texts, the ambient occlusion's its own: the rays' needs no in-game SSAO (LIGHT_BOUNCE_DRAWS' ao_slot).
+constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
+  twattila::graphics_page::Texts texts = twattila::graphics_page::ATTILA_TEXTS;
+  texts.ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
+                     "Game's SSAO: everything counts as solid, so soldiers and trees get dark halos.\n"
+                     "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
+                     "thin ones. Both need in-game SSAO on.\n"
+                     "RTAO: from rays through the scene, in place of both. Needs an upscaler.\n"
+                     "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
+                     "turns it on below. Needs an upscaler.";
+  return texts;
+}();
+
 renodx::utils::settings::Settings settings;
 
 void BuildRuntimeData() {
@@ -1340,6 +1355,12 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
      .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824}},  // ssao00, its blur_x and blur_y
 }};
 
+// The AO's readers after the sun draws (twattila/ao_readers.hpp): the environment pass's builds (ssr00 - ssr05), s_ssao at t7, as Attila's.
+constexpr std::array<twattila::ao_readers::AoReader, 6> AO_READERS = {{
+    {.shader_hash = 0x485F33D7, .ao_slot = 7}, {.shader_hash = 0x66006BEA, .ao_slot = 7}, {.shader_hash = 0x8E734BAA, .ao_slot = 7},
+    {.shader_hash = 0x0AC579F6, .ao_slot = 7}, {.shader_hash = 0x47D75349, .ao_slot = 7}, {.shader_hash = 0xC8BD2B2F, .ao_slot = 7},
+}};
+
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py), their
 // in-draw versions (motion_draw_*: Attila's where the game's shader is Attila's bytes; the units' and the old ocean's made
@@ -2375,6 +2396,7 @@ void ConfigureAddon() {
                                              .engine_code = &engine_code_row,
                                              .motion_in_draw = &motion_in_draw_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
+                                             .texts = &PAGE_TEXTS,
                                              .foliage_light_tested = false,
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
@@ -2538,13 +2560,11 @@ bool AttachAddon() {
   rt_host.lobe_roughness_guide = true;
   // A loading screen lets the rays' scene go at once (the 32-bit address space before the next battle's load), as Attila's.
   rt_host.scene_release = true;
+  // The sun shaders read their AO as the whole view, also below 100% (view_share::WHOLE_TEXTURES' s_ssao): ours has the render's size.
+  rt_host.sun_ao_whole_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
-  twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
-  for (const uint32_t shader_hash : RIGID_CUT_OUT_PIXEL_SHADERS) {
-    renodx::utils::command_action::Register(
-        twattila::rt_scene::OnCutOutShadowDraw,
-        {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  }
+  twattila::ao_readers::Install(AO_READERS);
+  twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -2617,6 +2637,7 @@ void DetachAddon() {
   twattila::graphics_hooks::Uninstall();
   twattila::shadow_pass::Uninstall();
   twattila::light_bounce::Uninstall();
+  twattila::ao_readers::Uninstall();
   twattila::ao_pass::Uninstall();
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);

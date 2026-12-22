@@ -204,10 +204,8 @@ static std::set<uint32_t> Registered(const std::string& addon) {
   const std::string text = Load(addon);
   CHECK(!text.empty(), "%s", addon.c_str());
   std::set<uint32_t> hashes;
-  const size_t loop = text.find(" : RIGID_CUT_OUT_PIXEL_SHADERS) {");
   const size_t list = text.find("RIGID_CUT_OUT_PIXEL_SHADERS = {");
-  if (loop == std::string::npos || list == std::string::npos) return hashes;
-  if (text.substr(loop, text.find("\n  }", loop) - loop).find("OnCutOutShadowDraw") == std::string::npos) return hashes;
+  if (text.find("UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);") == std::string::npos || list == std::string::npos) return hashes;
   const std::string body = text.substr(list, text.find('}', list) - list);
   const std::regex hash("0x([0-9A-F]{8})");
   for (auto match = std::sregex_iterator(body.begin(), body.end(), hash); match != std::sregex_iterator(); ++match) {
