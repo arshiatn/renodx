@@ -100,6 +100,17 @@ constexpr bool PRECISE_FORMS = true;
 constexpr bool PRECISE_FORMS = false;
 #endif
 
+// Softer Away from the Caster's pass: Fernando 2005's percentage-closer soft shadows in its whole form where the host
+// embeds it (sss_soft_pcss, Attila's: in the light's space, so it reads the camera at b0 and the sun at b1 as sss_setup);
+// the other hosts' sss_soft, as it was until their ports.
+#if __has_include(<embed/sss_soft_pcss.h>)
+constexpr std::span<const std::uint8_t> SOFT_SHADER = __sss_soft_pcss;
+constexpr bool SOFT_READS_SUN = true;
+#else
+constexpr std::span<const std::uint8_t> SOFT_SHADER = __sss_soft;
+constexpr bool SOFT_READS_SUN = false;
+#endif
+
 // A vertex shader whose main-view G-buffer draws are banners, flags, tents or sails (InstallThin; `row`: only while it is on).
 struct ThinShader {
   uint32_t hash = 0;
@@ -228,7 +239,9 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   named g_tShadowBuffer_SM50 (gather 5) and sHardShadowBuffer (SM 3 / 4.0), every instruction with it as an operand a
 //   read (the comparisons too), the site the first mov_sat after its last read that writes exactly one component from
 //   itself (the component its source selects for it: of `mov_sat r3.zw, r3.yyyw` w), scaled on that component alone:
-//   mul_sat rN.c, rN.c, rT.xxxx. No such site: each comparison, as without it.
+//   mul_sat rN.c, rN.c, rT.xxxx. No such site: each comparison, as without it. The sunlit fog's colour (an instruction
+//   with fog_VS_PS's element 0, the volume fog's) keeps the sun's own colour: the filter is the surface's [OURS: the game
+//   mixes both reads in one shader and marks the fog's by nothing else].
 // - `shadowless` (light_bounce::SunDraw::shadowless: the game's shadows-off sun builds, no shadow of their own): no site,
 //   the sun colour's rC x rT after rT's mad, mul rC.xyz, rC.xyzx, rT.xxxx, as the shadowed twins (each entry's hardware
 //   fetch4 build) take their shadow once on the sun's sum (slm 95A706E4 L430). `lobe_reads` (SunDraw::
@@ -260,6 +273,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   uint32_t mask_slot = UINT32_MAX;
   uint32_t atlas_slot = UINT32_MAX;
   uint32_t lighting_slot = UINT32_MAX;
+  uint32_t fog_slot = UINT32_MAX;  // fog_VS_PS's (its element 0 the volume fog's colour): `end_site` only
   uint32_t signature_position = UINT32_MAX;  // SV_Position's input register (the ISGN chunk's 24-byte elements)
   for (const uint32_t offset : program.offsets) {
     const auto read = [&](size_t at) {
@@ -298,6 +312,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       if (read(binding + 4) == 0 && named("lighting_VS_PS")) {
         lighting_slot = read(binding + 20);
       }
+      if (end_site && read(binding + 4) == 0 && named("fog_VS_PS")) {
+        fog_slot = read(binding + 20);
+      }
     }
   }
 
@@ -334,13 +351,21 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     }
     const size_t first = recoloured.size();
     recoloured.insert(recoloured.end(), tokens.begin() + static_cast<ptrdiff_t>(at), tokens.begin() + static_cast<ptrdiff_t>(operand_at));
+    bool fog_read = false;
+    for (size_t scan_at = operand_at; fog_slot != UINT32_MAX && scan_at < at + length;) {
+      dxbc::Operand operand;
+      const size_t operand_length = dxbc::ParseOperand(tokens, scan_at, at + length, &operand);
+      if (operand_length == 0) break;
+      fog_read = fog_read || (operand.type == TYPE_CONSTANT_BUFFER && !operand.relative && operand.index[0] == fog_slot && operand.index[1] == 0);
+      scan_at += operand_length;
+    }
     bool changed = false;
     while (operand_at < at + length) {
       dxbc::Operand operand;
       const size_t operand_length = dxbc::ParseOperand(tokens, operand_at, at + length, &operand);
       if (operand_length == 0) break;
       const bool sun_colour = operand.type == TYPE_CONSTANT_BUFFER && operand.index[0] == lighting_slot && operand.index[1] == colour_register;
-      if (sun_colour) {
+      if (sun_colour && !fog_read) {
         const bool reads_w = (operand.mode == 1) ? std::ranges::any_of(std::array{0u, 2u, 4u, 6u}, [&](uint32_t shift) { return ((operand.select >> shift) & 3) == 3; })
                                                  : (operand.mode == 2 && operand.select == 3);
         if (operand.relative || reads_w) {
@@ -1135,7 +1160,7 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
                 && compute(__sss_bend_extended_auto_steps, &objects.bend_extended_steps[1])
                 && compute(__sss_bend_extended_find_steps, &objects.bend_extended_steps[2])
                 && compute(__sss_bend_extended_auto_find_steps, &objects.bend_extended_steps[3])
-                && compute(__sss_soft, &objects.soft) && compute(__sss_downsample, &objects.downsample) && compute(__sss_upsample, &objects.upsample)
+                && compute(SOFT_SHADER, &objects.soft) && compute(__sss_downsample, &objects.downsample) && compute(__sss_upsample, &objects.upsample)
                 && SUCCEEDED(device->CreatePixelShader(__sss_thin.data(), __sss_thin.size(), nullptr, objects.thin_pixel_shader.GetAddressOf()))
                 && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
                 && SUCCEEDED(device->CreateBuffer(&extended_desc, nullptr, objects.extended_settings.GetAddressOf()))
@@ -1651,7 +1676,9 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     const ComPtr<ID3D11ComputeShader>& smooth = (soft ? objects.soft : objects.blur);
     ComputeState::Bind(native, smooth.Get(),
                        {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr, objects.parameters_srv.Get()},
-                       {objects.soft_uav.Get()}, {nullptr, nullptr, objects.settings.Get(), nullptr, objects.extended_settings.Get()});
+                       {objects.soft_uav.Get()},
+                       {(soft && SOFT_READS_SUN) ? camera : nullptr, (soft && SOFT_READS_SUN) ? lighting : nullptr, objects.settings.Get(), nullptr,
+                        objects.extended_settings.Get()});
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
     runtime.soft_frame = runtime.frame;
   }
