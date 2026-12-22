@@ -3644,7 +3644,8 @@ static void TestSoldierNumbers() {
     if (!control_header.empty() && failures != failures_before) break;
   }
   // T-PASSES (R-2397, brief 4): the same frames with the passes behind the draws. What the last reader gets: every soldier known in the
-  // last frame, his motion within 1e-3 pixels of today's; every other pixel's two values today's byte for byte (32 bits asked for);
+  // last frame, his motion within 1e-3 pixels of the scene's (0.02 m a frame before a camera that goes 0.05 m) and, where today's draw knows him
+  // (it records no draw above 65,536 instances: the 3 behind 110,000), of today's; every other pixel's two values today's byte for byte (32 bits asked for);
   // no mark left; the pictures the game's; the compute stage's every slot as it was; the pixels gone over once for a reader at the end,
   // twice with one in the middle and soldiers after him. At 60 frames a second: they stand 1 m apart in straight ranks, and at 0.1 s a
   // frame, where a man may come 4.5 m, nobody could tell them apart by place (soldier_past.hlsli SOLDIER_FASTEST).
@@ -3657,7 +3658,9 @@ static void TestSoldierNumbers() {
     const twattila::soldier_motion::GeometryNumbers passes_by_vertex = {.passes = passes};
     constexpr float STEP = 1.f / 60.f;
     const Seen game = run({.name = "the game's own draws", .motion = false, .step = STEP});
-    const Seen today = run({.name = "today's", .step = STEP});
+    const Seen today_kept = run({.name = "today's", .step = STEP});
+    const Seen today_gone = run({.name = "today's", .device_goes_after = 2, .step = STEP});
+    constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
     for (Run arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
@@ -3665,11 +3668,15 @@ static void TestSoldierNumbers() {
                            Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
       arm.step = STEP;
       const Seen seen = run(arm);
+      const Seen& today = (arm.device_goes_after < 0 ? today_kept : today_gone);
       const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .step = STEP});
       size_t pixels = 0;
       size_t not_known = 0;
       size_t apart = 0;
       double worst = 0.0;
+      size_t today_unknown = 0;
+      size_t untrue = 0;
+      double most_untrue = 0.0;
       size_t marks = 0;
       size_t others = 0;
       size_t others_apart = 0;
@@ -3686,6 +3693,13 @@ static void TestSoldierNumbers() {
           not_known += (word <= 0.f ? 1u : 0u);
           const auto motion = at_pixel(seen.pictures[4], 8, at);
           const auto as_today = at_pixel(today.pictures[4], 8, at);
+          const double off_truth = std::hypot(motion[0] - TRUE_X, motion[1]);
+          untrue += (off_truth > 1e-3 ? 1u : 0u);
+          most_untrue = std::max(most_untrue, off_truth);
+          if (at_pixel(today.pictures[5], 4, at)[0] <= 0.f) {
+            ++today_unknown;
+            continue;
+          }
           const double off = std::hypot(motion[0] - as_today[0], motion[1] - as_today[1]);
           apart += (off > 1e-3 ? 1u : 0u);
           worst = std::max(worst, off);
@@ -3695,12 +3709,12 @@ static void TestSoldierNumbers() {
         }
       }
       const size_t resolves = (arm.readers == Run::Readers::MIDDLE ? 2 : 1);
-      Check(seen.digests == game.digests && pixels != 0 && not_known == 0 && apart * 1000 <= pixels && marks == 0 && others_apart == 0 && seen.bindings_apart == 0 && seen.resolves == resolves
+      Check(seen.digests == game.digests && pixels != 0 && not_known == 0 && untrue * 1000 <= pixels && today_unknown * 2 < pixels && apart * 1000 <= pixels && marks == 0 && others_apart == 0 && seen.bindings_apart == 0 && seen.resolves == resolves
                 && seen.views_apart == 0 && seen.wrong_bindings == 0 && seen.left == 0 && seen.kept_wrong == 0 && seen.objects_left == 0,
             "T-PASSES " + arm.name,
-            std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from today's (worst {:.2e}), {} marks left; {} others, {} apart; {} compute slots changed, {} resolves (of {}), {} targets unknown, "
+            std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from the scene's (worst {:.2e}), {} from today's (worst {:.2e}; {} today's does not know), {} marks left; {} others, {} apart; {} compute slots changed, {} resolves (of {}), {} targets unknown, "
                         "{} wrong bindings, {} left bound, {} kept slots wrong, {} objects left",
-                        (seen.digests == game.digests ? "the game's" : "NOT the game's"), pixels, not_known, apart, worst, marks, others, others_apart, seen.bindings_apart, seen.resolves, resolves,
+                        (seen.digests == game.digests ? "the game's" : "NOT the game's"), pixels, not_known, untrue, most_untrue, apart, worst, today_unknown, marks, others, others_apart, seen.bindings_apart, seen.resolves, resolves,
                         seen.views_apart, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.objects_left));
       if (!control_header.empty() && failures != failures_before) break;
     }
