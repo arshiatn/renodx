@@ -1598,6 +1598,7 @@
 - [x] 12-22 22:3x: R-2793: fixed (ceebea448): until NVIDIA's fast shader answers, the triangle's own number is read as RTXDI does; worst 0.00075 px (was 0.27), 94 of 94 rows; about 4.2 ms a frame more during the first 34 to 75 frames only. Becomes the default; AMD / Intel keep the vertex number until R-2718. Owner: coord.
 - [x] 12-22 22:3x: R-2759: done (af84bb194): test passes, 20 of 20 planted faults caught, read by a second reader; proven for Attila 64, the code is shared by 16 add-ons; three checks in the game ride along with the final ride. The release text must say that the shown number drops by about a frame while nothing got faster. Owner: coord.
 - [x] 12-22 22:3x: R-2585: part (a) for Tales coded (cba366048) and builds: every instanced mesh once with a row per copy, one level of detail at a time, RTX Remix's keeping rule; the keeping shader passes on the card, the other tests are still to be written; the swaying itself is part (b). Owner: coord.
+- [x] 12-22 22:3x: R-2538: reader one of the new maths: yes with changes: normals of sails, flags and leaves seen from behind are turned first, as NVIDIA does (0 to 1.3 % of the pixels were wrong); fix tested on the card; the second reader still runs. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
