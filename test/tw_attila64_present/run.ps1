@@ -18,8 +18,8 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_attila64_present'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $controls = Join-Path $tools 'testbin\attila64_present'
-$stage = if ($Stage -eq '') { $controls } else { $Stage }
-$binDir = Join-Path $stage 'bin'
+$stageRoot = if ($Stage -eq '') { $controls } else { $Stage }
+$binDir = Join-Path $stageRoot 'bin'
 $reshade = Join-Path $tools 'testbin\reshade_suites\reshade680_amd64\ReShade64.dll'
 if ($Addon -eq '') { $Addon = Join-Path $repoRoot 'build\Release\renodx-twattila.addon64' }
 $addons = @{ current = $Addon; c2 = (Join-Path $controls 'c2\renodx-twattila.addon64'); step4 = (Join-Path $controls 'step4\renodx-twattila.addon64'); none = '' }
@@ -592,10 +592,10 @@ $dirs = @{}
 foreach ($name in $Cases) {
   $case = $table[$name]
   if ($null -eq $case) { throw "no case $name" }
-  $dir = Join-Path $stage "run\$name"
+  $dir = Join-Path $stageRoot "run\$name"
   for ($try = 2; (Test-Path -LiteralPath $dir); ++$try) {
     try { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force; break }
-    catch { "  ${name}: $dir is held by a process: run\$name.$try"; $dir = Join-Path $stage "run\$name.$try" }
+    catch { "  ${name}: $dir is held by a process: run\$name.$try"; $dir = Join-Path $stageRoot "run\$name.$try" }
   }
   $dirs[$name] = $dir
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -605,7 +605,7 @@ foreach ($name in $Cases) {
   $addonPath = $addons[$case.addon]
   if ($addonPath -ne '') { Copy-Item -LiteralPath $addonPath -Destination (Join-Path $dir 'renodx-twattila.addon64') }
   if ($case.plugin) { Copy-Item -LiteralPath (Join-Path $binDir 'renodx_attila64.dll') -Destination $dir }
-  $bridgeDir = Join-Path $stage 'run\FrameBridge'
+  $bridgeDir = Join-Path $stageRoot 'run\FrameBridge'
   if (Test-Path -LiteralPath $bridgeDir) { Remove-Item -LiteralPath $bridgeDir -Recurse -Force }
   if ($case.perffix) {
     Copy-Item -LiteralPath (Join-Path $binDir 'renodx_attila64.dll') -Destination (Join-Path $dir 'perffix64.dll')
@@ -639,7 +639,7 @@ foreach ($name in $Cases) {
   # R-2311c: the plain read-back a loader_shot case's bytes are held against (tests.cpp); none: the case fails below.
   $env:RENODX_F7_READBACK_REFERENCE = ''
   if ($case.readback) {
-    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stage "run\$($case.readback)" }
+    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stageRoot "run\$($case.readback)" }
     $reference = Join-Path $source 'loader_readback.raw'
     if (Test-Path -LiteralPath $reference) { $env:RENODX_F7_READBACK_REFERENCE = $reference }
   }
@@ -676,7 +676,7 @@ foreach ($name in $Cases) {
   if ($case.addon -ne 'c2') { foreach ($line in $forbid) { if ($log.Contains($line)) { $problems += "ReShade.log has '$line'" } } }
   elseif ($log.Contains('was not unregistered')) { $problems += "ReShade.log has 'was not unregistered'" }
   if ($case.compare) {
-    $other = if ($dirs.ContainsKey($case.compare)) { $dirs[$case.compare] } else { Join-Path $stage "run\$($case.compare)" }
+    $other = if ($dirs.ContainsKey($case.compare)) { $dirs[$case.compare] } else { Join-Path $stageRoot "run\$($case.compare)" }
     $mine = @(Get-ChildItem -LiteralPath $dir -Filter 'capture_*.raw' | Sort-Object Name)
     $theirCount = @(Get-ChildItem -LiteralPath $other -Filter 'capture_*.raw' -ErrorAction SilentlyContinue).Count
     # OpenGL: ReShade loaded as dxgi.dll may not hook GL at all (no captures with or without the add-on): recorded, and
