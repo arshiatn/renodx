@@ -16,8 +16,9 @@
 - Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again.
   So does a siege tower, ram or ship that stood still when you last saw it and moved behind you. Models that moved once in
   the battle (gates, siege engines) stay 300 frames only, with all their copies. More than a second outside the battle's
-  picture (a long alt-tab, ray tracing switched off for a moment) lets go of what is behind you. In rare cases the game can
-  use a destroyed model's memory for a new one of the same size: the rays then show the old shape in the new one's place.
+  picture (a long alt-tab, ray tracing switched off for a moment) lets go of what is behind you.
+- When the game frees a destroyed model's memory and puts a new one there, the new one's own shape is taken and what was
+  kept of the old one goes.
 - Works with TAA or an upscaler only: they tell which things move. Without them things leave after 300 frames.
 - Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
 - Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
