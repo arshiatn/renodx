@@ -42,7 +42,7 @@
 // crash the graphics driver, and NVIDIA's function answers "made" for one that does. So, from cheap to sure: NVIDIA's card, NVIDIA's support query, the
 // mark on disk, the finished bytes read back (dxbc::IsFastGeometryShader), then every shader drawn once into a private target and compared with
 // SV_PrimitiveID, and what the whole one hands on (colours, coordinates) with the draw without a geometry shader. Until all of them are right
-// the draws use the add-on's own vertex number; where one is wrong or can't be had, for good, SV_PrimitiveID in the pixel shader (Gone).
+// and where one is wrong or can't be had, for good (Gone), the pixel shader reads SV_PrimitiveID.
 //
 // The mark, renodx-soldier-numbers.txt beside the game's exe, keeps a crash from coming back at every start: the shaders being tried stand in it, on the
 // disk, before the driver is given the first of them, and only a clean end, or 600 frames of soldiers, takes them out. A start that finds some there locks them.
@@ -546,9 +546,9 @@ inline void Stop(std::string_view reason) {
 // The form in use, for the log: NVIDIA's with its function, the shaders checked, the driver, or another with the reason.
 inline std::string Name() {
   const internal::State& state = internal::state;
-  if (state.device == nullptr) return "our vertex number (NVIDIA's fast geometry shader not asked)";
+  if (state.device == nullptr) return "SV_PrimitiveID (NVIDIA's fast geometry shader not asked)";
   if (state.phase == internal::Phase::STOPPED) return std::format("SV_PrimitiveID ({})", state.stopped_by);
-  if (state.checked == 0) return "our vertex number (NVIDIA's fast geometry shader is being checked)";
+  if (state.checked == 0) return "SV_PrimitiveID (NVIDIA's fast geometry shader is being checked)";
   return std::format("NVIDIA's fast geometry shader ({}, form {}, {} shaders checked, driver {})", FUNCTION_NAME, FORM_NUMBER, state.checked, state.card.driver);
 }
 
@@ -587,7 +587,7 @@ inline uint32_t Ask(std::span<const uint8_t> vertex_shader) {
   return number;
 }
 
-// NVIDIA's geometry shader for a soldier draw's pattern (Ask), asked at EVERY draw that would use it: an answer counts as drawn. Null: our vertex number (not
+// NVIDIA's geometry shader for a soldier draw's pattern (Ask), asked at EVERY draw that would use it: an answer counts as drawn. Null: SV_PrimitiveID (not
 // checked yet, locked, refused, or its mark is not on the disk yet).
 inline ID3D11GeometryShader* Find(uint32_t pattern_number) {
   internal::State& state = internal::state;
