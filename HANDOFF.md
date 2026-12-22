@@ -1449,6 +1449,7 @@
 - [x] 12-22 11:3x: R-2617: Divinity 2 finished (fix_divinity2_1222 52f08dd72), one fresh review runs. The other game lanes go on. Owner: coord.
 - [x] 12-22 11:3x: R-2617: Divinity 1 finished (fix_divinity1_1222 4f1369057), one fresh review runs.; R-922: Done: scRGB at most 1/255 from the game's 8-bit picture, scRGB against HDR10 0.0005; both controls caught (fix_divinity1_1222). Owner: coord.
 - [x] 12-22 11:3x: R-2616: The recorder is finished (recorder_1222 54c96ea08), two blind reviews run. Its take script: smoke + night, day, campaign, about 28 minutes, 71 GB; waits for the merge and ATN's word. Owner: coord.
+- [x] 12-22 11:4x: R-2617: Shogun 2 finished (fix_shogun2_1222 4e0948a49), one fresh review runs; one test control misses its bar, the reviewer judges it.; R-2462: Answered: the campaign crash and the ray trace crash are one run, on quitting, in the game's own exit code; the page dump crash was our own tool, fixed 12-07. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
