@@ -4657,14 +4657,15 @@ class RtScene12 {
         }
       }
       const std::string_view told = ((held && playback_.held_frames <= sequence.size()) ? std::string_view(sequence[playback_.held_frames - 1]) : std::string_view());
+      const auto tells = [&told](char letter) { return told.find(letter) != std::string_view::npos; };
       for (size_t place = (held ? last_frame_request : 0); place < PlaybackRequests(); ++place) {
         size_t index = place;
-        if (const uint32_t request = playback_.requests[place].header.request; told.contains('r') && request != 1) {
+        if (const uint32_t request = playback_.requests[place].header.request; tells('r') && request != 1) {
           index = std::ranges::find(playback_.requests.begin() + last_frame_request, playback_.requests.end(), 5u - request,
                                     [](const PlaybackRequest& other) { return other.header.request; })
                   - playback_.requests.begin();
         }
-        if (told.contains('m') && playback_.requests[index].header.request == 2) continue;
+        if (tells('m') && playback_.requests[index].header.request == 2) continue;
         if (place == last_frame_request) {
           if (held) {
             next_slot_ = held_frame_slot;
@@ -4715,12 +4716,12 @@ class RtScene12 {
             block->rt_bounce_width = (block->rt_width + scale - 1u) / scale;
             block->rt_bounce_height = (block->rt_height + scale - 1u) / scale;
           }
-          if (told.contains('c') && playback_.requests[index].header.request == 1) {
+          if (tells('c') && playback_.requests[index].header.request == 1) {
             block->rt_di_flags |= dlaa_bridge::RT_DI_RESET;
             block->version = std::max(block->version, 32u);  // the word's first version
           }
           if (playback_.requests[index].header.request == 3) {
-            block->rt_path_flags &= ~((told.contains('w') ? dlaa_bridge::RT_PATH_SHARC : 0u) | (told.contains('t') ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u));
+            block->rt_path_flags &= ~((tells('w') ? dlaa_bridge::RT_PATH_SHARC : 0u) | (tells('t') ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u));
           }
           if (rays.has_value()) {
             const uint32_t recorded_rays = std::exchange(block->rt_bounce_rays, *rays);
