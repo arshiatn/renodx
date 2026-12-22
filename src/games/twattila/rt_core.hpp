@@ -1303,6 +1303,8 @@ struct Runtime {
   // The atlas slices of placed meshes that stay: not reused however long nobody drew them.
   std::bitset<dlaa_bridge::RT_ATLAS_SLICES> kept_slices;
   std::unordered_set<const ID3D11Resource*> slices_wanted;  // this frame's masks that found no slice (compared only)
+  // With slices_wanted: those of meshes placed once, as captured (the helper has them RECENT_FRAMES).
+  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> fixed_slices;
   // A static draw's short key (its shader, arguments, first vertex buffer and index buffer) and the full key it stood
   // for; ambiguous once it stood for two (instances told apart by their constants): Capture's fast path.
   struct ShortKey {
@@ -2105,6 +2107,45 @@ inline void HoldKeptSlices() {
       runtime.kept_slices.set(seen.slice);
     }
   }
+}
+
+// The frames a placed mesh may be unseen in this frame's trace: Update's, or fewer where a leaf in view found no slice of the
+// atlas: the longest unseen ones give theirs, in this one request (FreeKeptSlices after it). runtime.mutex held.
+inline uint32_t KeptFramesForSlices() {
+  runtime.fixed_slices.reset();
+  if (!runtime.keep_seen || runtime.slices_wanted.empty()) return runtime.kept_frames;
+  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> in_use;
+  for (const auto& [texture, slice] : std::views::values(runtime.atlas_slices)) in_use.set(slice);
+  std::vector<kept_casters::Mesh> leaves;
+  for (const auto& [key, seen] : runtime.known) {
+    if (seen.slice == kept_casters::NO_SLICE) continue;
+    if (seen.placed_mesh) {
+      leaves.push_back({.frame = seen.frame, .slice = seen.slice});
+    } else {
+      runtime.fixed_slices.set(seen.slice);
+    }
+  }
+  return std::min(runtime.kept_frames, kept_casters::FramesForSlices(leaves, runtime.slice_used, in_use, runtime.fixed_slices, runtime.slices_wanted.size(),
+                                                                     runtime.frame));
+}
+
+// Traced with KeptFramesForSlices' `kept_frames`: the meshes the helper let go in that request (its age test is this one) forgotten
+// here too, and the slices nothing holds any more free for the next frame. runtime.mutex held.
+inline void FreeKeptSlices(uint32_t kept_frames) {
+  if (!runtime.keep_seen || runtime.slices_wanted.empty()) return;
+  std::erase_if(runtime.known, [&](const auto& entry) {
+    const auto& [key, seen] = entry;
+    return seen.placed_mesh && seen.frame + kept_frames < runtime.frame;
+  });
+  HoldKeptSlices();
+  std::erase_if(runtime.atlas_slices, [&](const auto& entry) {
+    const uint32_t slice = entry.second.second;
+    if (runtime.kept_slices.test(slice) || runtime.fixed_slices.test(slice) || runtime.slice_used[slice] + kept_casters::UNSEEN_FRAMES >= runtime.frame) {
+      return false;
+    }
+    runtime.free_slices.push_back(slice);
+    return true;
+  });
 }
 
 // The atlas slice holding the opacity mask `texture` (copied into a free slice when new; the least recently used one
@@ -4651,24 +4692,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
-  uint32_t kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames);
-  // A leaf in view found no slice of the atlas: the longest unseen ones give theirs, in this one request; free for the next.
-  const bool slices_asked = !runtime.scene_gone && runtime.keep_seen && !runtime.slices_wanted.empty();
-  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> fixed_slices;  // of meshes placed once, as captured: the helper has them RECENT_FRAMES
-  if (slices_asked) {
-    std::vector<kept_casters::Mesh> leaves;
-    std::bitset<dlaa_bridge::RT_ATLAS_SLICES> slices_in_use;
-    for (const auto& [texture, slice] : std::views::values(runtime.atlas_slices)) slices_in_use.set(slice);
-    for (const auto& [key, seen] : runtime.known) {
-      if (seen.slice == kept_casters::NO_SLICE) continue;
-      if (seen.placed_mesh) {
-        leaves.push_back({.frame = seen.frame, .slice = seen.slice});
-      } else {
-        fixed_slices.set(seen.slice);
-      }
-    }
-    kept_frames = std::min(kept_frames, kept_casters::FramesForSlices(leaves, runtime.slice_used, slices_in_use, fixed_slices, runtime.slices_wanted.size(), runtime.frame));
-  }
+  const uint32_t kept_frames = KeptFramesForSlices();
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4695,7 +4719,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.profile.file.is_open() ? dlaa_bridge::RT_PROFILE : 0u)
                | (runtime.settings.debug_log ? dlaa_bridge::RT_DETAILS : 0u)
                | (std::array<uint32_t, 6>{0u, 1u, 2u, 2u, 3u, 3u}[std::min(runtime.settings.smoke_quality, 5u)] << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT),
-      .kept_frames = kept_frames,
+      .kept_frames = (runtime.scene_gone ? 1u : kept_frames),
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The paths' first ray ends at the smaller of the bounce's reach and this one (rt_path.hlsli FirstRange): with no AO of its own the
       // request carries the bounce's, or a hidden AO Range would cut the bounce and let the sky in behind it.
@@ -4824,20 +4848,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
       }
     }
-    if (slices_asked) {
-      // As the helper let them go in this request (its age test is this one), so no slice comes free under a mesh it still has.
-      std::erase_if(runtime.known, [&](const auto& entry) {
-        const auto& [key, seen] = entry;
-        return seen.placed_mesh && seen.frame + kept_frames < runtime.frame;
-      });
-      HoldKeptSlices();
-      std::erase_if(runtime.atlas_slices, [&](const auto& entry) {
-        const uint32_t slice = entry.second.second;
-        if (runtime.kept_slices.test(slice) || fixed_slices.test(slice) || runtime.slice_used[slice] + kept_casters::UNSEEN_FRAMES >= runtime.frame) return false;
-        runtime.free_slices.push_back(slice);
-        return true;
-      });
-    }
+    FreeKeptSlices(kept_frames);
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
     objects.traced_ambient = (runtime.settings.ambient_occlusion ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);

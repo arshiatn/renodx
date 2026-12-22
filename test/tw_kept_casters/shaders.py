@@ -1,0 +1,32 @@
+# The card test's shaders (card.cpp): rt_kept_boxes and rt_place as they are, then rt_place with one planted fault each.
+# shaders.py <repository> <out folder> <dxc.exe>
+import pathlib, shutil, subprocess, sys
+
+repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+source = repo / "src/games/twattila/dlaa_helper"
+FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli"]
+# name, kernel, file, text, text in its place
+BUILDS = [
+    ("KEPT_BOXES", "rt_kept_boxes", None, None, None),
+    ("PLACE", "rt_place", None, None, None),
+    # C14: gone outside the view, kept in it.
+    ("PLACE_TURNED", "rt_place", "rt_place.cs_6_5.hlsl", "if (in_view) return false;", "if (!in_view) return false;"),
+    # view: the view's own five normals alone (the box beside a corner of the view counts as in it).
+    ("PLACE_FIVE_AXES", "rt_place", "rt_kept_view.hlsli", "box_axis < 3u; ++box_axis", "box_axis < 0u; ++box_axis"),
+    # box: the left-out triangles' corners counted (0 in place of not a number).
+    ("KEPT_BOXES_ALL", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "if (any((asuint(position) & EXPONENT) == EXPONENT)) continue;",
+     "if (any((asuint(position) & EXPONENT) == EXPONENT)) { low = min(low, 0.f); high = max(high, 0.f); }"),
+]
+for name, kernel, changed, old, new in BUILDS:
+    folder = out / "shaders" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    for file in FILES:
+        shutil.copyfile(source / file, folder / file)
+    if changed:
+        text = (folder / changed).read_text(encoding="utf-8")
+        if text.count(old) != 1:
+            sys.exit(f"{name}: its text is {text.count(old)} times in {changed}")
+        (folder / changed).write_text(text.replace(old, new), encoding="utf-8")
+    subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Vn", name,
+                    str(folder / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL)
+print(len(BUILDS), "shaders")
