@@ -840,7 +840,9 @@ void TestNumbers() {
     Check(stepped.mapped == held * MB && requests == held / 128, std::format("target: {} MB known, one step a request", need));
   }
   Check(wide.Target(0, 326000ull * 8960) == 2816 * MB, "target: 326,000 clusters waiting, no step to spare");
-  Check(ClusterBudget{.limit = 700 * MB}.Target(985 * MB, 0) == 700 * MB, "target: at most the limit");
+  Check(ClusterBudget{.limit = 700 * MB, .all_steps = true}.Target(985 * MB, 0) == 700 * MB
+            && ClusterBudget{.mapped = 640 * MB, .limit = 700 * MB}.Target(985 * MB, 0) == 700 * MB,
+        "target: at most the limit");
   const ClusterBudget budget = {.mapped = 1000, .limit = 1000};
   Check(budget.InstancesThatFit(400, 200, 9, 100) == 2 && budget.InstancesThatFit(400, 250, 2, 100) == 2 && budget.InstancesThatFit(400, 251, 9, 100) == 1
             && budget.InstancesThatFit(400, 501, 9, 100) == 0 && budget.InstancesThatFit(400, 200, 9, UINT64_MAX) == 0 && budget.InstancesThatFit(1001, 1, 9, 0) == 0,
