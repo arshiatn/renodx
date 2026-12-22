@@ -1,10 +1,13 @@
 """Static checks for mistakes that shipped once; prints each finding, exit 1 on any.
 
-python -I static_checks.py [--rev <commit>]   (--rev: that commit's files, e.g. a fix's parent as the control that must fail)
+python -I static_checks.py [--rev <commit>] [--tree <repo>]   (--rev: that commit's files, e.g. a fix's parent as the control
+that must fail; --tree: another checkout, default the one this script is in)
 
 1. tonemap: every game folder that calls rt_scene::Install draws the Debug View from its tone mapper: rt_scene::OnTonemapDrawn
    after each anti_aliasing::OnTonemapDrawn, in the same on_drawn. Pharaoh's never did and its Debug View rows stayed hidden;
-   the page dump sets debug_view_drawn itself, so only this check sees it.
+   the page dump sets debug_view_drawn itself, so only this check sees it. A host with a scene of its own
+   (rt_scene::InstallScene: Shogun 2, Rome Remastered, Ryse, Tales, Expeditions, both Divinity) must draw it too
+   (OnTonemapDrawn or rt_scene::DrawDebugView), unless its page handles the "RayTracedDebugView" row itself (Tales hides it).
 2. comptr: `&x` passed where a function or named lambda takes a WRL ComPtr<T>* and reads what it holds (`*p`, `p->Get()`,
    or hands `p` on). ComPtr's operator& releases the object first (ComPtrRef's conversion), so such a callee always sees an
    empty ComPtr: GrowBuffer(&member) made 16 MiB of buffers every frame, KeepCamera(&member) a D3D11 buffer every call.
@@ -30,7 +33,7 @@ import re
 import subprocess
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[4]
+ROOT = pathlib.Path(sys.argv[sys.argv.index('--tree') + 1] if '--tree' in sys.argv else pathlib.Path(__file__).resolve().parents[4])
 GAMES = 'src/games/'
 SUFFIXES = ('.hpp', '.cpp', '.h')
 CLOSE = {'(': ')', '[': ']', '{': '}', '<': '>'}
@@ -124,7 +127,12 @@ def check_tonemap(files):
             for match in re.finditer(r'anti_aliasing::OnTonemapDrawn\(', text):
                 if 'rt_scene::OnTonemapDrawn(' not in text[match.end():text.find('}', match.end())]:
                     findings.append(f'tonemap: {name}:{line_of(text, match.start())} anti_aliasing::OnTonemapDrawn with no rt_scene::OnTonemapDrawn after it')
-    return findings, hosts
+    scene_hosts = sorted({name.split('/')[2] for name, text in files.items() if 'rt_scene::InstallScene(' in text} - set(hosts))
+    findings += [f'tonemap: {host} installs a ray scene of its own but never draws its Debug View (rt_scene::OnTonemapDrawn / DrawDebugView)'
+                 for host in scene_hosts
+                 if not any(re.search(r'rt_scene::(?:OnTonemapDrawn|DrawDebugView)\(|"RayTracedDebugView"', text)
+                            for name, text in files.items() if name.startswith(f'{GAMES}{host}/'))]
+    return findings, hosts + scene_hosts
 
 
 def reads_held(body, parameter):
