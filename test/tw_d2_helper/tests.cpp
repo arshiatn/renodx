@@ -84,6 +84,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -3225,6 +3226,8 @@ int main(int argc, char** argv) {
       shadows_in_file(1);
       const bool on = !switches::ShadowsOff(L"x");
       std::ofstream(settings_file, std::ios::binary) << "<attribute id=\"MapKey\" value=\"ShadowsEnabled\" type=\"22\" />\r\n<attribute id=\"Value\" value=\"0\" type=\"4\" />\r\n";
+      // Both writes can fall into one tick of the file system's clock; the game's Apply comes later than the last look.
+      std::filesystem::last_write_time(settings_file, switches::state.written + std::chrono::seconds(1));
       const bool soon = !switches::ShadowsOff(L"x");
       Sleep(1100);
       const bool later = switches::ShadowsOff(L"x");
