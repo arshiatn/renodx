@@ -229,6 +229,18 @@ static void MarkPart() {
   Row(reason.empty(), "half a file and the key: tried again");
 
   DeleteMark();
+  WaitSaved(*mark, fgs::internal::TryShaders(mark.get(), two));
+  const HANDLE held = CreateFileW(fgs::internal::MarkPath().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  const uint64_t held_version = fgs::internal::TryShaders(mark.get(), {&sixth, 1});
+  Sleep(80);
+  const bool waited = mark->saved_version.load() < held_version && !mark->unwritable.load();
+  CloseHandle(held);
+  WaitSaved(*mark, held_version);
+  Row(waited && OnFile("testing", sixth), "another program holds the file for a moment: written once it lets go");
+  Crash(&mark);
+
+  DeleteMark();
+  mark = start(card, true, &reason);
   CreateDirectoryW((fgs::internal::MarkPath() + L".new").c_str(), nullptr);
   WaitSaved(*mark, fgs::internal::TryShaders(mark.get(), two));
   Row(mark->unwritable.load() && mark->saved_version.load() == 0, "a file that can't be written: said, never counted as written");
@@ -597,9 +609,8 @@ static void OrderPart() {
     bool marked = false;
     for (int count = 0; count < 200 && !marked; ++count) {
       Present(&game);
-      const bool on_disk = OnFile("testing", pattern);
       marked = fgs::Find(pattern) != nullptr;
-      early = early || (marked && !on_disk);
+      early = early || (marked && !OnFile("testing", pattern));
       fgs::NoteSoldierFrame();
       Sleep(1);
     }

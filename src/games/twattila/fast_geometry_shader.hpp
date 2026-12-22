@@ -149,7 +149,17 @@ inline void WriteMark(Mark* mark) {
     DWORD written = 0;
     saved = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE && written == text.size() && FlushFileBuffers(file) != FALSE;
     CloseHandle(file);
-    saved = saved && MoveFileExW(written_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (saved) {
+      // A virus scanner or an editor can hold either file for a moment.
+      constexpr int ATTEMPTS = 20;
+      saved = false;
+      for (int attempt = 0; attempt < ATTEMPTS && !saved; ++attempt) {
+        if (attempt != 0) {
+          Sleep(10);
+        }
+        saved = MoveFileExW(written_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+      }
+    }
   }
   if (!saved) {
     mark->unwritable = true;
