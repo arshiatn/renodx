@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_soldier_passes' }
-$Controls = @('pose_now', 'next_record', 'place_of_depth', 'no_jitter', 'no_base', 'every_dispatch', 'front_only', 'not_turned', 'two_corners', 'no_further', 'depth_before', 'no_raster_rule', 'no_check')
+$Controls = @('pose_now', 'next_record', 'place_of_depth', 'no_jitter', 'no_base', 'every_dispatch', 'front_only', 'not_turned', 'two_corners', 'no_further', 'depth_before', 'no_raster_rule', 'no_sums', 'no_check')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'soldier_passes.exe'
 if ($Step -ne 'run') {

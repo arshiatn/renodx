@@ -74,6 +74,7 @@ constexpr std::array CONTROLS = {
     Control{"no_further", "previous.w - current.w;", "0.f;"},
     Control{"depth_before", "MotionClip(motion_current, float4(place, 1.f)).w", "MotionClip(motion_previous, float4(before, 1.f)).w"},
     Control{"no_raster_rule", "(candidate.covers ? 0.f : 1.f)", "0.f"},
+    Control{"no_sums", "4.f / 16777216.f", "0.f"},
     Control{"no_check", "    known = hit.drawn", "    known = true || hit.drawn"},
 };
 // Changes that the live check has to refuse: not faults of ours but what a changed mesh would do.
@@ -906,6 +907,8 @@ int main(int argc, char** argv) try {
   game_near.as_the_game = true;
   Scene game_far = game_primitive;
   game_far.name = "battle 2 km from the map's origin seen from 100 m, drawn as the game draws";
+  game_far.width = 3840;  // enough pixels of soldiers so far away for the bars
+  game_far.height = 2160;
   game_far.away = 2.2;
   game_far.near_plane = 1.;
   game_far.start = {.eye = {0., 40., -95.}, .pitch = -0.3};

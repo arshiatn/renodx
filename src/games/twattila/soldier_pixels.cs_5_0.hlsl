@@ -212,6 +212,10 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
   // of a triangle seen on its edge is drawn. A corner behind the eye: by the weights alone.
   hit.outside = (min(hit.weights.x, min(hit.weights.y, hit.weights.z)) >= 0.f) ? 0.f : 1e6f;
   hit.covers = hit.outside == 0.f;
+  // How far the game's sums may put its corners from ours: metres, then pixels (SOLDIER_OFF_SUMS).
+  const float sums = SOLDIER_OFF_SUMS * (length(motion_eye.xyz) + at.view_depth);
+  const float2 sums_pixels = 0.5f * motion_times.zw * float2(length(motion_current[0].xyz), length(motion_current[1].xyz)) * (sums / at.view_depth);
+  bool on_edge = false;
   [branch]
   if (min(hit.corners.w[0], min(hit.corners.w[1], hit.corners.w[2])) > 0.f) {
     float2 snapped[3];
@@ -223,6 +227,8 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
     turned = Cross(snapped[1] - snapped[0], snapped[2] - snapped[0]);
     hit.outside = 0.f;
     hit.covers = turned != 0.f;
+    const float longest = max(length(snapped[1] - snapped[0]), max(length(snapped[2] - snapped[1]), length(snapped[0] - snapped[2])));
+    on_edge = abs(turned) <= (SOLDIER_INSIDE + sums_pixels.x + sums_pixels.y) * longest;
     [unroll]
     for (uint edge = 0u; edge < 3u; ++edge) {
       const float2 from = snapped[edge];
@@ -235,7 +241,8 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
     }
   }
   // Clip space has y up, so a clockwise triangle, a front face, has a negative sum.
-  hit.drawn = (draw[1].w & ((turned < 0.f) ? DRAW_FRONT : DRAW_BACK)) != 0u && turned != 0.f;
+  // One known by its own number was drawn: where it is too thin on the screen to tell its side from here, that is the raster's word.
+  hit.drawn = ((draw[1].w & ((turned < 0.f) ? DRAW_FRONT : DRAW_BACK)) != 0u && turned != 0.f) || (on_edge && (draw[1].w & DRAW_BY_VERTEX) == 0u);
   // A pixel just outside takes the plane's value there, as the raster's own interpolation; only a triangle seen on its edge is
   // held to its corners.
   if (min(hit.weights.x, min(hit.weights.y, hit.weights.z)) < -1.f || !(dot(hit.weights, 1.f) > 0.5f)) {
@@ -249,7 +256,9 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
   const float3 ray_y = cross(at.rows.x.xyz, motion_current[3].xyz) * (2.f / motion_times.w);
   const float share = SOLDIER_INSIDE * (abs(dot(normal, ray_x)) + abs(dot(normal, ray_y))) / max(abs(dot(normal, at.ray)), 1e-30f);
   hit.slope = (share < 1.f) ? share / (1.f - share) * at.view_depth : 1e6f;
-  hit.at_depth = hit.off <= SOLDIER_OFF_DEPTH + hit.slope + at.depth_steps;
+  // The game's sums move the plane along the ray the further the more it is seen on its edge.
+  const float moved = sums * dot(abs(hit.weights), 1.f) * length(normal) * abs(dot(motion_current[3].xyz, at.ray)) / max(abs(dot(normal, at.ray)), 1e-30f);
+  hit.at_depth = hit.off <= SOLDIER_OFF_DEPTH + hit.slope + moved + at.depth_steps;
   return hit;
 }
 
