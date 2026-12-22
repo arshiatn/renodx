@@ -1020,7 +1020,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     }
   }
 
-  // l, too: trunks the wind does not move, and ones whose facts are not read, ask for nothing.
+  // l, too: trunks the wind does not move, and ones whose facts are not read, ask for nothing; their still copy stays (placed, or in its turn).
   for (const bool read : {true, false}) {
     fresh();
     const Mesh trunk = make_mesh(100, 63);
@@ -1035,9 +1035,10 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     }
     draw(PLACED_TRUNKS_AT, trunk, 6);
     const auto* entry = held(trunk);
-    expect('l', entry != nullptr && entry->remap && runtime.plants.size() == 1 && runtime.compact.empty() && runtime.placements.size() == 1
-                    && runtime.scene.asked[SCENE_REST].draws == 0,
-           std::format("a trunk {}: {} swaying copies, {} placed", read ? "no wind moves" : "whose facts are not read", runtime.compact.size(), runtime.placements.size()));
+    expect('l', entry != nullptr && entry->remap && runtime.plants.size() == 1 && runtime.compact.empty() && runtime.scene.asked[SCENE_REST].draws == 0
+                    && runtime.known[runtime.last_key].frame == runtime.frame,
+           std::format("a trunk {}: {} swaying copies, its still copy drawn {}", read ? "no wind moves" : "whose facts are not read", runtime.compact.size(),
+                       runtime.known[runtime.last_key].frame == runtime.frame));
   }
 
   // p. The recorded frames' loads (coord_1218/night_1221/branch_motion/loads.txt: a frame's texels, triangles and clusters by kind) put into the
