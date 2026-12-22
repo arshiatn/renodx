@@ -3252,7 +3252,7 @@ static void TestSoldierNumbers() {
     enum class Readers : uint8_t { END, MIDDLE, LATE } readers = Readers::END;
     float step = 0.1f;  // the game's seconds a frame
     int frames = FRAMES;
-    bool other_triangles = false;  // the passes are told other triangles than the drawn ones in five frames, from the second on
+    bool other_triangles = false;  // the passes are told other triangles than the drawn ones in five frames, from the third on (the first with a last frame)
   };
   struct Seen {
     std::vector<std::vector<uint8_t>> pictures;  // the last frame's colours, depth, motion, its depth
@@ -3679,8 +3679,8 @@ static void TestSoldierNumbers() {
         context->UpdateSubresource(mesh.Get(), 0, nullptr, NOTHING.data(), 0, 0);
       }
       if (arm.readers != Run::Readers::LATE) EndFrame();
-      if (arm.other_triangles && frame >= 1 && frame <= 5) {
-        for (auto& draw : objects.soldiers.draws) draw.first_index += 3;
+      if (arm.other_triangles && frame >= 2 && frame <= 6) {
+        for (auto& draw : objects.soldiers.draws) ++draw.base_vertex;
       }
       // The late ones: their frame's end is the present alone, but for the frame that is looked at.
       if (arm.readers != Run::Readers::LATE || last_frame) read(false, true);
