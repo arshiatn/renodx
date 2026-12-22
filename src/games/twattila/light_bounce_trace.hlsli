@@ -74,14 +74,11 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
   BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
 #if defined(LIGHT_BOUNCE_PLANES)
-  // Its hemisphere is the G-buffer normal's, its own surface's plane hides what lies behind it. Where the depth buffer gave no
-  // plane (light_bounce_planes: facing the camera) the G-buffer's normal alone does both (the paper's own code knows no other:
-  // SSRT3's SSRTCS.compute:276-280, where a sample below it gives no light but still covers its sectors).
+  // Its hemisphere is the G-buffer normal's, its own surface's plane (light_bounce_planes) hides what lies behind it.
   float3 center_plane = center.normal;
 #endif
   center.normal = ReceiverNormal(int2(v0.xy));
 #if defined(LIGHT_BOUNCE_PLANES)
-  if (abs(dot(center_plane, center.position)) > 0.999999f * length(center.position)) center_plane = center.normal;
   if (dot(center_plane, center.position) > 0.f) center_plane = -center_plane;
 #endif
 #else
