@@ -33,8 +33,8 @@
 //    turned 90 degrees, the camera above the plants: they differ.
 // 7. Torch and Fire Shadows' point light shaders (the build's embed/0x<hash>.cso, nothing at t42 / b9: the game's light)
 //    against the game's D0C67938 / 5D1695BC on a 4 x 4 G-buffer, 8 lights each. CONTROL: the other falloff differs.
-// 8. Skip the Shadow Maps' forward readers (screen_space_shadows.hpp Patch with `forward` and `declare_position`, as
-//    PatchForwardShadows(..., true)): the 7 PS that read the atlas in ATN's traces, each drawn with every resource filled
+// 8. Skip the Shadow Maps' forward readers (screen_space_shadows.hpp Patch with `forward`, `declare_position` and `end_site`, as
+//    PatchForwardShadows(..., true, true)): both games' SHADOW_READER_SHADERS (the waters), each drawn with every resource filled
 //    and the shadow's constants by name (FORWARD_CONSTANTS): t49 unbound bit-identical to the game's bytes (atlas 0 and
 //    1), t49 = 1 over a lit atlas equal to the game's with every comparison failing (atlas 0). CONTROL: the atlas's value
 //    changes the game's output.
@@ -42,7 +42,7 @@
 //    G-buffer: 6 oblique normals (t5's two angles, gloss 0.3) lit from +x, +y and +z (sun 1, no ambient, no specular
 //    colour): the game's diffuse per unit albedo over its length the guides' normal; the game's ambient per unit albedo
 //    (every cube side 1) with specular colour 0.3 and 0 the guides' diffuse albedo over the albedo (1 - specular colour);
-//    their roughness the traced lobe's linear roughness (sqrt(0.0064) / gloss, gloss at least 0.25; the gloss 0.3: 0.2667).
+//    their roughness 1 - gloss (0.7).
 //    CONTROLS: the angles read the other way, the diffuse albedo without the specular colour.
 // 10. Light Through All Banners: the banners' vertex shaders (rigidtextureblend DBCC30FD, its 2 bones E7F0D71A) and the sails'
 //    (E4B46D0E, 52C2D565: Light Through Banners) output SV_Position first (register 0), which sss_thin reads; Coloured Shadows' albedo_power 1: 230F2241's diffuse is linear in
@@ -57,11 +57,9 @@
 //    clarity; the game's bytes with that c10 a metre deep equal its own half a metre deep (clarity 2; a flat surface, the
 //    depth buffer's ground by name). PatchWaterCaustics (on the game's bytes and on part 8's forward patch, as the runtime
 //    chains them): t51 unbound bit-identical. CONTROLS: the game's c10 a metre deep differs; t51 = 1 differs.
-// 13. Cut-outs on More Models: the units' and props' capture versions with the UV (the build's embed/rt_capture_unit_cut_out.cso,
-//    its 4 bones', rt_capture_rigid_standard_cut_out, rt_capture_rigid_default_cut_out: RT_CAPTURE_UV) stream out in
-//    TEXCOORD0's w the UV the game's 20A9E5FD / 3FC5424C / 51EDFD6E / 875BB987 give at TEXCOORD1 (what their pixel shaders'
-//    alpha test reads, tools/tw/wh1/cut_out_census_wh1.txt), as two halves. CONTROL: the captures
-//    without the UV.
+// 13. The units' and props' cut-outs in the rays: every SCENE_SHADERS row with a cut_out_shader (both games; the build's
+//    embed/*_cut_out.cso: RT_CAPTURE_UV) streams out in TEXCOORD0's w the UV the game's vertex shader gives at TEXCOORD1 (what
+//    their pixel shaders' alpha test reads: part 38), as two halves. CONTROL: the captures without the UV.
 // 14. Skip the Game's Reflection Passes: under the rays' reflections (t47 bound) the resolve replacement (part 2's) writes
 //    bit-identical texels whatever the march's hits (t5) and the scene's light mips (t6) hold, so their passes go with the
 //    march (tools/tw/wh1/reader_census_wh1.txt: nothing else reads them); without the rays it writes what the game's own
@@ -239,13 +237,21 @@
 //    off, Depth of Field 1); every value bit for bit the game's (tw_test::MatchVariant). CONTROLS (ours only, run 0):
 //    Fog Strength 0.5 and Fog & Sky Smoothing 2 (the fogs), Depth of Field 0.5 (the CoCs) each change over 1 in 1000
 //    of the values, every variant gap seen 10 times below that floor.
-// 36. Torch and Fire Shadows below 100% (the build's embed: Warhammer's D0C67938 and 5D1695BC, Warhammer II's D96A8DC3, F550D451
-//    and 0764179D, nothing at t42 / b9), 8 lights each, the spot lights with and without their light shaft: at 100% the game's
-//    bytes on a 4 x 4 G-buffer (within 1e-4); the same view in the corner of 8 x 8 targets with cb12 0.5 our 100% picture bit for
-//    bit, and in 6 x 6 targets with cb12 2 / 3 within 1e-3. CONTROL: 8 x 8 with cb12 unbound (as it was) differs.
+// 36. Torch and Fire Shadows below 100% (the build's embed: Warhammer's D0C67938 and 5D1695BC, Warhammer II's D96A8DC3, 9DD90B27,
+//    F550D451 and 0764179D, nothing at t42 / b9), 8 lights each at gamma 1 and 2.2, the spot lights with and without their light
+//    shaft: at 100% the game's bytes on a 4 x 4 G-buffer (within 1e-4); the same view in the corner of 8 x 8 targets with cb12 0.5
+//    our 100% picture bit for bit, and in 6 x 6 targets with cb12 2 / 3 our 100% picture bit for bit at that uv (the last column's
+//    and row's one rounding step of 2^-24 off, named). CONTROL: 8 x 8 with cb12 unbound (as it was) differs.
 // 37. The ground in the rays (the build's embed: Warhammer's 4 rt_capture_terrain_custom*, Warhammer II's 2) from 256 random
 //    vertices: at any camera the lower of the two heights the game's own bytes draw it at, the camera over it (no push) and 1 km
 //    off (9 cm away from height 0), x and z the game's. CONTROL: the game's far ground above height 0 is 9 cm over it.
+// 38. Every CUT_OUT_MASKS row of both games: the game's pixel shader, TEXCOORD1 the view's uv, discards exactly the pixels where
+//    the row's texture has an alpha below 0.5 (0.1, 0.55, 0.45, 0.9). CONTROL: that pattern in every other texture cuts nothing.
+// 39. The sun builds without a shadow (LIGHT_BOUNCE_DRAWS rows with `shadowless`: the game's Shadows Off): Patch gives code with the
+//    flag, PatchAmbient after it as the runtime; the single-sampled drawn: t49 unbound and 0 the game's bits, t49 0.25 and 1 the
+//    game's with its sun_colour x (1 - t49) (1e-5), Warhammer II's reflected environment off (its level reads the sun's colour);
+//    on: under t49 1 the reflected environment as without a shadow (Warhammer; Warhammer II once Patch keeps that read).
+//    CONTROL: without the flag (as it was) Patch gives nothing.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -709,13 +715,18 @@ static void TestSky(const std::string& games, const std::string& dump) {
               largest);
 }
 
-// A game's LIGHT_BOUNCE_DRAWS (its addon's table): each row's hash and ambient_final_sites (0 where unset).
-static std::vector<std::pair<uint32_t, uint32_t>> SunDraws(const std::string& games, const std::string& game) {
+// A game's LIGHT_BOUNCE_DRAWS (its addon's table): each row's hash, ambient_final_sites (0 where unset) and shadowless.
+struct SunRow {
+  uint32_t hash;
+  uint32_t final_sites;
+  bool shadowless;
+};
+static std::vector<SunRow> SunDraws(const std::string& games, const std::string& game) {
   const std::string text = ReadText(games + "/" + game + "/addon.cpp");
   const auto start = text.find("LIGHT_BOUNCE_DRAWS = {{");
   const auto end = text.find("}};", start);
   const std::string table = text.substr(start, end - start);
-  std::vector<std::pair<uint32_t, uint32_t>> draws;
+  std::vector<SunRow> draws;
   const std::regex row(R"(\{\.shader_hash = 0x([0-9A-F]{8})([^}]*)\})");
   const std::regex sites(R"(\.ambient_final_sites = (\w+))");
   for (auto found = std::sregex_iterator(table.begin(), table.end(), row); found != std::sregex_iterator(); ++found) {
@@ -729,15 +740,10 @@ static std::vector<std::pair<uint32_t, uint32_t>> SunDraws(const std::string& ga
                     : (name == "AMBIENT_SECOND_CUBE")       ? twattila::light_bounce::AMBIENT_SECOND_CUBE
                                                             : static_cast<uint32_t>(std::stoul(name));
     }
-    draws.emplace_back(static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), final_sites);
+    draws.push_back({.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .final_sites = final_sites,
+                     .shadowless = fields.find(".shadowless = true") != std::string::npos});
   }
   return draws;
-}
-
-static std::vector<uint32_t> SunHashes(const std::string& games) {
-  std::vector<uint32_t> hashes;
-  for (const auto& [hash, final_sites] : SunDraws(games, "twwarhammer")) hashes.push_back(hash);
-  return hashes;
 }
 
 static bool Multisampled(std::span<const uint8_t> code) {
@@ -754,8 +760,8 @@ static bool Multisampled(std::span<const uint8_t> code) {
 }
 
 static void TestAmbientPatch(const std::string& games, const std::string& dump) {
-  const auto hashes = SunHashes(games);
-  CHECK(hashes.size() == 31, "LIGHT_BOUNCE_DRAWS: %zu rows", hashes.size());
+  const auto rows = SunDraws(games, "twwarhammer");
+  CHECK(rows.size() == 31, "LIGHT_BOUNCE_DRAWS: %zu rows", rows.size());
   int found = 0;
   int created = 0;
   int drawn = 0;
@@ -763,9 +769,9 @@ static void TestAmbientPatch(const std::string& games, const std::string& dump) 
   int black_differs = 0;
   int halfway_misses = 0;
   int control_moved = 0;
-  for (const uint32_t hash : hashes) {
+  for (const auto& [hash, final_sites, shadowless] : rows) {
     const auto code = GameBytes(dump, hash);
-    const auto shadow = ambient_patch::Patch(code, false, 1);
+    const auto shadow = ambient_patch::Patch(code, false, 1, false, false, shadowless);
     bool foliage = false;
     const auto patched = ambient_patch::PatchAmbient(shadow.empty() ? std::span<const uint8_t>(code) : std::span<const uint8_t>(shadow), &foliage,
                                                      twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z);
@@ -825,8 +831,10 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
   int defaults_differ = 0;
   // Patch's own change (ho_g21 f7fb7a901 + cc349d79b): the Shader Model 4.1, gather 4.1 and pcf sun builds (no comparison)
   // patched too: Warhammer II's 18 rows (12 pcf + 6 gather 4.1) and these PS with Patch's defaults differ from before.
+  // Warhammer III's 4 (0BC5996C, 0E97AC37, 6C2BDBD8, E45E2675): the stride of their light list, 104, was read as dcl_temps and
+  // the sun's colour went to temp r67117157; 2010a0e98 finds the real one (r32). No other game's dump has such a token.
   constexpr std::array<std::pair<const char*, int>, 8> GAMES = {{{"twattila", 5}, {"twpharaohdynasties", 0}, {"twrome2", 0}, {"twthronesofbritannia", 5},
-                                                                 {"twtroy", 0}, {"twwarhammer2", 546}, {"twwarhammer3", 0}, {"twwarhammer", 276}}};
+                                                                 {"twtroy", 0}, {"twwarhammer2", 546}, {"twwarhammer3", 8}, {"twwarhammer", 276}}};
   int wh2_differ = 0;
   int defaults_off = 0;
   for (const auto& [game, expected_defaults_differ] : GAMES) {
@@ -834,7 +842,7 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
     int rows = 0;
     int patched = 0;
     int differ = 0;
-    for (const auto& [hash, final_sites] : SunDraws(games, game)) {
+    for (const auto& [hash, final_sites, shadowless] : SunDraws(games, game)) {
       const auto code = GameBytes(game_dump, hash);
       if (code.empty()) continue;
       ++rows;
@@ -886,7 +894,7 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
         "the other games: %d rows, %d differ (Warhammer II's 18 sun builds: %d, R-2019's %d site rows)", other_rows, other_differ, wh2_differ,
         AMBIENT_SITE_ROWS);
   CHECK(ours_differ == 31, "CONTROL Warhammer's: %d of 31 differ", ours_differ);
-  CHECK(all_shaders > 10000 && defaults_differ == 832 && defaults_off == 0, "Patch's defaults: %d of %d PS (x2) differ (832 expected), %d games off their count",
+  CHECK(all_shaders > 10000 && defaults_differ == 840 && defaults_off == 0, "Patch's defaults: %d of %d PS (x2) differ (840 expected), %d games off their count",
         defaults_differ, all_shaders, defaults_off);
   int declared = 0;
   for (const uint32_t hash : {0x0BF2DB7Fu, 0xBCB9B1D6u}) {
@@ -1508,7 +1516,13 @@ struct ForwardScene {
   int comparison_slot = -1;                                  // a point comparison sampler with `comparison` there (< 0: none)
   D3D11_COMPARISON_FUNC comparison = D3D11_COMPARISON_ALWAYS;
   int clamp_slot = -1;  // atlas_far_plane.hpp's point CLAMP sampler (no comparison) there (< 0: none)
+  int cut_out_slot = -1;           // part 38: TEXCOORD1 the view's uv (a texel a pixel), this slot's texture's alpha CUT_OUT_ALPHA
+  bool cut_out_elsewhere = false;  // ... every other 2D texture's instead, this slot's 1
+  float clear = 0.f;               // every target before the draw
 };
+
+// Part 38's alpha of texel (x, y): (x + y) % 4.
+constexpr std::array<float, 4> CUT_OUT_ALPHA = {0.1f, 0.55f, 0.45f, 0.9f};
 
 // A forward pixel shader's bytes drawn over 4 x 4 pixels: its inputs from a vertex shader made from its input signature
 // (floats pixel-varying values, integers 0), every resource it binds by reflection (`layout`: the game's bytes) filled
@@ -1534,6 +1548,11 @@ static std::vector<Float4> DrawForward(std::span<const uint8_t> code, std::span<
     if (input.SystemValueType != D3D_NAME_UNDEFINED) continue;
     const std::string name = "v" + std::to_string(index);
     const bool integer = input.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32;
+    if (scene.cut_out_slot >= 0 && std::strcmp(input.SemanticName, "TEXCOORD") == 0 && input.SemanticIndex == 1) {
+      vertex += ", out float4 " + name + " : TEXCOORD1";
+      body += " " + name + " = float4(corner, " + std::to_string(scene.input_w) + ", " + std::to_string(scene.input_w) + ");";
+      continue;
+    }
     vertex += std::string(", out ") + (input.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int4 " : (integer ? "uint4 " : "float4 ")) + name + " : " + input.SemanticName + std::to_string(input.SemanticIndex);
     body += " " + name + (integer ? " = 0;" : " = float4(corner.x * 0.31 + " + std::to_string(0.13f * static_cast<float>(index)) + ", corner.y * " +
                                                     (scene.flat ? "0" : "0.27") + " + 0.2, " +
@@ -1541,7 +1560,10 @@ static std::vector<Float4> DrawForward(std::span<const uint8_t> code, std::span<
                                                     ") + float4(0, " +
                                                     std::to_string(scene.height) + ", 0, 0);");
   }
-  const auto vertex_code = CompileText(vertex + ") {" + body + " }", "forward vertex", "main", "vs_5_0");
+  // The same vertex shader for every scene of a shader that moves no input.
+  static std::map<std::string, ComPtr<ID3DBlob>> vertex_codes;
+  auto& vertex_code = vertex_codes[vertex + ") {" + body + " }"];
+  if (vertex_code == nullptr) vertex_code = CompileText(vertex + ") {" + body + " }", "forward vertex", "main", "vs_5_0");
   ComPtr<ID3D11VertexShader> vertex_shader;
   ComPtr<ID3D11PixelShader> pixel_shader;
   device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf());
@@ -1627,6 +1649,9 @@ static std::vector<Float4> DrawForward(std::span<const uint8_t> code, std::span<
       for (size_t texel = 0; texel < texels.size(); ++texel) {
         const float vary = 0.05f * static_cast<float>(texel % 7);
         texels[texel] = {fill + vary, fill, fill - vary, 1.f};
+        if (scene.cut_out_slot >= 0 && (static_cast<int>(bind.BindPoint) == scene.cut_out_slot) != scene.cut_out_elsewhere) {
+          texels[texel][3] = CUT_OUT_ALPHA[((texel % 4) + (texel / 4)) % 4];
+        }
       }
       const bool cube = bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE || bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY;
       const bool array = bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY;
@@ -1682,6 +1707,9 @@ static std::vector<Float4> DrawForward(std::span<const uint8_t> code, std::span<
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   const D3D11_VIEWPORT viewport = {.Width = 4.f, .Height = 4.f, .MaxDepth = 1.f};
   context->RSSetViewports(1, &viewport);
+  for (auto* rtv : rtvs) {
+    if (rtv != nullptr) context->ClearRenderTargetView(rtv, std::array{scene.clear, scene.clear, scene.clear, scene.clear}.data());
+  }
   context->OMSetRenderTargets(static_cast<UINT>(rtvs.size()), rtvs.data(), nullptr);
   context->Draw(3, 0);
   context->ClearState();
@@ -1696,7 +1724,21 @@ static std::vector<Float4> DrawForward(std::span<const uint8_t> code, std::span<
   return texels;
 }
 
-static void TestForwardShadows(const std::string& dump) {
+// The hashes of a game's `list_name` (its addon.cpp: a list of numbers).
+static std::vector<uint32_t> ListedHashes(const std::string& games, const std::string& game, const std::string& list_name) {
+  const std::string text = ReadText(games + "/" + game + "/addon.cpp");
+  std::smatch listed;
+  std::vector<uint32_t> hashes;
+  if (!std::regex_search(text, listed, std::regex(list_name + R"( = \{([^}]*)\})"))) return hashes;
+  const std::string list = listed[1].str();
+  const std::regex hash(R"(0x([0-9A-F]{8}))");
+  for (auto found = std::sregex_iterator(list.begin(), list.end(), hash); found != std::sregex_iterator(); ++found) {
+    hashes.push_back(static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)));
+  }
+  return hashes;
+}
+
+static void TestForwardShadows(const std::string& games, const std::string& dump, const std::string& game_name, size_t readers) {
   const auto same_bits = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
     return !a.empty() && a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(Float4)) == 0;
   };
@@ -1704,9 +1746,10 @@ static void TestForwardShadows(const std::string& dump) {
   int identical = 0;
   int failing_same = 0;
   int controls = 0;
-  for (const uint32_t hash : {0x44B4A2F0u, 0x0BF2DB7Fu, 0xBCB9B1D6u, 0x7865CDC9u, 0x122F218Cu, 0x1A3FE75Fu, 0x0FDF70BFu}) {
+  const auto hashes = ListedHashes(games, game_name, "SHADOW_READER_SHADERS");
+  for (const uint32_t hash : hashes) {
     const auto game = GameBytes(dump, hash);
-    const auto ours = ambient_patch::Patch(game, true, 1, true);
+    const auto ours = ambient_patch::Patch(game, true, 1, true, true);
     if (game.empty() || ours.empty()) {
       std::printf("  %08X: %s\n", hash, game.empty() ? "no bytes" : "not patched");
       continue;
@@ -1744,11 +1787,13 @@ static void TestForwardShadows(const std::string& dump) {
     std::printf("  %08X (fill %g, sun %g%s, height %g): t49 unbound %s; t49 = 1 over a lit map %s every comparison failing\n", hash, lit.fill,
                 lit.sun, lit.glint ? ", glint" : "", lit.height, same ? "bit-identical" : "DIFFERS", blocked ? "equals" : "DIFFERS from");
   }
-  CHECK(patched == 7 && controls == 7 && identical == 7 && failing_same == 7, "forward shadows: %d patched, %d controls, %d identical, %d blocked",
-        patched, controls, identical, failing_same);
-  std::printf("forward shadows: %d of 7 patched; t49 unbound bit-identical %d, t49 = 1 equal to every comparison failing %d; CONTROL the map's value "
+  const int count = static_cast<int>(readers);
+  CHECK(hashes.size() == readers && patched == count && controls == count && identical == count && failing_same == count,
+        "%s forward shadows: %zu listed, %d patched, %d controls, %d identical, %d blocked", game_name.c_str(), hashes.size(), patched, controls, identical,
+        failing_same);
+  std::printf("%s forward shadows: %d of %zu patched; t49 unbound bit-identical %d, t49 = 1 equal to every comparison failing %d; CONTROL the map's value "
               "changes the game's output in %d\n",
-              patched, identical, failing_same, controls);
+              game_name.c_str(), patched, readers, identical, failing_same, controls);
 }
 
 // RunGuides' camera at b0 (anti_aliasing.hpp GuidesCamera): inverse view-projection identity, the camera at z 3, the 4 x 4's
@@ -1758,7 +1803,7 @@ constexpr std::array<float, 3> GUIDES_TEXEL_ON_RAY = {-0.25f, 0.25f, 0.5f};
 
 // The guides' four outputs (diffuse albedo, specular albedo, normal, roughness) for one G-buffer texel, as
 // anti_aliasing.hpp binds them: t0-t2 channels 1-3, u0-u3 (unorm 16-bit, float, unorm 16-bit) of 4 x 4, b0 the camera.
-static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunScene& scene, float water_roughness = 0.f, bool squared_lobe = false) {
+static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunScene& scene, float water_roughness = 0.f) {
   const std::array<ComPtr<ID3D11ShaderResourceView>, 3> channels = {
       View(4, 4, std::vector<Float4>(16, Float4{scene.normal[0], scene.normal[1], scene.gloss, 0.f})),
       View(4, 4, std::vector<Float4>(16, Float4{scene.albedo, scene.albedo, scene.albedo, 0.f})),
@@ -1769,7 +1814,6 @@ static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunSce
   guides_camera[20] = 0.25f;  // the inverse render size
   guides_camera[21] = 0.25f;
   guides_camera[22] = water_roughness;
-  guides_camera[23] = std::bit_cast<float>(squared_lobe ? 1u : 0u);
   const auto camera_buffer = Constants(guides_camera.data(), sizeof(guides_camera));
   constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT,
                                                   DXGI_FORMAT_R16_UNORM};
@@ -1818,10 +1862,9 @@ static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunSce
   return texel;
 }
 
-// The guides' roughness for a gloss: the traced lobe's linear roughness (rr_specular.hlsli ReflectAlphaOf's square root).
-static float LobeRoughness(float gloss, bool squared_lobe = false) {
-  const float roughness = 1.f - gloss;
-  return std::sqrt(squared_lobe ? std::max(roughness * roughness, 0.0064f) : (0.0064f / std::max(gloss * gloss, 0.0625f)));
+// CONTROL: the traced lobe's linear roughness for a gloss (rr_specular.hlsli ReflectAlphaOf's square root), the guides' in Warhammer before.
+static float LobeRoughness(float gloss) {
+  return std::sqrt(0.0064f / std::max(gloss * gloss, 0.0625f));
 }
 
 // RrSpecularAlbedo itself (the file the guides include) at a given F0, roughness and NdotV.
@@ -1896,7 +1939,7 @@ static void TestGuides(const std::string& games, const std::string& dump) {
       largest = std::max(largest, miss);
       normal_misses += (miss > 1e-4f) ? 1 : 0;
     }
-    roughness_misses += (std::fabs(ours[3][0] - LobeRoughness(0.3f)) > 1e-4f) ? 1 : 0;
+    roughness_misses += (std::fabs(ours[3][0] - 0.7f) > 1e-4f) ? 1 : 0;
     const auto other = RunGuides(swapped.Get(), {.albedo = 0.5f, .normal = normal, .gloss = 0.3f, .specular = 0.3f});
     swapped_differ += (std::fabs(other[2][0] - ours[2][0]) + std::fabs(other[2][1] - ours[2][1]) > 1e-3f) ? 1 : 0;
     // The ambient per unit albedo with specular colour 0.3 over the one with 0: the game's (1 - specular colour).
@@ -2039,7 +2082,7 @@ static void TestWater(const std::string& games, const std::string& dump) {
   }
   // Caustics: on the game's bytes and on top of part 8's forward patch.
   const auto caustic = water_patch::PatchWaterCaustics(game, WATER);
-  const auto forward = ambient_patch::Patch(game, true, 1, true);
+  const auto forward = ambient_patch::Patch(game, true, 1, true, true);
   const auto chained = water_patch::PatchWaterCaustics(forward, WATER);
   ForwardScene lit = metre;
   lit.scatter = SCATTER;
@@ -2061,21 +2104,26 @@ static void TestWater(const std::string& games, const std::string& dump) {
               unbound ? "yes" : "NO", tiled ? "differs" : "SAME");
 }
 
-static void TestCutOuts(const std::string& root, const std::string& dump) {
-  const std::string embed = root + "/build/twwarhammer.include/embed/";
+static void TestCutOuts(const std::string& root, const std::string& dump, const std::string& game_name, size_t rows) {
+  const std::string embed = root + "/build/" + game_name + ".include/embed/";
   uint32_t state = 777u;
   const auto unit = [&state](float low, float high) {
     state = state * 1664525u + 1013904223u;
     return low + ((high - low) * static_cast<float>(state >> 8) / 16777216.f);
   };
-  int values = 0;
+  size_t values = 0;
   int misses = 0;
   int control = 0;
-  for (const auto& [hash, name] : {std::pair{0x20A9E5FDu, "rt_capture_unit"}, std::pair{0x3FC5424Cu, "rt_capture_unit_4_bones"},
-                                    std::pair{0x51EDFD6Eu, "rt_capture_rigid_standard"}, std::pair{0x875BB987u, "rt_capture_rigid_default"}}) {
+  // The rows of SCENE_SHADERS with a capture of their UV.
+  const std::string text = ReadText(root + "/src/games/" + game_name + "/addon.cpp");
+  const std::regex row(R"(\{\.hash = 0x([0-9A-F]{8}), \.capture_shader = __(\w+),[^{}]*\.cut_out_shader = __(\w+))");
+  size_t found_rows = 0;
+  for (auto found = std::sregex_iterator(text.begin(), text.end(), row); found != std::sregex_iterator(); ++found) {
+    ++found_rows;
+    const auto hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16));
     const auto game = GameBytes(dump, hash);
-    const auto cut_out = Bytes(embed + name + "_cut_out.cso");
-    const auto plain = Bytes(embed + name + ".cso");
+    const auto cut_out = Bytes(embed + (*found)[3].str() + ".cso");
+    const auto plain = Bytes(embed + (*found)[2].str() + ".cso");
     ComPtr<ID3D11ShaderReflection> reflection;
     if (game.empty() || FAILED(D3DReflect(game.data(), game.size(), IID_ID3D11ShaderReflection, reinterpret_cast<void**>(reflection.GetAddressOf())))) {
       CHECK(false, "cut-outs: %08X's bytes", hash);
@@ -2103,6 +2151,7 @@ static void TestCutOuts(const std::string& root, const std::string& dump) {
     const auto without = StreamOut(game, plain, capture_world, vertices, constants);
     CHECK(!expected.empty() && ours.size() == expected.size() * 2 && without.size() == ours.size(), "cut-outs: %08X's stream out", hash);
     if (expected.empty() || ours.size() != expected.size() * 2 || without.size() != ours.size()) continue;
+    const int misses_before = misses;
     for (size_t vertex = 0; vertex < expected.size() / 2; ++vertex) {
       const auto halves = [](float packed) {
         uint32_t bits = 0;
@@ -2117,11 +2166,12 @@ static void TestCutOuts(const std::string& root, const std::string& dump) {
         control += (std::fabs(other[axis] - expected[(vertex * 2) + axis]) > 1e-3f) ? 1 : 0;
       }
     }
+    if (misses != misses_before) std::printf("  %s %08X: %d of 32 values off its TEXCOORD1\n", game_name.c_str(), hash, misses - misses_before);
   }
-  CHECK(values == 128 && misses == 0 && control > 0, "cut-outs: %d values, %d misses, CONTROL %d differ", values, misses, control);
-  std::printf("cut-outs: rt_capture_unit(_4_bones)_cut_out, rt_capture_rigid_standard / default_cut_out against 20A9E5FD / 3FC5424C / 51EDFD6E / "
-              "875BB987's TEXCOORD1, %d values, %d misses; CONTROL without the UV: %d differ\n",
-              values, misses, control);
+  CHECK(found_rows == rows && values == rows * 32 && misses == 0 && control > static_cast<int>(values / 2), "%s cut-outs: %zu rows, %zu values, %d misses, CONTROL %d differ",
+        game_name.c_str(), found_rows, values, misses, control);
+  std::printf("%s cut-outs: %zu captures with the UV against the game's TEXCOORD1, %zu values, %d misses; CONTROL without the UV: %d differ\n",
+              game_name.c_str(), found_rows, values, misses, control);
 }
 
 static void TestReflectionInputs(const std::string& games, const std::string& dump) {
@@ -4486,16 +4536,7 @@ static void TestWh2ReflectionSkip(const std::string& games) {
 // with the game's sampler or (own_sampler) our point CLAMP sampler at s1.
 static void TestReplaceMaps(const std::string& games, const std::string& dump, const char* game, const char* list_name, int sampler_slot,
                             bool own_sampler) {
-  const std::string text = ReadText(games + "/" + game + "/addon.cpp");
-  std::smatch listed;
-  std::vector<uint32_t> hashes;
-  if (std::regex_search(text, listed, std::regex(std::string(list_name) + R"( = \{([^}]*)\})"))) {
-    const std::string list = listed[1].str();
-    const std::regex hash(R"(0x([0-9A-F]{8}))");
-    for (auto found = std::sregex_iterator(list.begin(), list.end(), hash); found != std::sregex_iterator(); ++found) {
-      hashes.push_back(static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)));
-    }
-  }
+  const auto hashes = ListedHashes(games, game, list_name);
   const auto draws = SunDraws(games, game);
   const auto same_bits = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
     return !a.empty() && a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(Float4)) == 0;
@@ -4511,12 +4552,12 @@ static void TestReplaceMaps(const std::string& games, const std::string& dump, c
   int single_missed = 0;
   for (const uint32_t hash : hashes) {
     const auto code = GameBytes(dump, hash);
-    const auto row = std::ranges::find(draws, hash, &std::pair<uint32_t, uint32_t>::first);
+    const auto row = std::ranges::find(draws, hash, &SunRow::hash);
     const auto shadow = ambient_patch::Patch(code, false, 1);
     bool foliage = false;
     const auto ambient = (row == draws.end()) ? std::vector<uint8_t>()
                                               : ambient_patch::PatchAmbient(shadow.empty() ? std::span<const uint8_t>(code) : std::span<const uint8_t>(shadow),
-                                                                            &foliage, row->second);
+                                                                            &foliage, row->final_sites);
     const auto& ours = ambient.empty() ? shadow : ambient;
     if (code.empty() || shadow.empty() || row == draws.end()) {
       std::printf("  %s %08X: %s\n", game, hash, code.empty() ? "no bytes" : (shadow.empty() ? "no shadow patched" : "not in LIGHT_BOUNCE_DRAWS"));
@@ -4695,7 +4736,7 @@ static void TestWh2AmbientReaders(const std::string& games, const std::string& d
   int rows = 0;
   int red_only = 0;
   int follows = 0;
-  for (const auto& [hash, final_sites] : SunDraws(games, "twwarhammer2")) {
+  for (const auto& [hash, final_sites, shadowless] : SunDraws(games, "twwarhammer2")) {
     const auto code = GameBytes(dump, hash);
     if (code.empty() || Multisampled(code)) continue;
     ComPtr<ID3D11ShaderReflection> reflection;
@@ -4867,12 +4908,11 @@ static void TestReflectionOcclusionStrength(const std::string& games) {
 }
 
 // Part 33.
-static void TestGuideFresnel(const std::string& games, bool lobe) {
-  const std::string path = games + (lobe ? "/twwarhammer" : "/twwarhammer2") + "/aa_rr_guides.cs_5_0.hlsl";
+static void TestGuideFresnel(const std::string& games, bool warhammer) {
+  const std::string path = games + (warhammer ? "/twwarhammer" : "/twwarhammer2") + "/aa_rr_guides.cs_5_0.hlsl";
   const std::string shared_path = games + "/twwarhammer2/aa_rr_guides.cs_5_0.hlsl";
   const auto guides = ComputeShader(ReadText(path), path);
-  const auto bare_guides = ComputeShader((lobe ? "#define GUIDES_LOBE_ROUGHNESS\n" : "")
-                                             + Without(ReadText(shared_path), "RrSpecularAlbedo(specular, linear_roughness, n_dot_v)", "specular"),
+  const auto bare_guides = ComputeShader(Without(ReadText(shared_path), "RrSpecularAlbedo(specular, linear_roughness, n_dot_v)", "specular"),
                                          shared_path + " (bare specular colour)");
   const std::array<std::array<float, 2>, 6> normals = {{{0.62f, 0.55f}, {0.71f, 0.6f}, {0.83f, 0.53f}, {0.58f, 0.7f}, {0.9f, 0.66f}, {0.66f, 0.72f}}};
   int cases = 0;
@@ -4881,7 +4921,7 @@ static void TestGuideFresnel(const std::string& games, bool lobe) {
   int water_misses = 0;
   int others_same = 0;
   int differs = 0;
-  int other_games = 0;
+  int lobes_differ = 0;
   float largest = 0.f;
   for (const auto& normal : normals) {
     const float theta = (normal[0] * 3.14159265f) - 1.57079633f;
@@ -4889,32 +4929,30 @@ static void TestGuideFresnel(const std::string& games, bool lobe) {
     const float n_dot_v = GuidesNdotV({std::cos(phi) * std::cos(theta), std::sin(theta), std::sin(phi) * std::cos(theta)});
     for (const float gloss : {0.3f, 0.8f}) {
       for (const float specular : {0.04f, 0.3f}) {
-        for (const bool squared_lobe : {false, true}) {
-          ++cases;
-          const SunScene scene = {.albedo = 0.5f, .normal = normal, .gloss = gloss, .specular = specular};
-          const auto ours = RunGuides(guides.Get(), scene, 0.f, squared_lobe);
-          const auto bare = RunGuides(bare_guides.Get(), scene, 0.f, squared_lobe);
-          const float roughness = lobe ? LobeRoughness(gloss, squared_lobe) : (1.f - gloss);
-          other_games += (!squared_lobe && std::fabs(ours[3][0] - (lobe ? (1.f - gloss) : LobeRoughness(gloss))) > 0.05f) ? 1 : 0;
-          const float miss = std::fabs(ours[1][0] - ReferenceSpecularAlbedo(games, specular, roughness, n_dot_v));
-          largest = std::max(largest, miss);
-          fresnel_misses += (miss > 1e-4f) ? 1 : 0;
-          roughness_misses += (std::fabs(ours[3][0] - roughness) > 1e-4f) ? 1 : 0;
-          differs += (std::fabs(ours[1][0] - specular) > 1e-3f) ? 1 : 0;
-          others_same += (std::memcmp(ours[0].data(), bare[0].data(), 16) == 0 && std::memcmp(ours[2].data(), bare[2].data(), 16) == 0
-                          && std::memcmp(ours[3].data(), bare[3].data(), 16) == 0)
-                             ? 1
-                             : 0;
-          SunScene water_scene = scene;
-          water_scene.flags = 64.f;
-          for (const float softer : {0.f, 0.06f}) {
-            const float water_roughness = std::max(WATER_ROUGHNESS, softer);
-            const auto water = RunGuides(guides.Get(), water_scene, softer, squared_lobe);
-            water_misses += (std::fabs(water[1][0] - ReferenceSpecularAlbedo(games, 0.02f, water_roughness, n_dot_v)) <= 1e-4f && water[0][0] == 0.f
-                             && std::fabs(water[3][0] - water_roughness) < 4e-5f)
-                                ? 0
-                                : 1;
-          }
+        ++cases;
+        const SunScene scene = {.albedo = 0.5f, .normal = normal, .gloss = gloss, .specular = specular};
+        const auto ours = RunGuides(guides.Get(), scene);
+        const auto bare = RunGuides(bare_guides.Get(), scene);
+        const float roughness = 1.f - gloss;
+        lobes_differ += (std::fabs(ours[3][0] - LobeRoughness(gloss)) > 0.05f) ? 1 : 0;
+        const float miss = std::fabs(ours[1][0] - ReferenceSpecularAlbedo(games, specular, roughness, n_dot_v));
+        largest = std::max(largest, miss);
+        fresnel_misses += (miss > 1e-4f) ? 1 : 0;
+        roughness_misses += (std::fabs(ours[3][0] - roughness) > 1e-4f) ? 1 : 0;
+        differs += (std::fabs(ours[1][0] - specular) > 1e-3f) ? 1 : 0;
+        others_same += (std::memcmp(ours[0].data(), bare[0].data(), 16) == 0 && std::memcmp(ours[2].data(), bare[2].data(), 16) == 0
+                        && std::memcmp(ours[3].data(), bare[3].data(), 16) == 0)
+                           ? 1
+                           : 0;
+        SunScene water_scene = scene;
+        water_scene.flags = 64.f;
+        for (const float softer : {0.f, 0.06f}) {
+          const float water_roughness = std::max(WATER_ROUGHNESS, softer);
+          const auto water = RunGuides(guides.Get(), water_scene, softer);
+          water_misses += (std::fabs(water[1][0] - ReferenceSpecularAlbedo(games, 0.02f, water_roughness, n_dot_v)) <= 1e-4f && water[0][0] == 0.f
+                           && std::fabs(water[3][0] - water_roughness) < 4e-5f)
+                              ? 0
+                              : 1;
         }
       }
     }
@@ -4922,16 +4960,16 @@ static void TestGuideFresnel(const std::string& games, bool lobe) {
   const auto sky = RunGuides(guides.Get(), {.albedo = 0.8f, .normal = {0.f, 0.f}, .gloss = 0.f, .specular = 0.f});
   const bool sky_right = std::fabs(sky[0][0] - 0.5f) < 2e-5f && sky[1][0] == 0.f && sky[2][0] == 0.f && sky[2][1] == 0.f && sky[2][2] == 0.f && sky[3][0] == 0.f;
   const float mirror = RunGuides(guides.Get(), {.albedo = 0.5f, .normal = normals[0], .gloss = 0.97f, .specular = 0.3f})[3][0];
-  CHECK(other_games == cases / 2, "RR guides: CONTROL the other game's roughness off in %d of %d", other_games, cases / 2);
+  CHECK(lobes_differ == cases, "RR guides: CONTROL the traced lobe's roughness off in %d of %d", lobes_differ, cases);
   CHECK(fresnel_misses == 0 && roughness_misses == 0 && water_misses == 0 && others_same == cases && differs > cases / 2,
         "RR specular Fresnel: %d misses of %d (largest %.3g), roughness %d, water %d, others the same %d, CONTROL %d differ", fresnel_misses, cases, largest,
         roughness_misses, water_misses, others_same, differs);
-  const bool mirror_right = std::fabs(mirror - (lobe ? 0.f : 0.03f)) < 2e-5f;
+  const bool mirror_right = std::fabs(mirror - 0.03f) < 2e-5f;
   CHECK(sky_right && mirror_right, "RR guides: the sky's %g %g %g %g, a mirror's roughness %g", sky[0][0], sky[1][0], sky[2][0], sky[3][0], mirror);
   std::printf("RR guides (%s): specular albedo %d of %d cases within 1e-4 of RrSpecularAlbedo at the worked-out NdotV and its roughness (largest "
               "%.3g), roughness %d misses; water F0 0.02 at 0.03 and 0.06 %d misses; diffuse albedo, normals, roughness as with the bare colour %d; the sky "
-              "0.5 / 0 / 0 / 0 %s, gloss 0.97 %s; CONTROLS differs from the bare colour %d, the other game's roughness off %d of %d\n",
-              lobe ? "Warhammer, the lobe's roughness" : "Warhammer II, 1 - gloss", cases - fresnel_misses, cases, largest, roughness_misses, water_misses, others_same, sky_right ? "yes" : "NO", mirror_right ? "yes" : "NO", differs, other_games, cases / 2);
+              "0.5 / 0 / 0 / 0 %s, gloss 0.97 %s; CONTROLS differs from the bare colour %d, the traced lobe's roughness off %d of %d\n",
+              warhammer ? "Warhammer" : "Warhammer II", cases - fresnel_misses, cases, largest, roughness_misses, water_misses, others_same, sky_right ? "yes" : "NO", mirror_right ? "yes" : "NO", differs, lobes_differ, cases);
 }
 
 // Part 34 (R-640).
@@ -5239,7 +5277,7 @@ static void TestFogDofOnGameBits(const std::string& root, const std::string& wh2
 // unbound), its view's uv moved by `nudge`, its constants by name from the game's bytes (`game`) and its inputs by their semantics (`inputs`), nothing at t42 / b9.
 using LightInputs = std::vector<std::pair<std::string, Float4>>;
 static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::span<const uint8_t> game, const LightInputs& inputs, uint32_t seed, UINT size,
-                                         float share, const std::array<float, 2>& nudge = {}) {
+                                         float share, float gamma, const std::array<float, 2>& nudge = {}) {
   constexpr UINT VIEW = 4;
   ComPtr<ID3D11PixelShader> shader;
   ComPtr<ID3D11ShaderReflection> reflection;
@@ -5289,8 +5327,8 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
       {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
       {"g_screen_size", 0, {pixels, pixels, 1.f / pixels, 1.f / pixels}},
       {"g_viewport_offset_scale", 0, {nudge[0], nudge[1], 1.f, 1.f}},
-      {"g_gamma_output", 0, {1.f}},
-      {"g_inv_gamma_output", 0, {1.f}},
+      {"g_gamma_output", 0, {gamma}},
+      {"g_inv_gamma_output", 0, {1.f / gamma}},
       {"g_hdr_on", 0, {1.f}},
       {"time_in_sec", 0, {3.f}},
   };
@@ -5357,9 +5395,11 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
     bool warhammer_2;
     bool spot;
   };
-  constexpr std::array<Light, 5> LIGHTS = {{{0xD0C67938, false, false}, {0x5D1695BC, false, false}, {0xD96A8DC3, true, false}, {0xF550D451, true, true},
-                                            {0x0764179D, true, true}}};
-  for (const auto& light : LIGHTS) {
+  constexpr std::array<Light, 6> LIGHTS = {{{0xD0C67938, false, false}, {0x5D1695BC, false, false}, {0xD96A8DC3, true, false}, {0x9DD90B27, true, false},
+                                            {0xF550D451, true, true}, {0x0764179D, true, true}}};
+  for (size_t index = 0; index < LIGHTS.size() * 2; ++index) {
+    const auto& light = LIGHTS[index % LIGHTS.size()];
+    const float gamma = (index < LIGHTS.size()) ? 1.f : 2.2f;
     char name[16];
     std::snprintf(name, sizeof(name), "%08X", light.hash);
     const auto game = GameBytes(light.warhammer_2 ? wh2_dump : dump, light.hash);
@@ -5368,7 +5408,8 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
     int lit = 0;
     int game_misses = 0;
     int half_differ = 0;
-    int third_misses = 0;
+    // 67 %: the values not our own 100% to the bit with the last column's and row's uv x, y steps of 2^-24 off (at (x + 1) * 3 + y + 1).
+    std::array<int, 9> third_misses = {};
     int control = 0;
     float largest = 0.f;
     for (uint32_t run = 0; run < 8; ++run) {
@@ -5386,19 +5427,26 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
                   {"TEXCOORD5", {15000.f, 5764.7f, 1529.4f, 1.2f}},
                   {"TEXCOORD6", {0.5f, 0.5f, static_cast<float>(run % 2), 0.5f}}};
       }
-      const auto expected = DrawLightView(game, game, inputs, run, 4, 0.f);
-      const auto full = DrawLightView(ours, game, inputs, run, 4, 0.f);
-      const auto half = DrawLightView(ours, game, inputs, run, 8, 0.5f);
-      const auto third = DrawLightView(ours, game, inputs, run, 6, 2.f / 3.f);
-      const auto unbound = DrawLightView(ours, game, inputs, run, 8, 0.f);
+      const auto expected = DrawLightView(game, game, inputs, run, 4, 0.f, gamma);
+      const auto full = DrawLightView(ours, game, inputs, run, 4, 0.f, gamma);
+      const auto half = DrawLightView(ours, game, inputs, run, 8, 0.5f, gamma);
+      const auto third = DrawLightView(ours, game, inputs, run, 6, 2.f / 3.f, gamma);
+      const auto unbound = DrawLightView(ours, game, inputs, run, 8, 0.f, gamma);
       const bool drawn = expected.size() == 16 && full.size() == 16 && half.size() == 16 && third.size() == 16 && unbound.size() == 16;
       CHECK(drawn, "render share %s: the draws", name);
       if (!drawn) return;
-      // The game's own bytes with the uv one or two rounding steps (2^-24 below 1) to either side along either axis: what a rounding of the uv
-      // alone does to its picture.
-      std::vector<std::vector<Float4>> nudged;
-      for (const float x : {-0x1p-23f, -0x1p-24f, 0.f, 0x1p-24f, 0x1p-23f}) {
-        for (const float y : {-0x1p-23f, -0x1p-24f, 0.f, 0x1p-24f, 0x1p-23f}) nudged.push_back(DrawLightView(game, game, inputs, run, 4, 0.f, {x, y}));
+      // Only 3.5 / 6 over 2 / 3 rounds (1.5 / 6 and the others are exact): the last column's and row's uv, one step of 2^-24 off at most.
+      for (int step = 0; step < 9; ++step) {
+        const std::array<float, 2> nudge = {static_cast<float>((step / 3) - 1) * 0x1p-24f, static_cast<float>((step % 3) - 1) * 0x1p-24f};
+        const std::array<std::vector<Float4>, 4> pictures = {full, DrawLightView(ours, game, inputs, run, 4, 0.f, gamma, {nudge[0], 0.f}),
+                                                             DrawLightView(ours, game, inputs, run, 4, 0.f, gamma, {0.f, nudge[1]}),
+                                                             DrawLightView(ours, game, inputs, run, 4, 0.f, gamma, nudge)};
+        for (size_t pixel = 0; pixel < 16; ++pixel) {
+          const auto& picture = pictures[((pixel % 4) == 3 ? 1u : 0u) + ((pixel / 4) == 3 ? 2u : 0u)];
+          for (size_t channel = 0; channel < 4; ++channel) {
+            third_misses[static_cast<size_t>(step)] += (std::memcmp(&third[pixel][channel], &picture[pixel][channel], 4) == 0) ? 0 : 1;
+          }
+        }
       }
       for (size_t pixel = 0; pixel < 16; ++pixel) {
         for (size_t channel = 0; channel < 3; ++channel) {
@@ -5409,27 +5457,18 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
           game_misses += right ? 0 : 1;
           if (want != 0.f) largest = std::max(largest, std::fabs((full[pixel][channel] / want) - 1.f));
           half_differ += (std::memcmp(&half[pixel][channel], &full[pixel][channel], 4) == 0) ? 0 : 1;
-          if (!Near(third[pixel][channel], full[pixel][channel], 1e-3f)) {
-            ++third_misses;
-            float least = full[pixel][channel];
-            float most = least;
-            for (const auto& picture : nudged) {
-              least = std::min(least, picture[pixel][channel]);
-              most = std::max(most, picture[pixel][channel]);
-            }
-            std::printf("  render share %s light %u pixel %zu channel %zu: 67%% %.9g, 100%% %.9g; the game's own with its uv up to two rounding steps off: %.9g to %.9g\n",
-                        name, run, pixel, channel, third[pixel][channel], full[pixel][channel], least, most);
-          }
           control += Near(unbound[pixel][channel], full[pixel][channel], 1e-2f) ? 0 : 1;
         }
       }
     }
-    CHECK(lit > values / 4 && game_misses == 0 && half_differ == 0 && third_misses == 0, "render share %s: of %d values %d lit, %d off the game's, 50%% %d, 67%% %d", name,
-          values, lit, game_misses, half_differ, third_misses);
+    const auto third_least = std::ranges::min_element(third_misses);
+    const auto step = static_cast<int>(third_least - third_misses.begin());
+    CHECK(lit > values / 4 && game_misses == 0 && half_differ == 0 && *third_least == 0, "render share %s gamma %.1f: of %d values %d lit, %d off the game's, 50%% %d, 67%% %d",
+          name, gamma, values, lit, game_misses, half_differ, *third_least);
     CHECK(control > lit / 2, "render share %s CONTROL: without its share %d of %d lit values differ", name, control, lit);
-    std::printf("render share: %s, %d values (%d lit): 100%% off the game's %d (largest %.3g); 50%% not our 100%% to the bit %d; 67%% %d misses; CONTROL 50%% without its "
-                "share: %d differ\n",
-                name, values, lit, game_misses, largest, half_differ, third_misses, control);
+    std::printf("render share: %s gamma %.1f, %d values (%d lit): 100%% off the game's %d (largest %.3g); 50%% not our 100%% to the bit %d; 67%% not to the bit with the "
+                "last column's / row's uv %+d / %+d steps of 2^-24: %d (0 / 0 steps: %d); CONTROL 50%% without its share: %d differ\n",
+                name, gamma, values, lit, game_misses, largest, half_differ, (step / 3) - 1, (step % 3) - 1, *third_least, third_misses[4], control);
   }
 }
 
@@ -5531,6 +5570,168 @@ static void TestGroundCaptures(const std::string& root, const std::string& dump,
   }
 }
 
+// Part 38.
+static void TestCutOutMasks(const std::string& games, const std::string& dump, const std::string& game_name, size_t rows) {
+  const std::string text = ReadText(games + "/" + game_name + "/addon.cpp");
+  const auto start = text.find("CUT_OUT_MASKS = {{");
+  const std::string table = text.substr(start, text.find("}};", start) - start);
+  const std::regex row(R"(\{\.pixel_shader = 0x([0-9A-F]{8})(?:, \.slot = (\d+))?)");
+  constexpr float CLEAR = -12345.f;
+  size_t listed = 0;
+  int drawn = 0;
+  int right = 0;
+  int elsewhere_drawn = 0;
+  for (auto found = std::sregex_iterator(table.begin(), table.end(), row); found != std::sregex_iterator(); ++found) {
+    ++listed;
+    const auto hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16));
+    const int slot = (*found)[2].matched ? std::stoi((*found)[2].str()) : 0;
+    const auto code = GameBytes(dump, hash);
+    if (code.empty()) {
+      std::printf("  %s %08X: no bytes\n", game_name.c_str(), hash);
+      continue;
+    }
+    // Which of the 16 pixels each target 0 texel shows discarded.
+    const auto cut = [&](const ForwardScene& scene) {
+      const auto texels = DrawForward(code, code, scene);
+      uint32_t pixels = texels.empty() ? UINT32_MAX : 0u;
+      for (size_t pixel = 0; pixel < 16 && !texels.empty(); ++pixel) pixels |= (texels[pixel][0] == CLEAR && texels[pixel][3] == CLEAR) ? (1u << pixel) : 0u;
+      return pixels;
+    };
+    uint32_t expected = 0;
+    for (size_t pixel = 0; pixel < 16; ++pixel) expected |= (CUT_OUT_ALPHA[((pixel % 4) + (pixel / 4)) % 4] < 0.5f) ? (1u << pixel) : 0u;
+    // The scene whose other tests (fades, dismemberment, burning) keep every pixel, every alpha 1.
+    bool kept = false;
+    for (const float fill : {1.f, 0.5f, 0.f, 0.25f, 2.f}) {
+      for (const float input_w : {1.f, 0.f}) {
+        if (kept) continue;
+        ForwardScene scene = {.fill = fill, .input_w = input_w, .clear = CLEAR};
+        if (cut(scene) != 0) continue;
+        kept = true;
+        ++drawn;
+        scene.cut_out_slot = slot;
+        const uint32_t pattern = cut(scene);
+        scene.cut_out_elsewhere = true;
+        const uint32_t elsewhere = cut(scene);
+        right += (pattern == expected) ? 1 : 0;
+        elsewhere_drawn += (elsewhere == 0) ? 1 : 0;
+        if (pattern != expected || elsewhere != 0) {
+          std::printf("  %s %08X t%d (fill %g, w %g): cut %04X (its alpha below 0.5: %04X); the pattern in the other textures cuts %04X\n", game_name.c_str(), hash, slot, fill,
+                      input_w, pattern, expected, elsewhere);
+        }
+      }
+    }
+    if (!kept) std::printf("  %s %08X t%d: no fill keeps every pixel\n", game_name.c_str(), hash, slot);
+  }
+  const int count = static_cast<int>(rows);
+  CHECK(listed == rows && drawn == count && right == count && elsewhere_drawn == count, "%s cut-out masks: %zu listed, %d drawn, %d right, CONTROL %d uncut",
+        game_name.c_str(), listed, drawn, right, elsewhere_drawn);
+  std::printf("%s cut-out masks: %zu pixel shaders, %d drawn; discarded exactly where the row's texture at TEXCOORD1 is below 0.5 in %d; CONTROL the pattern in "
+              "every other texture cuts nothing in %d\n",
+              game_name.c_str(), listed, drawn, right, elsewhere_drawn);
+}
+
+// Part 39.
+static void TestShadowlessSuns(const std::string& games, const std::string& dump, const std::string& game_name, size_t rows) {
+  // Whether Patch keeps the unshadowed sun for the level of the reflected environment (Warhammer II's builds read it from the sun's colour).
+  constexpr bool REFLECTED_LEVEL_KEPT = false;
+  const auto same_bits = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
+    return !a.empty() && a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(Float4)) == 0;
+  };
+  size_t listed = 0;
+  int bare = 0;
+  int patched = 0;
+  int created = 0;
+  int drawn = 0;
+  int identical = 0;
+  int shares = 0;
+  int reflected = 0;
+  int controls = 0;
+  for (const auto& [hash, final_sites, shadowless] : SunDraws(games, game_name)) {
+    if (!shadowless) continue;
+    ++listed;
+    const auto code = GameBytes(dump, hash);
+    bare += (!code.empty() && ambient_patch::Patch(code, false, 1).empty()) ? 1 : 0;
+    const auto shadow = ambient_patch::Patch(code, false, 1, false, false, true);
+    if (shadow.empty()) {
+      std::printf("  %s %08X: not patched\n", game_name.c_str(), hash);
+      continue;
+    }
+    ++patched;
+    bool foliage = false;
+    const auto ambient = ambient_patch::PatchAmbient(shadow, &foliage, final_sites);
+    const auto& ours = ambient.empty() ? shadow : ambient;
+    ComPtr<ID3D11PixelShader> shader;
+    created += SUCCEEDED(device->CreatePixelShader(ours.data(), ours.size(), nullptr, shader.GetAddressOf())) ? 1 : 0;
+    if (Multisampled(code)) continue;
+    // The game's bytes with the sun's colour `sun` (Warhammer II's reflected environment off or on), and ours with it at 1 under t49.
+    const auto constants = [](float sun, float environment) {
+      return std::vector<NamedConstant>{{"sun_colour", 0, {sun, sun, sun}}, {"g_apply_environment_specular", 0, {environment}},
+                                        {"g_gamma_output", 0, {1.f}}, {"g_inv_gamma_output", 0, {1.f}}};
+    };
+    for (const float sun : {1.f, -1.f}) {
+      ForwardScene scene = {.sun = sun, .constants = constants(1.f, 0.f)};
+      const auto lit = DrawForward(code, code, scene);
+      scene.constants = constants(0.f, 0.f);
+      const auto dark = DrawForward(code, code, scene);
+      if (same_bits(lit, dark)) continue;
+      ++drawn;
+      scene.constants = constants(1.f, 0.f);
+      const bool unbound = same_bits(DrawForward(ours, code, scene), lit);
+      scene.occlusion = 0.f;
+      const bool open = same_bits(DrawForward(ours, code, scene), lit);
+      identical += (unbound && open) ? 1 : 0;
+      int misses = 0;
+      float largest = 0.f;
+      for (const float occlusion : {0.25f, 1.f}) {
+        scene.occlusion = occlusion;
+        scene.constants = constants(1.f, 0.f);
+        const auto shaded = DrawForward(ours, code, scene);
+        scene.occlusion = -1.f;
+        scene.constants = constants(1.f - occlusion, 0.f);
+        const auto expected = DrawForward(code, code, scene);
+        for (size_t pixel = 0; pixel < expected.size(); ++pixel) {
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const float miss = std::fabs(shaded[pixel][channel] - expected[pixel][channel]) / std::max(std::fabs(expected[pixel][channel]), 1e-3f);
+            largest = std::max(largest, miss);
+            misses += (miss > 1e-5f) ? 1 : 0;
+          }
+        }
+      }
+      shares += (misses == 0) ? 1 : 0;
+      // CONTROL: what t49 = 1 takes away.
+      controls += (std::fabs(lit[5][0] - dark[5][0]) > 1e-3f) ? 1 : 0;
+      // The reflected environment under t49 = 1: as much as without a shadow.
+      scene.occlusion = -1.f;
+      scene.constants = constants(1.f, 1.f);
+      const auto environment = DrawForward(code, code, scene);
+      scene.occlusion = 1.f;
+      const auto shaded = DrawForward(ours, code, scene);
+      float level = 0.f;
+      for (size_t pixel = 0; pixel < environment.size(); ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const float expected = dark[pixel][channel] + environment[pixel][channel] - lit[pixel][channel];
+          level = std::max(level, std::fabs(shaded[pixel][channel] - expected) / std::max(std::fabs(expected), 1e-3f));
+        }
+      }
+      reflected += (level < 1e-4f) ? 1 : 0;
+      std::printf("  %s %08X (sun %g): t49 unbound and 0 %s; t49 0.25 and 1 against the sun's colour x (1 - t49): %d misses (largest %.3g); the reflected "
+                  "environment under t49 1 off by %.3g\n",
+                  game_name.c_str(), hash, sun, (unbound && open) ? "bit-identical" : "DIFFER", misses, largest, level);
+      break;
+    }
+  }
+  const int count = static_cast<int>(rows);
+  CHECK(listed == rows && bare == count && patched == count && created == count, "%s suns without a shadow: %zu listed, %d unpatched without the flag, %d patched, %d created",
+        game_name.c_str(), listed, bare, patched, created);
+  CHECK(drawn > 0 && identical == drawn && shares == drawn && controls == drawn, "%s suns without a shadow: %d drawn, %d bit-identical, %d x (1 - t49), CONTROL %d lit",
+        game_name.c_str(), drawn, identical, shares, controls);
+  CHECK(game_name == "twwarhammer2" && !REFLECTED_LEVEL_KEPT ? reflected < drawn : reflected == drawn, "%s suns without a shadow: the reflected environment kept in %d of %d",
+        game_name.c_str(), reflected, drawn);
+  std::printf("%s suns without a shadow: %zu rows, CONTROL %d not patched without `shadowless`, %d with it, %d created; %d drawn: bit-identical %d, x (1 - t49) %d, the "
+              "reflected environment kept %d\n",
+              game_name.c_str(), listed, bare, patched, created, drawn, identical, shares, reflected);
+}
+
 int main(int argc, char** argv) {
   if (argc < 6) {
     std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder> <Pharaoh's> <Troy's>\n");
@@ -5573,12 +5774,12 @@ int main(int argc, char** argv) {
       {2, [&] { TestResolve(games); }},
       {6, [&] { TestCasters(argv[1], argv[2]); }},
       {7, [&] { TestPointLights(argv[1], argv[2]); }},
-      {8, [&] { TestForwardShadows(argv[2]); }},
+      {8, [&] { TestForwardShadows(games, argv[2], "twwarhammer", 12), TestForwardShadows(games, argv[3], "twwarhammer2", 32); }},
       {9, [&] { TestGuides(games, argv[2]); }},
       {10, [&] { TestThin(argv[2]); }},
       {11, [&] { TestFoliage(argv[2]); }},
       {12, [&] { TestWater(games, argv[2]); }},
-      {13, [&] { TestCutOuts(argv[1], argv[2]); }},
+      {13, [&] { TestCutOuts(argv[1], argv[2], "twwarhammer", 8), TestCutOuts(argv[1], argv[3], "twwarhammer2", 13); }},
       {14, [&] { TestReflectionInputs(games, argv[2]); }},
       {15, [&] { TestAoAlone(games, argv[2]); }},
       {16, [&] { TestFog(argv[1], argv[2]); }},
@@ -5625,6 +5826,8 @@ int main(int argc, char** argv) {
       {35, [&] { TestFogDofOnGameBits(argv[1], argv[3]); }},
       {36, [&] { TestLightRenderShare(argv[1], argv[2], argv[3]); }},
       {37, [&] { TestGroundCaptures(argv[1], argv[2], argv[3]); }},
+      {38, [&] { TestCutOutMasks(games, argv[2], "twwarhammer", 101), TestCutOutMasks(games, argv[3], "twwarhammer2", 125); }},
+      {39, [&] { TestShadowlessSuns(games, argv[2], "twwarhammer", 7), TestShadowlessSuns(games, argv[3], "twwarhammer2", 7); }},
   };
   int ran = 0;
   for (const auto& [number, part] : parts) {
@@ -5633,7 +5836,7 @@ int main(int argc, char** argv) {
       ++ran;
     }
   }
-  CHECK(ran == (only.empty() ? 37 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
+  CHECK(ran == (only.empty() ? 39 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;
 }

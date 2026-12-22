@@ -42,7 +42,7 @@ if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
 # The build's flags (CMakeLists.txt): fxc with the target's major / minor, NDEBUG, /Gec, /O3; /Qstrip_reflect only for the
 # byte list (tests.cpp binds by the reflection's names; the code is the same).
-function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip) {
+function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip, [string]$Include = '') {
   $target = [IO.Path]::GetFileNameWithoutExtension($Source) -replace '^.*\.', ''
   $match = [regex]::Match($target, '^(\w+)_(\d)_(\d|x)$')
   $minor = if ($match.Groups[3].Value -eq 'x') { '0' } else { $match.Groups[3].Value }
@@ -58,6 +58,7 @@ function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip) {
                    '/DNDEBUG', '/Gec', '/nologo', '/O3', '/E', 'main', '/Fo', $Output)
   }
   if ($Strip) { $arguments += '/Qstrip_reflect' }
+  if ($Include) { $arguments += @('/I', $Include) }
   # The compilers' warnings go to stderr, which Windows PowerShell would turn into errors here.
   $ErrorActionPreference = 'Continue'
   & $compiler @arguments 2>$null | Out-Null
@@ -118,6 +119,14 @@ $warhammerToneMappers = [ordered]@{ 'w1_t00' = 'twwarhammer\shaders\t00_0xD275C4
 foreach ($name in $warhammerToneMappers.Keys) {
   Compile-Shader (Join-Path $repairRoot "src\games\$($warhammerToneMappers[$name])") (Join-Path $afterShaders "$name.cso") $false
 }
+# Part 3b's control: Warhammer II's t00 without the game's own curve (a copy in the test's folder, its includes found by /I).
+$wh2Shaders = Join-Path $repairRoot 'src\games\twwarhammer2\shaders'
+$wh2Text = [IO.File]::ReadAllText((Join-Path $wh2Shaders 't00_0x2333E142.ps_5_0.hlsl'))
+$wh2Line = 'handoff_y = (stock_x < x_mid) ? stock_y : max(handoff_y, stock_y);'
+if ($wh2Text.Split([string[]]@($wh2Line), [StringSplitOptions]::None).Count -ne 2) { throw 'w2_t00_power: its line is not in t00 once' }
+$wh2Power = Join-Path $testBuild 'w2_t00_power.ps_5_0.hlsl'
+[IO.File]::WriteAllText($wh2Power, $wh2Text.Replace($wh2Line, ''))
+Compile-Shader $wh2Power (Join-Path $afterShaders 'w2_t00_power.cso') $false $wh2Shaders
 
 if ($AllShaders) {
   # Every other shader of both add-ons: the same bytes on both sides (the tone mappers' list above aside).
@@ -182,6 +191,7 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-macro-redefined `
     /I $repairRoot "$testRoot\tests.cpp" /Fe:psychov35.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'PsychoV35 test compile failed' }
+if ($env:RENODX_TW_TEST_STEP -eq 'build') { return 'psychov35.exe built, not run (RENODX_TW_TEST_STEP=build)' }
 $arguments = @($beforeShaders, $afterShaders)
 if ($ReportOnly) { $arguments += '--report' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'

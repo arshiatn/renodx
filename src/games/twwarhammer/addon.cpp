@@ -346,11 +346,11 @@ constexpr std::array<twattila::water_effects::WaterShader, 1> WATER_SHADERS = {{
 // two-layer and burning masks (rigidtextureblend D855CF5B, branches 4CF47121: level C); the leaves 744FDFF0, campaign
 // plants 73C9A8D6 and far cards C5875F67 are masked already (their mask slots).
 constexpr std::array<twattila::rt_scene::PixelMask, 101> CUT_OUT_MASKS = {{
-     {.pixel_shader = 0x00C84145, .slot = 0, .uv_semantic_index = 1},  // weighted2_default_alpha and 1 more
+    {.pixel_shader = 0x00C84145, .slot = 0, .uv_semantic_index = 1},  // weighted2_default_alpha and 1 more
     {.pixel_shader = 0x04B805CB, .slot = 0, .uv_semantic_index = 1},  // weighted
     {.pixel_shader = 0x05914802, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test
     {.pixel_shader = 0x097E4309, .slot = 0, .uv_semantic_index = 1},  // rigid_character_prop_emissive_alpha
-   {.pixel_shader = 0x0BF2DB7F, .slot = 5, .uv_semantic_index = 1},
+    {.pixel_shader = 0x0BF2DB7F, .slot = 5, .uv_semantic_index = 1},
     {.pixel_shader = 0x0F3BB2E1, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
     {.pixel_shader = 0x12B1EBA8, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapfiremesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x1599DDC8, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn

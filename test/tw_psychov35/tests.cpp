@@ -19,8 +19,7 @@
 //    at burn 0.3, this tree alone), an exposure ramp of 64 colours, 2^-8 to 2^12 of the
 //    game's white, at 203 / 1000 and 203 / 400 nits and SDR output, every V35 slider at its ends: finite; BT.2020 within Peak
 //    (SDR: BT.709 within 1) with Gamut Compression 1, luminance within Peak always (Gamut Compression 0: within 1%);
-//    grey's ramp never darker as it rises. WH2's tone-mapping copy at b4: untagged (the game's buffer) Musa's own,
-//    tagged the burn's response.
+//    grey's ramp never darker as it rises. 3b: Warhammer II's bars at every burn (TestWh2Toe).
 // 4. Report: PsychoV35's hue (OkLab) against the game's own SDR picture (the same chain in its SDR mode) where SDR
 //    reaches its clip, for fire, sky blue and 48 hues, Hue Clip 0 to 1 (sky to 2): what the default comes from. Rome II's
 //    own chain too (t00 EE1DA45C -> t01 850AEE44, Rendering Mode 3: its SDR curve is on xyY luminance, then each channel
@@ -1271,25 +1270,23 @@ static std::vector<Float3> RunWh3(const Chain& chain, const std::vector<Float4>&
   return linear;
 }
 
-// Warhammer's or Warhammer II's t00 (`first`: Wh1ToneMapper / Wh2ToneMapper) -> its t01 (part 7's bindings, plus `b4`:
-// WH2's tone-mapping copy), t01's raw output.
+// Warhammer's or Warhammer II's t00 (`first`: Wh1ToneMapper / Wh2ToneMapper) -> its t01 (part 7's bindings), t01's raw output.
 template <typename T>
 static std::vector<Float4> DrawWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, Bindings first,
-                                         const T& si, const std::map<std::string, Words>& b4 = {}) {
+                                         const T& si) {
   first.injection = Bytes(si);
   Bindings second = GammaBindings(Draw(tone_mapper, first));
   second.injection = Bytes(si);
-  second.words.insert(b4.begin(), b4.end());
   return Draw(hdr_to_screen, second);
 }
 
 // DrawWarhammer decoded as RunAttila's.
 template <typename T>
 static std::vector<Float3> RunWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, const Bindings& first,
-                                        const T& si, const std::map<std::string, Words>& b4 = {}) {
+                                        const T& si) {
   const float frame_gamma = FrameGamma(si.gamma_correction);
   std::vector<Float3> linear;
-  for (const auto& o : DrawWarhammer(tone_mapper, hdr_to_screen, first, si, b4)) {
+  for (const auto& o : DrawWarhammer(tone_mapper, hdr_to_screen, first, si)) {
     linear.push_back(Decode(o, frame_gamma));
   }
   return linear;
@@ -1539,26 +1536,41 @@ static void TestPsychoV35(const Chain& chain) {
     }
   }
   CHECK(failures_in_ramp == 0);
+}
 
-  // WH2's tone-mapping copy at b4 (addon.cpp ToneMappingCopy) at burn 0.1: a b4 of the game's (the battle fog's density
-  // and height at c0, no tag) gives Musa's own bit for bit; the tagged copy gives the burn's response.
-  const Bindings wh2_scene = Wh2ToneMapper(Scene(columns, -8.f, 20.f / 47.f, Wh3White(0.1f)), 0.1f);
-  const auto wh2_si = TwInjection<wh2::ShaderInjectData>(4.f, 1.f, 1.f, 1000.f);
-  const auto musa = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si);
-  const auto fog = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si,
-                                 {{"wh2_copied_brightness", F({0.02f})}, {"wh2_copied_burn", F({0.1f})}});
-  const auto copied = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si,
-                                    {{"wh2_copied_brightness", F({1.f})}, {"wh2_copied_burn", F({0.1f})},
-                                     {"wh2_copy_tag", Words{WH2_TONE_MAPPING_COPY_TAG}}});
-  const auto same_bits = [&musa](const std::vector<Float4>& output) {
-    return output.size() == musa.size() && std::memcmp(output.data(), musa.data(), musa.size() * sizeof(Float4)) == 0;
-  };
-  const bool fog_is_musa = same_bits(fog);
-  const bool copied_is_musa = same_bits(copied);
-  std::printf("3. WH2 tone-mapping copy: untagged b4 %s Musa's own; tagged copy %s\n", fog_is_musa ? "=" : "!=",
-              copied_is_musa ? "= Musa's own" : "moves the picture");
-  CHECK(fog_is_musa);
-  CHECK(!copied_is_musa);
+// 3b. Warhammer II's PsychoV35 (its Recommended: Hue Clip 100) against its Rendering Mode SDR through t00 -> t01 on grey, at every
+// burn its maps have (0 - 0.83): 0.05 nits to mid grey (36.5 of 203) within 1 %, mid grey to white never under 0.99 x (Warhammer
+// III's bars). CONTROL: the straight power alone (`power`: t00 without the game's own curve) misses the first.
+static void TestWh2Toe(const Chain& chain, const Shader& power) {
+  float control = 0.f;
+  for (const float burn : {0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.5f, 0.83f}) {
+    const auto run = [&](const Shader& tone_mapper, float mode) {
+      auto si = TwInjection<wh2::ShaderInjectData>(mode, 1.f, 1.f, 1000.f);
+      si.hue_clip = 1.f;
+      return RunWarhammer(tone_mapper, *chain.wh2_hdr_to_screen, Wh2ToneMapper(Scene({{1.f, 1.f, 1.f}}, -15.f, 1.f / 3.f, Wh3White(burn)), burn), si);
+    };
+    const auto sdr = run(*chain.wh2_tone_mapper, 0.f);
+    const auto v35 = run(*chain.wh2_tone_mapper, 4.f);
+    const auto straight = run(power, 4.f);
+    float shadows = 0.f;
+    float bright = 1e9f;
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      const float nits = Luminance(sdr[y * WIDTH]) * 203.f;
+      if (nits < 0.05f || nits > 203.5f) continue;
+      const float ratio = Luminance(v35[y * WIDTH]) / Luminance(sdr[y * WIDTH]);
+      if (nits > 36.5f) {
+        bright = std::min(bright, ratio);
+        continue;
+      }
+      shadows = std::max(shadows, std::abs(ratio - 1.f));
+      control = std::max(control, std::abs((Luminance(straight[y * WIDTH]) / Luminance(sdr[y * WIDTH])) - 1.f));
+    }
+    std::printf("3b. WH2 burn %.2f: PsychoV35's grey off SDR's by %.4f to mid grey, x%.4f at least to white\n", burn, shadows, bright);
+    CHECK(shadows <= 0.01f);
+    CHECK(bright >= 0.99f && bright < 1e8f);
+  }
+  std::printf("3b. CONTROL: the straight power alone off by %.3f\n", control);
+  CHECK(control > 0.1f);
 }
 
 // 4. Hue against the game's SDR ////////////////////////////////////////////////////////////////////////////////////
@@ -2572,6 +2584,7 @@ int main(int argc, char** argv) {
                        &shaders["th_t00"], &shaders["th_t01"], &wh1_tone_mapper, &shaders["g_wh1"].after, &wh2_tone_mapper,
                        &shaders["g_wh2"].after};
   if (!report_only) TestPsychoV35(chain);
+  if (!report_only) TestWh2Toe(chain, LoadPixelShader(after / "w2_t00_power.cso"));
   if (!report_only) TestEdges(before, after, &chain);
   ReportHue(chain);
   ReportToe(chain);

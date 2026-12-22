@@ -1852,7 +1852,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 30> MOTION_SHADERS =
 // F43EAAD7, their dismembering twins, 6B25B4D2) or by 16AFAF14: fur, feathers, capes, hair, torn cloth, shields, fences. The
 // game's shadow pass cuts them too (F4F35F7B, 3B1D3F8C). Each row drawn on the card: test/tw_warhammer_shaders part 38.
 constexpr std::array<twattila::rt_scene::PixelMask, 125> CUT_OUT_MASKS = {{
-     {.pixel_shader = 0x0160E24C, .slot = 1},  // weighted4_phoenix_standard_overlay
+    {.pixel_shader = 0x0160E24C, .slot = 1},  // weighted4_phoenix_standard_overlay
     {.pixel_shader = 0x028AD59A, .slot = 1},  // rigid_character_prop_emissive_alpha
     {.pixel_shader = 0x07F300F7, .slot = 1},  // rigidtileddirtmapmesh ps40_gbuffer_shroud
     {.pixel_shader = 0x085F7982, .slot = 1},  // rigidwithdirtmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
@@ -1862,7 +1862,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 125> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x14C45025, .slot = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_shroud
     {.pixel_shader = 0x14CC0695, .slot = 0},  // weightedwithdirt
     {.pixel_shader = 0x15640F1F, .slot = 0},  // weightedwithdecaldirt
-   {.pixel_shader = 0x192DF32F, .slot = 3},  // weighted4_wind_alpha ps_main_gbuffer
+    {.pixel_shader = 0x192DF32F, .slot = 3},  // weighted4_wind_alpha ps_main_gbuffer
     {.pixel_shader = 0x1B2743EF, .slot = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x1EF8135C, .slot = 0},  // weightedwithdirtburn
     {.pixel_shader = 0x20E46B1F, .slot = 0},  // weightedwithdecal
