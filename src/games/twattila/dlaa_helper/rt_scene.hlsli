@@ -910,10 +910,21 @@ bool Planar(int2 pixel, float4 position, float3 normal) {
   return true;
 }
 
+// A place StartPlace put on the traced ground (w: minus its distance), and a place's distance. In the player's kernels every place is
+// where the pixel is drawn (rt_start_place.hlsli): they stay as they were without either.
+#if defined(TEST_GROUND_START_TRACED)
+#define ON_TRACED_GROUND(place) ((place).w < 0.f)
+#define PLACE_DISTANCE(place) abs((place).w)
+#else
+#define ON_TRACED_GROUND(place) false
+#define PLACE_DISTANCE(place) ((place).w)
+#endif
+
 // Where a pixel's own rays leave from: off its surface along the normal where it is planar, else toward the camera,
 // whose way is clear (along a wrong normal a start can land in or past the geometry beside it: light in the cracks
-// where wall parts meet, ATN 2026-10-29).
+// where wall parts meet, ATN 2026-10-29). A place on the traced ground is the start itself.
 float3 RayOrigin(float4 position, float3 normal, bool planar) {
+  if (ON_TRACED_GROUND(position)) return position.xyz;
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 

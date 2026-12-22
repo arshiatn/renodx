@@ -160,24 +160,16 @@ float3 StartPast(float3 origin, float4 position) {
   ray.Origin = origin;
   ray.Direction = to_camera;
   ray.TMin = 0.f;
-  ray.TMax = min(START_PAST_REACH, 0.5f * position.w);
+  ray.TMax = min(START_PAST_REACH, 0.5f * PLACE_DISTANCE(position));
   // Solid shapes alone: no alpha test, and a leaf or blade that swayed before the pixel is nothing to start past.
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
   query.Proceed();
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return origin;
-  return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(position.w));
+  return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(PLACE_DISTANCE(position)));
 }
 
-// How far a place unprojected from the depth buffer can lie from its surface (metres): 4 steps of a 24-bit depth there, each
-// distance^2 / (near plane x 2^24), and 16 float32 steps of the place itself (SurfaceOffset's SURFACE_OFFSET_DERIVED, whose
-// comment derives both; here the near plane is the projection's own: clip z = a x clip w + b, |b| = near).
-float DepthPlaceError(float distance_to_camera) {
-  const float a = dot(view_projection[2].xyz, view_projection[3].xyz) / dot(view_projection[3].xyz, view_projection[3].xyz);
-  const float near_plane = abs(view_projection[2].w - a * view_projection[3].w);
-  return distance_to_camera * distance_to_camera * (4.f / 16777216.f) / near_plane
-         + (length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
-}
+#include "./rt_start_place.hlsli"
 
 // A quarter of a pixel at `position` (metres): NRD-Sample's PT_SHADOW_RAY_OFFSET and PT_BOUNCE_RAY_OFFSET (Shared.hlsli:117-118).
 float QuarterPixel(float3 position) {
@@ -194,13 +186,15 @@ float QuarterPixel(float3 position) {
 //   edge-on to the ray as to the camera.]
 // A hidden shape around the place (Rays Start Past Hidden Shapes) is looked for from the camera's side of the surface: from a
 // start on its far side the way to the camera meets the surface itself, and a sail lit from behind went dark (38 % of sea1's).
+// On the traced ground (StartPlace, w < 0) the start is on its surface already: no offset.
 float3 PixelRayStart(float4 position, float3 offset_direction) {
   float3 place = position.xyz;
   if ((path_flags & PATH_START_PAST) != 0u) {
-    const float3 before = place + normalize(sun[uint2(1, 0)].xyz - place) * (2.f * SurfaceOffset(position.w));
+    const float3 before = place + normalize(sun[uint2(1, 0)].xyz - place) * (2.f * SurfaceOffset(PLACE_DISTANCE(position)));
     const float3 past = StartPast(before, position);
     if (any(past != before)) place = past;
   }
+  if (ON_TRACED_GROUND(position)) return place;
   return place + offset_direction * (QuarterPixel(position.xyz) + 2.f * DepthPlaceError(position.w));
 }
 
@@ -238,8 +232,9 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 // [OURS: how it is found. NVIDIA traces the camera's ray whole or reads the raster's triangle (above); here that ray is asked across
 // the drawn place alone, two steps of SurfaceOffset to each side, blades too.] None met there (1 to 57 % of the lit pixels): the
 // start above. Worked out from the eight views' recorded values, not played: mean distance 0.057 (the start above 0.068), that
-// flat wall 41 -> 0 %. Ground drawn lifted goes wrong with it past 60 m: R-2613's start has to come first.
+// flat wall 41 -> 0 %. (Ground past 60 m went wrong with it there: those captures left the game's lift out, R-2613.)
 float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
+  if (ON_TRACED_GROUND(position)) return PixelRayStart(position, toward);  // the traced ground: no step along the normal, no test arm
   const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
 #if defined(TEST_SUN_START_RTXDI)
   return position.xyz + toward * 0.001f;

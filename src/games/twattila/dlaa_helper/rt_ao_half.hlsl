@@ -53,7 +53,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(CONTROL_AO_HALF_START_NV)
   const float3 origin = position.xyz + normal * 0.01f;
 #else
-  const float3 origin = StartPast(RayOrigin(position, normal, Planar(int2(pixel), position, normal)), position);
+  const float4 start_place = StartPlace(position);
+  const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
 #endif
   uint escaped = 0u;
   [loop]

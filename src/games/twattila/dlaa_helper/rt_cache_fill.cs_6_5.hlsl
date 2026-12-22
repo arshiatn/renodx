@@ -63,7 +63,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 along_x = previous_positions[uint3(min(cell + uint2(1u, 0u), last), previous_positions_slice)].xyz - seen.xyz;
     const float3 along_y = previous_positions[uint3(min(cell + uint2(0u, 1u), last), previous_positions_slice)].xyz - seen.xyz;
     const float3 normal = cross(along_y, along_x);
-    CacheAddInWave(seen.xyz, (dot(normal, Camera() - seen.xyz) < 0.f) ? -normal : normal, PreviousLight(cell), entry);
+    CacheAddInWave(StartPlace(seen).xyz, (dot(normal, Camera() - seen.xyz) < 0.f) ? -normal : normal, PreviousLight(cell), entry);
     return;
   }
   if (cell.x >= bounce_width || cell.y >= bounce_height) return;
@@ -79,13 +79,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   // view (rt_path.hlsli SeenDiffuseLight) as the paths' hits take it, else the base colour x the kept shade in the
   // ambient's place.
   const bool sun_light_given = SunLightGiven();
+  // The cell a ray's hit on this surface asks.
+  const float4 place = StartPlace(position);
   float3 cell_light;
   if (sun_light_given) {
-    cell_light = SeenDiffuseLight(pixel, position.xyz, normal, base, uint4(cell, frame, DIM_CACHE_LIGHTS));
+    cell_light = SeenDiffuseLight(pixel, place.xyz, normal, base, uint4(cell, frame, DIM_CACHE_LIGHTS));
   } else {
     cell_light = light_there + (((path_flags & PATH_KEEP_LIGHT) != 0u) ? base * KeptShade() : 0.f);
   }
-  const bool claimed = CacheAddInWave(position.xyz, normal, cell_light, entry);
+  const bool claimed = CacheAddInWave(place.xyz, normal, cell_light, entry);
   if ((path_flags & PATH_GUIDES) == 0u) return;
   if (claimed) cache_owners.InterlockedMax(entry * 4u, ~(cell.x + cell.y * bounce_width));
 
