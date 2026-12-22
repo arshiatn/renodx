@@ -445,7 +445,7 @@ inline HRESULT MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
 
 // The fallbacks that went on without a word (G23 2i-5): each says once per process what it gave up and the failed
 // creation's HRESULT; no per-frame lines.
-enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND, SURFACE, SOLDIER_RECORDS, SOLDIER_MESH, SOLDIER_PASSES };
+enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND, SURFACE, SOLDIER_RECORDS, SOLDIER_MESH, SOLDIER_PASSES, SOLDIER_TARGETS };
 static std::atomic<uint32_t> fallbacks_said = 0;
 
 inline void SayFallback(Fallback fallback, std::string_view what, HRESULT result) {
@@ -631,7 +631,8 @@ struct DeviceObjects {
     };
     std::unique_ptr<soldier_motion::NumberShaders> shaders;
     std::vector<std::optional<VertexShader>> vertex_shaders;
-    bool primitive_id = false;  // GeometryNumbers::primitive_id on this card
+    bool primitive_id = false;     // GeometryNumbers::primitive_id on this card
+    bool targets_missing = false;  // no second pair of targets at this size: their draws as before
     soldier_motion::Records records;
     ComPtr<ID3D11Buffer> one_record;  // without D3D11.1's offsets
     soldier_motion::BonePages pages;
@@ -1453,7 +1454,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   const bool by_place = has_word && shader.kind == MotionKind::RIGID;
   // A soldier's draw with its numbers: the versions of its vertex shader are begun at its first draw.
   auto& soldiers = objects.soldiers;
-  bool numbered = in_draw && shader.kind == MotionKind::UNIT && soldiers.shaders && objects.record_outputs[index];
+  bool numbered = in_draw && shader.kind == MotionKind::UNIT && soldiers.shaders && !soldiers.targets_missing && objects.record_outputs[index];
   if (numbered) {
     auto& vertex_shader = soldiers.vertex_shaders[index];
     if (!vertex_shader) {
@@ -1760,15 +1761,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     objects.drawn_other = {};
     auto& other = objects.drawn_other;
     const bool passes = soldiers.passes.has_value();
+    soldiers.targets_missing = false;
     if ((!has_word && !make_target(DXGI_FORMAT_R32G32_UINT, &objects.motion, &objects.motion_rtv, &objects.motion_srv))
         || (has_in_draw
             && (!make_target(drawn_format, &objects.drawn_motion, &objects.drawn_motion_rtv, &objects.drawn_motion_srv,
                              (passes ? &objects.drawn_motion_uav : nullptr))
                 || !make_target(DXGI_FORMAT_R32_FLOAT, &objects.drawn_depth, &objects.drawn_depth_rtv, &objects.drawn_depth_srv,
-                                (passes ? &objects.drawn_depth_uav : nullptr))
-                || (passes
-                    && (!make_target(drawn_format, &other.motion, &other.motion_rtv, &other.motion_srv, &other.motion_uav)
-                        || !make_target(DXGI_FORMAT_R32_FLOAT, &other.depth, &other.depth_rtv, &other.depth_srv, &other.depth_uav)))))) {
+                                (passes ? &objects.drawn_depth_uav : nullptr))))) {
       SayFallback(Fallback::TARGETS, "its targets could not be made, no motion for what moves on its own", failure);
       objects.motion.Reset();
       objects.motion_rtv.Reset();
@@ -1776,6 +1775,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       objects.motion_size = {};
       release_targets();
       return false;
+    }
+    if (has_in_draw && passes
+        && (!make_target(drawn_format, &other.motion, &other.motion_rtv, &other.motion_srv, &other.motion_uav)
+            || !make_target(DXGI_FORMAT_R32_FLOAT, &other.depth, &other.depth_rtv, &other.depth_srv, &other.depth_uav))) {
+      SayFallback(Fallback::SOLDIER_TARGETS, "no room for the soldiers' second pair of targets, their motion as before at this size", failure);
+      other = {};
+      soldiers.targets_missing = true;
     }
     objects.motion_size = {texture_desc.Width, texture_desc.Height};
     objects.drawn_motion_format = drawn_format;
@@ -1786,7 +1792,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     drawn_target_views[2].store(reinterpret_cast<uint64_t>(other.motion_rtv.Get()), std::memory_order_relaxed);
     drawn_target_views[3].store(reinterpret_cast<uint64_t>(other.depth_rtv.Get()), std::memory_order_relaxed);
   }
-  if (in_draw && !objects.drawn_motion_rtv) {
+  if (in_draw && (!objects.drawn_motion_rtv || (numbered && soldiers.targets_missing))) {
     release_targets();
     return not_in_draw();
   }

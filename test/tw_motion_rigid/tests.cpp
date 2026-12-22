@@ -119,9 +119,11 @@
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila rigid motion by place test";
 static size_t growth_lines = 0;  // the soldiers' records' (T-NUMBERS)
+static size_t pair_lines = 0;    // no second pair of targets (T-PASSES)
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   std::printf("log: %s\n", message);
   growth_lines += (std::string_view(message).find("soldiers' records have room") != std::string_view::npos ? 1u : 0u);
+  pair_lines += (std::string_view(message).find("second pair of targets") != std::string_view::npos ? 1u : 0u);
 }
 
 // ReShade's events: who listens to each now, and an event raised to them.
@@ -240,7 +242,7 @@ static const Row RIGID_SM3 = {"rigid_sm3", "vs_4_0", 0x347F3DD9};
 static const Row BANNER = {"rigid_blend_wind_sm3", "vs_4_0", 0x10FE7EBC};
 static const Row LEAF = {"leaf_sm3", "vs_4_0", 0x46C616F0, om::MotionKind::WIND};
 static const Row SOLDIER = {"unit_sm3", "vs_4_0", 0x5F9CD405, om::MotionKind::UNIT, "motion_unit_point"};
-static const Row SOLDIER_FOUR_BONES = {"unit_4_bones_sm3", "vs_4_0", 0x0ECFE74C, om::MotionKind::UNIT, "motion_unit_point"};
+static const Row SOLDIER_FOUR_BONES = {"unit_4_bones_sm3", "vs_4_0", 0x0ECFE74C, om::MotionKind::UNIT, "motion_unit_point_4_bones"};
 static const Row CLOTH = {"cloth_sm3", "vs_4_0", 0x772B26FF, om::MotionKind::DEFORMED, "motion_capture_cloth_sm3"};
 static const Row SAIL = {"sail_sm3", "vs_4_0", 0xD11B5EC7, om::MotionKind::DEFORMED, "motion_capture_sail_sm3"};
 static const Row ROPE = {"rope_sm3", "vs_4_0", 0x8D0D26B9, om::MotionKind::DEFORMED, "motion_capture_rope_sm3"};
@@ -3096,8 +3098,8 @@ static size_t WrongComputeSlots(const ComputeSlots& slots) {
 // geometry shader of the game's bound (none known behind a soldier: no entry, and it stays bound). And with NVIDIA's own fast geometry shader, checked by
 // fast_geometry_shader.hpp as in the game, its picture and numbers by the same bars; without NVIDIA's functions: the vertex number.
 static void TestSoldierNumbers() {
-  enum Kind : size_t { UNITS, RIGID, WIND, FOUR_BONES, KINDS };
-  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &SOLDIER_FOUR_BONES};
+  enum Kind : size_t { UNITS, RIGID, WIND, FOUR_BONES, DRAPED, SEA, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &SOLDIER_FOUR_BONES, &CLOTH, &OCEAN};
   constexpr UINT NUMBERED = 10;  // the soldiers' draws of a frame that can have numbers
   constexpr UINT PAGE = 256;
   constexpr UINT INDEX_OFFSET = 3 * sizeof(uint16_t);
@@ -3229,6 +3231,9 @@ static void TestSoldierNumbers() {
     bool fetch = false;         // Fast Soldier Vertices
     int bytes_from = 0;         // the frame the vertex shader's bytes come in
     int device_goes_after = -1;
+    int resized_before = -1;    // the frame whose first moving draw finds the targets of another size
+    int off_after = -1;         // the frame after which the add-on's anti-aliasing is off for a present (anti_aliasing.hpp)
+    bool no_pair = false;       // the soldiers' second pair of targets can not be made
     uint32_t vendor = 0;  // another card's than this one
     bool wait_checked = false;  // presents after the first frames until NVIDIA's shaders are checked
     // T-PASSES: who reads the motion before the frame's end: the upscaler alone (Resolve, then Target), one in its middle too (the
@@ -3284,6 +3289,7 @@ static void TestSoldierNumbers() {
     om::Shaders shaders = om::internal::state.shaders;
     shaders.shaders = rows;
     shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+    shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
     shaders.soldiers = arm.soldiers;
     om::internal::drawn_motion_format.store(arm.half ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
     const uint32_t own_vendor = twattila::dlaa_bridge::gpu_vendor.load();
@@ -3314,6 +3320,19 @@ static void TestSoldierNumbers() {
     tell_layout(ELEMENTS, soldier_layout);
     tell_layout(FOUR_ELEMENTS, four_bones_layout);
     Raise<reshade::addon_event::init_device>(static_cast<reshade::api::device*>(&mock_device));
+    // The third target for motion that a size gets is the second pair's first.
+    using CreateTexture = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+    static CreateTexture create_texture = nullptr;
+    static int targets_asked = 0;
+    targets_asked = 0;
+    renodx::utils::vtable::Slot<CreateTexture> create_texture_slot = {
+        .object = device.Get(), .index = 5, .original = &create_texture,
+        .replacement = [](ID3D11Device* of, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) -> HRESULT {
+          constexpr UINT BOTH = D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+          if (desc->Width == WIDTH && (desc->BindFlags & BOTH) == BOTH && ++targets_asked == 3) return E_OUTOFMEMORY;
+          return create_texture(of, desc, data, texture);
+        }};
+    if (arm.no_pair) renodx::utils::vtable::Install(&create_texture_slot);
     // Two quads in one mesh (the second for a base vertex), each of two triangles that begin with vertices 0 and 3.
     std::array<Vertex, 9> vertices = {};  // the first one before the buffer's offset
     for (size_t at = 0; at + 1 < vertices.size(); ++at) {
@@ -3413,6 +3432,7 @@ static void TestSoldierNumbers() {
         seen.pages_let_go = objects.soldiers.pages.pages.empty();
       }
       om::SetActive(arm.motion);
+      if (frame == arm.resized_before) objects.motion_size = {1, 1};
       const float camera_x = 0.05f * static_cast<float>(frame);
       BeginFrame(Camera(camera_x, 1.5f, static_cast<float>(EYE_Z)), arm.step);
       for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), std::array<float, 4>{}.data());
@@ -3445,6 +3465,10 @@ static void TestSoldierNumbers() {
         }
         BindGame(host, MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data()).Get(),
                  MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &placed).Get(), depth_less.Get());
+        if (kind == SEA) {
+          const std::array<ID3D11ShaderResourceView*, 3> waves = {page_views[0].Get(), page_views[1].Get(), page_views[0].Get()};
+          context->VSSetShaderResources(1, static_cast<UINT>(waves.size()), waves.data());
+        }
         om::internal::ForgetKeptSlots();
         Command command = MakeCommand(host, 3, 1, 0, static_cast<UINT>(thing));
         command.callback_data = &rows[kind];
@@ -3568,6 +3592,7 @@ static void TestSoldierNumbers() {
       draw_soldiers(0, 3, 0, 1);
       draw_soldiers(0, 2, 1, 0, true, false, UNITS, Special::TWIN);
       draw_other(WIND);
+      draw_other(DRAPED);
       draw_soldiers(110000, 3, 1, 1);
       draw_soldiers(1, 4, 0, 0, false);  // no room in its pixel shader
       draw_soldiers(0, 2, 0, 0, true, false, KINDS);  // the old way, from the page of the next one
@@ -3577,7 +3602,9 @@ static void TestSoldierNumbers() {
       write_page(0, 50.f + static_cast<float>(frame));  // packed again inside the frame
       draw_soldiers(0, 6, 0, 1);
       draw_soldiers(0, 2, 0, 0, true, false, UNITS, Special::GEOMETRY);
+      draw_other(SEA);
       draw_soldiers(0, 2, 0, 0, true, false, UNITS, Special::FOUR);
+      draw_other(DRAPED);
       draw_other(RIGID);
       if (arm.motion) {  // any other draw of the game's
         om::internal::RestoreBindings(context.Get());
@@ -3701,6 +3728,14 @@ static void TestSoldierNumbers() {
                                   ? 1u
                                   : 0u);
       }
+      if (frame == arm.off_after) {
+        om::internal::RestoreBindings(context.Get());
+        om::SetActive(false);
+        om::ClearMotionTargets();
+        const std::unique_lock lock(om::internal::state.mutex);
+        objects = {};
+        for (auto& view : om::internal::drawn_target_views) view.store(0, std::memory_order_relaxed);
+      }
       Sleep(20);  // the trimmed versions
       const auto checked = [] {
         const std::shared_lock lock(fast::internal::asked.mutex);
@@ -3718,6 +3753,7 @@ static void TestSoldierNumbers() {
     seen.objects_left += objects.soldiers.draws.size();
     om::Uninstall();
     om::internal::drawn_motion_format.store(DXGI_FORMAT_R32G32_FLOAT);
+    if (arm.no_pair) renodx::utils::vtable::Uninstall(&create_texture_slot);
     twattila::dlaa_bridge::gpu_vendor.store(own_vendor);
     return seen;
   };
@@ -3809,10 +3845,13 @@ static void TestSoldierNumbers() {
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
+                           Run{.name = "targets of another size in the 4th frame", .soldiers = passes_by_vertex, .resized_before = 3},
+                           Run{.name = "anti-aliasing off after the 3rd frame, then on", .soldiers = passes_by_vertex, .off_after = 2},
+                           Run{.name = "no room for the second pair of targets", .soldiers = passes_by_vertex, .no_pair = true},
                            Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
       arm.step = STEP;
       const Seen seen = run(arm);
-      const Seen& today = (arm.device_goes_after < 0 ? today_kept : today_gone);
+      const Seen& today = (arm.device_goes_after < 0 && arm.off_after < 0 ? today_kept : today_gone);
       const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .step = STEP});
       size_t pixels = 0;
       size_t not_known = 0;
@@ -3851,6 +3890,12 @@ static void TestSoldierNumbers() {
           ++others;
           others_apart += (std::memcmp(&seen.pictures[5][at * 4], &today.pictures[5][at * 4], 4) != 0 || std::memcmp(&seen.pictures[4][at * 8], &today.pictures[4][at * 8], 8) != 0 ? 1u : 0u);
         }
+      }
+      if (arm.no_pair) {  // today's path, to the last byte
+        const size_t said = pair_lines;
+        Check(seen.pictures == today.pictures && seen.digests == game.digests && seen.numbered == 0 && marks == 0 && said == 1 && seen.wrong_bindings == 0 && seen.left == 0 && seen.objects_left == 0,
+              "T-PASSES " + arm.name, std::format("motion and pictures {} today's; {} draws with numbers, {} marks left, {} lines", (seen.pictures == today.pictures ? "as" : "NOT as"), seen.numbered, marks, said));
+        continue;
       }
       const size_t resolves = (arm.readers == Run::Readers::MIDDLE ? 2 : 1);
       Check(seen.digests == game.digests && pixels != 0 && not_known == 0 && untrue * 1000 <= pixels && today_unknown * 2 < pixels && apart * 1000 <= pixels && marks == 0 && others_apart == 0 && seen.bindings_apart == 0 && seen.resolves == resolves
