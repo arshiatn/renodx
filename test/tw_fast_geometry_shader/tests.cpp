@@ -20,8 +20,8 @@
 //   vendor    RENODX_TW_FAKE_VENDOR=0x1002: 0 NVAPI calls, 0 files.
 //   bindings  what the game had bound is bound after every step (all stages, targets, blend, depth, raster, viewport).
 //   time      (its own run) at most 2 ms of processor time in any one frame. NVAPI's own start (once a process, whoever asks first: Reflex, the UAV overlap) is
-//             printed apart, so is the time by the clock. Without the statistics query the other parts count triangles with: under it the driver builds the
-//             shaders again at their first draw, 20 to 45 ms a frame, which the game never has.
+//             printed apart, so is the time by the clock. Twice with shaders the driver has in its cache, three times with ones it has never seen (read patterns
+//             and a check shader of their own each run): a player's first start on a driver.
 // Device losses are pretended by the call, never made. A geometry shader IsFastGeometryShader refuses is never drawn.
 // tests.exe <twattila folder> <the game's shader dump> <part> [a planted fault (run.ps1 $Faults), which the part must catch]
 #include <windows.h>
@@ -40,6 +40,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -114,6 +115,21 @@ static void DeleteMark() {
 }
 static size_t LinesWith(std::string_view text) {
   return static_cast<size_t>(std::ranges::count_if(log_lines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
+}
+
+// A check shader, its depth `depth` (0.5 in the file: another one is a shader the driver has never seen).
+static std::vector<uint8_t> CompileCheck(const char* file, const char* target, const std::string& depth) {
+  const std::vector<uint8_t> bytes = ReadBytes(twattila_folder + "\\" + file);
+  std::string source(bytes.begin(), bytes.end());
+  if (const size_t at = source.find(" 0.5, 1.0)"); at != std::string::npos) {
+    source.replace(at + 1, 3, depth);
+  }
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> error;
+  D3DCompile(source.data(), source.size(), file, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), error.GetAddressOf());
+  Require(code != nullptr, (error ? static_cast<const char*>(error->GetBufferPointer()) : file));
+  const auto* const compiled = static_cast<const uint8_t*>(code->GetBufferPointer());
+  return {compiled, compiled + code->GetBufferSize()};
 }
 
 // ------------------------------------------------------------------------------------------------------------------------- the mark, in plain C++
@@ -328,6 +344,7 @@ static void Present(Game* game) {
   }();
   const std::string testing = MarkLine("testing");
   const std::string proven = MarkLine("good");
+  const auto phase = fgs::internal::state.phase;
   if (game->count) game->context->Begin(game->statistics.Get());
   ULONG64 begin = 0, end = 0;
   LARGE_INTEGER frequency = {}, wall_begin = {}, wall_end = {};
@@ -337,9 +354,14 @@ static void Present(Game* game) {
   fgs::Step(game->device.Get(), game->context.Get());
   QueryThreadCycleTime(GetCurrentThread(), &end);
   QueryPerformanceCounter(&wall_end);
-  game->worst_ms = std::max(game->worst_ms, static_cast<double>(end - begin) / CYCLES_A_MS);
-  game->worst_wall_ms = std::max(game->worst_wall_ms, static_cast<double>(wall_end.QuadPart - wall_begin.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
+  const double step_ms = static_cast<double>(end - begin) / CYCLES_A_MS;
+  const double step_wall_ms = static_cast<double>(wall_end.QuadPart - wall_begin.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+  game->worst_ms = std::max(game->worst_ms, step_ms);
+  game->worst_wall_ms = std::max(game->worst_wall_ms, step_wall_ms);
   if (!game->count) {
+    if (step_ms > 1.0) {
+      std::printf("time: a step that began in phase %d took %.3f ms of processor time, %.3f ms by the clock\n", static_cast<int>(phase), step_ms, step_wall_ms);
+    }
     game->context->Flush();
     Sleep(5);
     Require(game->device->GetDeviceRemovedReason() == S_OK, "DEVICE LOST for real");
@@ -901,19 +923,25 @@ static void TimePart() {
   twattila::nvapi::Function(0x5F68DA40);
   QueryPerformanceCounter(&end);
   std::printf("time: NVAPI's start, once a process: %.3f ms by the clock\n", static_cast<double>(end.QuadPart - begin.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
-  double worst = 0;
-  for (int run = 0; run < 3; ++run) {
+  std::mt19937_64 random(static_cast<uint64_t>(end.QuadPart));
+  const std::vector<uint8_t> known_check = check_vertex_bytes;
+  for (int run = 0; run < 5; ++run) {
+    const bool unseen = run >= 2;
     NewProcess();
     DeleteMark();
     Game game = MakeGame();
     game.count = false;
+    check_vertex_bytes = (unseen ? CompileCheck("soldier_check_vs.vs_4_0.hlsl", "vs_4_0", std::format("{:.7f}", 0.5 + (static_cast<double>(random() % 1000000) * 1e-7))) : known_check);
+    fgs::shaders.check_vertex_shader = check_vertex_bytes;
+    if (unseen) {
+      Present(&game);  // the check's own objects
+      for (auto& pattern : fgs::internal::state.patterns) pattern.parts = random() & 0xFFFF7FFF77F;
+    }
     Settle(&game);
     Require(fgs::internal::state.checked == 44, "the check did not pass");
-    std::printf("run %d: at most %.3f ms of processor time, %.3f ms by the clock\n", run, game.worst_ms, game.worst_wall_ms);
-    worst = std::max(worst, game.worst_ms);
+    Row(game.worst_ms <= 2.0, std::format("the self-check, shaders {}: at most {:.3f} ms of processor time in one frame (bar 2), {:.3f} ms by the clock", (unseen ? "never seen" : "in the driver's cache"), game.worst_ms, game.worst_wall_ms));
     fgs::Uninstall();
   }
-  Row(worst <= 2.0, std::format("the self-check: at most {:.3f} ms of processor time in one frame (bar 2)", worst));
 }
 
 int main(int count, char** arguments) {
@@ -928,17 +956,8 @@ int main(int count, char** arguments) {
   } const parts[] = {{"mark", MarkPart}, {"first", FirstPart}, {"check", CheckPart}, {"wrong", WrongPart}, {"support", SupportPart}, {"form", FormPart}, {"order", OrderPart},
                      {"proven", ProvenPart}, {"device", DevicePart}, {"vendor", VendorPart}, {"bindings", BindingsPart}, {"time", TimePart}};
   try {
-    const auto compile = [](const char* file, const char* target) {
-      const std::vector<uint8_t> source = ReadBytes(twattila_folder + "\\" + file);
-      ComPtr<ID3DBlob> code;
-      ComPtr<ID3DBlob> error;
-      D3DCompile(source.data(), source.size(), file, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), error.GetAddressOf());
-      Require(code != nullptr, (error ? static_cast<const char*>(error->GetBufferPointer()) : file));
-      const auto* const bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
-      return std::vector<uint8_t>(bytes, bytes + code->GetBufferSize());
-    };
-    check_vertex_bytes = compile("soldier_check_vs.vs_4_0.hlsl", "vs_4_0");
-    check_pixel_bytes = compile("soldier_check.ps_4_0.hlsl", "ps_4_0");
+    check_vertex_bytes = CompileCheck("soldier_check_vs.vs_4_0.hlsl", "vs_4_0", "0.5");
+    check_pixel_bytes = CompileCheck("soldier_check.ps_4_0.hlsl", "ps_4_0", "0.5");
     fgs::shaders = {.check_vertex_shader = check_vertex_bytes, .check_pixel_shader = check_pixel_bytes};
     fgs::nvapi_function = &CountedFunction;
     bool ran = false;
