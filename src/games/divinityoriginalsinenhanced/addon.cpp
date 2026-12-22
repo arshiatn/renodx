@@ -45,6 +45,8 @@
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/texture_lod_bias.hpp"
+#include "../twattila/upscaler_feed.hpp"
 #include "./ray_tracing.hpp"
 #include "./shared.h"
 #include "./upscaling.hpp"
@@ -71,8 +73,17 @@ float game_ssr = 0.f;
 bool ray_tracing_installed = false;
 // Ground Marker Brightness (vfx_brightness.hpp's markers), 1 the game's.
 float marker_brightness = 1.f;
+// VFX Brightness, 1 the game's: the add-on's own fire and candles follow it (shader_injection) only while the other
+// effects do.
+float vfx_brightness = 1.f;
 // Installed when VFX or Ground Marker Brightness is not 1 at launch (their shaders are patched as the game creates them).
 bool vfx_brightness_installed = false;
+// Whose Peak it is, kept over starts: "display" (the row follows the display's peak, OnInitSwapchain) until the player
+// moves it, then "player" until the row's Reset. A saved Peak alone does not tell: every save writes every row, Auto's first SDR preset too.
+constexpr const char* PEAK_OWNER_KEY = "PeakOwner";
+bool peak_follows_display = false;
+// DLSS Square Root (Experimental): the scene's square root into presets L and M (OnPresent).
+float dlss_square_root = 0.f;
 
 // The page's texts (graphics_page.hpp Texts): the game's FXAA / SMAA, the helper's upscalers at 100% (the tone mapper's
 // input), the rays' sun shadows and AO in place of the game's.
@@ -88,11 +99,12 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .rays_tooltip = "Ray-traced sun shadows, ambient occlusion and global illumination at my settings. The rest of this page at\n"
                     "its default. Needs an upscaler (Anti-Aliasing above); on NVIDIA also turns DLSS Ray Reconstruction on.\n"
                     "Restart the game after turning ray tracing on.",
-    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's (needs in-game\n"
-                      "shadows on). Needs an upscaler. Restart the game after turning it on.",
-    .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on.\n"
+    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's. Best with in-game Shadows\n"
+                      "on: caves and water look right only then. Needs an upscaler. Restart the game after turning it on.",
+    .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                   "Game's SSAO: the original. RTAO: from rays through the scene, in place of the game's.\n"
                   "Path-Traced: the sky's light itself from Global Illumination's paths, its shade included.\n"
+                  "Best with in-game SSAO on: water and effects use it too.\n"
                   "Needs an upscaler. Restart the game after turning it on.",
     .gi_tooltip_end = "\nRestart the game after turning it on.",
 };
@@ -117,6 +129,10 @@ bool IsPsychoV30() {
 
 bool ShowPsychoSettings() {
   return IsAdvancedSettings() && IsPsychoV30();
+}
+
+bool ShowPeak() {
+  return IsHDR() && shader_injection.swap_chain_encoding != static_cast<float>(twattila::output_encoding::SDR);
 }
 
 bool ShowHDRSettings() {
@@ -289,11 +305,17 @@ renodx::utils::settings::Settings settings = {
         .can_reset = false,
         .label = "Peak",
         .section = "General",
-        .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .tooltip = "Maximum brightness output in nits. Starts at your display's own peak.",
+        // Displays report less than 400 too (the generic add-on's least, src/games/generic).
+        .min = 48.f,
         .max = 10000.f,
         .is_enabled = IsHDR,
-        .is_visible = IsHDR,
+        .on_change_value = [](float, float value) {
+          // Its Reset gives the row back to the display.
+          peak_follows_display = (value == renodx::utils::settings::FindSetting("peak_white_nits")->default_value);
+          renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, (peak_follows_display ? "display" : "player"));
+        },
+        .is_visible = ShowPeak,
     },
     new renodx::utils::settings::Setting{
         .key = "diffuse_white_nits",
@@ -324,6 +346,7 @@ renodx::utils::settings::Settings settings = {
         .label = "Rendering Mode",
         .section = "General",
         .tooltip = "SDR (Native): the game's own picture.\n"
+                   "HDR (UC2 Extended / PsychoV30) and (UC2 Extended / Pragmap): the earlier modes.\n"
                    "HDR (Extended): the game's curve, extended past white.\n"
                    "HDR (PsychoV35): Musa's PsychoV35 on the game's mid gray.",
         .labels = {"SDR (Native)",
@@ -544,7 +567,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "vfx_base_brightness",
-        .binding = &shader_injection.vfx_brightness,
+        .binding = &vfx_brightness,
         .default_value = 1.f,
         .label = "VFX Brightness (Experimental)",
         .section = "Extra",
@@ -721,7 +744,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (aa_sliders.method == 5.f && twattila::dlaa_bridge::gpu_vendor != 0 && !twattila::dlaa_bridge::OnNvidia()) {
     renodx::utils::settings::UpdateSettings({{"AntiAliasing", (twattila::dlaa_bridge::gpu_vendor == 0x8086 ? 7.f : 6.f)}});
   }
-  if (vfx_brightness_installed) divinity::vfx_brightness::Update(VFX_BRIGHTNESS, (HDR == 1.f ? marker_brightness : 1.f));
+  shader_injection.vfx_brightness = (vfx_brightness_installed ? vfx_brightness : 1.f);
+  if (vfx_brightness_installed) {
+    divinity::vfx_brightness::Update(VFX_BRIGHTNESS, (HDR == 1.f ? marker_brightness : 1.f));
+  }
   const auto aa = twattila::feature_settings::AaSettings(aa_sliders);
   const bool upscaling = twattila::feature_settings::Upscaling(aa_sliders) && twattila::dlaa_bridge::HelperInstalled();
   auto rays = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, divinity::ray_tracing::light_bounce_strength);
@@ -745,14 +771,24 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .width = display.width,
       .height = display.height,
   });
-  // DLSS's presets L and M and Ray Reconstruction get the colour's square root (memory "DLSS L/M dark tones").
-  divinity::upscaling::Update({.upscaling = upscaling,
+  const float texture_steps = twattila::texture_lod_bias::SharperSteps(aa.texture_lod_bias, aa.method == twattila::anti_aliasing::Method::XESS);
+  // Before the tone mapper every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]. DLSS Square
+  // Root, off [OURS: this game's tone mapper takes no black point off, so its deepest blacks reach DLSS as they are; there
+  // the root was up to 0.6 Delta E ITP nearer the truth with L and M, and softer (measured 12-22)]: the shared rule's root
+  // for L and M, never under Ray Reconstruction.
+  const auto color_stage = ((dlss_square_root != 0.f && !ray_reconstruction) ? twattila::upscaler_feed::ColorStage::TONE_MAPPED
+                                                                             : twattila::upscaler_feed::ColorStage::SCENE_LINEAR);
+  divinity::upscaling::Update(queue,
+                              {.upscaling = upscaling,
                                .preset = aa.dlaa_preset,
-                               .square_root = upscaling && (ray_reconstruction || (aa.method == twattila::anti_aliasing::Method::DLAA && aa.dlaa_preset != 11u)),
+                               .square_root = twattila::upscaler_feed::SquareRootFeed(
+                                   color_stage, twattila::upscaler_feed::NamedPreset(aa.dlaa_preset, 1.f), ray_reconstruction,
+                                   aa.method == twattila::anti_aliasing::Method::DLAA, true),
                                .ray_reconstruction = ray_reconstruction,
                                .ray_reconstruction_preset = aa.ray_reconstruction_preset,
                                .debug_view = aa_sliders.debug_view != 0.f,
-                               .fsr_sharpness = aa.fsr_sharpness},
+                               .fsr_sharpness = aa.fsr_sharpness,
+                               .texture_lod_bias = (aa.texture_lod_bias != 0 ? -texture_steps : 0.f)},
                               traced);
   // The ray-traced Light Bounce per pixel on the request SetUse gets.
   if (twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
@@ -796,18 +832,16 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
       }
     }
   }
-  auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  if (!peak.has_value()) {
-    peak = 1000.f;
-  }
-
-  // find and set
-  for (auto& setting : settings) {
-    if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak.value();
-    setting->max = std::max(peak.value(), setting->max);
-    setting->can_reset = true;
-    break;
+  // The display's peak: Peak's Reset value, and Peak itself until the player moves it (400 until Windows names one). The
+  // game makes 2-4 chains a start.
+  const auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
+  auto* setting = renodx::utils::settings::FindSetting("peak_white_nits");
+  setting->can_reset = true;
+  if (!peak.has_value() || *peak < setting->min) return;
+  setting->default_value = *peak;
+  setting->max = std::max(*peak, setting->max);
+  if (peak_follows_display) {
+    renodx::utils::settings::UpdateSetting("peak_white_nits", *peak);
   }
 }
 
@@ -871,6 +905,7 @@ void ConfigureAddon() {
         .first_start_key = "tonemap_type",
         .recommended_preset = &ApplyRecommendedPreset,
         .log_name = "[Divinity]",
+        .peak_key = "peak_white_nits",
     });
     settings.push_back(setting);
   }
@@ -968,6 +1003,7 @@ void ConfigureAddon() {
       .section = twattila::feature_settings::AA_SECTION,
       .tooltip = "With ray-traced shadows: nothing is drawn into the game's sun shadow maps, the rays replace them. Faster.",
       .labels = {"Off", "On"},
+      .is_visible = [] { return rt_sliders.sun_shadows != 0.f; },
   });
   // The page has no place for it yet: it follows its last section, shown with the rays' AO.
   settings.push_back(new renodx::utils::settings::Setting{
@@ -995,6 +1031,7 @@ void ConfigureAddon() {
                                              .aa_methods = AA_METHODS,
                                              .upscaler_status = &UpscalerStatus,
                                              .has_scale_rows = false,
+                                             .lod_bias_at_game_scale = true,
                                              .has_foliage_light = false,
                                              .rays_preset_as_attila = true,
                                              .path_ambient_tested = false,
@@ -1005,6 +1042,19 @@ void ConfigureAddon() {
                                              .rays_tested = false,
                                              .has_fog_shadows = false,
                                              .every_row = false});
+  // Under the page's DLSS Preset row (AppendAa's), whose presets it is for; the presets' buttons leave it, as that section.
+  const auto preset_row = std::ranges::find(settings, "AntiAliasingDlaaPreset", &renodx::utils::settings::Setting::key);
+  settings.insert(std::next(preset_row), new renodx::utils::settings::Setting{
+                                             .key = "DlssSquareRoot",
+                                             .binding = &dlss_square_root,
+                                             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                             .default_value = 0.f,
+                                             .label = "DLSS Square Root (Experimental)",
+                                             .section = twattila::graphics_page::AA_SECTION,
+                                             .tooltip = "Presets L and M without Ray Reconstruction: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .labels = {"Off", "On"},
+                                             .is_visible = [] { return aa_sliders.method == 5.f; },
+                                         });
   // Settings Mode's pages: Simple and Advanced the HDR rows (and the output's), Graphics the page's; About on every
   // page.
   const std::vector<std::string> page_sections = twattila::graphics_page::Sections();
@@ -1043,6 +1093,15 @@ bool AttachAddon() {
   twattila::device_loss::Install();
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);  // peak nits
   reshade::register_event<reshade::addon_event::present>(OnPresent);
+  std::string peak_owner = renodx::utils::settings::ReadGlobalString(PEAK_OWNER_KEY);
+  if (peak_owner.empty()) {
+    // The first start with this key: a Peak an earlier version saved stays as the player's.
+    const std::string preset = renodx::utils::settings::global_name + "-preset1";
+    float saved_peak = 0.f;
+    peak_owner = (reshade::get_config_value(nullptr, preset.c_str(), "peak_white_nits", saved_peak) ? "player" : "display");
+    renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, peak_owner);
+  }
+  peak_follows_display = (peak_owner == "display");
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   if (const float mode = NormalizeTonemapMode(shader_injection.tonemap_type); mode != shader_injection.tonemap_type) {
     renodx::utils::settings::UpdateSetting("tonemap_type", mode);
@@ -1053,7 +1112,7 @@ bool AttachAddon() {
   // their Debug View over the tone mapper's output.
   ray_tracing_installed = twattila::dlaa_bridge::HelperInstalled()
                           && (rt_sliders.sun_shadows != 0.f || rt_sliders.ambient_occlusion != 0.f || rt_sliders.light_bounce != 0.f);
-  vfx_brightness_installed = shader_injection.vfx_brightness != 1.f || marker_brightness != 1.f;
+  vfx_brightness_installed = vfx_brightness != 1.f || marker_brightness != 1.f;
   if (ray_tracing_installed) {
     custom_shaders[0x30A1D40D].on_drawn = [](reshade::api::command_list* cmd_list) { twattila::rt_scene::OnTonemapDrawn(cmd_list); };
   }

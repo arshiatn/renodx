@@ -7,9 +7,9 @@
 // of every size, streamed out by a point an instance as the add-on does: none lost while the buffer grows inside the frame, every draw's first record
 // the one it reads at b10 by offset, every block's start a multiple of 64; last frame's records whole beside this frame's; without D3D11.1's offsets
 // one buffer a draw says the same. B-PAGE (TakePage): what a draw's slot holds at the frame's end is what its page held at the draw, this frame's and last
-// frame's, with 1, 2 and 3 packs a frame, pages that rest for frames, and more pages than there is room. B-HOLD (Draw, TakeMeshBuffer, TakeMeshView): the
+// frame's, with 1, 2 and 3 packs a frame, pages that rest for frames, more pages than there is room, and pages of another size (from the 2nd frame on). B-HOLD (Draw, TakeMeshBuffer, TakeMeshView): the
 // game lets go of a draw's buffers: they live, whole, while the draw or a view used lately holds them, then they are gone. B-MESH (HookMeshBuffers): the
-// game's meshes readable, nothing else changed, no other device's; unhooked, the slot as before.
+// game's meshes readable whatever device came last, nothing else changed; unhooked, the slot as before.
 // B-PAIRS (NumberShaders): a version for each set of parts, on a thread pool's thread and on a single-threaded device (at most 8 a frame); until one is made,
 // and where one is refused, the untrimmed one; each made once.
 // A control's exe (run.ps1) has one line of the header changed and must fail.
@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "src/games/twattila/soldier_motion.hpp"
+#include "test/part_names.hpp"
 #include "test/tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -147,9 +148,31 @@ static bool TestPages() {
     }
   }
   const size_t known = pages.pages.size();
-  const bool good = refused == 0 && wrong == 0 && checked != 0 && known == 6 && pages.copied <= packs + PAGES;
-  std::printf("%s: B-PAGE %zu packs of %zu pages in %llu frames: %u copies, %zu draws refused, %zu of %zu draws' bones wrong; %zu slots (made larger %u times), %zu pages known at the end\n",
-              (good ? "PASS" : "FAIL"), packs, PAGES, static_cast<unsigned long long>(FRAMES), pages.copied, refused, wrong, checked, pages.free_from.size(), pages.grown, known);
+  const UINT copies = pages.copied;
+  const size_t slots = pages.free_from.size();
+  // Pages of another size: refused while a draw of this or the last frame names the ones there are, then theirs; and back.
+  D3D11_TEXTURE2D_DESC small_desc = desc;
+  small_desc.Height = 64;
+  const std::vector<std::array<float, 4>> small_texels(size_t{WIDTH} * 64, {-1.f, 0.f, 0.f, 1.f});
+  const D3D11_SUBRESOURCE_DATA small_data = {.pSysMem = small_texels.data(), .SysMemPitch = WIDTH * 16};
+  ComPtr<ID3D11Texture2D> small_page;
+  Require(SUCCEEDED(device->CreateTexture2D(&small_desc, &small_data, &small_page)), "a small page");
+  const auto taken = [&](uint64_t frame, ID3D11Texture2D* page, float value) {
+    UINT slot = 0;
+    if (FAILED(sm::TakePage(device.Get(), context.Get(), frame, page, desc.Format, &pages, &slot))) return false;
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, pages.copies.Get(), slot, nullptr);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Require(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map");
+    const bool right = *static_cast<const float*>(mapped.pData) == value;
+    context->Unmap(staging.Get(), 0);
+    return right;
+  };
+  constexpr uint64_t AFTER = 100 + FRAMES;
+  const bool sizes = !taken(AFTER, small_page.Get(), -1.f) && taken(AFTER + 1, small_page.Get(), -1.f) && !taken(AFTER + 2, textures[0].Get(), holds[0])
+                     && taken(AFTER + 3, textures[0].Get(), holds[0]) && taken(AFTER + 3, textures[1].Get(), holds[1]);
+  const bool good = refused == 0 && wrong == 0 && checked != 0 && known == 6 && copies <= packs + PAGES && sizes;
+  std::printf("%s: B-PAGE %zu packs of %zu pages in %llu frames: %u copies, %zu draws refused, %zu of %zu draws' bones wrong; %zu slots (made larger %u times), %zu pages known at the end; pages of another size %s\n",
+              (good ? "PASS" : "FAIL"), packs, PAGES, static_cast<unsigned long long>(FRAMES), copies, refused, wrong, checked, slots, pages.grown, known, (sizes ? "yes" : "NO"));
   return good;
 }
 
@@ -205,6 +228,7 @@ static bool TestHold() {
   for (uint32_t word = 0; word < indices.size(); ++word) indices[word] = word * 7u;
   for (uint32_t word = 0; word < vertices.size(); ++word) vertices[word] = word * 13u + 5u;
   UINT copied = 0;
+  sm::MeshCopies copies;
   sm::MeshViews views;
   ID3D11ShaderResourceView* view = nullptr;
   bool held = false;
@@ -215,9 +239,9 @@ static bool TestHold() {
       const auto index_buffer = make(D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE, indices);
       const auto vertex_buffer = make(D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, vertices);
       ComPtr<ID3D11Buffer> readable;
-      Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), index_buffer.Get(), &readable, &copied)) && readable == index_buffer, "the index buffer itself");
+      Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), 1, index_buffer.Get(), &copies, &readable, &copied)) && readable == index_buffer, "the index buffer itself");
       draw->index_buffer = readable.Get();
-      Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), vertex_buffer.Get(), &readable, &copied)) && readable == vertex_buffer, "the vertex buffer itself");
+      Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), 1, vertex_buffer.Get(), &copies, &readable, &copied)) && readable == vertex_buffer, "the vertex buffer itself");
       draw->vertex_buffer = readable.Get();
     }
     Settle();
@@ -238,15 +262,24 @@ static bool TestHold() {
   // One the passes can not read: copied as it is at the draw.
   const auto dynamic = make(D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DYNAMIC, vertices);
   ComPtr<ID3D11Buffer> copy;
-  Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), dynamic.Get(), &copy, &copied)), "the copy");
+  Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), 1, dynamic.Get(), &copies, &copy, &copied)), "the copy");
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   Require(SUCCEEDED(context->Map(dynamic.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)), "map");
   std::memset(mapped.pData, 0, vertices.size() * 4);
   context->Unmap(dynamic.Get(), 0);
   const bool copy_whole = copied == 1 && copy != dynamic && Words(copy.Get()) == vertices;
-  const bool good = held && whole && by_views == 2 && left == 0 && copy_whole;
-  std::printf("%s: B-HOLD let go by the game: held by the draw %s, whole %s; %d of 2 held by their views after %llu frames, %d one later; a dynamic one's copy %s\n", (good ? "PASS" : "FAIL"),
-              (held ? "yes" : "NO"), (whole ? "yes" : "NO"), by_views, static_cast<unsigned long long>(sm::MESH_KEPT_FRAMES), left, (copy_whole ? "whole" : "WRONG"));
+  // One made before the hook: one copy a frame for all its draws, a dynamic one's again at every draw.
+  const auto early = make(D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT, vertices);
+  std::vector<ComPtr<ID3D11Buffer>> taken;
+  const auto take = [&](uint64_t frame, ID3D11Buffer* buffer) {
+    Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), frame, buffer, &copies, &taken.emplace_back(), &copied)), "a frame's copy");
+    return copied;
+  };
+  const bool once = take(1, early.Get()) == 2 && take(1, early.Get()) == 2 && take(1, dynamic.Get()) == 3 && take(1, dynamic.Get()) == 4 && take(2, early.Get()) == 5
+                    && taken[0] == taken[1] && taken[2] != taken[3] && taken[4] != taken[0] && Words(taken[0].Get()) == vertices && Words(taken[4].Get()) == vertices;
+  const bool good = held && whole && by_views == 2 && left == 0 && copy_whole && once;
+  std::printf("%s: B-HOLD let go by the game: held by the draw %s, whole %s; %d of 2 held by their views after %llu frames, %d one later; a dynamic one's copy %s; one copy a frame of one made before %s\n", (good ? "PASS" : "FAIL"),
+              (held ? "yes" : "NO"), (whole ? "yes" : "NO"), by_views, static_cast<unsigned long long>(sm::MESH_KEPT_FRAMES), left, (copy_whole ? "whole" : "WRONG"), (once ? "yes" : "NO"));
   return good;
 }
 
@@ -273,7 +306,7 @@ static bool TestMesh() {
                       && flags(device.Get(), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT) == (D3D11_BIND_VERTEX_BUFFER | READABLE);
   const bool rest = flags(device.Get(), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DYNAMIC) == D3D11_BIND_VERTEX_BUFFER
                     && flags(device.Get(), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DEFAULT) == D3D11_BIND_CONSTANT_BUFFER;
-  const bool others = flags(other.Get(), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT) == D3D11_BIND_VERTEX_BUFFER;
+  const bool others = flags(other.Get(), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT) == (D3D11_BIND_VERTEX_BUFFER | READABLE);
   D3D11_BUFFER_DESC refused = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
   const bool errors = FAILED(device->CreateBuffer(&refused, nullptr, nullptr)) == FAILED(other->CreateBuffer(&refused, nullptr, nullptr));
   sm::UnhookMeshBuffers();
@@ -282,7 +315,7 @@ static bool TestMesh() {
   const bool again = flags(device.Get(), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT) == (D3D11_BIND_VERTEX_BUFFER | READABLE);
   sm::UnhookMeshBuffers();
   const bool good = meshes && rest && others && errors && back && again && *slot == before;
-  std::printf("%s: B-MESH the game's meshes readable %s, its other buffers as asked %s, another device's %s, a refused one refused %s; unhooked %s, hooked again %s\n", (good ? "PASS" : "FAIL"),
+  std::printf("%s: B-MESH the game's meshes readable %s, its other buffers as asked %s, a later device's too %s, a refused one refused %s; unhooked %s, hooked again %s\n", (good ? "PASS" : "FAIL"),
               (meshes ? "yes" : "NO"), (rest ? "yes" : "NO"), (others ? "yes" : "NO"), (errors ? "yes" : "NO"), (back ? "yes" : "NO"), (again ? "yes" : "NO"));
   return good;
 }
@@ -314,7 +347,12 @@ static bool TestPairs() {
     asked = 0;
     sm::NumberShaders shaders;
     const auto count = [](std::span<const uint8_t> made) -> uint32_t { return made.empty() ? 0u : ++asked; };
-    const bool prepared = sm::PrepareNumberShaders(own.Get(), codes, count, &shaders);
+    sm::PrepareNumberShaders(own.Get(), count, &shaders);
+    // The second one comes after the first one's versions were asked for (the game makes its shaders while it draws).
+    bool prepared = sm::AddNumberShader(codes[0], &shaders) == 0;
+    for (const auto& parts : sets) sm::TakeVersion(0, parts, &shaders);
+    prepared = prepared && sm::AddNumberShader(codes[1], &shaders) == 1
+               && std::ranges::all_of(shaders.untrimmed, [](const auto* version) { return version->state == sm::NumberShaders::State::READY && version->parts == sm::EVERY_PART; });
     size_t untrimmed = 0;
     size_t bad = 0;
     int frames = 0;
@@ -345,13 +383,14 @@ static bool TestPairs() {
     // None can carry the numbers: refused, and the untrimmed one stays.
     twattila::dxbc::PartMasks unused = sets[3];
     unused[3] = 0;
-    shaders.codes[0].resize(40);
+    shaders.codes[0]->resize(40);
     sm::TakeVersion(0, unused, &shaders);
-    for (int frame = 0; frame < 200 && shaders.versions.back()->state == sm::NumberShaders::State::WANTED; ++frame) {
+    const auto& asked_last = *shaders.versions.at({0, unused});
+    for (int frame = 0; frame < 200 && asked_last.state == sm::NumberShaders::State::WANTED; ++frame) {
       sm::StepNumberShaders(&shaders);
       Sleep(1);
     }
-    const bool refused = shaders.versions.back()->state == sm::NumberShaders::State::REFUSED && &sm::TakeVersion(0, unused, &shaders) == shaders.versions[0].get();
+    const bool refused = asked_last.state == sm::NumberShaders::State::REFUSED && &sm::TakeVersion(0, unused, &shaders) == shaders.untrimmed[0];
     const bool as_made = asked == codes.size() * (1 + sets.size()) && shaders.versions.size() == codes.size() * (1 + sets.size()) + 1;
     const bool paced = (single ? most == sm::SHADERS_A_FRAME && frames == 5 && shaders.worker == nullptr : shaders.worker != nullptr);
     const bool passed = prepared && untrimmed == 0 && bad == 0 && refused && as_made && paced;
@@ -467,10 +506,14 @@ static bool TestRecords() {
 int main(int argc, char** argv) try {
   const std::string part = (argc > 1 ? argv[1] : "all");
   const bool control = argc > 2;
+  const auto tests = {std::pair{"records", &TestRecords}, std::pair{"pages", &TestPages}, std::pair{"hold", &TestHold}, std::pair{"mesh", &TestMesh}, std::pair{"pairs", &TestPairs}};
+  std::vector<std::string> names;
+  for (const auto& [name, test] : tests) names.emplace_back(name);
+  if (part != "all") names = renodx_test::PartNames(part, names);
   device = MakeDevice(&context);
   bool good = true;
-  for (const auto& [name, test] : {std::pair{"records", &TestRecords}, std::pair{"pages", &TestPages}, std::pair{"hold", &TestHold}, std::pair{"mesh", &TestMesh}, std::pair{"pairs", &TestPairs}}) {
-    if (part != "all" && part != name) continue;
+  for (const auto& [name, test] : tests) {
+    if (std::ranges::find(names, name) == names.end()) continue;
     good = test() && good;
     context->ClearState();
   }

@@ -240,7 +240,7 @@ RWStructuredBuffer<RTXDI_PackedDIReservoir> di_reservoirs : register(u80);
 #define RTXDI_LIGHT_RESERVOIR_BUFFER di_reservoirs
 RWBuffer<float2> di_offsets : register(u81);
 #define RTXDI_DI_NEIGHBOR_OFFSETS_BUFFER di_offsets
-RWTexture2D<float4> di_light[2] : register(u82);  // the light SSAO dims (slm), the light it does not (skinlm)
+RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two light models; no ambient occlusion on either
 // Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other.
 RWTexture2D<float4> di_origin[2] : register(u84);
 

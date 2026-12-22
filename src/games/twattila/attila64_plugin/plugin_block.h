@@ -127,6 +127,12 @@ enum Row : uint32_t {
   // drawing thread's two loops walk those alone (soldier_runs.hpp). Two entry hooks, restart-only; the same draws.
   // Needs ROW_LIST_WARM's hook, which makes the marks.
   ROW_SOLDIER_RUNS,
+  // Formation Sort: which man of a unit takes which place of its formation, the game's sort with the tries that its
+  // squared distances already refuse left out (formation_sort.hpp). One entry hook, restart-only; the same pairs.
+  ROW_FORMATION_SORT,
+  // Step Pieces First: the battle step's last loop waits for its own pieces with them at the head of the game's task
+  // queue, before the drawing's (step_pieces.hpp). One patch site, restart-only; the same battle results.
+  ROW_STEP_PIECES_FIRST,
   ROW_COUNT
 };
 
@@ -449,6 +455,12 @@ inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the eng
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
 inline constexpr wchar_t INI_EFFECTS_MODE[] = L"EffectsMode";
+// A test key: 1 counts the particles and times the walk of the parallel effects row, in every mode, one log line per
+// node and 5 s (effect_times.hpp), only where the log says the row is offered; any other value, or no key, does nothing.
+inline constexpr wchar_t INI_EFFECTS_TIMES[] = L"EffectsTimes";
+// A test key: the particles of a node from which Automatic runs its update on all cores (hooks.hpp AUTO_ON), 256 to
+// 1000000; off again below 80 % of it, never below 256. Any other value, or no key, keeps the build's number.
+inline constexpr wchar_t INI_EFFECTS_LIMIT[] = L"EffectsLimit";
 inline constexpr int ENABLED_DEFAULT = 1;
 inline constexpr int TWEAKS_DEFAULT = 1;
 // Install the row's sites at all.
@@ -459,7 +471,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
-                                                           L"LightId", L"SoldierId", L"SoldierRuns"};
+                                                           L"LightId", L"SoldierId", L"SoldierRuns",
+                                                           L"FormationSort", L"StepPiecesFirst"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
@@ -577,6 +590,15 @@ inline constexpr int HAS_ITEMS_DEFAULT = 1;
 // prefetch stub (game_code.hpp FLAG_AHEAD) at its one site.
 inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
 inline constexpr int FLAG_AHEAD_DEFAULT = 1;
+// Load Soldiers Ahead for the next start, a whole number (ProfileInt): the soldier walk's prefetch stub (game_code.hpp
+// SOLDIERS_AHEAD) at its one site. Any number but 0 writes it when the game code row is in and Faster Game CPU Code is
+// on; 0, or no key, leaves the game's bytes, checked. Off until its timing bars have passed.
+inline constexpr wchar_t INI_SOLDIERS_AHEAD[] = L"SoldiersAhead";
+inline constexpr int SOLDIERS_AHEAD_DEFAULT = 0;
+// Faster Soldier Part Copy for the next start, as SoldiersAhead: the part copy's AVX stub (game_code.hpp PART_COPY_AVX)
+// at its one site, only with AVX2 Game Code usable. Off until its timing bars have passed.
+inline constexpr wchar_t INI_PART_COPY[] = L"PartCopyWide";
+inline constexpr int PART_COPY_DEFAULT = 0;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
@@ -656,6 +678,13 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 inline constexpr wchar_t INI_PACK_ROWS[] = L"PackRows";
 inline constexpr int PACK_ROWS_DEFAULT = 0;
 inline constexpr int PACK_ROWS_CHECK = 2;
+// Early Soldier Sort for the next start, a whole number (ProfileInt): 0, or no key, leaves its two hooks out, so the
+// game starts the soldier lists' sort where it always did; 2 is the check mode (nothing starts early, the soldiers in
+// the lists are counted at both places; a test's, never a player's); any other number starts it before the scene's
+// update (early_sort.hpp). Off until its in-game run has passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_EARLY_SOLDIER_SORT[] = L"EarlySoldierSort";
+inline constexpr int EARLY_SOLDIER_SORT_DEFAULT = 0;
+inline constexpr int EARLY_SOLDIER_SORT_CHECK = 2;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
 // is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its
 // marks load the same data). The add-on writes 0 or 1.
@@ -688,17 +717,38 @@ inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
 // until its in-game bar has passed. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_UNIT_COPY[] = L"UnitCopy";
 inline constexpr int UNIT_COPY_DEFAULT = 0;
+// Formation Sort for the next start, a whole number (ProfileInt): 0 keeps the game's own sort behind the formation sort
+// row's hook (the row is still checked, and in when its checks pass); 2 is the check mode (each sort runs the game's on
+// a copy too and compares; a test's, never a player's); any other number, or no key, runs ours. The add-on writes 0 or
+// 1.
+inline constexpr wchar_t INI_FORMATION_SORT[] = L"FormationSort";
+inline constexpr int FORMATION_SORT_DEFAULT = 1;
+inline constexpr int FORMATION_SORT_CHECK = 2;
 // A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init: how many of the first write
 // tasks the unit copy checks against the game's own copy (hooks.hpp CheckedCopy), 0..UNIT_COPY_CHECK_MAX; 0, or no
 // key, checks none.
 inline constexpr wchar_t INI_UNIT_COPY_CHECK[] = L"UnitCopyCheck";
 inline constexpr int UNIT_COPY_CHECK_MAX = 65536;
+// Step Pieces First for the next start, a whole number (ProfileInt): 0, or no key, leaves the game's call as it is (the
+// row is still checked, and in when its check passes), any other number sends it to ours. Off until its bars in the
+// game have passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_STEP_PIECES_FIRST[] = L"StepPiecesFirst";
+inline constexpr int STEP_PIECES_FIRST_DEFAULT = 0;
+// A test key of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 1 reads the whole queue before and
+// after each move of the step's pieces; one that does not hold gets a line, and every later call is the game's.
+inline constexpr wchar_t INI_STEP_PIECES_CHECK[] = L"StepPiecesCheck";
 // A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 writes the atan2 sites that have an
 // int tail (the form atan2_lrint, game_code.hpp) as plain atan2 sites and places the kernels without that form's two
 // edits; any other number, or no key, uses the form. The same results either way; Faster Game CPU Code 0 turns it off
 // with the rest of the row.
 inline constexpr wchar_t INI_MATHS_LRINT_ARM[] = L"MathsLrintArm";
 inline constexpr int MATHS_LRINT_ARM_DEFAULT = 1;
+// Faster Soldier Bones of the game code row, a whole number: 0 leaves the game's own multiply of a soldier's bones by the
+// bind pose (pose_multiply.hpp); any other number, or no key, uses ours when the game code row is in, Faster Game CPU
+// Code is on and AVX2 Game Code is usable. The same results either way. Read once at init from [Attila64Plugin.Values]
+// (the add-on's row) and from [Attila64Plugin] (the ini alone, for tests): 0 in either one is off.
+inline constexpr wchar_t INI_POSE_MULTIPLY[] = L"PoseMultiply";
+inline constexpr int POSE_MULTIPLY_DEFAULT = 1;
 
 // A test arm, in [Attila64Plugin] and never written by the add-on: a number above 0, with ROW_SOLDIER_ID in, has the
 // soldier identity's hooks work without the add-on too and keep a row for each submit and each hand-over of

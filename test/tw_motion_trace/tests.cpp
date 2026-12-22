@@ -380,7 +380,7 @@ int main() {
     ComPtr<ID3D11RenderTargetView> motion_target;
     ComPtr<ID3D11RenderTargetView> depth_target;
     auto& object_state = twattila::object_motion::internal::state;
-    const auto kept_objects = object_state.objects;
+    const std::array<ComPtr<ID3D11ShaderResourceView>, 2> kept_views = {object_state.objects.drawn_motion_srv, object_state.objects.drawn_depth_srv};
     CHECK("setup", drawn_motion && drawn_depth && SUCCEEDED(device->CreateRenderTargetView(drawn_motion.Get(), nullptr, motion_target.GetAddressOf()))
                        && SUCCEEDED(device->CreateRenderTargetView(drawn_depth.Get(), nullptr, depth_target.GetAddressOf()))
                        && SUCCEEDED(device->CreateShaderResourceView(drawn_motion.Get(), nullptr, object_state.objects.drawn_motion_srv.ReleaseAndGetAddressOf()))
@@ -416,7 +416,8 @@ int main() {
     std::printf("T5 after the sun light draws: the patch's own motion and the camera's round it %d; a third request writes nothing again %d\n",
                 second ? 1 : 0, once ? 1 : 0);
     CHECK("T5", second && once);
-    object_state.objects = kept_objects;
+    object_state.objects.drawn_motion_srv = kept_views[0];
+    object_state.objects.drawn_depth_srv = kept_views[1];
     object_state.objects.motion_frame = UINT64_MAX;
     const std::unique_lock lock(runtime.mutex);
     runtime.applied_frame = runtime.frame;

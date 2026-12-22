@@ -20,15 +20,20 @@
 // Grass outside the view or past Grass Ray Tracing Range (drawn or kept) stays out: GrassInScene. A hidden draw's instance
 // SwayTraced turns down (its swaying copy left out: rt_sway.hlsli) is shown.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_place.h -Vn RT_PLACE.
+#include "./rt_kept_view.hlsli"
 #include "./rt_sway.hlsli"
 
 ByteAddressBuffer instances_before : register(t0);  // the last dispatch's descs (the kept ones' source)
 Buffer<float4> vertex_positions : register(t7);     // the request's vertices: an instance's rows 0-2 in four texels
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
-// this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out), then the jobs (two uint4 each: first drawn instance, instances, rows texel, flags; record, 0, 0, 0).
+// this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
+// frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
+// rows texel, flags; record, 0, 0, 0).
 ByteAddressBuffer table : register(t8);
 RWByteAddressBuffer instances_written : register(u6);  // D3D12_RAYTRACING_INSTANCE_DESC, 64 bytes each
 RWStructuredBuffer<float4> build_rows : register(u7);  // three per record
+// Two per record: the smallest corner of the mesh in its own space, w 1 (0: no box known), and the largest (rt_kept_boxes).
+StructuredBuffer<float4> kept_boxes : register(t18);
 // The counters (written, the last dispatch's written and CPU instances, this one's CPU instances), then the dedupe
 // table (a key each, 0 empty).
 RWByteAddressBuffer state : register(u8);
@@ -68,6 +73,8 @@ static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), ke
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
+// And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
+static const uint PLACE_OWN_MOTION = 8u;
 static const uint INSTANCE_CULL_DISABLE = 1u;  // D3D12_RAYTRACING_INSTANCE_FLAG_*
 static const uint INSTANCE_FORCE_OPAQUE = 4u;
 // Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested; Light Through Leaves counts them apart),
@@ -80,13 +87,14 @@ static const uint GRASS_STILL_INSTANCE = 0x20u;
 // Grass kept two turns (the addon places a still mesh every 4th frame): its shadows are short, and fields of it kept 5 s
 // multiplied the instances every ray met (ATN's 2026-10-29 profile: 46-65 K placed).
 static const uint GRASS_KEPT_FRAMES = 8u;
-// A kept instance undrawn this many frames (two turns) with its origin inside the view is gone (the game drew another
-// level of detail there, or nothing): kept recent_frames, a coarser copy darkened the finer one for seconds (ATN
-// 2026-10-29: surfaces black a few seconds while zooming); at once where the frame drew none of its mesh or placed all of
+// A kept instance undrawn this many frames (two turns) with its origin (with PLACE_OWN_MOTION its box) inside the view is
+// gone (the game drew another level of detail there, or nothing): kept recent_frames, a coarser copy darkened the finer one
+// for seconds (ATN 2026-10-29: surfaces black a few seconds while zooming); at once where the frame drew none of its mesh or placed all of
 // it (the addon places a still mesh every 4th frame, and the frame after its instances changed; until then not placed
 // again need not mean gone). Off-screen casters stay.
 static const uint KEPT_IN_VIEW_FRAMES = 8u;
-// A mesh ever drawn moving, however long `recent_frames` keeps the rest: kept long, one walking off leaves a trail.
+// A mesh ever drawn moving, however long `recent_frames` keeps the rest: kept long, one walking off leaves a trail. With
+// PLACE_OWN_MOTION also one drawn in one frame alone: garbage of a frame would stay for the battle.
 static const uint MOVED_KEPT_FRAMES = 300u;
 static const uint STATE_WRITTEN = 0u;
 static const uint STATE_BEFORE = 4u;
@@ -139,6 +147,12 @@ bool GrassInScene(float3 position) {
 // off-screen, one more copy at each placement would stay for good). Leaves stay: a tree beside one the cascades dropped.
 static const uint KEPT_LONG_FRAMES = 3600u;
 static const float MOVED_CELL_METRES = 1.f;
+
+// Whether that guess by a solid piece's neighbours is asked: not where the add-on says which meshes move (a row of stakes left
+// the scene one by one as the camera panned past it).
+bool MovedByNeighbours() {
+  return recent_frames > KEPT_LONG_FRAMES && (sway_flags & PLACE_OWN_MOTION) == 0u;
+}
 
 // A desc's key: its record and its place in centimetres; grass's across only, in 10 cm cells (its blades' shrink with the
 // camera's distance lifts it: a moving camera made a new key at each placement, its kept copy stayed beside the new one,
@@ -281,11 +295,13 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   if (index < state.Load(STATE_CPU_BEFORE) || index >= state.Load(STATE_BEFORE) || index >= max_instances) return false;
   const uint4 before = instances_before.Load4(index * 64u + 48u);
   const uint record = before.x & FRAME_MASK;
-  if ((before.z | before.w) == 0u || record >= record_count || ((frame - before.y) & FRAME_MASK) > recent_frames) return false;
+  const uint unseen_frames = (frame - before.y) & FRAME_MASK;
+  if ((before.z | before.w) == 0u || record >= record_count || unseen_frames > recent_frames) return false;
   const uint2 blas = table.Load2(record * 8u);
+  const bool own_motion = (sway_flags & PLACE_OWN_MOTION) != 0u;
   grass = (blas.x & 2u) != 0u;
-  if ((blas.x | blas.y) == 0u || (blas.x & 1u) != 0u || (grass && ((frame - before.y) & FRAME_MASK) > GRASS_KEPT_FRAMES)
-      || ((blas.x & 16u) != 0u && ((frame - before.y) & FRAME_MASK) > MOVED_KEPT_FRAMES)) {
+  if ((blas.x | blas.y) == 0u || (blas.x & 1u) != 0u || (grass && unseen_frames > GRASS_KEPT_FRAMES)
+      || (((blas.x & 16u) != 0u || (own_motion && (blas.x & 64u) != 0u)) && unseen_frames > MOVED_KEPT_FRAMES)) {
     return false;
   }
   row0 = instances_before.Load4(index * 64u);
@@ -296,9 +312,24 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   place = float4(dot(asfloat(row0), origin), dot(asfloat(row1), origin), dot(asfloat(row2), origin), 1.f);
   // The frame drew none of its mesh, or placed all of it: not placed again means not drawn there.
   undrawn = (blas.x & 4u) == 0u || (blas.x & 8u) != 0u;
-  const bool gone = (undrawn || ((frame - before.y) & FRAME_MASK) > KEPT_IN_VIEW_FRAMES) && any(view_projection[3] != 0.f)
-                    && NearView(place, view_projection[0], view_projection[1], view_projection[3], 0.f);
-  if ((grass && !GrassInScene(place.xyz)) || gone) return false;
+  if (grass && !GrassInScene(place.xyz)) return false;
+  // Not while its mesh rests its turn: one that comes back into view was undrawn for as long as it was away, and is placed at the turn.
+  if ((undrawn || (unseen_frames > KEPT_IN_VIEW_FRAMES && (!own_motion || (blas.x & 128u) == 0u))) && any(view_projection[3] != 0.f)) {
+    const float4 box_low = kept_boxes[record * 2u];
+    bool in_view;
+    if (own_motion && !grass && box_low.w != 0.f) {
+      // The box is in the mesh's own space, the desc's rows place the BLAS, built where the first instance stood: that one's rows first.
+      const float3x4 own_rows = float3x4(build_rows[record * 3u], build_rows[record * 3u + 1u], build_rows[record * 3u + 2u]);
+      const float4 at0 = asfloat(row0);
+      const float4 at1 = asfloat(row1);
+      const float4 at2 = asfloat(row2);
+      in_view = BoxInView(box_low.xyz, kept_boxes[record * 2u + 1u].xyz, mul(at0.xyz, own_rows) + float4(0.f, 0.f, 0.f, at0.w),
+                          mul(at1.xyz, own_rows) + float4(0.f, 0.f, 0.f, at1.w), mul(at2.xyz, own_rows) + float4(0.f, 0.f, 0.f, at2.w), view_projection);
+    } else {
+      in_view = NearView(place, view_projection[0], view_projection[1], view_projection[3], 0.f);
+    }
+    if (in_view) return false;
+  }
   key = PlaceKey(record, asfloat(uint3(row0.w, row1.w, row2.w)), grass);
   const uint kept_mask = grass                                                  ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
@@ -392,7 +423,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       if (DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position)) {
         slot_word = Claim(key, item);
         // Every drawn instance's moves and places (its duplicates' too: the same cells, whichever owns the key).
-        if (recent_frames > KEPT_LONG_FRAMES && (job_flags & (PLACE_GRASS | PLACE_FOLIAGE)) == 0u) {
+        if (MovedByNeighbours() && (job_flags & (PLACE_GRASS | PLACE_FOLIAGE)) == 0u) {
           Insert(MovedKey(tail.x & FRAME_MASK, int2(floor(position.xz / MOVED_CELL_METRES))));
         }
         if ((sway_flags & PLACE_ONE_AT_A_PLACE) != 0u && (job_flags & PLACE_GRASS) == 0u) Insert(ThingKey(int3(floor(position * 20.f))));
@@ -429,7 +460,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           if (InTable(ThingKey(cell + int3(corner & 1u, (corner >> 1) & 1u, corner >> 2)))) owner = false;
         }
       }
-      if (owner && recent_frames > KEPT_LONG_FRAMES && !grass && ((tail.y >> 24) & INSTANCE_FORCE_OPAQUE) != 0u
+      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_FORCE_OPAQUE) != 0u
           && ((frame - tail.y) & FRAME_MASK) <= KEPT_IN_VIEW_FRAMES) {
         const int2 cell = int2(floor(place.xz / MOVED_CELL_METRES));
         [loop]

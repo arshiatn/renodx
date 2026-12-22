@@ -234,7 +234,7 @@ void main(
   r1.w = g_campaign_water_froth_scalar + -r1.w;
   r5.xyz = r1.xxx * r1.www + r5.xyz;
   r1.x = cmp(g_black_border_x_min >= v4.x);
-  r6.xy = cmp(v4.xz >= g_black_border_x_max);
+  r6.xy = cmp(v4.xz >= float2(g_black_border_x_max, g_black_border_z_max));
   r1.x = (int)r1.x | (int)r6.x;
   r1.w = cmp(g_black_border_z_min >= v4.z);
   r1.x = (int)r1.w | (int)r1.x;

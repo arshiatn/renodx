@@ -7,9 +7,25 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <utility>
 
-// Matrix helpers shared by the DLSS addons (frame generation's camera, ray tracing's cameras).
+// Matrix helpers shared by the DLSS addons (Ray Reconstruction's and frame generation's camera, ray tracing's cameras).
+namespace talesofarise::dlss {
+
+// Unreal's unit, a centimetre.
+constexpr float METRES_PER_UNIT = 0.01f;
+
+// A camera matrix in Unreal's centimetres (row-major, row vectors: world to view, or a perspective view to clip) as the
+// same camera's in metres. Only row 3 holds a length: the view's translation, the projection's near plane. Clip w stays
+// the view depth, so in metres too.
+inline std::array<float, 16> InMetres(std::array<float, 16> matrix) {
+  for (size_t column = 0; column < 3; ++column) matrix[12 + column] *= METRES_PER_UNIT;
+  return matrix;
+}
+
+}  // namespace talesofarise::dlss
+
 namespace talesofarise::frame_generation {
 
 // A 4 x 4 matrix's inverse (row-major): Gauss-Jordan with partial pivoting, in doubles.

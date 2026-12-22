@@ -217,10 +217,8 @@ float4 main(float4 v0 : SV_Position) : SV_Target0 {
   float3 light = t_bounce.Load(int3(p, 0)).rgb;
   float gain = 1.f;
   if (LB.directional > 0.5f) {
-    const float3 position = BounceViewPosition(p);
-    const float3 view = -position / length(position);
-    const float3 n = BitmaskShFacing(BounceViewNormal(p), view);
-    const float3 traced = BitmaskShFacing(LoadGeometry(p, 0u, 0u).normal, view);
+    const float3 n = BounceViewNormal(p);
+    const float3 traced = LoadGeometry(p, 0u, 0u).normal;
     if (dot(traced, n) > 0.f) {
       const float y0 = dot(light, BITMASK_SH_LUMINANCE);
       const float4 g_w = t_sh.Load(int3(p, 0));

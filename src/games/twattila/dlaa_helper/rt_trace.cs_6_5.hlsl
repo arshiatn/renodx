@@ -66,13 +66,9 @@ float KeptAmbient(uint2 pixel, float3 world, float ambient_now) {
   if ((path_flags & PATH_AMBIENT_HISTORY) != 0u && SeenByLastTrace(world, seen_pixel)) {
     kept = lerp(ambient_history[(path_flags & PATH_AMBIENT_PARITY) != 0u ? 1u : 0u][seen_pixel], ambient_now, AMBIENT_BLEND);
   }
-  // Stored as its nearest half (X11): the R16F history's typed store rounds toward zero on the 5090, a dark drift of
-  // ~2.5-5 f16 ULP at a steady value (rt_path.hlsli StoredHalf's sources). CONTROL_F16_STORE_RAW: today's plain store.
-#if defined(CONTROL_F16_STORE_RAW)
-  ambient_history[(path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u][pixel] = kept;
-#else
-  ambient_history[(path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u][pixel] = f16tof32(F32ToF16Nearest(kept));
-#endif
+  // Stored as its nearest half (X11, rt_scene.hlsli StoredHalf): the R16F history's typed store rounds toward zero, a
+  // dark drift of ~2.5-5 f16 ULP at a steady value.
+  ambient_history[(path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u][pixel] = StoredHalf(float4(kept, 0.f, 0.f, 0.f)).x;
   return kept;
 }
 
@@ -129,8 +125,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   float ambient_visibility = 1.f;
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
-    // The depth's normal and its own start where the sun's part took the triangle's (R-061; elsewhere the same values).
-    const float3 ambient_origin = exact ? StartPast(RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal)), position) : origin;
+    // By the depth's normal, whatever the sun's part took (R-061: `exact`, a control's alone).
+    const float3 ambient_origin = StartPast(RayOrigin(position, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), position);
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel and jittered within the bands.
     // Under Ray Reconstruction the turn is white noise, new each frame, NVIDIA's form [NV: DLSS-RR Integration Guide 3.5,

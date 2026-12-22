@@ -10,6 +10,7 @@ param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both'
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$ReShade = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
@@ -38,7 +39,7 @@ $faults = @(
   @('M13', 7, $bounce, '} else if (share) {', '} else if (false) {'),
   @('M14', 9, 'rays_preset.hpp', '1000.f}', '50.f}'),
   # Directional's gain taken at the trace's normal, not the pixel's.
-  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, facing);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
+  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, normal);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
   @('M16', 8, $bounce, 'if (internal::runtime.twin.texture && internal::alpha_reader', 'if (false && internal::alpha_reader'),
   @('M17', 8, $bounce, 'resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});', ''),
   @('M18', 8, $bounce, "  internal::TakeTwinBack(false);`n  internal::DropRun();`n", ''),
@@ -62,13 +63,14 @@ $faults = @(
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
     'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'))
-$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
 # Bar 12 is proxy.cpp's.
 $programOf = { param($name, $bar) if ($bar -eq 12) { "twin_proxy$name" } else { "bounce_composite$name" } }
 $programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', '') })
 if ($ReShade -eq '') {
   'OPEN bar 12: no -ReShade, the twin under the real ReShade is not run'
   $programs = @($programs | Where-Object { $_[1] -ne 12 })
+  if ($programs.Count -eq 0) { throw 'NOTHING RAN: every fault asked for needs -ReShade' }
 }
 
 if ($Step -ne 'run') {
