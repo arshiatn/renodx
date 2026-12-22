@@ -41,7 +41,7 @@ $shaders = Join-Path $snapshot 'src\games\twattila'
 $snapshotHeader = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $shaders 'light_bounce.h')).Hash
 $compiledHeader = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $repairRoot 'src\games\twattila\light_bounce.h')).Hash
 # Line ends (git's checkout) and comments may differ: compare the code alone.
-$normalize = { param($path) ((Get-Content -Raw -LiteralPath $path) -replace "`r`n", "`n") -replace '[ \t]*//[^\n]*', '' }
+$normalize = { param($path) ((Get-Content -Raw -LiteralPath $path) -replace "`r`n", "`n") -replace '[ \t]*//[^\n]*', '' -replace '\n(\s*\n)+', "`n" }
 if ($snapshotHeader -ne $compiledHeader -and (& $normalize (Join-Path $shaders 'light_bounce.h')) -ne (& $normalize (Join-Path $repairRoot 'src\games\twattila\light_bounce.h'))) {
   throw "light_bounce.h at $TraceCommit is not the one tests.cpp compiles: LightBounceConstants may differ"
 }
