@@ -1,7 +1,8 @@
 # R-1959's gate run in parts (tests.cpp --blocks <letter> --scene <n>, 64 frames): joins the parts' logs, checks that every
 # part is one build and VALID, adds up C8's count, names the official candidate of each reach and reads W1-W3 for the own
 # form S (d_r1959_vbgi_1217 sec. 6.5; the readings of the open points: the result file's sec. 1.5, written before the data).
-# Usage: python -I gate.py <log folder> <tag>   (logs <tag>_<part>.txt)
+# Usage: python -I gate.py <log folder> <tag>   (logs <tag>_<part>.txt, or <tag>.txt: one run of every part, tests.cpp --trim;
+# there S is compared with the published form, F1 + P with the fixed or the growing step count, whichever passes more bars)
 import collections
 import pathlib
 import re
@@ -12,10 +13,12 @@ OWN = {"today's reach": 'S [OURS]', 'cut + F3': 'S + F3 [OURS]', 'P': 'S + P [OU
 SURFACES = ('side', 'floor', 'back')
 
 folder, tag = pathlib.Path(sys.argv[1]), sys.argv[2]
-arms, bars, scores, c8, builds = {}, collections.defaultdict(dict), {}, [0, 0], set()
+arms, bars, scores, c8, builds, seen = {}, collections.defaultdict(dict), {}, [0, 0], set(), []
+left_out = []  # --trim: parts not drawn because S had failed a gated bar
 missing, broken = [], []
-for part in PARTS:
-    path = folder / f'{tag}_{part}.txt'
+whole = folder / f'{tag}.txt'
+for part in ['whole'] if whole.exists() else PARTS:
+    path = whole if part == 'whole' else folder / f'{tag}_{part}.txt'
     lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path.exists() else []
     if not lines or not lines[-1].startswith('== bounce_reference exit'):
         missing.append(part)
@@ -25,7 +28,12 @@ for part in PARTS:
         broken.append(part + ': ' + '; '.join(line.strip() for line in lines if line.endswith('INVALID') or 'NOT FINITE' in line)[:600])
     for line in lines:
         cells = line.split('\t')
-        if cells[0] == '@arm':
+        if cells[0] == '@part' and whole.exists():
+            part = cells[1]
+            seen.append(part)
+        elif line.startswith('== ') and ' left out: ' in line:
+            left_out.append(line.split()[1])
+        elif cells[0] == '@arm':
             arms[cells[1]] = {'reach': cells[2], 'official': cells[3] == '1', 'printed': cells[4] == '1'}
         elif cells[0] == '@bar':
             bars[cells[1]][cells[2]] = cells[3] == '1'
@@ -38,12 +46,16 @@ for part in PARTS:
                 'scene': scene, 'config': config, 'steps': int(steps), 'gated': gated == '1', 'bias': numbers[0], 'error': numbers[1],
                 'surfaces': [(numbers[2 + 2 * i], int(numbers[3 + 2 * i])) for i in range(3)], 'all': numbers[8:13], 'noise': numbers[13]}
 
-print(f'parts read {len(PARTS) - len(missing)} of {len(PARTS)}; missing: {" ".join(missing) or "none"}; builds {sorted(builds)}')
+if whole.exists() and not missing:
+    missing = [part for part in PARTS if part not in seen and part not in left_out]
+print(f'parts read {len(PARTS) - len(missing) - len(left_out)} of {len(PARTS)}; missing: {" ".join(missing) or "none"}; builds {sorted(builds)}')
 for line in broken:
     print('  NOT VALID', line)
 valid = not missing and not broken and len(builds) == 1 and c8[0] > 0
 print(f'C8 failed G6 in {c8[0]} of {c8[1]} cells ({"ok" if c8[0] > 0 else "INVALID"})')
-print('GATE', 'VALID' if valid else 'NOT VALID')
+if left_out:
+    print(f'STOPPED EARLY: S + P failed a gated bar; left out, their controls not run either: {" ".join(left_out)}')
+print('GATE', 'NOT VALID' if not valid else 'VALID for the parts read, W1 decided, W2 and W3 incomplete' if left_out else 'VALID')
 
 
 def mean_error(arm):
@@ -68,11 +80,11 @@ def g8_holds(score):
 
 
 def report(reach, own):
-    officials = [arm for arm, info in arms.items() if info['official'] and info['reach'] == reach]
-    candidate = max(officials, key=lambda arm: (sum(bars[arm].values()), -mean_error(arm)))
+    officials = [arm for arm, info in arms.items() if info['official'] and info['reach'] == reach and bars[arm]]
+    candidate = max(officials or ['F1 + P', 'F1 + P, density'], key=lambda arm: (sum(bars[arm].values()), -mean_error(arm)))
     all_official = max((arm for arm in officials if '[OURS-part]' not in arm and not arm.startswith('O1x')),
-                       key=lambda arm: (sum(bars[arm].values()), -mean_error(arm)))
-    print(f'\n== {reach}: official candidate {candidate} (best all-official arm {all_official}); own form {own}')
+                       key=lambda arm: (sum(bars[arm].values()), -mean_error(arm)), default='not run')
+    print(f'\n== {reach}: {"official candidate" if officials else "the published form"} {candidate} (best all-official arm {all_official}); own form {own}')
     failures = [what for what, ok in bars[own].items() if not ok]
     print(f'W1 {"PASS" if not failures else "FAIL"}: {len(bars[own]) - len(failures)} of {len(bars[own])} gated bars')
     for what in failures:

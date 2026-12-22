@@ -1,6 +1,7 @@
 // GT-VBGI's scalar Light Bounce (twattila/light_bounce_trace.hlsli, R-977 / U-VB3) against exact references: R-1959's
 // gate (d_r1959_vbgi_1217 rev 2 sec. 6 with its Opus re-check; the bars, cells, arms and own choices frozen before any
-// data in S\coord_1217\r1959_tests_result_1217.md sec. 1). On WARP at 3840 x 2160, the trace at Quarter (960 x 540):
+// data in S\coord_1217\r1959_tests_result_1217.md sec. 1). At 3840 x 2160, the trace at Quarter (960 x 540), on the graphics
+// card only (WARP takes hours for it and is refused):
 // Attila's prepare -> levels -> trace drawn as light_bounce.hpp draws them on synthetic G-buffers and a camera (view
 // space = world space, the camera at the origin looking along +z), averaged over the whole noise cycle (LB.frame 0-63:
 // bitmask.hlsli BitmaskNoise repeats every 64 frames, and the history converges to the cycle's mean). C0 and every arm
@@ -28,7 +29,12 @@
 // that start with @), names the official candidates and reads W1-W3 (sec. 6.5).
 // `--shipped <twattila folder>`: no gate; that folder's entries against the snapshot's, bit for bit on the rooms of block A:
 // light_bounce_trace_screen_reach is "F1 + P, density" and light_bounce_trace is C0 (exit 0), so the gate's numbers are the
-// shipped shaders'. `--density`: the gate's cells with today, F1 + P and "F1 + P, density" alone (a gate already run).
+// shipped shaders'.
+// `--trim`: the gate for the arms still in question: today, the published reach (F1 + P) with a fixed count and with the one that
+// grows with the reach, and S under the same reach, every room and every bar. Each planted fault once, on the smallest room that
+// shows it. An arm that failed a gated bar is drawn on only where S is compared with it (W2, W3); once S failed one, the rest
+// of the rooms is left out (every verdict is decided). The whole gate is then one process and one log (gate.py <folder> <tag>).
+// `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
 // reach, and what the sky would add as a light (the published reach without its sky test).
@@ -201,9 +207,28 @@ std::vector<char> Compile(const std::string& file, const char* profile, const st
   const auto text = ReadFile(path);
   const D3D_SHADER_MACRO macros[] = {{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {nullptr, nullptr}};
   std::vector<int> matches(mutations.size(), 0);
-  Includes includes(path.substr(0, path.find_last_of("\\/")), mutations, &matches);
   ComPtr<ID3DBlob> blob;
   ComPtr<ID3DBlob> errors;
+  // RENODX_TW_SHADER_CACHE: compiled once, kept under the hash of the preprocessed source (its macros, includes and mutations).
+  std::string kept;
+  char cache[MAX_PATH] = {};
+  if (GetEnvironmentVariableA("RENODX_TW_SHADER_CACHE", cache, sizeof(cache)) != 0) {
+    std::vector<int> unread(mutations.size(), 0);
+    Includes reading(path.substr(0, path.find_last_of("\\/")), mutations, &unread);
+    if (SUCCEEDED(D3DPreprocess(text.data(), text.size(), path.c_str(), macros, &reading, &blob, nullptr))) {
+      uint64_t hash = 14695981039346656037ull;  // FNV-1a
+      for (const char c : std::string(static_cast<const char*>(blob->GetBufferPointer()), blob->GetBufferSize()) + profile) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+      }
+      char name[64];
+      std::snprintf(name, sizeof(name), "\\%016llx_%zu.cso", static_cast<unsigned long long>(hash), blob->GetBufferSize());
+      kept = cache + std::string(name);
+      if (found != nullptr) *found = std::all_of(unread.begin(), unread.end(), [](int count) { return count == 1; });
+      if (auto code = ReadFile(kept); !code.empty()) return code;
+    }
+    blob = nullptr;
+  }
+  Includes includes(path.substr(0, path.find_last_of("\\/")), mutations, &matches);
   if (FAILED(D3DCompile(text.data(), text.size(), path.c_str(), macros, &includes, "main", profile,
                         D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &blob, &errors))) {
     std::printf("  %s: not compiled: %s\n", file.c_str(), errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
@@ -216,6 +241,7 @@ std::vector<char> Compile(const std::string& file, const char* profile, const st
     }
   }
   const auto* bytes = static_cast<const char*>(blob->GetBufferPointer());
+  if (!kept.empty()) std::ofstream(kept, std::ios::binary).write(bytes, static_cast<std::streamsize>(blob->GetBufferSize()));
   return {bytes, bytes + blob->GetBufferSize()};
 }
 
@@ -1225,7 +1251,8 @@ int main(int argc, char** argv) {
   std::string recorded;
   bool dense = false;
   bool step_counts = false;
-  bool density_part = false;  // the gate's cells with today, F1 + P and F1 + P's density alone
+  bool trim = false;
+  bool compile_only = false;
   int timed_rounds = 0;
   bool first_only = false;
   int only_scene = -1;  // the block's scene to run (-1: every one)
@@ -1238,7 +1265,8 @@ int main(int argc, char** argv) {
     if (arg == "--frame" && i + 1 < argc) recorded = argv[++i];
     if (arg == "--dense") dense = true;
     if (arg == "--steps") step_counts = true;
-    if (arg == "--density") density_part = true;
+    if (arg == "--trim") trim = true;
+    if (arg == "--compile") compile_only = true;
     if (arg == "--time" && i + 1 < argc) timed_rounds = std::atoi(argv[++i]);
     if (arg == "--first") first_only = true;
   }
@@ -1248,7 +1276,10 @@ int main(int argc, char** argv) {
   const std::string part = (blocks.size() == 1) ? ("BLOCK " + blocks + (only_scene >= 0 ? " SCENE " + std::to_string(only_scene) : std::string()) + " ") : "";
   if (!gate_run) std::printf("SMOKE (frames %u, blocks %s%s): not a gate run\n", frames, blocks.c_str(), first_only ? ", first scenes" : "");
   const auto skipped = [&](size_t scene) { return only_scene >= 0 && scene != static_cast<size_t>(only_scene); };
-  if (!tw_test::Warp()) std::printf("note: not on WARP (RENODX_TW_TEST_WARP unset): the bars are WARP's\n");
+  if (tw_test::Warp()) {
+    std::printf("RENODX_TW_TEST_WARP is set: this test runs on the graphics card only\n");
+    return 3;
+  }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
     return 3;
@@ -1602,13 +1633,25 @@ int main(int argc, char** argv) {
   furnace.push_back({.name = "C8f on O1x: share x 1.01 + fill", .mutations = {F1, R5, EXACT, BRIGHTER, FILL}});
   furnace.push_back({.name = "C2f on O1x: light x 0.8 + fill", .mutations = {F1, R5, EXACT, DARKER, FILL}});
   furnace.push_back({.name = "C2d on O1x: frame 0 x 0.97 + fill", .mutations = {F1, R5, EXACT, FILL, DIP}});
+  // --trim: the arms in question, the controls' bases (O1x; S + F3 for C9 and C10) and the controls.
+  const std::vector<std::string> in_question = {"C0 today", "F1 + P", "F1 + P, density", "S + P [OURS]"};
+  const auto drawn_in_trim = [&](const std::string& name) {
+    const std::string arm = name.substr(0, name.find(" + fill"));
+    return std::ranges::find(in_question, arm) != in_question.end() || arm == "O1x [OURS-part]" || name == "S + F3 [OURS]"
+           || (name.size() > 1 && name[0] == 'C' && !name.starts_with("C0") && !name.ends_with("(printed)"));
+  };
   for (auto* list : {&arms, &printed_arms, &controls, &furnace}) {
     for (Arm& arm : *list) {
+      if (trim && !drawn_in_trim(arm.name)) continue;
       bool found = true;
       arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
       Invalid(arm.shader != nullptr && found, "source text of %s found and compiled (%zu mutations)", arm.name.c_str(), arm.mutations.size());
       if (!arm.shader) return 3;
     }
+  }
+  if (compile_only) {
+    std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
+    return (invalid == 0) ? 0 : 1;
   }
   const auto arm_named = [&](const std::string& name) -> const Arm& {
     for (const Arm& arm : arms) {
@@ -1618,6 +1661,7 @@ int main(int argc, char** argv) {
   };
   for (const auto* list : {&arms, &printed_arms}) {
     for (const Arm& arm : *list) {
+      if (!arm.shader) continue;
       std::printf("@arm\t%s\t%s\t%d\t%d\n", arm.name.c_str(), REACH_NAMES[static_cast<int>(arm.reach)], arm.official ? 1 : 0, (list == &printed_arms) ? 1 : 0);
     }
   }
@@ -1654,6 +1698,10 @@ int main(int argc, char** argv) {
                   config.backface ? 1 : 0, steps, arm.reads_thickness ? config.thickness : -1.f);
     if (const auto found = drawn.find(key); found != drawn.end()) return found->second;
     WaitQuiet();
+    if (!arm.shader) {
+      std::printf("%s is not compiled in this run\n", arm.name.c_str());
+      std::exit(3);
+    }
     const LightBounceConstants lb = Settings(state.room.radius, config.thickness, steps, config.auto_thickness, config.backface);
     return drawn.emplace(key, Trace(prepared, passes, arm.shader.Get(), arm.inputs, lb, state.reference.texels)).first->second;
   };
@@ -1809,7 +1857,28 @@ int main(int argc, char** argv) {
   every_arm.push_back(printed_arms.data());
   std::vector<const Arm*> strip_arms = every_arm;  // on the floors in strips
   strip_arms.push_back(&printed_arms[1]);
-  if (density_part) every_arm = strip_arms = {&arms.front(), &arm_named("F1 + P"), &arm_named("F1 + P, density")};
+  const auto failed = [&](const Arm* arm) { return tallies[arm->name].failed > 0; };
+  const Arm* const own_form = &arm_named("S + P [OURS]");
+  std::vector<const Arm*> compared = strip_arms;  // --trim, outside block A: S and what it is compared with
+  if (trim) {
+    compared = {&arm_named("F1 + P"), &arm_named("F1 + P, density"), own_form};
+    every_arm = {&arms.front(), compared[0], compared[1], own_form};
+    strip_arms = compared;
+  }
+  // The arms whose own bars alone a cell reads: --trim leaves out the ones that failed a bar before.
+  const auto still_in = [&](std::vector<const Arm*> list) {
+    if (trim) std::erase_if(list, failed);
+    return list;
+  };
+  // A scene starts: its part's name for gate.py; --trim: false once S failed a gated bar.
+  const auto starts = [&](char block, size_t scene) {
+    if (trim && block != 'A' && failed(own_form)) {
+      std::printf("\n== %c%zu left out: S + P failed a gated bar, every verdict is decided\n", block, scene);
+      return false;
+    }
+    std::printf("@part\t%c%zu\n", block, scene);
+    return true;
+  };
 
   // C0 must fail G1 in every flat gated cell; filled as the cells run.
   int c0_cells = 0;
@@ -1831,7 +1900,9 @@ int main(int argc, char** argv) {
     for (const Config& config : {OFF_OFF, SHIPPED}) {
       const std::string cell = cell_name(state.room, config, 32);
       std::printf("  -- G5 (one surface lit, the others 0: its own texels' mean / its light, bar <= 0.2 %%): %s\n", cell.c_str());
-      for (const Arm* arm : every_arm) {
+      std::vector<const Arm*> alone = still_in(every_arm);
+      if (trim && state.room.name == "room r3") alone.insert(alone.begin(), &arms.front());  // C0, the control
+      for (const Arm* arm : alone) {
         const double started = elapsed();
         const Traced& traced = draw(state, channels, "channels", *arm, config, 32);
         std::array<double, 3> self = {};
@@ -1859,7 +1930,8 @@ int main(int argc, char** argv) {
       }
       if (!with_white) continue;
       std::printf("  -- G7 (every surface's light 1: G1, and no cycle mean above 1.001; G6 printed): %s\n", cell.c_str());
-      std::vector<const Arm*> list = every_arm;
+      std::vector<const Arm*> list = still_in(every_arm);
+      if (trim && state.room.name == "room r3") list.insert(list.begin(), &arms.front());
       if (with_c8 && config.auto_thickness) list.push_back(&controls[3]);
       for (const Arm* arm : list) {
         const double started = elapsed();
@@ -1895,16 +1967,17 @@ int main(int argc, char** argv) {
   if (want('A')) {
     for (const Geometry& room : four) {
       if (first_only && &room != &four.front()) break;
-      if (skipped(static_cast<size_t>(&room - four.data()))) continue;
+      if (skipped(static_cast<size_t>(&room - four.data())) || !starts('A', static_cast<size_t>(&room - four.data()))) continue;
       const State state = open_state(room);
       validate(state, 2);
+      const bool with_controls = !trim || room.name == "room r3";
       for (const Config& config : {SHIPPED, OFF_OFF, OFF_ON, ON_OFF, ON_ON}) {
         run_cell(state, config, 32, true, every_arm);
         const std::string cell = cell_name(room, config, 32);
         const CellResult& c0 = results[cell + "|" + arms.front().name];
         ++c0_cells;
         c0_g1_failed += c0.g1 ? 0 : 1;
-        if (config.name == SHIPPED.name) {
+        if (config.name == SHIPPED.name && with_controls) {
           std::printf("  -- controls (%s)\n", cell.c_str());
           const CellResult c2 = evaluate(state, controls[1], config, 32, false, cell);
           Invalid(std::abs(c2.all.bias) > 0.10, "   C2 CONTROL light x 0.8 on O1x must FAIL G1: bias %+.4f", c2.all.bias);
@@ -1922,9 +1995,9 @@ int main(int argc, char** argv) {
           if (room.name == "room r3") {
             const CellResult c1 = evaluate(state, controls[0], config, 32, false, cell);
             Invalid(c1.all.error > 0.20, "   C1 CONTROL emitter at the receiver on O1x must FAIL G2: L1 %.4f", c1.all.error);
-            evaluate(state, controls[4], config, 32, false, cell);
-            evaluate(state, controls[5], config, 32, false, cell);
-            for (const Arm* arm : std::array<const Arm*, 3>{&arms.front(), &arm_named("O1x [OURS-part]"), &arm_named("S + P [OURS]")}) {
+            if (!trim) evaluate(state, controls[4], config, 32, false, cell);
+            if (!trim) evaluate(state, controls[5], config, 32, false, cell);
+            for (const Arm* arm : std::array<const Arm*, 3>{&arms.front(), &arm_named(trim ? "F1 + P, density" : "O1x [OURS-part]"), own_form}) {
               // A/A: the trace twice (frames 0-3) bit-equal, frame by frame.
               const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
               bool equal = true;
@@ -1936,7 +2009,7 @@ int main(int argc, char** argv) {
             }
           }
         }
-        if (config.name == OFF_OFF.name) {
+        if (config.name == OFF_OFF.name && with_controls) {
           // C4 at the configuration its model lines are for (Thickness 0.15 m, Auto Thickness off).
           std::printf("  -- controls (%s)\n", cell.c_str());
           const CellResult c4 = evaluate(state, controls[6], config, 32, false, cell);
@@ -1950,6 +2023,7 @@ int main(int argc, char** argv) {
           const std::string cell = cell_name(room, config, 32);
           std::printf("  -- controls (%s)\n", cell.c_str());
           for (const char* name : {"S + F3 [OURS]", "S + P [OURS]"}) {
+            if (trim && (config.auto_thickness || std::string(name) != "S + P [OURS]")) continue;
             const CellResult c5 = evaluate(state, arm_named(name), config, 32, false, cell);
             const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
               return c5.surfaces[surface].texels < 100 || std::abs(c5.surfaces[surface].bias) <= 0.12;
@@ -1959,9 +2033,10 @@ int main(int argc, char** argv) {
           }
         }
       }
+      if (room.pole && trim && room.size > 1) continue;  // C3 once, in the smaller pole room
       if (room.pole) {
         // C3: Back-Face Rejection on / off moves the pole room's sum (C0 at 0.15 m, Auto off; every arm printed).
-        for (const Arm* arm : every_arm) {
+        for (const Arm* arm : trim ? std::vector<const Arm*>{&arms.front()} : every_arm) {
           const auto off = Lum(draw(state, state.prepared, "normal", *arm, OFF_OFF, 32).mean);
           const auto on = Lum(draw(state, state.prepared, "normal", *arm, OFF_ON, 32).mean);
           double off_sum = 0;
@@ -1974,7 +2049,7 @@ int main(int argc, char** argv) {
           }
         }
       } else {
-        self_light_and_white(state, true, true);
+        self_light_and_white(state, true, with_controls);
       }
       std::printf("   private %.1f GB (peak %.1f)\n", tw_test::PrivateGb(false), tw_test::PrivateGb(true));
     }
@@ -1984,13 +2059,14 @@ int main(int argc, char** argv) {
   if (want('B')) {
     size_t scene = 0;
     for (const Geometry& base : {four[0], four[2]}) {
-      if (skipped(scene++)) continue;
+      if (skipped(scene++) || !starts('B', scene - 1)) continue;
       Geometry room = base;
       room.name += ", G9 normals tilted";
       room.bump = 0.2;
       const State state = open_state(room);
       validate(state, 2);
-      for (const Config& config : {SHIPPED, OFF_OFF, SHIPPED_BACKFACE}) run_cell(state, config, 32, true, every_arm);
+      for (const Config& config : {SHIPPED, OFF_OFF, SHIPPED_BACKFACE}) run_cell(state, config, 32, true, trim ? compared : every_arm);
+      if (trim && room.size > 1) continue;
       const CellResult c7 = evaluate(state, controls[8], OFF_OFF, 32, false, cell_name(room, OFF_OFF, 32));
       Invalid(std::abs(c7.surfaces[1].bias) > 0.12, "   C7 CONTROL the G-buffer's normal as the element's plane must FAIL G4 on the side wall: %+.3f",
               c7.surfaces[1].bias);
@@ -1999,10 +2075,10 @@ int main(int argc, char** argv) {
   }
 
   // C: G9g, the floor in strips at 0.1 and 0.2 rad (gated), room r3 and room x5 r20, both configurations.
-  const auto rough = [&](double slope, size_t first_scene, bool gated, const std::vector<UINT>& step_counts, const std::vector<const Arm*>& list) {
+  const auto rough = [&](char block, double slope, size_t first_scene, bool gated, const std::vector<UINT>& step_counts, const std::vector<const Arm*>& list) {
     size_t scene = first_scene;
     for (const Geometry& base : {four[0], four[2]}) {
-      if (skipped(scene++)) continue;
+      if (skipped(scene++) || !starts(block, scene - 1)) continue;
       Geometry room = base;
       char suffix[64];
       std::snprintf(suffix, sizeof(suffix), ", G9g floor %.1f rad", slope);
@@ -2025,15 +2101,15 @@ int main(int argc, char** argv) {
     }
   };
   if (want('C')) {
-    rough(0.1, 0, true, {32}, strip_arms);
-    rough(0.2, 2, true, {32}, strip_arms);
+    rough('C', 0.1, 0, true, {32}, strip_arms);
+    rough('C', 0.2, 2, true, {32}, strip_arms);
   }
 
   // D: G9d, the depth D24 UNORM (0.1 m / 100 km, standard z), room r3, room x5 r20, room x20 r20; G5 on the plain two.
   if (want('D')) {
     size_t scene = 0;
     for (const Geometry& base : {four[0], four[2], flat("room x20 r20", 20, false, 20)}) {
-      if (skipped(scene++)) continue;
+      if (skipped(scene++) || !starts('D', scene - 1)) continue;
       Geometry room = base;
       room.name += ", G9d D24";
       room.near_plane = G9D_NEAR;
@@ -2093,12 +2169,12 @@ int main(int argc, char** argv) {
         std::printf("   (information) F4's normal on this D24 depth against the exact one: p50 %.4f, p99 %.4f, largest %.4f rad over %zu texels\n",
                     errors[errors.size() / 2], errors[(errors.size() * 99) / 100], errors.back(), errors.size());
       }
-      for (const Config& config : {OFF_OFF, SHIPPED}) run_cell(state, config, 32, true, every_arm);
+      for (const Config& config : {OFF_OFF, SHIPPED}) run_cell(state, config, 32, true, trim ? compared : every_arm);
       if (room.size <= 5) self_light_and_white(state, false, false);
       if (first_only) break;
     }
     // C10: room x5 r20 on a D16 depth of the same near / far, too coarse to hold a plane: the own form must fail.
-    if (!skipped(3) && !first_only) {
+    if (!skipped(3) && !first_only && starts('D', 3)) {
       Geometry room = four[2];
       room.name += ", C10 D16";
       room.near_plane = G9D_NEAR;
@@ -2108,6 +2184,7 @@ int main(int argc, char** argv) {
         const std::string cell = cell_name(room, config, 32);
         std::printf("  -- controls (%s)\n", cell.c_str());
         for (const char* name : {"C0 today", "S + F3 [OURS]", "S + P [OURS]"}) {
+          if (trim && (config.auto_thickness || std::string(name) != "S + F3 [OURS]")) continue;
           const CellResult c10 = evaluate(state, arm_named(name), config, 32, false, cell);
           if (std::string(name) != "S + F3 [OURS]") continue;
           const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
@@ -2119,7 +2196,7 @@ int main(int argc, char** argv) {
       }
     }
     // Attila 64's own cell (sec. 5.5's rule; outside W1's set): its depth's quantum at its far plane. Printed with its bars.
-    if (!skipped(4) && !first_only) {
+    if (!skipped(4) && !first_only && starts('D', 4)) {
       Geometry room = flat("room x20 r20", 20, false, 20);
       room.name += ", G9d Attila far";
       room.near_plane = G9D_NEAR_ATTILA;
@@ -2127,7 +2204,8 @@ int main(int argc, char** argv) {
       for (const Config& config : {OFF_OFF, SHIPPED}) {
         const std::string cell = cell_name(room, config, 32);
         std::printf("  -- %s (Attila 64's own cell, not W1's: its quantum over the distance 7.7e-4 at the far wall)\n", cell.c_str());
-        for (const char* name : {"C0 today", "F1 + P", "O1x + F3", "O1x + P", "O1c + P", "S + F3 [OURS]", "S + P [OURS]"}) {
+        for (const char* name : {"C0 today", "F1 + P", "F1 + P, density", "O1x + F3", "O1x + P", "O1c + P", "S + F3 [OURS]", "S + P [OURS]"}) {
+          if (trim && std::ranges::find(in_question, name) == in_question.end()) continue;
           const CellResult own = evaluate(state, arm_named(name), config, 32, false, cell);
           const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
             return own.surfaces[surface].texels < 100 || std::abs(own.surfaces[surface].bias) <= 0.12;
@@ -2141,10 +2219,10 @@ int main(int argc, char** argv) {
   // E: G8 printed, every arm at 16 and 8 steps, the four scenes, both configurations.
   if (want('E')) {
     for (const Geometry& room : four) {
-      if (skipped(static_cast<size_t>(&room - four.data()))) continue;
+      if (skipped(static_cast<size_t>(&room - four.data())) || !starts('E', static_cast<size_t>(&room - four.data()))) continue;
       const State state = open_state(room);
       for (const Config& config : {SHIPPED, OFF_OFF}) {
-        for (const UINT steps : {16u, 8u}) run_cell(state, config, steps, false, every_arm);
+        for (const UINT steps : {16u, 8u}) run_cell(state, config, steps, false, trim ? compared : every_arm);
       }
       if (first_only) break;
     }
@@ -2152,16 +2230,17 @@ int main(int argc, char** argv) {
 
   // F: G9g at 0.3 and 0.4 rad, printed against E_vis and E_all, every arm (the re-check's MUST 1).
   if (want('F')) {
-    rough(0.3, 0, false, {32}, strip_arms);
-    rough(0.4, 2, false, {32}, strip_arms);
+    rough('F', 0.3, 0, false, {32}, still_in(strip_arms));
+    rough('F', 0.4, 2, false, {32}, still_in(strip_arms));
   }
 
   // G: G9g at 0.1 and 0.2 rad, 16 and 8 steps, printed: O1c, O1x and S under cut + F3 and under P (sec. 6.4).
   if (want('G')) {
-    const std::vector<const Arm*> lower = {&arm_named("O1c + F3"), &arm_named("O1x + F3"),      &arm_named("O1c + P"),
+    std::vector<const Arm*> lower = {&arm_named("O1c + F3"), &arm_named("O1x + F3"),      &arm_named("O1c + P"),
                                            &arm_named("O1x + P"),  &arm_named("S + F3 [OURS]"), &arm_named("S + P [OURS]")};
-    rough(0.1, 0, false, {16, 8}, lower);
-    rough(0.2, 2, false, {16, 8}, lower);
+    if (trim) lower = still_in(strip_arms);
+    rough('G', 0.1, 0, false, {16, 8}, lower);
+    rough('G', 0.2, 2, false, {16, 8}, lower);
   }
 
   // H (R-1993 rev 1.1): the white furnace in G7's four cells (both plain rooms, the shipped cell first). In the shipped
@@ -2170,8 +2249,7 @@ int main(int argc, char** argv) {
   // V1 is gate 1217_0824's, and the anchors tie the references to it.
   if (want('H')) {
     // The anchors' four numbers as gate 1217_0824 printed them (snapshot 91dc83c19): bias, L1, largest cycle mean,
-    // largest texel-frame. A run from another snapshot freezes them again from its own block A, named in its result. A
-    // difference at 64 frames: block H is not on the gate's build (INVALID, and the gate re-runs in full).
+    // largest texel-frame. Printed beside this run's.
     const std::map<std::string, std::pair<int, std::string>> anchors = {
         {"room r3|O1x [OURS-part]", {190, "-0.1069 0.1140 0.7505 1.0000"}},
         {"room r3|C8 on O1x: share x 1.01", {201, "-0.0983 0.1074 0.7578 1.0098"}},
@@ -2225,13 +2303,14 @@ int main(int argc, char** argv) {
     int h_cells = 0;
     size_t scene = 0;
     for (const Geometry& room : {four[0], four[2]}) {
-      if (skipped(scene++)) continue;
+      if (skipped(scene++) || !starts('H', scene - 1)) continue;
       const State state = open_state(room);
       const Prepared white = Prepare(state.scene, LightSet::WHITE, room, passes);
       for (const Config& config : {SHIPPED, OFF_OFF}) {
         const std::string cell = cell_name(room, config, 32);
         std::printf("  -- H furnace (R-1993: every surface's light 1 + the fill; G7f, C8f): %s\n", cell.c_str());
-        if (config.name == SHIPPED.name) {
+        const bool with_controls = !trim || (config.name == SHIPPED.name && room.size == 1);
+        if (config.name == SHIPPED.name && with_controls) {
           for (const Arm* arm : std::array<const Arm*, 2>{&arm_named("O1x [OURS-part]"), &controls[3]}) {
             const double started = elapsed();
             const Traced& traced = draw(state, white, "white", *arm, config, 32);
@@ -2248,13 +2327,15 @@ int main(int argc, char** argv) {
             char printed[64];
             std::snprintf(printed, sizeof(printed), "%+.4f %.4f %.4f %.4f", score.bias, score.error, traced.largest_mean, largest_frame);
             const auto& [line, frozen] = anchors.at(room.name + "|" + arm->name);
-            if (frames == 64) {
-              Invalid(frozen == printed, "   ANCHOR %s, %s: \"%s\" (gate 1217_0824 line %d: \"%s\")", room.name.c_str(), arm->name.c_str(), printed, line,
-                      frozen.c_str());
-            } else {
-              std::printf("   ANCHOR %s, %s: \"%s\" (not judged at %u frames)\n", room.name.c_str(), arm->name.c_str(), printed, frames);
-            }
+            // Information: that gate drew on WARP, so its fourth decimal may differ by rounding.
+            std::printf("   ANCHOR %s, %s: \"%s\" (gate 1217_0824 line %d: \"%s\", %s)\n", room.name.c_str(), arm->name.c_str(), printed, line,
+                        frozen.c_str(), (frozen == printed) ? "the same" : "NOT the same");
           }
+        }
+        if (!with_controls) {
+          for (const Arm* arm : still_in(every_arm)) furnace_line(state, white, config, furnace[static_cast<size_t>(arm - arms.data())], arm);
+          ++h_cells;
+          continue;
         }
         const FurnaceSides base = furnace_line(state, white, config, furnace[o1x], nullptr);
         Invalid(base.upper_frame && base.lower_frame && base.finite, "   C8f BASE (%s): O1x + fill must read 1 within 0.001 in every traced texel-frame",
@@ -2266,7 +2347,8 @@ int main(int argc, char** argv) {
         const FurnaceSides c2d = furnace_line(state, white, config, furnace[arms.size() + 2], nullptr);
         Invalid(!c2d.lower_frame, "   C2d CONTROL (%s): frame 0 x 0.97 + fill must FAIL the lower side in a texel-frame (the MIN blend)", cell.c_str());
         for (size_t i = 0; i < arms.size(); ++i) {
-          if (!density_part || std::ranges::find(every_arm, &arms[i]) != every_arm.end()) furnace_line(state, white, config, furnace[i], &arms[i]);
+          if (trim && (std::ranges::find(every_arm, &arms[i]) == every_arm.end() || failed(&arms[i]))) continue;
+          furnace_line(state, white, config, furnace[i], &arms[i]);
         }
         ++h_cells;
       }
@@ -2274,7 +2356,7 @@ int main(int argc, char** argv) {
     }
     // Every cell's Invalid lines are its own: a cell not drawn would leave no line, so the cells are counted.
     const int expected_cells = ((first_only || only_scene >= 0) ? 2 : 4);
-    Invalid(h_cells == expected_cells, "   H CELLS: %d of %d drawn", h_cells, expected_cells);
+    if (!trim || !failed(own_form)) Invalid(h_cells == expected_cells, "   H CELLS: %d of %d drawn", h_cells, expected_cells);
   }
 
   // The controls' verdicts across cells.
@@ -2312,6 +2394,7 @@ int main(int argc, char** argv) {
   // The tallies and the official candidate per reach (R2:1020-1023: the most gated bars passed, then the lower mean L1).
   std::printf("\n== gated bars per arm (cells x G1-G4, G6; G5, G7 and G7f cells)\n");
   for (const Arm& arm : arms) {
+    if (!arm.shader) continue;
     const Tally& entry = tallies[arm.name];
     std::printf("   %-34s passed %4d, failed %4d, mean L1 over its gated cells %.4f\n", arm.name.c_str(), entry.passed, entry.failed,
                 entry.error_sum / std::max(entry.cells, 1));

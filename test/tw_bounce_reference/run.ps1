@@ -1,5 +1,7 @@
-# GT-VBGI's scalar Light Bounce against exact references (tests.cpp, R-977 / R-1959's gate): on WARP (CPU) at
-# 3840 x 2160, no GPU lock. C0 and every arm compile from a snapshot of src\games\twattila at $TraceCommit (today's
+# GT-VBGI's scalar Light Bounce against exact references (tests.cpp, R-977 / R-1959's gate) at 3840 x 2160, on the graphics card
+# only, under a shared, declared GPU ticket. The shaders are compiled into a cache before the ticket. A run is stopped at
+# -LimitMinutes. The gate for the arms in question: -TestArgs '--trim'.
+# C0 and every arm compile from a snapshot of src\games\twattila at $TraceCommit (today's
 # trace, read from git, d_r1959_vbgi_1217 sec. 6.3 C0), so the gate does not move when the shipped trace changes.
 # -SkipBuild: run the built exe again; -BuildOnly: build, no run. -TestArgs: passed on (--frames N, --blocks letters,
 # --scene N, --first: a smoke run); gate.py joins the logs of a gate run in parts (--blocks A --scene 0, ...).
@@ -10,6 +12,8 @@ param(
   [string]$Log = '',
   [switch]$SkipBuild,
   [switch]$BuildOnly,
+  [double]$LimitMinutes = 10,
+  [double]$LockTimeoutS = 7200,
   [string]$TestBuild = '',
   [string[]]$TestArgs = @()
 )
@@ -57,25 +61,30 @@ if (-not $SkipBuild) {
 }
 if ($BuildOnly) { return }
 
-# The 4K WARP run: at least 7 GB free (the PC's RAM floor for GPU-sized jobs).
-$freeMb = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
-if ($freeMb -lt 7168) { throw "only $freeMb MB free: the WARP run needs 7 GB" }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = '1'
 $env:RENODX_TW_QUIET_LOCK = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\quiet_run.lock'
+$env:RENODX_TW_SHADER_CACHE = Join-Path $TestBuild 'cso'
+New-Item -ItemType Directory -Force -Path $env:RENODX_TW_SHADER_CACHE | Out-Null
+$exe = Join-Path $TestBuild 'bounce_reference.exe'
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.Substring(0, 8).ToLower()
 $ErrorActionPreference = 'Continue'
+# The compiler's work, before the ticket: nothing is drawn.
+& $exe $shaders @TestArgs --compile | Select-Object -Last 1
+if ($LASTEXITCODE -ne 0) { throw "shaders not compiled: exit $LASTEXITCODE" }
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+$record = Enter-GpuLock -Script $PSCommandPath -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 2 -TimeoutS $LockTimeoutS -Note "tw_bounce_reference $($TestArgs -join ' '), untimed, limit $LimitMinutes min"
 try {
-  # The log as UTF-8 (Tee-Object writes UTF-16 in Windows PowerShell), line by line so it can be read while it runs.
-  [System.IO.File]::WriteAllText($Log, '')
-  & (Join-Path $TestBuild 'bounce_reference.exe') $shaders @TestArgs 2>&1 | ForEach-Object {
-    $line = "$_"
-    $line
-    [System.IO.File]::AppendAllText($Log, $line + "`n")
-  }
-  $code = $LASTEXITCODE
-  "== bounce_reference exit $code"
-  [System.IO.File]::AppendAllText($Log, "== bounce_reference exit $code`n")
-  if ($code -ne 0) { throw "Light Bounce reference test: exit $code (0 VALID, 1 NOT VALID, 2 smoke)" }
+  $started = Get-Date
+  $process = Start-Process -FilePath $exe -NoNewWindow -PassThru -RedirectStandardOutput "$Log.out" -RedirectStandardError "$Log.err" -ArgumentList (@("`"$shaders`"") + $TestArgs)
+  $null = $process.Handle
+  $code = 'stopped at the limit'
+  if ($process.WaitForExit([int]($LimitMinutes * 60000))) { $code = $process.ExitCode } else { $process.Kill(); $process.WaitForExit() }
+  $seconds = [int]((Get-Date) - $started).TotalSeconds
 } finally {
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  Exit-GpuLock -Record $record | Out-Null
 }
+$text = "exe $sha part $($TestArgs -join ' ') $($started.ToString('MM-dd HH:mm:ss'))`n" + [System.IO.File]::ReadAllText("$Log.out") + [System.IO.File]::ReadAllText("$Log.err")
+[System.IO.File]::WriteAllText($Log, ($text -replace "`r`n", "`n") + "== bounce_reference exit $code`n")
+Remove-Item -LiteralPath "$Log.out", "$Log.err"
+Get-Content -LiteralPath $Log -Tail 3
+"$seconds s on the card"
+if ($code -ne 0) { throw "Light Bounce reference test: exit $code (0 VALID, 1 NOT VALID, 2 smoke)" }
