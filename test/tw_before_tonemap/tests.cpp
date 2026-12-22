@@ -24,6 +24,8 @@
 // B11 the texture LOD bias: -1 at DLAA, -2 at 50 %, 0 Off, XeSS 0 and -1; the main view alone (not a shadow map's viewport,
 //     not after the scene was read).
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
+// B12c (R-972, C2a) the engine's own word for a cut, a 5 m jump the limit does not see: DLSS's reset and frame generation's on
+//     that very frame, on the next none; the same jump without the word, or the word without a move: none.
 // B14 a Debug View at 50 %: over the whole display; the same evaluations as without.
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
 // B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
@@ -2299,6 +2301,54 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     }
     present(half);
     bridge_ns::gpu_vendor.store(vendor);
+    cold();
+  }
+
+  // B12c (last: its frames would move the jitter's phase of B18). Frame generation on, as in B16.
+  {
+    static std::array<float, 64> injection = {};
+    auto& generation = twattila::frame_generation::internal::state;
+    generation.vertex_code = __swap_chain_proxy_vertex_shader_dx11;
+    generation.pixel_code = __swap_chain_proxy_pixel_shader_dx11;
+    generation.hdr10_pixel_code = __fg_hdr10;
+    generation.injection = injection.data();
+    generation.injection_bytes = sizeof(injection);
+    generation.format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    cold();
+    aa::Settings settings = half;
+    settings.frame_generation = 2;
+    for (int index = 0; index < 6; ++index) frame(settings, scene);
+    const std::array<float, 3> place = main_camera.position;
+    struct Reset { bool upscaler; bool generated; };
+    const auto next = [&](float x, bool told) {
+      main_camera.position[0] = x;
+      present(settings);
+      // As the plug-in's callback does it, in the game's code before the frame's draws.
+      if (told) twattila::camera_cut::NoteEngineCut(GetCurrentThreadId());
+      const size_t before = evaluations.size();
+      sun_draw();
+      game_viewport(FULL);
+      read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+      read(T00, scene.srv.Get(), output.rtv.Get());
+      aa::OnTonemapDrawn(&commands);
+      CHECK("B12c", evaluations.size() == before + 1 && generation.kept);
+      return Reset{evaluations.back().reset, generation.inputs.reset};
+    };
+    const auto none = [](const Reset& reset) { return !reset.upscaler && !reset.generated; };
+    const auto both = [](const Reset& reset) { return reset.upscaler && reset.generated; };
+    CHECK("B12c", none(next(0.f, false)));
+    CHECK("B12c", both(next(5.f, true)));
+    CHECK("B12c", twattila::camera_cut::untold_cut.load());
+    CHECK("B12c", none(next(5.f, false)));
+    CHECK("B12c", none(next(10.f, false)));
+    CHECK("B12c", none(next(10.f, true)));
+    CHECK("B12c", none(next(10.f, false)));
+    CHECK("B12c", both(next(500.f, false)));  // the limit as before
+    CHECK("B12c", none(next(500.f, false)));
+    main_camera.position = place;
+    generation.format = DXGI_FORMAT_UNKNOWN;
+    generation.vertex_code = {};
+    generation.objects = {};
     cold();
   }
 

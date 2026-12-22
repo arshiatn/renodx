@@ -90,6 +90,9 @@ $mutantList = @(
   @{ Name = 'M10'; Kills = 'B11'; Old = '    if (choice != 0 && runtime.display_width != 0 && (upscaled || runtime.render_width < runtime.display_width)) {'
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
+  # R-972: the engine's word left out of the frame's flag; the frame's number a frame behind.
+  @{ Name = 'M48'; Kills = 'B12c'; Old = '  camera_cut::frame_cut.store(cut, std::memory_order_relaxed);'; New = '  camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);' },
+  @{ Name = 'M49'; Kills = 'B12c'; Old = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame),'; New = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame - 1),' },
   @{ Name = 'M12'; Kills = 'B15 B8'; Old = '  if (seen && runtime.scene_waits) {'; New = '  if (false) {' },
   # R-2647: both features' sizes asked for; one count of the answers without sizes for both.
   @{ Name = 'M29'; Kills = 'B15c'; Old = 'dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));'; New = 'dlaa_bridge::AskRenderSizes(native, 3u);' },

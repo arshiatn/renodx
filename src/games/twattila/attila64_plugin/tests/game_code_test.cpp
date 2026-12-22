@@ -830,11 +830,11 @@ inline constexpr std::array<SqrtMutant, 16> SQRT_MUTANTS = {{
 
 // The square root sites the generator drops (sites.h lists the others): each keeps the game's call after the
 // plugin's init.
-inline constexpr std::array<uint32_t, 37> SQRT_DROPPED = {
+inline constexpr std::array<uint32_t, 38> SQRT_DROPPED = {
     0x76633f, 0x76640b, 0x7664c2, 0x766cd9, 0x766f33, 0x76700f, 0x76708f, 0x76719b, 0x7672c9, 0x7686af,
     0x76871b, 0x76878a, 0x76886b, 0x768949, 0x76a782, 0x7971da, 0x7b2ffe, 0x821ffc, 0x8696c9, 0x86d741,
-    0x95f499, 0xb0d5c3, 0xb27883, 0xc278db, 0xd88e24, 0xd88ebf, 0x162d43a, 0x173cffc, 0x174272f, 0x2123fff,
-    0x24de574, 0x24de603, 0x2f56629, 0x301b134, 0x301d7dd, 0x30e5ffd, 0x319d8b8};
+    0x95f499, 0xb0d5c3, 0xb27883, 0xb6c181, 0xc278db, 0xd88e24, 0xd88ebf, 0x162d43a, 0x173cffc, 0x174272f,
+    0x2123fff, 0x24de574, 0x24de603, 0x2f56629, 0x301b134, 0x301d7dd, 0x30e5ffd, 0x319d8b8};
 
 // Stand-ins for the loader's square root that do not answer as sqrtss does (the plugin's probe must refuse each): the
 // positive default NaN for an input below zero; a signaling NaN as it came; plus zero for minus zero. Each decides on

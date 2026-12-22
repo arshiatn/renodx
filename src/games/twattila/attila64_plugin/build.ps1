@@ -8,8 +8,8 @@
 # it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test, node_clears_test and soldier_pool_test with the DLL, battle_core_test, model_lods_test,
-# trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test
-# and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
+# trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test,
+# camera_cut_test and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
@@ -181,7 +181,7 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
-                        'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
+                        'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'camera_cut_test', 'soldier_id_test',
                         'particle_ahead_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
@@ -264,6 +264,9 @@ $failures += $LASTEXITCODE
 $failures += $LASTEXITCODE
 # The light identity row's four hooks on fake submits, and its test arm's window file in -TestOut.
 & "$TestOut\light_id_test.exe"
+$failures += $LASTEXITCODE
+# The camera cut row's hook on made-up camera changes: an event in each frame that jumps, in no other.
+& "$TestOut\camera_cut_test.exe"
 $failures += $LASTEXITCODE
 # The soldier identity row's two hooks and its hand-over around a stand-in for the game's parallel loop (10,000
 # soldiers, 16 threads, 600 frames), its key on the CPU against its key in a shader (WARP), and its test arm's file in

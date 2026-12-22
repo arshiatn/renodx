@@ -10,12 +10,13 @@
 #include <atomic>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 
 // Camera cuts: a frame whose camera jumped from the last frame's, so the anti-aliasing / upscaler / Ray
-// Reconstruction / frame generation history no longer belongs to it. The games give no cut flag, so the cut is told
-// from the two cameras' poses, on the host, before the frame's requests: every vendor wants it set on the first frame
-// after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene Transitions; DLSS-RR Integration Guide 3.8; DLSS-FG
+// Reconstruction / frame generation history no longer belongs to it. The games give no cut flag (but Attila 64's battles,
+// by its plugin: NoteEngineCut below), so the cut is told from the two cameras' poses, on the host, before the frame's
+// requests: every vendor wants it set on the first frame after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene Transitions; DLSS-RR Integration Guide 3.8; DLSS-FG
 // NVSDK_NGX_DLSSG_Parameter_Reset; Streamline ProgrammingGuide.md:1207-1208 Constants::reset] [REF: FidelityFX SDK
 // 2.4.0 super-resolution-upscaler.md:279-283, frame-interpolation-api.md:346; XeSS-SR developer guide :360-362; XeSS-FG
 // developer guide :883-893]. Plain C++ (no D3D): the add-on's NoteCamera and test/tw_camera_cut both call Test.
@@ -108,6 +109,46 @@ struct Measure {
   tracker->turn_rates = {turn_rate, tracker->turn_rates[0]};
   tracker->seconds = seconds;
   return {.move = move, .turn_degrees = turn_degrees, .cut = cut};
+}
+
+// The engine's own word for a cut (Attila 64's battles: attila64_plugin_link.hpp OnCameraCut), NVIDIA's form: the
+// application says that the frame before has no connection to the current one, on that very frame [NV: Streamline
+// ProgrammingGuide.md:1207-1208; DLSS Programming Guide 310.9.16 3.13; a limit is RTX Remix's form for a game that says
+// nothing, rtx_camera.cpp:126-128]. It comes from the game's code on the thread that draws, before the frame's draw
+// calls, in a callback that may take no lock.
+// This frame's number for that callback: anti_aliasing.hpp's Update stores its own (the low 32 bits) where it raises it.
+inline std::atomic<uint32_t> frame_number = 0;
+// The newest word not taken yet, in one value: its frame's number (high half) and its thread's id (low half, never 0);
+// 0: none. Two in one frame are one cut.
+inline std::atomic<uint64_t> engine_cut = 0;
+
+// What the engine's word is for the frame whose camera is seen now; the numbers stand in the log of NoteCamera.
+enum class EngineCut : uint8_t {
+  NONE = 0,
+  CUT = 1,
+  STILL = 2,         // the camera stands where it was: the frames are connected, no cut
+  OTHER_FRAME = 3,   // told in another frame: not used
+  OTHER_THREAD = 4,  // told on another thread than the one that draws: not used
+};
+// The most a camera that stands where it was differs from the last drawn one (metres, degrees).
+constexpr float STILL_MOVE = 0.01f;
+constexpr float STILL_TURN_DEGREES = 0.1f;
+
+inline void NoteEngineCut(uint32_t thread) {
+  engine_cut.store((uint64_t{frame_number.load(std::memory_order_relaxed)} << 32) | thread, std::memory_order_relaxed);
+}
+
+// Takes the engine's word at the frame's first sight of the main view's camera. `measure`: Test's of this frame, in
+// world units of `metres_per_unit`; null after a gap (no last drawn camera to compare with: the word stands).
+[[nodiscard]] inline EngineCut TakeEngineCut(uint32_t frame, uint32_t thread, const Measure* measure, float metres_per_unit) {
+  const uint64_t told = engine_cut.exchange(0, std::memory_order_relaxed);
+  if (told == 0) return EngineCut::NONE;
+  if (static_cast<uint32_t>(told >> 32) != frame) return EngineCut::OTHER_FRAME;
+  if (static_cast<uint32_t>(told) != thread) return EngineCut::OTHER_THREAD;
+  if (measure != nullptr && measure->move * metres_per_unit < STILL_MOVE && measure->turn_degrees < STILL_TURN_DEGREES) {
+    return EngineCut::STILL;
+  }
+  return EngineCut::CUT;
 }
 
 }  // namespace twattila::camera_cut
