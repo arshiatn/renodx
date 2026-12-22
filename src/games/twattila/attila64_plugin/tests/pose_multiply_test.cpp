@@ -9,7 +9,8 @@
 //   numbers (zeros of both signs, denormals, infinities, NaNs of every kind), equal and unequal counts, the four
 //   flush / denormals-are-zero states and the four rounding modes;
 // - six wrong forms, each of which the same comparison must find;
-// - the DLL's own init: in, its keys, game code that is not the game's, code that changes before the game's start.
+// - the DLL's own init: in, its keys, game code that is not the game's, code that changes before the game's start, a
+//   loader that refuses a write; after every stand-down the jump near the game leads to the game's function.
 // -bench times both functions instead (a pinned thread; a quiet PC).
 
 #include <windows.h>
@@ -43,6 +44,17 @@ using pose_multiply::MultiplyFn;
 using pose_multiply::Pose;
 
 const auto GAME_MULTIPLY = reinterpret_cast<MultiplyFn>(uintptr_t{pose_multiply::FUNCTION});
+
+// The call's bytes as the DLL last asked the loader to write them: the way to its jump near the game, also where the
+// loader refuses them.
+std::array<uint8_t, pose_multiply::CALL_BYTES.size()> asked_call = {};
+
+int PatchThatKeepsTheCall(uintptr_t at, const uint8_t* expect, const uint8_t* bytes, size_t len) noexcept {
+  if (at == pose_multiply::CALL_SITE && std::memcmp(bytes, pose_multiply::CALL_BYTES.data(), len) != 0) {
+    std::copy_n(bytes, asked_call.size(), asked_call.begin());
+  }
+  return FakePatch(at, expect, bytes, len);
+}
 
 enum Fault : uint8_t { FAULT_FUSED, FAULT_ORDER, FAULT_ZERO_SIGN, FAULT_NAN, FAULT_COUNT_MAX, FAULT_FLAG, FAULTS };
 constexpr std::array<const char*, FAULTS> FAULT_NAMES = {
@@ -274,6 +286,84 @@ int wmain(int argc, wchar_t** argv) {
     Expect(matrix == expected && our_pose.multiplied == 1, "with an exception unmasked the result is the game's");
   }
 
+  // The same exception rule on numbers where only the thrown-away sums overflow (x + pose0; the game never makes that
+  // sum): with the rule gone this process ends here.
+  {
+    std::array<float, MATRIX_FLOATS> matrix = {0x1.fffffep127F, 0.F, 0.F, 1.F, 0.F, 1.F, 0.F, 2.F, 0.F, 0.F, 1.F, 3.F};
+    const std::array<float, MATRIX_FLOATS> bind_matrix = {1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F};
+    const std::array<float, MATRIX_FLOATS> expected = matrix;
+    const BindPose bind = {.count = 1, .matrices = bind_matrix.data()};
+    Pose our_pose = {.count = 1, .matrices = matrix.data()};
+    const unsigned mxcsr_before = _mm_getcsr();
+    _mm_setcsr(_MM_MASK_MASK & ~_MM_MASK_OVERFLOW);
+    pose_multiply::Multiply(&our_pose, &bind);
+    _mm_setcsr(mxcsr_before);
+    Expect(matrix == expected && our_pose.multiplied == 1, "an exception only the thrown-away sums raise is not raised");
+  }
+
+  // The matrices at the start and at the end of a page, between two pages nobody may touch: no byte past them is read
+  // or written (this process ends here otherwise). Their results against the game's, a NaN matrix last.
+  {
+    constexpr size_t PAGE_BYTES = 0x1000;
+    constexpr uint32_t COUNT = 5;
+    std::array<uint8_t*, 2> pages = {};
+    for (uint8_t*& page : pages) {
+      auto* const memory = static_cast<uint8_t*>(VirtualAlloc(nullptr, 3 * PAGE_BYTES, MEM_RESERVE, PAGE_NOACCESS));
+      page = static_cast<uint8_t*>(VirtualAlloc(memory + PAGE_BYTES, PAGE_BYTES, MEM_COMMIT, PAGE_READWRITE));
+    }
+    std::mt19937_64 random(7);
+    bool same = true;
+    for (const bool last_is_nan : {false, true}) {
+      for (const size_t offset : {size_t{0}, PAGE_BYTES - (COUNT * MATRIX_FLOATS * sizeof(float))}) {
+        auto* const matrices = reinterpret_cast<float*>(pages[0] + offset);
+        auto* const bind_matrices = reinterpret_cast<float*>(pages[1] + offset);
+        Fill({matrices, COUNT * MATRIX_FLOATS}, NUMBERS_ORDINARY, &random);
+        Fill({bind_matrices, COUNT * MATRIX_FLOATS}, NUMBERS_ORDINARY, &random);
+        if (last_is_nan) matrices[(COUNT * MATRIX_FLOATS) - 1] = std::bit_cast<float>(0x7fc12345u);
+        std::array<float, COUNT * MATRIX_FLOATS> expected;
+        std::copy_n(matrices, expected.size(), expected.begin());
+        const BindPose bind = {.count = COUNT, .matrices = bind_matrices};
+        Pose game_pose = {.count = COUNT, .matrices = expected.data()};
+        Pose our_pose = {.count = COUNT, .matrices = matrices};
+        GAME_MULTIPLY(&game_pose, &bind);
+        pose_multiply::Multiply(&our_pose, &bind);
+        same = same && std::memcmp(matrices, expected.data(), sizeof(expected)) == 0;
+      }
+    }
+    Expect(same, "matrices at both ends of a page: nothing past them touched, the game's bytes");
+  }
+
+  // The upper halves of the vector registers are clear when the function returns: the game's code behind it is SSE.
+  {
+    std::array<float, 2 * MATRIX_FLOATS> matrices;
+    matrices.fill(1.5F);
+    const std::array<float, 2 * MATRIX_FLOATS> bind_matrices = matrices;
+    const BindPose bind = {.count = 2, .matrices = bind_matrices.data()};
+    Pose pose = {.count = 2, .matrices = matrices.data()};
+    alignas(32) std::array<uint64_t, 64> registers = {};
+    MultiplyFn function = &pose_multiply::Multiply;
+    Pose* first = &pose;
+    const BindPose* second = &bind;
+    register uint64_t* store __asm__("r12") = registers.data();
+    __asm__ volatile(
+        "callq *%%rax\n\t"
+        "vmovups %%ymm0, (%[store])\n\tvmovups %%ymm1, 32(%[store])\n\tvmovups %%ymm2, 64(%[store])\n\t"
+        "vmovups %%ymm3, 96(%[store])\n\tvmovups %%ymm4, 128(%[store])\n\tvmovups %%ymm5, 160(%[store])\n\t"
+        "vmovups %%ymm6, 192(%[store])\n\tvmovups %%ymm7, 224(%[store])\n\tvmovups %%ymm8, 256(%[store])\n\t"
+        "vmovups %%ymm9, 288(%[store])\n\tvmovups %%ymm10, 320(%[store])\n\tvmovups %%ymm11, 352(%[store])\n\t"
+        "vmovups %%ymm12, 384(%[store])\n\tvmovups %%ymm13, 416(%[store])\n\tvmovups %%ymm14, 448(%[store])\n\t"
+        "vmovups %%ymm15, 480(%[store])\n\tvzeroupper"
+        : "+D"(first), "+S"(second), "+a"(function)
+        : [store] "r"(store)
+        : "rcx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+          "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+    bool clear = true;
+    for (size_t index = 0; index < registers.size(); index += 4) {
+      clear = clear && registers[index + 2] == 0 && registers[index + 3] == 0;
+    }
+    Expect(clear && pose.multiplied == 1, "the vector registers' upper halves are clear behind the function");
+  }
+
   // The DLL's own init and the game's start, each case with a copy of its own on the game's code as it was.
   char exe_dir[MAX_PATH];
   GetModuleFileNameA(nullptr, exe_dir, MAX_PATH);
@@ -282,6 +372,7 @@ int wmain(int argc, wchar_t** argv) {
   GetModuleFileNameW(nullptr, exe_dir_wide, MAX_PATH);
   *std::wcsrchr(exe_dir_wide, L'\\') = L'\0';
   LoaderApi api = MakeApi(exe_dir, image.end);
+  api.patch = &PatchThatKeepsTheCall;
   const auto at = [](uintptr_t address) { return reinterpret_cast<uint8_t*>(address); };
   const std::vector<uint8_t> mapped(at(GAME_LO), at(image.end));
   const std::wstring cases_dir = std::wstring(exe_dir_wide) + L"\\pose_cases";
@@ -293,12 +384,15 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t* avx2 = nullptr;       // GameCodeAvx2
     const wchar_t* game_code = nullptr;  // FasterGameCpuCode
     uint32_t changed = 0;                // one bit of this byte is not the game's at init (0: none)
-    uint32_t changed_late = 0;           // the same between init and the game's start
+    std::array<uint32_t, 2> changed_late = {};  // the same between init and the game's start
     const char* init_line = nullptr;
     const char* start_line = nullptr;  // nullptr: none
+    bool call_refused = false;         // the loader refuses our call's bytes at init
+    bool put_back_refused = false;     // the loader refuses the call's own bytes at the game's start
+    uint32_t mxcsr = _MM_MASK_MASK;    // this thread's at init
   };
   constexpr const char* IN_LINE = "pose multiply: in (call";
-  const std::array<DllCase, 10> cases = {{
+  const std::array<DllCase, 14> cases = {{
       {.folder = L"default", .init_line = IN_LINE, .start_line = "pose multiply: in, game code unchanged"},
       {.folder = L"key_1", .pose = L"1", .init_line = IN_LINE, .start_line = "pose multiply: in, game code unchanged"},
       {.folder = L"key_0", .pose = L"0", .init_line = "pose multiply: off (PoseMultiply 0)"},
@@ -307,16 +401,35 @@ int wmain(int argc, wchar_t** argv) {
       {.folder = L"function_byte", .changed = pose_multiply::FUNCTION + 0x100, .init_line = "pose multiply: game code differs"},
       {.folder = L"caller_byte", .changed = pose_multiply::CALL_SITE - 3, .init_line = "pose multiply: game code differs"},
       {.folder = L"call_byte", .changed = pose_multiply::CALL_SITE + 2, .init_line = "is not the game's, left out"},
-      {.folder = L"late_function", .changed_late = pose_multiply::FUNCTION + 0x100, .init_line = IN_LINE,
-       .start_line = "pose multiply: off at game start, the call 0x3417683 put back"},
-      {.folder = L"late_call", .changed_late = pose_multiply::CALL_SITE + 2, .init_line = IN_LINE,
+      {.folder = L"call_refused", .init_line = "was not written, left out", .call_refused = true},
+      {.folder = L"late_function", .changed_late = {pose_multiply::FUNCTION + 0x100}, .init_line = IN_LINE,
+       .start_line = "off at game start, the call 0x3417683 put back, its jump now leads to the game's function"},
+      {.folder = L"late_call", .changed_late = {pose_multiply::CALL_SITE + 2}, .init_line = IN_LINE,
        .start_line = "changed after we wrote it"},
+      {.folder = L"late_function_and_call",
+       .changed_late = {pose_multiply::FUNCTION + 0x100, pose_multiply::CALL_SITE + 2}, .init_line = IN_LINE,
+       .start_line = "is no longer ours, left, its jump now leads to the game's function"},
+      {.folder = L"late_refused", .changed_late = {pose_multiply::FUNCTION + 0x100}, .init_line = IN_LINE,
+       .start_line = "could not be put back, its jump now leads to the game's function", .put_back_refused = true},
+      {.folder = L"inexact_unmasked", .init_line = IN_LINE, .start_line = "pose multiply: in, game code unchanged",
+       .mxcsr = _MM_MASK_MASK & ~_MM_MASK_INEXACT},
   }};
   const auto pose_lines = [](const char* text) {
     const std::shared_lock lock(log_mutex);
     return std::ranges::count_if(log_lines, [&](const std::string& line) {
       return line.find("pose multiply") != std::string::npos && line.find(text) != std::string::npos;
     });
+  };
+  constexpr auto IS_CALL_SITE = [](uintptr_t address) { return address == pose_multiply::CALL_SITE; };
+  // Where the jump of the DLL's call leads now.
+  const auto jump_target = [&] {
+    int32_t displacement = 0;
+    std::memcpy(&displacement, asked_call.data() + 1, sizeof(displacement));
+    uint64_t target = 0;
+    std::memcpy(&target,
+                at(pose_multiply::CALL_SITE + 5 + intptr_t{displacement} + pose_multiply::JUMP_ADDRESS_OFFSET),
+                sizeof(target));
+    return target;
   };
   for (const DllCase& dll_case : cases) {
     DeleteFileW(ini_path.c_str());
@@ -341,8 +454,17 @@ int wmain(int argc, wchar_t** argv) {
     }
     char what[200];
     std::snprintf(what, sizeof(what), "the DLL, case %ls: init, the game code row in, its one line", dll_case.folder);
-    Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0
-               && pose_lines("") == 1 && pose_lines(dll_case.init_line) == 1,
+    const unsigned mxcsr_before = _mm_getcsr();
+    asked_call = {};
+    refused_patch = (dll_case.call_refused ? +IS_CALL_SITE : nullptr);
+    _mm_setcsr(dll_case.mxcsr);
+    const int init_result = plugin.init(&api);
+    const unsigned mxcsr_after = _mm_getcsr();
+    _mm_setcsr(mxcsr_before);
+    refused_patch = nullptr;
+    Expect(init_result == 0 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0
+               && pose_lines("") == 1 && pose_lines(dll_case.init_line) == 1
+               && (mxcsr_after & ~_MM_EXCEPT_MASK) == dll_case.mxcsr,
            what);
     const uint8_t* call = at(pose_multiply::CALL_SITE);
     const uint8_t* game_call = mapped.data() + (pose_multiply::CALL_SITE - GAME_LO);
@@ -364,12 +486,28 @@ int wmain(int argc, wchar_t** argv) {
                                 }),
              what);
     }
-    if (dll_case.changed_late != 0) *at(dll_case.changed_late) ^= 1;
+    if (in || dll_case.call_refused) {
+      std::snprintf(what, sizeof(what), "the DLL, case %ls: the jump leads to %s", dll_case.folder,
+                    in ? "ours" : "the game's function");
+      Expect(asked_call[0] == 0xe8 && (jump_target() == pose_multiply::FUNCTION) == !in, what);
+    }
+    for (const uint32_t address : dll_case.changed_late) {
+      if (address != 0) *at(address) ^= 1;
+    }
+    refused_patch = (dll_case.put_back_refused ? +IS_CALL_SITE : nullptr);
     plugin.game_started(&api);
+    refused_patch = nullptr;
     std::snprintf(what, sizeof(what), "the DLL, case %ls: the game's start", dll_case.folder);
     Expect((dll_case.start_line == nullptr) ? (pose_lines("") == 1) : (pose_lines(dll_case.start_line) == 1), what);
-    if (dll_case.changed_late == pose_multiply::FUNCTION + 0x100) {
-      Expect(std::memcmp(call, game_call, 5) == 0, "changed game code: the call's bytes are back");
+    if (in) {
+      const bool function_changed = dll_case.changed_late[0] == pose_multiply::FUNCTION + 0x100;
+      const bool put_back = function_changed && dll_case.changed_late[1] == 0 && !dll_case.put_back_refused;
+      std::snprintf(what, sizeof(what), "the DLL, case %ls: after the game's start the jump leads to %s, the call %s",
+                    dll_case.folder, function_changed ? "the game's function" : "ours",
+                    put_back ? "has the game's bytes" : "is left as it was");
+      Expect((jump_target() == pose_multiply::FUNCTION) == function_changed
+                 && (std::memcmp(call, game_call, 5) == 0) == put_back,
+             what);
     }
     std::memcpy(at(GAME_LO), mapped.data(), mapped.size());
   }

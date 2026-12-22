@@ -144,6 +144,14 @@ struct Placement {
   return std::memcmp(reinterpret_cast<const void*>(uintptr_t{CALL_SITE}), bytes.data(), bytes.size()) == 0;
 }
 
+// Every stand-down with the jump made ends here: whoever still comes to it then gets the game's function.
+inline bool LeadJumpToGame(uint8_t* jump) {
+  const uintptr_t target = FUNCTION;
+  DWORD close_error = 0;
+  return WriteNearCode(jump + JUMP_ADDRESS_OFFSET, {reinterpret_cast<const uint8_t*>(&target), sizeof(target)},
+                       &close_error);
+}
+
 // The step, for a CPU and Windows with AVX2 (the caller asks cpu_isa.hpp): the code checked, the jump made, a pose of
 // this step's own multiplied through it and by the game's function (this CPU, the jump and the way to the game's
 // function; that the two agree for every input is the tests' proof), then the call's bytes through the loader. One
@@ -171,9 +179,13 @@ inline void Install(const LoaderApi& api, Placement* placement) {
   // Four bones: ordinary numbers, a -0 result, an infinity, and two NaNs that meet.
   std::array<float, 4 * MATRIX_FLOATS> bind_matrices = {};
   std::array<float, 4 * MATRIX_FLOATS> game_matrices = {};
+  // Thirds and sevenths as constants: no arithmetic on this thread before its exceptions are masked below.
+  constexpr std::array<float, 7> BIND_NUMBERS = {1.F / 3.F,  2.F / 7.F, -1.F / 7.F, 5.F / 3.F,
+                                                 -4.F / 7.F, 1.F / 9.F, -2.F / 3.F};
+  constexpr std::array<float, 5> POSE_NUMBERS = {-3.F / 7.F, -1.F / 9.F, 1.F / 7.F, 4.F / 9.F, 2.F / 3.F};
   for (size_t index = 0; index < game_matrices.size(); ++index) {
-    bind_matrices[index] = 0.37F - (0.11F * static_cast<float>(index % 7));
-    game_matrices[index] = 0.29F * static_cast<float>(index % 5) - 0.41F;
+    bind_matrices[index] = BIND_NUMBERS[index % BIND_NUMBERS.size()];
+    game_matrices[index] = POSE_NUMBERS[index % POSE_NUMBERS.size()];
   }
   std::fill_n(game_matrices.begin() + MATRIX_FLOATS, MATRIX_FLOATS, -0.0F);
   std::fill_n(bind_matrices.begin() + MATRIX_FLOATS, MATRIX_FLOATS, 1.0F);
@@ -184,10 +196,16 @@ inline void Install(const LoaderApi& api, Placement* placement) {
   const BindPose bind = {.count = 4, .matrices = bind_matrices.data()};
   Pose game_pose = {.count = 4, .matrices = game_matrices.data()};
   Pose our_pose = {.count = 4, .matrices = our_matrices.data()};
+  // With every floating-point exception masked for its length (one unmasked on this thread would trap here, and
+  // Multiply would compare the game's function with itself); MXCSR is put back as it was.
+  const uint32_t mxcsr = _mm_getcsr();
+  _mm_setcsr(_MM_MASK_MASK);
   reinterpret_cast<MultiplyFn>(uintptr_t{FUNCTION})(&game_pose, &bind);
   reinterpret_cast<MultiplyFn>(jump)(&our_pose, &bind);
+  _mm_setcsr(mxcsr);
   if (std::memcmp(game_matrices.data(), our_matrices.data(), sizeof(game_matrices)) != 0
       || game_pose.multiplied != our_pose.multiplied) {
+    LeadJumpToGame(reinterpret_cast<uint8_t*>(jump));
     api.log("renodx_attila64: pose multiply: the check on this CPU failed, left out");
     return;
   }
@@ -197,6 +215,7 @@ inline void Install(const LoaderApi& api, Placement* placement) {
   std::memcpy(call.data() + 1, &call_displacement, sizeof(call_displacement));
   api.patch(CALL_SITE, CALL_BYTES.data(), call.data(), call.size());
   if (!CallHolds(call)) {
+    LeadJumpToGame(reinterpret_cast<uint8_t*>(jump));
     api.log("renodx_attila64: pose multiply: the call %#x was not written, left out", CALL_SITE);
     return;
   }
@@ -207,8 +226,9 @@ inline void Install(const LoaderApi& api, Placement* placement) {
 }
 
 // The game's start, with the call written: the game's code once more. A range that changed after our write means the
-// game's function may no longer compute what ours does, so the call's bytes go back, or, where the loader refuses
-// that, the jump leads to the game's function. One line either way (and CODE_LINE's where a range differs).
+// game's function may no longer compute what ours does, so the jump leads to the game's function (whatever the call
+// holds by now: another hook on it may still lead to the jump), and a call that is still ours gets its bytes back. One
+// line either way (and CODE_LINE's where a range differs).
 inline void RecheckAtGameStart(const LoaderApi& api, Placement* placement) {
   const bool call_ours = CallHolds(placement->written);
   if (battle_step::CheckCodeRanges(CODE_RANGES, {}, CODE_LINE, api)) {
@@ -219,21 +239,14 @@ inline void RecheckAtGameStart(const LoaderApi& api, Placement* placement) {
     }
     return;
   }
+  const bool jump_leads_to_game = LeadJumpToGame(placement->jump);
   const char* outcome = "is no longer ours, left";
   if (call_ours) {
     api.patch(CALL_SITE, placement->written.data(), CALL_BYTES.data(), CALL_BYTES.size());
-    const uintptr_t target = FUNCTION;
-    DWORD close_error = 0;
-    if (CallHolds(CALL_BYTES)) {
-      outcome = "put back";
-    } else if (WriteNearCode(placement->jump + JUMP_ADDRESS_OFFSET,
-                             {reinterpret_cast<const uint8_t*>(&target), sizeof(target)}, &close_error)) {
-      outcome = "could not be put back, its jump now leads to the game's function";
-    } else {
-      outcome = "could not be put back, ERROR: OURS STAYS IN ON CHANGED GAME CODE";
-    }
+    outcome = (CallHolds(CALL_BYTES) ? "put back" : "could not be put back");
   }
-  api.log("renodx_attila64: pose multiply: off at game start, the call %#x %s", CALL_SITE, outcome);
+  api.log("renodx_attila64: pose multiply: off at game start, the call %#x %s, its jump %s", CALL_SITE, outcome,
+          jump_leads_to_game ? "now leads to the game's function" : "NOT TURNED, ERROR: OURS MAY RUN ON CHANGED GAME CODE");
   placement->in = false;
 }
 

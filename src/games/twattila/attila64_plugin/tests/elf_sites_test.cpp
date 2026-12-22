@@ -36,6 +36,7 @@
 #include "../hooks.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../pose_multiply.hpp"
 #include "../sound_guard.hpp"
 #include "../trampoline.hpp"
 #include "../tweaks.h"
@@ -1136,10 +1137,15 @@ int wmain(int argc, wchar_t** argv) {
   Expect(VirtualProtect(at(LOOKUP), fatigue_memo::HELD_CODE[0].hi - LOOKUP, PAGE_EXECUTE_READWRITE, &lookup_protection)
              != FALSE,
          "fatigue memo: the game's lookup executable for the init's probe");
+  // The pose multiply's init step runs the game's function too (pose_multiply.hpp Install), on its own page.
+  Expect(VirtualProtect(at(pose_multiply::FUNCTION), pose_multiply::FUNCTION_BYTES, PAGE_EXECUTE_READWRITE,
+                        &lookup_protection) != FALSE,
+         "pose multiply: the game's function executable for the init's check");
   const Plugin plugin =
       ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET);
   Expect(Logged("renodx_attila64: fatigue memo: on (0x1e79490, 0x265bad0; block ") && !Logged("fatigue memo: off"),
          "fatigue memo: on in the default start (its probe of the game's lookup passed)");
+  Expect(Logged("renodx_attila64: pose multiply: in (call "), "pose multiply: in in the default start");
   // The square root sites as a start left them: how many hold game_code.hpp's bytes (`ours`), or the game's own call
   // or jmp to the import's PLT entry, through which the game calls the loader's function.
   constexpr size_t SQRT_SITE_COUNT = SQRT_CALLS.size() + SQRT_TAIL_JUMPS.size();

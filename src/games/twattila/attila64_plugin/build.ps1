@@ -297,8 +297,9 @@ foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'pose_
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 }
 # The soldier runs row on the game's own two draw loops: random chunks once as the game runs them and once through the
-# hooks, on up to 13 threads; the same 77.
-$runs_arguments = if ($Elf) { @($Elf) } else { @() }
+# hooks, on up to 13 threads; the same 77. (@() around the whole if: an if's one-element array comes out as the text
+# itself, which @runs_arguments would pass letter by letter.)
+$runs_arguments = @(if ($Elf) { $Elf })
 & "$TestOut\soldier_runs_test.exe" @runs_arguments
 $elf_results += if ($LASTEXITCODE -eq 77) { 'soldier_runs_test game file SKIPPED' } else { 'soldier_runs_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
