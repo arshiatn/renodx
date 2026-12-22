@@ -591,6 +591,7 @@ int main(int argc, char** argv) {
   // A folder of its own with copies of the helper's `files`, changed; what they include and is not there comes from the helper's.
   const auto copy_of = [&](const Files& files) {
     const std::string folder = std::format("{}\\variant_{}", scratch, variants++);
+    std::filesystem::remove_all(folder);  // an earlier run of other parts left its own changed files here
     CreateDirectoryA(folder.c_str(), nullptr);
     for (const auto& [name, changes] : files) {
       std::string text = text_of(std::filesystem::path(helper) / name);
