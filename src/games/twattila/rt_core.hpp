@@ -108,6 +108,10 @@ struct Settings {
   // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
   // (Host::trace_guides writes the guides before the request) [NV: RTXPT 1.9.0 Shaders/IntroSample/RTAOTrace.hlsl:66].
   bool ambient_half = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The rays' AO on the sky's and the bounced light alone (rt_scene.hpp OnTorchAmbientDraw, OnReflectionDraw).
+  bool ambient_indirect_alone = false;
+#endif
   bool ambient_alone = true;     // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
@@ -5731,6 +5735,9 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_ambient = nrd && settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  dlaa_bridge::bridge.ambient_half = settings.ambient_occlusion && settings.ambient_half && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
+#endif
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
   if (!dlaa_bridge::bridge.nrd_ask_bounce) {

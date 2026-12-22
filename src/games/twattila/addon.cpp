@@ -4784,6 +4784,13 @@ bool AttachAddon() {
 #endif
   // The point lights' ray-traced shadows (their light shaders replaced: shaders/pointlight00-07), and with the game's point
   // light shadows (pointlight08-39, after them: their hook reads what InstallPointLights' bound).
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Before the point lights' own hooks: one of them can draw the light itself.
+  for (const uint32_t shader_hash : twattila::rt_scene::TORCH_AO_SHADERS) {
+    renodx::utils::command_action::Register(
+        twattila::rt_scene::OnTorchAmbientDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+#endif
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
