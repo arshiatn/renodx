@@ -5011,7 +5011,7 @@ inline std::optional<MaskTrace> TraceMask(const std::vector<uint32_t>& tokens) {
     bool operator==(const Value&) const = default;
   };
   size_t temps_at = 0;
-  const size_t start = dxbc::FirstInstruction(tokens, &temps_at);
+  const size_t start = dxbc::internal::FirstInstruction(tokens, &temps_at);
   if (start == 0) return {};
   const uint32_t temp_count = (temps_at == 0) ? 0 : tokens[temps_at];
   if (temp_count > MAX_TEMPS) return {};
@@ -5070,7 +5070,7 @@ inline std::optional<MaskTrace> TraceMask(const std::vector<uint32_t>& tokens) {
       continue;
     }
     std::vector<dxbc::Operand> operands;
-    for (size_t next = dxbc::FirstOperand(tokens, at); next < end;) {
+    for (size_t next = dxbc::internal::FirstOperand(tokens, at); next < end;) {
       dxbc::Operand operand;
       if (dxbc::ParseOperand(tokens, next, end, &operand) == 0) return {};
       next += operand.length;
