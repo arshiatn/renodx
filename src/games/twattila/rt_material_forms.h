@@ -1,0 +1,80 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// How a G-buffer writer of the game makes its material, for the decode at ray hits (dlaa_helper/rt_material.hlsli): one form a
+// writer (rt_material_form_table.hpp), its kind in the lowest four bits and the layers it has above them. C++ and HLSL.
+#ifndef SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_
+#define SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_
+
+#define MATERIAL_KIND                0xFu
+#define MATERIAL_KIND_FLOOR          0u  // no decode: Remix's legacy material (the game's debug views and atlas makers)
+#define MATERIAL_KIND_RIGID          1u
+#define MATERIAL_KIND_UNIT           2u
+#define MATERIAL_KIND_BRANCH         3u
+#define MATERIAL_KIND_LEAF           4u
+#define MATERIAL_KIND_GRASS          5u
+#define MATERIAL_KIND_CLOTH          6u
+#define MATERIAL_KIND_SAIL           7u
+#define MATERIAL_KIND_ROPE           8u
+#define MATERIAL_KIND_IMPOSTER       9u
+#define MATERIAL_KIND_BILLBOARD      10u
+#define MATERIAL_KIND_CAMPAIGN_PLANT 11u
+#define MATERIAL_KIND_CAMPAIGN_TREE  12u
+#define MATERIAL_KIND_BLEND          13u
+
+#define MATERIAL_FACTION      0x10u    // a colour mask and three faction colours
+#define MATERIAL_BODY         0x20u    // a unit's skin: no colours of its own, a fourth faction colour over it
+#define MATERIAL_SKIN         0x40u    // MATERIAL_BODY that stores the skin mask and a linear colour: no reflectance of its own
+#define MATERIAL_DECAL        0x80u
+#define MATERIAL_DECAL_ARRAY  0x100u   // MATERIAL_DECAL, one of an array's slices
+#define MATERIAL_DIRT         0x200u
+#define MATERIAL_BLOOD        0x400u
+#define MATERIAL_FIRE         0x800u
+#define MATERIAL_TILED_DIRT   0x1000u
+#define MATERIAL_VERTEX_GLOSS 0x2000u  // gloss and reflectance are the vertex colour's alpha
+#define MATERIAL_RAIN         0x4000u
+#define MATERIAL_SNOW         0x8000u
+#define MATERIAL_TDD_WEATHER  0x10000u  // The Dawnless Days' own rain and snow
+#define MATERIAL_DIVIDES      0x20000u  // the colour is divided by the alpha the writer tests
+#define MATERIAL_WIND         0x40000u  // two scrolling normal maps
+#define MATERIAL_SYMBOL       0x80000u  // a sail's emblem
+#define MATERIAL_UNLIT        0x100000u  // the colour map alone, as it is stored
+#define MATERIAL_SAMPLES      0x200000u  // the writer turns its alpha into a pixel's covered samples
+
+// The textures of a form, in rt_material.hpp's Role order (its first 34 roles) and the two after them.
+#define MATERIAL_MAP_DIFFUSE         0u
+#define MATERIAL_MAP_NORMAL          1u
+#define MATERIAL_MAP_GLOSS           2u
+#define MATERIAL_MAP_SPECULAR        3u
+#define MATERIAL_MAP_COLOUR_MASK     4u
+#define MATERIAL_MAP_SKIN_MASK       5u
+#define MATERIAL_MAP_FIRE            6u
+#define MATERIAL_MAP_BURNT           7u
+#define MATERIAL_MAP_DAMAGED         8u
+#define MATERIAL_MAP_DISSOLVE        9u
+#define MATERIAL_MAP_ALPHA_MASK      10u
+#define MATERIAL_MAP_DETAIL          11u
+#define MATERIAL_MAP_ALPHA           12u
+#define MATERIAL_MAP_SYMBOL          13u
+#define MATERIAL_MAP_DECAL_MASK      14u
+#define MATERIAL_MAP_DECAL_DIFFUSE   15u
+#define MATERIAL_MAP_DECAL_NORMAL    16u
+#define MATERIAL_MAP_DECAL_DIFFUSES  17u  // the arrays
+#define MATERIAL_MAP_DECAL_NORMALS   18u
+#define MATERIAL_MAP_DIRT            19u
+#define MATERIAL_MAP_DIRT_MASK       20u
+#define MATERIAL_MAP_BLOOD           21u
+#define MATERIAL_MAP_SNOW_NORMALS    22u
+#define MATERIAL_MAP_TREE_NORMALS    23u
+#define MATERIAL_MAP_WIND_0          24u
+#define MATERIAL_MAP_WIND_1          25u
+#define MATERIAL_MAP_BLEND_0         26u  // to 33
+#define MATERIAL_MAP_MIDDLE_COLOUR   34u  // the ground's details under grass (Role TERRAIN_MIDDLE_COLOUR and on)
+#define MATERIAL_MAP_MIDDLE_NORMAL   35u
+#define MATERIAL_MAP_NEAR_COLOUR     36u
+#define MATERIAL_MAP_FAR_DIFFUSE     37u
+#define MATERIAL_MAPS                38u
+
+#endif  // SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_
