@@ -9,10 +9,10 @@
 //   reads   `id` (uint3, SV_DispatchThreadID), `position` (float4, the pixel's; w > 0), `near_grass`, `filtered`,
 //           `on_disk` (bool), rt_sun.hlsli's declarations;
 //   writes  tint, and visibility or sun_rays, at id.xy; sun_tint;
-//   declares in the includer's scope `normal` (float3: the depth's, or the triangle's where edge-on) and `origin`
-//           (float3: the start of rt_trace's ambient rays past the surface; the sun's is PixelSunStart); and its own locals
-//           (toward_sun, depth_normal, offset, sun_part, edge_on, unselfed, sheets, exact, sheet, planar, sun_unlit,
-//           sun_visibility, blocker_distance, tint_out): a second body in the same scope needs braces around one of them.
+//   declares in the includer's scope what rt_trace's ambient rays read, `depth_normal` (float3, the depth's), `exact` and
+//           `planar` (bool), and its own locals (toward_sun, normal, offset, sun_part, edge_on, unselfed, sheets, sheet,
+//           sun_unlit, sun_visibility, blocker_distance, tint_out): a second body in the same scope needs braces around one
+//           of them.
 // Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
 // Deviation (U2, ours + why): text, not the design's function with two callers: DXC 1.9.2609 optimises a function
 // before inlining it and reorders blocks and dx.op declarations, so every function form changed rt_trace.h (W0); the
@@ -74,7 +74,9 @@
     }
   }
   const bool planar = Planar(int2(id.xy), position, normal);
+#if defined(CONTROL_SUN_START_TWO_STEPS) || defined(PT_ORIGIN_DUMP)
   const float3 origin = StartPast(RayOrigin(position, normal, planar), position);
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
