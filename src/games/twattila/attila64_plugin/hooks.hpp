@@ -29,6 +29,7 @@
 #include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "early_sort.hpp"
 #include "game_code.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
@@ -122,6 +123,9 @@ static NearCodeWatch near_code_watch;
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
 // a5a9b0); its instance hook leaves none (gate 34185f0). The soldier runs row's two loop hooks keep one around their copy of
 // the game's loop while the row plays a chunk, and no frame above either site catches (gates 354ba30 and 354b670).
+// The early soldier sort's two entries (early_sort.hpp SceneUpdateEntry, NodeFreeEntry; sites and a step of their own)
+// pass on by a tail call; before it they call the game's task start and task wait under a frame of ours, and no frame
+// above either site catches (gates 30b5e20 and 33f9840).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
@@ -1602,6 +1606,7 @@ static ATTILA64_GAME_CALL void ContactEntry(void* manager) {
 // (the generator's catch gate on it). Restart-only: the row has no switch.
 static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
   LogFirstCall(LABEL_NODE_CLEARS_ENTRY);
+  early_sort::CheckAtReset(node);
   node_clears::State* state = &node_clears::state;
   const auto original = reinterpret_cast<node_clears::GameCallFn>(originals[LABEL_NODE_CLEARS_ENTRY]);
   const DWORD main_tid = state->main_tid.load(std::memory_order_relaxed);
