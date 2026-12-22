@@ -45,6 +45,12 @@
 - Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
   thread, so it no longer needs the game's Distortion option to help. Needs a restart.
 
+## Dev, low graphics settings (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ambient Occlusion**'s GT-VBAO and Ray-Traced (RTAO) did nothing with in-game SSAO off, as every in-game graphics
+  preset but the highest sets it. Both work with it on or off now. With in-game MSAA, GT-VBAO still needs in-game SSAO on.
+- Fixed: with in-game shadows off, fences, nets and tents cast solid ray-traced shadows. Light goes through their holes now.
+
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **DLSS Sharpness** did nothing with the scRGB output in 32-bit Attila. Now it sharpens there too.
