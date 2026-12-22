@@ -76,7 +76,7 @@ void main(
   const bool camera = HasCamera != 0 && all(abs(current_jittered_uv - v1.xy) * texture_size < 1.f);
   const float2 current_uv = camera ? current_jittered_uv - Jitter(CurrentUvX, CurrentUvY, CurrentUvW) : v1.xy;
 
-  // DLSS depth, reverse-Z (flag DepthInverted): the depth buffer's value for the surface with this frame's camera.
+  // Reverse-Z depth (upscale_inputs turns it for the helper, which takes 0 near): the depth buffer's value for the surface with this frame's camera.
   // v99: PER_BATCH's PS_NearFarClipDist (near / view depth before) is not set for the game's TAA, which never reads it:
   // every pixel had depth 1, the near plane (ATN debugForClaude38). Without the camera, that as before.
   if (camera) {

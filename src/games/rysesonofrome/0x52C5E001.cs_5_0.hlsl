@@ -29,8 +29,9 @@ void main() {
   uint stride;
   lights.GetDimensions(count, stride);
   uint2 found = uint2(0xFFFFFFFFu, 0u);
+  // From the end: the game appends the sun last, past the Light limit's 4096 at most (the entries after it are 0).
   [loop]
-  for (uint index = 0; index < min(count, 1024u); ++index) {
+  for (uint index = count; index-- > 0u;) {
     if (lights[index].light_type == 8u) {
       const float4 channel = lights[index].shadow_channel;
       found = uint2(lights[index].shadow_mask_index,
