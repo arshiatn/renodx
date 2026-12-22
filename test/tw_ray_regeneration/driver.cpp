@@ -301,6 +301,7 @@ struct Cell {
   Path path = Path::TURN;
   bool game_motion = false;
   RrgJitter jitter_mode = RrgJitter::SAMPLE;
+  float in_matrix = 0.f;  // the share of the jitter the camera registers hold, the rest is in the request's words
 };
 
 struct Texture {
@@ -491,6 +492,7 @@ class Stage {
   Camera camera;
   Camera last_camera;
   std::array<float, 2> jitter = {};
+  std::array<float, 2> last_jitter = {};
   Texture positions, sun, normals, roughness, diffuse_albedo, specular_albedo, motion, first, second, written_first, written_second;
   bool second_written = false;
   Texture* first_result = nullptr;   // what the game reads
@@ -538,6 +540,7 @@ class Stage {
 
   void CameraAt(uint32_t frame) {
     last_camera = camera;
+    last_jitter = jitter;
     const auto t = static_cast<float>(frame);
     const float away = (cell.cut_at != 0 && frame >= cell.cut_at ? 40.f : 0.f);
     const float turn = (cell.path == Path::TURN ? 0.007f * t : 0.f) + (away * 0.01f);
@@ -559,6 +562,14 @@ class Stage {
       return result;
     };
     jitter = {halton((frame % 8) + 1, 2) - 0.5f, halton((frame % 8) + 1, 3) - 0.5f};
+  }
+
+  // The registers a game with a jittered matrix sends.
+  [[nodiscard]] std::array<float, 16> Sent(const Camera& of, const std::array<float, 2>& with) const {
+    std::array<float, 16> rows = of.Rows();
+    const std::array<float, 2> shift = {2.f * with[0] * cell.in_matrix / static_cast<float>(cell.render[0]), -2.f * with[1] * cell.in_matrix / static_cast<float>(cell.render[1])};
+    for (size_t word = 0; word < 8; ++word) rows[word] += shift[word / 4] * rows[12 + (word % 4)];
+    return rows;
   }
 
   void Draw(uint32_t frame) {
@@ -908,8 +919,8 @@ class Helper {
     Card::Slot* slot = card->Open(index);
     Judge(index);
     for (const Texture* texture : stage.Uploads()) card->Upload(slot, *texture);
-    const std::array<float, 16> now = stage.camera.Rows();
-    const std::array<float, 16> before = stage.last_camera.Rows();
+    const std::array<float, 16> now = stage.Sent(stage.camera, stage.jitter);
+    const std::array<float, 16> before = stage.Sent(stage.last_camera, stage.last_jitter);
     const bool cut = cell.cut_at != 0 && local == cell.cut_at;
     RrgAsk ask = {.frame = frame, .asked = asked, .cut = cut, .size = stage.grid, .signals = cell.signals, .view_projection = now.data(), .previous_view_projection = before.data(), .metres_per_unit = cell.metres_per_unit};
     if (lie) lie(frame, &ask, nullptr);
@@ -926,7 +937,7 @@ class Helper {
           .render_size = cell.render,
           .scale = cell.scale,
           .first_range = 50.f / cell.metres_per_unit,
-          .jitter = stage.jitter,
+          .jitter = {stage.jitter[0] * (1.f - cell.in_matrix), stage.jitter[1] * (1.f - cell.in_matrix)},
           .jitter_mode = cell.jitter_mode,
           .toward_sun = {TOWARD_SUN.x, TOWARD_SUN.y, TOWARD_SUN.z},
           .sun_light = SUN_LIGHT,
@@ -1013,10 +1024,9 @@ class Helper {
   }
   // Until AMD's context answers (made or refused).
   void WaitMade() {
-    for (int tries = 0; tries < 1000 && context->State() == RrgState::MAKING; ++tries) {
-      std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    for (int tries = 0; tries < 400 && library->CanRun() && (context->State() == RrgState::OFF || context->State() == RrgState::MAKING); ++tries) {
       if (!Step()) return;
-      if (tries > 200) return;
+      std::this_thread::sleep_for(std::chrono::milliseconds{5});
     }
   }
   void Close() {
@@ -1097,6 +1107,11 @@ void WordCells(Card* card) {
       {.name = "campaign map, 25 m a unit, a walk", .metres_per_unit = 25.f, .frames = 80, .path = Path::WALK},
       {.name = "jitter in pixels", .frames = 40, .jitter_mode = RrgJitter::PIXELS},
       {.name = "no jitter sent", .frames = 40, .jitter_mode = RrgJitter::NONE},
+      {.name = "a still camera", .frames = 40, .path = Path::STILL},
+      {.name = "the jitter in the matrix, a still camera", .frames = 80, .path = Path::STILL, .in_matrix = 1.f},
+      {.name = "the jitter in the matrix, a turn with a cut", .frames = 80, .cut_at = 40, .path = Path::TURN, .in_matrix = 1.f},
+      {.name = "half of it in the matrix, bounce at 1/2, 25 m a unit", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .metres_per_unit = 25.f, .frames = 80, .path = Path::WALK, .in_matrix = 0.5f},
+      {.name = "the jitter in the matrix, sent in pixels", .frames = 40, .jitter_mode = RrgJitter::PIXELS, .in_matrix = 1.f},
       {.name = "bounce at 1/1", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .frames = 80},
       {.name = "bounce at 1/2, a walk", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .frames = 80, .path = Path::WALK},
       {.name = "bounce at 1/4", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 4, .frames = 80},
@@ -1106,7 +1121,7 @@ void WordCells(Card* card) {
       {.name = "torches", .kind = RrgPlaceKind::TORCHES, .signals = TORCHES, .frames = 80},
   };
   for (const Cell& cell : cells) {
-    const Ran ran = Run(card, cell);
+    const Ran ran = Run(card, cell, {.still = (cell.path == Path::STILL ? 1 : 0)});
     Line(ran.faults.empty() && ran.first_shown != 0 && ran.first_shown < ran.made_at + 40 && Count(ran.lines, "denoises") >= 1,
          std::format("{}: {}; AMD's from frame {}, {} of {} frames; {:.2f} ms a frame", cell.name, Told(ran.faults), ran.first_shown - ran.made_at, ran.shown, cell.frames, ran.usual_ms));
     if (ran.first_shown == 0) {
@@ -1536,6 +1551,7 @@ int Child(int argc, wchar_t** argv) {
   Card card;
   if (!passes.Load() || !card.Create(false)) return 2;
   RrgLibrary* library = NewLibrary(&card, folder, marker, session);
+  std::this_thread::sleep_for(std::chrono::milliseconds{500});  // an earlier stop is a reason before the rest of the gate is through
   const bool loaded = GetModuleHandleW((folder / L"amd_fidelityfx_loader_dx12.dll").c_str()) != nullptr;
   std::printf("loaded %d, can run %d, bits %u, %s\n", loaded, library->CanRun(), library->Bits(), library->Reason().c_str());
   if (loaded && mock.Load(folder)) {

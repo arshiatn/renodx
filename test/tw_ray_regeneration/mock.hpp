@@ -34,6 +34,7 @@ struct MockPlan {
   int32_t end_at = 1;            // at the n-th
   int32_t picture = 0;           // MockPicture
   int32_t picture_context = 0;   // of this context alone (0: every)
+  int32_t still = 0;             // nothing in the picture moves: a motion is a fault
 };
 
 // A dispatch's words, for the test to compare with what it drew.

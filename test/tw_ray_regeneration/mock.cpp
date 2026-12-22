@@ -46,7 +46,7 @@ constexpr UINT VIEWS = 10;  // t0-t6, u0-u2
 constexpr UINT COUNTS = 8;
 
 constexpr const char* SHADER = R"(
-cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; };  // kind: 0 none, 1 sun, 2 share, 3 light
+cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; uint still; };  // kind: 0 none, 1 sun, 2 share, 3 light
 Texture2D<float4> depth : register(t0);
 Texture2D<float4> motion : register(t1);
 Texture2D<float4> normals : register(t2);
@@ -80,6 +80,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float z = depth[id.xy].x;
   Fault(0u, Broken(z) || z < 0.f || z > 65504.f);
   Fault(1u, Broken3(motion[id.xy].xyz));
+  Fault(6u, still != 0u && any(abs(motion[id.xy].xy) > 0.0001f));
   const float material = normals[id.xy].a * 3.f;
   Fault(2u, abs(material - round(material)) > 0.01f || material > 1.5f);
   const float3 a = first_in[id.xy].rgb;
@@ -94,7 +95,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )";
 constexpr std::array<const char*, COUNTS - 1> COUNT_NAMES = {"a depth is broken", "a motion is broken", "a material type is not 0 or 1", "a sun distance is broken",
-                                                              "a light is broken", "a second light is broken", ""};
+                                                              "a light is broken", "a second light is broken", "a still picture moves"};
 
 MockState state;
 std::recursive_mutex lock;  // the books'; AMD's own calls are not serialized by it
@@ -170,7 +171,7 @@ bool Build(Context* context) {
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 3, .OffsetInDescriptorsFromTableStart = 7},
   }};
   const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 5}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 6}},
       {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 2, .pDescriptorRanges = ranges.data()}},
   }};
   const D3D12_ROOT_SIGNATURE_DESC root = {.NumParameters = 2, .pParameters = parameters.data()};
@@ -399,7 +400,8 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
   list->SetDescriptorHeaps(1, heaps);
   list->SetComputeRootSignature(context->root.Get());
   const bool shown = state.plan.picture_context == 0 || state.plan.picture_context == static_cast<int32_t>(context->number);
-  const std::array<uint32_t, 5> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1]};
+  const std::array<uint32_t, 6> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1],
+                                             static_cast<uint32_t>(state.plan.still)};
   list->SetComputeRoot32BitConstants(0, static_cast<UINT>(constants.size()), constants.data(), 0);
   list->SetComputeRootDescriptorTable(1, {context->heap->GetGPUDescriptorHandleForHeapStart().ptr + (UINT64{frame} * VIEWS * step)});
   list->SetPipelineState(context->pipeline.Get());
@@ -410,7 +412,10 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
   list->CopyResource(context->readback[frame].Get(), context->counts[frame].Get());
   context->pending[frame] = true;
   context->last_value = state.value;
-  if (planned && state.plan.close_at == static_cast<int32_t>(context->dispatches)) list->Close();
+  if (planned && state.plan.close_at == static_cast<int32_t>(context->dispatches)) {
+    list->Close();
+    context->pending[frame] = false;  // it never runs
+  }
   return FFX_API_RETURN_OK;
 }
 

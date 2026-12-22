@@ -746,7 +746,7 @@ struct RrgAsk {
   bool cut = false;                   // RrgFrame's
   std::array<uint32_t, 2> size = {};  // the place's grid
   uint32_t signals = 0;               // RRG_SIGNAL_*, by the settings, never by one frame's content (G 2.5)
-  const float* view_projection = nullptr;           // the camera registers, world units, no jitter
+  const float* view_projection = nullptr;           // the camera registers, world units, with the jitter or without
   const float* previous_view_projection = nullptr;  // null: unknown, which is a cut
   float metres_per_unit = 1.f;
 };
@@ -759,7 +759,7 @@ struct RrgRequest {
   std::array<uint32_t, 2> render_size = {};
   uint32_t scale = 1;                // render pixels a texel of the grid
   float first_range = 0.f;           // BOUNCE
-  std::array<float, 2> jitter = {};  // render pixels, x right, y down: what the depth was drawn with
+  std::array<float, 2> jitter = {};  // render pixels, x right, y down: what the depth was drawn with and view_projection does not hold
   RrgJitter jitter_mode = RrgJitter::SAMPLE;
   std::array<float, 3> toward_sun = {};  // unit length
   std::array<float, 3> sun_light = {1.f, 1.f, 1.f};
@@ -905,9 +905,9 @@ class RrgContext {
     if (decision_.dispatch) {
       frame_ = ask.frame;
       constants_now_ = {.flags = (ask.previous_view_projection != nullptr ? RRG_LAST_CAMERA : 0u), .metres_per_unit = ask.metres_per_unit};
-      std::memcpy(constants_now_.view_projection, ask.view_projection, sizeof(constants_now_.view_projection));
+      std::memcpy(constants_now_.view_projection, RrgWithoutShift(ask.view_projection).data(), sizeof(constants_now_.view_projection));
       if (ask.previous_view_projection != nullptr) {
-        std::memcpy(constants_now_.previous_view_projection, ask.previous_view_projection, sizeof(constants_now_.previous_view_projection));
+        std::memcpy(constants_now_.previous_view_projection, RrgWithoutShift(ask.previous_view_projection).data(), sizeof(constants_now_.previous_view_projection));
       }
     }
     return decision_;
@@ -1055,7 +1055,9 @@ class RrgContext {
       return ffxApiGetResourceDX12(texture.resource.Get(),
                                    (texture.state == SHOWN_TO_AMD ? FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ : FFX_API_RESOURCE_STATE_UNORDERED_ACCESS));
     };
-    const std::array<float, 2> jitter = RrgJitterOffsets(request.jitter_mode, request.jitter, request.render_size, request.scale);
+    const std::array<float, 2> drawn_jitter = {request.jitter[0] + (camera_.shift[0] * 0.5f * static_cast<float>(request.render_size[0])),
+                                               request.jitter[1] - (camera_.shift[1] * 0.5f * static_cast<float>(request.render_size[1]))};
+    const std::array<float, 2> jitter = RrgJitterOffsets(request.jitter_mode, drawn_jitter, request.render_size, request.scale);
     const std::array<float, 3> last_position = (decision_.reset ? camera_.position : last_position_);
     ffxDispatchDescDenoiser dispatch = {
         .header = {.type = FFX_API_DISPATCH_DESC_TYPE_DENOISER},

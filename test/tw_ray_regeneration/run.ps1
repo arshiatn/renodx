@@ -30,6 +30,9 @@ $changes = @(
       Say(', '    if (code == FFX_API_RETURN_OK) {
       Say('),
   @('position_sign', 'words', 'rrg_place.hpp', '    camera->position[index] = -(', '    camera->position[index] = ('),
+  @('matrix_jitter_left', 'words', 'rrg_d3d12.hpp', 'request.jitter[0] + (camera_.shift[0] * 0.5f', 'request.jitter[0] + (camera_.shift[0] * 0.f'),
+  @('matrix_jitter_turned', 'words', 'rrg_d3d12.hpp', 'request.jitter[1] - (camera_.shift[1]', 'request.jitter[1] + (camera_.shift[1]'),
+  @('motion_with_jitter', 'words', 'rrg_place.hpp', 'rows[line + column] -= shear * rows[12 + column];', 'rows[line + column] -= 0.f * shear;'),
   @('load_forgiven', 'marker', 'rrg_marker.hpp', '    if (LoadStopped()) return;', ''),
   @('kill_counts', 'marker', 'rrg_marker.hpp', '(!perhaps_a_kill || file_->dispatch_ends >= 2)', 'true')
 )

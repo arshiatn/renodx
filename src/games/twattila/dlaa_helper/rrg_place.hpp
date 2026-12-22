@@ -233,14 +233,29 @@ class RrgPlace {
   bool shown_ = false;
 };
 
-// AMD's view and projection from the camera registers (clip = dot(position, row), world units, no jitter), in metres: row
+// AMD's view and projection from the camera registers (clip = dot(position, row), world units), in metres: row
 // vectors, rows stored one after the other (ffx_denoiser.h `view`). nrd_d3d12.hpp Nrd12::Run takes NRD's apart the same way
 // (block B0 makes it one).
 struct RrgCamera {
   std::array<float, 16> view = {};
   std::array<float, 16> projection = {};
   std::array<float, 3> position = {};  // metres
+  // The jitter the registers hold themselves, as a shear: clip units, two across the picture, y up. Nine games' do, the
+  // others name it in the request's words (nrd_d3d12.hpp Run's cameraJitter): both add up.
+  std::array<float, 2> shift = {};
 };
+
+// The camera registers without that shear: what the pack takes the motion from ("PreviousUV - CurrentUV" of the unjittered
+// picture).
+inline std::array<float, 16> RrgWithoutShift(const float* view_projection) {
+  std::array<float, 16> rows = {};
+  std::copy_n(view_projection, rows.size(), rows.begin());
+  for (size_t line = 0; line < 8; line += 4) {
+    const float shear = (rows[line] * rows[12]) + (rows[line + 1] * rows[13]) + (rows[line + 2] * rows[14]);
+    for (size_t column = 0; column < 4; ++column) rows[line + column] -= shear * rows[12 + column];
+  }
+  return rows;
+}
 
 // False: no rigid view, no camera of it.
 inline bool RrgCameraOf(const float* view_projection, float metres_per_unit, RrgCamera* camera) {
@@ -250,16 +265,17 @@ inline bool RrgCameraOf(const float* view_projection, float metres_per_unit, Rrg
   const auto dot3 = [](const Row& a, const Row& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
   const Row forward = row(3);
   // A row's xyz are a view axis times the projection's scale; the fourth here: the view's translation along it.
-  const auto axis = [&](const Row& line, float* scale) {
+  const auto axis = [&](const Row& line, float* scale, float* shear_out) {
     const float shear = dot3(line, forward);
+    *shear_out = shear;
     const Row along = {line[0] - (shear * forward[0]), line[1] - (shear * forward[1]), line[2] - (shear * forward[2]), line[3] - (shear * forward[3])};
     *scale = std::sqrt(dot3(along, along));
     return Row{along[0] / *scale, along[1] / *scale, along[2] / *scale, along[3] / *scale};
   };
   float x_scale = 0.f;
   float y_scale = 0.f;
-  const Row right = axis(row(0), &x_scale);
-  const Row up = axis(row(1), &y_scale);
+  const Row right = axis(row(0), &x_scale, &camera->shift[0]);
+  const Row up = axis(row(1), &y_scale, &camera->shift[1]);
   const Row depth = row(2);
   const float depth_scale = dot3(depth, forward);
   camera->view = {right[0], up[0], forward[0], 0.f,  //
@@ -282,7 +298,7 @@ inline bool RrgCameraOf(const float* view_projection, float metres_per_unit, Rrg
 // (FidelityFX-SDK issue 224).
 enum class RrgJitter : uint32_t { NONE = 0, SAMPLE = 1, PIXELS = 2 };
 
-// `jitter`: the picture's move in render pixels, x right, y down. On a grid of `scale` render pixels a texel the traced
+// `jitter`: the picture's whole move in render pixels, x right, y down. On a grid of `scale` render pixels a texel the traced
 // pixel's middle is half a render pixel right of and below the texel's [OURS, worked out: AMD's sample has no smaller grid].
 inline std::array<float, 2> RrgJitterOffsets(RrgJitter mode, const std::array<float, 2>& jitter, const std::array<uint32_t, 2>& render_size, uint32_t scale) {
   const float beside = (scale > 1) ? 0.5f : 0.f;
