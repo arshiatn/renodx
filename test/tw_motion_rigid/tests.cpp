@@ -2997,7 +2997,11 @@ static void TestSurface() {
   std::array<ComPtr<ID3D11Buffer>, 5> pixel_constants;  // b1-b5
   for (size_t slot = 0; slot < constants.size(); ++slot) pixel_constants[slot] = MakeBuffer(sizeof(constants[slot]), D3D11_BIND_CONSTANT_BUFFER, constants[slot].data());
 
+  bool surfaces_on = false;
   const auto begin = [&](int frame) {
+    // The present before.
+    om::SetSurfaceTargets(surfaces_on);
+    om::ClearMotionTargets();
     BeginFrame(NearCamera(frame), FRAME);
     std::array<float, 36 * 4> camera = {};
     std::memcpy(camera.data(), camera_uploaded.data(), sizeof(camera));
@@ -3035,7 +3039,7 @@ static void TestSurface() {
   const auto start = [&](bool surfaces) {
     Start(&host, RIGID_SM3);
     om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())].surface_code = surface_code;
-    om::SetSurfaceTargets(surfaces);
+    surfaces_on = surfaces;
     time_now = 1.f;
     for (const UINT instance : {0u, 1u}) {
       begin(static_cast<int>(instance));
@@ -3196,7 +3200,7 @@ static void TestSurface() {
   Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_srv_desc, depth_srv.GetAddressOf())), "the final depth's view");
   for (const bool control : {false, true}) {
     std::vector<Change> changes;
-    if (control) changes.push_back({.from = " || abs(drawn_depth - t_depth[id.xy]) > SAME_DEPTH", .to = ""});
+    if (control) changes.push_back({.from = " || !MotionDepthMatches(drawn_depth, t_depth[id.xy])", .to = ""});
     const auto code = CompileFile("aa_rr_surface_guides.cs_5_0", &changes);
     Require(!control || changes[0].found == 1, "the control's text");
     ComPtr<ID3D11ComputeShader> shader;
@@ -3237,7 +3241,7 @@ static void TestSurface() {
       std::memcpy(&own, &own_depth[pixel * 4], 4);
       uint32_t word = 0;
       std::memcpy(&word, &final_depth[pixel * 4], 4);
-      const bool final_surface = own != se::NOT_DRAWN && std::abs(double{own} - ((word & 0xFFFFFFu) / 16777215.0)) <= 2.0 / 16777215.0;
+      const bool final_surface = own != se::NOT_DRAWN && std::abs(double{own} - ((word & 0xFFFFFFu) / 16777215.0)) <= 3.999358e-6;  // motion.hlsli MotionDepthMatches
       std::array<uint16_t, 4> halves = {};
       std::memcpy(halves.data(), &normals[pixel * 8], 8);
       if (!final_surface) {
@@ -3325,6 +3329,149 @@ static void TestSurface() {
   draw(1);
   EndFrame();
   Check(om::Surface(frame_number)[0] == nullptr, "T-SURFACE a draw that blends is no surface");
+  // A game target at slot 1: the patched shader writes nothing there; the run's next moving draw has it bound again.
+  D3D11_TEXTURE2D_DESC game_desc = {};
+  colors[0]->GetDesc(&game_desc);
+  ComPtr<ID3D11Texture2D> game_texture;
+  ComPtr<ID3D11RenderTargetView> game_view;
+  Require(SUCCEEDED(device->CreateTexture2D(&game_desc, nullptr, game_texture.GetAddressOf()))
+              && SUCCEEDED(device->CreateRenderTargetView(game_texture.Get(), nullptr, game_view.GetAddressOf())), "the game's second target");
+  constexpr std::array<float, 4> UNTOUCHED = {};
+  context->ClearRenderTargetView(game_view.Get(), UNTOUCHED.data());
+  begin(5);
+  bind();
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  const std::array<ID3D11RenderTargetView*, 2> two_targets = {color_views[0].Get(), game_view.Get()};
+  context->OMSetRenderTargets(2, two_targets.data(), depth_view.Get());
+  draw(1);
+  const auto untouched = ReadTexture(game_texture.Get(), 16);
+  Check(std::ranges::all_of(untouched, [](auto byte) { return byte == decltype(byte){}; }),
+        "T-SURFACE a rope with a game target at slot 1 leaves it alone");
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);
+  draw(2);
+  context->OMGetRenderTargets(8, after.data(), nullptr);
+  Check(after[1] == game_view.Get() && after[6] != nullptr, "T-SURFACE the next moving draw has the game's slot 1 again");
+  for (auto* view : after) {
+    if (view != nullptr) view->Release();
+  }
+  EndFrame();
+  // L9 (R-2397): the motion's own targets hold nothing once the present is done, and the frame's first moving draw does not
+  // clear them again: a value written between the two stays where it does not draw.
+  begin(1);
+  const auto empty = [](const std::vector<uint8_t>& texels) { return std::ranges::all_of(texels, [](uint8_t byte) { return byte == 0; }); };
+  Check(empty(ReadTexture(objects.drawn_motion.Get(), 8)) && empty(ReadTexture(objects.drawn_depth.Get(), 4)),
+        "T-SURFACE L9 the motion's targets are cleared at the present");
+  constexpr std::array<float, 4> MARK = {0.25f, 0.25f, 0.25f, 0.25f};
+  context->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), MARK.data());
+  bind();
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  draw(1);
+  EndFrame();
+  float corner = 0.f;
+  std::memcpy(&corner, ReadTexture(objects.drawn_depth.Get(), 4).data(), sizeof(corner));
+  Check(corner == MARK[0], "T-SURFACE L9 no clear at the frame's first moving draw");
+
+  // L8 (R-2397): the 16 x 16 tiles of the rope's depth, the motion and the motion's depth that kept the clear's value under a
+  // finished draw, 352 draws each way behind one to three other pictures of the same submission (alone in it none is lost in
+  // either order): cleared at the present, as the add-on does, and once more right before the draw, as it did before
+  // (printed: which cards lose some is not ours to demand). Two places in turn: what stands writes no motion of its own.
+  if (control_header.empty()) {
+    struct Plane {
+      ID3D11Texture2D* texture;
+      ID3D11RenderTargetView* rtv;
+      size_t bytes;
+      float cleared;
+      ComPtr<ID3D11Texture2D> staging;
+      std::array<std::vector<uint8_t>, 2> whole;  // each place's first draw
+    };
+    std::array<Plane, 3> planes = {{{objects.surface.textures[se::DEPTH].Get(), objects.surface.rtvs[se::DEPTH].Get(), 4, se::NOT_DRAWN},
+                                    {objects.drawn_motion.Get(), objects.drawn_motion_rtv.Get(), 8, 0.f},
+                                    {objects.drawn_depth.Get(), objects.drawn_depth_rtv.Get(), 4, 0.f}}};
+    for (Plane& plane : planes) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      plane.texture->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, plane.staging.GetAddressOf())), "staging texture");
+    }
+    std::array<std::array<size_t, 3>, 2> lost_tiles = {};
+    std::array<std::array<size_t, 3>, 2> lost_draws = {};
+    for (size_t late = 0; late < 2; ++late) {
+      for (int turn = -2; turn < 352; ++turn) {  // the first two: the frames before
+        const UINT place = static_cast<UINT>(turn + 2) % 2;
+        begin(1);
+        bind();
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        for (int picture = 0; picture <= (turn + 2) % 3; ++picture) {
+          constexpr std::array<float, 4> NOTHING = {};
+          ID3D11RenderTargetView* other = color_views[1 + (picture % 2)].Get();
+          context->ClearRenderTargetView(other, NOTHING.data());
+          context->OMSetRenderTargets(1, &other, nullptr);
+          context->DrawInstanced(3, 1, 0, 1);
+        }
+        bind();
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        if (late != 0) {
+          for (const Plane& plane : planes) {
+            const std::array<float, 4> cleared = {plane.cleared};
+            context->ClearRenderTargetView(plane.rtv, cleared.data());
+          }
+        }
+        draw(place);
+        EndFrame();
+        if (turn < 0) continue;
+        for (const Plane& plane : planes) context->CopyResource(plane.staging.Get(), plane.texture);
+        for (size_t index = 0; index < planes.size(); ++index) {
+          Plane& plane = planes[index];
+          std::vector<uint8_t>& whole = plane.whole[place];
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          Require(SUCCEEDED(context->Map(plane.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map texture");
+          const auto* texels = static_cast<const uint8_t*>(mapped.pData);
+          const size_t row_bytes = WIDTH * plane.bytes;
+          if (whole.empty()) {
+            for (size_t row = 0; row < HEIGHT; ++row) whole.insert(whole.end(), texels + (row * mapped.RowPitch), texels + (row * mapped.RowPitch) + row_bytes);
+          }
+          size_t tiles = 0;
+          for (size_t top = 0; top < HEIGHT; top += 16) {
+            std::array<bool, WIDTH / 16> other = {};
+            for (size_t row = top; row < std::min<size_t>(top + 16, HEIGHT); ++row) {
+              const uint8_t* now = texels + (row * mapped.RowPitch);
+              const uint8_t* first = &whole[row * row_bytes];
+              if (std::memcmp(now, first, row_bytes) == 0) continue;
+              for (size_t tile = 0; tile < other.size(); ++tile) {
+                const size_t at = tile * 16 * plane.bytes;
+                other[tile] = other[tile] || std::memcmp(now + at, first + at, 16 * plane.bytes) != 0;
+              }
+            }
+            tiles += static_cast<size_t>(std::ranges::count(other, true));
+          }
+          context->Unmap(plane.staging.Get(), 0);
+          lost_tiles[late][index] += tiles;
+          lost_draws[late][index] += (tiles != 0 ? 1u : 0u);
+        }
+      }
+    }
+    // The reference: every plane written at the same pixels, the rope's depth of the second place L1's.
+    std::array<size_t, 2> drawn = {};
+    size_t apart = 0;
+    for (size_t place = 0; place < 2; ++place) {
+      for (size_t at = 0; at < planes[0].whole[place].size(); at += 4) {
+        std::array<float, 2> depths = {};
+        std::memcpy(&depths[0], &planes[0].whole[place][at], 4);
+        std::memcpy(&depths[1], &planes[2].whole[place][at], 4);
+        drawn[place] += (depths[1] != 0.f ? 1u : 0u);
+        apart += ((depths[0] != se::NOT_DRAWN) != (depths[1] != 0.f) ? 1u : 0u);
+      }
+    }
+    Check(drawn[0] != 0 && drawn[1] != 0 && apart == 0 && planes[0].whole[1] == drawn_depth, "T-SURFACE L8 the first draws are whole",
+          std::format("{} and {} pixels, {} in one depth alone", drawn[0], drawn[1], apart));
+    const auto text = [&](size_t late) {
+      return std::format("rope's depth {} tiles in {}, motion {} in {}, its depth {} in {} of 352 draws", lost_tiles[late][0], lost_draws[late][0],
+                         lost_tiles[late][1], lost_draws[late][1], lost_tiles[late][2], lost_draws[late][2]);
+    };
+    Check(lost_draws[0] == std::array<size_t, 3>{}, "T-SURFACE L8 no tile lost", "cleared at the present: " + text(0) + "; right before the draw: " + text(1));
+  }
   om::SetSurfaceTargets(false);
   Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
   if (!control_header.empty()) {

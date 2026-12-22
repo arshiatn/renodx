@@ -1085,10 +1085,11 @@ inline void MirrorAnimationPages(int pages) {
 // Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
 // Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool, Faster Vegetation Pool, Faster
 // Detail Pool, Faster Scenery List Sort, Faster Square Roots, Fewer Draw List Writes and Faster Billboard Count) for the
-// next start into its ReShade.ini [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is
-// not offered leaves its key alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays
-// unmirrored and is written back as 0 / 1), then written only when it differs, with one log line per write. Pending:
-// the row against the key this start read. The plugin reads these keys on every route, so no DX11 exception.
+// next start into its ReShade.ini [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin
+// offers the row (a row that is not offered leaves its key alone, as Faster Game CPU Code's). Read once (text that is no
+// plain decimal number stays unmirrored and is written back as 0 / 1), then written only when it differs, with one log
+// line per write. Pending: the row against the key this start read. The plugin reads these keys on every route, so no
+// DX11 exception.
 inline void MirrorSwitch(RestartSwitch restart_switch, bool on) {
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);

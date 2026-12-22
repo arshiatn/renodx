@@ -144,8 +144,7 @@ $mutantList = @(
   @{ Name = 'M16'; File = 'twattila\rt_core.hpp'; Kills = 'R1 R3 B7'
      Old = 'return runtime.paths_replace;'; New = 'return runtime.settings.path_ambient && runtime.path_ambient_on && RaysBounceLately();' },
   @{ Name = 'M17'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1 R3'
-     Old = "runtime.path_ambient_on`n                    && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);"
-     New = 'runtime.path_ambient_on;' },
+     Old = 'const bool hold = shows_last && '; New = 'const bool hold = can_hold && ' },
   @{ Name = 'M18'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R3'
      Old = 'const bool history_stands = (held != nullptr && *held);'; New = 'const bool history_stands = (held != nullptr);' },
   @{ Name = 'M19'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1'

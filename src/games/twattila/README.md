@@ -20,6 +20,10 @@
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
 
+## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **DLSS Sharpness** did nothing with the scRGB output in 32-bit Attila. Now it sharpens there too.
+
 ## Dev, ambient light (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Changed: **Ray-Traced Light Bounce Range** is 1000 m, NVIDIA's value, and goes up to it (50 m before). A preset saved at
@@ -34,6 +38,11 @@
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
 
+## Dev, skin (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ray Reconstruction** and the ray-traced and path-traced light bounce took part of the soldiers' skin for water.
+  Skin is now skin for both.
+
 ## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the
@@ -45,6 +54,7 @@
   hardly changes the picture. Torch light then has no ambient occlusion, as in NVIDIA's form, so corners near torches are
   lighter. Needs Ray Reconstruction and Torch and Fire Shadows. In a frame where it can't run, the game lights its torches
   as before. **Importance-Sampled Torch Shadows** and **Steady Torch Shadows** are greyed out while it is on.
+  After a camera cut it starts its light again, so nothing of the old view stays in the new one.
 - Fixed: where two torch lights stand at one place, each now has its own ray-traced shadow. Before, both took the same
   one, so a few spots only the wider light reaches had no shadow.
 

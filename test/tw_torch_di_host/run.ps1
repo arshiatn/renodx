@@ -28,8 +28,8 @@ $mutants = @(
      Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u))};' },
   @{ N = 4; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the ratio bit'; Anchor = 'std::bit_cast<float>((light_ratio ? 1u : 0u)'
      Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
-  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u),'
-     Edit = '.di_flags = ((di_ask && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u),' },
+  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
+     Edit = '.di_flags = ((di_ask && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u)' },
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((traced && di_ask) ?'
      Edit = 'runtime.di_frame = (((traced || tw_host_mutant == 6) && di_ask) ?' },
   @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'
@@ -87,8 +87,8 @@ $mutants = @(
      Edit = 'count, light_ratio && tw_host_mutant != 31,' },
   @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty();'; Edit = 'di_ask = !picked.empty() || tw_host_mutant == 32;' },
   @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
-     Anchor = '!TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction),'
-     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction)),' }
+     Anchor = '!TorchDiOn(sliders, ray_reconstruction)'
+     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

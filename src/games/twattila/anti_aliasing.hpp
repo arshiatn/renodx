@@ -48,6 +48,7 @@
 #include "./light_bounce.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./material_id.hpp"
+#include "./output_bindings.hpp"
 #endif
 #include "./object_motion.hpp"
 #include "./reflex.hpp"
@@ -911,6 +912,15 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     return view != nullptr && view_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D;
   });
   if (!single_sample) return false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The game's stencil as it is now (the skin; the water drawn over it since): its texture may be the game's target here.
+  constexpr UINT STENCIL_SLOT = 11;  // aa_rr_guides.cs game_stencil
+  const OutputsOff outputs_off(native);
+  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;
+  native->CSGetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+  ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
+  native->CSSetShaderResources(STENCIL_SLOT, 1, &stencil);
+#endif
   auto& bridge = dlaa_bridge::bridge;
   ComPtr<ID3D11ComputeShader> game_shader;
   native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
@@ -971,6 +981,9 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
           counts[3], counts[4], counts[5], counts[6], counts[7], counts[8]));
     }
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  native->CSSetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+#endif
   return true;
 }
 
@@ -1332,7 +1345,11 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     && compute(__aa_cmaa2_resolve, &objects.cmaa2_resolve)
                     && compute(__aa_taa_resolve, &objects.taa_resolve) && compute(__aa_taa_sharpen, &objects.taa_sharpen)
                     && compute(__aa_dlaa_prepare, &objects.dlaa_prepare) && compute(__aa_dlaa_finish, &objects.dlaa_finish)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                    && compute(__aa_rr_guides_models, &objects.rr_guides)
+#else
                     && compute(__aa_rr_guides, &objects.rr_guides)
+#endif
                     && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
@@ -2024,6 +2041,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
             MOTION_CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
+    if (scaled) UploadSettings(native, settings);
     // Ray Reconstruction's guides where a solid thing lit itself in its own draw since they were written: its own surface
     // (surface_export.hpp), at the camera they were written with.
     if (const auto surface = object_motion::Surface(runtime.frame);
@@ -2038,7 +2056,6 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       bind(nullptr, {}, {});
       native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
     }
-    if (scaled) UploadSettings(native, settings);
     if (input.exposure) {
       const auto& points = FramePoints();
       native->CSSetConstantBuffers(0, 1, points.constants.GetAddressOf());
@@ -2693,6 +2710,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
   object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction
                                    && !surface_guides_shader.empty());
+  object_motion::ClearMotionTargets();
   // Its anti-aliasing gone, nothing bound in the game's draws: its memory back (made again with its next draw; the views'
   // zeros as before its first). Not in SetActive: Shogun 2's DLSS calls that each present.
   if (!object_motion_on && !object_motion::internal::targets_kept.load(std::memory_order_relaxed)

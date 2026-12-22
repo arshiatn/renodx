@@ -210,7 +210,7 @@ constexpr size_t LIGHT_VIEW = 0;     // the light copy
 constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply's bounce
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
-constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id
+constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id::Stencil
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
 // camera, the sun draw's camera, the Light Bounce constants.
@@ -1409,8 +1409,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       inputs[internal::LIGHT_VIEW] = objects.light_copy_srv.Get();
       inputs[internal::HISTORY_VIEW] = objects.history[objects.history_index].srv.Get();
 #if defined(RENODX_TW_TRACED_GI_FORM)
-      const internal::MaterialView material_of = internal::material_id_of.load(std::memory_order_relaxed);
-      inputs[internal::FRAMES_VIEW] = (material_of != nullptr) ? material_of() : nullptr;
+      native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them
+      inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());
 #endif
       native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
       inputs[internal::FRAMES_VIEW] = nullptr;

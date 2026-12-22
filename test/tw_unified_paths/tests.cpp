@@ -1,0 +1,689 @@
+// The add-on half of Path-Traced (ReSTIR PT) (R-2411): the real rt_core.hpp / rt_scene.hpp on a D3D11 device, a stand-in
+// helper on this process's own thread recording each request's words.
+// T1 The trace request's rt_di_flags over torches asked x the mode x a camera cut.
+// T2 SettingsOf in the mode over the rows it takes over: each field as the row's own "sent" value; off (the place, Ray
+//    Reconstruction, the sky's light or a helper without it): every field as without the place.
+// T3 The Light Bounce's words from a battle's first frame on: the mode from the first, its sky from the second with the frame
+//    before shown once more, kept over a refused trace, the game's cube with it always; never the mode without the same
+//    frame's trace, nor with Ray Reconstruction not running; and back after a gap. Left after 200 frames: the 150 frames
+//    without the paths' sky unless they were before it; frames without Ray Reconstruction inside it keep the game's cube.
+// T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
+//    once; none in steady frames; with the mode and the torch light off nothing notes the camera there.
+// T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked; and the log's one line once its
+//    time to get ready is over.
+// T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
+//    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
+// T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
+//    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
+// Each edited line (run.ps1's mutants) has to fail its own gate.
+#define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
+
+#include <windows.h>
+#include <d3d11_4.h>
+#include <wrl/client.h>
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../tw_device.hpp"
+#include "src/games/twattila/rt_scene.hpp"
+#include "src/games/twattila/graphics_page.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+using Microsoft::WRL::ComPtr;
+namespace core = twattila::rt_scene;
+namespace aa = twattila::anti_aliasing;
+namespace bridge_api = twattila::dlaa_bridge;
+namespace history = twattila::frame_history;
+namespace page = twattila::graphics_page;
+namespace action = renodx::utils::command_action;
+using Draw = action::CommandContext<action::DrawArguments>;
+
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
+#define EXPECT(x) do { if (!(x)) { if (tw_unified_mutant == 0) std::printf("  line %d: %s\n", __LINE__, #x); return false; } } while (false)
+
+static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
+
+extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
+extern "C" {
+__declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+__declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
+  late_lines += (std::string_view(text).find("ReSTIR GI runs in its place") != std::string_view::npos ? 1 : 0);
+}
+__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+__declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
+__declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, reshade::addon_event, void*) {}
+}
+
+constexpr UINT WIDTH = 128;
+constexpr UINT HEIGHT = 64;
+constexpr uint32_t MODE = bridge_api::RT_DI_UNIFIED | bridge_api::RT_DI_UNIFIED_RR;
+constexpr uint32_t SKY = bridge_api::RT_PATH_AMBIENT | bridge_api::RT_PATH_KEPT_CUBE;
+
+struct Words {
+  uint32_t kind = 0;
+  uint32_t di = 0;
+  uint32_t paths = 0;
+  uint32_t restir = 0;
+};
+static std::mutex words_mutex;
+static std::vector<Words> asked;
+static std::atomic_uint32_t refused_kind = 0;  // rt_request it answers without a result (0: none)
+static std::atomic_bool paths_run = false;     // its Light Bounce answers that ReSTIR PT ran
+static bool torches = false;                   // the light draws' verdict (Host::torch_di_ask)
+
+struct Scene {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  mock::Device game_device;
+  mock::CommandList cmd_list;
+  ComPtr<ID3D11ShaderResourceView> depth;
+  ComPtr<ID3D11Buffer> camera;
+  ComPtr<ID3D11Texture2D> prepared;
+  ComPtr<ID3D11Texture2D> traced;
+  core::Settings settings;
+};
+
+static bridge_api::Texture MakeTexture(ID3D11Device* device, DXGI_FORMAT format, UINT height = HEIGHT) {
+  const D3D11_TEXTURE2D_DESC desc = {WIDTH, height, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+  bridge_api::Texture made;
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, &made.texture))) return {};
+  device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv);
+  device->CreateUnorderedAccessView(made.texture.Get(), nullptr, &made.uav);
+  return made;
+}
+
+// The next frame: its settings, the main camera's upload `metres` along x.
+static void Present(Scene* scene, float metres = 0.f) {
+  twattila::camera_cut::frame_cut.store(false);
+  {
+    const std::unique_lock lock(aa::internal::runtime.mutex);
+    auto& runtime = aa::internal::runtime;
+    ++runtime.frame;
+    aa::internal::Camera camera;
+    for (size_t axis = 0; axis < 4; ++axis) {
+      for (auto* matrix : {&camera.view_projection, &camera.inverse_view_projection, &camera.projection, &camera.inverse_projection}) (*matrix)[axis * 5] = 1.f;
+    }
+    camera.position = {metres, 0.f, 0.f};
+    camera.valid = true;
+    runtime.uploads.clear();
+    runtime.uploads.push_back({.buffer = scene->camera.Get(), .held = scene->camera, .frame = runtime.frame, .camera = camera});
+  }
+  if (torches) core::AddLocalLight({.light = {1.f, 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
+  core::Update(scene->settings);
+  const std::unique_lock lock(words_mutex);
+  asked.clear();
+}
+
+static std::optional<Words> Asked(uint32_t kind) {
+  const std::unique_lock lock(words_mutex);
+  for (const Words& words : asked) {
+    if (words.kind == kind) return words;
+  }
+  return std::nullopt;
+}
+
+enum class Place : uint8_t { AMBIENT_OCCLUSION, SUN };
+static void TraceAt(Scene* scene, Place place) {
+  auto* context = scene->context.Get();
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f, 1.f};
+  context->RSSetViewports(1, &viewport);
+  Draw draw = {.cmd_list = &scene->cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}};
+  if (place == Place::AMBIENT_OCCLUSION) {
+    context->PSSetShaderResources(twattila::ao_pass::internal::DEPTH_SLOT, 1, scene->depth.GetAddressOf());
+    context->PSSetConstantBuffers(twattila::ao_pass::internal::CAMERA_SLOT, 1, scene->camera.GetAddressOf());
+    core::OnAmbientOcclusionDraw.template operator()<int>(draw);
+  } else {
+    static const twattila::light_bounce::SunDraw SUN_DRAW = {.camera_slot = 5};
+    context->PSSetShaderResources(SUN_DRAW.gbuffer_slot + 3, 1, scene->depth.GetAddressOf());
+    context->PSSetConstantBuffers(SUN_DRAW.camera_slot, 1, scene->camera.GetAddressOf());
+    draw.callback_data = &SUN_DRAW;
+    core::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(draw);
+  }
+  context->ClearState();
+}
+
+// A battle's frames: the trace, the first sun draw's light, the Light Bounce. `stands`: the caller's history is of its last call.
+struct Bounced {
+  std::optional<Words> trace;
+  std::optional<Words> bounce;
+  bool held = false;
+};
+struct FrameIn {
+  bool stands = true;
+  uint32_t refuse = 0;
+  bool reconstructing = true;
+};
+static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
+  Present(scene);
+  bridge_api::bridge.reconstructing = in.reconstructing;
+  refused_kind.store(in.refuse);
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.sun_frame = core::internal::runtime.frame;
+  }
+  Bounced out = {.held = in.stands};
+  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), in.stands, &out.held);
+  refused_kind.store(0);
+  bridge_api::bridge.reconstructing = true;
+  out.trace = Asked(1);
+  out.bounce = Asked(2);
+  return out;
+}
+
+// A battle's start with the mode on, everything before it forgotten.
+static void Restart(Scene* scene) {
+  auto& runtime = core::internal::runtime;
+  auto& bridge = bridge_api::bridge;
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.lights_last.clear();
+    runtime.lights_drawn.clear();
+    runtime.path_frames = 0;
+    runtime.path_ambient_on = false;
+    runtime.bounced_frame = UINT64_MAX;
+    runtime.applied_bounce_frame = UINT64_MAX;
+    runtime.plain_resolves = UINT64_MAX;
+    runtime.unified_ask_frame = UINT64_MAX;
+    runtime.unified_ready_tick = 0;
+    runtime.unified_late_logged = false;
+    runtime.unified_runs = false;
+    runtime.frame += 1000;
+  }
+  bridge.failed = false;
+  bridge.pending = false;
+  bridge.reconstructing = true;
+  bridge.reconstruction_answered = true;
+  bridge.shared->rt_di_ok = 0;
+  paths_run.store(false);
+  torches = false;
+  scene->settings = {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .local_lights = true, .torch_di = true,
+                     .unified = true, .unified_quality = 2, .unified_range = 1};
+  Present(scene);
+}
+
+static bool TraceWords(Scene* scene) {
+  for (uint32_t input = 0; input < 8; ++input) {
+    torches = (input & 1) != 0;
+    scene->settings.unified = (input & 2) != 0;
+    const bool cut = (input & 4) != 0;
+    // The frames before: a camera at rest (a jump right after a jump is a fast camera, not a cut), the light draws' list.
+    for (int frame = 0; frame < 10; ++frame) {
+      Present(scene, 0.f);
+      TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    }
+    Present(scene, cut ? 5000.f : 0.f);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    const uint32_t mode = (torches ? bridge_api::RT_DI_LIGHTS : 0u) | (scene->settings.unified ? MODE : 0u);
+    const auto trace = Asked(1);
+    EXPECT(trace.has_value());
+    if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
+    EXPECT(trace->di == (mode | ((cut && mode != 0u) ? bridge_api::RT_DI_RESET : 0u)));
+  }
+  return true;
+}
+
+static bool Rows(Scene* /*scene*/) {
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  for (uint32_t set = 0; set < 1024; ++set) {
+    const auto on = [&](uint32_t bit) { return ((set >> bit) & 1u) != 0u ? 1.f : 0.f; };
+    core::Sliders sliders;
+    sliders.sun_shadows = on(0);
+    sliders.torch_di = on(1);
+    sliders.lights_in_bounce = on(2);
+    sliders.light_ratio = on(3);
+    sliders.light_ratio_follow = on(3);
+    sliders.path_short_range = on(4);
+    sliders.reflections = 1.f;
+    sliders.reflection_reuse = static_cast<float>((set >> 5) & 3u);
+    if (sliders.reflection_reuse == 3.f) continue;
+    sliders.light_bounce_resolution = on(7);
+    sliders.path_kept_cube = on(8);
+    sliders.path_torch_light = on(9);
+    sliders.light_bounce = 2.f;
+    sliders.path_ambient = 1.f;
+    sliders.unified_quality = static_cast<float>(set % 3);
+    sliders.unified_range = static_cast<float>(set % 4);
+    const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
+    core::Settings want = map();
+    EXPECT(!want.unified);
+    // Off: as without the place, whatever keeps it from running.
+    sliders.unified = 1.f;
+    core::Settings plain = want;
+    core::internal::unified_installed = false;
+    const bool not_installed = (map() == plain);
+    core::internal::unified_installed = true;
+    EXPECT(not_installed);
+    aa_sliders.ray_reconstruction = 0.f;
+    core::Settings without = map();
+    sliders.unified = 0.f;
+    EXPECT(without == map());
+    aa_sliders.ray_reconstruction = 1.f;
+    sliders.path_ambient = 0.f;
+    plain = map();
+    sliders.unified = 1.f;
+    EXPECT(map() == plain);
+    sliders.path_ambient = 1.f;
+    // On: the rows it takes over, every other as set.
+    want.unified = true;
+    want.unified_quality = std::array{1u, 0u, 2u}[set % 3];
+    want.unified_range = set % 4;
+    want.torch_di = true;
+    want.lights_in_bounce = false;
+    want.light_ratio = false;
+    want.light_ratio_follow = false;
+    want.path_short_range = false;
+    want.reflection_reuse = false;
+    want.reflection_own = sliders.reflection_reuse != 0.f;
+    EXPECT(map() == want);
+  }
+  return true;
+}
+
+static bool BattleStart(Scene* scene) {
+  constexpr uint32_t ASK = bridge_api::RT_RESTIR_UNIFIED | (2u << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
+  const auto mode = [](const Bounced& frame) { return frame.trace.has_value() && frame.trace->di == MODE && frame.bounce.has_value() && frame.bounce->restir == ASK; };
+  const auto sky = [](const Bounced& frame) { return frame.bounce.has_value() ? (frame.bounce->paths & SKY) : 0u; };
+  const Bounced first = BounceFrame(scene, {.stands = false});
+  EXPECT(mode(first) && sky(first) == 0u && !first.held);
+  const Bounced second = BounceFrame(scene, {});
+  EXPECT(mode(second) && sky(second) == SKY && second.held);
+  const Bounced third = BounceFrame(scene, {});
+  EXPECT(mode(third) && sky(third) == SKY && !third.held);
+  // A refused trace: no bounce asked; the next frame goes on with the sky.
+  const Bounced refused = BounceFrame(scene, {.refuse = 1});
+  EXPECT(refused.trace.has_value() && !refused.bounce.has_value());
+  const Bounced after = BounceFrame(scene, {});
+  EXPECT(mode(after) && sky(after) == SKY);
+  // A refused bounce.
+  BounceFrame(scene, {.refuse = 2});
+  const Bounced again = BounceFrame(scene, {});
+  EXPECT(mode(again) && sky(again) == SKY);
+  // Ray Reconstruction not running: neither word asks the mode, nor starts its sky.
+  const Bounced without = BounceFrame(scene, {.reconstructing = false});
+  EXPECT(without.trace.has_value() && without.trace->di == 0u && without.bounce.has_value() && without.bounce->restir == 0u && sky(without) == 0u);
+  // A trace asked without the mode (Ray Reconstruction back after it): the bounce does not ask it either.
+  Present(scene);
+  bridge_api::bridge.reconstructing = false;
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  bridge_api::bridge.reconstructing = true;
+  bool held = true;
+  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &held);
+  const auto late = Asked(2);
+  EXPECT(late.has_value() && late->restir == 0u);
+  // Forty frames without a bounce: the game's ambient light is back, so the sky waits until the frame before can be shown
+  // again (HELD_AFTER_SKY_FRAMES), and never comes on top of it.
+  for (int frame = 0; frame < 20; ++frame) BounceFrame(scene, {});
+  EXPECT(core::internal::runtime.path_ambient_on);
+  for (int frame = 0; frame < 40; ++frame) Present(scene);
+  int waits = 0;
+  Bounced back = BounceFrame(scene, {});
+  for (; sky(back) == 0u && waits < 60; ++waits) {
+    EXPECT(mode(back) && !back.held);
+    back = BounceFrame(scene, {});
+  }
+  EXPECT(waits > 0 && waits <= static_cast<int>(core::internal::HELD_AFTER_SKY_FRAMES) + 1 && sky(back) == SKY && back.held);
+  // The mode off: 150 frames as before, no cube.
+  Restart(scene);
+  scene->settings.unified = false;
+  scene->settings.torch_di = false;
+  for (uint32_t frame = 0; frame < core::internal::PATH_AMBIENT_FRAMES; ++frame) {
+    const Bounced plain = BounceFrame(scene, {.stands = frame != 0});
+    EXPECT(plain.trace->di == 0u && plain.bounce->restir == 0u && sky(plain) == 0u);
+  }
+  EXPECT(sky(BounceFrame(scene, {})) == bridge_api::RT_PATH_AMBIENT);
+  return true;
+}
+
+static bool ModeLeft(Scene* scene) {
+  const auto sky = [](const Bounced& frame) { return frame.bounce.has_value() ? (frame.bounce->paths & SKY) : 0u; };
+  constexpr int IN_THE_MODE = 200;
+  // From a battle's first frame in the mode: its first frame alone had the game's ambient light on screen.
+  for (int frame = 0; frame < IN_THE_MODE; ++frame) BounceFrame(scene, {.stands = frame != 0});
+  EXPECT(sky(BounceFrame(scene, {})) == SKY);
+  scene->settings.unified = false;
+  scene->settings.torch_di = false;
+  for (uint32_t frame = 2; frame < core::internal::PATH_AMBIENT_FRAMES; ++frame) EXPECT(sky(BounceFrame(scene, {})) == 0u);
+  EXPECT(sky(BounceFrame(scene, {})) == bridge_api::RT_PATH_AMBIENT);
+  // Learned before the mode: three frames without Ray Reconstruction in it keep the sky with the game's cube, and it goes on
+  // without the cube once the mode is off.
+  scene->settings.unified = true;
+  for (int frame = 0; frame < IN_THE_MODE; ++frame) EXPECT(sky(BounceFrame(scene, {})) == SKY);
+  for (int frame = 0; frame < 3; ++frame) {
+    const Bounced without = BounceFrame(scene, {.reconstructing = false});
+    EXPECT(without.bounce.has_value() && without.bounce->restir == 0u && sky(without) == SKY);
+  }
+  EXPECT(sky(BounceFrame(scene, {})) == SKY);
+  scene->settings.unified = false;
+  EXPECT(sky(BounceFrame(scene, {})) == bridge_api::RT_PATH_AMBIENT);
+  return true;
+}
+
+static bool CameraCuts(Scene* scene, Place place) {
+  const auto reset = [&](float metres) {
+    Present(scene, metres);
+    TraceAt(scene, place);
+    const auto trace = Asked(1);
+    return trace.has_value() && (trace->di & bridge_api::RT_DI_RESET) != 0u;
+  };
+  reset(0.f);
+  for (int frame = 0; frame < 600; ++frame) EXPECT(!reset(0.f));
+  EXPECT(reset(5000.f));
+  EXPECT(!reset(5000.f));
+  // The mode and the torch light off: the camera not noted there.
+  scene->settings.unified = false;
+  scene->settings.torch_di = false;
+  Present(scene, 0.f);
+  const auto noted = [] {
+    const std::shared_lock lock(aa::internal::runtime.mutex);
+    return aa::internal::runtime.camera_frame == aa::internal::runtime.frame;
+  };
+  TraceAt(scene, place);
+  EXPECT(Asked(1).has_value() && !noted());
+  scene->settings.torch_di = true;
+  Present(scene, 0.f);
+  TraceAt(scene, place);
+  return noted();
+}
+static bool CutAtAmbientOcclusion(Scene* scene) { return CameraCuts(scene, Place::AMBIENT_OCCLUSION); }
+static bool CutAtSun(Scene* scene) { return CameraCuts(scene, Place::SUN); }
+
+static bool State(Scene* scene) {
+  using enum core::UnifiedState;
+  EXPECT(core::UnifiedStateNow() == NOT_ASKED);
+  BounceFrame(scene, {.stands = false});
+  BounceFrame(scene, {});
+  EXPECT(core::UnifiedStateNow() == GETTING_READY);
+  paths_run.store(true);
+  BounceFrame(scene, {});  // its bounce runs ReSTIR PT, which the next frame reads
+  BounceFrame(scene, {});
+  EXPECT(core::UnifiedStateNow() == RUNS);
+  paths_run.store(false);
+  BounceFrame(scene, {});
+  BounceFrame(scene, {});
+  EXPECT(core::UnifiedStateNow() == FALLS_BACK);
+  BounceFrame(scene, {.reconstructing = false});
+  EXPECT(core::UnifiedStateNow() == NOT_ASKED);
+  BounceFrame(scene, {});
+  EXPECT(core::UnifiedStateNow() == GETTING_READY);
+  // Its time over without an answer: one line in the log.
+  late_lines.store(0);
+  BounceFrame(scene, {});
+  EXPECT(late_lines.load() == 0);
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.unified_ready_tick = GetTickCount64() - 1;
+  }
+  for (int frame = 0; frame < 5; ++frame) BounceFrame(scene, {});
+  return core::UnifiedStateNow() == FALLS_BACK && late_lines.load() == 1;
+}
+
+// The page's settings over sliders of its own (Page::Apply, as an add-on with every place).
+struct PageRows {
+  twattila::feature_settings::SssSliders shadows;
+  twattila::feature_settings::AaSliders aa = {.method = 5.f, .ray_reconstruction = 1.f};
+  core::Sliders rays;
+  float ssao_mode = 0.f;
+  float strength = 1.f;
+  float hierarchical = 0.f;
+  float lights_in_bounce = 0.f;
+  float light_ratio = 0.f;
+  std::vector<renodx::utils::settings::Setting*> settings;
+  page::Bindings bindings;
+};
+static PageRows& Page() {
+  static PageRows rows;
+  if (rows.settings.empty()) {
+    namespace feature = twattila::feature_settings;
+    feature::AppendSss(&rows.settings, &rows.shadows);
+    feature::AppendAa(&rows.settings, &rows.aa, true, true);
+    core::AppendSettings(&rows.settings, &rows.rays, &rows.aa, true, true, feature::AA_SECTION, &rows.strength);
+    for (const auto& [key, binding] : {std::pair{"ssao_mode", &rows.ssao_mode}, std::pair{"light_bounce_strength", &rows.strength}}) {
+      rows.settings.push_back(new renodx::utils::settings::Setting{.key = key, .binding = binding, .label = key, .section = feature::AA_SECTION});
+    }
+    auto& bindings = rows.bindings;
+    bindings.aa = &rows.aa;
+    bindings.sss = &rows.shadows;
+    bindings.rt = &rows.rays;
+    bindings.ssao_mode = &rows.ssao_mode;
+    bindings.light_bounce_strength = &rows.strength;
+    bindings.ssr_hierarchical = &rows.hierarchical;
+    bindings.lights_in_bounce = &rows.lights_in_bounce;
+    bindings.light_ratio = &rows.light_ratio;
+    bindings.torch_di = true;
+    bindings.unified = true;
+    bindings.every_row = false;
+    page::Apply(&rows.settings, bindings);
+    renodx::utils::settings::settings = &rows.settings;
+  }
+  return rows;
+}
+
+static bool Slider(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  const page::Bindings& b = rows.bindings;
+  for (int ao = page::AO_GAME; ao <= page::AO_PATHS; ++ao) {
+    for (int from = page::GI_OFF; from <= page::GI_UNIFIED; ++from) {
+      for (int to = page::GI_OFF; to <= page::GI_UNIFIED; ++to) {
+        page::ChooseAo(b, ao);
+        page::ChooseGi(b, from);
+        page::ChooseGi(b, to);
+        EXPECT(page::GiMethodOf(b) == to);
+        EXPECT((rows.rays.unified != 0.f) == (to == page::GI_UNIFIED));
+        EXPECT(to >= page::GI_PATHS || page::AoMethodOf(b) != page::AO_PATHS);
+        if (to == page::GI_UNIFIED) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && rows.rays.ambient_occlusion == 0.f && rows.rays.light_bounce == 2.f);
+      }
+    }
+    page::ChooseGi(b, page::GI_UNIFIED);
+    page::ChooseAo(b, ao);
+    EXPECT(page::GiMethodOf(b) == (ao == page::AO_PATHS ? page::GI_UNIFIED : page::GI_PATHS));
+    EXPECT((rows.rays.unified != 0.f) == (ao == page::AO_PATHS));
+  }
+  page::ChooseGi(b, page::GI_UNIFIED);
+  page::Bindings other_game = b;
+  other_game.unified = false;
+  EXPECT(page::GiMethodOf(other_game) == page::GI_PATHS);
+  page::ChooseGi(other_game, page::GI_RAYS);
+  return rows.rays.unified == 1.f;
+}
+
+static bool PageInTheMode(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  rows.rays.sun_shadows = 1.f;
+  rows.light_ratio = 1.f;
+  rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition
+  constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
+                                 "RayTracedTorchDi", "RayTracedPathKeptCube", "RayTracedLightImportance", "RayTracedLightSteady"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart"};
+  constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedRange"};
+  const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& {
+    const auto found = std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key);
+    if (found == rows.settings.end()) {
+      std::printf("FAIL: no row %s\n", key);
+      TerminateProcess(GetCurrentProcess(), 2);
+    }
+    return **found;
+  };
+  const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
+  const auto enabled = [&](const char* key) { return row(key).is_enabled == nullptr || row(key).is_enabled(); };
+  const auto as_without = [&] {
+    return std::ranges::all_of(HIDDEN, shown) && std::ranges::none_of(OWN, shown) && enabled("RayTracedPathKeptCube") && enabled("RayTracedPathTorchLight");
+  };
+  rows.aa.ray_reconstruction = 1.f;
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
+  EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio"));
+  page::ChooseGi(rows.bindings, page::GI_UNIFIED);
+  EXPECT(std::ranges::none_of(GREYED, enabled));
+  EXPECT(std::ranges::none_of(HIDDEN, shown));
+  EXPECT(std::ranges::all_of(OWN, shown) && shown("PathTracingBounces") && enabled("PathTracingBounces"));
+  EXPECT(!shown("PathTracedUnified"));
+  // Short Ray Light Fix does not run in the mode: a saved one greys Shader Execution Reordering at ReSTIR GI alone.
+  rows.rays.path_short_range = 1.f;
+  const bool reorders_in_the_mode = enabled("RayTracedPathSer");
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
+  const bool reorders_without = enabled("RayTracedPathSer");
+  rows.rays.path_short_range = 0.f;
+  EXPECT(reorders_in_the_mode && !reorders_without && enabled("RayTracedPathSer"));
+  // Without an upscaler no path is traced, whatever the slider's place.
+  rows.aa.method = 0.f;
+  for (const int method : {page::GI_PATHS, page::GI_UNIFIED}) {
+    page::ChooseGi(rows.bindings, method);
+    page::ChooseAo(rows.bindings, page::AO_PATHS);
+    const bool greyed = !enabled("RayTracedPathKeptCube");
+    if (!greyed) rows.aa.method = 5.f;
+    EXPECT(greyed);
+  }
+  rows.aa.method = 5.f;
+  rows.aa.ray_reconstruction = 0.f;
+  const bool without_reconstruction = as_without();
+  rows.aa.ray_reconstruction = 1.f;
+  core::internal::unified_installed = false;
+  const bool without_helper = as_without();
+  core::internal::unified_installed = true;
+  return without_reconstruction && without_helper;
+}
+
+struct Gate {
+  const char* name;
+  bool (*passes)(Scene* scene);
+};
+static constexpr std::array<Gate, 9> GATES = {{
+    {"T1 the trace's words", TraceWords},
+    {"T2 the rows in the mode and out of it", Rows},
+    {"T3 the bounce's words from a battle's first frame", BattleStart},
+    {"T4 a camera cut at the ambient occlusion pass", CutAtAmbientOcclusion},
+    {"T4 a camera cut at the sun draw", CutAtSun},
+    {"T5 what the page says", State},
+    {"T6 the slider's places", Slider},
+    {"T7 the page in the mode", PageInTheMode},
+    {"T3 the mode left after 200 frames", ModeLeft},
+}};
+
+int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  Scene scene;
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &scene.device, nullptr, &scene.context)));
+  auto* device = scene.device.Get();
+  scene.game_device.native = scene.device;
+  scene.cmd_list.owner = &scene.game_device;
+  scene.cmd_list.native = scene.context;
+  scene.depth = MakeTexture(device, DXGI_FORMAT_R32_FLOAT).srv;
+  scene.prepared = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT).texture;
+  scene.traced = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT).texture;
+  const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  CHECK(SUCCEEDED(device->CreateBuffer(&camera_desc, nullptr, &scene.camera)) && scene.depth && scene.prepared && scene.traced);
+
+  auto& runtime = core::internal::runtime;
+  auto& bridge = bridge_api::bridge;
+  const auto shared = std::make_unique<bridge_api::Shared>();
+  shared->ready = 1;
+  bridge.shared = shared.get();
+  bridge.width = WIDTH;
+  bridge.height = HEIGHT;
+  bridge.ray_tracing = true;
+  bridge.open_latch = true;  // a loaded PC: the stand-in's answer waited for
+  bridge.options.torch_di = true;
+  bridge.rt_vertices = MakeTexture(device, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  bridge.rt_positions = MakeTexture(device, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  bridge.rt_sun = MakeTexture(device, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  bridge.rt_visibility = MakeTexture(device, DXGI_FORMAT_R32_FLOAT);
+  bridge.rt_ambient = MakeTexture(device, DXGI_FORMAT_R32_FLOAT);
+  bridge.rt_light_mask = MakeTexture(device, DXGI_FORMAT_R32_UINT, HEIGHT + 32);
+  bridge.rt_light = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.rt_bounce = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  CHECK(bridge.rt_vertices.uav && bridge.rt_positions.uav && bridge.rt_sun.uav && bridge.rt_visibility.srv && bridge.rt_ambient.srv && bridge.rt_light_mask.srv
+        && bridge.rt_light.srv && bridge.rt_bounce.srv);
+  ComPtr<ID3D11Device5> device5;
+  CHECK(SUCCEEDED(scene.device.As(&device5)) && SUCCEEDED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf()))));
+  bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);  // never set: the helper never ends
+  aa::internal::runtime.render_width = WIDTH;
+  aa::internal::runtime.render_height = HEIGHT;
+  aa::internal::camera_watched.store(true);
+  history::render_width.store(WIDTH);
+  history::render_height.store(HEIGHT);
+  core::internal::ambient_cube = 1;
+  core::internal::unified_installed = true;  // as an add-on whose helper has ReSTIR PT
+  core::internal::host = core::TW_HOST;
+  core::internal::host.guides_written = [] { return false; };
+  core::internal::host.torch_di_ask = [](uint64_t) { return torches; };
+  core::internal::host.camera = [](ID3D11Buffer* buffer, core::Camera* main) {
+    for (size_t axis = 0; axis < 4; ++axis) {
+      main->view_projection[axis * 5] = 1.f;
+      main->inverse_view_projection[axis * 5] = 1.f;
+    }
+    return buffer != nullptr;
+  };
+  {
+    const std::unique_lock lock(runtime.mutex);
+    CHECK(core::internal::PrepareDevice(device));
+  }
+
+  std::atomic_bool helper_stop = false;
+  std::thread helper([&] {
+    while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
+      const uint32_t kind = shared->rt_request;
+      {
+        const std::unique_lock lock(words_mutex);
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags});
+      }
+      if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u);
+      shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;
+      shared->done_value = shared->value;
+      SetEvent(bridge.done);
+    }
+  });
+
+  uint32_t failed = 0;
+  for (const Gate& gate : GATES) {
+    Restart(&scene);
+    const bool ok = gate.passes(&scene);
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", gate.name);
+    failed += ok ? 0 : 1;
+  }
+  struct Mutant {
+    int number;
+    size_t gate;
+    const char* what;
+  };
+#define UNIFIED_MUTANT(number, gate, what) {number, gate, what},
+  static constexpr Mutant MUTANTS[] = {UNIFIED_MUTANTS(UNIFIED_MUTANT)};
+  for (const Mutant& mutant : MUTANTS) {
+    Restart(&scene);
+    tw_unified_mutant = mutant.number;
+    const bool passes = GATES[mutant.gate].passes(&scene);
+    tw_unified_mutant = 0;
+    std::printf("CONTROL %d %s: %s (%s)\n", mutant.number, mutant.what, passes ? "PASSED (wrong)" : "fails as it must", GATES[mutant.gate].name);
+    failed += passes ? 1 : 0;
+  }
+  helper_stop.store(true);
+  SetEvent(bridge.request);
+  helper.join();
+  std::printf("%s: %u failed\n", (failed == 0) ? "ALL OK" : "NOT OK", failed);
+  // The modules' statics hold objects of this device: let go before it.
+  bridge.shared = nullptr;
+  std::fflush(stdout);
+  TerminateProcess(GetCurrentProcess(), (failed == 0) ? 0u : 1u);
+}
