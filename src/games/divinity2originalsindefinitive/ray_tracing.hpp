@@ -326,6 +326,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
       state.lut.Reset();
       state.specular.Reset();
       state.specular_target.Reset();
+      state.kept_constants.Reset();
+      state.kept_occlusion.Reset();
+      state.kept_shadow.Reset();
+      state.switched = false;
+      divinity::game_switches::OnDestroyDevice();
     }
   }
   const std::unique_lock lock(atlas_mutex);
